@@ -923,7 +923,7 @@ fn recover_resuming_keeps_a_waiting_run_and_interrupts_a_started_one() {
         let s = Store::open(d.path()).unwrap();
         let w = s.create_run(A, "brief", "manual", "brief", "waiting", 1).unwrap().unwrap();
         let (n, kept) = s.recover_resuming(100).unwrap();
-        assert_eq!((n, kept), (0, Some((A.to_owned(), w.clone()))));
+        assert_eq!((n, kept), (0, vec![(A.to_owned(), w.clone())]));
         assert_eq!(s.run(A, &w).unwrap().unwrap().state, "queued", "the waiting run survives the restart");
         // The plain recovery (a front that found orphans) is unchanged: it interrupts it.
         assert_eq!(s.recover(101).unwrap(), 1);
@@ -934,7 +934,7 @@ fn recover_resuming_keeps_a_waiting_run_and_interrupts_a_started_one() {
     let r = s.create_run(B, "brief", "manual", "brief", "started", 200).unwrap().unwrap();
     assert!(s.set_state(B, &r, "running", None, 201).unwrap());
     let (n, kept) = s.recover_resuming(300).unwrap();
-    assert_eq!((n, kept), (1, None));
+    assert_eq!((n, kept), (1, Vec::new()));
     assert_eq!(s.run(B, &r).unwrap().unwrap().state, "interrupted");
 }
 
@@ -951,7 +951,11 @@ fn recover_resuming_never_resumes_a_run_that_used_a_tool() {
     )
     .unwrap();
     let (n, kept) = s.recover_resuming(10).unwrap();
-    assert_eq!((n, kept), (1, None), "a run with tool activity is held for reconciliation, never resumed");
+    assert_eq!(
+        (n, kept),
+        (1, Vec::new()),
+        "a run with tool activity is held for reconciliation, never resumed"
+    );
     assert_eq!(s.run(A, &id).unwrap().unwrap().reason.as_deref(), Some("needs_reconcile"));
 }
 
@@ -965,7 +969,7 @@ fn recover_resuming_interrupts_stale_queued_run_with_stale_backup_reason() {
         .unwrap();
     let now = created + STALE_RESUME_MAX_AGE_MS + 60_000;
     let (n, kept) = s.recover_resuming(now).unwrap();
-    assert_eq!((n, kept), (1, None));
+    assert_eq!((n, kept), (1, Vec::new()));
     let row = s.run(A, &id).unwrap().unwrap();
     assert_eq!(row.state, "interrupted");
     assert_eq!(row.error_code.as_deref(), Some("restart"));
@@ -1008,7 +1012,7 @@ fn recover_resuming_keeps_fresh_queued_run_and_holds_stale_sibling() {
     .unwrap();
 
     let (n, kept) = s.recover_resuming(now).unwrap();
-    assert_eq!((n, kept), (1, Some((B.to_owned(), fresh_id.clone()))));
+    assert_eq!((n, kept), (1, vec![(B.to_owned(), fresh_id.clone())]));
 
     let stale = s.run(A, &stale_id).unwrap().unwrap();
     assert_eq!(stale.state, "interrupted");
@@ -1031,14 +1035,14 @@ fn recover_resuming_exact_24h_boundary_and_custom_max_age() {
     // 1 ms under 24h: still fresh, auto-resumes.
     let just_under = created + STALE_RESUME_MAX_AGE_MS - 1;
     let (n, kept) = s.recover_resuming(just_under).unwrap();
-    assert_eq!((n, kept), (0, Some((A.to_owned(), id.clone()))));
+    assert_eq!((n, kept), (0, vec![(A.to_owned(), id.clone())]));
     assert_eq!(s.run(A, &id).unwrap().unwrap().state, "queued");
 
     // Custom shorter max_age_ms holds the run with stale_backup.
     let (n, kept) = s
         .recover_resuming_with_max_age(created + 10_000, 10_000)
         .unwrap();
-    assert_eq!((n, kept), (1, None));
+    assert_eq!((n, kept), (1, Vec::new()));
     let row = s.run(A, &id).unwrap().unwrap();
     assert_eq!(row.state, "interrupted");
     assert_eq!(row.reason.as_deref(), Some(STALE_BACKUP_REASON));
@@ -1050,7 +1054,7 @@ fn recover_resuming_exact_24h_boundary_and_custom_max_age() {
         .unwrap();
     let exact = created + STALE_RESUME_MAX_AGE_MS;
     let (n2, kept2) = s.recover_resuming(exact).unwrap();
-    assert_eq!((n2, kept2), (1, None));
+    assert_eq!((n2, kept2), (1, Vec::new()));
     let row2 = s.run(B, &id2).unwrap().unwrap();
     assert_eq!(row2.state, "interrupted");
     assert_eq!(row2.reason.as_deref(), Some(STALE_BACKUP_REASON));
@@ -1066,7 +1070,7 @@ fn recover_resuming_handles_future_timestamps_and_extreme_clock_skew() {
         .unwrap()
         .unwrap();
     let (n, kept) = s.recover_resuming(now).unwrap();
-    assert_eq!((n, kept), (0, Some((A.to_owned(), future_id.clone()))));
+    assert_eq!((n, kept), (0, vec![(A.to_owned(), future_id.clone())]));
     assert_eq!(s.run(A, &future_id).unwrap().unwrap().state, "queued");
 
     // Extreme i64 values must never panic or underflow/overflow.
@@ -1123,7 +1127,7 @@ fn recover_resuming_stale_started_and_tool_used_runs_keep_existing_reasons() {
     .unwrap();
 
     let (n, kept) = s.recover_resuming(now).unwrap();
-    assert_eq!((n, kept), (2, None));
+    assert_eq!((n, kept), (2, Vec::new()));
 
     let tool_row = s.run(A, &tool_id).unwrap().unwrap();
     assert_eq!(tool_row.state, "interrupted");
@@ -1144,6 +1148,113 @@ fn recover_resuming_stale_started_and_tool_used_runs_keep_existing_reasons() {
             .as_deref(),
         Some("restart")
     );
+}
+
+#[test]
+fn recover_resuming_keeps_all_fresh_queued_runs_across_users_in_fifo_order() {
+    let (_d, s) = store();
+    let now = 1_766_200_000_000_i64;
+    let first_id = s
+        .create_run(A, "brief", "manual", "brief", "user-a-first", now - 20_000)
+        .unwrap()
+        .unwrap();
+    let second_id = "0000000000000000000000000000000a".to_owned();
+    let third_id = "0000000000000000000000000000000b".to_owned();
+    s.with(|c| {
+        // Insert out of order (newer first, tie-break reverse) to verify deterministic FIFO sort.
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+             VALUES(?1,?2,'default','manual','brief','queued','brief','user-b-tie-b',?3)",
+            params![third_id, B, now - 10_000],
+        )?;
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+             VALUES(?1,?2,'default','manual','brief','queued','brief','user-b-tie-a',?3)",
+            params![second_id, B, now - 10_000],
+        )
+    })
+    .unwrap();
+
+    let (n, kept) = s.recover_resuming(now).unwrap();
+    assert_eq!(n, 0, "no fresh waiting run should be interrupted");
+    assert_eq!(
+        kept,
+        vec![
+            (A.to_owned(), first_id.clone()),
+            (B.to_owned(), second_id.clone()),
+            (B.to_owned(), third_id.clone()),
+        ],
+        "fresh queued runs must be preserved in deterministic FIFO (created_at, id) order"
+    );
+    for (user, id) in [(A, &first_id), (B, &second_id), (B, &third_id)] {
+        let row = s.run(user, id).unwrap().unwrap();
+        assert_eq!(row.state, "queued");
+        assert_eq!(row.reason, None);
+    }
+}
+
+#[test]
+fn recover_resuming_keeps_two_fresh_users_and_holds_stale_run() {
+    let (_d, s) = store();
+    let now = 1_766_300_000_000_i64;
+    let stale_id = s
+        .create_run(
+            A,
+            "brief",
+            "manual",
+            "brief",
+            "stale-queued",
+            now - STALE_RESUME_MAX_AGE_MS - 1_000,
+        )
+        .unwrap()
+        .unwrap();
+    let fresh_a = new_id();
+    let fresh_b = new_id();
+    let tick_id = new_id();
+    s.with(|c| {
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+             VALUES(?1,?2,'default','manual','brief','queued','brief','fresh-a',?3)",
+            params![fresh_a, A, now - 15_000],
+        )?;
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+             VALUES(?1,?2,'default','manual','brief','queued','brief','fresh-b',?3)",
+            params![fresh_b, B, now - 5_000],
+        )?;
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+             VALUES(?1,?2,'default','rhythm_tick','task','queued','tasks','staged-tick',?3)",
+            params![tick_id, B, now - 1_000],
+        )
+    })
+    .unwrap();
+
+    let (n, kept) = s.recover_resuming(now).unwrap();
+    assert_eq!(n, 2, "only stale queued run and rhythm_tick row should end");
+    assert_eq!(
+        kept,
+        vec![
+            (A.to_owned(), fresh_a.clone()),
+            (B.to_owned(), fresh_b.clone())
+        ]
+    );
+
+    let stale_row = s.run(A, &stale_id).unwrap().unwrap();
+    assert_eq!(stale_row.state, "interrupted");
+    assert_eq!(stale_row.reason.as_deref(), Some(STALE_BACKUP_REASON));
+
+    let tick_row = s.run(B, &tick_id).unwrap().unwrap();
+    assert_eq!(tick_row.state, "cancelled");
+    assert_eq!(tick_row.error_code.as_deref(), Some("restart"));
+
+    let row_a = s.run(A, &fresh_a).unwrap().unwrap();
+    assert_eq!(row_a.state, "queued");
+    assert_eq!(row_a.reason, None);
+
+    let row_b = s.run(B, &fresh_b).unwrap().unwrap();
+    assert_eq!(row_b.state, "queued");
+    assert_eq!(row_b.reason, None);
 }
 
 #[test]
@@ -1258,7 +1369,7 @@ fn recovery_cancels_the_runs_of_a_channel_that_is_gone() {
     row(&s, B, "b-kept", "ops", "queued");
     let (ended, kept) = s.recover_resuming(10).unwrap();
     assert_eq!(ended, 1);
-    assert_eq!(kept, Some((B.to_owned(), "b-kept".to_owned())));
+    assert_eq!(kept, vec![(B.to_owned(), "b-kept".to_owned())]);
     assert_eq!(
         run_state(&s, A, "a-gone"),
         ("cancelled".into(), Some("channel-deleted".into()))
@@ -1338,7 +1449,7 @@ fn restart_recovery_expires_open_approval_cards_for_ended_runs() {
 
     let (ended, kept) = s.recover_resuming(10).unwrap();
     assert_eq!(ended, 1);
-    assert_eq!(kept, None);
+    assert_eq!(kept, Vec::<(String, String)>::new());
     assert_eq!(s.run(A, &run_id).unwrap().unwrap().state, "interrupted");
     let feed = s.feed(A, None, None, 10).unwrap();
     let card = feed.iter().find(|f| f.body["approval"]["id"] == aid).unwrap();
@@ -1437,7 +1548,7 @@ fn recover_resuming_cancels_rhythm_tick_rows_and_preserves_older_manual_waiting_
     assert_eq!(count, 1, "only the rhythm_tick row should be ended");
     assert_eq!(
         kept,
-        Some((A.to_owned(), manual_id.clone())),
+        vec![(A.to_owned(), manual_id.clone())],
         "older waiting manual run must be kept and NOT evicted by newer rhythm_tick row"
     );
     let tick_row = s.run(A, &tick_id).unwrap().unwrap();

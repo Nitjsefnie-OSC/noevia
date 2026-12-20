@@ -904,6 +904,545 @@ async fn a_stale_queued_task_from_an_old_backup_is_held_not_resumed() {
     );
 }
 
+struct SeqMock {
+    store: Arc<Store>,
+    users: Vec<&'static str>,
+    delay: Duration,
+    in_flight: Arc<AtomicUsize>,
+    max_in_flight: AtomicUsize,
+    complete_calls: AtomicUsize,
+    order: Mutex<Vec<(String, String)>>,
+}
+
+impl SeqMock {
+    fn new(store: Arc<Store>, users: Vec<&'static str>, delay: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            users,
+            delay,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            max_in_flight: AtomicUsize::new(0),
+            complete_calls: AtomicUsize::new(0),
+            order: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl Engine for SeqMock {
+    fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+        let rows = chat_rows();
+        Box::pin(async move { Some(rows) })
+    }
+    fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+        let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(cur, Ordering::SeqCst);
+        self.complete_calls.fetch_add(1, Ordering::SeqCst);
+        let mut active = Vec::new();
+        for u in &self.users {
+            if let Ok(runs) = self.store.runs(u, Some("running"), Some(false), 10) {
+                for r in runs {
+                    active.push((r.user_id, r.id));
+                }
+            }
+        }
+        assert_eq!(
+            active.len(),
+            1,
+            "single-active-run lock must permit at most one running task at a time: {active:?}"
+        );
+        self.order.lock().unwrap().push(active.remove(0));
+        let delay = self.delay;
+        let in_flight = Arc::clone(&self.in_flight);
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(answer(&good_brief(), "qa-chat-model", 5, 5))
+        })
+    }
+}
+
+fn allow_users(store: &Store, users: &[&str]) {
+    store
+        .put_admin(&server_agents::Admin {
+            enabled: true,
+            allowed_users: users.iter().map(|u| (*u).to_owned()).collect(),
+            ..server_agents::Admin::default()
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn restart_resumes_two_users_queued_tasks_sequentially_in_fifo_order() {
+    const B: &str = "qa-user-b";
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow_users(&store, &[A, B]);
+    let now = crate::identity::now_ms();
+    let id_a = store
+        .create_run(A, "brief", "manual", BRIEF_CHANNEL, "user-a", now - 20_000)
+        .unwrap()
+        .unwrap();
+    let id_b = "000000000000000000000000000000b1".to_owned();
+    let db = server_store::rusqlite::Connection::open(d.path().join(server_agents::FILE)).unwrap();
+    db.execute(
+        "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+         VALUES(?1,?2,'default','manual','brief','queued',?3,'user-b',?4)",
+        server_store::rusqlite::params![id_b, B, BRIEF_CHANNEL, now - 10_000],
+    )
+    .unwrap();
+    drop(db);
+
+    let mock = SeqMock::new(Arc::clone(&store), vec![A, B], Duration::from_millis(25));
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(Arc::clone(&mock) as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    assert_eq!(svc.store.run(A, &id_a).unwrap().unwrap().state, "queued");
+    assert_eq!(svc.store.run(B, &id_b).unwrap().unwrap().state, "queued");
+
+    svc.resume_waiting();
+    until("both users' resumed runs finish", || {
+        svc.store
+            .run(A, &id_a)
+            .unwrap()
+            .is_some_and(|r| r.state == "done")
+            && svc
+                .store
+                .run(B, &id_b)
+                .unwrap()
+                .is_some_and(|r| r.state == "done")
+    })
+    .await;
+
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        mock.max_in_flight.load(Ordering::SeqCst),
+        1,
+        "resumed runs must never overlap concurrently"
+    );
+    assert_eq!(
+        *mock.order.lock().unwrap(),
+        vec![(A.to_owned(), id_a), (B.to_owned(), id_b)],
+        "resumed runs must execute sequentially in FIFO created_at order"
+    );
+}
+
+#[tokio::test]
+async fn restart_resumes_two_fresh_users_and_holds_stale_backup_run() {
+    const B: &str = "qa-user-b";
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow_users(&store, &[A, B]);
+    let now = crate::identity::now_ms();
+    let stale_id = store
+        .create_run(
+            A,
+            "brief",
+            "manual",
+            BRIEF_CHANNEL,
+            "stale",
+            now - server_agents::STALE_RESUME_MAX_AGE_MS - 60_000,
+        )
+        .unwrap()
+        .unwrap();
+    let fresh_a = "000000000000000000000000000000a2".to_owned();
+    let fresh_b = "000000000000000000000000000000b2".to_owned();
+    let db = server_store::rusqlite::Connection::open(d.path().join(server_agents::FILE)).unwrap();
+    db.execute(
+        "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+         VALUES(?1,?2,'default','manual','brief','queued',?3,'fresh-a',?4)",
+        server_store::rusqlite::params![fresh_a, A, BRIEF_CHANNEL, now - 15_000],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+         VALUES(?1,?2,'default','manual','brief','queued',?3,'fresh-b',?4)",
+        server_store::rusqlite::params![fresh_b, B, BRIEF_CHANNEL, now - 5_000],
+    )
+    .unwrap();
+    drop(db);
+
+    let mock = SeqMock::new(Arc::clone(&store), vec![A, B], Duration::from_millis(20));
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(Arc::clone(&mock) as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    let stale_row = svc.store.run(A, &stale_id).unwrap().unwrap();
+    assert_eq!(stale_row.state, "interrupted");
+    assert_eq!(
+        stale_row.reason.as_deref(),
+        Some(server_agents::STALE_BACKUP_REASON)
+    );
+    assert_eq!(svc.store.run(A, &fresh_a).unwrap().unwrap().state, "queued");
+    assert_eq!(svc.store.run(B, &fresh_b).unwrap().unwrap().state, "queued");
+
+    svc.resume_waiting();
+    until("both fresh resumed runs finish", || {
+        svc.store
+            .run(A, &fresh_a)
+            .unwrap()
+            .is_some_and(|r| r.state == "done")
+            && svc
+                .store
+                .run(B, &fresh_b)
+                .unwrap()
+                .is_some_and(|r| r.state == "done")
+    })
+    .await;
+
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(mock.max_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *mock.order.lock().unwrap(),
+        vec![(A.to_owned(), fresh_a), (B.to_owned(), fresh_b)]
+    );
+    let stale_after = svc.store.run(A, &stale_id).unwrap().unwrap();
+    assert_eq!(stale_after.state, "interrupted");
+    assert_eq!(
+        stale_after.reason.as_deref(),
+        Some(server_agents::STALE_BACKUP_REASON)
+    );
+}
+
+fn test_task_spec(prompt: &str) -> TaskSpec {
+    serde_json::from_value(json!({
+        "prompt": prompt,
+        "harness": "h",
+        "effort": "low",
+        "approval": "never"
+    }))
+    .unwrap()
+}
+
+type OnComplete = Box<dyn FnMut(usize) + Send>;
+
+struct HookSeqMock {
+    store: Arc<Store>,
+    users: Vec<&'static str>,
+    delay: Duration,
+    in_flight: Arc<AtomicUsize>,
+    max_in_flight: AtomicUsize,
+    complete_calls: AtomicUsize,
+    order: Mutex<Vec<(String, String)>>,
+    on_complete: Mutex<Option<OnComplete>>,
+}
+
+impl HookSeqMock {
+    fn new(
+        store: Arc<Store>,
+        users: Vec<&'static str>,
+        delay: Duration,
+        on_complete: OnComplete,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            store,
+            users,
+            delay,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            max_in_flight: AtomicUsize::new(0),
+            complete_calls: AtomicUsize::new(0),
+            order: Mutex::new(Vec::new()),
+            on_complete: Mutex::new(Some(on_complete)),
+        })
+    }
+}
+
+impl Engine for HookSeqMock {
+    fn models(&self) -> BoxFut<'_, Option<Vec<Value>>> {
+        let rows = chat_rows();
+        Box::pin(async move { Some(rows) })
+    }
+    fn complete(&self, _body: Value, _timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
+        let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(cur, Ordering::SeqCst);
+        let call_num = self.complete_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut active = Vec::new();
+        for u in &self.users {
+            if let Ok(runs) = self.store.runs(u, Some("running"), Some(false), 10) {
+                for r in runs {
+                    active.push((r.user_id, r.id));
+                }
+            }
+        }
+        assert_eq!(active.len(), 1);
+        self.order.lock().unwrap().push(active.remove(0));
+        let cb_opt = self.on_complete.lock().unwrap().take();
+        if let Some(mut cb) = cb_opt {
+            cb(call_num);
+            *self.on_complete.lock().unwrap() = Some(cb);
+        }
+        let delay = self.delay;
+        let in_flight = Arc::clone(&self.in_flight);
+        Box::pin(async move {
+            tokio::time::sleep(delay).await;
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(answer(&good_brief(), "qa-chat-model", 5, 5))
+        })
+    }
+}
+
+#[tokio::test]
+async fn restart_resume_holds_lock_across_drain_blocking_live_create() {
+    const B: &str = "qa-user-b";
+    const C: &str = "qa-user-c";
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow_users(&store, &[A, B, C]);
+    let now = crate::identity::now_ms();
+    let id_a = store
+        .create_run(A, "brief", "manual", BRIEF_CHANNEL, "user-a", now - 20_000)
+        .unwrap()
+        .unwrap();
+    let id_b = "000000000000000000000000000000c1".to_owned();
+    let db = server_store::rusqlite::Connection::open(d.path().join(server_agents::FILE)).unwrap();
+    db.execute(
+        "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+         VALUES(?1,?2,'default','manual','brief','queued',?3,'user-b',?4)",
+        server_store::rusqlite::params![id_b, B, BRIEF_CHANNEL, now - 10_000],
+    )
+    .unwrap();
+    drop(db);
+
+    let mock = SeqMock::new(Arc::clone(&store), vec![A, B, C], Duration::from_millis(30));
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(Arc::clone(&mock) as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+
+    // Even between Service::new and resume_waiting(), the runner lock stays held so a live
+    // create_task_triggered cannot call store.recover(now) and wipe the kept runs.
+    let early = svc.create_task_triggered(C, "early", test_task_spec("hi"), "manual");
+    assert!(
+        matches!(early, Ok(Err(server_agents::Refusal::Busy))),
+        "live create before resume_waiting must get Busy, got {early:?}"
+    );
+    assert_eq!(svc.store.run(A, &id_a).unwrap().unwrap().state, "queued");
+    assert_eq!(svc.store.run(B, &id_b).unwrap().unwrap().state, "queued");
+
+    let stop_hammer = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_hammer);
+    let svc_hammer = Arc::clone(&svc);
+    let hammer_a = id_a.clone();
+    let hammer_b = id_b.clone();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_bg = Arc::clone(&attempts);
+    let hammer = tokio::spawn(async move {
+        while !stop_flag.load(Ordering::SeqCst) {
+            let s = Arc::clone(&svc_hammer);
+            let res = tokio::task::spawn_blocking(move || {
+                s.create_task_triggered(C, "during-drain", test_task_spec("hi"), "manual")
+            })
+            .await
+            .unwrap();
+            match res {
+                Ok(Err(server_agents::Refusal::Busy)) => {
+                    attempts_bg.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(Ok(extra_id)) => {
+                    // Only allowed once the drain loop finished both resumed runs and released
+                    // the lock; never allowed to interrupt a queued resumed run.
+                    let sa = svc_hammer.store.run(A, &hammer_a).unwrap().unwrap().state;
+                    let sb = svc_hammer.store.run(B, &hammer_b).unwrap().unwrap().state;
+                    assert_eq!(
+                        (sa.as_str(), sb.as_str()),
+                        ("done", "done"),
+                        "live create slipped in before both resumed runs completed"
+                    );
+                    let _ = svc_hammer.cancel(C, &extra_id, "test");
+                    break;
+                }
+                other => panic!("unexpected live create result during drain: {other:?}"),
+            }
+            tokio::task::yield_now().await;
+        }
+    });
+
+    svc.resume_waiting();
+    until(
+        "both resumed runs finish under concurrent create load",
+        || {
+            svc.store
+                .run(A, &id_a)
+                .unwrap()
+                .is_some_and(|r| r.state == "done")
+                && svc
+                    .store
+                    .run(B, &id_b)
+                    .unwrap()
+                    .is_some_and(|r| r.state == "done")
+        },
+    )
+    .await;
+    stop_hammer.store(true, Ordering::SeqCst);
+    hammer.await.unwrap();
+
+    assert!(attempts.load(Ordering::SeqCst) > 0);
+    assert_eq!(mock.max_in_flight.load(Ordering::SeqCst), 1);
+    let order = mock.order.lock().unwrap().clone();
+    assert!(
+        order.len() >= 2,
+        "both resumed runs must execute, got {order:?}"
+    );
+    assert_eq!(
+        &order[..2],
+        &[(A.to_owned(), id_a), (B.to_owned(), id_b)],
+        "resumed runs must finish in FIFO order before any post-drain live run starts"
+    );
+    for (u, _) in &order[2..] {
+        assert_eq!(u, C);
+    }
+
+    // Once the drain finishes, the runner flock must be released cleanly.
+    let lock_path = d.path().join(LOCK_FILE);
+    until("runner lock released after drain finishes", || {
+        open_lock(&lock_path, Duration::ZERO).is_ok()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn restart_resume_skips_run_cancelled_while_waiting_behind_earlier_run() {
+    const B: &str = "qa-user-b";
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow_users(&store, &[A, B]);
+    let now = crate::identity::now_ms();
+    let id_a = store
+        .create_run(A, "brief", "manual", BRIEF_CHANNEL, "user-a", now - 20_000)
+        .unwrap()
+        .unwrap();
+    let id_b = "000000000000000000000000000000c2".to_owned();
+    let db = server_store::rusqlite::Connection::open(d.path().join(server_agents::FILE)).unwrap();
+    db.execute(
+        "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+         VALUES(?1,?2,'default','manual','brief','queued',?3,'user-b',?4)",
+        server_store::rusqlite::params![id_b, B, BRIEF_CHANNEL, now - 10_000],
+    )
+    .unwrap();
+    drop(db);
+
+    let svc_slot: Arc<Mutex<Option<Arc<Service>>>> = Arc::new(Mutex::new(None));
+    let svc_ref = Arc::clone(&svc_slot);
+    let cancel_id = id_b.clone();
+    let mock = HookSeqMock::new(
+        Arc::clone(&store),
+        vec![A, B],
+        Duration::from_millis(20),
+        Box::new(move |call_num| {
+            if call_num == 1 {
+                if let Some(svc) = svc_ref.lock().unwrap().as_ref() {
+                    let _ = svc.cancel(B, &cancel_id, "user");
+                }
+            }
+        }),
+    );
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(Arc::clone(&mock) as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    *svc_slot.lock().unwrap() = Some(Arc::clone(&svc));
+
+    svc.resume_waiting();
+    until("first resumed run finishes", || {
+        svc.store
+            .run(A, &id_a)
+            .unwrap()
+            .is_some_and(|r| r.state == "done")
+    })
+    .await;
+    let lock_path = d.path().join(LOCK_FILE);
+    until("runner lock released after drain finishes", || {
+        open_lock(&lock_path, Duration::ZERO).is_ok()
+    })
+    .await;
+
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 1);
+    let row_b = svc.store.run(B, &id_b).unwrap().unwrap();
+    assert_eq!(row_b.state, "cancelled");
+    assert_eq!(row_b.error_code.as_deref(), Some("user"));
+    assert!(
+        svc.store
+            .audit_entries(B, None, 10)
+            .unwrap()
+            .iter()
+            .all(|e| { e.run_id.as_deref() != Some(id_b.as_str()) || e.action != "run.resume" }),
+        "cancelled waiting run must not be audited as run.resume"
+    );
+}
+
+#[tokio::test]
+async fn restart_resume_continues_and_marks_failed_when_earlier_run_panics() {
+    const B: &str = "qa-user-b";
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow_users(&store, &[A, B]);
+    let now = crate::identity::now_ms();
+    let id_a = store
+        .create_run(A, "brief", "manual", BRIEF_CHANNEL, "panics", now - 20_000)
+        .unwrap()
+        .unwrap();
+    let id_b = "000000000000000000000000000000c3".to_owned();
+    let db = server_store::rusqlite::Connection::open(d.path().join(server_agents::FILE)).unwrap();
+    db.execute(
+        "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+         VALUES(?1,?2,'default','manual','brief','queued',?3,'after-panic',?4)",
+        server_store::rusqlite::params![id_b, B, BRIEF_CHANNEL, now - 10_000],
+    )
+    .unwrap();
+    drop(db);
+
+    let mock = HookSeqMock::new(
+        Arc::clone(&store),
+        vec![A, B],
+        Duration::from_millis(10),
+        Box::new(|call_num| {
+            assert!(call_num != 1, "simulated panic in first resumed run");
+        }),
+    );
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(Arc::clone(&mock) as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+
+    svc.resume_waiting();
+    until("second resumed run finishes after first panics", || {
+        svc.store
+            .run(B, &id_b)
+            .unwrap()
+            .is_some_and(|r| r.state == "done")
+    })
+    .await;
+    let lock_path = d.path().join(LOCK_FILE);
+    until("runner lock released after panic recovery drain", || {
+        open_lock(&lock_path, Duration::ZERO).is_ok()
+    })
+    .await;
+
+    let row_a = svc.store.run(A, &id_a).unwrap().unwrap();
+    assert_eq!(row_a.state, "failed");
+    assert_eq!(row_a.error_code.as_deref(), Some("panic"));
+    assert!(
+        !svc.cancels.lock().unwrap().contains_key(&id_a),
+        "panicked run must be cleaned out of cancels map"
+    );
+    assert_eq!(mock.complete_calls.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn an_in_flight_request_keeps_the_engine_busy_until_it_ends() {
     let mock = Mock::new(vec![], json!({}), Duration::ZERO);

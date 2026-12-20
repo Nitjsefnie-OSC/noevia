@@ -446,12 +446,32 @@ pub struct Service {
     held: Arc<dyn Fn() -> usize + Send + Sync>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     lock: Option<PathBuf>,
-    /// A task that was still waiting for a model when the last process ended: it is run again by `resume_waiting`.
-    resume: Mutex<Option<(String, String)>>,
+    /// Fresh tasks that were still waiting for a model when the last process ended, in FIFO order,
+    /// paired with the runner flock held continuously until `resume_waiting` finishes draining (#3901).
+    resume: Mutex<PendingResume>,
     #[cfg(test)]
     fail_take_steers: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     fail_decide_commit: std::sync::atomic::AtomicBool,
+}
+
+/// Queued runs preserved by `Store::recover_resuming`, paired with the runner `flock` held
+/// continuously from `Service::new` through `Service::resume_waiting` so no live `create_*`
+/// call can slip in and invoke `store.recover(now)` between runs (#3901).
+#[derive(Default)]
+struct PendingResume {
+    runs: Vec<(String, String)>,
+    lock: Option<std::fs::File>,
+}
+
+/// Ownership mode for the deployment's `agents-runner.lock` flock during a run.
+enum RunLock {
+    /// Acquire `self.lock` (if configured) inside `run_brief` and release when the task exits.
+    Acquire,
+    /// Caller already acquired the flock for this single run; release when the task exits.
+    Owned(#[allow(dead_code)] std::fs::File),
+    /// Caller (`resume_waiting` drain loop) holds the flock continuously across sequential runs.
+    HeldByCaller,
 }
 
 /// Terminal receipt recorded once an approved/rejected/cancelled Decide-Then-Speak `Ask` resolves (`r2-HIGH-1`).
@@ -898,16 +918,24 @@ impl Service {
             .as_deref()
             .map(|path| open_lock(&handoff_path(path), Duration::from_secs(2)));
         let handoff_ok = handoff.as_ref().is_none_or(Result::is_ok);
-        let probe = lock.as_deref().map(|path| open_lock(path, Duration::ZERO));
+        let mut probe = lock.as_deref().map(|path| open_lock(path, Duration::ZERO));
         let free = handoff_ok && probe.as_ref().is_none_or(Result::is_ok);
-        let mut resume = None;
+        let mut resume = PendingResume::default();
         if free {
             match store.recover_resuming(now) {
                 Ok((n, kept)) => {
                     if n > 0 {
                         eprintln!("[agents] {n} unfinished runs marked interrupted");
                     }
-                    resume = kept;
+                    if !kept.is_empty() {
+                        // Keep the runner flock held from recovery through `resume_waiting` so
+                        // no concurrent `create_*` call can acquire it and wipe later queued runs.
+                        let held_lock = probe.take().and_then(Result::ok);
+                        resume = PendingResume {
+                            runs: kept,
+                            lock: held_lock,
+                        };
+                    }
                 }
                 Err(e) => eprintln!("[agents] recover failed: {e}"),
             }
@@ -2249,30 +2277,106 @@ impl Service {
         }
     }
 
-    /// Runs again the task that was queued, not started, when the last process ended (see
-    /// `Store::recover_resuming`). Call once, from inside the runtime, after `new`.
+    /// Runs again the fresh tasks that were queued, not started, when the last process ended
+    /// (see `Store::recover_resuming`), sequentially in FIFO order while holding the runner flock
+    /// continuously across the entire drain so concurrent `create_*` calls cannot slip in and
+    /// invoke `store.recover(now)` (#3901). Call once, from inside the runtime, after `new`.
     pub fn resume_waiting(self: &Arc<Self>) {
-        let kept = self.resume.lock().ok().and_then(|mut r| r.take());
-        if let Some((user, run)) = kept {
-            // R8-1 defense-in-depth: never resume a `rhythm_tick` run across a restart.
+        let PendingResume {
+            runs: kept,
+            lock: pre_lock,
+        } = self
+            .resume
+            .lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default();
+        if kept.is_empty() {
+            drop(pre_lock);
+            return;
+        }
+        let drain_lock = match pre_lock {
+            Some(file) => Some(file),
+            None => match self.lock_file(Duration::ZERO) {
+                Ok(file) => file,
+                Err(Stop::Failed("other-front")) => {
+                    eprintln!(
+                        "[agents] another front holds the run lock: deferring {} resumed run(s)",
+                        kept.len()
+                    );
+                    return;
+                }
+                Err(_) => {
+                    eprintln!(
+                        "[agents] failed to acquire run lock: deferring {} resumed run(s)",
+                        kept.len()
+                    );
+                    return;
+                }
+            },
+        };
+        // R8-1 defense-in-depth: cancel any `rhythm_tick` runs immediately so they never resume
+        // or sit behind an earlier waiting run.
+        let mut queue = Vec::with_capacity(kept.len());
+        for (user, run) in kept {
             if self.is_tick_run(&user, &run) {
                 let now = crate::identity::now_ms();
                 let _ = self
                     .store
                     .finish(&user, &run, "cancelled", Some("restart"), now);
-                return;
+                continue;
             }
-            eprintln!("[agents] queued run {run} resumes after the restart");
-            self.audit(
-                &user,
-                Some(&run),
-                "system",
-                "run.resume",
-                "ok",
-                Some("restart"),
-            );
-            self.spawn_with(user, run, None);
+            queue.push((user, run));
         }
+        if queue.is_empty() {
+            drop(drain_lock);
+            return;
+        }
+        let svc = Arc::clone(self);
+        crate::egress::spawn_in_context(async move {
+            // Owned by the coordinator task (not individual child tasks) so the flock stays held
+            // continuously across transitions and even if a child run panics, dropping only once
+            // the queue finishes draining.
+            let _drain_lock = drain_lock;
+            for (user, run) in queue {
+                let still_queued = svc
+                    .store
+                    .run(&user, &run)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.state == "queued");
+                if !still_queued {
+                    continue;
+                }
+                // Defense-in-depth: re-check tick guard immediately before spawning.
+                if svc.is_tick_run(&user, &run) {
+                    let now = crate::identity::now_ms();
+                    let _ = svc
+                        .store
+                        .finish(&user, &run, "cancelled", Some("restart"), now);
+                    continue;
+                }
+                eprintln!("[agents] queued run {run} resumes after the restart");
+                svc.audit(
+                    &user,
+                    Some(&run),
+                    "system",
+                    "run.resume",
+                    "ok",
+                    Some("restart"),
+                );
+                let handle =
+                    svc.spawn_with_run_lock(user.clone(), run.clone(), RunLock::HeldByCaller);
+                if let Err(err) = handle.await {
+                    eprintln!("[agents] resumed run {run} panicked: {err}");
+                    if let Ok(mut c) = svc.cancels.lock() {
+                        c.remove(&run);
+                    }
+                    let now = crate::identity::now_ms();
+                    let _ = svc.store.finish(&user, &run, "failed", Some("panic"), now);
+                    svc.finalize_tick_outcome(&user, &run, false, now);
+                }
+            }
+        });
     }
 
     /// A chat turn (or a Diary exchange) arrived: a run in flight steps aside now.
@@ -2515,6 +2619,19 @@ impl Service {
     }
 
     fn spawn_with(self: &Arc<Self>, user: String, run: String, lock: Option<std::fs::File>) {
+        let run_lock = match lock {
+            Some(file) => RunLock::Owned(file),
+            None => RunLock::Acquire,
+        };
+        drop(self.spawn_with_run_lock(user, run, run_lock));
+    }
+
+    fn spawn_with_run_lock(
+        self: &Arc<Self>,
+        user: String,
+        run: String,
+        lock: RunLock,
+    ) -> tokio::task::JoinHandle<()> {
         let (tx, rx) = watch::channel(false);
         if let Ok(mut c) = self.cancels.lock() {
             c.insert(run.clone(), tx);
@@ -2601,11 +2718,12 @@ impl Service {
             if let Ok(mut c) = svc.cancels.lock() {
                 c.remove(&run);
             }
+            drop(lock);
         };
         if let Some(src) = src_opt {
-            crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut);
+            crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut)
         } else {
-            crate::egress::spawn_in_context(fut);
+            crate::egress::spawn_in_context(fut)
         }
     }
 
@@ -3787,11 +3905,14 @@ impl Service {
         user: &str,
         run: &str,
         mut cancel: watch::Receiver<bool>,
-        lock: &mut Option<std::fs::File>,
+        lock: &mut RunLock,
     ) -> Result<(), Stop> {
-        // The lock taken when the run was created, else (a run started by `spawn` alone) taken now.
-        if lock.is_none() {
-            *lock = self.lock_file(Duration::ZERO)?;
+        // The lock taken when the run was created (or held continuously by `resume_waiting`),
+        // else (a run started by `spawn` alone) taken now.
+        if matches!(lock, RunLock::Acquire) {
+            if let Some(file) = self.lock_file(Duration::ZERO)? {
+                *lock = RunLock::Owned(file);
+            }
         }
         // 1. budgets
         self.step(user, run, "step.started", "budgets", None);

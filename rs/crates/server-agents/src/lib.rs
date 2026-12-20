@@ -557,27 +557,29 @@ impl Store {
             .map(|(n, _)| n)
     }
 
-    /// Restart recovery that keeps a waiting task: like [`Store::recover`], except that the newest run still
-    /// `queued` that never started (no start time, no tool activity: it changed nothing anywhere) and is
-    /// younger than [`STALE_RESUME_MAX_AGE_MS`] stays queued and is returned, so the caller runs it. Without
-    /// this a task queued behind a model that was down is lost the moment the server restarts. Older waiting
-    /// runs (for example after restoring an old backup, #3907) are interrupted with reason
-    /// [`STALE_BACKUP_REASON`] instead of auto-resuming. Every other unfinished run is interrupted as before.
+    /// Restart recovery that keeps waiting tasks: like [`Store::recover`], except that every non-`rhythm_tick`
+    /// run still `queued` that never started (no start time, no tool activity: it changed nothing anywhere)
+    /// and is younger than [`STALE_RESUME_MAX_AGE_MS`] stays queued and is returned in FIFO order
+    /// (`created_at ASC, id ASC`), so the caller runs them sequentially across users (#3901). Without
+    /// this a task queued behind a model that was down (or a second user's queued task) is lost the moment
+    /// the server restarts. Older waiting runs (for example after restoring an old backup, #3907) are
+    /// interrupted with reason [`STALE_BACKUP_REASON`] instead of auto-resuming. Every other unfinished run
+    /// is interrupted as before.
     ///
-    /// The kept run keeps its trigger. A `manual` one may therefore warm a chat model up after the
+    /// Each kept run keeps its trigger. A `manual` one may therefore warm a chat model up after the
     /// restart with nobody watching: the account asked for that run, the load still needs the right
     /// to press Load, and it never loads while a chat model is loaded or loading or a chat is busy.
-    pub fn recover_resuming(&self, now: i64) -> Result<(usize, Option<(String, String)>)> {
+    pub fn recover_resuming(&self, now: i64) -> Result<(usize, Vec<(String, String)>)> {
         self.recover_resuming_with_max_age(now, STALE_RESUME_MAX_AGE_MS)
     }
 
     /// Like [`Store::recover_resuming`], with an explicit maximum age in milliseconds for
-    /// auto-resuming a queued, never-started run (#3907).
+    /// auto-resuming queued, never-started runs (#3907, #3901).
     pub fn recover_resuming_with_max_age(
         &self,
         now: i64,
         max_age_ms: i64,
-    ) -> Result<(usize, Option<(String, String)>)> {
+    ) -> Result<(usize, Vec<(String, String)>)> {
         self.recover_inner(now, true, max_age_ms)
     }
 
@@ -586,7 +588,7 @@ impl Store {
         now: i64,
         resume: bool,
         max_age_ms: i64,
-    ) -> Result<(usize, Option<(String, String)>)> {
+    ) -> Result<(usize, Vec<(String, String)>)> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // An unfinished run whose channel is gone is cancelled, never kept or resumed.
@@ -636,11 +638,13 @@ impl Store {
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut count = orphaned;
-            // The one run that keeps waiting: the newest non-rhythm_tick queued run that never
-            // started, did nothing, and is younger than `max_age_ms` (#3907). `rhythm_tick` rows
-            // (pre-CAS staged or post-CAS queued) are NEVER kept or resumed across a restart (R8-1).
-            let kept: Option<(String, String)> = if resume {
-                active
+            // Keep every non-rhythm_tick queued run that never started, did nothing, and is younger
+            // than `max_age_ms` (#3907, #3901), ordered FIFO by `(created_at, id)` so queued runs
+            // across users resume sequentially without interrupting a second user's task.
+            // `rhythm_tick` rows (pre-CAS staged or post-CAS queued) are NEVER kept or resumed
+            // across a restart (R8-1).
+            let kept: Vec<(String, String)> = if resume {
+                let mut eligible: Vec<(i64, &str, &str)> = active
                     .iter()
                     .filter(|(_, _, had_tool, waiting, created, trig)| {
                         *waiting
@@ -648,15 +652,25 @@ impl Store {
                             && trig != "rhythm_tick"
                             && !is_stale_for_resume(*created, now, max_age_ms)
                     })
-                    .max_by_key(|(_, _, _, _, created, _)| *created)
-                    .map(|(id, user, _, _, _, _)| (user.clone(), id.clone()))
+                    .map(|(id, user, _, _, created, _)| (*created, id.as_str(), user.as_str()))
+                    .collect();
+                eligible.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+                eligible
+                    .into_iter()
+                    .map(|(_, id, user)| (user.to_owned(), id.to_owned()))
+                    .collect()
             } else {
-                None
+                Vec::new()
             };
-            for (id, user, had_tool, waiting, created, trig) in active {
-                if kept.as_ref().is_some_and(|(u, i)| *u == user && *i == id) {
+            let kept_set: std::collections::HashSet<(&str, &str)> = kept
+                .iter()
+                .map(|(u, i)| (u.as_str(), i.as_str()))
+                .collect();
+            for (id, user, had_tool, waiting, created, trig) in &active {
+                if kept_set.contains(&(user.as_str(), id.as_str())) {
                     continue;
                 }
+                let (had_tool, waiting, created) = (*had_tool, *waiting, *created);
                 let stale_waiting = resume
                     && waiting
                     && !had_tool
@@ -689,7 +703,7 @@ impl Store {
                     params![now, reason, id, user, next_state],
                 )?;
                 if changed > 0 {
-                    expire_run_approvals_in(&tx, &user, &id)?;
+                    expire_run_approvals_in(&tx, user, id)?;
                     tx.execute(
                         "INSERT INTO audit(user_id,at,run_id,actor,action,target,outcome,detail_code) \
                          VALUES(?1,?2,?3,'system','reconcile',NULL,'held',?4)",
