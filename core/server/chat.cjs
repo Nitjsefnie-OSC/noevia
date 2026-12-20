@@ -1089,7 +1089,7 @@ function createChatHandler({
     // #778 routing modes: only Auto chats, only with the flag on and a mode chosen. A cloud route
     // marks the provider external, so every existing hard ban (provider-egress.cjs) applies to it.
         let routeTarget = null;
-    if (wantsAuto && routingModes && routingModes.enabled() === true) {
+    if (wantsAuto && !chatGone && routingModes && routingModes.enabled() === true) {
       const rm = require('./routing-modes.cjs');
       const settings = routingModes.settings(project);
       if (settings && settings.mode) {

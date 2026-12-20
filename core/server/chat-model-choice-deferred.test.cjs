@@ -51,7 +51,7 @@ test('a relayed Cowork start with the header never takes the choice path, and th
   assert.deepEqual(choice.fromTurn({ routing: 'manual', model: 'synthetic-chat-model' }, turn.relayedChoice(cowork)), choice.INHERIT);
 });
 
-async function send(t, { project, body, req = relayed(), roles = null, ledger = false, catalogue = CATALOGUE, classify = async () => 'fast' }) {
+async function send(t, { project, body, req = relayed(), roles = null, ledger = false, catalogue = CATALOGUE, classify = async () => 'fast', routingModes = null }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-chat-choice-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   if (ledger) {
     // A skills ledger on file: the turn the front's native prepare defers as `skills-ledger`.
@@ -63,7 +63,7 @@ async function send(t, { project, body, req = relayed(), roles = null, ledger = 
   const res = new EventEmitter(); res.writeHead = () => {}; res.write = (c) => { replies.push({ sse: String(c) }); }; res.end = () => { res.emit('finish'); };
   const rows = { default: { id: 'default', label: 'Local', baseUrl: 'http://fixture.invalid' }, 'cloud-a': { id: 'cloud-a', label: 'Synthetic Cloud', baseUrl: 'https://cloud.invalid', external: true } };
   const { handleChat } = createChatHandler({
-    modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [] } }) },
+    modelManager: { enabled: true, health: async () => ({ ok: true, body: { all_models_loaded: [] } }) }, routingModes,
     reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {}, diaryEnabled: () => false },
     crypto: require('node:crypto'), path, fs, fetch, HISTORY_CAP: 20, DEFAULT_PROVIDER_ID: 'default', createToolExchange,
     currentWorkspace: () => ({ userId: 'synthetic-user', dir, assetDir: () => '/synthetic-only' }),
@@ -86,7 +86,7 @@ async function send(t, { project, body, req = relayed(), roles = null, ledger = 
   const refusal = replies.find((r) => r.status === 400 || r.status === 409);
   const meta = replies.map((r) => r.sse || '').join('').match(/"type":"meta"[^}]*"model":"([^"]+)"/) || replies.map((r) => r.sse || '').join('').match(/"model":"([^"]+)"[^}]*"type":"meta"/);
   const sentModels = upstream.map((u) => { try { return JSON.parse(u.body).model; } catch { return undefined; } }).filter(Boolean);
-  return { refusal, model: meta ? meta[1] : null, sentModels, replies };
+  return { refusal, model: meta ? meta[1] : null, sentModels, upstreamUrls: upstream.map((u) => u.url), replies };
 }
 
 const MANUAL = { id: 'fixture-project', routing: 'manual', model: 'synthetic-project-model' };
@@ -340,5 +340,54 @@ test('a project whose own manual chat model is gone, failed or missing-file fall
     assert.equal(off.refusal, undefined, `${model}: ${JSON.stringify(off.refusal)}`);
     assert.equal(off.model, model, model);
     assert.equal(metaOf(off).fallbacks, undefined, model);
+  }
+});
+
+test('a broken local project manual model stays local under cloud and hybrid routing modes (#3557, #3556)', async (t) => {
+  const catalogue = [
+    ...CATALOGUE,
+    { name: 'synthetic-failed', failed: true },
+    { name: 'synthetic-nofile', missingFile: true, failed: true },
+  ];
+  const makeRoutingModes = (mode) => ({
+    enabled: () => true,
+    settings: () => ({ mode, whenSensitive: 'local', cloud: { providerId: 'cloud-a', fast: 'cloud-fast', smart: 'cloud-smart' } }),
+    sensitivity: async () => ({ sensitive: false, reason: 'ok' }),
+    log() {},
+    setChatFlags() {},
+  });
+
+  // Sanity check: an Auto project under cloud mode DOES route to cloud (proving the mock exercises cloud routing).
+  const autoCloud = await send(t, {
+    project: { id: 'fixture-project', routing: 'auto' },
+    roles: ROLES,
+    catalogue,
+    routingModes: makeRoutingModes('cloud'),
+    body: {},
+  });
+  assert.equal(autoCloud.refusal, undefined, JSON.stringify(autoCloud.refusal));
+  assert.equal(autoCloud.model, 'cloud-fast');
+  assert.equal(metaOf(autoCloud).routing?.route, 'cloud');
+
+  // With a broken local manual project model, both cloud and hybrid modes stay on local Auto and never touch cloud.invalid.
+  for (const mode of ['cloud', 'hybrid']) {
+    for (const [model, why] of [
+      ['synthetic-gone-model', 'model_gone'],
+      ['synthetic-failed', 'load_failed'],
+      ['synthetic-nofile', 'model_gone'],
+    ]) {
+      const r = await send(t, {
+        project: { id: 'fixture-project', routing: 'manual', model },
+        roles: ROLES,
+        catalogue,
+        routingModes: makeRoutingModes(mode),
+        body: {},
+      });
+      assert.equal(r.refusal, undefined, `${mode}/${model}: ${JSON.stringify(r.refusal)}`);
+      assert.equal(r.model, 'synthetic-fast', `${mode}/${model}`);
+      assert.equal(metaOf(r).routing, undefined, `${mode}/${model}: must not enter cloud/hybrid routing modes`);
+      assert.ok(!r.upstreamUrls.some((u) => u.includes('cloud.invalid')), `${mode}/${model}: ${r.upstreamUrls.join()}`);
+      assert.deepEqual(metaOf(r).fallbacks, [{ role: 'chat', was: model, now: 'synthetic-fast', why }], `${mode}/${model}`);
+    }
   }
 });

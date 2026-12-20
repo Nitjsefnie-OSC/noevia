@@ -6184,6 +6184,25 @@ async fn project_manual_model_gone_failed_or_missing_file_falls_back_to_auto_wit
         "{sse}"
     );
 
+    // N3: when Auto is unset and the loaded model equals the failed project model (`was == model`),
+    // the `was != model` filter omits a self-referential `{role:"chat", was:"broken", now:"broken"}` note.
+    if let Some(prev) = on.app.config.maint.last_loaded() {
+        on.app.config.maint.clear_last_loaded(&prev);
+    }
+    assert!(on.app.config.maint.adopt_last_loaded("broken"));
+    write_projects(&on.user_dir, "manual", "broken");
+    let (st, sse) = per_chat_turn(&on, Some("pm"), "").await;
+    assert_eq!(st, 200, "{sse}");
+    let m = meta_of(&sse);
+    assert_eq!(m["model"], "broken", "{sse}");
+    assert!(m.get("fallbacks").is_none(), "{sse}");
+    assert!(
+        m.get("routingDecision")
+            .and_then(|d| d.get("fallbacks"))
+            .is_none(),
+        "{sse}"
+    );
+
     // Flag OFF: unchanged — meta.model stays the broken model with no fallback note.
     let (loader_off, _hits_off) = mock_loader(&["good", "broken"], 0).await;
     let url_off = format!("http://{loader_off}");
