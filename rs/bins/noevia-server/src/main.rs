@@ -748,7 +748,11 @@ async fn server_main(
         _ = drained => ExitCode::SUCCESS,
     };
     let _ = worker_stop.send(true);
-    let _ = turn_log.flush_timeout(Duration::from_secs(1));
+    let _ = tokio::time::timeout(
+        Duration::from_millis(250),
+        tokio::task::spawn_blocking(move || turn_log.flush_timeout(Duration::from_millis(250))),
+    )
+    .await;
     if let Some(mut watch) = budget_watch {
         if tokio::time::timeout(Duration::from_secs(2), &mut watch)
             .await

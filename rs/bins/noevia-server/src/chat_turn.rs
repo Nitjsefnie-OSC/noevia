@@ -328,24 +328,22 @@ async fn turn(
     // Per-chat model choice (`perChatModel`, chat_model.rs): a turn's `routing` / `model` are checked
     // here, before any path answers, so an invalid one is a 400 whoever would have prepared the turn.
     // Off, the fields are not read at all.
-    let initial_model = if target == TURN_PATH && app.config.per_chat_model {
-        match chat_model::from_bytes(&bytes) {
-            Ok(chat_model::Choice::Manual(m)) => Some(m),
-            Ok(_) => None,
-            Err(chat_model::Invalid) => return chat_model::invalid_response(),
+    if target == TURN_PATH && app.config.per_chat_model {
+        if let Err(chat_model::Invalid) = chat_model::from_bytes(&bytes) {
+            return chat_model::invalid_response();
         }
-    } else {
-        None
-    };
+    }
     let turn_lane = if target == chat_edge::COWORK_PATH {
         crate::turn_log::TurnLane::Cowork
     } else {
         crate::turn_log::TurnLane::Chat
     };
+    // Never seed `model` from unvalidated client request fields; wait for the resolved
+    // server/upstream event (`meta` / `telemetry` / `usage` / `done`).
     let turn_guard = app.turn_log.start(
         turn_lane,
         crate::turn_log::PromptBucket::from_request_bytes(bytes.len()),
-        initial_model,
+        None,
     );
     // Track R7 leftover (council p1, noevia#2671): with core saying the front owns Code, the Cowork
     // start is the front's own Code service's (code_routes.rs `cowork`); otherwise it goes to Core,

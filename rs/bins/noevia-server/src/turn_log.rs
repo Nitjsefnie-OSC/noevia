@@ -152,7 +152,12 @@ pub struct TurnRecord {
 /// never enter the durable log.
 #[must_use]
 pub fn sanitize_model(raw: &str) -> Option<String> {
-    if raw.is_empty() || raw.len() > MAX_MODEL_LEN {
+    if raw.is_empty()
+        || raw.len() > MAX_MODEL_LEN
+        || raw.contains("://")
+        || raw.starts_with('/')
+        || raw.split('/').any(|seg| seg == "..")
+    {
         return None;
     }
     let allowed = raw
@@ -288,15 +293,37 @@ impl TurnLog {
     }
 
     /// Waits up to `timeout` for all previously enqueued records to be written.
+    /// Strictly bounded even when the writer queue is full and the writer thread is stalled.
     pub fn flush_timeout(&self, timeout: Duration) -> bool {
         let Some(tx) = self.tx.as_ref() else {
             return true;
         };
+        let deadline = Instant::now() + timeout;
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if tx.send(Msg::Flush(ack_tx)).is_err() {
-            return false;
+        let mut msg = Some(Msg::Flush(ack_tx));
+        loop {
+            let Some(current) = msg.take() else {
+                return false;
+            };
+            match tx.try_send(current) {
+                Ok(()) => break,
+                Err(mpsc::TrySendError::Disconnected(_)) => return false,
+                Err(mpsc::TrySendError::Full(returned)) => {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        return false;
+                    };
+                    if remaining.is_zero() {
+                        return false;
+                    }
+                    msg = Some(returned);
+                    std::thread::sleep(remaining.min(Duration::from_millis(2)));
+                }
+            }
         }
-        ack_rx.recv_timeout(timeout).is_ok()
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        ack_rx.recv_timeout(remaining).is_ok()
     }
 }
 
@@ -462,92 +489,115 @@ impl Writer {
             return Err(());
         }
 
-        let dir_meta = std::fs::symlink_metadata(&self.dir).map_err(|_| ())?;
-        if !dir_meta.is_dir() {
-            return Err(());
-        }
-
-        let active = self.dir.join(FILE_NAME);
-        let active_len = match std::fs::symlink_metadata(&active) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    return Err(());
-                }
-                meta.len()
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(_) => return Err(()),
-        };
+        let dirfd = open_dir_nofollow(&self.dir)?;
+        let mut file = open_active_0600(&dirfd)?;
+        let active_len = verify_and_tighten_0600(&file)?;
 
         if active_len > 0 && active_len.saturating_add(line_len) > self.max_file_bytes {
-            self.rotate(&active)?;
-        }
-
-        let mut file = open_append_0600(&active).map_err(|_| ())?;
-        let meta = file.metadata().map_err(|_| ())?;
-        if !meta.is_file() {
-            return Err(());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if meta.permissions().mode() & 0o077 != 0 {
-                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            // Active file is already verified regular and tightened to exact 0600 before rotation.
+            drop(file);
+            self.rotate(&dirfd)?;
+            file = open_active_0600(&dirfd)?;
+            let post_len = verify_and_tighten_0600(&file)?;
+            if post_len.saturating_add(line_len) > self.max_file_bytes {
+                return Err(());
             }
         }
+
         file.write_all(&line).map_err(|_| ())?;
         file.flush().map_err(|_| ())?;
         Ok(())
     }
 
-    fn rotated_path(&self, index: usize) -> PathBuf {
-        self.dir.join(format!("{FILE_NAME}.{index}"))
+    fn rotated_name(index: usize) -> String {
+        format!("{FILE_NAME}.{index}")
     }
 
-    fn rotate(&self, active: &Path) -> Result<(), ()> {
+    fn rotate(&self, dirfd: &rustix::fd::OwnedFd) -> Result<(), ()> {
+        use rustix::fs::{renameat, unlinkat, AtFlags};
+        use rustix::io::Errno;
+
+        verify_regular_or_missing(dirfd, FILE_NAME)?;
         if self.max_files <= 1 {
-            match std::fs::remove_file(active) {
-                Ok(()) => return Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(_) => return Err(()),
-            }
+            return match unlinkat(dirfd, FILE_NAME, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => Ok(()),
+                Err(_) => Err(()),
+            };
         }
-        let oldest = self.rotated_path(self.max_files - 1);
-        match std::fs::remove_file(&oldest) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+
+        for i in 1..self.max_files {
+            verify_regular_or_missing(dirfd, &Self::rotated_name(i))?;
+        }
+
+        let oldest = Self::rotated_name(self.max_files - 1);
+        match unlinkat(dirfd, oldest.as_str(), AtFlags::empty()) {
+            Ok(()) | Err(Errno::NOENT) => {}
             Err(_) => return Err(()),
         }
         for i in (1..self.max_files - 1).rev() {
-            let from = self.rotated_path(i);
-            let to = self.rotated_path(i + 1);
-            match std::fs::rename(&from, &to) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            let from = Self::rotated_name(i);
+            let to = Self::rotated_name(i + 1);
+            match renameat(dirfd, from.as_str(), dirfd, to.as_str()) {
+                Ok(()) | Err(Errno::NOENT) => {}
                 Err(_) => return Err(()),
             }
         }
-        match std::fs::rename(active, self.rotated_path(1)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        let first = Self::rotated_name(1);
+        match renameat(dirfd, FILE_NAME, dirfd, first.as_str()) {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
             Err(_) => Err(()),
         }
     }
 }
 
-fn open_append_0600(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-        #[allow(clippy::cast_possible_wrap)]
-        opts.custom_flags(
-            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
-        );
+fn open_dir_nofollow(dir: &Path) -> Result<rustix::fd::OwnedFd, ()> {
+    use rustix::fs::{open, Mode, OFlags};
+    open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| ())
+}
+
+fn open_active_0600(dirfd: &rustix::fd::OwnedFd) -> Result<std::fs::File, ()> {
+    use rustix::fs::{openat, Mode, OFlags};
+    let fd = openat(
+        dirfd,
+        FILE_NAME,
+        OFlags::WRONLY
+            | OFlags::CREATE
+            | OFlags::APPEND
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|_| ())?;
+    Ok(std::fs::File::from(fd))
+}
+
+fn verify_and_tighten_0600(file: &std::fs::File) -> Result<u64, ()> {
+    use rustix::fs::{fchmod, fstat, FileType, Mode};
+    let st = fstat(file).map_err(|_| ())?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return Err(());
     }
-    opts.open(path)
+    if (st.st_mode & 0o7777) != 0o600 {
+        // Fail closed if permissions cannot be tightened to strict 0600.
+        fchmod(file, Mode::from_raw_mode(0o600)).map_err(|_| ())?;
+    }
+    u64::try_from(st.st_size).map_err(|_| ())
+}
+
+fn verify_regular_or_missing(dirfd: &rustix::fd::OwnedFd, name: &str) -> Result<(), ()> {
+    use rustix::fs::{statat, AtFlags, FileType};
+    match statat(dirfd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => Ok(()),
+        Ok(_) => Err(()),
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(_) => Err(()),
+    }
 }
 
 #[cfg(test)]
@@ -609,6 +659,11 @@ mod tests {
         assert_eq!(sanitize_model("user@example.com"), None);
         assert_eq!(sanitize_model("model\n{\"evil\":1}"), None);
         assert_eq!(sanitize_model("model?token=secret"), None);
+        assert_eq!(sanitize_model("https://example.com/secret"), None);
+        assert_eq!(sanitize_model("http://internal.host/m"), None);
+        assert_eq!(sanitize_model("file:///etc/passwd"), None);
+        assert_eq!(sanitize_model("/absolute/path/model"), None);
+        assert_eq!(sanitize_model("org/../secret"), None);
         assert_eq!(sanitize_model(&"a".repeat(MAX_MODEL_LEN + 1)), None);
     }
 
@@ -898,8 +953,106 @@ mod tests {
                 .finish(TurnOutcome::Ok);
             assert!(log.flush_timeout(Duration::from_secs(2)));
 
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn flush_timeout_returns_false_promptly_when_queue_is_full() {
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let log = Arc::new(TurnLog {
+            tx: Some(tx),
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::new(AtomicU64::new(0)),
+        });
+        log.start(TurnLane::Chat, PromptBucket::Under2k, None)
+            .finish(TurnOutcome::Ok);
+
+        let started = Instant::now();
+        let flushed = log.flush_timeout(Duration::from_millis(50));
+        assert!(
+            !flushed,
+            "flush_timeout must report false when queue stays full"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "flush_timeout blocked too long: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn loose_mode_active_file_is_tightened_to_0600_before_rotation() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = tempfile::tempdir().unwrap();
+            let active = dir.path().join(FILE_NAME);
+            // Seed with a loose 0o750 file larger than cap so the very next write rotates it.
+            std::fs::write(&active, vec![b'x'; 256]).unwrap();
+            std::fs::set_permissions(&active, std::fs::Permissions::from_mode(0o750)).unwrap();
+
+            let log = TurnLog::with_limits(Some(dir.path().to_path_buf()), 256, 5, 8);
+            log.start(TurnLane::Chat, PromptBucket::Under2k, Some("m".to_owned()))
+                .finish(TurnOutcome::Ok);
+            assert!(log.flush_timeout(Duration::from_secs(2)));
+
+            let rotated = dir.path().join(format!("{FILE_NAME}.1"));
+            assert!(rotated.exists(), "expected active file to rotate to .1");
+            assert_eq!(
+                std::fs::metadata(&rotated).unwrap().permissions().mode() & 0o7777,
+                0o600,
+                "rotated file must be tightened to exact 0600 before rename"
+            );
+            assert_eq!(
+                std::fs::metadata(&active).unwrap().permissions().mode() & 0o7777,
+                0o600,
+                "new active file must be exact 0600"
+            );
+        }
+    }
+
+    #[test]
+    fn symlink_at_rotated_slot_blocks_rotation_without_touching_canary() {
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let active = dir.path().join(FILE_NAME);
+            let canary = dir.path().join("canary");
+            std::fs::write(&active, vec![b'a'; 256]).unwrap();
+            std::fs::write(&canary, b"keep-me").unwrap();
+            std::os::unix::fs::symlink(&canary, dir.path().join(format!("{FILE_NAME}.1"))).unwrap();
+
+            let log = TurnLog::with_limits(Some(dir.path().to_path_buf()), 256, 5, 8);
+            log.start(TurnLane::Chat, PromptBucket::Under2k, Some("m".to_owned()))
+                .finish(TurnOutcome::Ok);
+            assert!(log.flush_timeout(Duration::from_secs(2)));
+
+            assert_eq!(std::fs::read_to_string(&canary).unwrap(), "keep-me");
+            assert!(
+                !dir.path().join(format!("{FILE_NAME}.2")).exists(),
+                "symlink at .1 must not be rotated into .2"
+            );
+            assert_eq!(
+                std::fs::metadata(&active).unwrap().len(),
+                256,
+                "active file must not exceed cap when rotation is refused"
+            );
+        }
+    }
+
+    #[test]
+    #[allow(clippy::panic)]
+    fn panic_unwind_releases_in_flight_concurrency() {
+        let log = TurnLog::new(None);
+        let guard = log.start(TurnLane::Chat, PromptBucket::Under2k, None);
+        assert_eq!(log.in_flight(), 1);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = guard;
+            panic!("synthetic unwind");
+        }));
+        assert!(res.is_err());
+        assert_eq!(log.in_flight(), 0);
     }
 }
