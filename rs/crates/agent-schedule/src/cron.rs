@@ -6,12 +6,16 @@
 //! as Sunday). When both day-of-month and day-of-week are restricted a day matches if either does (the
 //! usual cron rule).
 //!
-//! A rule may fire at most [`MAX_PER_DAY`] times a day and must be able to fire at all (not `31 February`).
+//! A rule may fire at most [`MAX_PER_DAY`] times a day, with at least [`MIN_GAP_MINUTES`] minutes between
+//! consecutive runs, and must be able to fire at all (not `31 February`).
 
 use std::fmt;
 
 /// The most times one rule may fire in a day (hourly is the finest the owner's "automatic" scheduling needs).
 pub const MAX_PER_DAY: usize = 24;
+
+/// Minimum minutes required between any two consecutive scheduled runs of a single rule.
+pub const MIN_GAP_MINUTES: usize = 60;
 
 /// Why a rule was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +28,8 @@ pub enum RuleError {
     Range { name: &'static str, value: u32 },
     /// More than [`MAX_PER_DAY`] times a day.
     TooFrequent { per_day: usize },
+    /// Two consecutive runs are less than [`MIN_GAP_MINUTES`] minutes apart.
+    GapTooShort { gap_minutes: usize },
     /// The day and month never coincide (31 February).
     Never,
 }
@@ -43,8 +49,19 @@ impl fmt::Display for RuleError {
             }
             RuleError::TooFrequent { per_day } => write!(
                 f,
-                "that would run {per_day} times a day; the most is {MAX_PER_DAY}"
+                "that would run {per_day} times a day; the most is {MAX_PER_DAY} (for example \"0 * * * *\" for once an hour, or \"0 8 * * *\" for once a day)"
             ),
+            RuleError::GapTooShort { gap_minutes } => {
+                let unit = if *gap_minutes == 1 {
+                    "minute"
+                } else {
+                    "minutes"
+                };
+                write!(
+                    f,
+                    "runs would be only {gap_minutes} {unit} apart; leave at least {MIN_GAP_MINUTES} minutes between runs (for example \"0 * * * *\" for once an hour, or \"0 8 * * *\" for once a day)"
+                )
+            }
             RuleError::Never => write!(f, "that day and month never happen together"),
         }
     }
@@ -245,6 +262,11 @@ impl Cron {
         if per_day > MAX_PER_DAY {
             return Err(RuleError::TooFrequent { per_day });
         }
+        if let Some(gap_minutes) = min_gap_minutes(&minutes, &hours) {
+            if gap_minutes < MIN_GAP_MINUTES {
+                return Err(RuleError::GapTooShort { gap_minutes });
+            }
+        }
         // With a restricted day-of-month and no weekday restriction the day must exist in one of the months.
         if !dom_lead && dow_lead {
             let any = months
@@ -338,5 +360,72 @@ impl Cron {
             }
         }
         out
+    }
+}
+
+/// Minimum gap (in minutes) between consecutive `(hour, minute)` run times, including wrap-around across midnight.
+fn min_gap_minutes(minutes: &[u8], hours: &[u8]) -> Option<usize> {
+    let count = minutes.len().checked_mul(hours.len())?;
+    if count < 2 {
+        return None;
+    }
+    let mut times = Vec::with_capacity(count);
+    for &h in hours {
+        for &m in minutes {
+            times.push(usize::from(h) * 60 + usize::from(m));
+        }
+    }
+    // `hours` and `minutes` are sorted ascending and deduplicated, so `times` is strictly increasing.
+    let mut min_gap = usize::MAX;
+    for pair in times.windows(2) {
+        if let [a, b] = *pair {
+            min_gap = min_gap.min(b - a);
+        }
+    }
+    if let (Some(&first), Some(&last)) = (times.first(), times.last()) {
+        // Guard midnight wrap-around as well (e.g. 23:45 followed by 00:15 is 30 minutes).
+        let wrap_gap = (24 * 60 - last) + first;
+        min_gap = min_gap.min(wrap_gap);
+    }
+    Some(min_gap)
+}
+
+/// Counts how many times per matching day a syntactically valid cron expression fires,
+/// without applying frequency or minimum-gap limits (used to account for legacy stored rules).
+pub fn count_per_day(text: &str) -> Option<usize> {
+    let parts: Vec<&str> = text.split_whitespace().collect();
+    if parts.len() != 5 {
+        return None;
+    }
+    let (minutes, _, _) = field(&MINUTE, parts.first()?).ok()?;
+    let (hours, _, _) = field(&HOUR, parts.get(1)?).ok()?;
+    Some(minutes.len().saturating_mul(hours.len()))
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::min_gap_minutes;
+
+    #[test]
+    fn min_gap_handles_intra_day_and_midnight_wrap() {
+        assert_eq!(min_gap_minutes(&[0], &[8]), None);
+        assert_eq!(
+            min_gap_minutes(&[0], &(0..=23).collect::<Vec<_>>()),
+            Some(60)
+        );
+        assert_eq!(
+            min_gap_minutes(&[30], &(0..=23).collect::<Vec<_>>()),
+            Some(60)
+        );
+        assert_eq!(min_gap_minutes(&[0, 30], &[8]), Some(30));
+        assert_eq!(
+            min_gap_minutes(&(0..=23).collect::<Vec<_>>(), &[8]),
+            Some(1)
+        );
+        // Wrap-around across midnight: 23:45 -> 00:15 is 30 minutes.
+        assert_eq!(min_gap_minutes(&[15, 45], &[0, 23]), Some(30));
+        // Exact 60-minute wrap-around across midnight: 23:00 -> 00:00 is 60 minutes.
+        assert_eq!(min_gap_minutes(&[0], &[0, 23]), Some(60));
+        assert_eq!(min_gap_minutes(&[30], &[0, 23]), Some(60));
     }
 }

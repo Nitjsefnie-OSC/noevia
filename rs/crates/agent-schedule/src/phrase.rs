@@ -11,7 +11,7 @@
 //! What is left of the phrase after the schedule words is the task ("remind me to water the plants"); a task that
 //! only asks for the daily brief ("brief me") is [`Kind::Brief`].
 
-use crate::cron::{Cron, RuleError, MAX_PER_DAY};
+use crate::cron::{Cron, RuleError, MAX_PER_DAY, MIN_GAP_MINUTES};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -51,6 +51,10 @@ pub enum PhraseError {
     TooFrequent {
         per_day: usize,
     },
+    /// Two consecutive runs are less than [`MIN_GAP_MINUTES`] minutes apart.
+    GapTooShort {
+        gap_minutes: usize,
+    },
     /// Nothing in it reads as a schedule.
     Unparsed,
 }
@@ -62,7 +66,7 @@ impl PhraseError {
             PhraseError::TooLong => "too_long",
             PhraseError::Ambiguous { .. } => "ambiguous",
             PhraseError::Unsupported { .. } => "unsupported",
-            PhraseError::TooFrequent { .. } => "too_frequent",
+            PhraseError::TooFrequent { .. } | PhraseError::GapTooShort { .. } => "too_frequent",
             PhraseError::Unparsed => "unparsed",
         }
     }
@@ -76,6 +80,16 @@ impl PhraseError {
             PhraseError::TooFrequent { per_day } => format!(
                 "That would run {per_day} times a day; the most a schedule may run is {MAX_PER_DAY}."
             ),
+            PhraseError::GapTooShort { gap_minutes } => {
+                let unit = if *gap_minutes == 1 {
+                    "minute"
+                } else {
+                    "minutes"
+                };
+                format!(
+                    "That would run only {gap_minutes} {unit} apart; leave at least {MIN_GAP_MINUTES} minutes between runs."
+                )
+            }
             PhraseError::Unparsed => {
                 "I could not find a schedule in that. Try \"every weekday at 8\" or \"every Monday at 9:30\".".to_owned()
             }
@@ -85,6 +99,11 @@ impl PhraseError {
     pub fn suggestions(&self) -> Vec<String> {
         match self {
             PhraseError::Ambiguous { suggestions, .. } => suggestions.clone(),
+            PhraseError::TooFrequent { .. } | PhraseError::GapTooShort { .. } => vec![
+                "every hour".to_owned(),
+                "every 2 hours".to_owned(),
+                "every day at 8am".to_owned(),
+            ],
             _ => Vec::new(),
         }
     }
@@ -585,6 +604,7 @@ fn looks_like_cron(text: &str) -> bool {
 fn rule_error(e: RuleError) -> PhraseError {
     match e {
         RuleError::TooFrequent { per_day } => PhraseError::TooFrequent { per_day },
+        RuleError::GapTooShort { gap_minutes } => PhraseError::GapTooShort { gap_minutes },
         other => PhraseError::Unsupported {
             reason: format!("That rule cannot be used: {other}."),
         },
@@ -684,7 +704,14 @@ pub fn parse_phrase(text: &str) -> Result<Parsed, PhraseError> {
                     p.bytes()
                         .all(|b| b.is_ascii_digit() || matches!(b, b'*' | b'/' | b',' | b'-'))
                 });
-                if numeric {
+                if numeric
+                    || matches!(
+                        e,
+                        RuleError::TooFrequent { .. }
+                            | RuleError::GapTooShort { .. }
+                            | RuleError::Never
+                    )
+                {
                     return Err(rule_error(e));
                 }
             }

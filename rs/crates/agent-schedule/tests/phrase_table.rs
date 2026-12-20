@@ -142,12 +142,7 @@ const OK: &[(&str, &str, Kind, Option<&str>)] = &[
     ),
     // A bare rule passes through.
     ("0 8 * * 1-5", "0 8 * * 1-5", Kind::Task, None),
-    (
-        "*/30 9-17 * * mon-fri",
-        "*/30 9-17 * * mon-fri",
-        Kind::Task,
-        None,
-    ),
+    ("0 9-17 * * mon-fri", "0 9-17 * * mon-fri", Kind::Task, None),
 ];
 
 #[test]
@@ -273,4 +268,24 @@ fn task_words_are_left_alone() {
     let p = parse_phrase("every day at 9 check the top 10 stories").unwrap();
     assert_eq!(p.rule.as_str(), "0 9 * * *");
     assert_eq!(p.task.as_deref(), Some("check the top 10 stories"));
+}
+
+#[test]
+fn burst_and_short_gap_rules_are_refused_with_suggestions() {
+    for phrase in [
+        "0-23 8 * * *",
+        "0,30 8 * * *",
+        "15,45 0,23 * * *",
+        "0,30 * * * *",
+        "*/30 9-17 * * mon-fri",
+    ] {
+        let e = refusal(phrase);
+        assert_eq!(e.code(), "too_frequent", "{phrase:?}");
+        assert!(!e.suggestions().is_empty(), "{phrase:?}: {e:?}");
+        assert!(
+            e.message().contains("60") || e.message().contains("24"),
+            "{phrase:?}: {}",
+            e.message()
+        );
+    }
 }

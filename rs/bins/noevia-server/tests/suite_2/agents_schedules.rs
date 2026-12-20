@@ -977,3 +977,101 @@ async fn schedule_parse_preview_and_create_strip_hidden_and_tag_characters() {
 
     let _ = stop.send(());
 }
+
+#[tokio::test]
+async fn schedule_frequency_gap_and_daily_cap_are_enforced_over_http_3972() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    let (addr, stop) = start(d.path(), &[ON]).await;
+    allow_a(addr).await;
+
+    // Parse refuses burst and midnight-wrap burst rules with 422 and suggestions.
+    for text in ["0-23 8 * * *", "15,45 0,23 * * *", "0,30 8 * * *"] {
+        let (s, v) = call(
+            addr,
+            "POST",
+            "/api/agents/schedules/parse",
+            COOKIE_A,
+            &json!({"text": text, "timezone": "UTC"}).to_string(),
+        )
+        .await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (422, Some("too_frequent")),
+            "{text}: {v}"
+        );
+        assert!(
+            v["suggestions"].as_array().is_some_and(|a| !a.is_empty()),
+            "{text}: {v}"
+        );
+    }
+
+    // Create refuses burst rules with 400 bad_rule.
+    for rule in ["0-23 8 * * *", "0,30 8 * * *", "15,45 0,23 * * *"] {
+        let (s, v) = call(
+            addr,
+            "POST",
+            SCHEDULES,
+            COOKIE_A,
+            &json!({"rule": rule, "prompt": "x", "timezone": "UTC"}).to_string(),
+        )
+        .await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (400, Some("bad_rule")),
+            "{rule}: {v}"
+        );
+        assert!(
+            v["error"].as_str().is_some_and(|e| e.contains("60")),
+            "{rule}: {v}"
+        );
+    }
+
+    // 4 enabled hourly schedules = 96 runs/day (allowed).
+    for n in 0..4 {
+        let (s, v) = call(
+            addr,
+            "POST",
+            SCHEDULES,
+            COOKIE_A,
+            &json!({"rule": "0 * * * *", "prompt": format!("h{n}"), "timezone": "UTC"}).to_string(),
+        )
+        .await;
+        assert_eq!(s, 201, "{v}");
+    }
+
+    // 5th enabled schedule is refused with 409 daily_limit.
+    let (s, v) = call(
+        addr,
+        "POST",
+        SCHEDULES,
+        COOKIE_A,
+        &json!({"rule": "0 8 * * *", "prompt": "extra", "timezone": "UTC"}).to_string(),
+    )
+    .await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("daily_limit")), "{v}");
+
+    // Creating paused succeeds, enabling it returns 409 daily_limit.
+    let (s, v) = call(
+        addr,
+        "POST",
+        SCHEDULES,
+        COOKIE_A,
+        &json!({"rule": "0 8 * * *", "prompt": "paused", "timezone": "UTC", "enabled": false})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let id = v["schedule"]["id"].as_str().unwrap();
+    let (s, v) = call(
+        addr,
+        "PUT",
+        &format!("{SCHEDULES}/{id}"),
+        COOKIE_A,
+        r#"{"enabled":true}"#,
+    )
+    .await;
+    assert_eq!((s, v["code"].as_str()), (409, Some("daily_limit")), "{v}");
+
+    let _ = stop.send(());
+}

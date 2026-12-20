@@ -7,7 +7,8 @@
 )]
 
 use agent_schedule::{
-    describe, due_slot, local_iso, local_text, next_run, parse_zone, Cron, RuleError, Tz,
+    count_per_day, describe, due_slot, local_iso, local_text, next_run, parse_zone, Cron,
+    RuleError, Tz,
 };
 
 fn ms(iso: &str) -> i64 {
@@ -35,7 +36,10 @@ fn rules_are_read_strictly() {
     assert!(Cron::parse("0 8 * * 1-5").is_ok());
     assert!(Cron::parse("0 8 * * mon-fri").is_ok());
     assert!(Cron::parse("0 8 * * 7").unwrap().weekdays() == [0]);
-    assert!(Cron::parse("*/15 8-9 * * *").is_ok());
+    assert_eq!(
+        Cron::parse("*/15 8-9 * * *"),
+        Err(RuleError::GapTooShort { gap_minutes: 15 })
+    );
     assert_eq!(Cron::parse("0 8 * *"), Err(RuleError::Fields(4)));
     assert!(matches!(
         Cron::parse("60 8 * * *"),
@@ -75,7 +79,10 @@ fn rules_are_read_strictly() {
         Err(RuleError::TooFrequent { per_day: 288 })
     );
     assert!(Cron::parse("0 * * * *").is_ok());
-    assert!(Cron::parse("0,30 9-20 * * *").is_ok());
+    assert_eq!(
+        Cron::parse("0,30 9-20 * * *"),
+        Err(RuleError::GapTooShort { gap_minutes: 30 })
+    );
     assert_eq!(
         Cron::parse("0,30 8-20 * * *"),
         Err(RuleError::TooFrequent { per_day: 26 })
@@ -350,4 +357,56 @@ fn a_step_in_a_day_field_is_not_every_day() {
         describe(&Cron::parse("0 8 * * */2").unwrap()),
         "Every day at 08:00"
     );
+}
+
+#[test]
+fn minimum_gap_blocks_burst_and_midnight_wrap_rules() {
+    // Burst rule from #3972: 24 runs/day packed into 08:00-08:23 (1-minute gap).
+    let err = Cron::parse("0-23 8 * * *").unwrap_err();
+    assert_eq!(err, RuleError::GapTooShort { gap_minutes: 1 });
+    let msg = err.to_string();
+    assert!(msg.contains("1 minute apart"), "{msg}");
+    assert!(msg.contains("60 minutes"), "{msg}");
+    assert!(msg.contains("0 * * * *"), "{msg}");
+
+    // Half-hourly and 59-minute gaps are refused.
+    assert_eq!(
+        Cron::parse("0,30 * * * *"),
+        Err(RuleError::TooFrequent { per_day: 48 })
+    );
+    assert_eq!(
+        Cron::parse("0,30 8 * * *"),
+        Err(RuleError::GapTooShort { gap_minutes: 30 })
+    );
+    assert_eq!(
+        Cron::parse("0,59 8 * * *"),
+        Err(RuleError::GapTooShort { gap_minutes: 59 })
+    );
+    // Midnight wrap-around burst (23:45 -> 00:15 is 30 min apart).
+    assert_eq!(
+        Cron::parse("15,45 0,23 * * *"),
+        Err(RuleError::GapTooShort { gap_minutes: 30 })
+    );
+
+    // Valid hourly, exact 60-minute wrap-around, and daily rules remain allowed.
+    for ok_rule in [
+        "0 * * * *",
+        "30 * * * *",
+        "0 0,23 * * *",
+        "30 0,23 * * *",
+        "59 8,9 * * *",
+        "0 */2 * * *",
+        "0 8 * * *",
+        "45 23 * * *",
+        "15 0 * * *",
+    ] {
+        assert!(Cron::parse(ok_rule).is_ok(), "{ok_rule} should be allowed");
+    }
+
+    // Legacy daily count helper reports raw counts without enforcing frequency/gap caps.
+    assert_eq!(count_per_day("0-23 8 * * *"), Some(24));
+    assert_eq!(count_per_day("0,30 * * * *"), Some(48));
+    assert_eq!(count_per_day("0 * * * *"), Some(24));
+    assert_eq!(count_per_day("0 8 * * *"), Some(1));
+    assert_eq!(count_per_day("bad"), None);
 }
