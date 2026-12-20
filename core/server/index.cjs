@@ -355,12 +355,12 @@ const folderSync = process.env.MODEL_LOADER_URL ? require('./model-folder-sync.c
   stateFile: path.join(DATA_DIR, 'model-folder-sync.json'),
   listUnregistered: async () => {
     const r = await modelService.managerFetch('models');
-    if (!r?.ok) throw Object.assign(Error(r?.body?.error || `model manager HTTP ${r?.status || 'unreachable'}`), { status: r?.status });
+    if (!r?.ok) throw Object.assign(Error(r?.body?.error || r?.body?.detail || `model manager HTTP ${r?.status || 'unreachable'}`), { status: r?.status });
     return Array.isArray(r.body?.unregistered) ? r.body.unregistered : [];
   },
   register: async (stem) => {
     const r = await modelService.managerFetch(`sections/${encodeURIComponent(stem)}/safe-defaults`, 'POST');
-    if (!r?.ok) throw Object.assign(Error(r?.body?.error || `model manager HTTP ${r?.status || 'unreachable'}`), { status: r?.status });
+    if (!r?.ok) throw Object.assign(Error(r?.body?.error || r?.body?.detail || `model manager HTTP ${r?.status || 'unreachable'}`), { status: r?.status, ...(r?.body?.code ? { code: r.body.code } : {}) });
   },
   reloadPresets: () => modelManager.reloadPresets ? modelManager.reloadPresets({ unload: false }) : { ok: false },
   writePresets: modelManager.writePresets ? (write, reloadIf) => modelManager.writePresets(write, reloadIf) : null,

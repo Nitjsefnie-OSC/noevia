@@ -193,3 +193,193 @@ test('#2841 a stem listed twice is registered once and is not put on the never-r
   assert.deepEqual(out.added, ['dup']);
   assert.deepEqual(sync.skipped(), [], 'the registered stem is not remembered as refused');
 });
+
+test('#3506 holding a model keeps its file on disk, skips registration across ticks/restarts, and unholding lets it register again', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-sync-held-'));
+  const modelsDir = path.join(dir, 'models');
+  fs.mkdirSync(modelsDir);
+  const gguf = path.join(modelsDir, 'parked-Q4_K_M.gguf');
+  fs.writeFileSync(gguf, 'synthetic-gguf-bytes');
+  const file = path.join(dir, 'model-folder-sync.json');
+  try {
+    const registered = [], logs = [];
+    let reloads = 0;
+    const make = () => createFolderSync({
+      stateFile: file,
+      listUnregistered: async () => ['parked-Q4_K_M', 'active-Q4_K_M'],
+      register: async (s) => { registered.push(s); },
+      reloadPresets: async () => { reloads++; return { ok: true }; },
+      log: (m) => logs.push(m),
+    });
+    const sync = make();
+    assert.equal(sync.hold('parked-Q4_K_M'), true);
+    assert.deepEqual(sync.held(), ['parked-Q4_K_M']);
+    const first = await sync.run();
+    const second = await sync.run();
+    assert.deepEqual(registered, ['active-Q4_K_M', 'active-Q4_K_M']);
+    assert.deepEqual(first.held, ['parked-Q4_K_M']);
+    assert.deepEqual(second.held, ['parked-Q4_K_M']);
+    assert.deepEqual(sync.skipped(), [], 'held models stay out of the permanent skip list');
+    assert.equal(fs.readFileSync(gguf, 'utf8'), 'synthetic-gguf-bytes', 'GGUF file stays untouched on disk');
+
+    // Restart preserves both held and skip lists.
+    const restarted = make();
+    assert.deepEqual(restarted.held(), ['parked-Q4_K_M']);
+    const third = await restarted.run();
+    assert.deepEqual(third.added, ['active-Q4_K_M']);
+    assert.deepEqual(third.held, ['parked-Q4_K_M']);
+
+    // Unhold lets the next tick register it again without touching the file.
+    assert.equal(restarted.unhold('parked-Q4_K_M'), true);
+    assert.equal(restarted.unhold('parked-Q4_K_M'), false);
+    assert.deepEqual(restarted.held(), []);
+    const afterUnhold = await restarted.run();
+    assert.deepEqual(afterUnhold.added, ['parked-Q4_K_M', 'active-Q4_K_M']);
+    assert.deepEqual(afterUnhold.held, []);
+    assert.equal(fs.existsSync(gguf), true);
+    assert.ok(reloads >= 4);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#3506 invalid and malformed held-list entries fail safely without crashing sync', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-sync-bad-held-'));
+  const file = path.join(dir, 'model-folder-sync.json');
+  try {
+    const logs = [], registered = [];
+    // Corrupt JSON on startup.
+    fs.writeFileSync(file, '{not valid json');
+    const corrupt = createFolderSync({
+      stateFile: file,
+      listUnregistered: async () => ['ok-model'],
+      register: async (s) => { registered.push(s); },
+      reloadPresets: async () => ({ ok: true }),
+      log: (m) => logs.push(m),
+    });
+    assert.deepEqual(corrupt.held(), []);
+    assert.deepEqual((await corrupt.run()).added, ['ok-model']);
+
+    // Invalid hold/unhold arguments are refused safely without mutating state.
+    for (const bad of ['', '   ', ' pad', 'pad ', '.', '..', '../escape', 'a/b', 'a\\b', 'bad\0name', 'bad\nname', 42, null, undefined, {}, 'a'.repeat(256)]) {
+      assert.equal(corrupt.hold(bad), false, `hold must reject ${JSON.stringify(bad)}`);
+      assert.equal(corrupt.unhold(bad), false, `unhold must reject ${JSON.stringify(bad)}`);
+    }
+
+    // Mixed valid + malformed entries in held array: valid ones stay held, bad ones are ignored.
+    registered.length = 0;
+    fs.writeFileSync(file, JSON.stringify({
+      skip: ['refused-head', 99, ''],
+      held: ['kept-model', '', '   ', '../escape', 'sub/path', 123, null, 'bad\nname', { a: 1 }],
+    }));
+    const mixed = createFolderSync({
+      stateFile: file,
+      listUnregistered: async () => ['kept-model', 'refused-head', 'fresh-model'],
+      register: async (s) => { registered.push(s); },
+      reloadPresets: async () => ({ ok: true }),
+      log: (m) => logs.push(m),
+    });
+    assert.deepEqual(mixed.held(), ['kept-model']);
+    assert.deepEqual(mixed.skipped(), ['refused-head']);
+    const out = await mixed.run();
+    assert.deepEqual(registered, ['fresh-model']);
+    assert.deepEqual(out.held, ['kept-model']);
+    assert.ok(logs.some((m) => /ignored invalid held-model/.test(m)));
+
+    // Mid-run corrupt state file keeps last-known-good held list (does not accidentally register held model).
+    registered.length = 0;
+    fs.writeFileSync(file, '{corrupt again');
+    const afterCorrupt = await mixed.run();
+    assert.deepEqual(registered, ['fresh-model']);
+    assert.deepEqual(afterCorrupt.held, ['kept-model']);
+
+    // Mid-run non-array held field keeps last-known-good held list.
+    registered.length = 0;
+    fs.writeFileSync(file, JSON.stringify({ skip: ['refused-head'], held: 'not-an-array' }));
+    const afterBadType = await mixed.run();
+    assert.deepEqual(registered, ['fresh-model']);
+    assert.deepEqual(afterBadType.held, ['kept-model']);
+
+    // Valid edit on disk removing held entry allows registration on next tick.
+    registered.length = 0;
+    fs.writeFileSync(file, JSON.stringify({ skip: ['refused-head'], held: [] }));
+    const afterEdit = await mixed.run();
+    assert.deepEqual(registered, ['kept-model', 'fresh-model']);
+    assert.deepEqual(afterEdit.held, []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#3506 a 409 held or operator_removed refusal from the loader is not poisoned into the permanent skip list', async () => {
+  const registered = [], logs = [];
+  let heldInLoader = true, removedInLoader = true;
+  const sync = createFolderSync({
+    listUnregistered: async () => ['held-in-ini', 'removed-by-op', 'draft-head'],
+    register: async (s) => {
+      if (s === 'held-in-ini' && heldInLoader) throw fail(409, 'section is held in models.held.ini');
+      if (s === 'removed-by-op' && removedInLoader) throw Object.assign(fail(409, 'section was removed by an operator'), { code: 'operator_removed' });
+      if (s === 'draft-head') throw fail(400, 'draft heads are not registered on their own');
+      registered.push(s);
+    },
+    reloadPresets: async () => ({ ok: true }),
+    log: (m) => logs.push(m),
+  });
+  const first = await sync.run();
+  assert.deepEqual(first.added, []);
+  assert.deepEqual(first.skipped, ['draft-head'], 'only permanent 400 refusal enters skip');
+  assert.deepEqual(first.held, ['held-in-ini', 'removed-by-op']);
+
+  // Once unheld in the loader, the next tick registers it cleanly.
+  heldInLoader = false;
+  removedInLoader = false;
+  const second = await sync.run();
+  assert.deepEqual(second.added, ['held-in-ini', 'removed-by-op']);
+  assert.deepEqual(second.skipped, ['draft-head']);
+  assert.deepEqual(second.held, []);
+  assert.deepEqual(registered, ['held-in-ini', 'removed-by-op']);
+});
+
+test('#3506 index.cjs folderSync forwards loader detail and code on 409 refusal', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
+  const from = source.indexOf('// User-created projects;');
+  const to = source.indexOf('// noevia#2115: leases still held', from);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'folder-sync-idx-3506-'));
+  let heldInLoader = true;
+  const manager = { tuningActive: () => false, reloadPresets: async () => ({ ok: true }) };
+  const context = {
+    process: { env: { MODEL_LOADER_URL: 'http://synthetic-loader.invalid', LLAMACPP_AUTOCONFIG_MEMORY_GIB: '8' } },
+    path, DATA_DIR: dir, MODEL_MANAGER_KIND: 'llamacpp', MODEL_MANAGER_BASE: 'http://synthetic-router.invalid', INFERENCE_KEY: 'synthetic',
+    require, console, inferenceBudget: {}, fetchJson: () => { throw Error('no network'); },
+    PROJECT_STORE: null, FRONT_SECRET: '',
+    createModelManager: () => manager,
+    modelService: { async managerFetch(route, method) {
+      if (route === 'models') return { ok: true, body: { unregistered: ['parked'] } };
+      assert.equal(route, 'sections/parked/safe-defaults'); assert.equal(method, 'POST');
+      if (heldInLoader) return { ok: false, status: 409, body: { detail: 'section is held in models.held.ini' } };
+      return { ok: true };
+    } },
+  };
+  try {
+    vm.runInNewContext(source.slice(from, to) + '\n;globalThis.sync = folderSync;', context, { timeout: 1000 });
+    const first = await context.sync.run();
+    assert.deepEqual(first.added, []);
+    assert.deepEqual(first.skipped, []);
+    assert.deepEqual(first.held, ['parked']);
+    heldInLoader = false;
+    const second = await context.sync.run();
+    assert.deepEqual(second.added, ['parked']);
+    assert.deepEqual(second.held, []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('#3506 hold() during listUnregistered prevents registration in the same tick', async () => {
+  const registered = [];
+  let sync;
+  sync = createFolderSync({
+    listUnregistered: async () => { sync.hold('late-hold'); return ['late-hold', 'ok']; },
+    register: async (s) => { registered.push(s); },
+    reloadPresets: async () => ({ ok: true }),
+  });
+  const out = await sync.run();
+  assert.deepEqual(registered, ['ok']);
+  assert.deepEqual(out.added, ['ok']);
+  assert.deepEqual(out.held, ['late-hold']);
+});

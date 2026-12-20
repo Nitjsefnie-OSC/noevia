@@ -773,3 +773,108 @@ fn the_badge_rows_are_bounded_in_total_bytes() {
         Err(Stop::Failed)
     ));
 }
+
+#[test]
+fn held_and_removed_models_are_excluded_from_models_unregistered_3506() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let gguf = b"GGUF\x03\x00\x00\x00";
+    std::fs::write(models.join("active.gguf"), gguf).unwrap();
+    std::fs::write(models.join("held-by-name.gguf"), gguf).unwrap();
+    std::fs::write(models.join("held-real.gguf"), gguf).unwrap();
+    std::fs::write(models.join("held-link.gguf"), gguf).unwrap();
+    std::fs::hard_link(
+        models.join("held-real.gguf"),
+        models.join("held-hardlink.gguf"),
+    )
+    .unwrap();
+    std::fs::write(models.join("removed-by-op.gguf"), gguf).unwrap();
+    let ini = models.join("models.ini");
+    std::fs::write(&ini, "").unwrap();
+
+    // Hold by section name, by explicit path, and by hardlink identity.
+    let held = models.join("models.held.ini");
+    std::fs::write(
+        &held,
+        "[held-by-name]\n[aliased-hold]\nmodel = /models/held-real.gguf\n[path-hold]\nmodel = held-link.gguf\n",
+    )
+    .unwrap();
+    let removed = models.join("models.removed.json");
+    std::fs::write(
+        &removed,
+        r#"{"version":1,"entries":[{"name":"removed-by-op","files":[{"path":"removed-by-op.gguf"}]}]}"#,
+    )
+    .unwrap();
+
+    let shapes = Mutex::new(HashMap::new());
+    let disk: DiskUsage = Arc::new(|_| Ok((1_000_000, 500_000)));
+    let listed = list(
+        &models,
+        &ini,
+        &disk,
+        Instant::now() + Duration::from_secs(10),
+        Root::synthetic,
+        &shapes,
+    )
+    .ok()
+    .unwrap();
+    let unreg: Vec<String> = serde_json::from_str(&listed.unregistered).unwrap();
+    assert_eq!(unreg, vec!["active"]);
+    // All held GGUF files remain untouched on disk.
+    assert!(models.join("held-by-name.gguf").exists());
+    assert!(models.join("held-real.gguf").exists());
+    assert!(models.join("held-link.gguf").exists());
+    assert!(models.join("held-hardlink.gguf").exists());
+
+    // Removing models.held.ini unholds those stems without moving any files.
+    std::fs::remove_file(&held).unwrap();
+    let after_unhold = list(
+        &models,
+        &ini,
+        &disk,
+        Instant::now() + Duration::from_secs(10),
+        Root::synthetic,
+        &shapes,
+    )
+    .ok()
+    .unwrap();
+    let unreg_after: Vec<String> = serde_json::from_str(&after_unhold.unregistered).unwrap();
+    assert_eq!(
+        unreg_after,
+        vec![
+            "active",
+            "held-by-name",
+            "held-hardlink",
+            "held-link",
+            "held-real"
+        ]
+    );
+
+    // Corrupt models.held.ini or models.removed.json fails closed (Refused / 503).
+    std::fs::write(&held, b"\xff\xfeinvalid-utf8").unwrap();
+    assert!(matches!(
+        list(
+            &models,
+            &ini,
+            &disk,
+            Instant::now() + Duration::from_secs(10),
+            Root::synthetic,
+            &shapes,
+        ),
+        Err(Stop::Refused)
+    ));
+    std::fs::remove_file(&held).unwrap();
+    std::fs::write(&removed, b"{not valid json").unwrap();
+    assert!(matches!(
+        list(
+            &models,
+            &ini,
+            &disk,
+            Instant::now() + Duration::from_secs(10),
+            Root::synthetic,
+            &shapes,
+        ),
+        Err(Stop::Refused)
+    ));
+}
