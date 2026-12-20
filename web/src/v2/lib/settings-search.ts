@@ -186,7 +186,7 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
 /** Desktop and tablet list one entry per page, under the SETTINGS_GROUPS headings. This one opens when the address names none. */
 export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
 
-const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
+const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|add-service|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
 const PAGE_BY_SLUG = new Map<string, SettingsPageName>(SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p]));
 
 /** Where an old group address lands on a wide screen: the first of these pages the person may open. */

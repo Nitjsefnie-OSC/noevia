@@ -44,6 +44,7 @@ import { useParamsText } from './ModelTierRows';
 import { NoeviaMark } from './NoeviaMark';
 import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
+import { go } from '../shell/routes';
 import { openSettingsPage } from '../shell/settings-nav';
 import '../i18n/chat';
 import { useT, type V2Key } from '../i18n';
@@ -776,9 +777,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     setRailFilter((cur) => (cur === id ? 'all' : id));
   };
 
-  const openManageProviders = () => {
+  const openAddModelService = () => {
     onDone();
-    openSettingsPage('accounts-ai');
+    go('engine', 'add-service');
   };
 
   const openSignInProviders = () => {
@@ -907,34 +908,45 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     btn?.focus();
   };
 
-  const desktopScopeFooter = canToggleScope ? (
-    <div data-picker-scope className="model-picker-footer">
-      <div role="radiogroup" aria-label={t('chat.model.scopeAria')} onKeyDown={handleScopeKeyDown} className="model-picker-scope">
-        <button
-          type="button"
-          role="radio"
-          data-scope="chat"
-          aria-checked={scope === 'chat'}
-          tabIndex={scope === 'chat' ? 0 : -1}
-          onClick={() => setScope('chat')}
-          className={cn('model-picker-scope-btn', scope === 'chat' && 'is-active')}
-        >
-          {t('chat.model.sectionThisChat')}
-        </button>
-        <button
-          type="button"
-          role="radio"
-          data-scope="project"
-          aria-checked={scope === 'project'}
-          tabIndex={scope === 'project' ? 0 : -1}
-          onClick={() => setScope('project')}
-          className={cn('model-picker-scope-btn', scope === 'project' && 'is-active')}
-        >
-          {t('chat.model.scopeProjectDefault')}
-        </button>
-      </div>
+  const desktopScopeFooter = (
+    <div data-picker-scope={canToggleScope ? '' : undefined} className="model-picker-footer gap-2">
+      <button
+        type="button"
+        data-picker-add-service=""
+        onClick={openAddModelService}
+        className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-10"
+      >
+        <Plus aria-hidden className="size-3.5 shrink-0" />
+        <span className="whitespace-nowrap">{t('chat.model.railAdd')}</span>
+      </button>
+      {canToggleScope && (
+        <div role="radiogroup" aria-label={t('chat.model.scopeAria')} onKeyDown={handleScopeKeyDown} className="model-picker-scope min-w-0 flex-1 w-auto">
+          <button
+            type="button"
+            role="radio"
+            data-scope="chat"
+            aria-checked={scope === 'chat'}
+            tabIndex={scope === 'chat' ? 0 : -1}
+            onClick={() => setScope('chat')}
+            className={cn('model-picker-scope-btn', scope === 'chat' && 'is-active')}
+          >
+            {t('chat.model.sectionThisChat')}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            data-scope="project"
+            aria-checked={scope === 'project'}
+            tabIndex={scope === 'project' ? 0 : -1}
+            onClick={() => setScope('project')}
+            className={cn('model-picker-scope-btn', scope === 'project' && 'is-active')}
+          >
+            {t('chat.model.scopeProjectDefault')}
+          </button>
+        </div>
+      )}
     </div>
-  ) : null;
+  );
 
   const paneHeader = useMemo(() => {
     if (railFilter === 'favorites') return { icon: 'favorites', label: t('chat.model.favorites') };
@@ -1343,7 +1355,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               type="button"
               data-rail-add
               aria-label={t('chat.model.railAdd')}
-              onClick={openManageProviders}
+              onClick={openAddModelService}
               className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn')}
             >
               <Plus aria-hidden className={mobileRail ? 'size-5' : 'size-4'} />
@@ -1464,6 +1476,17 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                 </div>
               </div>
             )}
+            <div className="shrink-0 px-2 pt-2">
+              <button
+                type="button"
+                data-picker-add-service=""
+                onClick={openAddModelService}
+                className="flex min-h-11 w-full items-center gap-2 rounded-lg bg-surface px-3.5 text-sm font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <Plus aria-hidden className="size-4 shrink-0" />
+                <span>{t('chat.model.railAdd')}</span>
+              </button>
+            </div>
           </div>
         </div>
         {mobileSearchPill}

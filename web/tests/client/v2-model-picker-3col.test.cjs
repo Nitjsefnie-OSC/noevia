@@ -175,11 +175,11 @@ test('rail filter: favourites first, only active account providers + Local, + op
     const favRows = d.qa('[role="menuitemradio"]').map((r) => r.querySelector('span span').textContent.trim());
     assert.deepEqual(favRows, ['Synth-Think-35B', 'alpha-think']);
 
-    // Clicking '+' closes the picker and navigates to Settings -> Accounts & AI
+    // Clicking '+' closes the picker and navigates directly to the Add a model service form
     await d.click(d.q('[data-rail-add]'));
     await d.settle(150);
     assert.equal(d.q('[data-slot="popover-content"]'), null, '+ closes the popover');
-    assert.equal(d.w.location.hash, '#/settings/accounts-ai', '+ opens Settings -> Accounts & AI');
+    assert.equal(d.w.location.hash, '#/engine/add-service', '+ opens Add a model service directly');
   });
 });
 

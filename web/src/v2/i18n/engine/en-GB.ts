@@ -1017,6 +1017,8 @@ export const EN_GB_ENGINE = {
   "engine.drawer.engineCpu": "Engine CPU",
   "engine.drawer.modelsList": "Installed models",
   "engine.drawer.modelSettings": "Model settings",
+  "engine.drawer.addService": "Add a model service",
+  "engine.page.addService": "Add a model service",
   "engine.drawer.quickSettings": "Quick model settings",
   "engine.drawer.routing": "New chats",
   "engine.drawer.routeAuto": "Auto-route",

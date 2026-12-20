@@ -5,8 +5,8 @@
 // provider off for new chats: it never signs out, never removes a key and never deletes a machine (server rule, S4a).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Bot, Cpu, Plug, Plus, RefreshCw, Server } from 'lucide-react';
-import { fetchProviders } from '../../shared/api';
-import { setProviderEnabled } from '../../shared/providers-api';
+import { fetchProviders, testProvider } from '../../shared/api';
+import { fetchProviderStatus, setProviderEnabled, type ProviderStatusEntry } from '../../shared/providers-api';
 import { setCliProviderEnabled, type CliName, type CliProvider } from '../../shared/cli-providers-api';
 import { fetchMachines, machineAction, type Machine, type MachinesView } from '../../shared/machines-api';
 import { isSignInRow } from '../../shared/slots-api';
@@ -30,7 +30,7 @@ import { LocalEngineCard } from './AccountsAiPane';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { go } from './routes';
 import { AddProviderWizard } from './AddProviderWizard';
-import { ApiProviderDetail } from './ProvidersSection';
+import { ApiProviderDetail, resolveProviderReachability, type LiveReachability } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 
 type Sel = 'local' | 'agents' | 'add' | `cli:${CliName}` | `api:${string}` | `machine:${string}`;
@@ -100,6 +100,8 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
   const words = useCliWords();
   const [rows, setRows] = useState<Provider[] | null>(null);
   const [rowsFailed, setRowsFailed] = useState(false);
+  const [serverStatus, setServerStatus] = useState<Map<string, ProviderStatusEntry>>(() => new Map());
+  const [liveReach, setLiveReach] = useState<Record<string, LiveReachability>>({});
   const [machines, setMachines] = useState<MachinesView | null>(null);
   const [readyAgents, setReadyAgents] = useState<number | null>(null);
   const [sel, setSel] = useState<Sel | null>(null);
@@ -114,20 +116,91 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
   const cliRef = useRef<CliProvider[]>([]);
   cliRef.current = cli.providers;
   const handledLink = useRef('');
+  const mountedRef = useRef(true);
+  const probeSeqRef = useRef<Map<string, number>>(new Map());
+  const statusSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const bumpProbeSeq = (id: string): number => {
+    const next = (probeSeqRef.current.get(id) ?? 0) + 1;
+    probeSeqRef.current.set(id, next);
+    return next;
+  };
 
   const loadRows = useCallback(async () => {
-    try { setRows((await fetchProviders()).providers ?? []); setRowsFailed(false); } catch { setRowsFailed(true); }
+    try {
+      const data = (await fetchProviders()).providers ?? [];
+      if (!mountedRef.current) return;
+      setRows(data);
+      setRowsFailed(false);
+    } catch {
+      if (mountedRef.current) setRowsFailed(true);
+    }
   }, []);
+  const loadStatus = useCallback(async (refresh = false) => {
+    if (!aiProviders) return;
+    const seq = ++statusSeqRef.current;
+    const probeSnapshot = new Map(probeSeqRef.current);
+    try {
+      const res = await fetchProviderStatus(refresh ? { refresh: true } : undefined);
+      if (!mountedRef.current || statusSeqRef.current !== seq) return;
+      const next = new Map<string, ProviderStatusEntry>();
+      for (const entry of res.providers ?? []) next.set(entry.id, entry);
+      setServerStatus(next);
+      if (refresh) {
+        // Clear older liveReach entries that were not updated by a newer in-flight probe while refreshing.
+        setLiveReach((prev) => {
+          let changed = false;
+          const kept: Record<string, LiveReachability> = {};
+          for (const [id, entry] of Object.entries(prev)) {
+            if (entry.state === 'checking' || probeSeqRef.current.get(id) !== probeSnapshot.get(id)) {
+              kept[id] = entry;
+            } else {
+              changed = true;
+            }
+          }
+          return changed ? kept : prev;
+        });
+      }
+    } catch {
+      if (!mountedRef.current || statusSeqRef.current !== seq) return;
+      if (refresh) setServerStatus(new Map());
+    }
+  }, [aiProviders]);
   const loadMachines = useCallback(async () => {
     if (!isAdmin) return;
-    try { setMachines(await fetchMachines({ health: true })); setMachinesFailed(false); } catch { setMachinesFailed(true); }
+    try {
+      const data = await fetchMachines({ health: true });
+      if (!mountedRef.current) return;
+      setMachines(data);
+      setMachinesFailed(false);
+    } catch {
+      if (mountedRef.current) setMachinesFailed(true);
+    }
   }, [isAdmin]);
-  useEffect(() => { void loadRows(); void loadMachines(); }, [loadRows, loadMachines]);
+  useEffect(() => { void loadRows(); void loadStatus(); void loadMachines(); }, [loadRows, loadStatus, loadMachines]);
 
   const recheck = async () => {
     setChecking(true);
     setTick((n) => n + 1);
-    try { await Promise.all([cli.reload(), loadRows(), loadMachines()]); } finally { setChecking(false); }
+    try { await Promise.all([cli.reload(), loadRows(), loadStatus(true), loadMachines()]); } finally { if (mountedRef.current) setChecking(false); }
+  };
+
+  const checkService = async (p: Provider) => {
+    if (!p.baseUrl) return;
+    const seq = bumpProbeSeq(p.id);
+    setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'checking', checkedAt: Date.now() } }));
+    try {
+      const probe = await testProvider({ baseUrl: p.baseUrl, providerId: p.id });
+      if (!mountedRef.current || probeSeqRef.current.get(p.id) !== seq) return;
+      const models = Array.isArray(probe?.models) ? probe.models : [];
+      setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'reachable', modelCount: models.length, checkedAt: Date.now() } }));
+    } catch (err) {
+      if (!mountedRef.current || probeSeqRef.current.get(p.id) !== seq) return;
+      setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'unreachable', error: plainError(err, t('account.prov.reach.unreachable')), checkedAt: Date.now() } }));
+    }
   };
 
   // The old section links (#/settings/api-providers, #/settings/agent-providers) land on the matching row: the coding agents, or the
@@ -249,7 +322,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
         cliProviders={cli.providers}
         signInsOn={cli.visible}
         onCancel={() => setSel(null)}
-        onConnected={(created) => { setRows((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created]); setSel(`api:${created.id}`); void loadRows(); }}
+        onConnected={(created) => { bumpProbeSeq(created.id); setLiveReach((prev) => ({ ...prev, [created.id]: { state: 'reachable', checkedAt: Date.now() } })); setRows((prev) => [...(prev ?? []).filter((r) => r.id !== created.id), created]); setSel(`api:${created.id}`); void loadRows(); void loadStatus(true); }}
         onLeftBehind={() => void loadRows()}
         onSignIn={(next) => { setSel(`cli:${next}`); if (cli.providers.find((p) => p.cli === next)?.state !== 'signed_in') setSignInFor(next); }}
       />
@@ -280,7 +353,23 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
         <ApiProviderDetail
           key={selService.id}
           provider={selService}
-          onChanged={() => void loadRows()}
+          reachability={resolveProviderReachability(selService, liveReach[selService.id], serverStatus.get(selService.id), t)}
+          onCheck={selService.baseUrl ? () => void checkService(selService) : undefined}
+          checking={liveReach[selService.id]?.state === 'checking'}
+          onSavedProbe={(id, probeModels) => {
+            bumpProbeSeq(id);
+            if (probeModels !== undefined) {
+              setLiveReach((prev) => ({ ...prev, [id]: { state: 'reachable', modelCount: probeModels.length, checkedAt: Date.now() } }));
+            } else {
+              setLiveReach((prev) => {
+                if (!(id in prev)) return prev;
+                const next = { ...prev };
+                delete next[id];
+                return next;
+              });
+            }
+          }}
+          onChanged={() => { void loadRows(); void loadStatus(true); }}
           onRemoved={() => { setSel((cur) => (cur === `api:${selService.id}` ? null : cur)); void loadRows(); }}
           useInChat={aiProviders && !selService.managed && (!selService.shared || isAdmin)
             ? sw(`api:${selService.id}`, selService.label, selService.enabled !== false, (v) => void switchService(selService, v))
@@ -380,6 +469,8 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
                     {services.map((p) => {
                       const off = p.enabled === false;
                       const canSwitch = aiProviders && !p.managed && (!p.shared || isAdmin);
+                      const reach = resolveProviderReachability(p, liveReach[p.id], serverStatus.get(p.id), t);
+                      const rowDot: Dot = reach.state === 'reachable' ? 'ok' : reach.state === 'unreachable' ? 'err' : reach.state === 'attention' ? 'warn' : 'idle';
                       return (
                         <ListRow
                           key={p.id}
@@ -389,8 +480,8 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
                           mark={<Mark on={!off}><Plug strokeWidth={1.75} className="size-4" /></Mark>}
                           title={p.label}
                           sub={p.defaultModel}
-                          dot={off ? 'idle' : 'ok'}
-                          status={off ? t('common.off') : t('settings.pm.connected')}
+                          dot={rowDot}
+                          status={reach.state === 'reachable' ? t('account.prov.reach.reachable') : reach.label}
                           toggle={canSwitch ? sw(`api:${p.id}`, p.label, !off, (v) => void switchService(p, v)) : undefined}
                         />
                       );

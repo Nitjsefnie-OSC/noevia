@@ -1018,6 +1018,8 @@ export const SV_SE_ENGINE: Record<EngineKey, string> = {
   "engine.drawer.engineCpu": "Motor-CPU",
   "engine.drawer.modelsList": "Installerade modeller",
   "engine.drawer.modelSettings": "Modellinställningar",
+  "engine.drawer.addService": "Lägg till en modelltjänst",
+  "engine.page.addService": "Lägg till en modelltjänst",
   "engine.drawer.quickSettings": "Snabba modellinställningar",
   "engine.drawer.routing": "Nya chattar",
   "engine.drawer.routeAuto": "Autodirigering",

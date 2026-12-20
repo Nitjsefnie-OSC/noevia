@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Cpu, SlidersHorizontal, X } from 'lucide-react';
+import { Cpu, Plus, SlidersHorizontal, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
@@ -388,6 +388,11 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     go('engine');
   };
 
+  const openAddService = () => {
+    onOpenChange(false);
+    go('engine', 'add-service');
+  };
+
   const statusHeadline = stats == null
     ? t('engine.tel.reading')
     : stats.up
@@ -723,11 +728,21 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
         </section>
       </div>
 
-      {/* 3. Sticky bottom CTA -> full Models & connections page */}
-      <div className="shrink-0 border-t border-border bg-surface p-3">
+      {/* 3. Sticky bottom CTAs -> direct Add a model service or full Models & connections page */}
+      <div className="flex shrink-0 flex-col gap-2 border-t border-border bg-surface p-3 min-[460px]:flex-row [@media(pointer:coarse)_and_(orientation:landscape)]:py-2">
         <Button
           type="button"
-          className="w-full"
+          variant="secondary"
+          className="w-full min-[460px]:flex-1 phone:min-h-touch [@media(pointer:coarse)]:min-h-touch"
+          data-engine-drawer-add-service=""
+          onClick={openAddService}
+        >
+          <Plus className="mr-2 size-4" strokeWidth={1.75} aria-hidden />
+          {t('engine.drawer.addService')}
+        </Button>
+        <Button
+          type="button"
+          className="w-full min-[460px]:flex-1 phone:min-h-touch [@media(pointer:coarse)]:min-h-touch"
           data-engine-drawer-settings=""
           onClick={openFullSettings}
         >

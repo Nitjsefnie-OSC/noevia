@@ -1018,6 +1018,8 @@ export const PT_BR_ENGINE: Record<EngineKey, string> = {
   "engine.drawer.engineCpu": "CPU do motor",
   "engine.drawer.modelsList": "Modelos instalados",
   "engine.drawer.modelSettings": "Configurações de modelos",
+  "engine.drawer.addService": "Adicionar um serviço de modelos",
+  "engine.page.addService": "Adicionar um serviço de modelos",
   "engine.drawer.quickSettings": "Configurações rápidas do modelo",
   "engine.drawer.routing": "Novos chats",
   "engine.drawer.routeAuto": "Auto-rotas",

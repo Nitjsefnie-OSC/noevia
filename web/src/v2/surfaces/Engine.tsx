@@ -933,11 +933,13 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
 
   // Target section from deep link (e.g. #/engine/get, #/engine/ai, #/engine/autotune, #/engine/memory, #/engine/usage, #/engine/live).
   // When defaultTab is set (e.g. #/ai/models or #/ai/who where sub belongs to AiSurface), defaultTab wins.
-  const KNOWN_SECTIONS = ['models', 'live', 'get', 'roles', 'connections', 'machines', 'ai', 'who', 'autotune', 'memory', 'usage'];
+  const KNOWN_SECTIONS = ['models', 'live', 'get', 'roles', 'connections', 'machines', 'add-service', 'ai', 'who', 'autotune', 'memory', 'usage'];
   const initialFocus = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
   const showLiveView = initialFocus === 'live' && liveOn;
 
   const [getOpen, setGetOpen] = useState(() => isAdmin && initialFocus === 'get');
+  const [addServiceReq, setAddServiceReq] = useState(() => (initialFocus === 'add-service' ? 1 : 0));
+  const handledInitialAddRef = useRef(initialFocus === 'add-service');
   // #/engine/who is the routing slot editor, which lives inside the provider details disclosure.
   const [aiOpen, setAiOpen] = useState(() => aiOn && (initialFocus === 'ai' || initialFocus === 'who'));
   const [tuneOpen, setTuneOpen] = useState(() => isAdmin && initialFocus === 'autotune');
@@ -948,6 +950,14 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
   useEffect(() => {
     const target = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
     if (!target || typeof document === 'undefined') return undefined;
+    if (target === 'add-service') {
+      if (handledInitialAddRef.current) {
+        handledInitialAddRef.current = false;
+        return undefined;
+      }
+      setAddServiceReq((n) => n + 1);
+      return undefined;
+    }
     const ai = (target === 'ai' || target === 'who') && aiOn;
     if (target === 'get' && isAdmin) setGetOpen(true);
     else if (ai) setAiOpen(true);
@@ -1014,13 +1024,28 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
   const body = (
         <div data-engine-unified="" className="flex flex-col gap-8 max-sm:gap-6">
         {/* The Settings page has its own heading, so only what it does not say is repeated there. */}
-        {(countsOnly || headed) && (
-          <header className="flex flex-col gap-2">
-            {headed && <h1 className="display h1">{t('engine.page.title')}</h1>}
-            {(headed || isMember) && <p className="lede">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>}
-            {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
-          </header>
-        )}
+        <header className="flex flex-wrap items-start justify-between gap-3">
+          {(countsOnly || headed) && (
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              {headed && <h1 className="display h1">{t('engine.page.title')}</h1>}
+              {(headed || isMember) && <p className="lede">{isAdmin ? t('engine.page.lede') : t('engine.memberNote')}</p>}
+              {counts && <p className="text-xs tabular-nums text-fg-subtle">{t('engine.page.counts', { loaded: String(counts.loaded), all: String(counts.all) })}</p>}
+            </div>
+          )}
+          {!showLiveView && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-engine-add-service=""
+              className="shrink-0 phone:min-h-touch [@media(pointer:coarse)]:min-h-touch"
+              onClick={() => setAddServiceReq((n) => n + 1)}
+            >
+              <Plus className="mr-1.5 size-3.5" strokeWidth={1.75} aria-hidden />
+              {t('engine.page.addService')}
+            </Button>
+          )}
+        </header>
 
         {!showLiveView && <TelemetryStrip engineHost={engineHost} liveOn={liveOn} isAdmin={isAdmin} onOpenLive={openLive} onOpenFullLive={openFullLive} />}
 
@@ -1034,7 +1059,7 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
             <JumpNav admin={isAdmin} defaults={!!embedded} onOpenGet={openGet} />
             {embedded && <section data-engine-section="defaults" className="flex scroll-mt-14 flex-col gap-6">{embedded.lead}</section>}
             {/* Jobs, this server's models, then subscriptions, API keys, other engines and machines. */}
-            <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={aiOn ? changeRoles : undefined}>
+            <Connections isAdmin={isAdmin} models={models} roles={roles} onMachines={handleMachines} onChangeRoles={aiOn ? changeRoles : undefined} addRequest={addServiceReq}>
               <section data-engine-section="models" aria-labelledby="v2-engine-models-h" className="flex scroll-mt-14 flex-col gap-4 border-t border-border pt-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 id="v2-engine-models-h" className="text-base font-semibold text-fg">{t('engine.unified.modelsHeading')}</h2>
