@@ -94,6 +94,87 @@ impl Settings {
             .filter(|k| !k.is_empty())
             .map(str::to_owned)
     }
+
+    /// Server-side `(normalized_base_url, api_key)` for the default local provider so `FrontRoles`
+    /// can authenticate its own Planner/reviewer/auditor calls to a keyed local router after
+    /// `resolve()` scrubs `facts.role.apiKey` under `NOEVIA_RUST_CODE_RELAY_LOCAL=1` (noevia#3599 R3).
+    /// Returns `None` for external providers and the `"local"` placeholder key.
+    pub fn local_role_auth(&self) -> Option<(String, zeroize::Zeroizing<String>)> {
+        let provider = self.deployment.as_ref()?.provider();
+        if provider::is_external(Some(&provider)) {
+            return None;
+        }
+        let base = provider
+            .get("baseUrl")
+            .as_str()
+            .and_then(normalize_local_base)?;
+        let key = provider
+            .get("apiKey")
+            .as_str()
+            .filter(|k| !k.is_empty() && *k != "local")
+            .map(|k| zeroize::Zeroizing::new(k.to_owned()))?;
+        Some((base, key))
+    }
+}
+
+/// Parse an http(s) URL strictly into `(canonical_origin, canonical_path)`, rejecting userinfo,
+/// query strings, fragments, backslashes, missing hosts, non-http(s) schemes, and raw `.` / `..`
+/// (including percent-encoded) path segments before normalization (noevia#3599 B1).
+pub fn parse_strict_http_url(raw: &str) -> Option<(String, String)> {
+    if raw.contains('?') || raw.contains('#') || raw.contains('\\') {
+        return None;
+    }
+    if raw
+        .chars()
+        .any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let (_, after_scheme) = raw.split_once("://")?;
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return None;
+    }
+    if let Some((_, raw_path)) = after_scheme.split_once('/') {
+        for seg in raw_path.split('/') {
+            let lower = seg.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "." | ".." | "%2e" | ".%2e" | "%2e." | "%2e%2e"
+            ) {
+                return None;
+            }
+        }
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.has_host() || parsed.host_str().is_none() {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if origin == "null" {
+        return None;
+    }
+    Some((origin, parsed.path().to_string()))
+}
+
+/// Normalize a strict http(s) engine base URL by canonicalizing origin/path and stripping trailing
+/// `/` and one optional trailing `/v1` (noevia#3599 B1).
+pub fn normalize_local_base(raw: &str) -> Option<String> {
+    let (origin, raw_path) = parse_strict_http_url(raw)?;
+    let trimmed = raw_path.trim_end_matches('/');
+    let without_v1 = trimmed
+        .strip_suffix("/v1")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    Some(format!("{origin}{without_v1}"))
 }
 
 /// core's native machines client: a target is `null` or an object whose machine id, address and

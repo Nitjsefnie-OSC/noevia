@@ -501,6 +501,14 @@ async fn machine_with(
     seen: Arc<Mutex<Vec<String>>>,
     roles: Option<Arc<Mutex<Vec<&'static str>>>>,
 ) -> SocketAddr {
+    machine_inner(seen, roles, None).await
+}
+
+async fn machine_inner(
+    seen: Arc<Mutex<Vec<String>>>,
+    roles: Option<Arc<Mutex<Vec<&'static str>>>>,
+    require_key: Option<&'static str>,
+) -> SocketAddr {
     let handler = roles.map(model_handler);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -543,8 +551,18 @@ async fn machine_with(
                 }
                 let whole = String::from_utf8_lossy(&buf).to_string();
                 let line = head.lines().next().unwrap_or("").to_string();
+                let auth_headers = authorizations(&whole);
                 seen.lock().unwrap().push(whole);
                 let mut ctype = "application/json";
+                if let Some(required) = require_key {
+                    let want = format!("Bearer {required}");
+                    if auth_headers != vec![want] {
+                        let text = json!({"error": {"message": "Invalid API Key"}}).to_string();
+                        let out = format!("HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+                        let _ = c.write_all(out.as_bytes()).await;
+                        return;
+                    }
+                }
                 let role_handler = handler.as_ref().filter(|_| {
                     line.starts_with("POST /v1/chat/completions ")
                         && !String::from_utf8_lossy(&buf).contains("QA hello")
@@ -3284,6 +3302,133 @@ async fn local_relay_on_with_the_relay_switch_off_refuses_every_start() {
                 "The Code relay is not running",
             )
             .await;
+        }
+    })
+    .await;
+}
+
+/// noevia#3599 (R1, R2, R3): on a Planner task with review over a keyed local router, no relay
+/// lease is open while waiting on `approve_plan` or `review_change`, the executor runs through the
+/// relay with a per-turn `ncr_` token that dies after the turn, the keyed local router still accepts
+/// Planner/reviewer/auditor calls with its Bearer key, and the router key never reaches the sandbox
+/// or task files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_relay_planner_with_review_uses_per_turn_leases_and_keeps_key_off_harness() {
+    within(async {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let roles: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let router = machine_inner(
+            Arc::clone(&seen),
+            Some(Arc::clone(&roles)),
+            Some(ROUTER_KEY),
+        )
+        .await;
+        let held = free_port();
+        let port = held.port;
+        let r = rig(Opts {
+            pipeline: true,
+            review: true,
+            relay: true,
+            local_relay: true,
+            relay_port: Some(port),
+            router: Some(router),
+            env: KEYED,
+            ..Opts::default()
+        })
+        .await;
+        *r.agent.lock().unwrap() = Agent::Relay;
+
+        let (status, started) = r
+            .start(json!({
+                "repository": "qa-repo",
+                "prompt": GREET,
+                "promptPreparation": "planner",
+                "approvePlan": true
+            }))
+            .await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+
+        // While waiting on approve_plan, no relay lease may be open (R1: not minted in resolve()).
+        let card = r.card(&task, "approve_plan").await;
+        let card_id = card["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            r.app.code_relay.get().unwrap().relay.active(),
+            0,
+            "local relay lease must not be open while waiting on approve_plan"
+        );
+
+        let (status, v) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(json!({"decision": "approve", "approvalId": card_id})),
+            )
+            .await;
+        assert_eq!(status, 200, "{v}");
+
+        // The executor runs through the relay; the verifier, reviewer, and auditor finish.
+        let review_card = r.card(&task, "review_change").await;
+        let review_id = review_card["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            r.app.code_relay.get().unwrap().relay.active(),
+            0,
+            "local relay lease must be closed while waiting on review_change"
+        );
+        assert_eq!(
+            *roles.lock().unwrap(),
+            vec!["planner", "reviewer", "auditor"]
+        );
+
+        let (base, token) = r.sandbox.lock().unwrap().engine.clone().unwrap();
+        assert_eq!(base, format!("http://localhost:{port}/v1"));
+        assert!(token.starts_with("ncr_"));
+        assert_eq!(r.sandbox.lock().unwrap().relayed[0].0, 200);
+        assert_eq!(r.sandbox.lock().unwrap().relayed[1].0, 200);
+        assert_eq!(
+            r.sandbox.lock().unwrap().managed,
+            vec![404; MANAGEMENT.len()]
+        );
+
+        // The turn token is already dead while waiting on review_change.
+        let after = reqwest::Client::new()
+            .get(format!("{base}/models"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(after.status().as_u16(), 401);
+
+        // Approve the change and verify completion and no engine key anywhere on disk.
+        let (status, v) = r
+            .call(
+                OWNER,
+                "POST",
+                &r.code(&format!("/{task}/approve")),
+                Some(json!({"decision": "approve", "approvalId": review_id})),
+            )
+            .await;
+        assert_eq!(status, 200, "{v}");
+        let end = r.ended(&task).await;
+        assert_eq!(end["status"], json!("completed"), "{end}");
+        assert_eq!(r.app.code_relay.get().unwrap().relay.active(), 0);
+
+        let mut found = Vec::new();
+        holding(r._dir.path(), ROUTER_KEY, &mut found);
+        assert!(found.is_empty(), "{found:?}");
+
+        let got = seen.lock().unwrap().clone();
+        assert!(!got.is_empty());
+        for req_text in &got {
+            assert!(
+                !req_text.contains(&token),
+                "ncr_ token must never reach the router: {req_text}"
+            );
+            assert_eq!(
+                authorizations(req_text),
+                vec![format!("Bearer {ROUTER_KEY}")]
+            );
         }
     })
     .await;

@@ -479,6 +479,16 @@ impl State {
         self.relay.open_for(owner, task_id, model, expect).await
     }
 
+    /// noevia#3599 (R1): validate that a local relay lease could be opened without minting a token
+    /// or starting the `LEASE_TTL` timer.
+    pub fn check_local(
+        &self,
+        engine: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(String, String), Refusal> {
+        self.relay.check_local(engine, model)
+    }
+
     /// noevia#2122: open the relay for one start on this machine's engine, as the engine facts name
     /// it (`engine`, `model`, `api_key`, `context_tokens`).
     pub fn open_local(
@@ -729,13 +739,25 @@ impl Drop for DropClose {
     }
 }
 
+/// Opener called inside [`RelayGate::enter`] (after the inner gate's lease is acquired) to mint a
+/// fresh local relay lease (noevia#3599 R1/R2).
+pub type LocalGateOpener = Arc<dyn Fn() -> Result<Opened, Refusal> + Send + Sync>;
+
+enum GateSource {
+    /// Pre-opened lease or refusal (single-use legacy constructor).
+    Ready(Box<Mutex<Option<Result<Opened, Refusal>>>>),
+    /// Lazy opener: mints strictly inside `enter()` after `inner.enter()` completes so queue wait
+    /// never eats into `LEASE_TTL`, and permits repeated entries without "already used" failures.
+    Lazy(LocalGateOpener),
+}
+
 /// noevia#2122 (noevia-rs#1039, ported for the monorepo's per-turn machine leases, noevia#3258): the start's
-/// inference gate on THIS machine's engine: the front's own gate, plus the local relay lease the run holds (or
-/// the relay's refusal, which fails the task's job when its run enters the gate). Machine tasks do not use it:
-/// they open one lease per executor turn ([`turn_opener`]). Only built when NOEVIA_RUST_CODE_RELAY_LOCAL=1.
+/// inference gate on THIS machine's engine: the front's own gate, plus a local relay lease minted when the
+/// run enters the gate ([`RelayGate::lazy`], noevia#3599 R1/R2) or held from [`RelayGate::new`]. Only built
+/// when NOEVIA_RUST_CODE_RELAY_LOCAL=1.
 pub struct RelayGate {
     pub inner: Arc<dyn code_harness::service::Inference>,
-    opened: Mutex<Option<Result<Opened, Refusal>>>,
+    source: GateSource,
 }
 
 impl RelayGate {
@@ -745,7 +767,19 @@ impl RelayGate {
     ) -> RelayGate {
         RelayGate {
             inner,
-            opened: Mutex::new(Some(opened)),
+            source: GateSource::Ready(Box::new(Mutex::new(Some(opened)))),
+        }
+    }
+
+    /// Build a lazy gate that mints a fresh local relay lease inside [`Self::enter`] after
+    /// `inner.enter()` succeeds (noevia#3599 R1/R2).
+    pub fn lazy(
+        inner: Arc<dyn code_harness::service::Inference>,
+        open: LocalGateOpener,
+    ) -> RelayGate {
+        RelayGate {
+            inner,
+            source: GateSource::Lazy(open),
         }
     }
 }
@@ -766,24 +800,31 @@ impl code_harness::executor::Holding for Held {
 impl code_harness::service::Inference for RelayGate {
     fn enter(&self) -> Result<code_harness::executor::Lease, code_harness::executor::Fail> {
         let inner = self.inner.enter()?;
-        let taken = self
-            .opened
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        match taken {
-            Some(Ok(opened)) => Ok(Box::new(Held {
-                inner,
-                _opened: opened,
-            })),
-            Some(Err(r)) => Err(refused(&r)),
-            // One gate, one run: a second entry has no lease (never reached by a direct task).
-            None => Err(refused(&Refusal {
-                code: "machineRelayOff".into(),
-                message:
-                    "The relay lease for this task has already been used. Start the task again."
-                        .into(),
-            })),
+        match &self.source {
+            GateSource::Ready(slot) => {
+                let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+                match taken {
+                    Some(Ok(opened)) => Ok(Box::new(Held {
+                        inner,
+                        _opened: opened,
+                    })),
+                    Some(Err(r)) => Err(refused(&r)),
+                    // Legacy pre-opened single-use gate.
+                    None => Err(refused(&Refusal {
+                        code: "machineRelayOff".into(),
+                        message:
+                            "The relay lease for this task has already been used. Start the task again."
+                                .into(),
+                    })),
+                }
+            }
+            GateSource::Lazy(open) => {
+                let opened = open().map_err(|r| refused(&r))?;
+                Ok(Box::new(Held {
+                    inner,
+                    _opened: opened,
+                }))
+            }
         }
     }
     fn paused(&self) -> bool {
@@ -845,6 +886,66 @@ pub fn turn_opener_for(
         let expect_ref = expect.as_ref().map(|o| o.as_deref());
         let opened = rt
             .block_on(relay.open_for(&user, task_id, model, expect_ref))
+            .map_err(|r| refused(&r))?;
+        let engine = code_harness::executor::Engine {
+            base_url: Some(opened.base_url.clone()),
+            api_key: Some(opened.token.clone()),
+            model: Some(opened.model.clone()),
+            context_tokens: opened.context_tokens,
+        };
+        let opened = Arc::new(opened);
+        let revoke = Arc::clone(&opened);
+        Ok(code_harness::executor::TurnEngine {
+            engine,
+            lease: Box::new(DropClose(opened)),
+            close: Some(Arc::new(move || revoke.close())),
+        })
+    })
+}
+
+/// Build a per-turn engine opener over `relay` for a task on THIS machine's engine
+/// (noevia#2122, noevia#3599 R1/R2): each executor turn mints a fresh local relay lease right
+/// before the sandbox agent starts (never in `resolve()`, never during admission queue wait, and
+/// never while a human decides on a Planner `approve_plan` or `review_change` card) and revokes it
+/// immediately on completion, error, cancel, deny, timeout, or panic.
+#[allow(clippy::too_many_arguments)]
+pub fn local_turn_opener(
+    relay: Arc<State>,
+    rt: tokio::runtime::Handle,
+    user: String,
+    engine_url: String,
+    pinned_model: String,
+    api_key: Option<String>,
+    context_tokens: Option<f64>,
+) -> code_harness::executor::TurnOpener {
+    Arc::new(move |task_id, model, machine| {
+        if machine.is_some_and(JValue::truthy) {
+            return Err(refused(&Refusal {
+                code: "model_mismatch".into(),
+                message: "The Code role moved to another machine during this task, and one task runs on one model. Start the task again.".into(),
+            }));
+        }
+        if let Some(m) = model.filter(|m| !m.is_empty()) {
+            if m != pinned_model {
+                return Err(refused(&Refusal {
+                    code: "model_mismatch".into(),
+                    message: format!(
+                        "This task names {m}, but the relay is pinned to {pinned_model}. One task runs on one model."
+                    ),
+                }));
+            }
+        }
+        // `open_local` spawns the `LEASE_TTL` expiry timer on Tokio; `run_turn` runs on an OS thread.
+        let _guard = rt.enter();
+        let opened = relay
+            .open_local(
+                &user,
+                task_id,
+                Some(&engine_url),
+                Some(&pinned_model),
+                api_key.as_deref(),
+                context_tokens,
+            )
             .map_err(|r| refused(&r))?;
         let engine = code_harness::executor::Engine {
             base_url: Some(opened.base_url.clone()),
@@ -1281,5 +1382,219 @@ connection: close
                     && l.contains(r#""taskId":"task-real-001""#)),
             "expected relay.closed with real taskId: {recorded:?}"
         );
+    }
+
+    struct WaitGate {
+        first_wait: Duration,
+        waited: std::sync::atomic::AtomicBool,
+    }
+
+    impl code_harness::service::Inference for WaitGate {
+        fn enter(&self) -> Result<code_harness::executor::Lease, code_harness::executor::Fail> {
+            if !self.waited.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(self.first_wait);
+            }
+            struct Dummy;
+            impl code_harness::executor::Holding for Dummy {
+                fn on_lost(&mut self, _hook: Box<dyn FnOnce() + Send>) {}
+            }
+            Ok(Box::new(Dummy))
+        }
+        fn paused(&self) -> bool {
+            false
+        }
+    }
+
+    /// noevia#3599 (R1 + R2): `RelayGate::lazy` does not mint until after `inner.enter()` returns
+    /// (so queue wait never eats into `LEASE_TTL`), and repeated `enter()` calls each mint a fresh
+    /// lease instead of failing with "already used".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn relay_gate_lazy_mints_after_inner_enter_and_supports_multiple_entries() {
+        let mut o = code_engine_relay::Options::new(
+            Arc::new(FrontMachines::with(
+                crate::egress::Client::new(),
+                NetFetch::new().unwrap(),
+            )),
+            Arc::new(|_: &str| None),
+            Some("http://127.0.0.1:1/v1".into()),
+        );
+        let ttl = Duration::from_millis(400);
+        o.lease_ttl = ttl;
+        let relay = Arc::new(code_engine_relay::Relay::new(o));
+        let opened_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let minted_at: Arc<Mutex<Vec<std::time::Instant>>> = Arc::default();
+        let rt = tokio::runtime::Handle::current();
+        let wait = Duration::from_millis(250);
+
+        let gate = Arc::new(RelayGate::lazy(
+            Arc::new(WaitGate {
+                first_wait: wait,
+                waited: std::sync::atomic::AtomicBool::new(false),
+            }),
+            {
+                let relay = Arc::clone(&relay);
+                let opened_count = Arc::clone(&opened_count);
+                let minted_at = Arc::clone(&minted_at);
+                let rt = rt.clone();
+                Arc::new(move || {
+                    let _guard = rt.enter();
+                    minted_at.lock().unwrap().push(std::time::Instant::now());
+                    let n = opened_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    relay.open_local(
+                        "qa-u",
+                        &format!("lazy-{n}"),
+                        Some("http://127.0.0.1:9/v1"),
+                        Some("qa-model"),
+                        Some("qa-key"),
+                        None,
+                    )
+                })
+            },
+        ));
+
+        // Before enter(), no lease exists and no TTL clock has started.
+        assert_eq!(relay.active(), 0);
+        assert_eq!(opened_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let before = std::time::Instant::now();
+        let l1 = tokio::task::spawn_blocking({
+            let gate = Arc::clone(&gate);
+            move || code_harness::service::Inference::enter(&*gate).unwrap()
+        })
+        .await
+        .unwrap();
+        let first_mint = minted_at.lock().unwrap().first().copied().unwrap();
+        assert!(
+            first_mint.duration_since(before) >= Duration::from_millis(230),
+            "lease must be minted only after inner.enter() wait completes"
+        );
+        assert_eq!(relay.active(), 1);
+        assert_eq!(opened_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Past `before + ttl` (when a pre-wait lease would already be expired), the lazy lease
+        // must still be alive because queue wait did not eat into LEASE_TTL.
+        let past_prewait_deadline = before + ttl + Duration::from_millis(50);
+        tokio::time::sleep_until(tokio::time::Instant::from_std(past_prewait_deadline)).await;
+        assert_eq!(
+            relay.active(),
+            1,
+            "lease must survive past before+ttl because TTL started after queue wait"
+        );
+
+        // Second entry succeeds with a fresh lease instead of "already used".
+        let l2 = tokio::task::spawn_blocking({
+            let gate = Arc::clone(&gate);
+            move || code_harness::service::Inference::enter(&*gate).unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(relay.active(), 2);
+        assert_eq!(opened_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        drop(l1);
+        assert_eq!(relay.active(), 1);
+        drop(l2);
+        assert_eq!(relay.active(), 0);
+    }
+
+    /// noevia#3599 (R1 + R2): `local_turn_opener` mints a fresh lease per turn (from an OS thread),
+    /// rejects machine or model mismatch, revokes on drop, and respects `LEASE_TTL` expiry.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_turn_opener_mints_per_turn_and_rejects_mismatch() {
+        let mut o = code_engine_relay::Options::new(
+            Arc::new(FrontMachines::with(
+                crate::egress::Client::new(),
+                NetFetch::new().unwrap(),
+            )),
+            Arc::new(|_: &str| None),
+            Some("http://127.0.0.1:1/v1".into()),
+        );
+        o.lease_ttl = Duration::from_millis(80);
+        let state = Arc::new(State {
+            relay: Arc::new(code_engine_relay::Relay::new(o)),
+            machines: Arc::new(FrontMachines::with(
+                crate::egress::Client::new(),
+                NetFetch::new().unwrap(),
+            )),
+        });
+        let opener = local_turn_opener(
+            Arc::clone(&state),
+            tokio::runtime::Handle::current(),
+            "qa-u".into(),
+            "http://127.0.0.1:9/v1".into(),
+            "qa-model".into(),
+            Some("qa-secret".into()),
+            Some(8192.0),
+        );
+        assert_eq!(state.relay.active(), 0);
+
+        // Model mismatch refused before opening any lease.
+        let bad_model = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            move || opener("t-local", Some("other-model"), None)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            bad_model.err().unwrap().result.get("code").as_str(),
+            Some("model_mismatch")
+        );
+        assert_eq!(state.relay.active(), 0);
+
+        // Truthy machine refused before opening any lease.
+        let bad_machine = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            move || {
+                let m = JValue::obj([("machine", JValue::obj([("id", JValue::from("m1"))]))]);
+                opener("t-local", Some("qa-model"), Some(&m))
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            bad_machine.err().unwrap().result.get("code").as_str(),
+            Some("model_mismatch")
+        );
+        assert_eq!(state.relay.active(), 0);
+
+        // Turn 1 opens and drops cleanly.
+        let t1 = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            move || opener("t-local", Some("qa-model"), None).unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.relay.active(), 1);
+        assert!(t1.engine.api_key.as_deref().unwrap().starts_with("ncr_"));
+        assert_ne!(t1.engine.api_key.as_deref(), Some("qa-secret"));
+        drop(t1);
+        assert_eq!(state.relay.active(), 0);
+
+        // Turn 2 opens a fresh lease and expires after LEASE_TTL.
+        let t2 = tokio::task::spawn_blocking({
+            let opener = Arc::clone(&opener);
+            move || opener("t-local", None, None).unwrap()
+        })
+        .await
+        .unwrap();
+        let tok2 = t2.engine.api_key.clone().unwrap();
+        assert_eq!(state.relay.active(), 1);
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        assert_eq!(state.relay.active(), 0);
+        let reply = state
+            .relay
+            .handle(code_engine_relay::Request {
+                method: "GET".into(),
+                url: "/v1/models".into(),
+                authorization: Some(format!("Bearer {tok2}")),
+                accept: None,
+                body: Vec::new(),
+            })
+            .await;
+        assert!(matches!(
+            reply,
+            code_engine_relay::Reply::Json { status: 401, .. }
+        ));
+        drop(t2);
     }
 }
