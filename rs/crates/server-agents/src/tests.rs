@@ -956,6 +956,197 @@ fn recover_resuming_never_resumes_a_run_that_used_a_tool() {
 }
 
 #[test]
+fn recover_resuming_interrupts_stale_queued_run_with_stale_backup_reason() {
+    let (_d, s) = store();
+    let created = 1_766_000_000_000_i64;
+    let id = s
+        .create_run(A, "brief", "manual", "brief", "stale queued", created)
+        .unwrap()
+        .unwrap();
+    let now = created + STALE_RESUME_MAX_AGE_MS + 60_000;
+    let (n, kept) = s.recover_resuming(now).unwrap();
+    assert_eq!((n, kept), (1, None));
+    let row = s.run(A, &id).unwrap().unwrap();
+    assert_eq!(row.state, "interrupted");
+    assert_eq!(row.error_code.as_deref(), Some("restart"));
+    assert_eq!(row.reason.as_deref(), Some(STALE_BACKUP_REASON));
+    assert_eq!(
+        row.summary_json(now).get("reason").and_then(|v| v.as_str()),
+        Some(STALE_BACKUP_REASON)
+    );
+    assert_eq!(
+        s.audit_entries(A, None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some(STALE_BACKUP_REASON)
+    );
+}
+
+#[test]
+fn recover_resuming_keeps_fresh_queued_run_and_holds_stale_sibling() {
+    let (_d, s) = store();
+    let now = 1_766_100_000_000_i64;
+    let stale_id = s
+        .create_run(
+            A,
+            "brief",
+            "manual",
+            "brief",
+            "stale sibling",
+            now - STALE_RESUME_MAX_AGE_MS - 1_000,
+        )
+        .unwrap()
+        .unwrap();
+    let fresh_id = new_id();
+    s.with(|c| {
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at) \
+             VALUES(?1,?2,'default','manual','brief','queued','brief','fresh sibling',?3)",
+            params![fresh_id, B, now - 5_000],
+        )
+    })
+    .unwrap();
+
+    let (n, kept) = s.recover_resuming(now).unwrap();
+    assert_eq!((n, kept), (1, Some((B.to_owned(), fresh_id.clone()))));
+
+    let stale = s.run(A, &stale_id).unwrap().unwrap();
+    assert_eq!(stale.state, "interrupted");
+    assert_eq!(stale.reason.as_deref(), Some(STALE_BACKUP_REASON));
+
+    let fresh = s.run(B, &fresh_id).unwrap().unwrap();
+    assert_eq!(fresh.state, "queued");
+    assert_eq!(fresh.reason, None);
+}
+
+#[test]
+fn recover_resuming_exact_24h_boundary_and_custom_max_age() {
+    let (_d, s) = store();
+    let created = 1_766_000_000_000_i64;
+    let id = s
+        .create_run(A, "brief", "manual", "brief", "boundary", created)
+        .unwrap()
+        .unwrap();
+
+    // 1 ms under 24h: still fresh, auto-resumes.
+    let just_under = created + STALE_RESUME_MAX_AGE_MS - 1;
+    let (n, kept) = s.recover_resuming(just_under).unwrap();
+    assert_eq!((n, kept), (0, Some((A.to_owned(), id.clone()))));
+    assert_eq!(s.run(A, &id).unwrap().unwrap().state, "queued");
+
+    // Custom shorter max_age_ms holds the run with stale_backup.
+    let (n, kept) = s
+        .recover_resuming_with_max_age(created + 10_000, 10_000)
+        .unwrap();
+    assert_eq!((n, kept), (1, None));
+    let row = s.run(A, &id).unwrap().unwrap();
+    assert_eq!(row.state, "interrupted");
+    assert_eq!(row.reason.as_deref(), Some(STALE_BACKUP_REASON));
+
+    // Exact 24h boundary via default recover_resuming: interrupted with stale_backup.
+    let id2 = s
+        .create_run(B, "brief", "manual", "brief", "exact-24h", created)
+        .unwrap()
+        .unwrap();
+    let exact = created + STALE_RESUME_MAX_AGE_MS;
+    let (n2, kept2) = s.recover_resuming(exact).unwrap();
+    assert_eq!((n2, kept2), (1, None));
+    let row2 = s.run(B, &id2).unwrap().unwrap();
+    assert_eq!(row2.state, "interrupted");
+    assert_eq!(row2.reason.as_deref(), Some(STALE_BACKUP_REASON));
+}
+
+#[test]
+fn recover_resuming_handles_future_timestamps_and_extreme_clock_skew() {
+    let (_d, s) = store();
+    let now = 1_766_000_000_000_i64;
+    // Run timestamp slightly in the future (clock moved backwards).
+    let future_id = s
+        .create_run(A, "brief", "manual", "brief", "future", now + 60_000)
+        .unwrap()
+        .unwrap();
+    let (n, kept) = s.recover_resuming(now).unwrap();
+    assert_eq!((n, kept), (0, Some((A.to_owned(), future_id.clone()))));
+    assert_eq!(s.run(A, &future_id).unwrap().unwrap().state, "queued");
+
+    // Extreme i64 values must never panic or underflow/overflow.
+    assert!(!is_stale_for_resume(
+        i64::MAX,
+        i64::MIN,
+        STALE_RESUME_MAX_AGE_MS
+    ));
+    assert!(!is_stale_for_resume(i64::MAX, 0, STALE_RESUME_MAX_AGE_MS));
+    assert!(is_stale_for_resume(
+        i64::MIN,
+        i64::MAX,
+        STALE_RESUME_MAX_AGE_MS
+    ));
+    assert!(is_stale_for_resume(0, 0, 0));
+    assert!(!is_stale_for_resume(1, 0, -5));
+    assert!(is_stale_for_resume(0, 0, -5));
+}
+
+#[test]
+fn recover_resuming_stale_started_and_tool_used_runs_keep_existing_reasons() {
+    let (_d, s) = store();
+    let created = 1_766_000_000_000_i64;
+    let now = created + STALE_RESUME_MAX_AGE_MS * 3;
+
+    // Stale queued run that already used a tool -> needs_reconcile takes precedence over stale_backup.
+    let tool_id = s
+        .create_run(A, "brief", "manual", "brief", "stale-tool", created)
+        .unwrap()
+        .unwrap();
+    s.append_event(
+        A,
+        &tool_id,
+        created + 1,
+        NewEvent {
+            event: "tool.started",
+            step: Some("act"),
+            tool: Some("external_send"),
+            arg: Some("k"),
+            ok: None,
+        },
+    )
+    .unwrap();
+
+    // Stale run that already started (no tool activity) -> interrupted with reason None / detail "restart".
+    let started_id = new_id();
+    s.with(|c| {
+        c.execute(
+            "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at,started_at) \
+             VALUES(?1,?2,'default','manual','brief','running','brief','stale-started',?3,?4)",
+            params![started_id, B, created, created + 1],
+        )
+    })
+    .unwrap();
+
+    let (n, kept) = s.recover_resuming(now).unwrap();
+    assert_eq!((n, kept), (2, None));
+
+    let tool_row = s.run(A, &tool_id).unwrap().unwrap();
+    assert_eq!(tool_row.state, "interrupted");
+    assert_eq!(tool_row.reason.as_deref(), Some("needs_reconcile"));
+    assert_eq!(
+        s.audit_entries(A, None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("needs_reconcile")
+    );
+
+    let started_row = s.run(B, &started_id).unwrap().unwrap();
+    assert_eq!(started_row.state, "interrupted");
+    assert_eq!(started_row.reason, None);
+    assert_eq!(
+        s.audit_entries(B, None, 10).unwrap()[0]
+            .detail_code
+            .as_deref(),
+        Some("restart")
+    );
+}
+
+#[test]
 fn an_archived_run_takes_its_feed_items_with_it() {
     let (_d, s) = store();
     let run = s
