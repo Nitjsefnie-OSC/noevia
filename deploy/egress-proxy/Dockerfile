@@ -1,18 +1,19 @@
 # syntax=docker/dockerfile:1.7
 # noevia code-task egress proxy, Rust (#926): `egress-proxy` from the noevia-rs tree (rs/), pinned to
-# one noevia-rs commit of this repo's history (CI's "Rust pins are in this repo's history") and staged
+# the rs/ subtree of one commit of this repo's origin/main (CI's "Rust pins are in this repo's history") and staged
 # into rs-pins/ by deploy/tools/stage-rs-pins.sh (assemble-release.sh does it for a release tree) as a
 # tar whose sha256 is checked before anything is built. No token, secret or download is involved.
 # Dark: used only with CODE_EGRESS_IMPL=rust and deploy/examples/code-egress-rust.override.yml.
 # See docs/egress-grant-contract.md.
 FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de2644ac9987e4a2f1f2fa AS build
-ARG NOEVIA_RS_REF=70d51bf14d117bb541c1a1ca3f194e90dca5943e
-ARG NOEVIA_RS_SHA256=53f984670ec24117ef8c92843e2cd19dad42ef07b35bc59e469a53924f4cc489
+ARG NOEVIA_RS_REF=15ca67acef5f1cacbd37e921e8bb272ffa899de0
+ARG NOEVIA_RS_SUBTREE=rs
+ARG NOEVIA_RS_SHA256=fde7c7b8b46237d9a991200f7ca2cc3c40fb189cfb004d066ca71ee36b6cf594
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never CARGO_BUILD_JOBS=2
 WORKDIR /src
 # The noevia-rs snapshot comes from this repo's own history, never from GitHub: deploy/tools/stage-rs-pins.sh
-# (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>` of
-# NOEVIA_RS_REF to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
+# (assemble-release.sh runs it for every release tree) writes `git archive --prefix=noevia-rs-<ref>/ <ref>:rs` at
+# that commit's time to rs-pins/<ref>.tar in this build context; NOEVIA_RS_SHA256 is that tar's sha256, checked before
 # anything is built. No token or secret is involved.
 RUN --mount=type=bind,source=rs-pins,target=/pins \
     echo "${NOEVIA_RS_SHA256}  /pins/${NOEVIA_RS_REF}.tar" | sha256sum -c - \

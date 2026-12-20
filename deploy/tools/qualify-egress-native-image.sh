@@ -11,10 +11,18 @@ layout=$(sed -n 's/^NOEVIA_LAYOUT=//p' "$root/release/versions.lock" | tail -1)
 [[ $# == 0 ]] || { echo 'usage: qualify-egress-native-image.sh' >&2; exit 2; }
 core="$root/core"
 rs_ref=$(sed -n 's/^ARG NOEVIA_RS_REF=//p' "$root/deploy/egress-proxy/Dockerfile" | tail -1)
+rs_sub=$(sed -n 's/^ARG NOEVIA_RS_SUBTREE=//p' "$root/deploy/egress-proxy/Dockerfile" | tail -1)
 rs_sha=$(sed -n 's/^ARG NOEVIA_RS_SHA256=//p' "$root/deploy/egress-proxy/Dockerfile" | tail -1)
 [[ $rs_ref =~ ^[0-9a-f]{40}$ && $rs_sha =~ ^[0-9a-f]{64}$ ]] || { echo 'egress Dockerfile has no exact Rust ref and sha256' >&2; exit 2; }
+[[ -z "$rs_sub" || "$rs_sub" == rs ]] || { echo "egress Dockerfile NOEVIA_RS_SUBTREE '$rs_sub' is unsupported" >&2; exit 2; }
 git -C "$root" merge-base --is-ancestor "$rs_ref" HEAD 2>/dev/null || { echo "egress Dockerfile Rust ref $rs_ref is not in this repo's history" >&2; exit 2; }
-git -C "$root" cat-file -e "$rs_ref:Cargo.toml" 2>/dev/null || { echo "egress Dockerfile Rust ref $rs_ref is not a noevia-rs commit" >&2; exit 2; }
+if [[ "$rs_sub" == rs ]]; then
+  git -C "$root" rev-parse --verify --quiet origin/main^{commit} >/dev/null || { echo 'no origin/main to check the egress rs/ subtree pin against' >&2; exit 2; }
+  git -C "$root" merge-base --is-ancestor "$rs_ref" origin/main 2>/dev/null || { echo "egress Dockerfile rs/ subtree pin $rs_ref is not in origin/main's history" >&2; exit 2; }
+  git -C "$root" cat-file -e "$rs_ref:rs/Cargo.toml" 2>/dev/null || { echo "egress Dockerfile rs/ subtree pin $rs_ref has no rs/Cargo.toml" >&2; exit 2; }
+else
+  git -C "$root" cat-file -e "$rs_ref:Cargo.toml" 2>/dev/null || { echo "egress Dockerfile Rust ref $rs_ref is not a noevia-rs commit" >&2; exit 2; }
+fi
 [[ -z $(git -C "$root" status --porcelain -- core deploy/egress-proxy) ]] || { echo 'monorepo core/ or deploy/egress-proxy/ working tree is dirty' >&2; exit 2; }
 for f in tests/reference/code-egress-control.cjs tests/reference/code-egress.cjs server/code-egress.cjs server/code-egress-client.cjs; do
   git -C "$root" ls-files --error-unmatch -- "core/$f" >/dev/null 2>&1 || { echo "reviewed Core lacks tracked core/$f" >&2; exit 2; }
@@ -39,7 +47,11 @@ trap cleanup EXIT
 mkdir "$work/ctx"
 cp -R "$root/deploy/egress-proxy/." "$work/ctx/"
 bash "$root/deploy/tools/stage-rs-pins.sh" "$work/ctx" >/dev/null
-git -C "$root" archive --format=tar "$rs_ref" > "$work/expected.tar"
+if [[ "$rs_sub" == rs ]]; then
+  git -C "$root" -c tar.umask=0002 archive --format=tar --mtime="$(git -C "$root" show -s --format=%cI "$rs_ref")" "$rs_ref:rs" > "$work/expected.tar"
+else
+  git -C "$root" archive --format=tar "$rs_ref" > "$work/expected.tar"
+fi
 archive_sum=$(python3 "$root/deploy/tools/verify-egress-source-archive.py" "$work/expected.tar" "$work/ctx/rs-pins/$rs_ref.tar" "noevia-rs-$rs_ref")
 [[ "$archive_sum" == "$rs_sha" ]] || { echo "staged egress source sha256 $archive_sum is not the Dockerfile's $rs_sha" >&2; exit 1; }
 image="$name:native"
