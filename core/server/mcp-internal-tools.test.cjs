@@ -155,7 +155,7 @@ test('diary reads pass through the sidecar shapes, and there is no diary write t
   assert.deepEqual(Object.keys(tools).filter((n) => n.startsWith('diary_') && tools[n].write), []);
 });
 
-test('every tool converts for the model, and only the three writes are writes', () => {
+test('every tool converts for the model, and only the three writes are writes', { skip: skipWasm }, () => {
   const { tools } = harness();
   for (const [name, d] of Object.entries(tools)) {
     const conv = mcp.convertTool({ name, description: d.description, inputSchema: d.schema });
