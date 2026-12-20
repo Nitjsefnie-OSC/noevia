@@ -40,10 +40,11 @@ if [[ ! -f "$wasm" && -f "$dplock" ]]; then
   mkdir -p "$work/rs" "$(dirname "$wasm")"
   rs_cargo="${rsref}:${rssub:+${rssub}/}Cargo.toml"; rs_spec="${rsref}${rssub:+:${rssub}}"
   # pipefail: a failed git archive must fail the export, not leave tar's empty success (#3371 review R2).
+  # The pinned build script reads its local target/ even when the caller uses a shared Cargo target.
   git -C "$repo" merge-base --is-ancestor "$rsref" HEAD 2>/dev/null \
     && git -C "$repo" cat-file -e "$rs_cargo" 2>/dev/null \
     && ( set -o pipefail; git -C "$repo" archive "$rs_spec" | tar -x -C "$work/rs" ) \
-    && "$work/rs/tools/build-dav-parse-wasm.sh" "$wasm" >/dev/null 2>"$work/wasm-build.log" \
+    && CARGO_TARGET_DIR="$work/rs/target" "$work/rs/tools/build-dav-parse-wasm.sh" "$wasm" >/dev/null 2>"$work/wasm-build.log" \
     && echo "$wsum  $wasm" | sha256_check >/dev/null \
     || { echo "FAIL could not build dav-parse.wasm at noevia-rs $rsref (a commit of this repo's history)"; tail -5 "$work/wasm-build.log" 2>/dev/null; exit 1; }
 fi

@@ -808,6 +808,27 @@ async fn the_diary_half_goes_to_the_sidecar_and_an_unreachable_diary_is_a_207() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clear_next_reports_partial_success_when_the_diary_refuses() {
+    let refusal = json!({"error": "Synthetic Diary refusal"}).to_string();
+    let (diary_base, diary_seen) = stub(move |_| (503, refusal.clone())).await;
+    let w = world(true, &[("DIARY_BASE_URL", diary_base)]).await;
+    w.save("qa-embed-a", Some("qa-embed-c"), None);
+
+    let cleared = post(w.addr, json!({"action": "clear-next"})).await;
+    assert_eq!(cleared.status, 207, "{}", cleared.body);
+    assert_eq!(cleared.body["projects"]["active"]["model"], "qa-embed-a");
+    assert_eq!(cleared.body["projects"]["next"], Value::Null);
+    assert_eq!(
+        cleared.body["diary"],
+        json!({"error": "Synthetic Diary refusal", "status": 503})
+    );
+    let requests = diary_seen.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].starts_with("POST /api/internal/embedding "));
+    assert_eq!(body_of(&requests[0])["action"], "clear-next");
+}
+
 /// A world whose active model is on the embedding service the model manager runs.
 async fn service_world(loads: bool, diary_on: bool) -> (World, Seen) {
     let (w, loader_seen, _) = service_world_with(loads, diary_on, Put::Serve).await;
