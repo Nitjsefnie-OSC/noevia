@@ -216,6 +216,25 @@ test('an embedding model is refused with chat_model_not_chat, not treated as gon
   assert.deepEqual(vectors.sentModels, []);
 });
 
+test('a served non-chat draft model (chatCapable=false, no labels) is refused with 409 chat_model_not_chat (#3571)', async (t) => {
+  const catalogue = [
+    ...CATALOGUE,
+    { name: 'dspark-Inkling-2-Mini-Q8_0', labels: [], chatCapable: false },
+    { name: 'dspark-failed-draft', labels: [], chatCapable: false, failed: true },
+    { name: 'synthetic-chat-ok', labels: [], chatCapable: true },
+  ];
+  for (const name of ['dspark-Inkling-2-Mini-Q8_0', 'dspark-failed-draft']) {
+    const r = await send(t, { project: MANUAL, roles: ROLES, catalogue, body: { model: name } });
+    assert.equal(r.refusal?.status, 409, name);
+    assert.equal(r.refusal.body.code, 'chat_model_not_chat', name);
+    assert.deepEqual(r.sentModels, [], name);
+  }
+  const ok = await send(t, { project: MANUAL, roles: ROLES, catalogue, body: { model: 'synthetic-chat-ok' } });
+  assert.equal(ok.refusal, undefined, JSON.stringify(ok.refusal));
+  assert.equal(ok.model, 'synthetic-chat-ok');
+  assert.ok(ok.sentModels.every((m) => m === 'synthetic-chat-ok'), ok.sentModels.join());
+});
+
 test('an invalid choice is a 400 with chat_model_invalid', async (t) => {
   for (const body of [{ routing: 'fast' }, { routing: 'manual' }, { routing: 'auto', model: 'm' }, { model: 5 }, { model: '' }, { model: 'm'.repeat(401) }]) {
     const r = await send(t, { project: MANUAL, body });

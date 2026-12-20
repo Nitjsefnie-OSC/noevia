@@ -3694,6 +3694,9 @@ async fn the_not_a_chat_model_409_carries_its_code() {
     assert_eq!(st, 409, "{body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["code"], "chat_model_not_chat", "{body}");
+    let (ok_st, ok_sse) = per_chat_turn(&on, None, r#"{"model":"good"}"#).await;
+    assert_eq!(ok_st, 200, "{ok_sse}");
+    assert_eq!(meta_of(&ok_sse)["model"], "good", "{ok_sse}");
 }
 
 /// Per-turn latency: the scan is never on the hot path. With a slow model manager (2 s per scan), a plain

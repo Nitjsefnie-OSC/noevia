@@ -18,11 +18,14 @@ test('chat models pass; embedding, reranking and routing models do not (#206)', 
   assert.equal(isChatGenerationModel('syn-system-one', []), false, 'the model with the system routing role');
   assert.equal(isChatGenerationModel('laya_multilingual_f16', []), true, 'a name alone never makes a system model');
   assert.equal(isChatGenerationModel('', []), false);
+  assert.equal(isChatGenerationModel('dspark-Inkling-2-Mini-Q8_0', [], false), false, 'by chatCapable=false without labels (#3571)');
+  assert.equal(isChatGenerationModel('synthetic-chat-7b', [], true), true, 'by chatCapable=true');
+  assert.equal(isChatGenerationModel('synthetic-chat-7b', [], undefined), true, 'absent chatCapable keeps default');
 });
 
 test('nonChatAliases uses catalogue labels and falls back to names when the catalogue is unreadable', () => {
-  const cat = [{ name: 'chat-x', labels: [] }, { name: 'vec-y', labels: ['embedding'] }];
-  assert.deepEqual(nonChatAliases(['chat-x', 'vec-y', 'syn-system-one'], cat), ['vec-y', 'syn-system-one']);
+  const cat = [{ name: 'chat-x', labels: [], chatCapable: true }, { name: 'vec-y', labels: ['embedding'] }, { name: 'dspark-draft', labels: [], chatCapable: false }];
+  assert.deepEqual(nonChatAliases(['chat-x', 'vec-y', 'dspark-draft', 'syn-system-one'], cat), ['vec-y', 'dspark-draft', 'syn-system-one']);
   assert.deepEqual(nonChatAliases(['chat-x', 'nomic-embed-text-v1'], null), ['nomic-embed-text-v1']);
   assert.deepEqual(nonChatAliases(undefined, cat), []);
 });
