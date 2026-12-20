@@ -262,6 +262,26 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
             }
         };
     let hermes_preserve_reasoning = parse_bool_env("GATE_HERMES_PRESERVE_REASONING", true)?;
+    let bounded_u64 = |key: &str, default: u64, min: u64, max: u64| -> Result<u64, String> {
+        match read(key) {
+            None => Ok(default),
+            Some(v) => match v.parse::<u64>() {
+                Ok(n) if n >= min && n <= max => Ok(n),
+                _ => Err(format!("{key} must be a whole number from {min} to {max}")),
+            },
+        }
+    };
+    // Default-OFF (0 = disabled): only active when explicitly opted in.
+    let user_queued_decode_budget_secs =
+        bounded_u64("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS", 0, 0, 3600)?;
+    let user_queued_decode_budget_tokens = bounded_u64(
+        "INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_TOKENS",
+        128,
+        1,
+        65_536,
+    )?;
+    let user_queued_tool_grace_secs =
+        bounded_u64("INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS", 3, 0, 60)?;
     Ok(GateConfig {
         listen,
         upstream,
@@ -295,6 +315,9 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         low_reasoning_budget_tokens,
         low_reasoning_budget_models,
         hermes_preserve_reasoning,
+        user_queued_decode_budget_secs,
+        user_queued_decode_budget_tokens,
+        user_queued_tool_grace_secs,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })
@@ -833,5 +856,38 @@ mod tests {
                 .reserve_user_slot
         );
         assert!(from_env(env(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "maybe")])).is_err());
+    }
+
+    #[test]
+    fn user_queued_decode_budget_env_defaults_off_and_validates() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let d = from_env(env(&[base])).unwrap();
+        assert_eq!(d.user_queued_decode_budget_secs, 0);
+        assert_eq!(d.user_queued_decode_budget_tokens, 128);
+        assert_eq!(d.user_queued_tool_grace_secs, 3);
+
+        let c = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS", "5"),
+            ("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_TOKENS", "64"),
+            ("INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS", "0"),
+        ]))
+        .unwrap();
+        assert_eq!(c.user_queued_decode_budget_secs, 5);
+        assert_eq!(c.user_queued_decode_budget_tokens, 64);
+        assert_eq!(c.user_queued_tool_grace_secs, 0);
+
+        for (k, bad) in [
+            ("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS", "-1"),
+            ("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS", "3601"),
+            ("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS", "abc"),
+            ("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_TOKENS", "0"),
+            ("INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_TOKENS", "65537"),
+            ("INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS", "61"),
+            ("INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS", "no"),
+        ] {
+            let err = from_env(env(&[base, (k, bad)])).unwrap_err();
+            assert!(err.contains(k), "{k}={bad}: {err}");
+        }
     }
 }

@@ -682,10 +682,15 @@ async fn send_model_request(
     lane: crate::queue::Lane,
     rerouted: Option<(String, String)>,
     outgoing: Outgoing,
-    guard: Option<InflightGuard>,
+    mut guard: Option<InflightGuard>,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Response {
     use axum::http::HeaderValue;
+    if path.ends_with("/chat/completions") || path.ends_with("/completions") {
+        if let Some(g) = guard.as_mut() {
+            g.enable_decode_budget();
+        }
+    }
     use chat_template_caps::reasoning_effort::{
         clamp_without_caps, rewrite_top_level_effort, EffortCaps, MappedEffort, EFFORT_HEADER,
         MAX_ERROR_SNIFF,
@@ -1065,10 +1070,30 @@ fn respond_with(
         }
         return respond::empty(StatusCode::BAD_GATEWAY);
     }
+    let decode_budget = guard.as_ref().and_then(|g| {
+        if event_stream && up_parts.status.is_success() {
+            g.decode_budget_params().map(|(rx, secs, tokens, grace)| {
+                DecodeBudget::new(
+                    rx,
+                    Duration::from_secs(secs),
+                    tokens,
+                    Duration::from_secs(grace),
+                )
+            })
+        } else {
+            None
+        }
+    });
+    let has_decode_budget = decode_budget.is_some();
     let body = match guard {
         Some(guard) => Body::new(GuardedBody {
-            inner: up_body,
+            inner: Some(up_body),
             scanner: event_stream.then(crate::queue::TokenScanner::default),
+            first_token_seen: false,
+            decode_budget,
+            tail: None,
+            tail_sent: false,
+            trailing_newlines: 2,
             guard: Some(guard),
         }),
         None => Body::new(up_body),
@@ -1077,20 +1102,285 @@ fn respond_with(
     *response.status_mut() = up_parts.status;
     let listed = connection_listed(&up_parts.headers);
     for (name, value) in &up_parts.headers {
-        if forwardable(name, &listed) {
+        if forwardable(name, &listed) && !(has_decode_budget && name == "content-length") {
             response.headers_mut().append(name.clone(), value.clone());
         }
     }
     response
 }
 
+const PREEMPT_SSE_LENGTH_TAIL: &[u8] = b"data: {\"id\":\"gate-yield\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+const PREEMPT_SSE_DONE_ONLY: &[u8] = b"data: [DONE]\n\n";
+
+fn make_preempt_tail(include_length: bool, trailing_newlines: u8) -> Bytes {
+    let prefix: &[u8] = match trailing_newlines {
+        0 => b"\n\n",
+        1 => b"\n",
+        _ => b"",
+    };
+    let suffix = if include_length {
+        PREEMPT_SSE_LENGTH_TAIL
+    } else {
+        PREEMPT_SSE_DONE_ONLY
+    };
+    if prefix.is_empty() {
+        return Bytes::from_static(suffix);
+    }
+    let mut buf = Vec::with_capacity(prefix.len() + suffix.len());
+    buf.extend_from_slice(prefix);
+    buf.extend_from_slice(suffix);
+    Bytes::from(buf)
+}
+
+fn update_trailing_newlines(current: &mut u8, data: &[u8]) {
+    for &b in data {
+        if b == b'\n' {
+            *current = (*current).saturating_add(1).min(2);
+        } else if b != b'\r' {
+            *current = 0;
+        }
+    }
+}
+
+type WatchWaitFut = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Option<(tokio::sync::watch::Receiver<bool>, bool)>> + Send,
+    >,
+>;
+
+fn watch_next(mut rx: tokio::sync::watch::Receiver<bool>) -> WatchWaitFut {
+    Box::pin(async move {
+        rx.changed().await.ok()?;
+        let val = *rx.borrow_and_update();
+        Some((rx, val))
+    })
+}
+
+enum YieldDecision {
+    Continue,
+    YieldWithLength,
+    YieldDoneOnly,
+}
+
+struct DecodeBudget {
+    watch_fut: Option<WatchWaitFut>,
+    budget_duration: Duration,
+    budget_tokens: u64,
+    tool_grace: Duration,
+    wait_started: Option<std::time::Instant>,
+    tokens_since_wait: u64,
+    in_tool_call: bool,
+    saw_finish_reason: bool,
+    saw_done: bool,
+    grace_deadline: Option<std::time::Instant>,
+    sleep_deadline: Option<std::time::Instant>,
+    sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl DecodeBudget {
+    fn new(
+        mut rx: tokio::sync::watch::Receiver<bool>,
+        budget_duration: Duration,
+        budget_tokens: u64,
+        tool_grace: Duration,
+    ) -> Self {
+        let initial_waiting = *rx.borrow_and_update();
+        let now = std::time::Instant::now();
+        let mut this = Self {
+            watch_fut: Some(watch_next(rx)),
+            budget_duration,
+            budget_tokens,
+            tool_grace,
+            wait_started: None,
+            tokens_since_wait: 0,
+            in_tool_call: false,
+            saw_finish_reason: false,
+            saw_done: false,
+            grace_deadline: None,
+            sleep_deadline: None,
+            sleep: None,
+        };
+        if initial_waiting {
+            this.on_user_waiting_changed(true, now);
+        }
+        this
+    }
+
+    fn arm_sleep(&mut self, deadline: std::time::Instant) {
+        if self.sleep_deadline == Some(deadline) && self.sleep.is_some() {
+            return;
+        }
+        let target = tokio::time::Instant::from_std(deadline);
+        if let Some(sleep) = self.sleep.as_mut() {
+            sleep.as_mut().reset(target);
+        } else {
+            self.sleep = Some(Box::pin(tokio::time::sleep_until(target)));
+        }
+        self.sleep_deadline = Some(deadline);
+    }
+
+    fn clear_sleep(&mut self) {
+        self.sleep = None;
+        self.sleep_deadline = None;
+    }
+
+    fn on_user_waiting_changed(&mut self, waiting: bool, now: std::time::Instant) {
+        if waiting {
+            if self.wait_started.is_none() {
+                self.wait_started = Some(now);
+                self.tokens_since_wait = 0;
+                self.grace_deadline = None;
+                self.arm_sleep(now + self.budget_duration);
+            }
+        } else {
+            self.wait_started = None;
+            self.tokens_since_wait = 0;
+            self.grace_deadline = None;
+            self.clear_sleep();
+        }
+    }
+
+    fn on_frame(
+        &mut self,
+        scan: crate::queue::ScanResult,
+        now: std::time::Instant,
+    ) -> YieldDecision {
+        if self.wait_started.is_some() {
+            self.tokens_since_wait = self.tokens_since_wait.saturating_add(scan.token_chunks);
+        }
+        self.in_tool_call = scan.in_tool_call;
+        if scan.saw_finish_reason {
+            self.saw_finish_reason = true;
+        }
+        if scan.saw_done {
+            self.saw_done = true;
+            return YieldDecision::Continue;
+        }
+        self.evaluate(now)
+    }
+
+    fn evaluate(&mut self, now: std::time::Instant) -> YieldDecision {
+        let Some(started) = self.wait_started else {
+            return YieldDecision::Continue;
+        };
+        if self.saw_done {
+            return YieldDecision::Continue;
+        }
+        let elapsed = now.saturating_duration_since(started);
+        let budget_hit =
+            elapsed >= self.budget_duration || self.tokens_since_wait >= self.budget_tokens;
+        if !budget_hit {
+            return YieldDecision::Continue;
+        }
+        // Let an in-progress `tool_calls` delta or an already-emitted `finish_reason` close
+        // within the bounded grace window instead of slicing JSON or overwriting `finish_reason`.
+        if self.in_tool_call || self.saw_finish_reason {
+            if self.tool_grace.is_zero() {
+                return if self.saw_finish_reason {
+                    YieldDecision::YieldDoneOnly
+                } else {
+                    YieldDecision::YieldWithLength
+                };
+            }
+            let deadline = *self
+                .grace_deadline
+                .get_or_insert_with(|| now + self.tool_grace);
+            if now >= deadline {
+                return if self.saw_finish_reason {
+                    YieldDecision::YieldDoneOnly
+                } else {
+                    YieldDecision::YieldWithLength
+                };
+            }
+            self.arm_sleep(deadline);
+            return YieldDecision::Continue;
+        }
+        YieldDecision::YieldWithLength
+    }
+
+    fn poll_signals(&mut self, cx: &mut Context<'_>) -> YieldDecision {
+        use std::future::Future;
+        // Drain any pending watch transitions so the waker stays armed for the next change.
+        while let Some(fut) = self.watch_fut.as_mut() {
+            match fut.as_mut().poll(cx) {
+                Poll::Ready(Some((rx, waiting))) => {
+                    self.on_user_waiting_changed(waiting, std::time::Instant::now());
+                    self.watch_fut = Some(watch_next(rx));
+                }
+                Poll::Ready(None) => {
+                    self.watch_fut = None;
+                    break;
+                }
+                Poll::Pending => break,
+            }
+        }
+        let now = std::time::Instant::now();
+        loop {
+            let decision = self.evaluate(now);
+            if !matches!(decision, YieldDecision::Continue) {
+                return decision;
+            }
+            let Some(sleep) = self.sleep.as_mut() else {
+                return YieldDecision::Continue;
+            };
+            match sleep.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    self.clear_sleep();
+                    // Re-evaluate with the current instant (handles budget -> tool grace transition).
+                    let next = self.evaluate(std::time::Instant::now());
+                    if !matches!(next, YieldDecision::Continue) {
+                        return next;
+                    }
+                    if self.sleep.is_none() {
+                        return YieldDecision::Continue;
+                    }
+                }
+                Poll::Pending => return YieldDecision::Continue,
+            }
+        }
+    }
+}
+
 /// The router's response body; the request counts as in flight until it ends or is dropped
 /// (the client went away, which also closes the router connection and stops the generation).
 struct GuardedBody {
-    inner: Incoming,
-    /// Reads the event stream for the first real answer token; `None` once seen (or never needed).
+    inner: Option<Incoming>,
+    /// Reads the event stream for answer tokens and (when decode budgeting is enabled) ongoing
+    /// token counts and `tool_calls` state.
     scanner: Option<crate::queue::TokenScanner>,
+    first_token_seen: bool,
+    decode_budget: Option<DecodeBudget>,
+    tail: Option<Bytes>,
+    tail_sent: bool,
+    trailing_newlines: u8,
     guard: Option<InflightGuard>,
+}
+
+impl GuardedBody {
+    fn release_preempted_guard(&mut self) {
+        if let Some(mut guard) = self.guard.take() {
+            guard.mark_preempted();
+            drop(guard);
+        }
+    }
+
+    fn begin_preempt_tail(&mut self, include_length: bool) {
+        self.inner = None;
+        self.decode_budget = None;
+        self.tail = Some(make_preempt_tail(include_length, self.trailing_newlines));
+        // Release the scheduler slot immediately alongside dropping upstream so client TCP
+        // backpressure before the next `poll_frame` cannot pin the slot.
+        self.release_preempted_guard();
+    }
+
+    fn emit_tail_now(&mut self, tail: Bytes) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        self.inner = None;
+        self.decode_budget = None;
+        self.tail = None;
+        self.tail_sent = true;
+        self.release_preempted_guard();
+        Poll::Ready(Some(Ok(Frame::data(tail))))
+    }
 }
 
 impl HttpBody for GuardedBody {
@@ -1101,27 +1391,76 @@ impl HttpBody for GuardedBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let poll = Pin::new(&mut self.inner).poll_frame(cx);
-        if let (Some(scanner), Poll::Ready(Some(Ok(frame)))) = (self.scanner.as_mut(), &poll) {
-            if frame.data_ref().is_some_and(|d| scanner.feed(d)) {
-                self.scanner = None;
-                if let Some(guard) = self.guard.as_mut() {
-                    guard.mark_streaming();
+        if let Some(tail) = self.tail.take() {
+            return self.emit_tail_now(tail);
+        }
+        if let Some(budget) = self.decode_budget.as_mut() {
+            match budget.poll_signals(cx) {
+                YieldDecision::Continue => {}
+                YieldDecision::YieldWithLength => {
+                    let tail = make_preempt_tail(true, self.trailing_newlines);
+                    return self.emit_tail_now(tail);
+                }
+                YieldDecision::YieldDoneOnly => {
+                    let tail = make_preempt_tail(false, self.trailing_newlines);
+                    return self.emit_tail_now(tail);
+                }
+            }
+        }
+        let Some(inner) = self.inner.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let poll = Pin::new(inner).poll_frame(cx);
+        let is_end = self.inner.as_ref().is_some_and(HttpBody::is_end_stream);
+        if let Poll::Ready(Some(Ok(ref frame))) = poll {
+            if let Some(data) = frame.data_ref() {
+                if self.decode_budget.is_some() {
+                    update_trailing_newlines(&mut self.trailing_newlines, data);
+                }
+                if let Some(scanner) = self.scanner.as_mut() {
+                    let scan = scanner.feed_scan(data);
+                    if scan.saw_token && !self.first_token_seen {
+                        self.first_token_seen = true;
+                        if let Some(guard) = self.guard.as_mut() {
+                            guard.mark_streaming();
+                        }
+                        if self.decode_budget.is_none() {
+                            self.scanner = None;
+                        }
+                    }
+                    if !is_end {
+                        if let Some(budget) = self.decode_budget.as_mut() {
+                            match budget.on_frame(scan, std::time::Instant::now()) {
+                                YieldDecision::Continue => {}
+                                YieldDecision::YieldWithLength => {
+                                    // Drop upstream and release the slot immediately; deliver the
+                                    // synthetic tail on the next poll right after this frame.
+                                    self.begin_preempt_tail(true);
+                                }
+                                YieldDecision::YieldDoneOnly => {
+                                    self.begin_preempt_tail(false);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
         match &poll {
             Poll::Ready(None) => {
+                self.inner = None;
                 if let Some(mut guard) = self.guard.take() {
                     guard.complete();
                 }
             }
-            Poll::Ready(Some(Ok(_))) if self.inner.is_end_stream() => {
-                if let Some(guard) = self.guard.as_mut() {
+            Poll::Ready(Some(Ok(_))) if is_end => {
+                self.inner = None;
+                if let Some(mut guard) = self.guard.take() {
                     guard.complete();
                 }
             }
             Poll::Ready(Some(Err(_))) => {
+                self.inner = None;
                 if let Some(mut guard) = self.guard.take() {
                     guard.mark_upstream_ended();
                 }
@@ -1132,19 +1471,35 @@ impl HttpBody for GuardedBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        match (&self.inner, &self.tail) {
+            (Some(inner), None) => inner.is_end_stream(),
+            (None, Some(_)) => false,
+            (None, None) => true,
+            (Some(_), Some(_)) => false,
+        }
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
+        // Never expose an exact upstream Content-Length while decode budgeting may truncate the
+        // stream early; otherwise hyper HTTP/1.1 re-synthesizes Content-Length and aborts the
+        // client response on preemption.
+        if self.decode_budget.is_some() || self.tail.is_some() || self.tail_sent {
+            return SizeHint::default();
+        }
+        match &self.inner {
+            Some(inner) => inner.size_hint(),
+            None => SizeHint::with_exact(0),
+        }
     }
 }
 
 impl Drop for GuardedBody {
     fn drop(&mut self) {
         if let Some(mut guard) = self.guard.take() {
-            if self.inner.is_end_stream() {
+            if self.inner.as_ref().is_some_and(HttpBody::is_end_stream) {
                 guard.complete();
+            } else if self.tail_sent || self.tail.is_some() {
+                guard.mark_preempted();
             }
         }
     }
