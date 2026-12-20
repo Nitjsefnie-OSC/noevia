@@ -45,6 +45,10 @@ open_repo() {
   fi
 }
 
+# Serialize cache validation and replacement so only one caller exports a missing tree.
+exec 9>>"$cache/.lock"
+flock -x 9
+
 for entry in "${ORACLES[@]}"; do
   read -r name commit tree dir var <<<"$entry"
   dest="${cache:?}/$name-$commit"
@@ -64,7 +68,7 @@ for entry in "${ORACLES[@]}"; do
     [ -d "$work/tree/$dir" ] || { echo "$name: export has no $dir/" >&2; exit 1; }
     printf '%s\n' "$tree" >"$work/tree/$STAMP"
     rm -rf "${dest:?}"
-    mv "$work/tree" "$dest"
+    mv -T -- "$work/tree" "$dest"
     rm -rf "${work:?}"
     trap - EXIT
   fi
