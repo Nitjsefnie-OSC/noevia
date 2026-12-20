@@ -602,15 +602,10 @@ async fn provider_row_turns_stay_in_node_with_the_switch_off_and_run_here_with_i
     assert!(sse.contains(chat_turn::native::FAILED_TEXT), "{sse}");
     assert!(!sse.contains("Hello from "), "{sse}");
     assert!(seen.lock().unwrap().provider.is_empty());
-}
 
-/// noevia#4217: a plain custom provider row (`Plan::Provider`) marks every tool-bridge call with
-/// `"egress": true` + `turnFence`, and refuses tool calls without a turn fence before reaching core.
-#[tokio::test]
-async fn plain_provider_row_tool_call_carries_egress_mark_and_refuses_unfenced() {
-    std::env::remove_var("DEFAULT_PROVIDER_ID");
-    std::env::remove_var("SECRETS_KEY_PREVIOUS");
-    let (body, before, prepared, done_answer) = plain_case();
+    // noevia#4217: a plain custom provider row (`Plan::Provider`) marks every tool-bridge call with
+    // `"egress": true` + `turnFence`, and refuses tool calls without a turn fence before reaching core.
+    let done_answer = seen.lock().unwrap().answer.clone();
     let tool_round = vec![
         js::obj([(
             "choices",
@@ -642,32 +637,6 @@ async fn plain_provider_row_tool_call_carries_egress_mark_and_refuses_unfenced()
         )]),
         js::obj([("done", JValue::Bool(true))]),
     ];
-    let seen: Shared = Arc::new(Mutex::new(Seen {
-        before,
-        answer: done_answer.clone(),
-        answers: vec![tool_round.clone(), done_answer.clone()],
-        ..Seen::default()
-    }));
-    let s = Arc::clone(&seen);
-    let core = listen(move |r| core_service(Arc::clone(&s), r)).await;
-    let s = Arc::clone(&seen);
-    let provider = listen(move |r| provider_service(Arc::clone(&s), r)).await;
-    let base = format!("http://{provider}/v1");
-    let url = format!("{base}/chat/completions");
-
-    let f = front(core, Some("1")).await;
-    prepare_account(&f, &body);
-    let dir = f.data.join("users").join(&f.user);
-    std::fs::create_dir_all(&dir).unwrap();
-    let mine = bound(Some(&f.user), "qa-provider", "sk-qa-bound-private", 1);
-    std::fs::write(
-        dir.join("providers.json"),
-        format!(
-            r#"{{"providers":[{}]}}"#,
-            provider_row("qa-provider", &base, &mine)
-        ),
-    )
-    .unwrap();
 
     let with_tool = |mut p: JValue, fence: Option<&str>| {
         js::set(
@@ -706,11 +675,14 @@ async fn plain_provider_row_tool_call_carries_egress_mark_and_refuses_unfenced()
         ));
         s.provider.clear();
         s.tool_exec.clear();
+        s.answers = vec![tool_round.clone(), done_answer.clone()];
     }
     let (status, sse) = chat(&f, &js::stringify(&body)).await;
     assert_eq!(status, 200, "{sse}");
+    assert!(!sse.contains(chat_turn::native::FAILED_TEXT), "{sse}");
     {
         let s = seen.lock().unwrap();
+        assert_eq!(s.provider.len(), 2, "expected tool + final rounds: {sse}");
         assert_eq!(s.tool_exec.len(), 1, "expected 1 tool execute call: {sse}");
         let exec = &s.tool_exec[0];
         assert_eq!(
@@ -740,8 +712,17 @@ async fn plain_provider_row_tool_call_carries_egress_mark_and_refuses_unfenced()
     }
     let (status, sse) = chat(&f, &js::stringify(&body)).await;
     assert_eq!(status, 200, "{sse}");
-    assert!(
-        seen.lock().unwrap().tool_exec.is_empty(),
-        "unfenced Plan::Provider tool call reached core: {sse}"
-    );
+    assert!(!sse.contains(chat_turn::native::FAILED_TEXT), "{sse}");
+    {
+        let s = seen.lock().unwrap();
+        assert_eq!(
+            s.provider.len(),
+            2,
+            "expected tool + final rounds without early failure: {sse}"
+        );
+        assert!(
+            s.tool_exec.is_empty(),
+            "unfenced Plan::Provider tool call reached core: {sse}"
+        );
+    }
 }
