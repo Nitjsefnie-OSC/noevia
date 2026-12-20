@@ -65,6 +65,8 @@ pub(crate) const NOT_APPROVED: &str =
     "Provider origin is not approved for member connections; contact an administrator.";
 /// noevia-rs#934: an address the shared probe's policy refuses.
 pub(crate) const NOT_ALLOWED: &str = "This address cannot be checked from the server: only loopback, private network and registered machine addresses, or a saved provider's own address.";
+const ANTHROPIC_BASE_REQUIRED: &str = "Anthropic providers must use https://api.anthropic.com/v1";
+const ANTHROPIC_DEFAULT_BASE: &str = "https://api.anthropic.com/v1";
 /// undici's message, which Node passes on as `e.message`.
 const FETCH_FAILED: &str = "fetch failed";
 
@@ -371,18 +373,27 @@ pub async fn serve(
         Err(BodyError::Failed) => return error(400, "invalid JSON"),
     };
     let admin = id.user.role == server_auth::Role::Admin;
-    let base_url = trimmed_address(&or_empty(body.get("baseUrl")));
-    if !http_prefixed(&base_url) {
-        return error(400, "valid baseUrl required");
-    }
-    if base_url.encode_utf16().count() > MAX_BASE_URL {
-        return error(400, "baseUrl is too long");
+    let body_kind = match crate::provider_routes::parse_kind(body.get("kind"), false) {
+        Ok(k) => k,
+        Err(e) => return error(400, e),
+    };
+    let mut base_url = trimmed_address(&or_empty(body.get("baseUrl")));
+    if !base_url.is_empty() {
+        if !http_prefixed(&base_url) {
+            return error(400, "valid baseUrl required");
+        }
+        if base_url.encode_utf16().count() > MAX_BASE_URL {
+            return error(400, "baseUrl is too long");
+        }
+    } else if body_kind == Some(crate::provider_routes::KIND_ANTHROPIC) {
+        base_url = ANTHROPIC_DEFAULT_BASE.to_owned();
     }
     let mut key = Zeroizing::new(or_empty(body.get("apiKey")));
     // A row the caller may edit, named by `providerId`, at the origin it is stored for: the only
     // target a member may probe, and the only one probed as a stored row's own address (#934).
     // With no key typed, that row's stored key is used (#535).
     let mut owned = false;
+    let mut row_kind: Option<&'static str> = None;
     if let JValue::Str(provider) = body.get("providerId") {
         if !provider.is_empty() {
             let (provider, user, data_dir) = (
@@ -390,7 +401,7 @@ pub async fn serve(
                 id.user.id.clone(),
                 app.config.data_dir.clone(),
             );
-            let target = origin_of(&base_url);
+            let typed_base = base_url.clone();
             let found = tokio::task::spawn_blocking(move || {
                 let data_dir = data_dir?;
                 let previous = std::env::var("SECRETS_KEY_PREVIOUS")
@@ -402,6 +413,18 @@ pub async fn serve(
                 )
                 .ok();
                 let row = find_row(&data_dir, &user, &provider, keys.as_ref())?;
+                if !editable(&provider, &row, admin) {
+                    return None;
+                }
+                let eff_kind = crate::provider_routes::effective_kind(&row.raw);
+                let target_base = if typed_base.is_empty()
+                    && eff_kind == crate::provider_routes::KIND_ANTHROPIC
+                {
+                    ANTHROPIC_DEFAULT_BASE.to_owned()
+                } else {
+                    typed_base
+                };
+                let target = origin_of(&target_base);
                 let same_origin = target.is_some()
                     && row
                         .raw
@@ -409,13 +432,17 @@ pub async fn serve(
                         .as_str()
                         .and_then(origin_of)
                         .is_some_and(|o| Some(o) == target);
-                (editable(&provider, &row, admin) && same_origin).then_some(row.key)
+                same_origin.then_some((row.key, eff_kind, target_base))
             })
             .await
             .ok()
             .flatten();
-            if let Some(stored) = found {
+            if let Some((stored, eff_kind, target_base)) = found {
                 owned = true;
+                row_kind = Some(eff_kind);
+                if base_url.is_empty() {
+                    base_url = target_base;
+                }
                 let real = !stored.is_empty() && stored.as_str() != "local";
                 if key.is_empty() && real {
                     key = stored;
@@ -423,19 +450,48 @@ pub async fn serve(
             }
         }
     }
+    if !http_prefixed(&base_url) {
+        return error(400, "valid baseUrl required");
+    }
+    if base_url.encode_utf16().count() > MAX_BASE_URL {
+        return error(400, "baseUrl is too long");
+    }
+    let is_anthropic = body_kind == Some(crate::provider_routes::KIND_ANTHROPIC)
+        || (body_kind.is_none() && row_kind == Some(crate::provider_routes::KIND_ANTHROPIC))
+        || provider_probe::is_anthropic_host(&base_url);
+    if is_anthropic && !provider_probe::is_canonical_anthropic_base_url(&base_url) {
+        return error(400, ANTHROPIC_BASE_REQUIRED);
+    }
     if !admin && !owned {
         return error(403, "administrator required");
     }
+    let check_base = if is_anthropic {
+        ANTHROPIC_DEFAULT_BASE
+    } else {
+        base_url.as_str()
+    };
     // The test route must not become a prober for internal addresses on behalf of a member.
-    if !endpoint_approved(admin, &base_url) {
+    if !endpoint_approved(admin, check_base) {
         return error(400, NOT_APPROVED);
     }
-    let scope = if owned {
-        Scope::StoredRow
+    let probe_result = if is_anthropic {
+        match provider_probe::probe_anthropic_models(app, &key, provider_probe::DEADLINE).await {
+            Ok(Probe::Reply { ok: true, body, .. }) => Ok(body),
+            Ok(Probe::Reply { status, .. }) => Err(ProbeModelsError::ProviderStatus(status)),
+            Ok(Probe::Thrown(message)) => Err(ProbeModelsError::Thrown(message)),
+            Err(Refusal::Invalid) => Err(ProbeModelsError::InvalidUrl(ANTHROPIC_BASE_REQUIRED)),
+            Err(Refusal::NotAllowed) => Err(ProbeModelsError::NotAllowed),
+            Err(Refusal::Unresolved) => Err(ProbeModelsError::Thrown(FETCH_FAILED)),
+        }
     } else {
-        Scope::Typed
+        let scope = if owned {
+            Scope::StoredRow
+        } else {
+            Scope::Typed
+        };
+        probe_models_endpoint(app, admin, scope, &base_url, &key).await
     };
-    match probe_models_endpoint(app, admin, scope, &base_url, &key).await {
+    match probe_result {
         Ok(body) => {
             let models = model_ids(&body, MODELS_MAX)
                 .into_iter()
