@@ -15,15 +15,12 @@ function SheetContent({ className, children, side = 'left', close = true, ...pro
   const t = useT();
   return (
     <SheetPrimitive.Portal>
-      <SheetPrimitive.Overlay className="fixed inset-0 z-overlay bg-overlay data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
+      <SheetPrimitive.Overlay data-slot="sheet-overlay" className="nv-overlay fixed inset-0 z-overlay bg-overlay" />
       <SheetPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          'fixed inset-y-visible z-overlay flex w-4/5 max-w-sm flex-col overflow-y-auto overscroll-contain bg-surface text-fg shadow-overlay duration-sheet ease-snap pt-safe pb-safe',
-          'data-[state=open]:animate-in data-[state=closed]:animate-out',
-          side === 'left'
-            ? 'left-0 pl-safe data-[state=open]:slide-in-from-left data-[state=closed]:slide-out-to-left'
-            : 'right-0 pr-safe data-[state=open]:slide-in-from-right data-[state=closed]:slide-out-to-right',
+          'fixed inset-y-visible z-overlay flex w-4/5 max-w-sm flex-col overflow-y-auto overscroll-contain bg-surface text-fg shadow-overlay pt-safe pb-safe',
+          side === 'left' ? 'nv-sheet-left left-0 pl-safe' : 'nv-sheet-right right-0 pr-safe',
           className,
         )}
         {...props}

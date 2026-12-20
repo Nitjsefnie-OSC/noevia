@@ -15,7 +15,7 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
-      className={cn('fixed inset-0 z-overlay bg-overlay data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0', className)}
+      className={cn('nv-overlay fixed inset-0 z-overlay bg-overlay', className)}
       {...props}
     />
   );
@@ -24,7 +24,7 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
 // Dialogs fade and scale .98 -> 1 over --dur-base (C8).
 // A dialog is never taller than the visible screen: it scrolls inside, and its header and Close stay put (a phone held sideways is 320px tall).
 // `pinnedClose={false}` is for a dialog that does not scroll itself and places Close in its own header row (the command palette).
-function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, pinnedClose = true, ...props }: React.ComponentProps<typeof DialogPrimitive.Content> & { pinnedClose?: boolean }) {
+function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, pinnedClose = true, origin, style, ...props }: React.ComponentProps<typeof DialogPrimitive.Content> & { pinnedClose?: boolean; origin?: string }) {
   // Dialogs opened from code (no DialogTrigger) would drop focus on <body> when they close: hand it back to the opener.
   const focus = useFocusReturn(onOpenAutoFocus, onCloseAutoFocus);
   const t = useT();
@@ -40,10 +40,10 @@ function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus,
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          'fixed top-overlay left-1/2 z-overlay flex max-h-overlay w-overlay max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-6 text-fg shadow-overlay duration-base *:shrink-0',
-          'data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-98 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-98',
+          'nv-dialog fixed top-overlay left-1/2 z-overlay flex max-h-overlay w-overlay max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-6 text-fg shadow-overlay *:shrink-0',
           className,
         )}
+        style={origin ? { ...style, '--nv-origin': origin } as React.CSSProperties : style}
         {...focus}
         {...props}
       >

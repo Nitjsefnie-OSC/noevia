@@ -1,0 +1,54 @@
+{
+  "round": "r3",
+  "source": "./dist",
+  "checks": {
+    "desktopOverflow": false,
+    "desktopHistoryAnimatedCount": 0,
+    "buttonPress": null,
+    "popover": {
+      "slot": "popover-content",
+      "animationName": "nv-popover-in",
+      "animationDuration": "0.18s",
+      "animationTimingFunction": "cubic-bezier(0.05, 0.7, 0.1, 1)",
+      "transformOrigin": "0px 176.5px"
+    },
+    "dialog": {
+      "animationName": "nv-dialog-in",
+      "animationDuration": "0.24s",
+      "animationTimingFunction": "cubic-bezier(0.05, 0.7, 0.1, 1)",
+      "overlayAnimation": "nv-fade-in",
+      "overlayDuration": "0.18s",
+      "centerX": 720,
+      "centerY": 450,
+      "viewportCenterX": 720,
+      "viewportCenterY": 450
+    },
+    "dialogExit": {
+      "stillMounted": false
+    },
+    "route": {
+      "surface": "projects",
+      "animationName": "nv-route-in",
+      "animationDuration": "0.18s"
+    },
+    "caret": null,
+    "toast": {
+      "animationName": "nv-toast-in",
+      "animationDuration": "0.24s"
+    },
+    "longTasks": [],
+    "reducedMotion": {
+      "msgAnimation": "none",
+      "msgDuration": "0s",
+      "caretDisplay": "none",
+      "durFast": "0s"
+    },
+    "mobileOverflow": false,
+    "mobileDrawer": {
+      "slot": "drawer-content",
+      "animationName": "nv-drawer-in",
+      "animationDuration": "0.24s"
+    }
+  },
+  "errors": []
+}
