@@ -459,14 +459,8 @@ pub async fn serve(
     let is_anthropic = body_kind == Some(crate::provider_routes::KIND_ANTHROPIC)
         || (body_kind.is_none() && row_kind == Some(crate::provider_routes::KIND_ANTHROPIC))
         || provider_probe::is_anthropic_host(&base_url);
-    if is_anthropic {
-        let valid_anthropic = url::Url::parse(&base_url)
-            .ok()
-            .is_some_and(|u| provider_probe::is_anthropic_https_url(&u))
-            && provider_probe::models_url(&base_url).is_some();
-        if !valid_anthropic {
-            return error(400, ANTHROPIC_BASE_REQUIRED);
-        }
+    if is_anthropic && !provider_probe::is_canonical_anthropic_base_url(&base_url) {
+        return error(400, ANTHROPIC_BASE_REQUIRED);
     }
     if !admin && !owned {
         return error(403, "administrator required");

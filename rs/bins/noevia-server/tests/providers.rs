@@ -2243,6 +2243,24 @@ async fn provider_kind_validation_inference_and_secrets_at_rest() {
     }
     assert!(!private_path(&f, A).exists());
 
+    // Anthropic rows require canonical https://api.anthropic.com/v1 on POST (#3503 F2).
+    for bad in [
+        serde_json::json!({"label":"Bad","baseUrl":"http://api.anthropic.com/v1","kind":"anthropic"}),
+        serde_json::json!({"label":"Bad","baseUrl":"http://api.anthropic.com/v1"}),
+        serde_json::json!({"label":"Bad","baseUrl":"https://api.anthropic.com:8443/v1","kind":"anthropic"}),
+        serde_json::json!({"label":"Bad","baseUrl":"https://api.anthropic.com./v1","kind":"anthropic"}),
+        serde_json::json!({"label":"Bad","baseUrl":"https://api.anthropic.com/other/path","kind":"anthropic"}),
+        serde_json::json!({"label":"Bad","baseUrl":"https://evil.example/v1","kind":"anthropic"}),
+    ] {
+        let (st, resp) = call(f.addr, "POST", "/api/providers", ADMIN, &bad.to_string()).await;
+        assert_eq!(st, 400, "{bad}: {resp}");
+        assert_eq!(
+            resp["error"],
+            "Anthropic providers must use https://api.anthropic.com/v1"
+        );
+    }
+    assert!(!private_path(&f, A).exists());
+
     // Explicit kind persisted on disk, API key encrypted AES-GCM (enc:v1:), returned masked only.
     let secret = "sk-ant-synthetic-secret-value-7890";
     let (st, created) = call(
@@ -2293,6 +2311,28 @@ async fn provider_kind_validation_inference_and_secrets_at_rest() {
         .await;
         assert_eq!(st, 400, "{body}: {resp}");
         assert_eq!(resp["error"], msg);
+    }
+    // PUT also rejects non-canonical Anthropic URLs (http, :8443, non-/v1 path, trailing dot, mismatched host).
+    for bad in [
+        serde_json::json!({"baseUrl":"http://api.anthropic.com/v1","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com:8443/v1","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com./v1","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com/other/path","apiKey":secret}),
+        serde_json::json!({"kind":"anthropic","baseUrl":"https://evil.example/v1","apiKey":secret}),
+    ] {
+        let (st, resp) = call(
+            f.addr,
+            "PUT",
+            &format!("/api/providers/{ant_id}"),
+            ADMIN,
+            &bad.to_string(),
+        )
+        .await;
+        assert_eq!(st, 400, "{bad}: {resp}");
+        assert_eq!(
+            resp["error"],
+            "Anthropic providers must use https://api.anthropic.com/v1"
+        );
     }
     let (st, upd) = call(
         f.addr,

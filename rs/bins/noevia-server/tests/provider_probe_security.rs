@@ -683,6 +683,11 @@ async fn anthropic_test_route_validates_kind_url_and_blocks_private_or_metadata_
         serde_json::json!({"baseUrl":"http://api.anthropic.com/v1","kind":"anthropic","apiKey":secret}),
         serde_json::json!({"baseUrl":"http://api.anthropic.com/v1","apiKey":secret}),
         serde_json::json!({"baseUrl":"https://api.anthropic.com/v1/?api_key=leak","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com:8443/v1","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com./v1","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com/arbitrary/path","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com/v1#frag","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://user:pw@api.anthropic.com/v1","apiKey":secret}),
     ] {
         let (st, resp) = call(
             f.addr,
@@ -728,4 +733,94 @@ async fn anthropic_test_route_validates_kind_url_and_blocks_private_or_metadata_
         assert_eq!(st, 400, "{spoof}: {resp}");
         assert!(!resp.to_string().contains(secret));
     }
+}
+
+#[tokio::test]
+async fn stored_anthropic_rows_enforce_anthropic_scope_and_never_downgrade_to_bearer() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front(d.path()).await;
+    let secret = "sk-ant-stored-never-downgrade-4321";
+    let port = stub().addr.port();
+
+    // Shared Anthropic row: non-admin member probing with its providerId must get 403 (#934).
+    std::fs::write(
+        d.path().join("shared-providers.json"),
+        serde_json::json!({"providers":[
+            {"id":"shared-ant","kind":"anthropic","label":"Shared Ant","baseUrl":"https://api.anthropic.com/v1","apiKey":seal(secret, 1),"shared":true}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let (st, resp) = call(
+        f.addr,
+        "POST",
+        "/api/providers/test",
+        MEMBER,
+        &serde_json::json!({"providerId":"shared-ant","baseUrl":"https://api.anthropic.com/v1"})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(st, 403, "{resp}");
+    assert!(!resp.to_string().contains(secret));
+
+    // Legacy/hand-edited stored Anthropic rows on private file:
+    // - valid canonical HTTPS URL hitting spoofed loopback/private/IMDS DNS must be refused (Scope::AnthropicApi)
+    // - http://, :8443, trailing dot, and non-/v1 path must be refused without Bearer fallback.
+    std::fs::write(
+        d.path().join("users").join(A).join("providers.json"),
+        serde_json::json!({"providers":[
+            {"id":"ant-ok","kind":"anthropic","label":"Ant","baseUrl":"https://api.anthropic.com/v1","apiKey":seal(secret, 2),"shared":false},
+            {"id":"ant-http","kind":"anthropic","label":"AntHttp","baseUrl":format!("http://api.anthropic.com:{port}/v1"),"apiKey":seal(secret, 3),"shared":false},
+            {"id":"ant-http80","kind":"anthropic","label":"AntHttp80","baseUrl":"http://api.anthropic.com/v1","apiKey":seal(secret, 4),"shared":false},
+            {"id":"ant-8443","kind":"anthropic","label":"Ant8443","baseUrl":"https://api.anthropic.com:8443/v1","apiKey":seal(secret, 5),"shared":false},
+            {"id":"ant-path","kind":"anthropic","label":"AntPath","baseUrl":"https://api.anthropic.com/other/path","apiKey":seal(secret, 6),"shared":false},
+            {"id":"ant-dot","kind":"anthropic","label":"AntDot","baseUrl":"https://api.anthropic.com./v1","apiKey":seal(secret, 7),"shared":false}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+
+    for spoof in [
+        "127.0.0.1",
+        "10.0.0.1",        // host-hygiene: allow private-ipv4 -- RFC 1918 SSRF test vector
+        "169.254.169.254", // host-hygiene: allow link-local-ula -- standard IMDS SSRF test vector
+    ] {
+        resolve(
+            d.path(),
+            vec![("api.anthropic.com".into(), vec![spoof.parse().unwrap()])],
+        );
+        let (st, resp) = call(f.addr, "GET", "/api/providers/ant-ok/models", ADMIN, "").await;
+        assert_eq!(st, 400, "ant-ok spoof={spoof}: {resp}");
+        assert!(!resp.to_string().contains(secret));
+    }
+
+    // Even when api.anthropic.com resolves to 127.0.0.1 (our stub server), none of the non-canonical
+    // rows may fall back to Bearer or connect to the stub.
+    resolve(
+        d.path(),
+        vec![(
+            "api.anthropic.com".into(),
+            vec!["127.0.0.1".parse().unwrap()],
+        )],
+    );
+    for id in ["ant-http", "ant-http80", "ant-8443", "ant-path", "ant-dot"] {
+        let (st, resp) = call(
+            f.addr,
+            "GET",
+            &format!("/api/providers/{id}/models"),
+            ADMIN,
+            "",
+        )
+        .await;
+        assert_eq!(st, 400, "{id}: {resp}");
+        assert!(!resp.to_string().contains(secret));
+    }
+    let seen = stub().seen.lock().unwrap();
+    assert!(
+        !seen
+            .iter()
+            .any(|r| r.contains(secret) || r.contains("api.anthropic.com")),
+        "stub server must not receive any Anthropic probe: {seen:?}"
+    );
 }

@@ -70,6 +70,7 @@ const CREDENTIALS_UNAVAILABLE: &str = "The credential store is unavailable. Try 
 const PROJECTS_NOT_UPDATED: &str =
     "Removed; its projects could not be updated, remove again to finish";
 const OFF_MESSAGE: &str = "Sign in with ChatGPT is turned off on this server.";
+const ANTHROPIC_BASE_REQUIRED: &str = "Anthropic providers must use https://api.anthropic.com/v1";
 /// Provider kind allowlist (sbstndalton/noevia#3503).
 pub(crate) const KIND_ANTHROPIC: &str = "anthropic";
 pub(crate) const KIND_OPENAI: &str = "openai";
@@ -1293,6 +1294,11 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
         Ok(None) => infer_kind_from_url(&base_url),
         Err(e) => return error(400, e),
     };
+    if (kind == KIND_ANTHROPIC || crate::provider_probe::is_anthropic_host(&base_url))
+        && !crate::provider_probe::is_canonical_anthropic_base_url(&base_url)
+    {
+        return error(400, ANTHROPIC_BASE_REQUIRED);
+    }
     let capabilities = match body.get("capabilities") {
         JValue::Undefined | JValue::Null => None,
         c => match parse_capabilities(c) {
@@ -1562,6 +1568,20 @@ fn edit_rows(
             Err(e) => return refuse(400, e),
         },
     };
+    let next_base_url = or_empty(&base_url);
+    let next_kind = match kind_update {
+        Some(Some(k)) => k,
+        Some(None) => infer_kind_from_url(&next_base_url),
+        None => match row.get("kind").as_str() {
+            Some(stored) if ALLOWED_KINDS.contains(&stored) => stored,
+            _ => infer_kind_from_url(&next_base_url),
+        },
+    };
+    if (next_kind == KIND_ANTHROPIC || crate::provider_probe::is_anthropic_host(&next_base_url))
+        && !crate::provider_probe::is_canonical_anthropic_base_url(&next_base_url)
+    {
+        return refuse(400, ANTHROPIC_BASE_REQUIRED);
+    }
     let context = match body.get("contextTokens") {
         JValue::Undefined => Ok(valid_context_tokens(row.get("contextTokens"))),
         v => parse_context_tokens(v),

@@ -239,22 +239,28 @@ pub(crate) fn is_anthropic_host(raw: &str) -> bool {
     crate::provider_routes::host_of(raw).as_deref() == Some(ANTHROPIC_HOST)
 }
 
-/// Whether a parsed URL is a plain HTTPS Anthropic API endpoint (no userinfo/query/fragment).
+/// Whether a parsed URL is the exact canonical HTTPS Anthropic API host on port 443
+/// (no trailing dot, no non-default port, no userinfo/query/fragment).
 pub(crate) fn is_anthropic_https_url(url: &url::Url) -> bool {
-    if url.scheme() != "https"
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case(ANTHROPIC_HOST))
+}
+
+/// Whether `raw` is a canonical Anthropic OpenAI-compatible base URL
+/// (`https://api.anthropic.com` with path `""`, `"/"`, `"/v1"`, or `"/v1/"`).
+pub(crate) fn is_canonical_anthropic_base_url(raw: &str) -> bool {
+    let trimmed = crate::provider_test_routes::trimmed_address(raw);
+    let Ok(url) = url::Url::parse(&trimmed) else {
         return false;
-    }
-    url.host_str().is_some_and(|h| {
-        let low = h.to_ascii_lowercase();
-        let trimmed = low.strip_suffix('.').unwrap_or(&low);
-        trimmed == ANTHROPIC_HOST
-    })
+    };
+    is_anthropic_https_url(&url) && matches!(url.path(), "" | "/" | "/v1" | "/v1/")
 }
 
 /// Builds a `/v1/models` GET request with the selected auth style.
@@ -574,7 +580,24 @@ pub(crate) async fn fetch_models(target: &Target, key: &str, deadline: Instant) 
 }
 
 /// `GET` the checked target using `auth` (Bearer or Anthropic `x-api-key` + `anthropic-version`).
+/// For `ProbeAuth::Anthropic`, strictly enforces the canonical URL and `Scope::AnthropicApi`.
 pub(crate) async fn fetch_models_with_auth(
+    target: &Target,
+    key: &str,
+    auth: ProbeAuth,
+    deadline: Instant,
+) -> Probe {
+    // Send-boundary invariant (#3503 F2): Anthropic credentials may only ever be sent to the
+    // hardcoded canonical endpoint under the public-only IP scope.
+    if auth == ProbeAuth::Anthropic
+        && (target.url.as_str() != ANTHROPIC_MODELS_URL || target.scope != Scope::AnthropicApi)
+    {
+        return Probe::Thrown(FETCH_FAILED);
+    }
+    send_models_request(target, key, auth, deadline).await
+}
+
+async fn send_models_request(
     target: &Target,
     key: &str,
     auth: ProbeAuth,
@@ -662,19 +685,17 @@ pub(crate) async fn probe_models(
 ) -> Result<Probe, Refusal> {
     let deadline = Instant::now() + timeout;
     let url = models_url(base).ok_or(Refusal::Invalid)?;
-    if crate::egress::check_outbound_url_async(url.as_str(), &[])
-        .await
-        .is_err()
-    {
-        return Err(Refusal::NotAllowed);
+    // #3503 F1/F2: branch on Anthropic host before any Bearer fallback so stored rows never bypass
+    // Scope::AnthropicApi, never send x-api-key to non-canonical paths/trailing dots, and never
+    // downgrade http:// or non-443 api.anthropic.com rows to plaintext Authorization: Bearer.
+    if is_anthropic_host(base) {
+        if !is_anthropic_https_url(&url) || url.path() != "/v1/models" {
+            return Err(Refusal::Invalid);
+        }
+        return probe_anthropic_models(app, key, timeout).await;
     }
-    let auth = if is_anthropic_https_url(&url) {
-        ProbeAuth::Anthropic
-    } else {
-        ProbeAuth::Bearer
-    };
     let target = check_target(app, url, scope, deadline).await?;
-    Ok(fetch_models_with_auth(&target, key, auth, deadline).await)
+    Ok(fetch_models_with_auth(&target, key, ProbeAuth::Bearer, deadline).await)
 }
 
 /// Probes the canonical Anthropic models endpoint (`https://api.anthropic.com/v1/models`) using
@@ -686,12 +707,6 @@ pub(crate) async fn probe_anthropic_models(
 ) -> Result<Probe, Refusal> {
     let deadline = Instant::now() + timeout;
     let url = url::Url::parse(ANTHROPIC_MODELS_URL).map_err(|_| Refusal::Invalid)?;
-    if crate::egress::check_outbound_url_async(url.as_str(), &[])
-        .await
-        .is_err()
-    {
-        return Err(Refusal::NotAllowed);
-    }
     let target = check_target(app, url, Scope::AnthropicApi, deadline).await?;
     Ok(fetch_models_with_auth(&target, key, ProbeAuth::Anthropic, deadline).await)
 }
@@ -915,6 +930,34 @@ mod tests {
             &url::Url::parse("https://api.anthropic.com/v1/models").unwrap()
         ));
         assert!(!is_anthropic_https_url(
+            &url::Url::parse("https://api.anthropic.com:8443/v1/models").unwrap()
+        ));
+        assert!(!is_anthropic_https_url(
+            &url::Url::parse("https://api.anthropic.com./v1/models").unwrap()
+        ));
+        for ok_base in [
+            "https://api.anthropic.com",
+            "https://api.anthropic.com/",
+            "https://api.anthropic.com/v1",
+            "https://api.anthropic.com/v1/",
+            "HTTPS://API.ANTHROPIC.COM/v1/",
+        ] {
+            assert!(is_canonical_anthropic_base_url(ok_base), "{ok_base}");
+        }
+        for bad_base in [
+            "http://api.anthropic.com/v1",
+            "https://api.anthropic.com:8443/v1",
+            "https://api.anthropic.com./v1",
+            "https://api.anthropic.com/other/path",
+            "https://api.anthropic.com/v1/models",
+            "https://api.anthropic.com/v1?api_key=leak",
+            "https://api.anthropic.com/v1#frag",
+            "https://user:pw@api.anthropic.com/v1",
+            "https://evil.example/v1",
+        ] {
+            assert!(!is_canonical_anthropic_base_url(bad_base), "{bad_base}");
+        }
+        assert!(!is_anthropic_https_url(
             &url::Url::parse("http://api.anthropic.com/v1/models").unwrap()
         ));
         assert!(!is_anthropic_https_url(
@@ -992,7 +1035,35 @@ mod tests {
             addrs: vec![(ip("127.0.0.1"), false)],
             scope: Scope::StoredRow,
         };
-        let ok = fetch_models_with_auth(
+        // Production entry point refuses any non-canonical URL or non-AnthropicApi scope.
+        assert!(matches!(
+            fetch_models_with_auth(
+                &target,
+                "sk-ant-secret-wire",
+                ProbeAuth::Anthropic,
+                Instant::now() + DEADLINE,
+            )
+            .await,
+            Probe::Thrown(FETCH_FAILED)
+        ));
+        let wrong_scope_canonical = Target {
+            url: url::Url::parse(ANTHROPIC_MODELS_URL).unwrap(),
+            name: Some(ANTHROPIC_HOST.into()),
+            addrs: vec![(ip("160.79.104.10"), false)],
+            scope: Scope::StoredRow,
+        };
+        assert!(matches!(
+            fetch_models_with_auth(
+                &wrong_scope_canonical,
+                "sk-ant-secret-wire",
+                ProbeAuth::Anthropic,
+                Instant::now() + DEADLINE,
+            )
+            .await,
+            Probe::Thrown(FETCH_FAILED)
+        ));
+
+        let ok = send_models_request(
             &target,
             "sk-ant-secret-wire",
             ProbeAuth::Anthropic,
@@ -1025,7 +1096,7 @@ mod tests {
         assert!(!captured.contains("authorization:"), "{captured}");
         assert!(!captured.contains("?"), "{captured}");
 
-        let err_reply = fetch_models_with_auth(
+        let err_reply = send_models_request(
             &target,
             "sk-ant-secret-wire",
             ProbeAuth::Anthropic,
