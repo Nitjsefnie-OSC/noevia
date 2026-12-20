@@ -920,7 +920,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         <span className="whitespace-nowrap">{t('chat.model.railAdd')}</span>
       </button>
       {canToggleScope && (
-        <div role="radiogroup" aria-label={t('chat.model.scopeAria')} onKeyDown={handleScopeKeyDown} className="model-picker-scope min-w-0 flex-1">
+        <div role="radiogroup" aria-label={t('chat.model.scopeAria')} onKeyDown={handleScopeKeyDown} className="model-picker-scope min-w-0 flex-1 w-auto">
           <button
             type="button"
             role="radio"
@@ -1476,7 +1476,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                 </div>
               </div>
             )}
-            <div className="px-2 pt-2">
+            <div className="shrink-0 px-2 pt-2">
               <button
                 type="button"
                 data-picker-add-service=""

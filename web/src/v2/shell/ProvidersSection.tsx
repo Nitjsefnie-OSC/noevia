@@ -77,7 +77,9 @@ export function resolveProviderReachability(
   if (live?.state === 'checking') {
     return { state: 'checking', dot: 'idle', badgeVariant: 'outline', label: t('account.prov.reach.checking'), detail: null };
   }
-  if (live?.state === 'reachable') {
+  // Prefer the fresher reading by checkedAt so a newer server status refresh is never shadowed by an older live probe.
+  const useLive = !!live && (!statusEntry || live.checkedAt >= statusEntry.checkedAt);
+  if (useLive && live.state === 'reachable') {
     const label = live.modelCount === 1
       ? t('account.prov.reach.reachableOne')
       : typeof live.modelCount === 'number' && live.modelCount > 1
@@ -85,7 +87,7 @@ export function resolveProviderReachability(
         : t('account.prov.reach.reachable');
     return { state: 'reachable', dot: 'connected', badgeVariant: 'success', label, detail: null };
   }
-  if (live?.state === 'unreachable') {
+  if (useLive && live.state === 'unreachable') {
     return { state: 'unreachable', dot: 'error', badgeVariant: 'destructive', label: t('account.prov.reach.unreachable'), detail: live.error ?? null };
   }
   if (statusEntry) {
@@ -102,7 +104,12 @@ export function resolveProviderReachability(
           : t('account.prov.reach.reachable');
       return { state: 'reachable', dot: 'connected', badgeVariant: 'success', label, detail: null };
     }
-    if (summary.kind === 'not-authenticated' || summary.kind === 'needs-attention') {
+    if (
+      summary.kind === 'not-authenticated'
+      || summary.kind === 'needs-attention'
+      || summary.kind === 'not-approved'
+      || summary.kind === 'invalid-url'
+    ) {
       return { state: 'attention', dot: 'waiting', badgeVariant: 'warning', label: t('account.prov.reach.attention'), detail: summary.detailText };
     }
     return { state: 'unreachable', dot: 'error', badgeVariant: 'destructive', label: t('account.prov.reach.unreachable'), detail: summary.detailText };
@@ -258,6 +265,18 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   const addBox = useRef<HTMLDivElement>(null);
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const settledAddRef = useRef(0);
+  const mountedRef = useRef(true);
+  const probeSeqRef = useRef<Map<string, number>>(new Map());
+  const statusSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const bumpProbeSeq = (id: string): number => {
+    const next = (probeSeqRef.current.get(id) ?? 0) + 1;
+    probeSeqRef.current.set(id, next);
+    return next;
+  };
   const focusAdd = useCallback(() => {
     const frame = requestAnimationFrame(() => {
       if (addBox.current) scrollPaneTo(addBox.current);
@@ -279,13 +298,17 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   }, [tick, reloadKey, managedExternally]);
   useEffect(() => {
     if (!aiProvidersOn) return;
+    const seq = ++statusSeqRef.current;
     let live = true;
     fetchProviderStatus().then((res) => {
-      if (!live) return;
+      if (!live || !mountedRef.current || statusSeqRef.current !== seq) return;
       const next = new Map<string, ProviderStatusEntry>();
       for (const entry of res.providers ?? []) next.set(entry.id, entry);
       setServerStatus(next);
-    }).catch(() => { /* route off or unavailable: keep unknown instead of faking success */ });
+    }).catch(() => {
+      if (!live || !mountedRef.current || statusSeqRef.current !== seq) return;
+      setServerStatus(new Map());
+    });
     return () => { live = false; };
   }, [aiProvidersOn, tick, reloadKey]);
   const providers = managedExternally ? external.providers : ownProviders;
@@ -309,19 +332,23 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   // change a shared row, this only hides the button.
   const all = (providers ?? []).filter((p) => !isSignInRow(p));
   const rows = only ? only(all) : all;
-  const canEdit = (p: Provider) => !p.isDefault && !p.managed && (!p.shared || isAdmin);
+  const canEdit = (p: Provider) => !p.isDefault && !p.managed && !p.external && (!p.shared || isAdmin);
   const checkRow = async (p: Provider) => {
     if (!p.baseUrl) return;
+    const seq = bumpProbeSeq(p.id);
     setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'checking', checkedAt: Date.now() } }));
     try {
       const probe = await testProvider({ baseUrl: p.baseUrl, providerId: p.id });
+      if (!mountedRef.current || probeSeqRef.current.get(p.id) !== seq) return;
       const models = Array.isArray(probe?.models) ? probe.models : [];
       setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'reachable', modelCount: models.length, checkedAt: Date.now() } }));
       setStatus(t('account.prov.connectedReachable', { name: p.label }));
     } catch (e) {
-      const msg = plainError(e, t('account.prov.reach.unreachable'));
+      if (!mountedRef.current || probeSeqRef.current.get(p.id) !== seq) return;
+      const fallback = t('account.prov.reach.unreachable');
+      const msg = plainError(e, fallback);
       setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'unreachable', error: msg, checkedAt: Date.now() } }));
-      setStatus(`${p.label}: ${t('account.prov.reach.unreachable')} — ${msg}`);
+      setStatus(msg === fallback ? `${p.label}: ${fallback}` : `${p.label}: ${fallback} — ${msg}`);
     }
   };
   const remove = async (p: Provider) => {
@@ -340,7 +367,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
           isAdmin ? p.baseUrl : '',
           p.apiKeyMasked ? t('account.prov.keyMasked', { key: p.apiKeyMasked }) : '',
           p.shared ? t('account.prov.sharedWith') : '',
-          reach.state === 'unreachable' && reach.detail ? reach.detail : '',
+          (reach.state === 'unreachable' || reach.state === 'attention') && reach.detail && reach.detail !== reach.label ? reach.detail : '',
         ].filter(Boolean);
         return (
           <div
@@ -383,8 +410,16 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
                 onCancel={() => setEditing(null)}
                 onSaved={(saved, probeModels) => {
                   setEditing(null);
+                  bumpProbeSeq(saved.id);
                   if (probeModels !== undefined) {
                     setLiveReach((prev) => ({ ...prev, [saved.id]: { state: 'reachable', modelCount: probeModels.length, checkedAt: Date.now() } }));
+                  } else {
+                    setLiveReach((prev) => {
+                      if (!(saved.id in prev)) return prev;
+                      const next = { ...prev };
+                      delete next[saved.id];
+                      return next;
+                    });
                   }
                   setStatus(probeModels !== undefined ? t('account.prov.connectedReachable', { name: saved.label }) : t('account.prov.saved', { name: saved.label }));
                   onChanged?.();
@@ -403,6 +438,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
               onCancel={() => setAdding(false)}
               onSaved={(created, probeModels) => {
                 setAdding(false);
+                bumpProbeSeq(created.id);
                 setLiveReach((prev) => ({ ...prev, [created.id]: { state: 'reachable', modelCount: probeModels?.length, checkedAt: Date.now() } }));
                 setHighlightId(created.id);
                 setStatus(t('account.prov.connectedReachable', { name: created.label }));
@@ -410,6 +446,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
                 refresh();
               }}
               onLeftBehind={(kept, errMsg) => {
+                bumpProbeSeq(kept.id);
                 setLiveReach((prev) => ({ ...prev, [kept.id]: { state: 'unreachable', error: errMsg, checkedAt: Date.now() } }));
                 setHighlightId(kept.id);
                 onChanged?.();
@@ -438,7 +475,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
 
 /** The Providers page's detail pane for one saved AI service: what it is, change it, remove it. Same requests and the same server-side
  *  authority as the list above (PUT / DELETE /api/providers/:id). The on/off switch is on the list row and, when this person may use it, also passed in as `useInChat`. */
-export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat, reachability, onCheck, checking = false }: {
+export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat, reachability, onCheck, checking = false, onSavedProbe }: {
   provider: Provider;
   onChanged: () => void;
   onRemoved: () => void;
@@ -447,13 +484,15 @@ export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat, r
   reachability?: ResolvedReachability;
   onCheck?: () => void;
   checking?: boolean;
+  /** Notifies parent when an inline edit re-probed (or did not re-probe) so stale liveReach can be updated or cleared. */
+  onSavedProbe?: (id: string, probeModels?: string[]) => void;
 }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [status, setStatus] = useState('');
-  const canEdit = !provider.isDefault && !provider.managed && (!provider.shared || isAdmin);
+  const canEdit = !provider.isDefault && !provider.managed && !provider.external && (!provider.shared || isAdmin);
   const address = isAdmin ? provider.baseUrl : undefined;
   const remove = async () => {
     setStatus('');
@@ -462,12 +501,13 @@ export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat, r
   };
   const fallbackReach = resolveProviderReachability(provider, undefined, undefined, t);
   const reach = reachability ?? fallbackReach;
+  const showDetail = (reach.state === 'unreachable' || reach.state === 'attention') && !!reach.detail && reach.detail !== reach.label;
   return (
     <div data-api-provider-detail={provider.id} data-provider-reachability={reach.state} className="flex min-w-0 flex-col gap-4">
       <SettingCard>
-        <SettingRow label={t('settings.prov.status')} hint={reach.state === 'unreachable' && reach.detail ? reach.detail : undefined}>
+        <SettingRow label={t('settings.prov.status')} hint={showDetail ? reach.detail ?? undefined : undefined}>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <Badge variant={reach.badgeVariant} data-api-provider-status-badge={provider.id}>
+            <Badge variant={reach.badgeVariant} data-api-provider-status-badge={provider.id} title={reach.detail ?? undefined}>
               <StatusDot state={reach.dot} className="size-1.5" />
               <span>{reach.label}</span>
             </Badge>
@@ -492,7 +532,20 @@ export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat, r
           <Button size="sm" variant="ghost" data-api-provider-remove="" className="max-md:min-h-touch" aria-label={t('account.prov.removeLabel', { name: provider.label })} onClick={() => setRemoving(true)}><Trash2 /> {t('common.remove')}</Button>
         </div>
       )}
-      {editing && <ProviderForm key={provider.id} provider={provider} allowShared={false} onCancel={() => setEditing(false)} onSaved={() => { setEditing(false); setStatus(t('account.prov.saved', { name: provider.label })); onChanged(); }} />}
+      {editing && (
+        <ProviderForm
+          key={provider.id}
+          provider={provider}
+          allowShared={false}
+          onCancel={() => setEditing(false)}
+          onSaved={(saved, probeModels) => {
+            setEditing(false);
+            onSavedProbe?.(saved.id, probeModels);
+            setStatus(probeModels !== undefined ? t('account.prov.connectedReachable', { name: saved.label }) : t('account.prov.saved', { name: saved.label }));
+            onChanged();
+          }}
+        />
+      )}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
       <AlertDialog open={removing} onOpenChange={(o) => { if (!o) setRemoving(false); }}>
         <AlertDialogContent>

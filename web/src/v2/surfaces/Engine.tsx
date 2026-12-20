@@ -939,6 +939,7 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
 
   const [getOpen, setGetOpen] = useState(() => isAdmin && initialFocus === 'get');
   const [addServiceReq, setAddServiceReq] = useState(() => (initialFocus === 'add-service' ? 1 : 0));
+  const handledInitialAddRef = useRef(initialFocus === 'add-service');
   // #/engine/who is the routing slot editor, which lives inside the provider details disclosure.
   const [aiOpen, setAiOpen] = useState(() => aiOn && (initialFocus === 'ai' || initialFocus === 'who'));
   const [tuneOpen, setTuneOpen] = useState(() => isAdmin && initialFocus === 'autotune');
@@ -950,6 +951,10 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
     const target = defaultTab || (KNOWN_SECTIONS.includes(sub) ? sub : '');
     if (!target || typeof document === 'undefined') return undefined;
     if (target === 'add-service') {
+      if (handledInitialAddRef.current) {
+        handledInitialAddRef.current = false;
+        return undefined;
+      }
       setAddServiceReq((n) => n + 1);
       return undefined;
     }

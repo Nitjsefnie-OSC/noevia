@@ -1420,7 +1420,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 2px;
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 2px;
   border-radius: var(--radius-md);
   background: var(--field);
