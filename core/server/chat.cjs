@@ -2039,8 +2039,8 @@ function createChatHandler({
           // carries what differs (no record, no supervision, no title, declineEndsReply) (track R16).
           diary: diaryTurn && !handoffCaps.has('diary'), compactOnly: body.compactOnly === true,
           providerId: provider.id, defaultProviderId: DEFAULT_PROVIDER_ID, machine: !!provider.machine, external: !!externalProvider, chatgpt: !!chatgptProvider,
-          // noevia#4176: a row that is external for the Diary (every one but the router and a machine) keeps its turn here: the
-          // front's tool bridge has no per-call Diary rules for a plain row.
+          // noevia#4176 / #4217: Diary view of the row (every one but the router and a machine is external). Plain custom rows
+          // are noted in egressTurns below so the tool bridge enforces per-call Diary rules by turnFence token.
           diaryExternal: egress.diaryRowView(provider, DEFAULT_PROVIDER_ID)?.external === true,
           // T2 #3997 M1: a subscription turn stays here (its shim and typed-text binding); the front has no such row.
           cliTurn: cliTurn.isCliTurnProvider(provider),
@@ -2151,10 +2151,16 @@ function createChatHandler({
         try { text = JSON.stringify(frame); } catch { text = null; }
         if (native.reservedText(text)) { why = text === null ? 'refusal-input' : 'reserved-text'; frame = null; }
         else if (native.frameTooLarge(text)) { why = 'frame-size'; frame = null; }
-        // noevia-core#443: the execute bridge runs this turn's per-call rules itself (native.egressTurns, by its
-        // turn-fence token); a turn it could not note stays here. Another turn's record is never touched.
+        // noevia-core#443 / noevia#4217: the execute bridge runs per-call rules for egress turns and plain custom rows
+        // (native.egressTurns, by turn-fence token) using the row's Diary view; a turn it could not note stays here.
+        // Another turn's record is never touched. The built-in router and Inference machines stay null (local).
         else if (!native.egressTurns.note(authn?.user?.id, chatId || spaceId || null, frame.chat?.turnFence ?? null,
-          frame.egress ? { provider, facts: frame.egress } : null)) { why = 'egress-turns'; frame = null; }
+          frame.egress || providerRow
+            ? (() => {
+                const viewed = egress.diaryRowView(provider, DEFAULT_PROVIDER_ID);
+                return { provider: viewed?.external === true ? viewed : { ...provider, external: true }, facts: frame.egress || {} };
+              })()
+            : null)) { why = 'egress-turns'; frame = null; }
       }
       // The turn stays here after all: its journal is fed and finished here, as without the hand-off.
       if (!frame && diaryJournal) { journals.release(diaryJournal); diaryJournal = null; }

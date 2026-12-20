@@ -360,16 +360,22 @@ test('a plain provider row hands off only to a front naming providers, with the 
   assert.equal(native.refusal(base), 'provider');
   assert.equal(native.refusal({ ...base, providers: 'yes' }), 'provider', 'only true names it');
   assert.deepEqual(native.refusals({ ...base, authorized: true }), ['provider', 'provider-key']);
-  // With it: the row and its key are the front's.
-  const named = { ...base, providers: true };
+  // With it (and turn-fence so the bridge enforces per-call Diary rules, #4217): the row and its key are the front's.
+  assert.equal(native.plainProviderRow({ ...base, providers: true }), false, 'turnFenceCap is required (#4217)');
+  assert.equal(native.refusal({ ...base, providers: true }), 'provider');
+  const named = { ...base, providers: true, turnFenceCap: true };
   assert.equal(native.plainProviderRow(named), true);
   assert.equal(native.refusal(named), null);
   assert.equal(native.refusal({ ...named, authorized: false }), null);
   // Never a machine, an external row, the sign-in provider or a route target; never the default row's key.
-  // (noevia#4176: nor a row the Diary rules read as external, which is every custom row: its turn stays in Node, where the per-call Diary rules run.)
-  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }, { diaryExternal: true }, { diaryExternal: undefined }, { diaryExternal: null }, { diaryExternal: 'false' }]) {
+  // (noevia#4217: plain custom rows with diaryExternal !== false are now accepted because the bridge enforces per-call Diary rules.)
+  for (const change of [{ machine: true }, { external: true }, { chatgpt: true }, { routeTarget: true }, { turnFenceCap: false }, { turnFenceCap: undefined }]) {
     assert.equal(native.plainProviderRow({ ...named, ...change }), false, JSON.stringify(change));
     assert.equal(native.refusal({ ...named, ...change }), 'provider', JSON.stringify(change));
+  }
+  for (const diaryExternal of [true, false, undefined, null]) {
+    assert.equal(native.plainProviderRow({ ...named, diaryExternal }), true, `diaryExternal=${String(diaryExternal)}`);
+    assert.equal(native.refusal({ ...named, diaryExternal }), null, `diaryExternal=${String(diaryExternal)}`);
   }
   const local = { ...named, providerId: 'default' };
   assert.equal(native.plainProviderRow(local), false);
@@ -2392,4 +2398,246 @@ test('#3546: /internal/chat/native/title-save awaits async chatTitles.saveAsync 
   });
   assert.equal(res.status, 204);
   assert.equal(persisted, true, '204 must wait for async title persistence');
+});
+
+// ── noevia#4217: plain custom rows get per-call Diary rules at the tool bridge ──────────────────────────────────────
+const PLAIN_4217_CAPS = ['providers', 'turn-fence'];
+const QA_PLAIN_ROWS = {
+  'qa-custom': { id: 'qa-custom', label: 'QA Custom', baseUrl: 'https://qa-custom.invalid/v1' },
+  'qa-custom-loop': { id: 'qa-custom-loop', label: 'QA Custom Loop', baseUrl: 'http://127.0.0.1:11434/v1' },
+  'machine:qa-box': { id: 'machine:qa-box', label: 'QA Box', baseUrl: 'http://qa-box.invalid:8080/v1', machine: { id: 'qa-box', name: 'QA Box' } },
+};
+const qaPlainProvider = (id) => structuredClone(QA_PLAIN_ROWS[id] || { id: 'default', baseUrl: 'http://qa-engine.invalid', label: 'QA engine' });
+const QA_PLAIN_STORAGE = { kind: 'nextcloud', corpusRoot: 'Diary', baseUrl: 'https://nc.example/remote.php/dav/files/qa-user' };
+
+test('noevia#4217: plain custom row hands off only with providers + turn-fence, noted with its Diary view', async (t) => {
+  const base = { diary: false, compactOnly: false, providerId: 'qa-custom', defaultProviderId: 'default',
+    machine: false, external: false, chatgpt: false, routeTarget: false, authorized: true, attachedImages: 0,
+    retrievedImages: false, messages: [{ role: 'user', content: 'x' }], provenance: false, framingReasoner: false,
+    narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
+  // diaryExternal no longer blocks a plain custom row; turnFenceCap is required so the bridge can key per-call rules.
+  for (const diaryExternal of [true, false, undefined, null]) {
+    const ok = { ...base, providers: true, turnFenceCap: true, diaryExternal };
+    assert.equal(native.plainProviderRow(ok), true, `diaryExternal=${String(diaryExternal)}`);
+    assert.equal(native.refusal(ok), null, `diaryExternal=${String(diaryExternal)}`);
+  }
+  for (const turnFenceCap of [undefined, false, 'yes', 1]) {
+    const bad = { ...base, providers: true, turnFenceCap, diaryExternal: true };
+    assert.equal(native.plainProviderRow(bad), false, `turnFenceCap=${String(turnFenceCap)}`);
+    assert.equal(native.refusal(bad), 'provider', `turnFenceCap=${String(turnFenceCap)}`);
+  }
+  // Through handleChat: both remote and loopback custom rows stay in Node without both caps, and hand off with both.
+  for (const [id, chatId] of [['qa-custom', 'qa-chat-4217-remote'], ['qa-custom-loop', 'qa-chat-4217-loop']]) {
+    const project = { routing: 'manual', provider: id };
+    const deps = { getProvider: qaPlainProvider };
+    const plain = await runTurn(t, { frames: answer, project, deps, body: { chatId } });
+    assert.ok(plain.requests.length > 0, id);
+    for (const caps of [['providers'], ['turn-fence']]) {
+      const kept = await runTurn(t, { requested: true, caps, frames: answer, project, deps, body: { chatId } });
+      assert.equal(prepared(kept), null, `${id} caps=${caps.join(',')}`);
+      assert.deepEqual(stable(kept.events), stable(plain.events), `${id} caps=${caps.join(',')}`);
+    }
+    const handed = await runTurn(t, { requested: true, caps: PLAIN_4217_CAPS, frames: answer, project, deps, body: { chatId } });
+    assert.equal(handed.requests.length, 0, id);
+    const f = prepared(handed);
+    assert.ok(f, `${id} should hand off`);
+    assert.equal(f.provider.id, id);
+    assert.equal('egress' in f, false, `${id} stays a plain provider frame`);
+    assert.equal(f.managerEnabled, false);
+    assert.equal(f.modelLease, false);
+    assert.equal(f.chat.title.enabled, false);
+    const token = tokenOf(handed);
+    assert.match(token || '', /^[0-9a-f]{32}$/, `${id} carries turnFence token`);
+    const noted = native.egressTurns.find('qa-user', token);
+    assert.ok(noted?.egress, `${id} must be noted in egressTurns`);
+    assert.equal(noted.egress.provider.external, true, `${id} Diary view must be external`);
+  }
+});
+
+test('noevia#4217: tool bridge enforces per-call Diary rules on plain custom rows', async (t) => {
+  for (const [id, label, chatId] of [
+    ['qa-custom', 'QA Custom', 'qa-chat-4217-bridge-remote'],
+    ['qa-custom-loop', 'QA Custom Loop', 'qa-chat-4217-bridge-loop'],
+  ]) {
+    const handed = await runTurn(t, { requested: true, caps: PLAIN_4217_CAPS, frames: answer,
+      project: { routing: 'manual', provider: id }, deps: { getProvider: qaPlainProvider }, body: { chatId } });
+    assert.ok(prepared(handed), `${id} handed off`);
+    const token = tokenOf(handed);
+    const audits = [];
+    const { call, calls } = egressBridge({ egressStorage: () => QA_PLAIN_STORAGE, audit: (...a) => audits.push(a) });
+    // Diary tool called by name -> refused fail-closed, never runs.
+    const diary = (await call(native.EXECUTE_PATH, qaCall('diary_search', { chatKey: chatId, args: '{"query":"QA"}', ...fenced(token, chatId) }))).body;
+    assert.equal(diary.notRun, true, id);
+    assert.match(diary.text, new RegExp(`^ERROR: diary_search is not available with ${label}: Diary content is never sent to an external provider`));
+    // Storage tool targeting Diary folder -> refused fail-closed, never runs.
+    const davDiary = (await call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: chatId, args: '{"path":"/Diary/2026-12-01.md"}', ...fenced(token, chatId) }))).body;
+    assert.equal(davDiary.notRun, true, id);
+    assert.match(davDiary.text, /^ERROR: nc_webdav_read_file /);
+    assert.equal(calls.some((c) => c[0] === 'execute' || c[0] === 'recordToolUse'), false, `${id}: refused calls never run`);
+    assert.deepEqual(audits, ['diary_search', 'nc_webdav_read_file'].map((tool) => ['tool.denied', 'qa-user', 'qa-user', { tool, reason: 'external-provider-diary' }]));
+    // Missing or unknown token in a chat with a live plain custom row -> refused outright.
+    for (const extra of [{ chatKey: chatId }, { chatKey: chatId, ...fenced('f'.repeat(32), chatId) }]) {
+      const unk = (await call(native.EXECUTE_PATH, qaCall('web_search', extra))).body;
+      assert.equal(unk.notRun, true, `${id} missing/unknown token`);
+      assert.equal(unk.text, native.egressTurnUnknown('web_search'));
+    }
+    // Ordinary non-Diary tool and non-Diary storage path -> allowed.
+    assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: chatId, args: '{"path":"/Notes/hello.txt"}', ...fenced(token, chatId) }))).body,
+      { text: 'QA nc_webdav_read_file result', failed: false });
+    assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('web_search', { chatKey: chatId, ...fenced(token, chatId) }))).body,
+      { text: 'QA web_search result', failed: false });
+    // No storage connection -> storage tool fails closed (cannot determine Diary folder).
+    const noStorage = egressBridge({ egressStorage: () => null });
+    const closed = (await noStorage.call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: chatId, args: '{"path":"/Notes/hello.txt"}', ...fenced(token, chatId) }))).body;
+    assert.equal(closed.notRun, true, `${id}: no storage closes storage tools`);
+    assert.equal(noStorage.calls.some((c) => c[0] === 'execute'), false);
+  }
+  // Defence in depth: even a raw plain custom row noted with external:false is read through diaryRowView at the bridge.
+  const rawTable = native.createEgressTurns();
+  const rawTok = require('./turn-fence.cjs').start('qa-user', 'qa-chat-4217-raw');
+  assert.equal(rawTable.note('qa-user', 'qa-chat-4217-raw', rawTok, { provider: { id: 'qa-custom-loop', label: 'QA Custom Loop', baseUrl: 'http://127.0.0.1:11434/v1', external: false }, facts: {} }), true);
+  const rawBridge = egressBridge({ egressTurns: rawTable, egressStorage: () => QA_PLAIN_STORAGE });
+  const rawDiary = (await rawBridge.call(native.EXECUTE_PATH, qaCall('diary_search', { chatKey: 'qa-chat-4217-raw', ...fenced(rawTok, 'qa-chat-4217-raw') }))).body;
+  assert.equal(rawDiary.notRun, true);
+  assert.match(rawDiary.text, /^ERROR: diary_search is not available with QA Custom Loop/);
+  const rawDav = (await rawBridge.call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: 'qa-chat-4217-raw', args: '{"path":"/Diary/entry.md"}', ...fenced(rawTok, 'qa-chat-4217-raw') }))).body;
+  assert.equal(rawDav.notRun, true);
+  assert.match(rawDav.text, /^ERROR: nc_webdav_read_file /);
+  assert.equal((await rawBridge.call(native.EXECUTE_PATH, qaCall('web_search', { chatKey: 'qa-chat-4217-raw', ...fenced(rawTok, 'qa-chat-4217-raw') }))).body.text, 'QA web_search result');
+  assert.equal(rawBridge.calls.filter((c) => c[0] === 'execute').length, 1);
+});
+
+test('noevia#4217: plain custom row fails closed on provider-egress WASM fault', async (t) => {
+  const chatId = 'qa-chat-4217-fault';
+  const handed = await runTurn(t, { requested: true, caps: PLAIN_4217_CAPS, frames: answer,
+    project: { routing: 'manual', provider: 'qa-custom' }, deps: { getProvider: qaPlainProvider }, body: { chatId } });
+  assert.ok(prepared(handed));
+  const token = tokenOf(handed);
+  const wasm = require('./dav-parse-wasm.cjs');
+  const pe = require('./provider-egress.cjs');
+  // Part A: dav-parse.wasm fault inside provider-egress.
+  const origExt = wasm.providerEgressExternal;
+  const origTool = wasm.providerEgressToolRefusal;
+  t.after(() => { wasm.providerEgressExternal = origExt; wasm.providerEgressToolRefusal = origTool; });
+  wasm.providerEgressExternal = () => { throw new wasm.DavParseError('QA synthetic fault', 'trap'); };
+  wasm.providerEgressToolRefusal = () => { throw new wasm.DavParseError('QA synthetic fault', 'trap'); };
+  const audits = [];
+  const { call, calls } = egressBridge({ egressStorage: () => QA_PLAIN_STORAGE, audit: (...a) => audits.push(a) });
+  for (const [name, args] of [['diary_search', '{"query":"QA"}'], ['nc_webdav_read_file', '{"path":"/Notes/hello.txt"}']]) {
+    const r = (await call(native.EXECUTE_PATH, qaCall(name, { chatKey: chatId, args, ...fenced(token, chatId) }))).body;
+    assert.equal(r.notRun, true, `wasm fault refuses ${name}`);
+  }
+  assert.equal(calls.some((c) => c[0] === 'execute' || c[0] === 'recordToolUse'), false);
+  assert.equal(audits.length, 2);
+  // Part B: evaluateToolCall itself throws -> even an ordinary tool fails closed.
+  const origEval = pe.evaluateToolCall;
+  t.after(() => { pe.evaluateToolCall = origEval; });
+  pe.evaluateToolCall = () => { throw new Error('QA synthetic evaluator crash'); };
+  for (const name of ['diary_search', 'nc_webdav_read_file', 'web_search']) {
+    const r = (await call(native.EXECUTE_PATH, qaCall(name, { chatKey: chatId, ...fenced(token, chatId) }))).body;
+    assert.equal(r.notRun, true, `evaluator throw refuses ${name}`);
+    assert.match(r.text, /^ERROR: .*could not be checked against the external-provider rules/);
+  }
+  assert.equal(calls.some((c) => c[0] === 'execute' || c[0] === 'recordToolUse'), false);
+  assert.equal(audits.length, 5);
+});
+
+test('noevia#4217: built-in router and Inference machine rows stay local and unaffected', async (t) => {
+  // Built-in router: handed off with no egress entry; Diary, storage and ordinary tools run unaffected.
+  const routerChat = 'qa-chat-4217-router';
+  const routerTurn = await runTurn(t, { requested: true, caps: PLAIN_4217_CAPS, frames: answer, body: { chatId: routerChat } });
+  const rf = prepared(routerTurn);
+  assert.ok(rf);
+  assert.equal(rf.provider.id, 'default');
+  assert.equal('egress' in rf, false);
+  const routerTok = tokenOf(routerTurn);
+  if (routerTok) assert.equal(native.egressTurns.find('qa-user', routerTok), null);
+  assert.equal(native.egressTurns.live('qa-user', routerChat), false);
+  const { call } = egressBridge({ egressStorage: () => QA_PLAIN_STORAGE });
+  for (const name of ['diary_search', 'nc_webdav_read_file', 'web_search']) {
+    const extra = routerTok ? { chatKey: routerChat, ...fenced(routerTok, routerChat) } : { chatKey: routerChat };
+    assert.deepEqual((await call(native.EXECUTE_PATH, qaCall(name, extra))).body, { text: `QA ${name} result`, failed: false });
+  }
+  // Inference machine: never a plain row, stays in Node and never enters egressTurns.
+  const machineChat = 'qa-chat-4217-machine';
+  const machineFacts = { diary: false, compactOnly: false, providerId: 'machine:qa-box', defaultProviderId: 'default',
+    machine: true, external: false, chatgpt: false, routeTarget: false, authorized: false, attachedImages: 0,
+    retrievedImages: false, messages: [{ role: 'user', content: 'x' }], provenance: false, framingReasoner: false,
+    narrowed: false, gate: false, supervision: false, injected: false, pageSave: false, providers: true, turnFenceCap: true };
+  assert.equal(native.plainProviderRow(machineFacts), false);
+  assert.equal(native.frontRow(machineFacts), false);
+  assert.equal(native.refusal(machineFacts), 'provider');
+  const machineTurn = await runTurn(t, { requested: true, caps: PLAIN_4217_CAPS, frames: answer,
+    project: { routing: 'manual', provider: 'machine:qa-box' }, deps: { getProvider: qaPlainProvider }, body: { chatId: machineChat } });
+  assert.equal(prepared(machineTurn), null);
+  assert.equal(native.egressTurns.live('qa-user', machineChat), false);
+});
+
+test('noevia#4217: NOEVIA_RUST_CHAT_PROVIDERS defaults to OFF in Rust config', () => {
+  const chatNativeRs = fs.readFileSync(path.join(__dirname, '..', '..', 'rs', 'bins', 'noevia-server', 'src', 'chat_native.rs'), 'utf8');
+  const block = chatNativeRs.match(/pub enum ChatProviders \{[\s\S]*?\}/);
+  assert.ok(block, 'ChatProviders enum present');
+  assert.match(block[0], /#\[default\]\s*Off/);
+});
+
+test('noevia#4217 r2: body.egress === true fails closed after egressTurns wipe/TTL expiry even while turn fence is open', async () => {
+  const turnFence = require('./turn-fence.cjs');
+  const chatId = 'qa-chat-4217-restart';
+  const liveTok = turnFence.start('qa-user', chatId);
+  // Case 1: Core restart wiped in-memory egressTurns while turnFence stays open.
+  const wipedTable = native.createEgressTurns();
+  const audits = [];
+  const { call, calls } = egressBridge({ egressTurns: wipedTable, egressStorage: () => QA_PLAIN_STORAGE, audit: (...a) => audits.push(a) });
+  for (const [name, args] of [
+    ['nc_webdav_read_file', '{"path":"/Diary/2026-12-01.md"}'],
+    ['diary_search', '{"query":"QA"}'],
+    ['web_search', '{}'],
+  ]) {
+    const r = (await call(native.EXECUTE_PATH, qaCall(name, { chatKey: chatId, args, egress: true, ...fenced(liveTok, chatId) }))).body;
+    assert.equal(r.notRun, true, `wiped egressTurns must refuse ${name}`);
+    assert.equal(r.text, native.egressTurnUnknown(name));
+  }
+  assert.equal(calls.some((c) => c[0] === 'execute' || c[0] === 'recordToolUse'), false);
+  assert.equal(audits.length, 3);
+  // Missing turnFence with egress: true also fails closed.
+  const noFence = (await call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: chatId, args: '{"path":"/Diary/2026-12-01.md"}', egress: true }))).body;
+  assert.equal(noFence.notRun, true);
+  assert.equal(noFence.text, native.egressTurnUnknown('nc_webdav_read_file'));
+  // Case 2: TTL expired (>24h) while turnFence stays open.
+  let clock = 1000;
+  const expiringTable = native.createEgressTurns({ now: () => clock, ttlMs: 100 });
+  const expChat = 'qa-chat-4217-expired';
+  const expTok = turnFence.start('qa-user', expChat);
+  assert.equal(expiringTable.note('qa-user', expChat, expTok, { provider: { id: 'qa-custom', label: 'QA Custom', baseUrl: 'https://qa-custom.invalid/v1', external: true }, facts: {} }), true);
+  clock += 101;
+  const expBridge = egressBridge({ egressTurns: expiringTable, egressStorage: () => QA_PLAIN_STORAGE });
+  const expRes = (await expBridge.call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: expChat, args: '{"path":"/Diary/2026-12-01.md"}', egress: true, ...fenced(expTok, expChat) }))).body;
+  assert.equal(expRes.notRun, true);
+  assert.equal(expRes.text, native.egressTurnUnknown('nc_webdav_read_file'));
+  assert.equal(expBridge.calls.some((c) => c[0] === 'execute'), false);
+  // Case 3: egress: true with a local (egress: null) record under that token also fails closed.
+  const mismatchTable = native.createEgressTurns();
+  const misChat = 'qa-chat-4217-mismatch';
+  const misTok = turnFence.start('qa-user', misChat);
+  // Force a live egress record in another chat turn so note() stores the null entry under misTok.
+  const priorTok = turnFence.start('qa-user', misChat);
+  assert.equal(mismatchTable.note('qa-user', misChat, priorTok, { provider: { id: 'qa-custom', external: true }, facts: {} }), true);
+  assert.equal(mismatchTable.note('qa-user', misChat, misTok, null), true);
+  const misBridge = egressBridge({ egressTurns: mismatchTable, egressStorage: () => QA_PLAIN_STORAGE });
+  const misRes = (await misBridge.call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: misChat, args: '{"path":"/Diary/2026-12-01.md"}', egress: true, ...fenced(misTok, misChat) }))).body;
+  assert.equal(misRes.notRun, true);
+  assert.equal(misRes.text, native.egressTurnUnknown('nc_webdav_read_file'));
+  assert.equal(misBridge.calls.some((c) => c[0] === 'execute'), false);
+});
+
+test('noevia#4217 r2: egressCallRefusal fails closed for null or non-object entry.provider', () => {
+  for (const badProvider of [null, undefined, 'custom', 42, false, []]) {
+    const entry = { provider: badProvider, facts: {} };
+    const diary = native.egressCallRefusal(entry, 'diary_search', '{}', QA_PLAIN_STORAGE);
+    assert.match(diary, /^ERROR: diary_search is not available/, `badProvider=${JSON.stringify(badProvider)}`);
+    const dav = native.egressCallRefusal(entry, 'nc_webdav_read_file', '{"path":"/Diary/2026-12-01.md"}', QA_PLAIN_STORAGE);
+    assert.match(dav, /^ERROR: nc_webdav_read_file /, `badProvider=${JSON.stringify(badProvider)}`);
+  }
+  // Missing facts object does not throw and still refuses Diary/storage calls.
+  assert.match(native.egressCallRefusal({ provider: null }, 'diary_search', '{}', QA_PLAIN_STORAGE), /^ERROR: diary_search is not available/);
 });

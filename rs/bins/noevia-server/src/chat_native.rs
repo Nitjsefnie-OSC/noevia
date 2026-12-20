@@ -615,12 +615,14 @@ impl ChatProviders {
     }
 }
 
-/// noevia-rs#957 (rs#956 review finding 2): whether a turn is an egress turn: its frame carries egress facts
-/// (`facts`), or its provider row runs with an egress gate (`gated`, an external row or a cloud route). chat-turn
-/// `run_gated` refuses a turn where the two disagree, so either one marks it. An egress turn sends every tool call
-/// to core's execute bridge, takes no native target lookup, and is refused a call without a turn fence.
-fn turn_egress(facts: bool, gated: bool) -> bool {
-    facts || gated
+/// noevia-rs#957 (rs#956 review finding 2) / noevia#4217: whether a turn is an egress turn: its frame carries
+/// egress facts (`facts`), its provider row runs with an egress gate (`gated`, an external row or a cloud route),
+/// or it runs on a custom provider row (`provider`, `Plan::Provider`, which has no built-in Rust `TurnEgress` gate
+/// and relies on core's execute bridge for per-call Diary rules). chat-turn `run_gated` refuses a turn where `facts`
+/// and `gated` disagree. An egress turn sends every tool call to core's execute bridge with `"egress": true`, takes
+/// no native target lookup, and is refused a call without a turn fence.
+fn turn_egress(facts: bool, gated: bool, provider: bool) -> bool {
+    facts || gated || provider
 }
 
 /// noevia-rs#957: the tool answer for an egress turn's call that has no turn fence: not run, nothing sent to core.
@@ -959,14 +961,16 @@ async fn drive_prepared(
     let no_provider = provider.is_none();
     #[cfg(not(feature = "rust-storage-reads"))]
     let no_provider = true;
-    // noevia-rs#937: a turn with egress facts or an egress gate sends every tool call to core's execute bridge.
+    // noevia-rs#937 / noevia#4217: a turn with egress facts, an egress gate, or a custom provider row
+    // (`Plan::Provider`) sends every tool call to core's execute bridge with `"egress": true` and requires a fence.
     #[cfg(feature = "rust-storage-reads")]
     let egress = turn_egress(
         p.egress.is_some(),
         provider.as_ref().is_some_and(|turn| turn.egress_gated()),
+        provider.is_some(),
     );
     #[cfg(not(feature = "rust-storage-reads"))]
-    let egress = turn_egress(p.egress.is_some(), false);
+    let egress = turn_egress(p.egress.is_some(), false, false);
     // noevia#2996 R2: a turn on the default row whose deployment has a key sends it as its bearer, read
     // through provider_key.rs `chat_row_key`, with a client that follows no redirect (Node's
     // `redirect: 'error'`), so the key never follows a 3xx elsewhere.
@@ -5512,10 +5516,17 @@ mod tests {
 
     #[test]
     fn a_turn_is_egress_with_facts_or_a_gate() {
-        assert!(turn_egress(true, false), "facts only");
-        assert!(turn_egress(false, true), "gate only");
-        assert!(turn_egress(true, true), "both");
-        assert!(!turn_egress(false, false), "neither");
+        assert!(turn_egress(true, false, false), "facts only");
+        assert!(turn_egress(false, true, false), "gate only");
+        assert!(
+            turn_egress(false, false, true),
+            "plain provider row (#4217)"
+        );
+        assert!(turn_egress(true, true, false), "facts + gate");
+        assert!(turn_egress(true, false, true), "facts + provider");
+        assert!(turn_egress(false, true, true), "gate + provider");
+        assert!(turn_egress(true, true, true), "all");
+        assert!(!turn_egress(false, false, false), "plain default row");
     }
 
     /// noevia-rs#957 (rs#956 review finding 1): an egress turn's card lookups (`write_target` with
