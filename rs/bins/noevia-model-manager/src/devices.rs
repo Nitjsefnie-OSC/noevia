@@ -74,8 +74,12 @@ struct State {
     answer: Option<(Instant, Value)>,
 }
 
+type Reader = std::sync::Arc<dyn Fn(&Roots) -> Sample + Send + Sync>;
+
 pub struct Devices {
     roots: Roots,
+    reader: Reader,
+    bound: Duration,
     state: tokio::sync::Mutex<State>,
     /// One blocking read at a time: a stuck sysfs file cannot pile up threads.
     reading: std::sync::Arc<tokio::sync::Semaphore>,
@@ -83,8 +87,14 @@ pub struct Devices {
 
 impl Devices {
     pub fn new(roots: Roots) -> Self {
+        Self::with_reader(roots, std::sync::Arc::new(read), BOUND)
+    }
+
+    fn with_reader(roots: Roots, reader: Reader, bound: Duration) -> Self {
         Self {
             roots,
+            reader,
+            bound,
             state: Default::default(),
             reading: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -93,7 +103,7 @@ impl Devices {
     /// `{"windowMs":…,"devices":[…]}`, with `"reason":"unsupportedDriver"` when a GPU is left
     /// out; `None` when the readings could not be taken in time.
     pub async fn get(&self) -> Option<Value> {
-        tokio::time::timeout(BOUND, self.answer()).await.ok()?
+        tokio::time::timeout(self.bound, self.answer()).await.ok()?
     }
 
     async fn answer(&self) -> Option<Value> {
@@ -120,10 +130,11 @@ impl Devices {
 
     async fn sample(&self) -> Option<Sample> {
         let roots = self.roots.clone();
+        let reader = self.reader.clone();
         let permit = self.reading.clone().try_acquire_owned().ok()?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            read(&roots)
+            reader(&roots)
         })
         .await
         .ok()
@@ -632,5 +643,109 @@ mod tests {
             found_active[2].mem_total_bytes,
             Some(16 * 1024 * 1024 * 1024)
         );
+    }
+
+    #[tokio::test]
+    async fn a_wedged_read_times_out_within_bound_without_piling_up_threads_and_recovers() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Condvar, Mutex,
+        };
+
+        let m = Machine::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let started_tx = Arc::new(Mutex::new(Some(started_tx)));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+
+        let reader_calls = calls.clone();
+        let reader_started = started_tx.clone();
+        let reader_release = release.clone();
+        let reader: Reader = Arc::new(move |_roots| {
+            let n = reader_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                if let Some(tx) = reader_started.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let (lock, cvar) = &*reader_release;
+                let mut done = lock.lock().unwrap();
+                while !*done {
+                    done = cvar.wait(done).unwrap();
+                }
+            }
+            Sample {
+                at: Instant::now(),
+                gpus: Vec::new(),
+                unread_gpu: false,
+                cpu: Some((10, 100)),
+                cpu_temp_c: None,
+                ram: Some((500 * 1024, 1000 * 1024)),
+            }
+        });
+
+        let devices = Arc::new(Devices::with_reader(m.roots(), reader, BOUND));
+
+        // First call enters the blocking reader and wedges.
+        let started = Instant::now();
+        let d1 = devices.clone();
+        let call1 = tokio::spawn(async move { d1.get().await });
+        started_rx.await.unwrap();
+
+        // A concurrent call while the first read is wedged must not spawn a second read.
+        let d2 = devices.clone();
+        let call2 = tokio::spawn(async move { d2.get().await });
+
+        let (r1, r2) = tokio::join!(call1, call2);
+        let elapsed = started.elapsed();
+        assert!(r1.unwrap().is_none(), "wedged call must return None");
+        assert!(r2.unwrap().is_none(), "concurrent call must return None");
+        assert!(
+            elapsed < BOUND + Duration::from_secs(1),
+            "timed out calls took too long: {elapsed:?}"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "concurrent call must not start another blocking read"
+        );
+
+        // A subsequent call while the first read is still wedged fails immediately
+        // without spawning another blocking read.
+        let subsequent_start = Instant::now();
+        assert!(devices.get().await.is_none());
+        assert!(
+            subsequent_start.elapsed() < Duration::from_millis(500),
+            "subsequent call while wedged should fail fast, took {:?}",
+            subsequent_start.elapsed()
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "subsequent call while wedged must not start another blocking read"
+        );
+
+        // Release the wedged reader and wait for it to return its permit.
+        {
+            let (lock, cvar) = &*release;
+            let mut done = lock.lock().unwrap();
+            *done = true;
+            cvar.notify_all();
+        }
+        let permit = tokio::time::timeout(Duration::from_secs(2), devices.reading.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(permit);
+
+        // Later call succeeds normally once the wedged read has released.
+        let recovered = devices.get().await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        let ids: Vec<&str> = recovered["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["cpu", "ram"]);
     }
 }
