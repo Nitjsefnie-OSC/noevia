@@ -2124,3 +2124,63 @@ fn memory_identity_r2_provenance_check_pending_hardcode_cap16_reject_and_alert_b
         TraitDecisionOutcome::LockedCoreTampered
     );
 }
+
+#[test]
+fn constitution_sha256_migrates_existing_v4_runs_table_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(FILE);
+    {
+        // Seed a legacy v4 DB without `runs.constitution_sha256`.
+        let c = rusqlite::Connection::open(&db_path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE runs(
+               id TEXT PRIMARY KEY, user_id TEXT NOT NULL, agent_id TEXT NOT NULL, routine_id TEXT,
+               trig TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, channel TEXT NOT NULL, title TEXT NOT NULL,
+               created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, model TEXT,
+               tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+               tool_calls INTEGER NOT NULL DEFAULT 0, error_code TEXT, reason TEXT,
+               archived INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE run_events(
+               run_id TEXT NOT NULL, user_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL,
+               event TEXT NOT NULL, step TEXT, tool TEXT, arg TEXT, ok INTEGER, PRIMARY KEY(run_id, seq));
+             CREATE TABLE feed_items(
+               id TEXT PRIMARY KEY, user_id TEXT NOT NULL, run_id TEXT, kind TEXT NOT NULL, channel TEXT NOT NULL,
+               created_at INTEGER NOT NULL, title TEXT NOT NULL, body_json TEXT NOT NULL,
+               read_at INTEGER, dismissed_at INTEGER, approval_id TEXT);
+             CREATE TABLE audit(
+               id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, run_id TEXT,
+               actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, outcome TEXT NOT NULL, detail_code TEXT);
+             CREATE TABLE agent_settings(
+               user_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0, full_auto INTEGER NOT NULL DEFAULT 0,
+               full_auto_since INTEGER, daily_token_cap INTEGER NOT NULL, max_run_secs INTEGER NOT NULL);
+             CREATE TABLE agent_admin(
+               id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, global_token_cap INTEGER NOT NULL,
+               allowed_users TEXT NOT NULL);
+             INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at)
+               VALUES('run-legacy','alice','novie','manual','task','done','tasks','Legacy run',100);
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(dir.path()).unwrap();
+    // Pre-existing row loads cleanly with constitution_sha256 = None.
+    let legacy = store.run("alice", "run-legacy").unwrap().unwrap();
+    assert_eq!(legacy.constitution_sha256, None);
+    assert!(legacy.detail_json(200)["constitutionSha256"].is_null());
+
+    // Persisting a SHA-256 round-trips through Run and detail_json().
+    let sha = "a".repeat(64);
+    store
+        .set_constitution_sha256("alice", "run-legacy", Some(&sha))
+        .unwrap();
+    let updated = store.run("alice", "run-legacy").unwrap().unwrap();
+    assert_eq!(updated.constitution_sha256.as_deref(), Some(sha.as_str()));
+    assert_eq!(updated.detail_json(200)["constitutionSha256"], sha);
+
+    // Schema version stays 4 for backwards compatibility.
+    let uv: i64 = store
+        .with(|c| c.query_row("PRAGMA user_version", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(uv, SCHEMA);
+}

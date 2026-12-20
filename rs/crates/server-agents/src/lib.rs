@@ -258,6 +258,7 @@ pub struct Run {
     pub error_code: Option<String>,
     pub reason: Option<String>,
     pub archived: bool,
+    pub constitution_sha256: Option<String>,
 }
 
 impl Run {
@@ -308,6 +309,7 @@ impl Run {
             o.insert("toolCalls".into(), json!(self.tool_calls));
             o.insert("errorCode".into(), json!(self.error_code));
             o.insert("reason".into(), json!(self.reason));
+            o.insert("constitutionSha256".into(), json!(self.constitution_sha256));
         }
         v
     }
@@ -400,7 +402,8 @@ CREATE TABLE IF NOT EXISTS runs(
   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER, model TEXT,
   tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
   tool_calls INTEGER NOT NULL DEFAULT 0, error_code TEXT, reason TEXT,
-  archived INTEGER NOT NULL DEFAULT 0);
+  archived INTEGER NOT NULL DEFAULT 0,
+  constitution_sha256 TEXT);
 CREATE INDEX IF NOT EXISTS runs_user ON runs(user_id, created_at);
 CREATE INDEX IF NOT EXISTS runs_state ON runs(state);
 CREATE TABLE IF NOT EXISTS run_events(
@@ -448,7 +451,7 @@ CREATE INDEX IF NOT EXISTS agent_schedule_proposals_user_idx ON agent_schedule_p
 
 const RUN_COLS: &str =
     "id,user_id,trig,kind,state,channel,title,created_at,started_at,ended_at,model,\
-tokens_in,tokens_out,tool_calls,error_code,reason,archived";
+tokens_in,tokens_out,tool_calls,error_code,reason,archived,constitution_sha256";
 
 /// An archived run's feed items leave the feed and the unread count with it; unarchiving brings them back.
 const FEED_NOT_ARCHIVED: &str = "NOT EXISTS (SELECT 1 FROM runs WHERE runs.id=feed_items.run_id \
@@ -473,6 +476,7 @@ fn run_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
         error_code: r.get(14)?,
         reason: r.get(15)?,
         archived: r.get::<_, i64>(16)? != 0,
+        constitution_sha256: r.get(17)?,
     })
 }
 
@@ -516,6 +520,7 @@ impl Store {
                 tx.pragma_update(None, "user_version", SCHEMA)?;
             }
             ensure_agent_admin_task_tools(&tx)?;
+            ensure_runs_constitution_sha256(&tx)?;
             tx.commit()?;
         }
         Ok(Store {
@@ -1325,6 +1330,21 @@ impl Store {
             c.execute(
                 "UPDATE runs SET model=?3 WHERE user_id=?1 AND id=?2",
                 params![user, id, model],
+            )
+            .map(|_| ())
+        })
+    }
+
+    pub fn set_constitution_sha256(
+        &self,
+        user: &str,
+        id: &str,
+        sha256: Option<&str>,
+    ) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE runs SET constitution_sha256=?3 WHERE user_id=?1 AND id=?2",
+                params![user, id, sha256],
             )
             .map(|_| ())
         })
@@ -2342,6 +2362,27 @@ fn insert_repetition_entry_in(
         params![entry.user_id, entry.channel, max_entries],
     )?;
     Ok(row_id)
+}
+
+/// Backwards-compatible nullable column migration on `runs` for the SHA-256 hash of the
+/// verified Tier 1 Core Constitution active when the run dispatched (no `SCHEMA` bump so older
+/// v4 binaries stay compatible).
+fn ensure_runs_constitution_sha256(conn: &Connection) -> Result<()> {
+    let mut existing = std::collections::HashSet::new();
+    {
+        let mut st = conn.prepare("PRAGMA table_info(runs)")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+        for col in rows {
+            existing.insert(col?);
+        }
+    }
+    if !existing.is_empty() && !existing.contains("constitution_sha256") {
+        conn.execute(
+            "ALTER TABLE runs ADD COLUMN constitution_sha256 TEXT",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 fn ensure_agent_admin_task_tools(conn: &Connection) -> Result<()> {

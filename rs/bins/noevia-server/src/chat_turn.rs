@@ -243,6 +243,18 @@ async fn turn(
     now: i64,
 ) -> Response<Body> {
     let app = &app;
+    // Fail closed on constitution HASH_MISMATCH / corrupt index before acquiring an inference
+    // lease, burning rate-limit quota, or relaying to cowork / legacy Node / model execution.
+    if let Some(data_dir) = app.config.data_dir.as_deref() {
+        if let Err(e) = crate::constitution_routes::load_active_verified_async(
+            data_dir.join("constitution"),
+        )
+        .await
+        {
+            eprintln!("[constitution] refusing chat turn: {}", e.code());
+            return crate::constitution_routes::load_error_response(e);
+        }
+    }
     // Node's inference gate first: a call is counted only once the gate let it in.
     let lease = match chat_admission::admit(app, chat_admission::Gate::Chat).await {
         Ok(lease) => lease,

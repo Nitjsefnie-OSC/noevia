@@ -118,6 +118,51 @@ async fn send(
     (status, body)
 }
 
+async fn send_with_headers(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (u16, String, String) {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let b = body.unwrap_or("");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    if let Some(c) = cookie {
+        req.push_str(&format!("Cookie: {c}\r\n"));
+        if method != "GET" {
+            req.push_str(&format!("X-CSRF-Token: csrf\r\nOrigin: http://{addr}\r\n"));
+        }
+    }
+    for (k, v) in extra_headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if body.is_some() {
+        req.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            b.len()
+        ));
+    }
+    req.push_str("\r\n");
+    req.push_str(b);
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    let (hdrs, body) = text
+        .split_once("\r\n\r\n")
+        .map(|(h, b)| (h.to_ascii_lowercase(), b.to_string()))
+        .unwrap_or_default();
+    (status, hdrs, body)
+}
+
 #[tokio::test]
 async fn constitution_roles_versioning_rollback_and_hash_pinning() {
     let tmp = tempfile::tempdir().unwrap();
@@ -719,4 +764,329 @@ async fn version_read_enforces_role_cookie_and_hash_pinning() {
     .await;
     assert_eq!(st, 500, "{b}");
     assert!(b.contains("corrupt constitution index"), "{b}");
+}
+
+#[tokio::test]
+async fn optimistic_concurrency_expected_active_seq_if_match_and_concurrent_race() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+
+    // Empty store: expecting v1 returns 409 with activeSeq=null.
+    let (st, _hdrs, b) = send_with_headers(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        &[],
+        Some(r#"{"content":"First","summary":"s1","expectedActiveSeq":1}"#),
+    )
+    .await;
+    assert_eq!(st, 409, "{b}");
+    let v = json_of(&b);
+    assert_eq!(v["code"], "CONFLICT");
+    assert!(v["activeSeq"].is_null(), "{b}");
+
+    // Empty store: expectedActiveSeq=null succeeds and returns ETag "1".
+    let (st, hdrs, b) = send_with_headers(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        &[],
+        Some(r#"{"content":"Version one","summary":"v1","expectedActiveSeq":null}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    assert!(hdrs.contains("etag: \"1\""), "missing ETag: {hdrs}");
+
+    // GET returns ETag "1".
+    let (st, hdrs, _) = send_with_headers(
+        front,
+        "GET",
+        "/api/constitution",
+        Some(COOKIE_ADMIN),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert!(hdrs.contains("etag: \"1\""), "missing GET ETag: {hdrs}");
+
+    // Validation errors -> 400.
+    for bad in [
+        r#"{"content":"x","expectedActiveSeq":0}"#,
+        r#"{"content":"x","expectedActiveSeq":-1}"#,
+        r#"{"content":"x","expectedActiveSeq":"1"}"#,
+        r#"{"content":"x","expectedActiveSeq":true}"#,
+    ] {
+        let (st, _, b) = send_with_headers(
+            front,
+            "PUT",
+            "/api/admin/constitution",
+            Some(COOKIE_ADMIN),
+            &[],
+            Some(bad),
+        )
+        .await;
+        assert_eq!(st, 400, "bad={bad} body={b}");
+    }
+    for bad_hdr in ["0", "01", "abc", "\"\""] {
+        let (st, _, b) = send_with_headers(
+            front,
+            "PUT",
+            "/api/admin/constitution",
+            Some(COOKIE_ADMIN),
+            &[("If-Match", bad_hdr)],
+            Some(r#"{"content":"x"}"#),
+        )
+        .await;
+        assert_eq!(st, 400, "If-Match={bad_hdr} body={b}");
+    }
+    // Conflicting body expectedActiveSeq vs If-Match -> 400.
+    let (st, _, b) = send_with_headers(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        &[("If-Match", "\"1\"")],
+        Some(r#"{"content":"x","expectedActiveSeq":2}"#),
+    )
+    .await;
+    assert_eq!(st, 400, "{b}");
+
+    // Matching If-Match: "1" -> 200 (v2).
+    let (st, hdrs, b) = send_with_headers(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        &[("If-Match", "\"1\"")],
+        Some(r#"{"content":"Version two","summary":"v2"}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(json_of(&b)["seq"], 2);
+    assert!(hdrs.contains("etag: \"2\""), "{hdrs}");
+
+    // Stale expectedActiveSeq: 1 -> 409 with activeSeq=2 and ETag "2".
+    let (st, hdrs, b) = send_with_headers(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        &[],
+        Some(r#"{"content":"Stale","summary":"stale","expectedActiveSeq":1}"#),
+    )
+    .await;
+    assert_eq!(st, 409, "{b}");
+    let v = json_of(&b);
+    assert_eq!(v["code"], "CONFLICT");
+    assert_eq!(v["activeSeq"], 2);
+    assert!(hdrs.contains("etag: \"2\""), "{hdrs}");
+
+    // Stale If-Match: "1" -> 409.
+    let (st, _, b) = send_with_headers(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        &[("If-Match", "\"1\"")],
+        Some(r#"{"content":"Stale header"}"#),
+    )
+    .await;
+    assert_eq!(st, 409, "{b}");
+    assert_eq!(json_of(&b)["activeSeq"], 2);
+
+    // Matching body + header -> 200 (v3).
+    let (st, _, b) = send_with_headers(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        &[("If-Match", "\"2\"")],
+        Some(r#"{"content":"Version three","expectedActiveSeq":2}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "{b}");
+    assert_eq!(json_of(&b)["seq"], 3);
+
+    // Concurrent race: two saves expecting v3; exactly one wins (200 -> v4) and one loses (409).
+    let (r1, r2) = tokio::join!(
+        send_with_headers(
+            front,
+            "PUT",
+            "/api/admin/constitution",
+            Some(COOKIE_ADMIN),
+            &[],
+            Some(r#"{"content":"Race winner A","expectedActiveSeq":3}"#),
+        ),
+        send_with_headers(
+            front,
+            "PUT",
+            "/api/admin/constitution",
+            Some(COOKIE_ADMIN),
+            &[],
+            Some(r#"{"content":"Race winner B","expectedActiveSeq":3}"#),
+        ),
+    );
+    let mut statuses = [r1.0, r2.0];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409], "r1={r1:?} r2={r2:?}");
+    let loser_body = if r1.0 == 409 { &r1.2 } else { &r2.2 };
+    assert_eq!(json_of(loser_body)["activeSeq"], 4);
+
+    let (st, hb) = send(
+        front,
+        "GET",
+        "/api/admin/constitution/history",
+        Some(COOKIE_ADMIN),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200);
+    let h = json_of(&hb);
+    assert_eq!(h["activeSeq"], 4);
+    assert_eq!(h["versions"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn verified_loader_combines_tier1_and_tier2_and_fails_closed() {
+    use noevia_server::constitution_routes::{
+        format_tier1_and_tier2, load_active_verified, load_for_turn, prepend_to_first_system,
+        ConstitutionLoadError,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("constitution");
+    let user_dir = tmp.path().join("user");
+    std::fs::create_dir_all(&user_dir).unwrap();
+
+    // Empty store -> Ok(None).
+    assert_eq!(load_active_verified(&root).unwrap(), None);
+
+    // Seed Tier 1 snapshot + index and Tier 2 account-instructions.json.
+    let body = "Rule 1: Never leak private data.";
+    let sha = hex(body);
+    std::fs::create_dir_all(root.join("versions")).unwrap();
+    std::fs::write(root.join("versions/1-synth.md"), body).unwrap();
+    std::fs::write(
+        root.join("index.json"),
+        serde_json::json!({
+            "active_seq": 1,
+            "versions": [{
+                "seq": 1,
+                "sha256": sha,
+                "author_id": ADMIN_ID,
+                "created_at": 1000,
+                "summary": "baseline",
+                "filename": "1-synth.md"
+            }],
+            "events": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        user_dir.join("account-instructions.json"),
+        r#"{"text":"Prefer concise bullet points.","style":"default","language":""}"#,
+    )
+    .unwrap();
+
+    let (t1, t2) = load_for_turn(&root, Some(&user_dir)).unwrap();
+    let t1 = t1.expect("verified tier1");
+    assert_eq!(t1.seq, 1);
+    assert_eq!(t1.sha256, sha);
+    assert_eq!(t1.content, body);
+    let combined = format_tier1_and_tier2(Some(&t1), t2.as_deref()).unwrap();
+    let i1 = combined.find("Rule 1: Never leak private data.").unwrap();
+    let i2 = combined.find("Prefer concise bullet points.").unwrap();
+    assert!(i1 < i2, "Tier 1 must precede Tier 2: {combined}");
+
+    // prepend_to_first_system places Tier 1 strictly before existing system prompt.
+    let mut msgs = vec![
+        chat_prepare::js::message("system", "Prefer concise bullet points.".to_string()),
+        chat_prepare::js::message("user", "hi".to_string()),
+    ];
+    prepend_to_first_system(&mut msgs, &combined);
+    let sys = msgs[0].get("content").as_str().unwrap();
+    assert!(sys.starts_with("Core Constitution (Tier 1, v1, sha256:"), "{sys}");
+
+    // Tampered file -> HASH_MISMATCH.
+    std::fs::write(root.join("versions/1-synth.md"), "TAMPERED").unwrap();
+    assert_eq!(
+        load_for_turn(&root, Some(&user_dir)),
+        Err(ConstitutionLoadError::HashMismatch)
+    );
+
+    // Traversal filename in index.json -> HASH_MISMATCH.
+    std::fs::write(
+        root.join("index.json"),
+        serde_json::json!({
+            "active_seq": 1,
+            "versions": [{
+                "seq": 1,
+                "sha256": sha,
+                "author_id": ADMIN_ID,
+                "created_at": 1000,
+                "summary": "bad",
+                "filename": "../index.json"
+            }],
+            "events": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        load_active_verified(&root),
+        Err(ConstitutionLoadError::HashMismatch)
+    );
+
+    // Corrupt index.json -> CorruptIndex.
+    std::fs::write(root.join("index.json"), "{broken").unwrap();
+    assert_eq!(
+        load_active_verified(&root),
+        Err(ConstitutionLoadError::CorruptIndex)
+    );
+}
+
+#[tokio::test]
+async fn chat_turn_fails_closed_on_hash_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let front = start_front(tmp.path()).await;
+
+    let (st, _) = send(
+        front,
+        "PUT",
+        "/api/admin/constitution",
+        Some(COOKIE_ADMIN),
+        None,
+        Some(r#"{"content":"Binding rule","summary":"init","expectedActiveSeq":null}"#),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Tamper the pinned file on disk.
+    let f = std::fs::read_dir(root_of(&tmp).join("versions"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("1-"))
+        .unwrap();
+    std::fs::write(f, "TAMPERED").unwrap();
+
+    // Chat turn (POST /api/chat) must refuse immediately with 500 HASH_MISMATCH (never relay/fallback).
+    let (st, b) = send(
+        front,
+        "POST",
+        "/api/chat",
+        Some(COOKIE_ADMIN),
+        None,
+        Some(r#"{"message":"hello","history":[]}"#),
+    )
+    .await;
+    assert_eq!(st, 500, "{b}");
+    let v = json_of(&b);
+    assert_eq!(v["code"], "HASH_MISMATCH", "{b}");
 }
