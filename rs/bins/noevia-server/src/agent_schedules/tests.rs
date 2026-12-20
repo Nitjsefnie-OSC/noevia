@@ -958,3 +958,266 @@ fn resolve_pending_drops_disabled_or_deleted_and_picks_up_edited_prompt_and_titl
     assert_eq!(resolved[0].due_at_ms, NOW);
     assert_eq!(resolved[0].slot, "2026-12-18:08:00");
 }
+
+#[test]
+fn per_user_daily_runs_cap_enforced_across_create_update_enable_and_legacy_put() {
+    let d = tempfile::tempdir().unwrap();
+
+    // Burst rule is refused at create.
+    assert!(matches!(
+        create(
+            d.path(),
+            "u-cap",
+            &input("0-23 8 * * *", "UTC", "burst"),
+            NOW
+        ),
+        Err(Problem::Invalid {
+            code: "bad_rule",
+            ..
+        })
+    ));
+
+    // Four enabled hourly schedules = 4 * 24 = 96 == MAX_DAILY_RUNS_PER_USER (all allowed).
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let s = create(
+            d.path(),
+            "u-cap",
+            &input("0 * * * *", "UTC", &format!("hourly {n}")),
+            NOW + n,
+        )
+        .unwrap();
+        ids.push(s.id);
+    }
+
+    // A 5th enabled schedule (even 1 run/day -> 97) is refused with daily_limit and suggestion.
+    let err = create(
+        d.path(),
+        "u-cap",
+        &input("0 8 * * *", "UTC", "one too many"),
+        NOW + 10,
+    )
+    .unwrap_err();
+    match err {
+        Problem::Conflict { code, message } => {
+            assert_eq!(code, "daily_limit");
+            assert!(
+                message.contains(&MAX_DAILY_RUNS_PER_USER.to_string()),
+                "{message}"
+            );
+            assert!(message.contains("97"), "{message}");
+            assert!(message.contains("0 */2 * * *"), "{message}");
+        }
+        other => panic!("expected daily_limit conflict, got {other:?}"),
+    }
+
+    // Legacy brief creation (enabled) is also refused while at the cap.
+    let brief_on: Map<String, Value> =
+        serde_json::from_value(json!({"enabled": true, "hour": 7, "minute": 0})).unwrap();
+    assert!(matches!(
+        legacy_put(d.path(), "u-cap", &brief_on, NOW + 11),
+        Err(Problem::Conflict {
+            code: "daily_limit",
+            ..
+        })
+    ));
+
+    // Creating a paused schedule when at the cap is allowed.
+    let mut paused_in = input("0 * * * *", "UTC", "paused hourly");
+    paused_in.enabled = false;
+    let paused = create(d.path(), "u-cap", &paused_in, NOW + 12).unwrap();
+    assert!(!paused.enabled);
+
+    // Re-enabling the paused schedule while at the cap is refused.
+    assert!(matches!(
+        update(
+            d.path(),
+            "u-cap",
+            &paused.id,
+            &Patch {
+                enabled: Some(true),
+                ..Patch::default()
+            },
+            NOW + 13
+        ),
+        Err(Problem::Conflict {
+            code: "daily_limit",
+            ..
+        })
+    ));
+
+    // Editing an existing enabled hourly schedule to another hourly rule keeps total at 96 (allowed).
+    let updated = update(
+        d.path(),
+        "u-cap",
+        &ids[0],
+        &Patch {
+            rule: Some("30 * * * *".to_owned()),
+            ..Patch::default()
+        },
+        NOW + 14,
+    )
+    .unwrap();
+    assert_eq!(updated.rule, "30 * * * *");
+
+    // Pause one hourly schedule (96 -> 72): now brief (1) and a daily->hourly upgrade (23 more -> 96) work.
+    update(
+        d.path(),
+        "u-cap",
+        &ids[1],
+        &Patch {
+            enabled: Some(false),
+            ..Patch::default()
+        },
+        NOW + 15,
+    )
+    .unwrap();
+    let brief = legacy_put(d.path(), "u-cap", &brief_on, NOW + 16)
+        .unwrap()
+        .unwrap();
+    assert!(brief.enabled);
+    // Pause brief back so we have exactly 72.
+    let brief_off: Map<String, Value> = serde_json::from_value(json!({"enabled": false})).unwrap();
+    legacy_put(d.path(), "u-cap", &brief_off, NOW + 17)
+        .unwrap()
+        .unwrap();
+
+    // Create daily (72 -> 73), then upgrade to hourly (73 - 1 + 24 = 96 -> allowed).
+    let daily = create(
+        d.path(),
+        "u-cap",
+        &input("0 9 * * *", "UTC", "daily"),
+        NOW + 18,
+    )
+    .unwrap();
+    let upgraded = update(
+        d.path(),
+        "u-cap",
+        &daily.id,
+        &Patch {
+            rule: Some("0 * * * *".to_owned()),
+            ..Patch::default()
+        },
+        NOW + 19,
+    )
+    .unwrap();
+    assert_eq!(upgraded.rule, "0 * * * *");
+
+    // Now re-enabling paused schedule would push 96 -> 120 -> refused.
+    assert!(matches!(
+        update(
+            d.path(),
+            "u-cap",
+            &paused.id,
+            &Patch {
+                enabled: Some(true),
+                ..Patch::default()
+            },
+            NOW + 20
+        ),
+        Err(Problem::Conflict {
+            code: "daily_limit",
+            ..
+        })
+    ));
+    // Re-enabling brief via legacy_put (enabled-only toggle) while at 96 -> refused.
+    let toggle_brief_on: Map<String, Value> =
+        serde_json::from_value(json!({"enabled": true})).unwrap();
+    assert!(matches!(
+        legacy_put(d.path(), "u-cap", &toggle_brief_on, NOW + 21),
+        Err(Problem::Conflict {
+            code: "daily_limit",
+            ..
+        })
+    ));
+
+    // Legacy stored paused burst rule cannot be re-enabled.
+    let path = d.path().join("agents-schedules.json");
+    let mut store: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let legacy_burst = json!({
+        "id": "slegacyburst",
+        "kind": "task",
+        "title": "Legacy burst",
+        "prompt": "old",
+        "rule": "0-23 8 * * *",
+        "timezone": "UTC",
+        "enabled": false,
+        "createdAt": NOW,
+        "updatedAt": NOW,
+        "origin": "api"
+    });
+    store["users"]["u-legacy"] = json!([legacy_burst]);
+    std::fs::write(&path, serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+    assert!(matches!(
+        update(
+            d.path(),
+            "u-legacy",
+            "slegacyburst",
+            &Patch {
+                enabled: Some(true),
+                ..Patch::default()
+            },
+            NOW + 22
+        ),
+        Err(Problem::Invalid {
+            code: "bad_rule",
+            ..
+        })
+    ));
+    // Editing title while staying paused still succeeds so users can manage/delete it.
+    assert!(update(
+        d.path(),
+        "u-legacy",
+        "slegacyburst",
+        &Patch {
+            title: Some("Renamed".to_owned()),
+            ..Patch::default()
+        },
+        NOW + 23
+    )
+    .is_ok());
+
+    // Enabled legacy rule still counts its raw runs/day toward the cap (0,30 * * * * = 48).
+    let legacy_enabled = json!({
+        "id": "slegacyen",
+        "kind": "task",
+        "title": "Legacy 48",
+        "prompt": "old",
+        "rule": "0,30 * * * *",
+        "timezone": "UTC",
+        "enabled": true,
+        "createdAt": NOW,
+        "updatedAt": NOW,
+        "origin": "api"
+    });
+    let mut store: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    store["users"]["u-legacy-cap"] = json!([legacy_enabled]);
+    std::fs::write(&path, serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+    // 48 + 24 = 72 allowed; + 24 = 96 allowed; + 1 = 97 refused.
+    create(
+        d.path(),
+        "u-legacy-cap",
+        &input("0 * * * *", "UTC", "h1"),
+        NOW + 24,
+    )
+    .unwrap();
+    create(
+        d.path(),
+        "u-legacy-cap",
+        &input("0 * * * *", "UTC", "h2"),
+        NOW + 25,
+    )
+    .unwrap();
+    assert!(matches!(
+        create(
+            d.path(),
+            "u-legacy-cap",
+            &input("0 8 * * *", "UTC", "over"),
+            NOW + 26
+        ),
+        Err(Problem::Conflict {
+            code: "daily_limit",
+            ..
+        })
+    ));
+}
