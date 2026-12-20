@@ -62,7 +62,7 @@ function DiffBlock({ diff, truncatedLabel, emptyLabel }: { diff: LineDiffResult;
       )}
       <pre
         data-constitution-diff=""
-        className="max-h-96 overflow-auto rounded-lg border border-border bg-field py-2 font-mono text-xs leading-snug"
+        className="max-h-96 overflow-auto rounded-lg bg-field py-2 font-mono text-xs leading-snug"
       >
         {diff.lines.map((line, idx) => (
           <div
@@ -389,7 +389,7 @@ export function ConstitutionPane() {
   return (
     <div data-constitution-pane="" className="flex flex-col gap-6 pb-2 max-sm:pb-8">
       {/* Intro & two-tier status strip */}
-      <section className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 sm:p-5">
+      <section className="flex flex-col gap-3 rounded-xl bg-surface p-4 sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1 sm:max-w-lg">
             <div className="flex flex-wrap items-center gap-2">
@@ -469,7 +469,7 @@ export function ConstitutionPane() {
         <div
           role="alert"
           data-constitution-error=""
-          className="flex flex-col gap-3 rounded-xl border border-danger/30 bg-danger/10 p-4 text-sm text-danger"
+          className="flex flex-col gap-3 rounded-xl bg-danger/10 p-4 text-sm text-danger"
         >
           <div className="flex items-start gap-2.5">
             <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
@@ -491,7 +491,7 @@ export function ConstitutionPane() {
 
       {/* Tier 1: Core Constitution */}
       {!tier1Error && (
-      <section data-constitution-tier1="" className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
+      <section data-constitution-tier1="" className="flex flex-col gap-4 rounded-xl bg-surface p-4 sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -554,7 +554,7 @@ export function ConstitutionPane() {
               <dd className="truncate font-mono text-fg">{active.authorId}</dd>
             </div>
             {active.summary && (
-              <div className="flex flex-col gap-0.5 border-t border-border/60 pt-2 sm:col-span-2 sm:flex-row sm:items-baseline sm:gap-3">
+              <div className="flex flex-col gap-0.5 border-t border-border pt-2 sm:col-span-2 sm:flex-row sm:items-baseline sm:gap-3">
                 <dt className="shrink-0 text-fg-subtle sm:w-16">{t('settings.constitution.metaSummary')}</dt>
                 <dd className="break-words text-fg">{active.summary}</dd>
               </div>
@@ -678,12 +678,12 @@ export function ConstitutionPane() {
             {active ? (
               <pre
                 data-constitution-readonly-text=""
-                className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-field p-4 font-mono text-xs leading-relaxed text-fg"
+                className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-field p-4 font-mono text-xs leading-relaxed text-fg"
               >
                 {active.content}
               </pre>
             ) : (
-              <p className="rounded-lg border border-dashed border-border bg-field px-4 py-8 text-center text-xs text-fg-muted">
+              <p className="rounded-lg bg-field px-4 py-8 text-center text-xs text-fg-muted">
                 {t('settings.constitution.emptyReadonly')}
               </p>
             )}
@@ -694,7 +694,7 @@ export function ConstitutionPane() {
 
       {/* Admin-only version history & rollback */}
       {sessionIsAdmin && !serverReadOnly && !tier1Error && (
-        <section data-constitution-history="" className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
+        <section data-constitution-history="" className="flex flex-col gap-4 rounded-xl bg-surface p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <History aria-hidden className="size-4 text-fg-subtle" strokeWidth={1.8} />
@@ -712,11 +712,11 @@ export function ConstitutionPane() {
           {historyLoading && sortedVersions.length === 0 ? (
             <p className="py-4 text-center text-xs text-fg-muted">{t('common.loading')}</p>
           ) : sortedVersions.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-border bg-field px-4 py-6 text-center text-xs text-fg-muted">
+            <p className="rounded-lg bg-field px-4 py-6 text-center text-xs text-fg-muted">
               {t('settings.constitution.historyEmpty')}
             </p>
           ) : (
-            <ul className="flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-bg">
+            <ul className="flex flex-col divide-y divide-border overflow-hidden rounded-lg bg-bg">
               {sortedVersions.map((v) => {
                 const isOpen = inspectedSeq === v.seq;
                 return (
@@ -803,7 +803,7 @@ export function ConstitutionPane() {
                         ) : inspectedError ? (
                           <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{inspectedError}</p>
                         ) : inspectMode === 'content' && inspectedDetail ? (
-                          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-field p-3 font-mono text-xs leading-relaxed text-fg">
+                          <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-field p-3 font-mono text-xs leading-relaxed text-fg">
                             {inspectedDetail.content}
                           </pre>
                         ) : inspectedDiff ? (
@@ -839,7 +839,7 @@ export function ConstitutionPane() {
       )}
 
       {/* Tier 2: Per-user additive instructions */}
-      <section data-constitution-tier2="" className="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 sm:p-5">
+      <section data-constitution-tier2="" className="flex flex-col gap-4 rounded-xl bg-surface p-4 sm:p-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 flex-col gap-1">
             <div className="flex flex-wrap items-center gap-2">

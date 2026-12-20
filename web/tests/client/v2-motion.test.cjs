@@ -355,18 +355,25 @@ test('PR 2: progress, ContextMeter, and Rail eliminate transition-width and use 
 
     await d.mount(d.React.createElement(mod.Progress, { value: 150, 'aria-label': 'Clamped' }));
     assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(1)');
+    assert.equal(d.q('[data-slot="progress"]').getAttribute('aria-valuenow'), '100');
+    assert.equal(d.q('[data-slot="progress"]').getAttribute('aria-valuemax'), '100');
 
     await d.mount(d.React.createElement(mod.Progress, { value: -10, 'aria-label': 'Negative' }));
     assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0)');
+    assert.equal(d.q('[data-slot="progress"]').getAttribute('aria-valuenow'), '0');
 
     await d.mount(d.React.createElement(mod.Progress, { value: Number.NaN, 'aria-label': 'NaN' }));
     assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0)');
+    assert.equal(d.q('[data-slot="progress"]').getAttribute('aria-valuenow'), null);
 
     await d.mount(d.React.createElement(mod.Progress, { value: undefined, 'aria-label': 'Undefined' }));
     assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0)');
+    assert.equal(d.q('[data-slot="progress"]').getAttribute('aria-valuenow'), null);
 
     await d.mount(d.React.createElement(mod.Progress, { value: 50, max: 200, 'aria-label': 'Custom max' }));
     assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0.25)');
+    assert.equal(d.q('[data-slot="progress"]').getAttribute('aria-valuenow'), '50');
+    assert.equal(d.q('[data-slot="progress"]').getAttribute('aria-valuemax'), '200');
 
     await d.mount(d.React.createElement(mod.Progress, { value: 35, max: 0, 'aria-label': 'Zero max fallback' }));
     assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0.35)');
