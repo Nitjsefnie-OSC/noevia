@@ -425,4 +425,56 @@ mod public_any_tests {
             assert_eq!(err_mixed.status, 403, "mixed {bad_v6_str}");
         }
     }
+
+    #[test]
+    fn check_target_enforces_exact_host_rule() {
+        let mut store = TokenStore::new();
+        let token = "tok-exact-host-0123456789";
+        store.insert(
+            Grant {
+                token: token.into(),
+                task_id: "cli-codex".into(),
+                domains: vec!["=chatgpt.com".into()],
+                idle_ttl_ms: 60_000,
+                public_any: false,
+                no_expire: false,
+            },
+            0,
+        );
+        let hdr = auth_hdr(token);
+        let mut expired = Vec::new();
+        for (target, expected_host) in [
+            ("chatgpt.com:443", "chatgpt.com"),
+            ("CHATGPT.COM.:443", "chatgpt.com."),
+        ] {
+            let pending = check_target(
+                &mut store,
+                Some(&hdr),
+                Some(target),
+                443,
+                &crate::policy::ALLOWED_PORTS,
+                100,
+                &mut expired,
+            )
+            .unwrap();
+            assert_eq!(pending.host, expected_host);
+        }
+        for denied in [
+            "ab.chatgpt.com:443",
+            "a.b.chatgpt.com:443",
+            "notchatgpt.com:443",
+        ] {
+            let err = check_target(
+                &mut store,
+                Some(&hdr),
+                Some(denied),
+                443,
+                &crate::policy::ALLOWED_PORTS,
+                100,
+                &mut expired,
+            )
+            .unwrap_err();
+            assert_eq!(err.status, 403, "expected 403 for {denied}");
+        }
+    }
 }

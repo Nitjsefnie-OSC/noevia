@@ -207,6 +207,15 @@ fn parse_options(args: Vec<String>, env: &impl Fn(&str) -> Option<String>) -> Re
         if !static_public_any && domains.is_empty() {
             return Err("static grant requires CODE_EGRESS_STATIC_DOMAINS or CODE_EGRESS_STATIC_PUBLIC_ANY=1".into());
         }
+        for d in &domains {
+            if d.trim_start().starts_with(egress::EXACT_HOST_PREFIX)
+                && egress::parse_exact_host(d).is_none()
+            {
+                return Err(format!(
+                    "CODE_EGRESS_STATIC_DOMAINS: invalid exact-host entry {d:?}"
+                ));
+            }
+        }
         Some(Grant {
             token: tok,
             task_id,
@@ -750,6 +759,41 @@ mod tests {
             && a.static_grant.is_some_and(|g| !g.public_any
                 && g.no_expire
                 && g.domains == vec!["duckduckgo.com", "wikipedia.org"])));
+    }
+    #[test]
+    fn static_domain_grant_accepts_exact_hosts_and_rejects_malformed() {
+        let parsed = options(
+            &["--listen", "127.0.0.1:1"],
+            &[
+                ("CODE_EGRESS_STATIC_TOKEN", "strong-searx-token-0123456789"),
+                ("CODE_EGRESS_STATIC_TASK", "cli-codex"),
+                (
+                    "CODE_EGRESS_STATIC_DOMAINS",
+                    "=auth.openai.com, =chatgpt.com, example.com",
+                ),
+            ],
+        )
+        .ok();
+        assert!(parsed.is_some_and(|a| a.static_grant.is_some_and(|g| {
+            g.domains == vec!["=auth.openai.com", "=chatgpt.com", "example.com"]
+        })));
+        for bad in [
+            "=",
+            "=.chatgpt.com",
+            "=*.chatgpt.com",
+            "= chatgpt.com",
+            "=127.0.0.1",
+        ] {
+            let res = options(
+                &["--listen", "127.0.0.1:1"],
+                &[
+                    ("CODE_EGRESS_STATIC_TOKEN", "strong-searx-token-0123456789"),
+                    ("CODE_EGRESS_STATIC_TASK", "cli-codex"),
+                    ("CODE_EGRESS_STATIC_DOMAINS", bad),
+                ],
+            );
+            assert!(res.is_err(), "accepted {bad:?}");
+        }
     }
     #[cfg(unix)]
     #[test]

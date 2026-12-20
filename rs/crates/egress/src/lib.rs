@@ -21,7 +21,9 @@ pub use grant::{
     MAX_LIFETIME_MS,
 };
 pub use ip::{is_ip, is_ipv4, is_ipv6, is_private_ip};
-pub use policy::{host_allowed, parse_target, Target, ALLOWED_PORTS};
+pub use policy::{
+    host_allowed, parse_exact_host, parse_target, Target, ALLOWED_PORTS, EXACT_HOST_PREFIX,
+};
 pub use tokens::{
     basic_token, Authorized, Expired, Grant, GrantId, TokenStore, DEFAULT_TOKEN_TTL_MS,
 };

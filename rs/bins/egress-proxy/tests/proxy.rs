@@ -715,6 +715,39 @@ fn grants_file_is_strict() {
     }
 }
 
+#[test]
+fn grants_file_validates_exact_host_entries() {
+    let ok = parse_grants(
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=chatgpt.com","=ChatGPT.COM.","auth.openai.com"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        ok[0].domains,
+        vec![
+            "=chatgpt.com".to_owned(),
+            "=ChatGPT.COM.".to_owned(),
+            "auth.openai.com".to_owned(),
+        ]
+    );
+    for bad in [
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["="]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=."]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=.chatgpt.com"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=chatgpt.com.."]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=*.chatgpt.com"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=chatgpt.com:443"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=https://chatgpt.com"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=chatgpt.com/x"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["= chatgpt.com"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":[" =chatgpt.com"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=chatgpt.com "]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=127.0.0.1"]}"#,
+        r#"{"token":"tok-synthetic-0123456789","task":"t1","domains":["=::1"]}"#,
+    ] {
+        assert!(parse_grants(bad).is_err(), "accepted {bad}");
+    }
+}
+
 /// Opens an authorised CONNECT tunnel to the echo upstream and proves it carries bytes.
 async fn open_tunnel(addr: SocketAddr) -> TcpStream {
     let a = auth(TOKEN);
