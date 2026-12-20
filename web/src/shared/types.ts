@@ -332,6 +332,11 @@ export interface ProviderCapabilities {
   jsonSchemaParam?: boolean;
 }
 
+/** Explicit provider kinds accepted by POST/PUT /api/providers and POST /api/providers/test (#3503). */
+export type ApiProviderKind = 'anthropic' | 'openai' | 'google' | 'openrouter' | 'openai-compatible';
+/** All provider kinds returned by GET /api/providers (#3503, #447). */
+export type ProviderKind = ApiProviderKind | 'chatgpt-oauth' | 'claude-cli' | 'codex-cli' | `${string}-cli`;
+
 export interface Provider {
   id: string;
   label: string;
@@ -346,8 +351,8 @@ export interface Provider {
   contextTokens?: number;
   /** What the provider's API accepts (#675); the server fills a preset's default for older rows. */
   capabilities?: ProviderCapabilities;
-  /** Sign in with ChatGPT (#447): the account's own private connection, sent to an external service. */
-  kind?: 'chatgpt-oauth' | 'claude-cli' | 'codex-cli' | `${string}-cli`;
+  /** Provider kind (#3503, #447): server returns explicit or inferred kind, plus chatgpt-oauth / *-cli. */
+  kind?: ProviderKind;
   external?: boolean;
   connection?: ChatGptConnectionState;
   /** S2a/S2b: registered driver id, assigned machine id, and enabled state when `aiProviders` is enabled. */
