@@ -341,8 +341,6 @@ pub fn run() -> i32 {
     run_with(harden_process_memory)
 }
 
-/// [`run`] with the hardening step given, so a test can make it fail. For tests only: nothing but [`run`]
-/// may call it with a step that can succeed without hardening.
 /// Parse `--require-hardened [--root] [MASK]` from process arguments.
 /// Returns `Ok(None)` when `--require-hardened` is absent, or `Ok(Some((reduced_root, mask_hex)))`.
 pub fn parse_require_hardened(
@@ -351,6 +349,17 @@ pub fn parse_require_hardened(
     let Some(pos) = args.iter().position(|a| a == "--require-hardened") else {
         return Ok(None);
     };
+    if args
+        .get(..pos)
+        .unwrap_or(&[])
+        .iter()
+        .any(|a| a != "--check" && a != "--health")
+    {
+        return Err(Refusal(
+            "web-supervisor: hardening check: unexpected argument before --require-hardened"
+                .to_owned(),
+        ));
+    }
     let mut idx = pos + 1;
     let mut reduced_root = false;
     if args.get(idx).is_some_and(|a| a == "--root") {
@@ -461,7 +470,12 @@ pub fn hardening_verdict(status: &str, allow_root: bool, mask_hex: &str) -> (i32
         );
         return (2, lines);
     };
-    let groups_s = field("Groups:").unwrap_or_default();
+    let Some(groups_s) = field("Groups:") else {
+        lines.push(
+            "web-supervisor: hardening check: the group list is missing; refusing".to_owned(),
+        );
+        return (2, lines);
+    };
     let Some(groups) = parse_ids(&groups_s) else {
         lines.push(
             "web-supervisor: hardening check: the group list is malformed; refusing".to_owned(),
@@ -548,6 +562,8 @@ pub fn check_pid_1_guard(pid: u32, check_only: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// [`run`] with the hardening step given, so a test can make it fail. For tests only: nothing but [`run`]
+/// may call it with a step that can succeed without hardening.
 #[doc(hidden)]
 pub fn run_with(harden: impl FnOnce() -> Result<(), String>) -> i32 {
     run_with_pid(std::process::id(), harden)
@@ -556,27 +572,38 @@ pub fn run_with(harden: impl FnOnce() -> Result<(), String>) -> i32 {
 /// [`run_with`] with the process id supplied so tests can exercise the PID 1 guard (#4250 L6).
 #[doc(hidden)]
 pub fn run_with_pid(pid: u32, harden: impl FnOnce() -> Result<(), String>) -> i32 {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    run_with_pid_and_args(pid, &args, harden)
+}
+
+/// [`run_with_pid`] with explicit CLI arguments (used by tests to avoid mutating process argv).
+#[doc(hidden)]
+pub fn run_with_pid_and_args(
+    pid: u32,
+    args: &[std::ffi::OsString],
+    harden: impl FnOnce() -> Result<(), String>,
+) -> i32 {
     // First, before the environment is read or any secret exists. Fail closed.
     if let Err(msg) = harden() {
         eprintln!("web-supervisor: {msg}; refusing to start");
         return 2;
     }
-    if std::env::args_os().skip(1).any(|a| a == "--health") {
-        return health_probe(&Env::from_process());
-    }
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let check_only = args.iter().any(|a| a == "--check");
-    let require_hardened = match parse_require_hardened(&args) {
+    let require_hardened = match parse_require_hardened(args) {
         Ok(cfg) => cfg,
         Err(Refusal(msg)) => {
             eprintln!("{msg}");
             return 2;
         }
     };
+    let is_health = args.iter().any(|a| a == "--health");
+    let check_only = args.iter().any(|a| a == "--check");
+    if is_health && require_hardened.is_none() {
+        return health_probe(&Env::from_process());
+    }
     // #4250 L6: when supervising children, PID 1 must be an init reaper (compose `init: true` or
     // `docker run --init`) so orphaned grandchildren are reaped. `--check` and `--health` are
     // one-shot probes that do not supervise children and remain allowed under PID 1.
-    if let Err(Refusal(msg)) = check_pid_1_guard(pid, check_only) {
+    if let Err(Refusal(msg)) = check_pid_1_guard(pid, check_only || is_health) {
         eprintln!("{msg}");
         return 2;
     }
@@ -609,6 +636,9 @@ pub fn run_with_pid(pid: u32, harden: impl FnOnce() -> Result<(), String>) -> i3
             }
             return 1;
         }
+    }
+    if is_health {
+        return health_probe(&env);
     }
     let Ok(cwd) = std::env::current_dir() else {
         eprintln!("web-supervisor: no working directory");
@@ -735,5 +765,39 @@ mod tests {
         let missing_cap = unpriv.replace("CapBnd:\t0000000000000000\n", "");
         assert_eq!(super::hardening_verdict(&missing_cap, false, "0").0, 2);
         assert_eq!(super::hardening_verdict(unpriv, false, "zz").0, 2);
+
+        let empty_groups = unpriv.replace("Groups:\t10001\n", "Groups:\t\n");
+        assert_eq!(super::hardening_verdict(&empty_groups, false, "0").0, 0);
+
+        let missing_groups = unpriv.replace("Groups:\t10001\n", "");
+        assert_eq!(super::hardening_verdict(&missing_groups, false, "0").0, 2);
+    }
+
+    #[test]
+    fn require_hardened_rejects_unexpected_prefix_args_and_runs_before_health() {
+        use std::ffi::OsString;
+        let args = |xs: &[&str]| xs.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(super::parse_require_hardened(&args(&["--bogus", "--require-hardened"])).is_err());
+        assert!(super::parse_require_hardened(&args(&["--root", "--require-hardened"])).is_err());
+        assert_eq!(
+            super::parse_require_hardened(&args(&["--health", "--require-hardened"])),
+            Ok(Some((false, "0".to_owned())))
+        );
+        assert_eq!(
+            super::parse_require_hardened(&args(&["--require-hardened", "--health"])),
+            Ok(Some((false, "0".to_owned())))
+        );
+        // Must enforce --require-hardened (invalid mask -> exit 2) instead of short-circuiting on --health.
+        let rc = super::run_with_pid_and_args(
+            42,
+            &args(&["--require-hardened", "not-hex", "--health"]),
+            || Ok(()),
+        );
+        assert_eq!(rc, 2);
+        // Must enforce --require-hardened before --health (unprivileged /proc/self/status check or profile gate
+        // fails closed with 1 when running without container hardening/flag, never reaching health_probe).
+        let rc2 =
+            super::run_with_pid_and_args(1, &args(&["--require-hardened", "--health"]), || Ok(()));
+        assert!(rc2 == 1 || rc2 == 2, "expected refusal, got {rc2}");
     }
 }

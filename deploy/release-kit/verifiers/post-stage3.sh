@@ -41,11 +41,12 @@
 set -u
 
 usage() {
-  sed -n "2,38p" "$0" | sed "s/^# \{0,1\}//"
+  sed -n "2,40p" "$0" | sed "s/^# \{0,1\}//"
 }
 
 A="${APP_DATA_DIR:-}"
-STAGE="${STAGE3_KIT_DIR:-$(cd -- "$(dirname -- "$0")" && pwd)}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+STAGE="${STAGE3_KIT_DIR:-$SCRIPT_DIR}"
 K="${STAGE3_RELEASE_PREP_DIR:-}"
 V="${STAGE3_WEB_VERSION:-}"
 WANT_WEB_IMAGE="${STAGE3_WEB_IMAGE_ID:-}"
@@ -122,6 +123,13 @@ if [ -n "$missing" ]; then
   usage >&2
   exit 2
 fi
+case "$EXPECT_RUST_SUPERVISOR" in
+  0|1|auto) ;;
+  *)
+    echo "error: --expect-rust-supervisor must be 0, 1, or auto" >&2
+    exit 2
+    ;;
+esac
 
 A="${A%/}"
 SHORT_V="${V:0:8}"
@@ -168,12 +176,19 @@ else
   fail "check_web_nonroot_${HARDENING_MODE}"
 fi
 
-if [ -x "$STAGE/verify-web-supervisor.sh" ]; then
-  if bash "$STAGE/verify-web-supervisor.sh" --container cowork-web-1 --expect-active "$EXPECT_RUST_SUPERVISOR" "$WEB_CFG_IMG" >/dev/null 2>&1; then
-    ok "verify_web_supervisor_${EXPECT_RUST_SUPERVISOR}"
-  else
-    fail "verify_web_supervisor_${EXPECT_RUST_SUPERVISOR}"
+VWS=""
+for cand in "$SCRIPT_DIR/verify-web-supervisor.sh" "$STAGE/verifiers/verify-web-supervisor.sh" "$STAGE/verify-web-supervisor.sh"; do
+  if [ -f "$cand" ]; then
+    VWS="$cand"
+    break
   fi
+done
+if [ -z "$VWS" ]; then
+  fail "verify_web_supervisor_missing"
+elif bash "$VWS" --container cowork-web-1 --expect-active "$EXPECT_RUST_SUPERVISOR" "$WEB_CFG_IMG" >/dev/null 2>&1; then
+  ok "verify_web_supervisor_${EXPECT_RUST_SUPERVISOR}"
+else
+  fail "verify_web_supervisor_${EXPECT_RUST_SUPERVISOR}"
 fi
 
 # 3. Sealed sidecars & Stage-3 containers (explicitly allows Stage-3 recreates; checks diary untouched)

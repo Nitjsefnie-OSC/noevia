@@ -25,14 +25,53 @@
 #       * Confirms both `noevia-server` and Core (`node` running `server/index.cjs`) have that
 #         supervisor PID as their PPid (AT-47).
 #       * Confirms supervisor `/proc/<pid>/limits` reports `Max core file size` soft=0 hard=0.
-#       * For non-root supervisor uids, confirms same-uid reads of `/proc/<pid>/environ` and
-#         `/proc/<pid>/mem` fail (PR_SET_DUMPABLE=0).
+#       * For non-root supervisor uids, confirms same-uid O_RDONLY opens of `/proc/<pid>/environ`
+#         and `/proc/<pid>/mem` fail and both entries are owned by uid 0 (PR_SET_DUMPABLE=0).
 #       * Confirms `/usr/local/bin/noevia-web-supervisor --health` exits 0.
 set -euo pipefail
 
 usage() {
-  sed -n "2,31p" "$0" | sed "s/^# \{0,1\}//"
+  sed -n "2,30p" "$0" | sed "s/^# \{0,1\}//"
 }
+
+# Pure helper (also sourced/invoked directly by tests): validates that /proc/<pid>/{environ,mem}
+# exist, cannot be opened O_RDONLY by the calling process (no read at unmapped offset 0, which
+# would falsely fail with EIO on dumpable processes), and are owned by root (PR_SET_DUMPABLE=0).
+check_proc_nondumpable() {
+  local target_pid="$1"
+  local proc_root="${2:-/proc}"
+  [[ "$target_pid" =~ ^[0-9]+$ ]] || {
+    echo "err:invalid_pid" >&2
+    return 1
+  }
+  local env_path="${proc_root}/${target_pid}/environ"
+  local mem_path="${proc_root}/${target_pid}/mem"
+  [ -e "$env_path" ] && [ -e "$mem_path" ] || {
+    echo "err:proc_entry_missing" >&2
+    return 1
+  }
+  if ( exec <"$env_path" ) 2>/dev/null; then
+    echo "err:environ_readable" >&2
+    return 1
+  fi
+  if ( exec <"$mem_path" ) 2>/dev/null; then
+    echo "err:mem_readable" >&2
+    return 1
+  fi
+  local env_owner mem_owner
+  env_owner="$(stat -c '%u' "$env_path" 2>/dev/null || echo unknown)"
+  mem_owner="$(stat -c '%u' "$mem_path" 2>/dev/null || echo unknown)"
+  if [ "$env_owner" != "0" ] || [ "$mem_owner" != "0" ]; then
+    echo "err:proc_owner_not_root env=${env_owner} mem=${mem_owner}" >&2
+    return 1
+  fi
+  return 0
+}
+
+# When sourced for unit testing, expose check_proc_nondumpable without running the CLI.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
 
 CONTAINER=""
 EXPECT_ACTIVE="auto"
@@ -77,6 +116,11 @@ done
 if [ -z "$IMAGE" ] && [ "$#" -gt 0 ]; then
   IMAGE="$1"
   shift
+fi
+if [ "$#" -gt 0 ]; then
+  echo "error: unexpected positional argument: $1" >&2
+  usage >&2
+  exit 2
 fi
 if [ -z "$IMAGE" ]; then
   echo "error: missing required IMAGE argument" >&2
@@ -241,6 +285,7 @@ if [ -n "$CONTAINER" ]; then
 
   # Run /proc checks via shell inside the container (works even with PR_SET_DUMPABLE=0 because
   # comm/cmdline/status/limits stay readable while environ/mem/exe become root-owned).
+  # Exclude transient `--health` and `--check` probe processes.
   proc_report="$(docker exec -i "$CONTAINER" bash -s <<'INNER'
 set -euo pipefail
 sup_pid="" sup_uid="" sup_gid="" front_ppid="" node_ppid=""
@@ -250,7 +295,10 @@ for d in /proc/[0-9]*; do
   comm="$(cat "$d/comm" 2>/dev/null || true)"
   cmd="$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null || true)"
   ppid="$(awk '$1=="PPid:"{print $2; exit}' "$d/status" 2>/dev/null || true)"
-  if [ "$comm" = "noevia-web-supe" ] && [[ "$cmd" == *noevia-web-supervisor* ]]; then
+  if [ "$comm" = "noevia-web-supe" ] \
+     && [[ "$cmd" == *noevia-web-supervisor* ]] \
+     && [[ "$cmd" != *"--health"* ]] \
+     && [[ "$cmd" != *"--check"* ]]; then
     sup_pid="$pid"
     sup_uid="$(awk '$1=="Uid:"{print $2; exit}' "$d/status" 2>/dev/null || true)"
     sup_gid="$(awk '$1=="Gid:"{print $2; exit}' "$d/status" 2>/dev/null || true)"
@@ -260,7 +308,8 @@ for d in /proc/[0-9]*; do
     node_ppid="$ppid"
   fi
 done
-[ -n "$sup_pid" ] || { echo "err:no_supervisor_proc"; exit 1; }
+[[ "$sup_pid" =~ ^[0-9]+$ ]] || { echo "err:no_supervisor_proc"; exit 1; }
+[[ "$sup_uid" =~ ^[0-9]+$ ]] && [[ "$sup_gid" =~ ^[0-9]+$ ]] || { echo "err:invalid_supervisor_ids"; exit 1; }
 [ "$sup_pid" != "1" ] || { echo "err:supervisor_is_pid_1"; exit 1; }
 [ "$front_ppid" = "$sup_pid" ] || { echo "err:front_ppid=${front_ppid:-none}_want=$sup_pid"; exit 1; }
 [ "$node_ppid" = "$sup_pid" ] || { echo "err:node_ppid=${node_ppid:-none}_want=$sup_pid"; exit 1; }
@@ -277,21 +326,21 @@ INNER
   sup_pid="$(sed -n 's/.*sup_pid=\([0-9]*\).*/\1/p' <<<"$proc_report")"
   sup_uid="$(sed -n 's/.*uid=\([0-9]*\).*/\1/p' <<<"$proc_report")"
   sup_gid="$(sed -n 's/.*gid=\([0-9]*\).*/\1/p' <<<"$proc_report")"
+  if ! [[ "$sup_pid" =~ ^[0-9]+$ ]] || ! [[ "$sup_uid" =~ ^[0-9]+$ ]] || ! [[ "$sup_gid" =~ ^[0-9]+$ ]]; then
+    echo "error: $CONTAINER: parsed non-numeric supervisor metadata from '$proc_report'" >&2
+    exit 1
+  fi
   if [ "$sup_uid" != "0" ]; then
-    docker exec --user "${sup_uid}:${sup_gid}" "$CONTAINER" bash -c '
-      set -u
-      if cat "/proc/$1/environ" >/dev/null 2>&1; then
-        echo "err:environ_readable" >&2
-        exit 1
-      fi
-      if head -c 1 "/proc/$1/mem" >/dev/null 2>&1; then
-        echo "err:mem_readable" >&2
-        exit 1
-      fi
-    ' _ "$sup_pid" || {
-      echo "error: $CONTAINER: supervisor /proc/${sup_pid}/{environ,mem} readable by same uid ${sup_uid}" >&2
+    probe_src="$(declare -f check_proc_nondumpable)"
+    if ! docker exec -i --user "${sup_uid}:${sup_gid}" "$CONTAINER" bash -s -- "$sup_pid" <<INNER
+set -euo pipefail
+$probe_src
+check_proc_nondumpable "\$1" /proc
+INNER
+    then
+      echo "error: $CONTAINER: supervisor /proc/${sup_pid}/{environ,mem} non-dumpable check failed for uid ${sup_uid}" >&2
       exit 1
-    }
+    fi
     echo "ok: container_non_dumpable_same_uid_refused uid=${sup_uid}"
   else
     echo "ok: container_non_dumpable_probe_skipped_root"
