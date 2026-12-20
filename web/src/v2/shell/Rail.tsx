@@ -4,6 +4,7 @@ import {
   MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { MOTION_DURATION } from '../lib/motion';
 import {
   computeScrollTargetForIndex,
   computeVirtualWindow,
@@ -558,8 +559,28 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   const tags = framing ? tagTree(rows) : [];
 
   // Track chat rows present on initial load so only newly inserted rows animate in (no scroll/keyboard flicker).
+  // Remove IDs from newChatIds once nv-list-in completes (or after a short fallback timeout) while keeping them
+  // in seenChatIds so VirtualChatRows recycling and filter/archive remounts never replay the enter animation.
   const seenChatIds = useRef<{ seeded: boolean; ids: Set<string> }>({ seeded: false, ids: new Set() });
+  const newChatTimers = useRef<Map<string, number>>(new Map());
   const [newChatIds, setNewChatIds] = useState<ReadonlySet<string>>(() => new Set());
+  const clearNewChatId = useCallback((id: string) => {
+    const timer = newChatTimers.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      newChatTimers.current.delete(id);
+    }
+    setNewChatIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+  useEffect(() => () => {
+    for (const timer of newChatTimers.current.values()) window.clearTimeout(timer);
+    newChatTimers.current.clear();
+  }, []);
   useLayoutEffect(() => {
     if (!loaded) return;
     const tracker = seenChatIds.current;
@@ -581,12 +602,24 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
         for (const id of added) next.add(id);
         return next;
       });
+      for (const id of added) {
+        if (newChatTimers.current.has(id)) continue;
+        const timer = window.setTimeout(() => clearNewChatId(id), MOTION_DURATION.sm + 80);
+        newChatTimers.current.set(id, timer);
+      }
     }
-  }, [loaded, rows]);
+  }, [loaded, rows, clearNewChatId]);
 
   const row = (c: ChatRow) => (
-    <div key={c.id} data-chat-row={c.id} data-restored={restoredShown && restored === c.id ? '' : undefined}
-      className={cn(LIST_ROW, 'pr-1', restoredShown && restored === c.id && 'bg-selected text-fg', newChatIds.has(c.id) && 'nv-list-item')}>
+    <div
+      key={c.id}
+      data-chat-row={c.id}
+      data-restored={restoredShown && restored === c.id ? '' : undefined}
+      onAnimationEnd={(e) => {
+        if (e.animationName === 'nv-list-in') clearNewChatId(c.id);
+      }}
+      className={cn(LIST_ROW, 'pr-1', restoredShown && restored === c.id && 'bg-selected text-fg', newChatIds.has(c.id) && 'nv-list-item')}
+    >
       {renaming === c.id ? (
         <input
           autoFocus
@@ -1139,7 +1172,14 @@ export function Rail({
   surface, mode, collapsed, rail, onToggle, onSettings, agentNav, homeHref = '#/agents',
 }: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string }) {
   const t = useT();
+  const prevCollapsed = useRef(collapsed);
   const [railToggled, setRailToggled] = useState(false);
+  useLayoutEffect(() => {
+    if (prevCollapsed.current !== collapsed) {
+      prevCollapsed.current = collapsed;
+      setRailToggled(true);
+    }
+  }, [collapsed]);
   const handleToggle = () => { setRailToggled(true); onToggle(); };
   return (
     <nav

@@ -134,7 +134,7 @@ function Tray({ inDialog }: { inDialog: boolean }) {
         );
       })}
       {shownTunes.map((q, i) => (
-        <div key={q.id} data-tray-tune={q.id} data-tune-state={q.state} style={staggerStyle(i)} className="nv-list-item flex flex-col gap-1.5 border-t border-border pt-3">
+        <div key={q.id} data-tray-tune={q.id} data-tune-state={q.state} style={staggerStyle(shownJobs.length + i)} className="nv-list-item flex flex-col gap-1.5 border-t border-border pt-3">
           <span className="truncate text-sm text-fg" title={q.repo}>{q.model || q.file}</span>
           <span className="text-xs text-fg-muted">{t(`ai.tune.${q.state}` as 'ai.tune.waiting')}</span>
           <div data-tune-card className="text-xs text-fg-subtle">

@@ -355,6 +355,24 @@ test('PR 2: progress, ContextMeter, and Rail eliminate transition-width and use 
 
     await d.mount(d.React.createElement(mod.Progress, { value: 150, 'aria-label': 'Clamped' }));
     assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(1)');
+
+    await d.mount(d.React.createElement(mod.Progress, { value: -10, 'aria-label': 'Negative' }));
+    assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0)');
+
+    await d.mount(d.React.createElement(mod.Progress, { value: Number.NaN, 'aria-label': 'NaN' }));
+    assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0)');
+
+    await d.mount(d.React.createElement(mod.Progress, { value: undefined, 'aria-label': 'Undefined' }));
+    assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0)');
+
+    await d.mount(d.React.createElement(mod.Progress, { value: 50, max: 200, 'aria-label': 'Custom max' }));
+    assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0.25)');
+
+    await d.mount(d.React.createElement(mod.Progress, { value: 35, max: 0, 'aria-label': 'Zero max fallback' }));
+    assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0.35)');
+
+    await d.mount(d.React.createElement(mod.Progress, { value: 25, max: -5, 'aria-label': 'Negative max fallback' }));
+    assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(0.25)');
   });
 });
 
@@ -367,7 +385,7 @@ test('PR 2: collapsible disclosures animate with nv-collapsible-content, synced 
   assert.match(coll, /nv-collapsible-content/);
   assert.match(coll, /data-slot="collapsible-content"/);
 
-  for (const rel of ['surfaces/Chat.tsx', 'surfaces/Agents.tsx', 'surfaces/ProjectSkills.tsx', 'surfaces/TasksPanel.tsx']) {
+  for (const rel of ['surfaces/Chat.tsx', 'surfaces/Agents.tsx', 'surfaces/ProjectSkills.tsx', 'surfaces/TasksPanel.tsx', 'components/DownloadsTray.tsx']) {
     const src = read(rel);
     assert.match(src, /transition-transform duration-sm ease-standard motion-reduce:transition-none/, `${rel} should sync collapsible chevron transition`);
   }
@@ -415,9 +433,11 @@ test('PR 2: unified loading shimmers and explicit motion-safe guards on all anim
   assert.match(css, /\.nv-mark-pulse\s*\{[^}]*animation:\s*nv-shimmer/);
 
   assert.match(read('surfaces/Chat.tsx'), /data-chat-loading[\s\S]*?nv-shimmer/);
-  assert.match(read('shell/StartupMark.tsx'), /motion-safe:nv-mark-pulse/);
-  assert.match(read('shell/SetupWizard.tsx'), /motion-safe:nv-mark-pulse/);
-  assert.match(read('shell/DeviceApprovalPage.tsx'), /motion-safe:nv-mark-pulse/);
+  for (const rel of ['shell/StartupMark.tsx', 'shell/SetupWizard.tsx', 'shell/DeviceApprovalPage.tsx']) {
+    const src = read(rel);
+    assert.match(src, /\bnv-mark-pulse\b/, `${rel} should use nv-mark-pulse`);
+    assert.doesNotMatch(src, /motion-safe:nv-mark-pulse/, `${rel} must not use motion-safe: on plain CSS class nv-mark-pulse (dropped by Tailwind v4)`);
+  }
   assert.match(read('components/DownloadsTray.tsx'), /nv-shimmer-bar/);
 
   // Every animate-spin / animate-pulse class in web/src/v2 must be prefixed with motion-safe:
@@ -448,4 +468,29 @@ test('PR 2: mark-wake removes overshoot and nv-sheet open rules use backwards fi
   const css = read('tokens.css');
   assert.match(css, /\.nv-sheet-left\[data-state="open"\]\s*\{[^}]*backwards;/);
   assert.match(css, /\.nv-sheet-right\[data-state="open"\]\s*\{[^}]*backwards;/);
+});
+
+test('PR 2 r2: Rail clears newChatIds after nv-list-in while keeping seenChatIds, and tracks collapsed prop changes', () => {
+  const rail = read('shell/Rail.tsx');
+  assert.match(rail, /const clearNewChatId = useCallback/);
+  assert.match(rail, /e\.animationName === 'nv-list-in'\) clearNewChatId\(c\.id\)/);
+  assert.match(rail, /window\.setTimeout\(\(\) => clearNewChatId\(id\), MOTION_DURATION\.sm \+ 80\)/);
+  assert.match(rail, /prevCollapsed\.current !== collapsed/);
+});
+
+test('PR 2 r2: TasksPanel avoids double enter animation inside CollapsibleContent, Chat loading avoids duplicate aria-label, ContextMeter guards NaN', () => {
+  const tasks = read('surfaces/TasksPanel.tsx');
+  const falseCount = (tasks.match(/animate=\{false\}/g) || []).length;
+  assert.equal(falseCount, 2, 'resolved and archived TaskRow inside CollapsibleContent must pass animate={false}');
+
+  const chat = read('surfaces/Chat.tsx');
+  assert.match(chat, /<div role="status" data-chat-loading/);
+  assert.doesNotMatch(chat, /role="status" aria-label=\{t\('chat\.loadingChat'\)\} data-chat-loading/);
+  assert.match(chat, /<span className="sr-only">\{t\('chat\.loadingChat'\)\}<\/span>/);
+
+  const meter = read('components/ContextMeter.tsx');
+  assert.match(meter, /Number\.isFinite\(view\.percent\)/);
+
+  const tray = read('components/DownloadsTray.tsx');
+  assert.match(tray, /staggerStyle\(shownJobs\.length \+ i\)/);
 });

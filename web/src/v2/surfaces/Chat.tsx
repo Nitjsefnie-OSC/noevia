@@ -824,7 +824,7 @@ function ChatScreen() {
             <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
               <div className="thread">
                 {chat.loading && (
-                  <div role="status" aria-label={t('chat.loadingChat')} data-chat-loading className="flex flex-col gap-5 py-1">
+                  <div role="status" data-chat-loading className="flex flex-col gap-5 py-1">
                     <span className="sr-only">{t('chat.loadingChat')}</span>
                     <div className="flex justify-end"><div className="nv-shimmer h-10 w-52 max-w-3/4 rounded-xl" /></div>
                     <div className="flex flex-col gap-2.5">

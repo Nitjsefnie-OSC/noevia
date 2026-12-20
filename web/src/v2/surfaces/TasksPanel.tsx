@@ -126,6 +126,7 @@ const STATUS_TONE: Record<TaskRingKind, string> = {
 function TaskRow({
   item,
   index = 0,
+  animate = true,
   busy,
   onOpen,
   onCancel,
@@ -133,6 +134,7 @@ function TaskRow({
 }: {
   item: TasksPanelItem;
   index?: number;
+  animate?: boolean;
   busy: boolean;
   onOpen: (item: TasksPanelItem) => void;
   onCancel: (item: TasksPanelItem) => void;
@@ -162,7 +164,7 @@ function TaskRow({
   const channelLabel = item.channel && item.channel !== 'brief' && item.channel !== 'general' ? item.channel : '';
 
   return (
-    <li data-tasks-panel-row={item.id} data-task-ring={item.ring} style={staggerStyle(index)} className="nv-list-item group flex flex-col gap-1.5 py-1.5">
+    <li data-tasks-panel-row={item.id} data-task-ring={item.ring} style={animate ? staggerStyle(index) : undefined} className={cn(animate && 'nv-list-item', 'group flex flex-col gap-1.5 py-1.5')}>
       <div className="flex items-start gap-2.5">
         <button
           type="button"
@@ -781,6 +783,7 @@ export function TasksPanel({
                       key={item.id}
                       item={item}
                       index={idx}
+                      animate={false}
                       busy={rowBusy === item.id}
                       onOpen={handleOpenItem}
                       onCancel={(it) => void handleCancelItem(it)}
@@ -812,6 +815,7 @@ export function TasksPanel({
                       key={item.id}
                       item={item}
                       index={idx}
+                      animate={false}
                       busy={rowBusy === item.id}
                       onOpen={handleOpenItem}
                       onCancel={(it) => void handleCancelItem(it)}
