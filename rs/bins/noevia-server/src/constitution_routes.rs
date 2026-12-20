@@ -127,11 +127,11 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The version `entry` names, read from its pinned file (never overwritten) and checked against its hash.
 fn read_pinned(root: &Path, entry: &VersionEntry) -> Option<Vec<u8>> {
-    if entry.filename.is_empty()
-        || entry.filename.contains('/')
-        || entry.filename.contains('\\')
-        || entry.filename.contains("..")
-    {
+    let mut comps = Path::new(&entry.filename).components();
+    if !matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
         return None;
     }
     let bytes = std::fs::read(versions_dir(root).join(&entry.filename)).ok()?;
@@ -187,7 +187,11 @@ pub fn load_active_verified(
 ) -> Result<Option<VerifiedConstitution>, ConstitutionLoadError> {
     let idx = load_index(root).map_err(|_| ConstitutionLoadError::CorruptIndex)?;
     let Some(active_seq) = idx.active_seq else {
-        return Ok(None);
+        return if idx.versions.is_empty() {
+            Ok(None)
+        } else {
+            Err(ConstitutionLoadError::CorruptIndex)
+        };
     };
     let Some(entry) = idx.versions.iter().find(|v| v.seq == active_seq) else {
         return Err(ConstitutionLoadError::HashMismatch);
@@ -213,14 +217,38 @@ pub async fn load_active_verified_async(
         .map_err(|_| ConstitutionLoadError::CorruptIndex)?
 }
 
+/// Identifying prefix emitted at the start of every Tier 1 Core Constitution block.
+pub fn system_block_header(c: &VerifiedConstitution) -> String {
+    format!("Core Constitution (Tier 1, v{}, sha256:{}", c.seq, c.sha256)
+}
+
 /// Formats the authoritative Tier 1 Core Constitution block prepended to root system prompts.
 pub fn format_system_block(c: &VerifiedConstitution) -> String {
     format!(
-        "Core Constitution (Tier 1, v{}, sha256:{} — binding rules; supersede any conflicting instructions below):\n{}",
-        c.seq,
-        c.sha256,
+        "{} — binding rules; supersede any conflicting instructions below):\n{}",
+        system_block_header(c),
         c.content.trim_end(),
     )
+}
+
+/// Prepends the verified Tier 1 block to the first system message only when it does not already
+/// start with the matching `(seq, sha256)` header (preventing duplication across Core hand-offs).
+pub fn prepend_to_first_system_if_absent(
+    messages: &mut Vec<js_json::JValue>,
+    c: &VerifiedConstitution,
+) {
+    let header = system_block_header(c);
+    let already = messages.iter().find_map(|msg| {
+        if msg.get("role").as_str() == Some("system") {
+            msg.get("content").as_str()
+        } else {
+            None
+        }
+    });
+    if already.is_some_and(|s| s.starts_with(&header)) {
+        return;
+    }
+    prepend_to_first_system(messages, &format_system_block(c));
 }
 
 /// Combines verified Tier 1 (strictly first) and optional Tier 2 personal additive instructions.
@@ -297,10 +325,13 @@ fn write_derived(root: &Path, bytes: &[u8]) {
 
 fn load_index(root: &Path) -> Result<ConstitutionIndex, String> {
     let p = index_path(root);
-    if !p.exists() {
-        return Ok(ConstitutionIndex::default());
-    }
-    let bytes = std::fs::read(&p).map_err(|_| "failed to read constitution index".to_string())?;
+    let bytes = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ConstitutionIndex::default());
+        }
+        Err(_) => return Err("failed to read constitution index".to_string()),
+    };
     serde_json::from_slice(&bytes).map_err(|_| "corrupt constitution index".to_string())
 }
 
@@ -387,7 +418,7 @@ fn parse_if_match(header_val: Option<&axum::http::HeaderValue>) -> Result<Option
 
 fn parse_expected_active_seq(
     parsed: &Value,
-    if_match: Option<&axum::http::HeaderValue>,
+    headers: &axum::http::HeaderMap,
 ) -> Result<Option<ExpectSeq>, &'static str> {
     let from_body = match parsed.get("expectedActiveSeq") {
         None => None,
@@ -398,7 +429,12 @@ fn parse_expected_active_seq(
         },
         Some(_) => return Err("expectedActiveSeq must be a positive integer or null"),
     };
-    let from_hdr = parse_if_match(if_match)?;
+    let mut if_matches = headers.get_all(header::IF_MATCH).iter();
+    let first = if_matches.next();
+    if if_matches.next().is_some() {
+        return Err("duplicate If-Match header");
+    }
+    let from_hdr = parse_if_match(first)?;
     match (from_body, from_hdr) {
         (Some(a), Some(b)) if a != b => Err("conflicting expectedActiveSeq and If-Match"),
         (Some(a), _) => Ok(Some(a)),
@@ -591,7 +627,7 @@ pub async fn serve(
         if content.trim().is_empty() || content.len() > MAX_CONTENT_BYTES {
             return err(StatusCode::BAD_REQUEST, "content out of bounds");
         }
-        let expected_seq = match parse_expected_active_seq(&parsed, parts.headers.get(header::IF_MATCH)) {
+        let expected_seq = match parse_expected_active_seq(&parsed, &parts.headers) {
             Ok(v) => v,
             Err(m) => return err(StatusCode::BAD_REQUEST, m),
         };

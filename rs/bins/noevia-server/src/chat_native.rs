@@ -403,11 +403,13 @@ async fn room(tx: &mpsc::UnboundedSender<Bytes>, queued: &Queued) -> bool {
 /// `extra` is what chat_turn.rs sends core (token, user, the gate's lease); `relay` sends it.
 /// `shadow`: the request body, when the turn is also prepared natively in shadow (chat_prepare_shadow.rs).
 /// `detach`: the turn outlives its client (chat_detach.rs, noevia-rs#918).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve<F, Fut>(
     app: &Arc<App>,
     identity: server_auth::Identity,
     shadow: Option<Bytes>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
+    verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
     relay: F,
 ) -> Option<Response<Body>>
 where
@@ -436,6 +438,7 @@ where
         approvals,
         shadow,
         detach,
+        verified_constitution,
     ));
     Some(Response::from_parts(parts, Body::new(Wire(rx, queued))))
 }
@@ -717,6 +720,7 @@ async fn drive(
     approvals: Arc<dyn Approvals>,
     shadow: Option<Bytes>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
+    verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
 ) {
     use http_body_util::BodyExt;
     let user = identity.user.id.clone();
@@ -795,7 +799,7 @@ async fn drive(
         eprintln!("chat native: core's prepared frame does not parse");
         return failed(&tx);
     };
-    let p = match Prepared::read(&frame) {
+    let mut p = match Prepared::read(&frame) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("chat native: {}", e.0);
@@ -811,6 +815,11 @@ async fn drive(
         Journal::fail(&app, &user, p.diary_journal.clone());
         return failed(&tx);
     };
+    // Ensure every Core-handed-off turn carries the verified Tier 1 Core Constitution strictly
+    // ahead of Tier 2 without duplicating when Core already prepended it.
+    if let Some(c) = verified_constitution.as_deref() {
+        crate::constitution_routes::prepend_to_first_system_if_absent(&mut p.messages, c);
+    }
     drive_prepared(
         app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p,
         shadow, detach,

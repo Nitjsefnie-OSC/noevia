@@ -2084,13 +2084,6 @@ pub async fn try_serve(
     bytes: &[u8],
     detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Outcome {
-    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
-        return Outcome::Response(refused);
-    }
-    // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
-    // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
-    // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
-    // the chat (or not) itself: the entry is made once, by one of the two, and only core refuses.
     // Verify the pinned Tier 1 Core Constitution before any defer path (including NEW_PROJECT_CHAT)
     // so HASH_MISMATCH or a corrupt index always fails closed.
     let verified_constitution = match app.config.data_dir.as_ref() {
@@ -2099,7 +2092,7 @@ pub async fn try_serve(
         )
         .await
         {
-            Ok(c) => c.map(Box::new),
+            Ok(c) => c.map(Arc::new),
             Err(e) => {
                 eprintln!("[constitution] refusing chat turn: {}", e.code());
                 return Outcome::Response(crate::constitution_routes::load_error_response(e));
@@ -2107,6 +2100,25 @@ pub async fn try_serve(
         },
         None => None,
     };
+    try_serve_with_constitution(app, authn, bytes, detach, verified_constitution).await
+}
+
+/// Like [`try_serve`], reusing an already-verified Tier 1 constitution snapshot from the caller
+/// (`chat_turn::turn`) so native-prepared turns perform only one disk read and SHA-256 check.
+pub async fn try_serve_with_constitution(
+    app: &Arc<App>,
+    authn: &Identity,
+    bytes: &[u8],
+    detach: Option<Arc<crate::chat_detach::Detach>>,
+    verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
+) -> Outcome {
+    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
+        return Outcome::Response(refused);
+    }
+    // port-10: a project turn with no chat id is prepared natively and its chat-list entry written
+    // last (see `NEW_PROJECT_CHAT`). Where such a turn would answer anything but the served stream
+    // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
+    // the chat (or not) itself: the entry is made once, by one of the two, and only core refuses.
     let mut new_chat = false;
     match Box::pin(serve(app, authn, bytes, &mut new_chat, detach, verified_constitution)).await {
         Outcome::Response(res) if new_chat && res.status() != StatusCode::OK => {
@@ -2138,7 +2150,7 @@ async fn serve(
     bytes: &[u8],
     new_chat: &mut bool,
     detach: Option<Arc<crate::chat_detach::Detach>>,
-    verified_constitution: Option<Box<crate::constitution_routes::VerifiedConstitution>>,
+    verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
 ) -> Outcome {
     let started_at = crate::identity::now_ms();
     let Some(data_dir) = app.config.data_dir.clone() else {

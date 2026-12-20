@@ -512,29 +512,26 @@ test('history card does not flash empty copy while loading on initial load or re
   });
 });
 
-test('loadHistory ignores out-of-order stale response', async () => {
+test('loadHistory ignores stale response invalidated by loadToken bump on unmount/remount', async () => {
   const { handler, state } = makeConstitutionBackend({ role: 'admin' });
   await withDom(server, { role: 'admin', hash: '#/settings/constitution', handler }, async (d) => {
     const origFetch = global.fetch;
-    let releaseFirst;
-    let releaseSecond;
+    let releaseStale;
     let callNum = 0;
-    const firstPending = new Promise((resolve) => { releaseFirst = resolve; });
-    const secondPending = new Promise((resolve) => { releaseSecond = resolve; });
+    const stalePending = new Promise((resolve) => { releaseStale = resolve; });
 
     global.fetch = async (url, init = {}) => {
       const s = String(url);
       if (s === '/api/admin/constitution/history') {
         callNum += 1;
         if (callNum === 1) {
-          await firstPending;
+          await stalePending;
           return json({
             activeSeq: 1,
             versions: [{ seq: 1, sha256: HASH_V1, authorId: 'u_admin', createdAt: NOW, summary: 'STALE_HISTORY_MARKER', active: true }],
             events: [],
           }, 200);
         }
-        await secondPending;
         return json({
           activeSeq: state.activeSeq,
           versions: state.versions.map((v) => ({
@@ -553,24 +550,64 @@ test('loadHistory ignores out-of-order stale response', async () => {
 
     try {
       await mountPane(d);
-      await d.waitFor(() => d.q('[data-constitution-editor]'), { what: 'first load editor rendered' });
-      await d.setValue(d.q('[data-constitution-editor]'), '# Core Constitution\n\nRule 1: edit\n');
-      // Save while first history is still pending triggers loadTier1(true) -> second loadHistory call.
-      await d.click(d.q('[data-constitution-save]'));
-      await d.waitFor(() => d.q('[data-constitution-confirm-save]'), { what: 'confirm save open' });
-      await d.click(d.q('[data-constitution-confirm-save]'));
-      await d.waitFor(() => callNum >= 2, { what: 'second history fetch started' });
+      await d.waitFor(() => callNum >= 1, { what: 'stale history fetch started' });
+      assert.equal(d.text().includes('No saved revisions yet.'), false, 'no empty copy flash while pending');
 
-      releaseSecond();
-      await d.waitFor(() => d.q('[data-constitution-history] [data-constitution-version="3"]'), { what: 'fresh v3 history rendered' });
+      // Re-run effect (unmount bumps loadToken) and mount a fresh pane whose history loads immediately.
+      const { ConstitutionPane } = await d.ssr('/src/v2/shell/ConstitutionPane.tsx');
+      await d.mount(d.React.createElement(ConstitutionPane, { key: 'fresh' }));
+      await d.waitFor(() => d.q('[data-constitution-history] [data-constitution-version="2"]'), { what: 'fresh history loaded' });
 
-      releaseFirst();
+      // Release stale history #1 and confirm it cannot overwrite fresh state.
+      releaseStale();
       await new Promise((resolve) => setTimeout(resolve, 60));
       assert.equal(d.text().includes('STALE_HISTORY_MARKER'), false, 'stale history response ignored');
-      assert.ok(d.q('[data-constitution-history] [data-constitution-version="3"]'), 'fresh v3 history preserved');
+      assert.ok(d.q('[data-constitution-history] [data-constitution-version="2"]'), 'fresh history preserved');
     } finally {
-      releaseFirst?.();
-      releaseSecond?.();
+      releaseStale?.();
+      global.fetch = origFetch;
+    }
+  });
+});
+
+test('save and conflict buttons are disabled while tier1 refresh is in flight', async () => {
+  const { handler, state } = makeConstitutionBackend({ role: 'admin' });
+  await withDom(server, { role: 'admin', hash: '#/settings/constitution', handler }, async (d) => {
+    await mountPane(d);
+    await d.waitFor(() => d.q('[data-constitution-editor]'), { what: 'editor loaded' });
+
+    const draft = '# Core Constitution\n\nRule 1: Protect private data.\nRule 3: Draft.\n';
+    await d.setValue(d.q('[data-constitution-editor]'), draft);
+    state.versions.push({
+      seq: 3,
+      sha256: HASH_V3,
+      content: '# Core Constitution\n\nRemote.\n',
+      authorId: 'u_other',
+      createdAt: NOW,
+      summary: 'Remote',
+    });
+    state.activeSeq = 3;
+
+    await d.click(d.q('[data-constitution-save]'));
+    await d.waitFor(() => d.q('[data-constitution-confirm-save]'), { what: 'confirm dialog' });
+    await d.click(d.q('[data-constitution-confirm-save]'));
+    await d.waitFor(() => d.q('[data-constitution-conflict]'), { what: 'conflict banner' });
+
+    const origFetch = global.fetch;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    global.fetch = async (url, init = {}) => {
+      if (String(url) === '/api/constitution') await gate;
+      return origFetch(url, init);
+    };
+    try {
+      await d.click(d.q('[data-constitution-conflict-compare]'));
+      await d.waitFor(() => d.q('[data-constitution-save]')?.disabled === true, { what: 'save disabled during refresh' });
+      assert.equal(d.q('[data-constitution-conflict]'), null, 'conflict banner cleared on refresh');
+      release();
+      await d.waitFor(() => d.q('[data-constitution-save]')?.disabled === false, { what: 'save re-enabled after refresh' });
+    } finally {
+      release?.();
       global.fetch = origFetch;
     }
   });

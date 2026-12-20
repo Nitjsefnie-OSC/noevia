@@ -970,19 +970,25 @@ impl Service {
         let _ = self.data_dir.set(dir);
     }
 
-    fn load_verified_constitution(
+    async fn load_verified_constitution(
         &self,
         user: &str,
         run: &str,
     ) -> Result<(Option<String>, Option<String>), Stop> {
-        let Some(dir) = self.data_dir.get() else {
+        let Some(dir) = self.data_dir.get().cloned() else {
+            // Production `Service::from_config` always calls `set_data_dir`; unit tests without a
+            // deployment data dir omit it intentionally.
             return Ok((None, None));
         };
-        let user_dir = server_projects::store::user_dir(dir, user).ok();
-        let loaded = crate::constitution_routes::load_for_turn(
-            &dir.join("constitution"),
-            user_dir.as_deref(),
-        );
+        let user_dir = server_projects::store::user_dir(&dir, user).ok();
+        let loaded = tokio::task::spawn_blocking(move || {
+            crate::constitution_routes::load_for_turn(
+                &dir.join("constitution"),
+                user_dir.as_deref(),
+            )
+        })
+        .await
+        .map_err(|_| Stop::Failed("constitution-corrupt"))?;
         match loaded {
             Ok((tier1, tier2)) => {
                 let block = crate::constitution_routes::format_tier1_and_tier2(
@@ -1005,7 +1011,14 @@ impl Service {
                     "[constitution] refusing agent run {run}: {} ({code})",
                     e.code()
                 );
-                self.audit(user, Some(run), "system", "constitution.verify", "refused", Some(e.code()));
+                self.audit(
+                    user,
+                    Some(run),
+                    "system",
+                    "constitution.verify",
+                    "refused",
+                    Some(e.code()),
+                );
                 Err(Stop::Failed(code))
             }
         }
@@ -2281,6 +2294,8 @@ impl Service {
     /// One short completion on the chat model that is already loaded (never loads one), for a request a person is
     /// waiting on (reading "every fortnight, tell me the news" into a schedule). The agent runs step aside for it, as
     /// for a chat turn. `None` when no engine or loaded model is there, or it did not answer.
+    /// Intentionally exempt from Tier 1 constitution injection: strictly a fixed-schema JSON
+    /// schedule-rule parser, not a conversational or agent execution turn.
     pub async fn complete_short(
         self: &Arc<Self>,
         system: &str,
@@ -3837,7 +3852,7 @@ impl Service {
             }
             let room = self.token_room(user)?;
             let (constitution_block, constitution_sha) =
-                self.load_verified_constitution(user, run)?;
+                self.load_verified_constitution(user, run).await?;
             if constitution_sha.is_some() {
                 self.store
                     .set_constitution_sha256(user, run, constitution_sha.as_deref())
@@ -5840,14 +5855,23 @@ fn prepend_constitution_to_body(body: &mut Value, constitution: Option<&str>) {
     let Some(block) = constitution.filter(|s| !s.is_empty()) else {
         return;
     };
-    let Some(Value::String(sys)) = body.pointer_mut("/messages/0/content") else {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return;
     };
-    *sys = if sys.is_empty() {
-        block.to_owned()
-    } else {
-        format!("{block}\n\n{sys}")
-    };
+    if let Some(sys_msg) = messages
+        .iter_mut()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+    {
+        if let Some(Value::String(sys)) = sys_msg.get_mut("content") {
+            *sys = if sys.is_empty() {
+                block.to_owned()
+            } else {
+                format!("{block}\n\n{sys}")
+            };
+            return;
+        }
+    }
+    messages.insert(0, json!({"role": "system", "content": block}));
 }
 
 /// #3867: the run's time line in front of the user message of a request body (`messages[1]`), for the brief and
@@ -14612,5 +14636,27 @@ mod task_tests {
         let sys = calls[0]["messages"][0]["content"].as_str().unwrap();
         assert!(sys.starts_with(&format!("Core Constitution (Tier 1, v1, sha256:{sha}")), "{sys}");
         assert!(sys.contains("You are Novie, the user's personal AI partner"), "{sys}");
+    }
+
+    #[test]
+    fn prepend_constitution_to_body_checks_system_role_and_inserts_when_absent() {
+        let mut no_sys = json!({
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        prepend_constitution_to_body(&mut no_sys, Some("TIER1"));
+        assert_eq!(no_sys["messages"][0]["role"], "system");
+        assert_eq!(no_sys["messages"][0]["content"], "TIER1");
+        assert_eq!(no_sys["messages"][1]["role"], "user");
+        assert_eq!(no_sys["messages"][1]["content"], "Hello");
+
+        let mut with_sys = json!({
+            "messages": [
+                {"role": "user", "content": "lead"},
+                {"role": "system", "content": "base"}
+            ]
+        });
+        prepend_constitution_to_body(&mut with_sys, Some("TIER1"));
+        assert_eq!(with_sys["messages"][0]["content"], "lead");
+        assert_eq!(with_sys["messages"][1]["content"], "TIER1\n\nbase");
     }
 }

@@ -503,6 +503,7 @@ export function ConstitutionPane() {
               variant="secondary"
               size="sm"
               data-constitution-conflict-compare=""
+              disabled={tier1Loading || saving}
               className="max-sm:min-h-touch"
               onClick={() => void loadTier1(false)}
             >
@@ -513,6 +514,7 @@ export function ConstitutionPane() {
               variant="ghost"
               size="sm"
               data-constitution-conflict-reload=""
+              disabled={tier1Loading || saving}
               className="max-sm:min-h-touch"
               onClick={() => void loadTier1(true)}
             >
@@ -719,7 +721,7 @@ export function ConstitutionPane() {
                 type="button"
                 size="sm"
                 data-constitution-save=""
-                disabled={!dirty || !validation.ok || saving || rollingBack}
+                disabled={!dirty || !validation.ok || saving || rollingBack || tier1Loading}
                 className="max-sm:min-h-touch"
                 onClick={() => setSaveConfirmOpen(true)}
               >

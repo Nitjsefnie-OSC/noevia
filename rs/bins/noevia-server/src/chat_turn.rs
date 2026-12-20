@@ -193,7 +193,18 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         Err(answer) => return *answer,
     };
     // An assembled native backend has no Node to relay to: its own executor answers, as before.
+    // Still enforce fail-closed constitution verification before forwarding.
     if app.proxy.is_in_process() {
+        if let Some(data_dir) = app.config.data_dir.as_deref() {
+            if let Err(e) = crate::constitution_routes::load_active_verified_async(
+                data_dir.join("constitution"),
+            )
+            .await
+            {
+                eprintln!("[constitution] refusing in-process chat turn: {}", e.code());
+                return crate::constitution_routes::load_error_response(e);
+            }
+        }
         return app.proxy.forward(conn.peer, req).await;
     }
     let (parts, body) = req.into_parts();
@@ -245,16 +256,21 @@ async fn turn(
     let app = &app;
     // Fail closed on constitution HASH_MISMATCH / corrupt index before acquiring an inference
     // lease, burning rate-limit quota, or relaying to cowork / legacy Node / model execution.
-    if let Some(data_dir) = app.config.data_dir.as_deref() {
-        if let Err(e) = crate::constitution_routes::load_active_verified_async(
+    // Reuse the verified snapshot across both native-prepare and Core hand-off paths (no double read).
+    let verified_constitution = match app.config.data_dir.as_deref() {
+        Some(data_dir) => match crate::constitution_routes::load_active_verified_async(
             data_dir.join("constitution"),
         )
         .await
         {
-            eprintln!("[constitution] refusing chat turn: {}", e.code());
-            return crate::constitution_routes::load_error_response(e);
-        }
-    }
+            Ok(c) => c.map(Arc::new),
+            Err(e) => {
+                eprintln!("[constitution] refusing chat turn: {}", e.code());
+                return crate::constitution_routes::load_error_response(e);
+            }
+        },
+        None => None,
+    };
     // Node's inference gate first: a call is counted only once the gate let it in.
     let lease = match chat_admission::admit(app, chat_admission::Gate::Chat).await {
         Ok(lease) => lease,
@@ -403,7 +419,13 @@ async fn turn(
         );
     }
     if native && app.config.chat_prepare_native {
-        let preparing = crate::chat_prepare_native::try_serve(app, &authn, &bytes, detach.clone());
+        let preparing = crate::chat_prepare_native::try_serve_with_constitution(
+            app,
+            &authn,
+            &bytes,
+            detach.clone(),
+            verified_constitution.clone(),
+        );
         let preparing = crate::chat_detach::unless_stopped(detach.as_ref(), preparing);
         let Some(outcome) = chat_admission::until_lost(&lease, preparing).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
@@ -569,6 +591,7 @@ async fn turn(
                 authn.clone(),
                 shadow,
                 detach.clone(),
+                verified_constitution.clone(),
                 |handoff| async move {
                     let mut extra = extra.to_vec();
                     extra.extend(crate::chat_native::handoff_headers(
