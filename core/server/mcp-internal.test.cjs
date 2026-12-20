@@ -1,3 +1,4 @@
+const skipWasm = !require('node:fs').existsSync(process.env.DAV_PARSE_WASM || require('./dav-parse-wasm.cjs').DEFAULT_WASM) && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -102,7 +103,7 @@ test('an unknown tool is a tool error the model can read, not a protocol failure
   assert.match(out.body.result.content[0].text, /unknown tool/);
 });
 
-test('every catalogue entry survives mcp.convertTool', () => {
+test('every catalogue entry survives mcp.convertTool', { skip: skipWasm }, () => {
   // llama.cpp builds a grammar per tool schema and rejects the WHOLE request
   // on one it cannot resolve, so a bad schema here would silently break every
   // other tool in the box.
