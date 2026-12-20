@@ -230,6 +230,16 @@ fn setting_vs_secret_corpus_matches_documented_tradeoffs() {
         // Vault AppRole SecretIDs are UUIDs; flagging UUID/ULID ids fails safe.
         "secret_id: 6a174c20-f6de-a53c-74d2-6018fcceff64",
         "api_key_id: 01HXYZ8K3M4N5P6Q7R8S9T0V1W",
+        // PR #4389 r2 Finding 1: <32-char base64/slash secrets and slash-containing passwords.
+        "secret_id: kL9mN2pQ/rS4tU6vW8xY",
+        "password_policy: AbC123dEf456/GhI789jKl01",
+        "api_key_id: 9xK2mP7q/R4vT8wZ1bC3",
+        "password_policy: Hunter2/2024",
+        "password_file: kL9mN2pQ/rS4tU6vW8xY",
+        // PR #4389 r2 Finding 3: UUIDv4 with [a-f]{4} group and lowercase hex tokens under name/type.
+        "secret_name: 6a174c20-cafe-453c-a4d2-6018fcceff64",
+        "secret_name: tok_9f8e7d6c5b4a_39281706f5e4",
+        "token_type: urn:x:9f8e7d6c5b4a39281706f5e4d3c2b1a0",
     ];
     let missed: Vec<&str> = must_flag_secrets
         .iter()
@@ -371,6 +381,16 @@ fn strict_framing_rejects_ambiguous_invalid_chunked_and_truncated_replies() {
         (
             "bare LF before CL",
             format!("HTTP/1.1 200 OK\r\nX-Note: a\nContent-Length: {n}\r\n\r\n{good}"),
+            Duration::from_secs(10),
+        ),
+        (
+            "obs-fold continuation with colon after CL",
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n , 100: fake\r\n\r\n{good}"),
+            Duration::from_secs(10),
+        ),
+        (
+            "obs-fold continuation with colon after header",
+            format!("HTTP/1.1 200 OK\r\nX-Foo: bar\r\n baz: qux\r\nContent-Length: {n}\r\n\r\n{good}"),
             Duration::from_secs(10),
         ),
     ];

@@ -903,11 +903,12 @@ fn looks_like_setting_for(last_seg: &str, v: &str) -> bool {
         || looks_like_duration_or_rate(v)
         || looks_like_plain_word(v)
         || looks_like_url(v)
-        || looks_like_path(v)
+        || looks_like_prefixed_path(v)
     {
         return true;
     }
     match last_seg {
+        "file" | "path" => looks_like_file_path(v),
         "name" | "type" => looks_like_named_identifier(v, last_seg == "type"),
         "url" | "uri" => looks_like_host_port_path(v),
         "regex" | "pattern" => looks_like_regex(v),
@@ -1083,7 +1084,63 @@ fn looks_like_url(v: &str) -> bool {
     !host.is_empty() && (host.contains('.') || host == "localhost" || host.starts_with('['))
 }
 
-fn looks_like_path(v: &str) -> bool {
+/// Rejects path segments that look like random base64 or mixed-case passwords
+/// (e.g. `kL9mN2pQ`, `AbC123dEf456`, `Hunter2`, `MyP4ss`).
+fn safe_path_segment(seg: &str) -> bool {
+    let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
+    let has_digit = seg.bytes().any(|b| b.is_ascii_digit());
+    if has_upper && has_lower && has_digit {
+        return false;
+    }
+    if has_upper && has_lower {
+        let inner_uppers = seg
+            .bytes()
+            .skip(1)
+            .filter(|b| b.is_ascii_uppercase())
+            .count();
+        if inner_uppers >= 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Prefixed POSIX paths (`/run/secrets/db`, `~/...`, `./...`, `../...`) with safe segments.
+fn looks_like_prefixed_path(v: &str) -> bool {
+    if v.contains("://")
+        || !v
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'~'))
+    {
+        return false;
+    }
+    if let Some(after) = v.strip_prefix('/') {
+        if after.is_empty() {
+            return false;
+        }
+        return if after.contains('/') {
+            after
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .all(safe_path_segment)
+        } else {
+            looks_like_plain_word(after)
+        };
+    }
+    if ["~/", "./", "../"].iter().any(|p| v.starts_with(p)) {
+        return v.len() > 2
+            && v.split('/')
+                .filter(|s| !s.is_empty())
+                .all(safe_path_segment);
+    }
+    false
+}
+
+/// Bare relative paths (`secrets/db.txt`) and Windows drive paths (`C:\\run\\secrets\\db`),
+/// scoped to `*_file` and `*_path` labels so slash-containing secrets under other labels
+/// (`secret_id`, `password_policy`, `api_key_id`) cannot pass as paths.
+fn looks_like_file_path(v: &str) -> bool {
     if v.contains("://") {
         return false;
     }
@@ -1094,11 +1151,14 @@ fn looks_like_path(v: &str) -> bool {
         && bytes.get(1) == Some(&b':')
         && bytes.get(2) == Some(&b'\\')
     {
-        return bytes
-            .get(3..)
-            .unwrap_or_default()
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'\\'));
+        let rest = v.get(3..).unwrap_or_default();
+        return rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'\\'))
+            && rest
+                .split('\\')
+                .filter(|s| !s.is_empty())
+                .all(safe_path_segment);
     }
     if !v
         .bytes()
@@ -1106,21 +1166,11 @@ fn looks_like_path(v: &str) -> bool {
     {
         return false;
     }
-    if let Some(after) = v.strip_prefix('/') {
-        if after.is_empty() {
-            return false;
-        }
-        return if after.contains('/') {
-            true
-        } else {
-            looks_like_plain_word(after)
-        };
-    }
-    if ["~/", "./", "../"].iter().any(|p| v.starts_with(p)) {
-        return v.len() > 2;
-    }
-    // Relative path with at least one `/` and at least one alphabetic segment (`secrets/db.txt`).
-    v.contains('/') && v.bytes().any(|b| b.is_ascii_alphabetic())
+    v.contains('/')
+        && v.bytes().any(|b| b.is_ascii_alphabetic())
+        && v.split('/')
+            .filter(|s| !s.is_empty())
+            .all(safe_path_segment)
 }
 
 fn looks_like_host_port_path(v: &str) -> bool {
@@ -1144,8 +1194,30 @@ fn looks_like_host_port_path(v: &str) -> bool {
     host_ok && port_ok && path_ok
 }
 
+fn is_uuid_shape(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('-').collect();
+    matches!(
+        parts.as_slice(),
+        [a, b, c, d, e]
+            if a.len() == 8
+                && b.len() == 4
+                && c.len() == 4
+                && d.len() == 4
+                && e.len() == 12
+                && parts
+                    .iter()
+                    .all(|p| p.bytes().all(|ch| ch.is_ascii_hexdigit()))
+    )
+}
+
+fn is_random_alnum_segment(seg: &str) -> bool {
+    seg.len() >= 8
+        && seg.bytes().any(|b| b.is_ascii_lowercase())
+        && seg.bytes().any(|b| b.is_ascii_digit())
+}
+
 fn looks_like_named_identifier(v: &str, allow_urn: bool) -> bool {
-    if v.len() > 64 {
+    if v.len() > 64 || is_uuid_shape(v) {
         return false;
     }
     if allow_urn {
@@ -1154,8 +1226,10 @@ fn looks_like_named_identifier(v: &str, allow_urn: bool) -> bool {
             return parts.len() >= 2
                 && parts.iter().all(|p| {
                     !p.is_empty()
+                        && !is_uuid_shape(p)
                         && p.bytes()
                             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        && p.split('-').all(|sub| !is_random_alnum_segment(sub))
                 });
         }
     }
@@ -1166,6 +1240,7 @@ fn looks_like_named_identifier(v: &str, allow_urn: bool) -> bool {
                 && p.len() < 16
                 && p.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && !is_random_alnum_segment(p)
         })
         && parts
             .iter()

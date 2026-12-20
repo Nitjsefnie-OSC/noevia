@@ -367,10 +367,10 @@ fn parse_reply_head(raw: &[u8]) -> Option<Result<(usize, ReplyFraming), String>>
         if line.contains('\n') || line.contains('\r') {
             return Some(Err("malformed header line".into()));
         }
+        if line.starts_with([' ', '\t']) {
+            return Some(Err("header folding is not supported".into()));
+        }
         let Some((raw_name, raw_val)) = line.split_once(':') else {
-            if line.starts_with([' ', '\t']) {
-                return Some(Err("header folding is not supported".into()));
-            }
             return Some(Err("malformed header line".into()));
         };
         let trimmed_name = raw_name.trim();
@@ -1053,7 +1053,15 @@ mod deadline_tests {
             Some(Ok((cl.len() - 2, ReplyFraming::ContentLength(2))))
         );
         let obs_fold = b"HTTP/1.1 200 OK\r\nX-A: 1\r\n continued\r\n\r\n{}";
-        assert!(matches!(parse_reply_head(obs_fold), Some(Err(_))));
+        assert_eq!(
+            parse_reply_head(obs_fold),
+            Some(Err("header folding is not supported".to_owned()))
+        );
+        let obs_fold_colon = b"HTTP/1.1 200 OK\r\nContent-Length: 29\r\n , 100: fake\r\n\r\n{}";
+        assert_eq!(
+            parse_reply_head(obs_fold_colon),
+            Some(Err("header folding is not supported".to_owned()))
+        );
     }
 
     #[test]
