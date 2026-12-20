@@ -142,7 +142,15 @@ struct MockEngine {
     addr: SocketAddr,
     loaded: AtomicBool,
     sleeping: AtomicBool,
+    /// Number of upcoming `/models` polls that report `status.value == "loading"` for `served`.
+    loading_polls: std::sync::atomic::AtomicUsize,
     already_running_on_load: AtomicBool,
+    /// Optional per-model `status.args` returned by `/models` (e.g. `-m` paths for long-profile pairing).
+    model_args: Mutex<HashMap<String, Vec<String>>>,
+    /// Recorded raw query strings received by `/props`.
+    props_queries: Mutex<Vec<String>>,
+    /// Optional per-model `chat_template` strings returned by `/props?model=<id>`.
+    chat_templates: Mutex<HashMap<String, String>>,
     /// The one chat model `/models` lists (the model decider's table must know a name to pick it).
     served: Mutex<String>,
     /// More chat models `/models` lists (unloaded until asked to load), for the per-chat model tests.
@@ -170,7 +178,11 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         addr: listener.local_addr().unwrap(),
         loaded: AtomicBool::new(loaded),
         sleeping: AtomicBool::new(false),
+        loading_polls: std::sync::atomic::AtomicUsize::new(0),
         already_running_on_load: AtomicBool::new(false),
+        model_args: Mutex::new(HashMap::new()),
+        props_queries: Mutex::new(Vec::new()),
+        chat_templates: Mutex::new(HashMap::new()),
         served: Mutex::new("good".to_owned()),
         extra: Mutex::new(Vec::new()),
         presets: Mutex::new(Vec::new()),
@@ -193,6 +205,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                     async move {
                         let method = req.method().as_str().to_owned();
                         let path = req.uri().path().to_owned();
+                        let query = req.uri().query().unwrap_or("").to_owned();
                         let raw = req.collect().await.unwrap().to_bytes();
                         let mut hold = e.hold.subscribe();
                         if *hold.borrow() == Some(path.as_str()) {
@@ -209,17 +222,34 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                             if e.list_down.load(Ordering::SeqCst) {
                                 return Ok(json_res(500, r#"{"error":"down"}"#.to_owned()));
                             }
+                            let loading_now = loop {
+                                let n = e.loading_polls.load(Ordering::SeqCst);
+                                if n == 0 {
+                                    break false;
+                                }
+                                if e.loading_polls
+                                    .compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst)
+                                    .is_ok()
+                                {
+                                    break true;
+                                }
+                            };
                             let state = if e.sleeping.load(Ordering::SeqCst) {
                                 "sleeping"
+                            } else if loading_now {
+                                "loading"
                             } else if e.loaded.load(Ordering::SeqCst) {
                                 "loaded"
                             } else {
                                 "unloaded"
                             };
+                            let model_args = e.model_args.lock().unwrap().clone();
+                            let args_for =
+                                |id: &str| model_args.get(id).cloned().unwrap_or_default();
                             let served = e.served.lock().unwrap().clone();
                             let mut data = Vec::new();
                             if !served.is_empty() {
-                                data.push(serde_json::json!({ "id": served, "status": { "value": state, "args": [] } }));
+                                data.push(serde_json::json!({ "id": served, "status": { "value": state, "args": args_for(&served) } }));
                             }
                             let asked = e.load_requests.lock().unwrap().clone();
                             for name in e.extra.lock().unwrap().iter() {
@@ -228,7 +258,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                                 } else {
                                     "unloaded"
                                 };
-                                data.push(serde_json::json!({ "id": name, "status": { "value": value, "args": [] } }));
+                                data.push(serde_json::json!({ "id": name, "status": { "value": value, "args": args_for(name) } }));
                             }
                             let failed = e.failed.lock().unwrap().clone();
                             for name in e.presets.lock().unwrap().iter() {
@@ -245,10 +275,18 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                             return Ok(json_res(200, body));
                         }
                         if path == "/props" {
+                            e.props_queries.lock().unwrap().push(query.clone());
                             let mut props: serde_json::Value = serde_json::from_str(
                                 r#"{"n_ctx":16384,"default_generation_settings":{"n_ctx":16384},"total_slots":2,"build_info":"qa-stub"}"#,
                             )
                             .unwrap();
+                            let req_model =
+                                query.split('&').find_map(|kv| kv.strip_prefix("model="));
+                            if let Some(m) = req_model {
+                                if let Some(tpl) = e.chat_templates.lock().unwrap().get(m) {
+                                    props["chat_template"] = serde_json::Value::String(tpl.clone());
+                                }
+                            }
                             if let Some(a) = e.loop_adapter.lock().unwrap().clone() {
                                 props["loop_adapter"] = a;
                             }
@@ -5713,4 +5751,314 @@ async fn qa_chat_titles_persist_before_stream_close_3546() {
         Some("QA Synthetic Title"),
         "free chat must already be titled at stream EOF without polling"
     );
+}
+
+/// #4154 LOW 1: `thinking_off` inheritance from a Fast classification applies ONLY when warm
+/// hysteresis absorbs a classified-Fast turn onto warm Smart/Code — never when a turn is routed
+/// to Creative (directly or after hysteresis absorption), moved by `#1550` tool-move, or falls back
+/// from a missing `roles.fast` to Smart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fast_thinking_off_scoped_to_warm_hysteresis_only_4154() {
+    // Mock decision service: for System One route calls, return `fast`; for tool-gate calls,
+    // return `get_current_time` so `#1550` tool-move fires cleanly.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let decision_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| async move {
+                    let raw = req.collect().await.unwrap().to_bytes();
+                    let body: serde_json::Value = serde_json::from_slice(&raw).unwrap_or_default();
+                    let ids: Vec<String> = body["options"]
+                        .as_array()
+                        .map(|xs| {
+                            xs.iter()
+                                .filter_map(|o| o["id"].as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let pick = if ids.iter().any(|id| id == "fast") {
+                        "fast".to_owned()
+                    } else if let Some(t) = ids.iter().find(|id| *id == "get_current_time") {
+                        t.clone()
+                    } else {
+                        ids.first().cloned().unwrap_or_else(|| "none".to_owned())
+                    };
+                    let rest = 0.08 / (ids.len().saturating_sub(1).max(1) as f64);
+                    let mut scores = serde_json::Map::new();
+                    for id in &ids {
+                        let s = if id == &pick { 0.92 } else { rest };
+                        scores.insert(id.clone(), serde_json::json!(s));
+                    }
+                    let reply = serde_json::json!({
+                        "selected": pick,
+                        "scores": scores,
+                    })
+                    .to_string();
+                    Ok::<_, std::io::Error>(json_res(200, reply))
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let decision_url = format!("http://{decision_addr}");
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[
+            ("NOEVIA_FEATURE_SYSTEM_ONE_ROUTING", "1"),
+            ("NOEVIA_FEATURE_TOOL_GATE", "1"),
+            ("COWORK_DECISION_URL", decision_url.as_str()),
+        ],
+    )
+    .await;
+    let reject_tools = "{{ raise_exception('Conversation roles must alternate') }}";
+    f.engine
+        .chat_templates
+        .lock()
+        .unwrap()
+        .insert("qwen-fast-4154-nt".to_owned(), reject_tools.to_owned());
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[
+          {"id":"qa-4154-auto","name":"QA 4154 Auto","routing":"auto","toolsMode":"manual","toolboxes":[],"files":[]},
+          {"id":"qa-4154-tools","name":"QA 4154 Tools","routing":"auto","toolsMode":"auto","toolboxes":[],"files":[]}
+        ]}"#,
+    )
+    .unwrap();
+
+    // 1. Classified Fast -> Creative route (direct): thinking stays ON.
+    *f.engine.served.lock().unwrap() = "qwen-creative-4154".to_owned();
+    *f.engine.extra.lock().unwrap() = vec![
+        "qwen-fast-4154-a".to_owned(),
+        "qwen-smart-4154-a".to_owned(),
+    ];
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen-fast-4154-a","smart":"qwen-smart-4154-a","creative":"qwen-creative-4154"}"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-4154-auto","chatId":"qa-4154-c1","message":"write a short poem","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(!node_turned(&f), "Creative turn must stay native");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-creative-4154")
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":"#),
+        "Fast -> Creative route must keep thinking ON (no thinking_off): {sse}"
+    );
+    assert_ne!(
+        streamed_request(&f)["chat_template_kwargs"]["enable_thinking"].as_bool(),
+        Some(false),
+        "Fast -> Creative must not send enable_thinking=false"
+    );
+
+    // 2. Classified Fast -> absorbed by hysteresis onto warm Smart -> moved to Creative:
+    // creative route must clear `fast_absorbed_by_hysteresis` so thinking stays ON.
+    *f.engine.served.lock().unwrap() = "qwen-smart-4154-c".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-fast-4154-c".to_owned()];
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen-fast-4154-c","smart":"qwen-smart-4154-c","creative":"qwen-smart-4154-c"}"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-4154-auto","chatId":"qa-4154-c2","message":"write a short poem","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(
+        !node_turned(&f),
+        "absorbed -> Creative turn must stay native"
+    );
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-smart-4154-c")
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":"#),
+        "Fast -> Smart (hysteresis) -> Creative must clear thinking_off: {sse}"
+    );
+
+    // 3. Classified Fast -> #1550 tool-move to Smart: thinking stays ON.
+    *f.engine.served.lock().unwrap() = "qwen-fast-4154-nt".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["qwen-smart-4154-t".to_owned()];
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"fast":"qwen-fast-4154-nt","smart":"qwen-smart-4154-t"}"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-4154-tools","chatId":"qa-4154-tm","message":"what time is it right now?","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(!node_turned(&f), "tool-move turn must stay native");
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-smart-4154-t"),
+        "tool-move must reroute off tool-rejecting Fast onto Smart"
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":"#),
+        "Fast -> tool-move Smart must keep thinking ON (no thinking_off): {sse}"
+    );
+
+    // 4. Classified Fast -> missing `roles.fast` fallback to Smart: thinking stays ON.
+    *f.engine.served.lock().unwrap() = "qwen-smart-4154-fb".to_owned();
+    *f.engine.extra.lock().unwrap() = Vec::new();
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        r#"{"smart":"qwen-smart-4154-fb"}"#,
+    )
+    .unwrap();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-4154-auto","chatId":"qa-4154-fb","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(
+        !node_turned(&f),
+        "missing-fast fallback turn must stay native"
+    );
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some("qwen-smart-4154-fb")
+    );
+    assert!(
+        sse.contains(r#""thinkingCap":"#),
+        "missing roles.fast fallback to Smart must keep thinking ON: {sse}"
+    );
+}
+
+/// #4154 LOW 2: on `contextProfile: "high"` turns where only `long_loaded` is true, ToolsGate
+/// pre-warm probes the `longVariant` id (not the base id) and `apply_warm_hysteresis` checks
+/// `model_allows_tools` against the `-long` id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn toolsgate_prewarm_probes_long_variant_when_context_high_4154() {
+    let f = spawn_front(
+        true,
+        true,
+        false,
+        &[("NOEVIA_FEATURE_SYSTEM_ONE_ROUTING", "1")],
+    )
+    .await;
+    let base = "qwen-smart-4154-hl";
+    let long = "qwen-smart-4154-hl-long";
+    let fast = "qwen-fast-4154-hl";
+    *f.engine.served.lock().unwrap() = long.to_owned();
+    *f.engine.extra.lock().unwrap() = vec![base.to_owned(), fast.to_owned()];
+    {
+        let mut args = f.engine.model_args.lock().unwrap();
+        args.insert(
+            base.to_owned(),
+            vec![
+                "-m".to_owned(),
+                "/models/qwen-smart-4154-hl.gguf".to_owned(),
+            ],
+        );
+        args.insert(
+            long.to_owned(),
+            vec![
+                "-m".to_owned(),
+                "/models/qwen-smart-4154-hl.gguf".to_owned(),
+            ],
+        );
+    }
+    let reject_tools = "{{ raise_exception('Conversation roles must alternate') }}";
+    f.engine
+        .chat_templates
+        .lock()
+        .unwrap()
+        .insert(long.to_owned(), reject_tools.to_owned());
+    std::fs::write(
+        f.user_dir.join("auto-roles.json"),
+        format!(r#"{{"fast":"{fast}","smart":"{base}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        f.user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"qa-4154-high","name":"QA 4154 High","routing":"auto","contextProfile":"high","toolsMode":"auto","toolboxes":[],"files":[]}]}"#,
+    )
+    .unwrap();
+
+    f.engine.props_queries.lock().unwrap().clear();
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"qa-4154-high","chatId":"qa-4154-high-1","message":"tell me a joke","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    assert!(!node_turned(&f), "context_high turn must stay native");
+
+    let queries = f.engine.props_queries.lock().unwrap().clone();
+    assert!(
+        queries
+            .iter()
+            .any(|q| q.starts_with(&format!("model={long}&"))),
+        "ToolsGate pre-warm must probe {long} when contextProfile=high and long_loaded=true, got: {queries:?}"
+    );
+    assert!(
+        !queries
+            .iter()
+            .any(|q| q.starts_with(&format!("model={base}&"))),
+        "ToolsGate pre-warm must not probe base {base} on contextProfile=high, got: {queries:?}"
+    );
+    assert_eq!(
+        streamed_request(&f)["model"].as_str(),
+        Some(fast),
+        "tool-rejecting {long} must prevent warm hysteresis from absorbing the turn"
+    );
+}
+
+/// #4154 LOW 3: when `/models` reports `status.value == "loading"` (with `failed: false`),
+/// `engine_load` skips `POST /models/load` and polls until ready (M2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn engine_load_skips_post_when_model_already_loading_4154() {
+    let f = spawn_front(true, true, false, &[]).await;
+    f.engine.load_requests.lock().unwrap().clear();
+    f.engine.loading_polls.store(1, Ordering::SeqCst);
+
+    assert!(
+        chat_prepare_native::engine_load(&f.app, "good", Some("lease-loading")).await,
+        "engine_load must succeed after polling loading -> loaded"
+    );
+    assert!(
+        f.engine.load_requests.lock().unwrap().is_empty(),
+        "engine_load must send zero POST /models/load calls when status.value == loading"
+    );
+    assert_eq!(
+        f.engine.loading_polls.load(Ordering::SeqCst),
+        0,
+        "initial /models check must have observed the loading state"
+    );
+    assert_eq!(f.app.config.maint.last_loaded().as_deref(), Some("good"));
 }

@@ -2665,7 +2665,7 @@ async fn serve(
         }
     }
     let mut routed_role: Option<Role> = None;
-    let mut classified_role_for_thinking: Option<Role> = None;
+    let mut fast_absorbed_by_hysteresis = false;
     let mut routing_decision: Option<JValue> = None;
     // Text-free decision-log entries core writes for this turn (decision-log.cjs record), written once the
     // turn is served natively (a later defer leaves them to core, which writes its own).
@@ -2845,29 +2845,41 @@ async fn serve(
         if promoted_for_thinking {
             role = Role::Smart;
         }
-        classified_role_for_thinking = Some(if promoted_for_thinking {
-            Role::Smart
-        } else {
-            classified_role
-        });
         // #4104 / #4118: prefer the already-loaded local chat model over a cold swap unless the
         // prompt clearly needs the colder role or capability/context gates forbid the warm option.
         let context_high = project_for_prep.is_some_and(chat_prepare::reroute::context_high);
         let turn_may_use_tools =
             !compact && project_for_prep.and_then(|p| p.get("toolsMode").as_str()) != Some("off");
-        // #4118 H3: warm ToolsGate's `/props` verdict cache for already-loaded candidate roles
-        // (never probing a `loading` model) so `template_allows_tools` sees Jinja tool rejections.
+        // #4118 H3 / #4154 LOW 2: warm ToolsGate's `/props` verdict cache for already-loaded
+        // candidate roles (never probing a `loading` model) so `template_allows_tools` sees Jinja
+        // tool rejections. On `contextProfile: "high"` turns, serve switches to `longVariant`, so
+        // probe that id when `long_loaded` is true.
         if turn_may_use_tools && dep.manager_enabled && dep.kind == "llamacpp" {
             if let Some(cat_ref) = catalogue.as_ref() {
                 let gate = crate::chat_tool_move_native::gate();
                 for role_key in ["fast", "smart", "code"] {
                     if let Some(m) = roles.get(role_key).as_str().filter(|s| !s.is_empty()) {
-                        let is_loaded = cat_ref
+                        if let Some((probe_id, is_loaded)) = cat_ref
                             .rows
                             .iter()
-                            .any(|r| r.name == m && r.loaded && !r.failed && !r.missing_file);
-                        if is_loaded && gate.cached_verdict(m).is_none() {
-                            let _ = gate.allows_tools(app.config.maint.router.as_ref(), m).await;
+                            .find(|r| r.name == m && !r.failed && !r.missing_file)
+                            .map(|r| {
+                                if context_high {
+                                    if let Some(lv) = r.long_variant.as_deref() {
+                                        (lv, r.long_loaded)
+                                    } else {
+                                        (m, r.loaded)
+                                    }
+                                } else {
+                                    (m, r.loaded)
+                                }
+                            })
+                        {
+                            if is_loaded && gate.cached_verdict(probe_id).is_none() {
+                                let _ = gate
+                                    .allows_tools(app.config.maint.router.as_ref(), probe_id)
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -2882,6 +2894,7 @@ async fn serve(
             &code_tasks,
             turn_may_use_tools,
         );
+        let role_before_hysteresis = role;
         role = apply_warm_hysteresis(
             role,
             &roles,
@@ -2896,11 +2909,18 @@ async fn serve(
             },
             template_allows_tools,
         );
+        // #4154 LOW 1: only keep Fast thinking-off when warm hysteresis actually absorbed a
+        // classified-Fast turn onto warm Smart/Code (never across missing-role fallbacks,
+        // promoted thinking, creative routing, or #1550 tool moves).
+        fast_absorbed_by_hysteresis = classified_role == Role::Fast
+            && role_before_hysteresis == Role::Fast
+            && matches!(role, Role::Smart | Role::Code);
         if !creative_gone
             && sampling::creative_route(Some(role.as_str()), message, &roles)
             && creative_move_is_free(&roles, role, &cat_jvalue).unwrap_or(false)
         {
             role = Role::Creative;
+            fast_absorbed_by_hysteresis = false;
         }
         let Some(chosen) = roles.get(role.as_str()).as_str().filter(|s| !s.is_empty()) else {
             return Outcome::Response(json_error(
@@ -3314,6 +3334,7 @@ async fn serve(
                             pending_lines.push(line);
                             model = to.to_owned();
                             routed_role = Some(moved.role);
+                            fast_absorbed_by_hysteresis = false;
                             routing_decision = routing_decision.map(|d| moved.decision(&d));
                             set_fallbacks(&mut routing_decision, &fallbacks);
                             route_source = source_after_move(inputs, moved.role);
@@ -3516,7 +3537,7 @@ async fn serve(
         );
     // #4118 M4: when warm hysteresis absorbs a trivial Fast turn onto warm Smart/Code,
     // preserve Fast's thinking-off default so one-line prompts do not incur full thinking.
-    let thinking_role_str = if classified_role_for_thinking == Some(Role::Fast) {
+    let thinking_role_str = if fast_absorbed_by_hysteresis {
         Some("fast")
     } else {
         role_str
