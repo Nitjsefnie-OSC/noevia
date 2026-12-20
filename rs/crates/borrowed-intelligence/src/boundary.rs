@@ -251,6 +251,11 @@ pub trait LocalPath {
 /// [`TcpTransport`].
 pub trait Transport: Send + Sync {
     fn connect(&self, addr: &SocketAddr) -> Result<Box<dyn Conn>, String>;
+    /// Connects without waiting past `limit` when a run budget is active. The default delegates
+    /// to [`Transport::connect`].
+    fn connect_by(&self, addr: &SocketAddr, _limit: Instant) -> Result<Box<dyn Conn>, String> {
+        self.connect(addr)
+    }
 }
 
 pub trait Conn: Send {
@@ -276,17 +281,27 @@ const READ_STEP: Duration = Duration::from_secs(1);
 /// Time for a whole [`Borrower::run`], every attempt together (connect, write and reply). Without
 /// it N attempts could take N times the per-attempt limits before the local fallback began.
 pub const RUN_BUDGET: Duration = Duration::from_secs(60);
+/// Maximum time allowed for establishing one TCP connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// The most reply bytes read.
 const MAX_REPLY_BYTES: usize = 1 << 20;
 
-/// Reads until end of stream or `cap` bytes, giving up when `deadline` has passed. Before each
-/// read `before_read` is told how long that read may wait (never past the deadline).
+/// Remaining time allowed for connecting under a run budget, capped at [`CONNECT_TIMEOUT`].
+/// Returns `None` once `now >= limit`.
+fn connect_timeout_for(limit: Instant, now: Instant) -> Option<Duration> {
+    let left = limit.saturating_duration_since(now);
+    (!left.is_zero()).then(|| CONNECT_TIMEOUT.min(left))
+}
+
+/// Reads until end of stream or `cap` bytes, giving up when `deadline` has passed or `complete`
+/// returns an error (such as an invalid response framing header). Before each read `before_read`
+/// is told how long that read may wait (never past the deadline).
 fn read_by<R: Read>(
     r: &mut R,
     cap: usize,
     deadline: Instant,
     mut before_read: impl FnMut(Duration) -> std::io::Result<()>,
-    complete: impl Fn(&[u8]) -> bool,
+    complete: impl Fn(&[u8]) -> Result<bool, String>,
 ) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];
@@ -302,7 +317,7 @@ fn read_by<R: Read>(
             Ok(0) => break,
             Ok(n) => {
                 out.extend_from_slice(buf.get(..n).unwrap_or_default());
-                if complete(&out) {
+                if complete(&out)? {
                     break;
                 }
             }
@@ -319,25 +334,85 @@ fn read_by<R: Read>(
     Ok(out)
 }
 
-/// Where the head of an HTTP reply ends (the offset of the body) and its `Content-Length`, once
-/// the whole head has arrived.
-fn reply_head(raw: &[u8]) -> Option<(usize, Option<usize>)> {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = String::from_utf8_lossy(raw.get(..end)?);
-    let length = head.lines().skip(1).find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.trim()
-            .eq_ignore_ascii_case("content-length")
-            .then(|| v.trim().parse::<usize>().ok())
-            .flatten()
-    });
-    Some((end + 4, length))
+/// Strict HTTP/1.1 response framing policy (one request per connection, `Connection: close`,
+/// unencoded JSON body).
+///
+/// Rejected fail-closed as soon as the header block arrives:
+/// - any `Transfer-Encoding` header (chunked or otherwise, alone or alongside `Content-Length`);
+/// - duplicate `Content-Length` headers (even with identical values);
+/// - non-digit, signed (`+`/`-`), comma-separated, empty, or overflowing `Content-Length`;
+/// - whitespace before `:` on a framing header name, obs-fold continuations, or bare CR/LF lines;
+/// - a body shorter than the declared `Content-Length` when the stream ends or hits the cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyFraming {
+    /// Neither `Transfer-Encoding` nor `Content-Length`: read to EOF (bounded by deadline/cap).
+    CloseDelimited,
+    /// Exactly one strictly numeric `Content-Length` header and no `Transfer-Encoding`.
+    ContentLength(usize),
 }
 
-/// Whether the reply is whole: a `Content-Length` body that has fully arrived. A reply without one
-/// is read to the end of the stream, as before.
-fn reply_complete(raw: &[u8]) -> bool {
-    matches!(reply_head(raw), Some((body, Some(n))) if raw.len() >= body.saturating_add(n))
+/// Parses the response headers once `\r\n\r\n` has arrived.
+/// Returns `None` while the header block is incomplete, `Some(Ok((body_at, framing)))` when
+/// valid, or `Some(Err(reason))` when framing is invalid or unsupported.
+fn parse_reply_head(raw: &[u8]) -> Option<Result<(usize, ReplyFraming), String>> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(raw.get(..end)?);
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().unwrap_or_default();
+    if status_line.contains('\n') || status_line.contains('\r') {
+        return Some(Err("malformed status line".into()));
+    }
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        if line.contains('\n') || line.contains('\r') {
+            return Some(Err("malformed header line".into()));
+        }
+        let Some((raw_name, raw_val)) = line.split_once(':') else {
+            if line.starts_with([' ', '\t']) {
+                return Some(Err("header folding is not supported".into()));
+            }
+            return Some(Err("malformed header line".into()));
+        };
+        let trimmed_name = raw_name.trim();
+        let is_te = trimmed_name.eq_ignore_ascii_case("transfer-encoding");
+        let is_cl = trimmed_name.eq_ignore_ascii_case("content-length");
+        if is_te || is_cl {
+            if raw_name != trimmed_name {
+                return Some(Err("invalid framing header name".into()));
+            }
+            if is_te {
+                return Some(Err("transfer-encoding is not supported".into()));
+            }
+            if content_length.is_some() {
+                return Some(Err("duplicate content-length".into()));
+            }
+            let val = raw_val.trim_matches([' ', '\t']);
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(Err("invalid content-length".into()));
+            }
+            let n = match val.parse::<usize>() {
+                Ok(n) => n,
+                Err(_) => return Some(Err("invalid content-length".into())),
+            };
+            if (end + 4).saturating_add(n) > MAX_REPLY_BYTES {
+                return Some(Err("content-length exceeds reply cap".into()));
+            }
+            content_length = Some(n);
+        }
+    }
+    let framing = content_length.map_or(ReplyFraming::CloseDelimited, ReplyFraming::ContentLength);
+    Some(Ok((end + 4, framing)))
+}
+
+/// Checks whether the reply is whole (`Ok(true)`), needs more bytes (`Ok(false)`), or violates
+/// the strict framing policy (`Err(reason)`).
+fn reply_complete(raw: &[u8]) -> Result<bool, String> {
+    match parse_reply_head(raw) {
+        None => Ok(false),
+        Some(Err(e)) => Err(e),
+        Some(Ok((body, ReplyFraming::ContentLength(n)))) => Ok(raw.len() >= body.saturating_add(n)),
+        Some(Ok((_, ReplyFraming::CloseDelimited))) => Ok(false),
+    }
 }
 
 /// Writes all of `data`, giving up when `deadline` has passed.
@@ -379,17 +454,29 @@ impl TcpConn {
     }
 }
 
-impl Transport for TcpTransport {
-    fn connect(&self, addr: &SocketAddr) -> Result<Box<dyn Conn>, String> {
+impl TcpTransport {
+    fn connect_with_timeout(addr: &SocketAddr, timeout: Duration) -> Result<Box<dyn Conn>, String> {
         if !addr.ip().is_loopback() {
             return Err("not loopback".into());
         }
         let t = |e: std::io::Error| e.kind().to_string();
-        let s = TcpStream::connect_timeout(addr, Duration::from_secs(3)).map_err(t)?;
+        let s = TcpStream::connect_timeout(addr, timeout).map_err(t)?;
         s.set_read_timeout(Some(Duration::from_secs(10)))
             .map_err(t)?;
         s.set_write_timeout(Some(WRITE_STEP)).map_err(t)?;
         Ok(Box::new(TcpConn { s, limit: None }))
+    }
+}
+
+impl Transport for TcpTransport {
+    fn connect(&self, addr: &SocketAddr) -> Result<Box<dyn Conn>, String> {
+        Self::connect_with_timeout(addr, CONNECT_TIMEOUT)
+    }
+
+    fn connect_by(&self, addr: &SocketAddr, limit: Instant) -> Result<Box<dyn Conn>, String> {
+        let timeout = connect_timeout_for(limit, Instant::now())
+            .ok_or_else(|| "connect deadline exceeded".to_owned())?;
+        Self::connect_with_timeout(addr, timeout)
     }
 }
 
@@ -433,15 +520,17 @@ impl TcpConn {
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|c| c.parse().ok())
             .ok_or_else(|| "bad status line".to_owned())?;
-        // The body is what follows the head, cut at `Content-Length` when there is one.
-        let body = reply_head(&raw)
-            .map(|(at, length)| {
-                let rest = raw.get(at..).unwrap_or_default();
-                let rest = length.map_or(rest, |n| rest.get(..n).unwrap_or(rest));
-                String::from_utf8_lossy(rest).into_owned()
-            })
-            .unwrap_or_default();
-        Ok((status, body))
+        let (at, framing) =
+            parse_reply_head(&raw).ok_or_else(|| "incomplete reply head".to_owned())??;
+        let rest = raw.get(at..).unwrap_or_default();
+        // Cut strictly at `Content-Length` (dropping trailing bytes); reject truncated bodies.
+        let body = match framing {
+            ReplyFraming::CloseDelimited => rest,
+            ReplyFraming::ContentLength(n) => rest
+                .get(..n)
+                .ok_or_else(|| "truncated reply body".to_owned())?,
+        };
+        Ok((status, String::from_utf8_lossy(body).into_owned()))
     }
 }
 
@@ -639,16 +728,31 @@ impl Borrower {
         self.ledger
             .check(&p.grant, self.now())
             .map_err(Refusal::Ledger)?;
-        let mut conn = self
-            .transport
-            .connect(&p.endpoint.addr)
-            .map_err(Refusal::Transport)?;
+        if limit.is_some_and(|l| Instant::now() >= l) {
+            return Err(Refusal::RunDeadline);
+        }
+        let mut conn = match limit {
+            Some(l) => self.transport.connect_by(&p.endpoint.addr, l),
+            None => self.transport.connect(&p.endpoint.addr),
+        }
+        .map_err(|e| {
+            if limit.is_some_and(|l| Instant::now() >= l) {
+                Refusal::RunDeadline
+            } else {
+                Refusal::Transport(e)
+            }
+        })?;
         if let Some(l) = limit {
             conn.set_deadline(l);
         }
         {
             // From the authoritative check to the end of the write, a revocation cannot interleave.
             let _gate = self.ledger.send_gate();
+            // Re-check the run budget after connect (and after acquiring the send gate) so an
+            // expired budget never spends a once-only grant or records items sent.
+            if limit.is_some_and(|l| Instant::now() >= l) {
+                return Err(Refusal::RunDeadline);
+            }
             self.ledger
                 .consume(&p.grant, self.now())
                 .map_err(Refusal::Ledger)?;
@@ -826,7 +930,7 @@ mod deadline_tests {
             1 << 20,
             Instant::now() + Duration::from_millis(150),
             |_| Ok(()),
-            |_| false,
+            |_| Ok(false),
         );
         assert_eq!(out, Err("reply deadline exceeded".to_owned()));
         assert!(
@@ -845,7 +949,7 @@ mod deadline_tests {
             1 << 20,
             Instant::now() + Duration::from_secs(5),
             |_| Ok(()),
-            |_| false,
+            |_| Ok(false),
         )
         .unwrap();
         assert_eq!(out.len(), 20_000);
@@ -854,7 +958,7 @@ mod deadline_tests {
             100,
             Instant::now() + Duration::from_secs(5),
             |_| Ok(()),
-            |_| false,
+            |_| Ok(false),
         )
         .unwrap();
         assert_eq!(capped.len(), 100);
@@ -888,18 +992,68 @@ mod deadline_tests {
     }
 
     #[test]
+    fn connect_timeout_is_capped_by_remaining_run_budget() {
+        let now = Instant::now();
+        assert_eq!(connect_timeout_for(now, now), None);
+        assert_eq!(
+            connect_timeout_for(now - Duration::from_millis(5), now),
+            None
+        );
+        assert_eq!(
+            connect_timeout_for(now + Duration::from_millis(150), now),
+            Some(Duration::from_millis(150))
+        );
+        assert_eq!(
+            connect_timeout_for(now + Duration::from_secs(10), now),
+            Some(CONNECT_TIMEOUT)
+        );
+    }
+
+    #[test]
     fn a_reply_with_content_length_is_whole_at_its_last_byte() {
         let head =
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\ncontent-length: 5\r\n\r\n";
         let mut raw = head.to_vec();
-        assert!(!reply_complete(&raw));
+        assert_eq!(reply_complete(&raw), Ok(false));
         raw.extend_from_slice(b"12");
-        assert!(!reply_complete(&raw));
+        assert_eq!(reply_complete(&raw), Ok(false));
         raw.extend_from_slice(b"345");
-        assert!(reply_complete(&raw));
+        assert_eq!(reply_complete(&raw), Ok(true));
         // No Content-Length: only the end of the stream completes it.
-        assert!(!reply_complete(b"HTTP/1.1 200 OK\r\n\r\nbody"));
-        assert!(!reply_complete(b"HTTP/1.1 200 OK\r\nContent-Len"));
+        assert_eq!(reply_complete(b"HTTP/1.1 200 OK\r\n\r\nbody"), Ok(false));
+        assert_eq!(reply_complete(b"HTTP/1.1 200 OK\r\nContent-Len"), Ok(false));
+        // Strict framing rejections happen immediately once headers arrive.
+        assert!(
+            reply_complete(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+                .is_err()
+        );
+        assert!(reply_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}"
+        )
+        .is_err());
+        assert!(reply_complete(b"HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\n{}").is_err());
+        assert!(reply_complete(b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n").is_err());
+        assert!(reply_complete(b"HTTP/1.1 200 OK\r\nContent-Length: 2, 2\r\n\r\n{}").is_err());
+        assert!(reply_complete(b"HTTP/1.1 200 OK\r\nContent-Length : 2\r\n\r\n{}").is_err());
+        assert!(
+            reply_complete(b"HTTP/1.1 200 OK\r\nX-Note: a\nContent-Length: 2\r\n\r\n{}").is_err()
+        );
+    }
+
+    #[test]
+    fn parse_reply_head_distinguishes_close_delimited_and_content_length() {
+        let eof = b"HTTP/1.1 200 OK\r\nX-Test: 1\r\n\r\n{}";
+        assert_eq!(
+            parse_reply_head(eof),
+            Some(Ok((eof.len() - 2, ReplyFraming::CloseDelimited)))
+        );
+        let cl = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(
+            parse_reply_head(cl),
+            Some(Ok((cl.len() - 2, ReplyFraming::ContentLength(2))))
+        );
+        let obs_fold = b"HTTP/1.1 200 OK\r\nX-A: 1\r\n continued\r\n\r\n{}";
+        assert!(matches!(parse_reply_head(obs_fold), Some(Err(_))));
     }
 
     #[test]
