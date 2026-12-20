@@ -21,6 +21,7 @@ tests = []
 
 [dependencies]
 nix = { version = "0.30", features = ["signal", "process", "fs", "resource"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["rt", "process", "signal", "time", "macros"] }
 

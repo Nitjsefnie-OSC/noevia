@@ -1,8 +1,9 @@
 //! Owner-account loop — Slice 1 (default-off; Spec v2.1 + v2.2 + v2.3 N1).
 //!
 //! Responsibilities in Slice 1:
-//! - Dedicated per-start loop secret handoff over an inherited read-only pipe FD
-//!   (`NOEVIA_OWNER_LOOP_SECRET_FD`, never env/argv/files/logs, closed immediately after read).
+//! - Ephemeral per-start Ed25519 signing seed handoff over an inherited read-only pipe FD
+//!   (`NOEVIA_OWNER_LOOP_SIGNING_KEY_FD`, never env/argv/files/logs, closed immediately after read).
+//!   Node Core receives only the public verifying key (`NOEVIA_OWNER_LOOP_VERIFY_KEY_FD`).
 //! - Strip any client-supplied `x-noevia-owner-loop*` header on forwarded and relayed traffic
 //!   (AT-1) and refuse public access to `/internal/owner-loop*` (AT-45).
 //! - Positive enable marker (`<state_dir>/enabled`, outside `UI_DATA_DIR`/backups; mode 0600 is
@@ -25,12 +26,14 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, Method, Request, Response, StatusCode};
 use axum::response::IntoResponse;
+use ed25519_dalek::{Signer, SigningKey};
 use nix::errno::Errno;
 use nix::fcntl::{open, OFlag};
 use nix::sys::stat::{fstat, Mode, SFlag};
 use rand_core::{OsRng, RngCore};
 use serde_json::{json, Value};
 use server_auth::{Credential, Role};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::loop_window::{Zone, ZoneError, BACKUP_ZONE_ENV};
@@ -40,18 +43,59 @@ pub const SWITCH_ENV: &str = "NOEVIA_OWNER_LOOP";
 pub const USER_ENV: &str = "NOEVIA_OWNER_LOOP_USER";
 pub const STATE_DIR_ENV: &str = "NOEVIA_OWNER_LOOP_STATE_DIR";
 
+pub const OWNER_LOOP_SIGNING_KEY_FD_ENV: &str = "NOEVIA_OWNER_LOOP_SIGNING_KEY_FD";
+pub const OWNER_LOOP_SIGNING_KEY_ENV: &str = "NOEVIA_OWNER_LOOP_SIGNING_KEY";
+pub const OWNER_LOOP_SIGNING_KEY_FILE_ENV: &str = "NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE";
+pub const OWNER_LOOP_VERIFY_KEY_FD_ENV: &str = "NOEVIA_OWNER_LOOP_VERIFY_KEY_FD";
+pub const OWNER_LOOP_VERIFY_KEY_ENV: &str = "NOEVIA_OWNER_LOOP_VERIFY_KEY";
+pub const OWNER_LOOP_VERIFY_KEY_FILE_ENV: &str = "NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE";
+// Legacy symmetric secret names: forbidden and scrubbed on boot (never accepted).
 pub const OWNER_LOOP_SECRET_FD_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET_FD";
 pub const OWNER_LOOP_SECRET_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET";
 pub const OWNER_LOOP_SECRET_FILE_ENV: &str = "NOEVIA_OWNER_LOOP_SECRET_FILE";
 
+pub const ALL_OWNER_LOOP_KEY_ENVS: &[&str] = &[
+    OWNER_LOOP_SIGNING_KEY_FD_ENV,
+    OWNER_LOOP_SIGNING_KEY_ENV,
+    OWNER_LOOP_SIGNING_KEY_FILE_ENV,
+    OWNER_LOOP_VERIFY_KEY_FD_ENV,
+    OWNER_LOOP_VERIFY_KEY_ENV,
+    OWNER_LOOP_VERIFY_KEY_FILE_ENV,
+    OWNER_LOOP_SECRET_FD_ENV,
+    OWNER_LOOP_SECRET_ENV,
+    OWNER_LOOP_SECRET_FILE_ENV,
+];
+
+const FORBIDDEN_FRONT_KEY_ENVS: &[&str] = &[
+    OWNER_LOOP_SIGNING_KEY_ENV,
+    OWNER_LOOP_SIGNING_KEY_FILE_ENV,
+    OWNER_LOOP_VERIFY_KEY_ENV,
+    OWNER_LOOP_VERIFY_KEY_FILE_ENV,
+    OWNER_LOOP_VERIFY_KEY_FD_ENV,
+    OWNER_LOOP_SECRET_ENV,
+    OWNER_LOOP_SECRET_FILE_ENV,
+    OWNER_LOOP_SECRET_FD_ENV,
+];
+
+const SIBLING_FD_ENVS: &[&str] = &[
+    OWNER_LOOP_SIGNING_KEY_FD_ENV,
+    OWNER_LOOP_VERIFY_KEY_FD_ENV,
+    OWNER_LOOP_SECRET_FD_ENV,
+];
+
 pub const HEADER_PREFIX: &str = "x-noevia-owner-loop";
-pub const SECRET_HEADER: &str = "x-noevia-owner-loop-secret";
+pub const CAP_HEADER: &str = "x-noevia-owner-loop-cap";
+pub const CAP_DOMAIN: &str = "noevia-owner-loop-cap-v1";
+pub const CAP_TTL_MS: u64 = 30_000;
+pub const MAX_BODY_BYTES: usize = 16 * 1024;
 pub const TURN_PATH: &str = "/internal/owner-loop/turn";
 pub const INTERNAL_PREFIX: &str = "/internal/owner-loop";
 pub const ADMIN_PREFIX: &str = "/api/admin/agents/owner-loop";
 
 const MAX_MARKER_BYTES: u64 = 4096;
 const MAX_OFF_BYTES: u64 = 4096;
+const MIN_EPOCH_MS_13_DIGITS: u64 = 1_000_000_000_000;
+const MAX_EPOCH_MS_15_DIGITS: u64 = 999_999_999_999_999;
 
 /// Closed reason-code enum shared with Core (`core/server/owner-loop.cjs`, Spec §7/§9).
 pub const REASON_DISABLED: &str = "disabled";
@@ -200,41 +244,110 @@ pub fn is_code_spawn_mode(get: &impl Fn(&str) -> Option<String>) -> bool {
     !cmd.trim().is_empty() && endpoint.trim().is_empty()
 }
 
-/// Consumes the dedicated per-start loop secret strictly from `NOEVIA_OWNER_LOOP_SECRET_FD`.
-/// Pipe-only (Spec v2.4 B1, v2.5 C5):
-/// - If `NOEVIA_OWNER_LOOP_SECRET` or `NOEVIA_OWNER_LOOP_SECRET_FILE` is set in the environment,
-///   closes any inherited FD unconditionally, logs only a reason code (`reason=secret`), and
-///   refuses (`Ok(None)`).
-/// - Verifies via `stat`/`fstat` (`S_ISFIFO`) that the inherited FD is a pipe; refuses regular
-///   files, sockets, ttys/char devices, or any other descriptor type with `reason=secret`
-///   (`Ok(None)`) while unconditionally closing the inherited FD.
-pub fn resolve_loop_secret_from_fd(
+fn lower_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from_digit(u32::from(b >> 4), 16).unwrap_or('0'));
+        out.push(char::from_digit(u32::from(b & 0x0f), 16).unwrap_or('0'));
+    }
+    out
+}
+
+fn is_lower_hex_n(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// Parses an exact 64-character lowercase hex Ed25519 private seed into a `SigningKey`,
+/// zeroizing intermediate seed buffers and rejecting weak derived verifying keys.
+pub fn parse_signing_key_hex(raw: &str) -> Result<SigningKey, &'static str> {
+    if raw.len() != 64 {
+        return Err(REASON_SECRET);
+    }
+    let bytes = raw.as_bytes();
+    let mut seed = Zeroizing::new([0u8; 32]);
+    for i in 0..32 {
+        let hi = hex_nibble(*bytes.get(i * 2).ok_or(REASON_SECRET)?).ok_or(REASON_SECRET)?;
+        let lo = hex_nibble(*bytes.get(i * 2 + 1).ok_or(REASON_SECRET)?).ok_or(REASON_SECRET)?;
+        if let Some(slot) = seed.get_mut(i) {
+            *slot = (hi << 4) | lo;
+        }
+    }
+    let sk = SigningKey::from_bytes(&seed);
+    if sk.verifying_key().is_weak() {
+        return Err(REASON_SECRET);
+    }
+    Ok(sk)
+}
+
+fn read_exact_hex64_from_pipe(file: File) -> Result<SigningKey, &'static str> {
+    let mut buf = Zeroizing::new(Vec::with_capacity(65));
+    file.take(65)
+        .read_to_end(&mut buf)
+        .map_err(|_| REASON_SECRET)?;
+    if buf.len() != 64 {
+        return Err(REASON_SECRET);
+    }
+    let text =
+        Zeroizing::new(String::from_utf8(std::mem::take(&mut *buf)).map_err(|_| REASON_SECRET)?);
+    parse_signing_key_hex(&text)
+}
+
+fn parse_fd_number(raw: &str) -> Option<i32> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<i32>().ok().filter(|&fd| fd >= 3)
+}
+
+fn close_all_sibling_fds(get: &impl Fn(&str) -> Option<String>) {
+    let mut closed = Vec::with_capacity(SIBLING_FD_ENVS.len());
+    for name in SIBLING_FD_ENVS {
+        if let Some(fd) = get(name).as_deref().and_then(parse_fd_number) {
+            if !closed.contains(&fd) {
+                let _ = nix::unistd::close(fd);
+                closed.push(fd);
+            }
+        }
+    }
+}
+
+/// Consumes the ephemeral per-start Ed25519 private signing seed strictly from
+/// `NOEVIA_OWNER_LOOP_SIGNING_KEY_FD`.
+/// Pipe-only (Spec v2.4 B1, v2.5 C5, Option c C1):
+/// - If any forbidden env/file/cross-role variable (`NOEVIA_OWNER_LOOP_SIGNING_KEY{,_FILE}`,
+///   `NOEVIA_OWNER_LOOP_VERIFY_KEY{,_FILE,_FD}`, `NOEVIA_OWNER_LOOP_SECRET{,_FILE,_FD}`) is set,
+///   unconditionally closes any valid numeric FD in all sibling `*_FD` vars, logs only
+///   `owner_loop.refused reason=secret`, and refuses (`Ok(None)`).
+/// - Verifies via `stat`/`fstat` (`S_ISFIFO`) that the inherited FD is a pipe; reads exact 64
+///   lowercase hex ASCII bytes, rejects weak derived keys, and unconditionally closes the FD.
+pub fn resolve_signing_key_from_fd(
     get: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<Zeroizing<String>>, String> {
+) -> Result<Option<Arc<SigningKey>>, String> {
     use std::os::unix::fs::FileTypeExt;
 
-    let forbidden_env =
-        get(OWNER_LOOP_SECRET_ENV).is_some() || get(OWNER_LOOP_SECRET_FILE_ENV).is_some();
-    let raw_fd = get(OWNER_LOOP_SECRET_FD_ENV).filter(|v| !v.is_empty());
-
-    let parse_fd = |raw: &str| -> Option<i32> {
-        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        raw.parse::<i32>().ok().filter(|&fd| fd >= 3)
-    };
+    let forbidden_env = FORBIDDEN_FRONT_KEY_ENVS.iter().any(|k| get(k).is_some());
+    let raw_fd = get(OWNER_LOOP_SIGNING_KEY_FD_ENV).filter(|v| !v.is_empty());
 
     if forbidden_env {
-        if let Some(fd) = raw_fd.as_deref().and_then(parse_fd) {
-            let _ = nix::unistd::close(fd);
-        }
+        close_all_sibling_fds(get);
         eprintln!("noevia-server: owner_loop.refused reason=secret");
         return Ok(None);
     }
     let Some(raw_fd) = raw_fd else {
         return Ok(None);
     };
-    let Some(fd) = parse_fd(&raw_fd) else {
+    let Some(fd) = parse_fd_number(&raw_fd) else {
+        close_all_sibling_fds(get);
         eprintln!("noevia-server: owner_loop.refused reason=secret");
         return Ok(None);
     };
@@ -250,13 +363,13 @@ pub fn resolve_loop_secret_from_fd(
         .map(|m| m.file_type().is_fifo())
         .unwrap_or(false);
     if !is_pipe_before {
-        let _ = nix::unistd::close(fd);
+        close_all_sibling_fds(get);
         eprintln!("noevia-server: owner_loop.refused reason=secret");
         return Ok(None);
     }
 
     // Open and re-verify via fstat (`file.metadata().is_fifo()`) to close any TOCTOU window, then
-    // read bounded bytes and unconditionally close the original inherited descriptor.
+    // read exact 64 lowercase hex bytes and unconditionally close the original inherited descriptor.
     let read_res = match File::open(&fd_path) {
         Ok(file) => {
             let is_pipe_after = file
@@ -264,18 +377,19 @@ pub fn resolve_loop_secret_from_fd(
                 .map(|m| m.file_type().is_fifo())
                 .unwrap_or(false);
             if !is_pipe_after {
-                Err("loop secret fd must be a pipe (S_ISFIFO)".to_string())
+                Err(REASON_SECRET)
             } else {
-                crate::store_token::read_bounded(file, OWNER_LOOP_SECRET_FD_ENV)
+                read_exact_hex64_from_pipe(file)
             }
         }
-        Err(_) => Err("cannot open loop secret pipe fd".to_string()),
+        Err(_) => Err(REASON_SECRET),
     };
     let _ = nix::unistd::close(fd);
 
     match read_res {
-        Ok(secret) => Ok(Some(secret)),
+        Ok(sk) => Ok(Some(Arc::new(sk))),
         Err(_) => {
+            close_all_sibling_fds(get);
             eprintln!("noevia-server: owner_loop.refused reason=secret");
             Ok(None)
         }
@@ -399,8 +513,8 @@ pub struct Settings {
     /// The zone of the backup window (`NOEVIA_BACKUP_WINDOW_TZ`, no default): the loop refuses to enable
     /// (`config`) while it is unset or not an IANA zone name.
     pub backup_zone: Result<Zone, ZoneError>,
-    // Shared via Arc so cloning Settings never allocates fresh copies of the secret bytes.
-    secret: Option<Arc<Zeroizing<String>>>,
+    // Shared via Arc so cloning Settings never copies signing key bytes.
+    signing_key: Option<Arc<SigningKey>>,
 }
 
 impl fmt::Debug for Settings {
@@ -411,7 +525,7 @@ impl fmt::Debug for Settings {
             .field("state_dir", &self.state_dir)
             .field("code_spawn_mode", &self.code_spawn_mode)
             .field("backup_zone", &self.backup_zone.as_ref().map(Zone::name))
-            .field("has_secret", &self.secret.is_some())
+            .field("has_signing_key", &self.signing_key.is_some())
             .finish()
     }
 }
@@ -419,7 +533,7 @@ impl fmt::Debug for Settings {
 impl Settings {
     pub fn from_lookup(
         get: &impl Fn(&str) -> Option<String>,
-        preloaded_secret: Option<Zeroizing<String>>,
+        preloaded_signing_key: Option<Arc<SigningKey>>,
     ) -> Result<Self, String> {
         let enabled_switch = parse_strict_switch(get(SWITCH_ENV))?;
         let owner_user = get(USER_ENV)
@@ -433,16 +547,55 @@ impl Settings {
             state_dir,
             code_spawn_mode,
             backup_zone: Zone::parse(get(BACKUP_ZONE_ENV).as_deref()),
-            secret: preloaded_secret.map(Arc::new),
+            signing_key: preloaded_signing_key,
         })
     }
 
-    pub fn has_secret(&self) -> bool {
-        self.secret.is_some()
+    pub fn has_signing_key(&self) -> bool {
+        self.signing_key.is_some()
     }
 
-    pub fn secret_str(&self) -> Option<&str> {
-        self.secret.as_deref().map(|z| z.as_str())
+    /// Mints a single-use per-turn Ed25519 capability header value (`v1.<iat>.<exp>.<jti>.<sha256>.<sig>`)
+    /// bound to `start_id`, `POST /internal/owner-loop/turn`, a 30 s window, a 128-bit CSPRNG `jti`,
+    /// and `SHA-256(raw_body)`.
+    ///
+    /// Fails closed if no signing key is loaded, `start_id` is not 32 lowercase hex chars,
+    /// `raw_body.len() > MAX_BODY_BYTES` (16 KiB), or `now_ms`/`exp_ms` is outside 13-15 digits.
+    pub fn mint_turn_capability(
+        &self,
+        start_id: &str,
+        raw_body: &[u8],
+        now_ms: u64,
+    ) -> Result<String, &'static str> {
+        let sk = self.signing_key.as_deref().ok_or(REASON_SECRET)?;
+        if !is_lower_hex_n(start_id, 32) {
+            return Err(REASON_CONFIG);
+        }
+        if raw_body.len() > MAX_BODY_BYTES {
+            return Err("bad-request");
+        }
+        if !(MIN_EPOCH_MS_13_DIGITS..=MAX_EPOCH_MS_15_DIGITS).contains(&now_ms) {
+            return Err(REASON_CONFIG);
+        }
+        let exp_ms = now_ms
+            .checked_add(CAP_TTL_MS)
+            .filter(|&e| (MIN_EPOCH_MS_13_DIGITS..=MAX_EPOCH_MS_15_DIGITS).contains(&e))
+            .ok_or(REASON_CONFIG)?;
+
+        let mut jti = [0u8; 16];
+        OsRng.fill_bytes(&mut jti);
+        let jti_hex = lower_hex(&jti);
+        let digest = Sha256::digest(raw_body);
+        let body_sha256_hex = lower_hex(&digest);
+
+        let canonical = format!(
+            "{CAP_DOMAIN}\n{start_id}\nPOST\n{TURN_PATH}\n{now_ms}\n{exp_ms}\n{jti_hex}\n{body_sha256_hex}"
+        );
+        let sig = sk.sign(canonical.as_bytes());
+        let sig_hex = lower_hex(&sig.to_bytes());
+        Ok(format!(
+            "v1.{now_ms}.{exp_ms}.{jti_hex}.{body_sha256_hex}.{sig_hex}"
+        ))
     }
 
     fn verified_existing_state_dir(&self) -> Result<Option<&Path>, &'static str> {
@@ -691,7 +844,7 @@ fn effective_block_reason(
     if settings.code_spawn_mode {
         return Some(REASON_UNTRUSTED_PROCESS);
     }
-    if !settings.has_secret() {
+    if !settings.has_signing_key() {
         return Some(REASON_SECRET);
     }
     if settings.check_sticky_off().is_off() {
@@ -780,7 +933,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                     "codeSpawnMode": settings.code_spawn_mode,
                     "ownerConfigured": settings.owner_user.is_some(),
                     "ownerActiveAdmin": owner_ok,
-                    "hasSecret": settings.has_secret(),
+                    "hasSecret": settings.has_signing_key(),
                     "backupZoneConfigured": settings.backup_zone.is_ok(),
                     "ready": reason.is_none(),
                     "reason": reason,
@@ -810,7 +963,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                     true,
                 );
             }
-            if !settings.has_secret() {
+            if !settings.has_signing_key() {
                 return reply::json(
                     StatusCode::CONFLICT,
                     &json!({ "ok": false, "reason": REASON_SECRET }),
@@ -972,7 +1125,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-noevia-owner-loop", HeaderValue::from_static("1"));
         headers.insert(
-            "x-noevia-owner-loop-secret",
+            "x-noevia-owner-loop-cap",
             HeaderValue::from_static(VALID_SECRET),
         );
         headers.insert(
@@ -982,7 +1135,7 @@ mod tests {
         headers.insert("x-other-header", HeaderValue::from_static("keep"));
         strip_owner_loop_headers(&mut headers);
         assert!(headers.get("x-noevia-owner-loop").is_none());
-        assert!(headers.get("x-noevia-owner-loop-secret").is_none());
+        assert!(headers.get("x-noevia-owner-loop-cap").is_none());
         assert!(headers.get("x-noevia-owner-loop-run").is_none());
         assert_eq!(
             headers.get("x-other-header").and_then(|v| v.to_str().ok()),
@@ -1138,9 +1291,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_loop_secret_uses_fd_only_closes_it_and_refuses_forbidden_env_keys() {
+    fn resolve_signing_key_uses_fd_only_closes_siblings_and_refuses_forbidden_env_keys() {
         let _guard = FD_LOCK.lock().unwrap();
-        // 1. Clean pipe FD alone -> loads secret and closes FD.
+        // 1. Clean pipe FD alone -> loads signing key and closes FD.
         let (r_fd, w_fd) = nix::unistd::pipe().unwrap();
         {
             let mut w = File::from(w_fd);
@@ -1150,10 +1303,15 @@ mod tests {
         let raw_str = raw.to_string();
         #[cfg(target_os = "linux")]
         let pipe1_link = fs::read_link(format!("/proc/self/fd/{raw}")).unwrap();
-        let secret = resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &raw_str)]))
-            .unwrap()
-            .unwrap();
-        assert_eq!(secret.as_str(), VALID_SECRET);
+        let sk =
+            resolve_signing_key_from_fd(&env_map(&[(OWNER_LOOP_SIGNING_KEY_FD_ENV, &raw_str)]))
+                .unwrap()
+                .unwrap();
+        let expected_sk = parse_signing_key_hex(VALID_SECRET).unwrap();
+        assert_eq!(
+            sk.verifying_key().as_bytes(),
+            expected_sk.verifying_key().as_bytes()
+        );
         #[cfg(target_os = "linux")]
         assert_ne!(
             fs::read_link(format!("/proc/self/fd/{raw}")).ok(),
@@ -1161,15 +1319,19 @@ mod tests {
             "original pipe inode must be closed at fd {raw}"
         );
 
-        // 2. B1: NOEVIA_OWNER_LOOP_SECRET or NOEVIA_OWNER_LOOP_SECRET_FILE refuses EVEN when a
-        //    valid pipe FD is also passed, and still closes the inherited FD.
+        // 2. B1 + Nit 4: every forbidden/cross-role env key refuses EVEN when a valid pipe FD is
+        //    also passed, and unconditionally closes all inherited sibling *_FD descriptors.
         for (bad_k, bad_v) in [
+            (OWNER_LOOP_SIGNING_KEY_ENV, VALID_SECRET),
+            (
+                OWNER_LOOP_SIGNING_KEY_FILE_ENV,
+                "/tmp/forbidden-signing-key",
+            ),
+            (OWNER_LOOP_VERIFY_KEY_ENV, VALID_SECRET),
+            (OWNER_LOOP_VERIFY_KEY_FILE_ENV, "/tmp/forbidden-verify-key"),
             (OWNER_LOOP_SECRET_ENV, VALID_SECRET),
             (OWNER_LOOP_SECRET_FILE_ENV, "/tmp/forbidden-loop-secret"),
         ] {
-            assert!(resolve_loop_secret_from_fd(&env_map(&[(bad_k, bad_v)]))
-                .unwrap()
-                .is_none());
             let (r_fd2, w_fd2) = nix::unistd::pipe().unwrap();
             {
                 let mut w = File::from(w_fd2);
@@ -1180,8 +1342,8 @@ mod tests {
             #[cfg(target_os = "linux")]
             let pipe2_link = fs::read_link(format!("/proc/self/fd/{raw2}")).unwrap();
             assert!(
-                resolve_loop_secret_from_fd(&env_map(&[
-                    (OWNER_LOOP_SECRET_FD_ENV, &raw2_str),
+                resolve_signing_key_from_fd(&env_map(&[
+                    (OWNER_LOOP_SIGNING_KEY_FD_ENV, &raw2_str),
                     (bad_k, bad_v),
                 ]))
                 .unwrap()
@@ -1195,56 +1357,99 @@ mod tests {
                 "inherited pipe FD must still be closed when refusing {bad_k}"
             );
         }
+
+        // Cross-role sibling FD (VERIFY_KEY_FD) refuses AND closes BOTH FDs.
+        let (s_r, s_w) = nix::unistd::pipe().unwrap();
+        let (v_r, v_w) = nix::unistd::pipe().unwrap();
+        File::from(s_w).write_all(VALID_SECRET.as_bytes()).unwrap();
+        File::from(v_w).write_all(VALID_SECRET.as_bytes()).unwrap();
+        let s_raw = s_r.into_raw_fd();
+        let v_raw = v_r.into_raw_fd();
+        let s_str = s_raw.to_string();
+        let v_str = v_raw.to_string();
+        #[cfg(target_os = "linux")]
+        let s_link = fs::read_link(format!("/proc/self/fd/{s_raw}")).unwrap();
+        #[cfg(target_os = "linux")]
+        let v_link = fs::read_link(format!("/proc/self/fd/{v_raw}")).unwrap();
+        assert!(resolve_signing_key_from_fd(&env_map(&[
+            (OWNER_LOOP_SIGNING_KEY_FD_ENV, &s_str),
+            (OWNER_LOOP_VERIFY_KEY_FD_ENV, &v_str),
+        ]))
+        .unwrap()
+        .is_none());
+        #[cfg(target_os = "linux")]
+        assert_ne!(
+            fs::read_link(format!("/proc/self/fd/{s_raw}")).ok(),
+            Some(s_link)
+        );
+        #[cfg(target_os = "linux")]
+        assert_ne!(
+            fs::read_link(format!("/proc/self/fd/{v_raw}")).ok(),
+            Some(v_link)
+        );
     }
 
     #[test]
-    fn debug_impl_redacts_secret_and_clone_shares_arc() {
-        let s = Settings::from_lookup(
-            &env_map(&[(SWITCH_ENV, "1")]),
-            Some(Zeroizing::new(VALID_SECRET.to_owned())),
-        )
-        .unwrap();
+    fn debug_impl_redacts_signing_key_clone_shares_arc_and_mint_validates_inputs() {
+        let sk = Arc::new(parse_signing_key_hex(VALID_SECRET).unwrap());
+        let s =
+            Settings::from_lookup(&env_map(&[(SWITCH_ENV, "1")]), Some(Arc::clone(&sk))).unwrap();
         let s_clone = s.clone();
         assert!(Arc::ptr_eq(
-            s.secret.as_ref().unwrap(),
-            s_clone.secret.as_ref().unwrap()
+            s.signing_key.as_ref().unwrap(),
+            s_clone.signing_key.as_ref().unwrap()
         ));
         let rendered = format!("{s:?}");
-        assert!(
-            !rendered.contains(VALID_SECRET),
-            "secret leaked: {rendered}"
-        );
-        assert!(rendered.contains("has_secret: true"));
+        assert!(!rendered.contains(VALID_SECRET), "key leaked: {rendered}");
+        assert!(rendered.contains("has_signing_key: true"));
+
+        let good_sid = "0123456789abcdef0123456789abcdef";
+        let good_now = 1_766_000_000_000u64;
+        let cap = s
+            .mint_turn_capability(good_sid, br#"{"v":1}"#, good_now)
+            .unwrap();
+        assert!(cap.starts_with("v1.1766000000000.1766000030000."));
+        // Nit 6 validation: bad start_id, oversize body, non-13-15-digit now_ms.
+        assert!(s.mint_turn_capability("bad", br#"{}"#, good_now).is_err());
+        assert!(s
+            .mint_turn_capability(&"A".repeat(32), br#"{}"#, good_now)
+            .is_err());
+        assert!(s
+            .mint_turn_capability(good_sid, &vec![b'x'; MAX_BODY_BYTES + 1], good_now)
+            .is_err());
+        assert!(s
+            .mint_turn_capability(good_sid, br#"{}"#, 999_999_999_999)
+            .is_err());
+        assert!(s
+            .mint_turn_capability(good_sid, br#"{}"#, 1_000_000_000_000_000)
+            .is_err());
     }
 
     #[test]
-    fn resolve_loop_secret_refuses_non_pipe_fds_c5() {
+    fn resolve_signing_key_refuses_non_pipe_fds_c5() {
         use std::os::unix::net::UnixStream;
         let _guard = FD_LOCK.lock().unwrap();
 
         let dir = tempfile::tempdir().unwrap();
-        let reg_path = dir.path().join("reg-secret");
+        let reg_path = dir.path().join("reg-key");
         fs::write(&reg_path, VALID_SECRET).unwrap();
 
-        // 1. Regular file (S_IFREG) -> refused (Ok(None)) & FD closed.
         let reg_raw = File::open(&reg_path).unwrap().into_raw_fd();
         let reg_str = reg_raw.to_string();
         #[cfg(target_os = "linux")]
         let reg_link = fs::read_link(format!("/proc/self/fd/{reg_raw}")).unwrap();
-        assert!(
-            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &reg_str)]))
-                .unwrap()
-                .is_none(),
-            "regular file FD must be refused (C5)"
-        );
+        assert!(resolve_signing_key_from_fd(&env_map(&[(
+            OWNER_LOOP_SIGNING_KEY_FD_ENV,
+            &reg_str
+        )]))
+        .unwrap()
+        .is_none());
         #[cfg(target_os = "linux")]
         assert_ne!(
             fs::read_link(format!("/proc/self/fd/{reg_raw}")).ok(),
-            Some(reg_link),
-            "regular file FD must be closed on C5 refusal"
+            Some(reg_link)
         );
 
-        // 2. Unix socket (S_IFSOCK) -> refused (Ok(None)) & FD closed.
         let (s1, mut s2) = UnixStream::pair().unwrap();
         s2.write_all(VALID_SECRET.as_bytes()).unwrap();
         drop(s2);
@@ -1252,35 +1457,32 @@ mod tests {
         let sock_str = sock_raw.to_string();
         #[cfg(target_os = "linux")]
         let sock_link = fs::read_link(format!("/proc/self/fd/{sock_raw}")).unwrap();
-        assert!(
-            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &sock_str)]))
-                .unwrap()
-                .is_none(),
-            "socket FD must be refused (C5)"
-        );
+        assert!(resolve_signing_key_from_fd(&env_map(&[(
+            OWNER_LOOP_SIGNING_KEY_FD_ENV,
+            &sock_str
+        )]))
+        .unwrap()
+        .is_none());
         #[cfg(target_os = "linux")]
         assert_ne!(
             fs::read_link(format!("/proc/self/fd/{sock_raw}")).ok(),
-            Some(sock_link),
-            "socket FD must be closed on C5 refusal"
+            Some(sock_link)
         );
 
-        // 3. Char device /dev/null (S_IFCHR, same file-type class as tty) -> refused & FD closed.
         let null_raw = File::open("/dev/null").unwrap().into_raw_fd();
         let null_str = null_raw.to_string();
         #[cfg(target_os = "linux")]
         let null_link = fs::read_link(format!("/proc/self/fd/{null_raw}")).unwrap();
-        assert!(
-            resolve_loop_secret_from_fd(&env_map(&[(OWNER_LOOP_SECRET_FD_ENV, &null_str)]))
-                .unwrap()
-                .is_none(),
-            "char device / tty FD must be refused (C5)"
-        );
+        assert!(resolve_signing_key_from_fd(&env_map(&[(
+            OWNER_LOOP_SIGNING_KEY_FD_ENV,
+            &null_str
+        )]))
+        .unwrap()
+        .is_none());
         #[cfg(target_os = "linux")]
         assert_ne!(
             fs::read_link(format!("/proc/self/fd/{null_raw}")).ok(),
-            Some(null_link),
-            "char device FD must be closed on C5 refusal"
+            Some(null_link)
         );
     }
 }

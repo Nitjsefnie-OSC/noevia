@@ -1,9 +1,10 @@
 // sbstndalton/noevia#2210, #2218, #4174: read and close NOEVIA_PROJECT_STORE_TOKEN_FD (or _FILE/env)
 // on line 1 before any other module loads so no child spawned during require() can inherit the fd.
 const FRONT_SECRET = require('./project-store-client.cjs').takeTokenFromEnv(process.env);
-// Owner-loop Slice 1 (Spec §1.4): read and close dedicated NOEVIA_OWNER_LOOP_SECRET_FD on boot
-// before any other module loads; never falls back to an environment-variable secret.
-const OWNER_LOOP_SECRET = require('./owner-loop.cjs').takeLoopSecretFromEnv(process.env);
+// Owner-loop Option (c) C1 (Spec §1.4, #4199): read and close NOEVIA_OWNER_LOOP_VERIFY_KEY_FD on
+// boot before any other module loads. Core holds only the ephemeral public verifying key, never a
+// signing secret, and never falls back to env/file variables.
+const OWNER_LOOP_VERIFY_KEY = require('./owner-loop.cjs').takeLoopVerifyKeyFromEnv(process.env);
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.
@@ -135,7 +136,8 @@ const authService = createAuth({
 // #1638: Settings → Inference machines: which machine each service runs on (default: all on this one). The decision
 // service and the reranker read their address from it; embeddings move only through the #1636 re-index.
 const ownerLoopRoute = require('./owner-loop.cjs').createOwnerLoopRoute({
-  secret: OWNER_LOOP_SECRET,
+  verifyKey: OWNER_LOOP_VERIFY_KEY,
+  startId: process.env.NOEVIA_START_ID,
   env: process.env,
   dataDir: DATA_DIR,
   authService,

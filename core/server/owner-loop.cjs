@@ -3,9 +3,11 @@
 //
 // Dedicated front-only entry: POST /internal/owner-loop/turn.
 // - Never mounted inside rust-chat-turn.cjs createTurnBridge.accept.
-// - First check in the handler is trustedLoopAuthority (loopback peer, no client-ip/xff headers,
-//   Host on loopback arrival port, constant-time compare against the dedicated loop secret read
-//   once from NOEVIA_OWNER_LOOP_SECRET_FD).
+// - First check in the handler is verifyLoopCapability (Phase 1 pre-body: loopback peer, no
+//   client-ip/xff headers, exact request-target without query string, explicit Host arrival port,
+//   single x-noevia-owner-loop-cap header, <= 30 s window, Ed25519 signature against the per-start
+//   public verifying key read once from NOEVIA_OWNER_LOOP_VERIFY_KEY_FD, and single-use jti).
+//   Core never holds a long-lived signing secret (#4199 Option c C1).
 // - Independently enforces NOEVIA_OWNER_LOOP=1, strict request schema, sticky off-flag (O_NOFOLLOW,
 //   any non-ENOENT = off), positive enable marker (outside UI_DATA_DIR / backups, O_NOFOLLOW;
 //   mode 0600 is hygiene only — same-UID processes in the container are not separated by file modes),
@@ -13,19 +15,78 @@
 // - Slice 1 makes NO model calls and accesses NO Diary data: returns 501 { ok: false, reason: 'not-implemented' }
 //   once all gates pass.
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { LOOPBACK, loopbackAuthority, sameSecret } = require('./trusted-front.cjs');
+const { performance } = require('node:perf_hooks');
+const { LOOPBACK, loopbackAuthority } = require('./trusted-front.cjs');
 
 const PATH = '/internal/owner-loop/turn';
-const SECRET_HEADER = 'x-noevia-owner-loop-secret';
+const CAP_HEADER = 'x-noevia-owner-loop-cap';
+const CAP_DOMAIN = 'noevia-owner-loop-cap-v1';
 const HEADER_PREFIX = 'x-noevia-owner-loop';
-const MAX_SECRET_BYTES = 4096;
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_PROMPT_BYTES = 8 * 1024;
-const VISIBLE_ASCII_SECRET = /^[\x21-\x7e]{32,512}$/;
+const CAP_MAX_HEADER_LEN = 512;
+const CAP_MAX_TTL_MS = 30_000;
+const CAP_FUTURE_SKEW_MS = 2_000;
+const CAP_MONO_GRACE_MS = 2_000;
+const MAX_SEEN_JTI = 1024;
+const BODY_TIMEOUT_MS = 5_000;
+
+const VERIFY_KEY_HEX_RE = /^[0-9a-f]{64}$/;
+const START_ID_RE = /^[0-9a-f]{32}$/;
+const CAP_RE = /^v1\.([0-9]{13,15})\.([0-9]{13,15})\.([0-9a-f]{32})\.([0-9a-f]{64})\.([0-9a-f]{128})$/;
 const RUN_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const MODEL_ID_RE = /^[\x21-\x7e]{1,256}$/;
+
+// RFC 8410 Ed25519 SubjectPublicKeyInfo DER prefix (12 bytes) + 32-byte raw public key.
+const ED25519_SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
+
+// All 8 canonical compressed encodings of Edwards25519's EIGHT_TORSION subgroup (mirrors
+// ed25519_dalek::VerifyingKey::is_weak()), plus non-canonical sign-bit-set x=0 encodings
+// (0100..80 and ecff..ff).
+const WEAK_OR_NONCANONICAL_ED25519_POINTS = new Set([
+  '0000000000000000000000000000000000000000000000000000000000000000',
+  '0000000000000000000000000000000000000000000000000000000000000080',
+  '0100000000000000000000000000000000000000000000000000000000000000',
+  '0100000000000000000000000000000000000000000000000000000000000080',
+  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+  '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85',
+  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+  'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+  'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+]);
+
+const FORBIDDEN_CORE_KEY_ENVS = Object.freeze([
+  'NOEVIA_OWNER_LOOP_VERIFY_KEY',
+  'NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE',
+  'NOEVIA_OWNER_LOOP_SIGNING_KEY',
+  'NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE',
+  'NOEVIA_OWNER_LOOP_SIGNING_KEY_FD',
+  'NOEVIA_OWNER_LOOP_SECRET',
+  'NOEVIA_OWNER_LOOP_SECRET_FILE',
+  'NOEVIA_OWNER_LOOP_SECRET_FD',
+]);
+
+const SIBLING_FD_ENVS = Object.freeze([
+  'NOEVIA_OWNER_LOOP_VERIFY_KEY_FD',
+  'NOEVIA_OWNER_LOOP_SIGNING_KEY_FD',
+  'NOEVIA_OWNER_LOOP_SECRET_FD',
+]);
+
+const ALL_KEY_ENVS = Object.freeze([
+  'NOEVIA_OWNER_LOOP_VERIFY_KEY_FD',
+  'NOEVIA_OWNER_LOOP_VERIFY_KEY',
+  'NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE',
+  'NOEVIA_OWNER_LOOP_SIGNING_KEY_FD',
+  'NOEVIA_OWNER_LOOP_SIGNING_KEY',
+  'NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE',
+  'NOEVIA_OWNER_LOOP_SECRET_FD',
+  'NOEVIA_OWNER_LOOP_SECRET',
+  'NOEVIA_OWNER_LOOP_SECRET_FILE',
+]);
 
 /** Closed enum of reason codes returned by the owner-loop module (Spec §7, §8). */
 const REASON_CODES = Object.freeze({
@@ -80,91 +141,136 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
 const O_CLOEXEC = fs.constants.O_CLOEXEC || 0;
 const O_NONBLOCK = fs.constants.O_NONBLOCK || 0;
 
-function readFdBounded(fd) {
-  const chunks = [];
+function isWeakOrNonCanonicalEd25519Pubkey(raw32) {
+  if (!Buffer.isBuffer(raw32) || raw32.length !== 32) return true;
+  const hex = raw32.toString('hex');
+  if (WEAK_OR_NONCANONICAL_ED25519_POINTS.has(hex)) return true;
+  // Reject non-canonical y >= p where p = 2^255 - 19 (little-endian: ed ff ... ff 7f).
+  const top = raw32[31] & 0x7f;
+  if (top === 0x7f) {
+    let allFf = true;
+    for (let i = 1; i < 31; i += 1) {
+      if (raw32[i] !== 0xff) {
+        allFf = false;
+        break;
+      }
+    }
+    if (allFf && raw32[0] >= 0xed) return true;
+  }
+  return false;
+}
+
+function isValidVerifyKeyObject(keyObj) {
+  return !!(keyObj
+    && typeof keyObj === 'object'
+    && keyObj.type === 'public'
+    && keyObj.asymmetricKeyType === 'ed25519');
+}
+
+function parseFdNumber(raw) {
+  if (raw === undefined || raw === '') return null;
+  const str = String(raw);
+  if (!/^[1-9][0-9]*$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num >= 3 ? num : null;
+}
+
+function closeFdsDedup(fds) {
+  const seen = new Set();
+  for (const fd of fds) {
+    if (fd !== null && !seen.has(fd)) {
+      seen.add(fd);
+      try { fs.closeSync(fd); } catch { /* already closed */ }
+    }
+  }
+}
+
+function readExactHex64FromPipe(fd) {
+  const buf = Buffer.alloc(65);
   let total = 0;
-  const buf = Buffer.alloc(1024);
-  let combined = null;
   try {
-    // Spec v2.5 C5: loop secret FD MUST be a pipe (fstat S_ISFIFO).
+    // Spec v2.5 C5: verify-key FD MUST be a pipe (fstat S_ISFIFO).
     // Refuse regular files, sockets, ttys, and any other descriptor type.
     const st = fs.fstatSync(fd);
     if (!st.isFIFO()) {
-      const err = new Error('loop secret fd must be a pipe (S_ISFIFO)');
+      const err = new Error('verify key fd must be a pipe (S_ISFIFO)');
       err.code = 'ENOTFIFO';
       throw err;
     }
-    while (true) {
+    while (total < buf.length) {
       let n = 0;
       try {
-        n = fs.readSync(fd, buf, 0, buf.length, null);
+        n = fs.readSync(fd, buf, total, buf.length - total, null);
       } catch (err) {
         if (err && (err.code === 'EINTR' || err.code === 'EAGAIN')) continue;
         throw err;
       }
       if (n === 0) break;
       total += n;
-      if (total > MAX_SECRET_BYTES) throw new Error('loop secret exceeds maximum length');
-      chunks.push(Buffer.from(buf.subarray(0, n)));
     }
-    combined = Buffer.concat(chunks);
-    return combined.toString('utf8').replace(/[\r\n]+$/, '');
+    if (total !== 64) {
+      throw new Error('verify key must be exact 64 lowercase hex bytes');
+    }
+    return buf.subarray(0, 64).toString('ascii');
   } finally {
     buf.fill(0);
-    for (const c of chunks) c.fill(0);
-    if (combined) combined.fill(0);
     try { fs.closeSync(fd); } catch { /* already closed */ }
   }
 }
 
-/**
- * Reads the dedicated owner-loop secret ONCE from NOEVIA_OWNER_LOOP_SECRET_FD (inherited kernel
- * pipe), closing the descriptor unconditionally, and deletes all NOEVIA_OWNER_LOOP_SECRET* keys
- * from `env`. Pipe-only (Spec v2.4 B1): if NOEVIA_OWNER_LOOP_SECRET or NOEVIA_OWNER_LOOP_SECRET_FILE
- * is set in `env`, closes any inherited fd, logs only a reason code (`reason=secret`), and refuses
- * (returns '') so the loop cannot run.
- */
-function takeLoopSecretFromEnv(env = process.env, logLine = (line) => { try { fs.writeSync(2, `${line}\n`); } catch { /* ignore */ } }) {
-  const hasForbiddenEnv = Object.prototype.hasOwnProperty.call(env, 'NOEVIA_OWNER_LOOP_SECRET')
-    || Object.prototype.hasOwnProperty.call(env, 'NOEVIA_OWNER_LOOP_SECRET_FILE');
-  const rawFd = env.NOEVIA_OWNER_LOOP_SECRET_FD;
-  delete env.NOEVIA_OWNER_LOOP_SECRET_FD;
-  delete env.NOEVIA_OWNER_LOOP_SECRET;
-  delete env.NOEVIA_OWNER_LOOP_SECRET_FILE;
+function parseVerifyKeyHex(hex) {
+  if (typeof hex !== 'string' || !VERIFY_KEY_HEX_RE.test(hex)) return null;
+  const raw32 = Buffer.from(hex, 'hex');
+  if (isWeakOrNonCanonicalEd25519Pubkey(raw32)) return null;
+  try {
+    const spki = Buffer.concat([ED25519_SPKI_PREFIX, raw32]);
+    const keyObj = crypto.createPublicKey({ key: spki, format: 'der', type: 'spki' });
+    return isValidVerifyKeyObject(keyObj) ? keyObj : null;
+  } catch {
+    return null;
+  }
+}
 
-  const parseFd = (raw) => {
-    if (raw === undefined || raw === '') return null;
-    const str = String(raw);
-    if (!/^[1-9][0-9]*$/.test(str)) return null;
-    const num = Number(str);
-    return Number.isSafeInteger(num) && num >= 3 ? num : null;
-  };
-  const fd = parseFd(rawFd);
-  // A value is there but is not a usable descriptor number (0-2, not a number, ...): refuse by name,
-  // the same line the front logs for a bad value.
-  const fdUnparsable = fd === null && rawFd !== undefined && rawFd !== '';
+/**
+ * Reads the per-start Ed25519 public verifying key ONCE from NOEVIA_OWNER_LOOP_VERIFY_KEY_FD
+ * (inherited kernel pipe, S_ISFIFO), rejects weak/non-canonical points, wraps it in RFC 8410 SPKI
+ * DER via crypto.createPublicKey, closes all sibling *_FD descriptors unconditionally on refusal,
+ * and deletes all NOEVIA_OWNER_LOOP_{VERIFY_KEY,SIGNING_KEY,SECRET}* keys from `env`.
+ * Core never holds any signing secret (#4199 Option c C1).
+ */
+function takeLoopVerifyKeyFromEnv(env = process.env, logLine = (line) => { try { fs.writeSync(2, `${line}\n`); } catch { /* ignore */ } }) {
+  const hasForbiddenEnv = FORBIDDEN_CORE_KEY_ENVS.some((k) => Object.prototype.hasOwnProperty.call(env, k));
+  const rawVerifyFd = env.NOEVIA_OWNER_LOOP_VERIFY_KEY_FD;
+  const siblingFds = SIBLING_FD_ENVS.map((k) => parseFdNumber(env[k]));
+  for (const k of ALL_KEY_ENVS) {
+    delete env[k];
+  }
+
+  const fd = parseFdNumber(rawVerifyFd);
+  const fdUnparsable = fd === null && rawVerifyFd !== undefined && rawVerifyFd !== '';
 
   if (hasForbiddenEnv) {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* already closed */ }
-    }
+    closeFdsDedup(siblingFds);
     try { logLine('owner_loop.refused reason=secret'); } catch { /* ignore */ }
-    return '';
+    return null;
   }
   if (fd === null) {
     if (fdUnparsable) {
+      closeFdsDedup(siblingFds);
       try { logLine('owner_loop.refused reason=secret'); } catch { /* ignore */ }
     }
-    return '';
+    return null;
   }
   try {
-    const secret = readFdBounded(fd);
-    if (VISIBLE_ASCII_SECRET.test(secret)) return secret;
+    const hex = readExactHex64FromPipe(fd);
+    const keyObj = parseVerifyKeyHex(hex);
+    if (keyObj) return keyObj;
   } catch {
     // fall through to closed refusal below
   }
+  closeFdsDedup(siblingFds);
   try { logLine('owner_loop.refused reason=secret'); } catch { /* ignore */ }
-  return '';
+  return null;
 }
 
 /** Strips any x-noevia-owner-loop* header (defence in depth on /internal/chat/turn, Spec §1.2 item 6). */
@@ -189,15 +295,127 @@ function hasExplicitArrivalPort(hostHeader, localPort) {
   return h === `127.0.0.1${suffix}` || h === `[::1]${suffix}` || h === `localhost${suffix}`;
 }
 
-/** Dedicated loopback authority check (Spec §1.2 item 2). Requires explicit arrival port on Host. */
-function trustedLoopAuthority(req, secret) {
-  if (!secret || typeof secret !== 'string') return false;
-  return LOOPBACK.test(req.socket?.remoteAddress || '')
-    && !req.headers['x-noevia-client-ip']
-    && !req.headers['x-forwarded-for']
-    && hasExplicitArrivalPort(req.headers.host, req.socket?.localPort)
-    && loopbackAuthority(req.headers.host, req.socket?.localPort)
-    && sameSecret(req.headers[SECRET_HEADER], secret);
+function hasDuplicateRawHeader(req, targetLower) {
+  const raw = req && req.rawHeaders;
+  if (!Array.isArray(raw)) return false;
+  let count = 0;
+  for (let i = 0; i < raw.length; i += 2) {
+    if (typeof raw[i] === 'string' && raw[i].toLowerCase() === targetLower) {
+      count += 1;
+      if (count > 1) return true;
+    }
+  }
+  return false;
+}
+
+function canonicalCapabilityPayload(startId, iatStr, expStr, jtiHex, bodySha256Hex) {
+  return Buffer.from(
+    [
+      CAP_DOMAIN,
+      startId,
+      'POST',
+      PATH,
+      iatStr,
+      expStr,
+      jtiHex,
+      bodySha256Hex,
+    ].join('\n'),
+    'utf8',
+  );
+}
+
+/**
+ * Phase 1 pre-body capability verification (Spec §1.2 item 2, Option c C1 §3.3 steps 1-7).
+ * Unauthenticated failures (steps 1-6) return `{ ok: false, status: 404 }` with zero replay-table
+ * writes. Valid-signature replay or replay-table capacity overflow (step 7) returns
+ * `{ ok: false, status: 403, reason: 'secret', autoOff: true }`.
+ */
+function verifyLoopCapability(req, { verifyKey, startId, seenJti, nowMs = Date.now(), monoMs = performance.now() } = {}) {
+  // Step 1: verifyKey loaded from pipe and NOEVIA_START_ID is 32 lowercase hex chars.
+  if (!isValidVerifyKeyObject(verifyKey) || typeof startId !== 'string' || !START_ID_RE.test(startId)) {
+    return { ok: false, status: 404 };
+  }
+  // Step 2: POST only.
+  if (!req || req.method !== 'POST') {
+    return { ok: false, status: 404 };
+  }
+  // Step 3: loopback peer, no proxy headers, explicit arrival port, loopback Host.
+  const headers = req.headers || {};
+  if (
+    !LOOPBACK.test(req.socket?.remoteAddress || '')
+    || headers['x-noevia-client-ip']
+    || headers['x-forwarded-for']
+    || !hasExplicitArrivalPort(headers.host, req.socket?.localPort)
+    || !loopbackAuthority(headers.host, req.socket?.localPort)
+  ) {
+    return { ok: false, status: 404 };
+  }
+  // Step 4: single well-formed capability header (reject arrays AND duplicate raw headers).
+  const rawCap = headers[CAP_HEADER];
+  if (
+    typeof rawCap !== 'string'
+    || rawCap.length > CAP_MAX_HEADER_LEN
+    || hasDuplicateRawHeader(req, CAP_HEADER)
+  ) {
+    return { ok: false, status: 404 };
+  }
+  const m = CAP_RE.exec(rawCap);
+  if (!m) {
+    return { ok: false, status: 404 };
+  }
+  const [, iatStr, expStr, jtiHex, bodySha256Hex, sigHex] = m;
+  // Step 5: strict time-window bounds (<= 30 s, 2 s future-iat skew tolerance).
+  const iatMs = Number(iatStr);
+  const expMs = Number(expStr);
+  if (
+    !Number.isSafeInteger(iatMs)
+    || !Number.isSafeInteger(expMs)
+    || expMs <= iatMs
+    || expMs - iatMs > CAP_MAX_TTL_MS
+    || nowMs < iatMs - CAP_FUTURE_SKEW_MS
+    || nowMs > expMs
+  ) {
+    return { ok: false, status: 404 };
+  }
+  // Step 6: Ed25519 signature over canonical 8-line payload (strictly before touching seenJti).
+  const canonicalBytes = canonicalCapabilityPayload(startId, iatStr, expStr, jtiHex, bodySha256Hex);
+  let validSig = false;
+  try {
+    validSig = crypto.verify(null, canonicalBytes, verifyKey, Buffer.from(sigHex, 'hex')) === true;
+  } catch {
+    validSig = false;
+  }
+  if (!validSig) {
+    return { ok: false, status: 404 };
+  }
+  // Step 7: bounded single-use jti replay table with dual wall+monotonic expiry.
+  if (seenJti instanceof Map) {
+    for (const [key, entry] of seenJti) {
+      if (nowMs > entry.wallExpMs && monoMs > entry.monoExpMs) {
+        seenJti.delete(key);
+      }
+    }
+    if (seenJti.has(jtiHex)) {
+      return { ok: false, status: 403, reason: REASON_CODES.SECRET, autoOff: true };
+    }
+    if (seenJti.size >= MAX_SEEN_JTI) {
+      return { ok: false, status: 403, reason: REASON_CODES.SECRET, autoOff: true };
+    }
+    seenJti.set(jtiHex, {
+      wallExpMs: expMs,
+      monoExpMs: monoMs + Math.max(0, expMs - nowMs) + CAP_MONO_GRACE_MS,
+    });
+  }
+  return { ok: true, jtiHex, bodySha256Hex, iatMs, expMs };
+}
+
+function verifyBodyDigest(rawBodyBuf, bodySha256Hex) {
+  if (!Buffer.isBuffer(rawBodyBuf) || typeof bodySha256Hex !== 'string' || !VERIFY_KEY_HEX_RE.test(bodySha256Hex)) {
+    return false;
+  }
+  const actual = crypto.createHash('sha256').update(rawBodyBuf).digest();
+  const expected = Buffer.from(bodySha256Hex, 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 function canonicalizeDeepest(p) {
@@ -398,12 +616,12 @@ function isActiveAdminOwner(authService, userId) {
  * Evaluates all Core-side preconditions for a turn (re-runnable before every round/tool call in Slice 2).
  * Returns `{ ok: true, ownerId, stateDir }` or `{ ok: false, reason, status }`.
  */
-function checkTurnGates({ env = process.env, dataDir = '', authService, secret, autoSetOff = true }) {
+function checkTurnGates({ env = process.env, dataDir = '', authService, verifyKey, autoSetOff = true }) {
   if (String(env.NOEVIA_OWNER_LOOP || '') !== '1') {
     return { ok: false, status: 403, reason: REASON_CODES.DISABLED };
   }
   const stateDir = resolveStateDir(env, dataDir);
-  if (!secret || typeof secret !== 'string') {
+  if (!isValidVerifyKeyObject(verifyKey)) {
     if (autoSetOff && stateDir) setStickyOff(stateDir, REASON_CODES.SECRET);
     return { ok: false, status: 403, reason: REASON_CODES.SECRET };
   }
@@ -439,37 +657,71 @@ function defaultJson(res, status, payload) {
   res.end(body);
 }
 
-function readCappedBody(req, cap) {
+function readCappedRawBody(req, cap = MAX_BODY_BYTES, timeoutMs = BODY_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     let settled = false;
-    const fail = (err) => {
+    let timer = null;
+    const clear = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const cleanupListeners = () => {
+      if (typeof req.removeListener === 'function') {
+        req.removeListener('data', onData);
+        req.removeListener('end', onEnd);
+        req.removeListener('error', onError);
+        req.removeListener('aborted', onAborted);
+        req.removeListener('close', onClose);
+      }
+    };
+    const fail = (err, destroyStream = false) => {
       if (settled) return;
       settled = true;
+      clear();
+      cleanupListeners();
+      if (destroyStream && typeof req.destroy === 'function') {
+        try { req.destroy(); } catch { /* ignore */ }
+      }
       reject(err);
     };
-    req.on('data', (chunk) => {
+    const onData = (chunk) => {
       if (settled) return;
-      total += chunk.length;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
       if (total > cap) {
-        req.resume();
-        fail(Object.assign(new Error('body too large'), { code: 'TOO_LARGE' }));
+        if (typeof req.pause === 'function') req.pause();
+        fail(Object.assign(new Error('body too large'), { code: 'TOO_LARGE' }), false);
         return;
       }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
+      chunks.push(buf);
+    };
+    const onEnd = () => {
       if (settled) return;
-      try {
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        settled = true;
-        resolve(parsed);
-      } catch {
-        fail(Object.assign(new Error('invalid json'), { code: 'BAD_JSON' }));
+      settled = true;
+      clear();
+      cleanupListeners();
+      resolve(Buffer.concat(chunks));
+    };
+    const onError = (err) => fail(err);
+    const onAborted = () => fail(Object.assign(new Error('request aborted'), { code: 'ABORTED' }));
+    const onClose = () => {
+      if (!settled) {
+        fail(Object.assign(new Error('request closed early'), { code: 'CLOSED' }));
       }
-    });
-    req.on('error', fail);
+    };
+    timer = setTimeout(() => {
+      fail(Object.assign(new Error('body timeout'), { code: 'TIMEOUT' }), true);
+    }, timeoutMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
@@ -477,14 +729,25 @@ function readCappedBody(req, cap) {
  * Creates the POST /internal/owner-loop/turn handler registered in index.cjs handleRequestInner.
  * Returns `true` when it handled the request, `false` for any other path.
  */
-function createOwnerLoopRoute({ secret, env = process.env, dataDir = '', authService, json = defaultJson, log = () => {} }) {
+function createOwnerLoopRoute({
+  verifyKey,
+  startId,
+  env = process.env,
+  dataDir = '',
+  authService,
+  json = defaultJson,
+  log = () => {},
+  seenJti = new Map(),
+  now = () => Date.now(),
+  mono = () => performance.now(),
+  bodyTimeoutMs = BODY_TIMEOUT_MS,
+}) {
   return async function handleOwnerLoop(req, res) {
-    const [pathname] = String(req.url || '').split('?');
+    const rawUrl = String(req.url || '');
+    const [pathname] = rawUrl.split('?');
     if (pathname !== PATH) return false;
-
-    // 1. Authority check is the FIRST thing in the handler and the ONLY thing that refuses
-    // public/proxied requests (Spec §1.2 item 2, AT-1, AT-45).
-    if (!trustedLoopAuthority(req, secret) || req.method !== 'POST') {
+    // Bind exact request-target (reject any ?query string with 404 before body read or seenJti).
+    if (rawUrl !== PATH) {
       json(res, 404, { error: 'Not found' });
       return true;
     }
@@ -497,33 +760,71 @@ function createOwnerLoopRoute({ secret, env = process.env, dataDir = '', authSer
     };
 
     try {
-      // 2. Core switch check before touching body/filesystem.
+      // Phase 1 (steps 1-7): pre-body capability verification & single-use jti check.
+      const effectiveStartId = startId !== undefined ? startId : env.NOEVIA_START_ID;
+      const cap = verifyLoopCapability(req, {
+        verifyKey,
+        startId: effectiveStartId,
+        seenJti,
+        nowMs: now(),
+        monoMs: mono(),
+      });
+      if (!cap.ok) {
+        if (cap.autoOff) {
+          const stateDir = resolveStateDir(env, dataDir);
+          if (stateDir) setStickyOff(stateDir, cap.reason);
+          return refuse(cap.status, cap.reason);
+        }
+        json(res, 404, { error: 'Not found' });
+        return true;
+      }
+
+      // Phase 2 step 8: Core switch check before touching body/filesystem.
       if (String(env.NOEVIA_OWNER_LOOP || '') !== '1') {
         return refuse(403, REASON_CODES.DISABLED);
       }
 
-      // 3. Strict schema check (unknown key = 400 bad-request).
-      let rawBody;
+      // Phase 2 step 9: bounded raw body read (16 KiB, 5 s timeout).
+      let rawBodyBuf;
       try {
-        rawBody = await readCappedBody(req, MAX_BODY_BYTES);
+        rawBodyBuf = await readCappedRawBody(req, MAX_BODY_BYTES, bodyTimeoutMs);
       } catch (err) {
-        if (err && err.code === 'TOO_LARGE' && typeof res.setHeader === 'function') {
+        const shouldClose = err && (err.code === 'TOO_LARGE' || err.code === 'TIMEOUT');
+        if (shouldClose && typeof res.setHeader === 'function') {
           res.setHeader('Connection', 'close');
+        }
+        if (err && err.code === 'TOO_LARGE' && typeof res.once === 'function' && typeof req.destroy === 'function') {
+          res.once('finish', () => { try { req.destroy(); } catch { /* ignore */ } });
         }
         return refuse(400, REASON_CODES.BAD_REQUEST);
       }
-      const parsed = validateTurnBody(rawBody);
+
+      // Phase 2 step 10: constant-time body digest check BEFORE JSON.parse.
+      if (!verifyBodyDigest(rawBodyBuf, cap.bodySha256Hex)) {
+        const stateDir = resolveStateDir(env, dataDir);
+        if (stateDir) setStickyOff(stateDir, REASON_CODES.SECRET);
+        return refuse(403, REASON_CODES.SECRET);
+      }
+
+      // Phase 2 step 11: strict schema check (unknown key = 400 bad-request).
+      let parsedJson;
+      try {
+        parsedJson = JSON.parse(rawBodyBuf.toString('utf8'));
+      } catch {
+        return refuse(400, REASON_CODES.BAD_REQUEST);
+      }
+      const parsed = validateTurnBody(parsedJson);
       if (!parsed.ok) {
         return refuse(400, parsed.reason);
       }
 
-      // 4. Independent Core gates: sticky off-flag, enable marker, untrusted-process, active admin.
-      const gate = checkTurnGates({ env, dataDir, authService, secret, autoSetOff: true });
+      // Phase 2 step 12: Independent Core gates: sticky off-flag, enable marker, untrusted-process, active admin.
+      const gate = checkTurnGates({ env, dataDir, authService, verifyKey, autoSetOff: true });
       if (!gate.ok) {
         return refuse(gate.status, gate.reason);
       }
 
-      // 5. Slice 1 skeleton: no model calls or tool execution yet.
+      // Phase 2 step 13: Slice 1 skeleton: no model calls or tool execution yet.
       try { log({ event: 'owner_loop.skeleton', run: parsed.value.run, phase: parsed.value.phase, reason: REASON_CODES.NOT_IMPLEMENTED }); } catch { /* ignore */ }
       json(res, 501, {
         ok: false,
@@ -544,17 +845,24 @@ function createOwnerLoopRoute({ secret, env = process.env, dataDir = '', authSer
 
 module.exports = {
   PATH,
-  SECRET_HEADER,
+  CAP_HEADER,
+  CAP_DOMAIN,
   HEADER_PREFIX,
   MAX_BODY_BYTES,
   MAX_PROMPT_BYTES,
+  MAX_SEEN_JTI,
+  CAP_MAX_TTL_MS,
   REASON_CODES,
   REASON_CODE_SET,
   AUTO_OFF_REASONS,
   ALLOWED_BODY_KEYS,
-  takeLoopSecretFromEnv,
+  isWeakOrNonCanonicalEd25519Pubkey,
+  parseVerifyKeyHex,
+  takeLoopVerifyKeyFromEnv,
   stripOwnerLoopHeaders,
-  trustedLoopAuthority,
+  canonicalCapabilityPayload,
+  verifyLoopCapability,
+  verifyBodyDigest,
   resolveStateDir,
   checkStickyOff,
   checkEnableMarker,

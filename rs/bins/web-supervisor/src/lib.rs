@@ -204,9 +204,13 @@ pub fn prepare(
     let paired = pairing::check(env, &bin, &features, &core, warn)?;
     // The secrets' raw bytes are wiped when this scope ends; the hex forms live in Launch's StoreTokens.
     let token_bytes = zeroize::Zeroizing::new(random(32));
-    let loop_bytes =
-        (env.get("NOEVIA_OWNER_LOOP") == "1").then(|| zeroize::Zeroizing::new(random(32)));
-    let launch = plan::plan_with_loop_secret(
+    let loop_bytes = if env.get("NOEVIA_OWNER_LOOP") == "1" {
+        supervise::verify_supervisor_hardened().map_err(Refusal)?;
+        Some(zeroize::Zeroizing::new(random(32)))
+    } else {
+        None
+    };
+    let launch = plan::plan_with_loop_keypair(
         env,
         &bin,
         &paired,
@@ -225,8 +229,15 @@ pub fn prepare(
 pub fn describe(launch: &plan::Launch) -> String {
     const SECRET: &[&str] = &[
         "NOEVIA_PROJECT_STORE_TOKEN",
+        "NOEVIA_OWNER_LOOP_SIGNING_KEY",
+        "NOEVIA_OWNER_LOOP_SIGNING_KEY_FD",
+        "NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE",
+        "NOEVIA_OWNER_LOOP_VERIFY_KEY",
+        "NOEVIA_OWNER_LOOP_VERIFY_KEY_FD",
+        "NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE",
         "NOEVIA_OWNER_LOOP_SECRET",
         "NOEVIA_OWNER_LOOP_SECRET_FD",
+        "NOEVIA_OWNER_LOOP_SECRET_FILE",
         "NOEVIA_START_ID",
     ];
     let mut out = String::from("web-supervisor: pair ok\n");

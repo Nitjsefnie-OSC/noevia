@@ -865,10 +865,17 @@ pub fn check(
             return refuse("NOEVIA_OWNER_LOOP must be unset, empty, 0 or 1; refusing to start");
         }
     };
-    if owner_loop && !features.has("owner-loop-secret-fd") {
-        return refuse(
-            "this noevia-server lacks owner-loop-secret-fd (--features); update the paired image",
-        );
+    if owner_loop {
+        if !features.has("owner-loop-cap-ed25519-v1") {
+            return refuse(
+                "this noevia-server lacks owner-loop-cap-ed25519-v1 (--features); update the paired image",
+            );
+        }
+        if !contains(core, "server/owner-loop.cjs", "takeLoopVerifyKeyFromEnv") {
+            return refuse(
+                "Core server/owner-loop.cjs lacks takeLoopVerifyKeyFromEnv; update the paired image",
+            );
+        }
     }
     pair(
         contains(core, INDEX, ".createReadOnlyFeatures("),
@@ -1620,6 +1627,81 @@ mod tests {
         let err = refusal(&Fake::default(), &without);
         assert!(err.contains("store-token-fd"), "{err}");
         assert!(err.contains("update the paired image"), "{err}");
+    }
+
+    #[test]
+    fn owner_loop_pairing_matrix_requires_both_front_feature_and_core_verify_key_export() {
+        let with_cap = Features::parse(&format!("{}\nowner-loop-cap-ed25519-v1", BASE.split_whitespace().collect::<Vec<_>>().join("\n")));
+        let with_old_feat = Features::parse(&format!("{}\nowner-loop-secret-fd", BASE.split_whitespace().collect::<Vec<_>>().join("\n")));
+        let new_core = Fake::default().file(
+            "server/owner-loop.cjs",
+            "module.exports = { takeLoopVerifyKeyFromEnv };",
+        );
+        let old_core = Fake::default().file(
+            "server/owner-loop.cjs",
+            "module.exports = { takeLoopSecretFromEnv };",
+        );
+
+        let loop_on = Env::from_pairs([("NOEVIA_OWNER_LOOP", "1")]);
+        // Old front + new Core -> refuse.
+        let e1 = check(
+            &loop_on,
+            "/bin/noevia-server",
+            &with_old_feat,
+            &new_core,
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .0;
+        assert!(
+            e1.contains("owner-loop-cap-ed25519-v1") && e1.contains("update the paired image"),
+            "{e1}"
+        );
+        // New front + old Core -> refuse.
+        let e2 = check(
+            &loop_on,
+            "/bin/noevia-server",
+            &with_cap,
+            &old_core,
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .0;
+        assert!(
+            e2.contains("takeLoopVerifyKeyFromEnv") && e2.contains("update the paired image"),
+            "{e2}"
+        );
+        // New front + missing Core file -> refuse.
+        let e3 = check(
+            &loop_on,
+            "/bin/noevia-server",
+            &with_cap,
+            &Fake::default(),
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .0;
+        assert!(e3.contains("takeLoopVerifyKeyFromEnv"), "{e3}");
+        // Both paired -> ok.
+        assert!(check(
+            &loop_on,
+            "/bin/noevia-server",
+            &with_cap,
+            &new_core,
+            &mut |_| {}
+        )
+        .is_ok());
+
+        // NOEVIA_OWNER_LOOP=0 unaffected even on old front/core.
+        let loop_off = Env::from_pairs([("NOEVIA_OWNER_LOOP", "0")]);
+        assert!(check(
+            &loop_off,
+            "/bin/noevia-server",
+            &with_old_feat,
+            &old_core,
+            &mut |_| {}
+        )
+        .is_ok());
     }
 }
 

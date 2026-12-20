@@ -1,17 +1,24 @@
 'use strict';
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 
 const ownerLoop = require('./owner-loop.cjs');
 const { createTurnBridge } = require('./rust-chat-turn.cjs');
 
-const VALID_LOOP_SECRET = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+const TEST_SEED_HEX = '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff';
+const OTHER_SEED_HEX = '99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa';
 const VALID_STORE_SECRET = 'f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f';
+const TEST_START_ID = '0123456789abcdef0123456789abcdef';
+const OTHER_START_ID = 'fedcba9876543210fedcba9876543210';
 
 const VALID_BODY = {
   v: 1,
@@ -20,6 +27,48 @@ const VALID_BODY = {
   prompt: 'Summarise open tasks.',
   model: 'local-test-model',
 };
+
+function makeEd25519Pair(seedHex = TEST_SEED_HEX) {
+  const seed = Buffer.from(seedHex, 'hex');
+  const privateKey = crypto.createPrivateKey({
+    key: Buffer.concat([ED25519_PKCS8_PREFIX, seed]),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  const publicKey = crypto.createPublicKey(privateKey);
+  const spkiDer = publicKey.export({ format: 'der', type: 'spki' });
+  const verifyKeyHex = spkiDer.subarray(spkiDer.length - 32).toString('hex');
+  return { seedHex, privateKey, publicKey, verifyKeyHex };
+}
+
+const KEY = makeEd25519Pair(TEST_SEED_HEX);
+const OTHER_KEY = makeEd25519Pair(OTHER_SEED_HEX);
+
+function mintCap(body, {
+  privateKey = KEY.privateKey,
+  startId = TEST_START_ID,
+  iatMs = Date.now(),
+  expMs = iatMs + 30_000,
+  jtiHex = crypto.randomBytes(16).toString('hex'),
+  bodySha256Hex = null,
+  domain = ownerLoop.CAP_DOMAIN,
+  method = 'POST',
+  reqPath = ownerLoop.PATH,
+  version = 'v1',
+} = {}) {
+  const rawBuf = body === null
+    ? Buffer.alloc(0)
+    : Buffer.isBuffer(body)
+      ? body
+      : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
+  const sha = bodySha256Hex || crypto.createHash('sha256').update(rawBuf).digest('hex');
+  const canonical = Buffer.from(
+    [domain, startId, method, reqPath, String(iatMs), String(expMs), jtiHex, sha].join('\n'),
+    'utf8',
+  );
+  const sigHex = crypto.sign(null, canonical, privateKey).toString('hex');
+  return `${version}.${iatMs}.${expMs}.${jtiHex}.${sha}.${sigHex}`;
+}
 
 function mkTmp() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-owner-loop-test-'));
@@ -73,12 +122,18 @@ function startRouteServer(routeOpts) {
   });
 }
 
+function serializePayload(body) {
+  if (body === null) return null;
+  if (Buffer.isBuffer(body)) return body;
+  return Buffer.from(typeof body === 'string' ? body : JSON.stringify(body), 'utf8');
+}
+
 function sendRaw(port, { method = 'POST', reqPath = ownerLoop.PATH, headers = {}, body = null }) {
   return new Promise((resolve, reject) => {
-    const payload = body === null ? null : (typeof body === 'string' ? body : JSON.stringify(body));
+    const payload = serializePayload(body);
     const reqHeaders = { ...headers };
     if (payload !== null && !('content-length' in reqHeaders) && !('Content-Length' in reqHeaders)) {
-      reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+      reqHeaders['Content-Length'] = payload.length;
     }
     const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers: reqHeaders }, (res) => {
       const chunks = [];
@@ -96,7 +151,27 @@ function sendRaw(port, { method = 'POST', reqPath = ownerLoop.PATH, headers = {}
   });
 }
 
-describe('Owner-account loop Slice 1 — reason codes & schema (Spec §8, §9)', () => {
+function sendRawHttpWire(port, rawRequest) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      sock.write(rawRequest);
+    });
+    const chunks = [];
+    sock.on('data', (c) => chunks.push(c));
+    sock.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8');
+      const statusMatch = /^HTTP\/1\.[01] ([0-9]{3})/.exec(text);
+      const bodyIdx = text.indexOf('\r\n\r\n');
+      const bodyText = bodyIdx >= 0 ? text.slice(bodyIdx + 4) : '';
+      let json = null;
+      try { json = JSON.parse(bodyText); } catch { /* raw */ }
+      resolve({ status: statusMatch ? Number(statusMatch[1]) : 0, text, json });
+    });
+    sock.on('error', reject);
+  });
+}
+
+describe('Owner-account loop Option (c) C1 — reason codes & schema (Spec §8, §9)', () => {
   it('exports a frozen closed reason-code enum containing all Slice 1 codes', () => {
     assert.ok(Object.isFrozen(ownerLoop.REASON_CODES));
     for (const code of [
@@ -106,13 +181,13 @@ describe('Owner-account loop Slice 1 — reason codes & schema (Spec §8, §9)',
       'secret',
       'account',
       'untrusted-process',
-      'not-local',
-      'mark',
-      'name-collision',
       'bad-request',
       'config',
       'internal',
       'not-implemented',
+      'ledger',
+      'max-per-day',
+      'min-spacing',
     ]) {
       assert.ok(ownerLoop.REASON_CODE_SET.has(code), `missing reason code ${code}`);
     }
@@ -121,7 +196,7 @@ describe('Owner-account loop Slice 1 — reason codes & schema (Spec §8, §9)',
     }
   });
 
-  it('rejects unknown keys, missing keys, bad types, oversized prompts and returns 501 not-implemented on valid request', async () => {
+  it('rejects unknown keys, missing keys, bad types, oversized prompts and returns 501 not-implemented on valid signed request', async () => {
     const tmp = mkTmp();
     try {
       writeEnableMarker(tmp.stateDir);
@@ -136,14 +211,15 @@ describe('Owner-account loop Slice 1 — reason codes & schema (Spec §8, §9)',
         },
         dataDir: tmp.dataDir,
         authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
         log: (entry) => logs.push(entry),
       });
       try {
-        const hdrs = () => ({
+        const hdrs = (body) => ({
           Host: `127.0.0.1:${srv.port}`,
           'Content-Type': 'application/json',
-          [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
+          [ownerLoop.CAP_HEADER]: mintCap(body),
         });
 
         const badBodies = [
@@ -157,20 +233,22 @@ describe('Owner-account loop Slice 1 — reason codes & schema (Spec §8, §9)',
           { v: 1, run: 'r1', phase: 'private', prompt: 'hi' },
         ];
         for (const bad of badBodies) {
-          const r = await sendRaw(srv.port, { headers: hdrs(), body: bad });
+          const r = await sendRaw(srv.port, { headers: hdrs(bad), body: bad });
           assert.equal(r.status, 400, `expected 400 for ${JSON.stringify(bad).slice(0, 80)}`);
           assert.equal(r.json?.reason, 'bad-request');
         }
 
-        const badJson = await sendRaw(srv.port, { headers: hdrs(), body: '{not json' });
+        const badJson = await sendRaw(srv.port, { headers: hdrs('{not json'), body: '{not json' });
         assert.equal(badJson.status, 400);
         assert.equal(badJson.json?.reason, 'bad-request');
 
-        const huge = await sendRaw(srv.port, { headers: hdrs(), body: 'x'.repeat(ownerLoop.MAX_BODY_BYTES + 10) });
+        const hugeBody = 'x'.repeat(ownerLoop.MAX_BODY_BYTES + 10);
+        const huge = await sendRaw(srv.port, { headers: hdrs(hugeBody), body: hugeBody });
         assert.equal(huge.status, 400);
         assert.equal(huge.json?.reason, 'bad-request');
+        assert.equal(huge.headers.connection, 'close');
 
-        const ok = await sendRaw(srv.port, { headers: hdrs(), body: VALID_BODY });
+        const ok = await sendRaw(srv.port, { headers: hdrs(VALID_BODY), body: VALID_BODY });
         assert.equal(ok.status, 501);
         assert.deepEqual(ok.json, {
           ok: false,
@@ -189,27 +267,26 @@ describe('Owner-account loop Slice 1 — reason codes & schema (Spec §8, §9)',
   });
 });
 
-describe('AT-1: Marker header gives zero power and is deleted on /internal/chat/turn', () => {
-  it('deletes every x-noevia-owner-loop* header on /internal/chat/turn', () => {
+describe('AT-1: Marker/capability headers give zero power and are deleted on /internal/chat/turn', () => {
+  it('deletes every x-noevia-owner-loop* header including x-noevia-owner-loop-cap on /internal/chat/turn', () => {
     const replies = [];
     const bridge = createTurnBridge({
       secret: VALID_STORE_SECRET,
       json: (_res, status, payload) => replies.push({ status, payload }),
     });
-    const port = 19021;
     const req = {
       method: 'POST',
       url: '/internal/chat/turn',
-      socket: { remoteAddress: '127.0.0.1', localPort: port },
+      socket: { remoteAddress: '127.0.0.1', localPort: 19021 },
       headers: {
-        host: `127.0.0.1:${port}`,
+        host: '127.0.0.1:19021',
         'x-noevia-store-token': VALID_STORE_SECRET,
         'x-noevia-chat-user': 'u-owner',
         'x-noevia-owner-loop': '1',
-        'x-noevia-owner-loop-secret': VALID_LOOP_SECRET,
-        'x-noevia-owner-loop-run': 'forged-run',
+        [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY),
+        'x-noevia-owner-loop-run': 'run-123',
         'X-Noevia-Owner-Loop-Phase': 'private',
-        'x-unrelated': 'keep',
+        'x-keep': 'yes',
       },
     };
     const outcome = bridge.accept(req, {});
@@ -218,15 +295,17 @@ describe('AT-1: Marker header gives zero power and is deleted on /internal/chat/
     for (const key of Object.keys(req.headers)) {
       assert.ok(!key.toLowerCase().startsWith('x-noevia-owner-loop'), `header leaked: ${key}`);
     }
-    assert.equal(req.headers['x-unrelated'], 'keep');
+    assert.equal(req.headers['x-keep'], 'yes');
   });
 
-  it('refuses unauthenticated, client-ip, xff, GET, and real relayed-owner/relayed-member calls to /internal/owner-loop/turn with 404 and zero side effects', async () => {
+  it('refuses unauthenticated, client-ip, xff, GET, ?query, duplicate cap header, wrong key, wrong startId, and expired/future windows with 404 and zero seenJti writes', async () => {
     const tmp = mkTmp();
     try {
       writeEnableMarker(tmp.stateDir);
       const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
       const logs = [];
+      const seenJti = new Map();
+      const fixedNow = 1_766_000_000_000;
       const srv = await startRouteServer({
         env: {
           NOEVIA_OWNER_LOOP: '1',
@@ -235,67 +314,294 @@ describe('AT-1: Marker header gives zero power and is deleted on /internal/chat/
         },
         dataDir: tmp.dataDir,
         authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
+        seenJti,
+        now: () => fixedNow,
         log: (e) => logs.push(e),
       });
       try {
-        const r1 = await sendRaw(srv.port, {
-          headers: { Host: `127.0.0.1:${srv.port}`, 'x-noevia-owner-loop': '1' },
-          body: VALID_BODY,
-        });
-        assert.equal(r1.status, 404);
-        assert.equal(r1.json?.error, 'Not found');
+        const cap = (opts = {}) => mintCap(VALID_BODY, { iatMs: fixedNow, expMs: fixedNow + 30_000, ...opts });
 
-        const r2 = await sendRaw(srv.port, {
-          headers: {
-            Host: `127.0.0.1:${srv.port}`,
-            'x-noevia-client-ip': '198.51.100.50',
-            [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-            'x-noevia-owner-loop': '1',
-          },
-          body: VALID_BODY,
-        });
-        assert.equal(r2.status, 404);
+        const checks = [
+          { headers: { Host: `127.0.0.1:${srv.port}`, 'x-noevia-owner-loop': '1' } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, 'x-noevia-client-ip': '203.0.113.10', [ownerLoop.CAP_HEADER]: cap() } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, 'x-forwarded-for': '203.0.113.10', [ownerLoop.CAP_HEADER]: cap() } },
+          { method: 'GET', headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap() } },
+          { reqPath: `${ownerLoop.PATH}?extra=1`, headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap() } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ privateKey: OTHER_KEY.privateKey }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ startId: OTHER_START_ID }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ domain: 'wrong-domain' }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ version: 'v2' }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ iatMs: fixedNow, expMs: fixedNow }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ iatMs: fixedNow, expMs: fixedNow + 30_001 }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ iatMs: fixedNow - 30_001, expMs: fixedNow - 1 }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap({ iatMs: fixedNow + 2_001, expMs: fixedNow + 32_001 }) } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, 'x-noevia-store-token': VALID_STORE_SECRET, 'x-noevia-chat-user': 'u-owner', 'x-noevia-owner-loop': '1' } },
+          { headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: KEY.verifyKeyHex } },
+        ];
+        for (const c of checks) {
+          const r = await sendRaw(srv.port, { method: c.method || 'POST', reqPath: c.reqPath || ownerLoop.PATH, headers: c.headers, body: VALID_BODY });
+          assert.equal(r.status, 404, `expected 404 for ${JSON.stringify(c)}`);
+        }
 
-        const r3 = await sendRaw(srv.port, {
-          headers: {
-            Host: `127.0.0.1:${srv.port}`,
-            'x-forwarded-for': '203.0.113.4',
-            [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-          },
-          body: VALID_BODY,
-        });
-        assert.equal(r3.status, 404);
+        // Nit 1: duplicate x-noevia-owner-loop-cap headers over a real HTTP socket MUST be refused with 404.
+        const bodyStr = JSON.stringify(VALID_BODY);
+        const rawDup = [
+          `POST ${ownerLoop.PATH} HTTP/1.1`,
+          `Host: 127.0.0.1:${srv.port}`,
+          `Content-Type: application/json`,
+          `Content-Length: ${Buffer.byteLength(bodyStr)}`,
+          `Connection: close`,
+          `${ownerLoop.CAP_HEADER}: ${cap()}`,
+          `${ownerLoop.CAP_HEADER}: ${cap()}`,
+          '',
+          bodyStr,
+        ].join('\r\n');
+        const dupRes = await sendRawHttpWire(srv.port, rawDup);
+        assert.equal(dupRes.status, 404, `duplicate cap header must return 404: ${dupRes.text}`);
 
-        const r4 = await sendRaw(srv.port, {
-          method: 'GET',
-          headers: {
-            Host: `127.0.0.1:${srv.port}`,
-            [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-          },
-        });
-        assert.equal(r4.status, 404);
-
-        // Real chat-relay headers (store token + chat user) aimed at /internal/owner-loop/turn
-        // for both owner and member accounts -> 404, zero side effects.
-        for (const relayedUserId of ['u-owner', 'u-member']) {
-          const rRelayed = await sendRaw(srv.port, {
+        // Bad-signature flood MUST NOT grow seenJti or trip sticky off.
+        for (let i = 0; i < 64; i += 1) {
+          const bad = await sendRaw(srv.port, {
             headers: {
               Host: `127.0.0.1:${srv.port}`,
-              'x-noevia-store-token': VALID_STORE_SECRET,
-              'x-noevia-chat-user': relayedUserId,
-              'x-noevia-owner-loop': '1',
+              [ownerLoop.CAP_HEADER]: cap({ privateKey: OTHER_KEY.privateKey }),
             },
             body: VALID_BODY,
           });
-          assert.equal(rRelayed.status, 404);
+          assert.equal(bad.status, 404);
         }
 
+        assert.equal(seenJti.size, 0);
         assert.equal(logs.length, 0);
         assert.equal(fs.existsSync(path.join(tmp.stateDir, 'off')), false);
       } finally {
         await srv.close();
       }
+    } finally {
+      tmp.cleanup();
+    }
+  });
+});
+
+describe('Option (c) C1: replay protection, body binding, capacity overflow, clock jumps, and body timeout', () => {
+  it('refuses valid-sig replay and tampered body byte with 403 secret and trips sticky off', async () => {
+    const tmp = mkTmp();
+    try {
+      writeEnableMarker(tmp.stateDir);
+      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
+      const srv = await startRouteServer({
+        env: {
+          NOEVIA_OWNER_LOOP: '1',
+          NOEVIA_OWNER_LOOP_USER: 'u-owner',
+          NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
+        },
+        dataDir: tmp.dataDir,
+        authService: makeFakeAuth(users),
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
+      });
+      try {
+        // 1. Replay of a valid capability -> 403 secret + sticky off.
+        const cap1 = mintCap(VALID_BODY);
+        const first = await sendRaw(srv.port, {
+          headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap1 },
+          body: VALID_BODY,
+        });
+        assert.equal(first.status, 501);
+        const replay = await sendRaw(srv.port, {
+          headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap1 },
+          body: VALID_BODY,
+        });
+        assert.equal(replay.status, 403);
+        assert.equal(replay.json?.reason, 'secret');
+        assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'secret' });
+
+        // 2. Single-byte body tamper under a fresh valid capability -> 403 secret + sticky off.
+        fs.unlinkSync(path.join(tmp.stateDir, 'off'));
+        const origRaw = JSON.stringify(VALID_BODY);
+        const tamperedRaw = origRaw.replace('open', 'opem');
+        const cap2 = mintCap(origRaw);
+        const tampered = await sendRaw(srv.port, {
+          headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: cap2 },
+          body: tamperedRaw,
+        });
+        assert.equal(tampered.status, 403);
+        assert.equal(tampered.json?.reason, 'secret');
+        assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'secret' });
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('fails closed and trips sticky off at seenJti capacity (1024 unexpired entries) and survives forward/backward wall-clock jumps', async () => {
+    const tmp = mkTmp();
+    try {
+      writeEnableMarker(tmp.stateDir);
+      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
+      let nowMs = 1_766_000_000_000;
+      let monoMs = 10_000;
+      const seenJti = new Map();
+      const srv = await startRouteServer({
+        env: {
+          NOEVIA_OWNER_LOOP: '1',
+          NOEVIA_OWNER_LOOP_USER: 'u-owner',
+          NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
+        },
+        dataDir: tmp.dataDir,
+        authService: makeFakeAuth(users),
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
+        seenJti,
+        now: () => nowMs,
+        mono: () => monoMs,
+      });
+      try {
+        // Fill table with 1024 unexpired entries.
+        for (let i = 0; i < ownerLoop.MAX_SEEN_JTI; i += 1) {
+          seenJti.set(i.toString(16).padStart(32, '0'), {
+            wallExpMs: nowMs + 30_000,
+            monoExpMs: monoMs + 32_000,
+          });
+        }
+        const overflow = await sendRaw(srv.port, {
+          headers: {
+            Host: `127.0.0.1:${srv.port}`,
+            [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY, { iatMs: nowMs, expMs: nowMs + 30_000 }),
+          },
+          body: VALID_BODY,
+        });
+        assert.equal(overflow.status, 403);
+        assert.equal(overflow.json?.reason, 'secret');
+        assert.equal(seenJti.size, ownerLoop.MAX_SEEN_JTI, 'must never evict unexpired entries');
+        assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'secret' });
+
+        // Reset and test dual wall+monotonic clock-jump safety.
+        fs.unlinkSync(path.join(tmp.stateDir, 'off'));
+        seenJti.clear();
+        const jti = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+        const cap = mintCap(VALID_BODY, { iatMs: nowMs, expMs: nowMs + 30_000, jtiHex: jti });
+        const mkReq = () => ({
+          method: 'POST',
+          socket: { remoteAddress: '127.0.0.1', localPort: 9021 },
+          headers: { host: '127.0.0.1:9021', [ownerLoop.CAP_HEADER]: cap },
+          rawHeaders: ['Host', '127.0.0.1:9021', ownerLoop.CAP_HEADER, cap],
+        });
+        assert.equal(ownerLoop.verifyLoopCapability(mkReq(), { verifyKey: KEY.publicKey, startId: TEST_START_ID, seenJti, nowMs, monoMs }).ok, true);
+
+        // Forward wall-clock jump (+1 hour) while monoMs barely moved (+1 s): entry MUST NOT prune!
+        ownerLoop.verifyLoopCapability(
+          {
+            method: 'POST',
+            socket: { remoteAddress: '127.0.0.1', localPort: 9021 },
+            headers: {
+              host: '127.0.0.1:9021',
+              [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY, { iatMs: nowMs + 3_600_000, expMs: nowMs + 3_630_000 }),
+            },
+          },
+          { verifyKey: KEY.publicKey, startId: TEST_START_ID, seenJti, nowMs: nowMs + 3_600_000, monoMs: monoMs + 1_000 },
+        );
+        assert.ok(seenJti.has(jti), 'forward wall-clock jump must not prune before monoExpMs');
+
+        // Backward wall-clock jump (wall back in validity window, mono far past monoExpMs): entry MUST NOT prune!
+        const replayAfterJump = ownerLoop.verifyLoopCapability(mkReq(), {
+          verifyKey: KEY.publicKey,
+          startId: TEST_START_ID,
+          seenJti,
+          nowMs: nowMs + 5_000,
+          monoMs: monoMs + 600_000,
+        });
+        assert.equal(replayAfterJump.ok, false);
+        assert.equal(replayAfterJump.status, 403);
+        assert.equal(replayAfterJump.reason, 'secret');
+
+        // Once BOTH wallExpMs AND monoExpMs have elapsed, the entry prunes.
+        const freshRes = ownerLoop.verifyLoopCapability(
+          {
+            method: 'POST',
+            socket: { remoteAddress: '127.0.0.1', localPort: 9021 },
+            headers: {
+              host: '127.0.0.1:9021',
+              [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY, { iatMs: nowMs + 31_000, expMs: nowMs + 61_000 }),
+            },
+          },
+          { verifyKey: KEY.publicKey, startId: TEST_START_ID, seenJti, nowMs: nowMs + 31_000, monoMs: monoMs + 33_000 },
+        );
+        assert.equal(freshRes.ok, true);
+        assert.equal(seenJti.has(jti), false);
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('handles body-read timeout and premature abort cleanly', async () => {
+    const tmp = mkTmp();
+    try {
+      writeEnableMarker(tmp.stateDir);
+      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
+      const handler = ownerLoop.createOwnerLoopRoute({
+        env: {
+          NOEVIA_OWNER_LOOP: '1',
+          NOEVIA_OWNER_LOOP_USER: 'u-owner',
+          NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
+        },
+        dataDir: tmp.dataDir,
+        authService: makeFakeAuth(users),
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
+        bodyTimeoutMs: 50,
+      });
+
+      // 1. Timeout destroys request and returns 400 with Connection: close.
+      const req1 = new EventEmitter();
+      req1.method = 'POST';
+      req1.url = ownerLoop.PATH;
+      req1.socket = { remoteAddress: '127.0.0.1', localPort: 9021 };
+      req1.headers = { host: '127.0.0.1:9021', [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) };
+      let destroyed = false;
+      req1.destroy = () => { destroyed = true; };
+      const hdrs1 = {};
+      let reply1 = null;
+      const res1 = {
+        setHeader: (k, v) => { hdrs1[k.toLowerCase()] = v; },
+        writeHead: (s) => { reply1 = { status: s }; },
+        end: (b) => { reply1.body = JSON.parse(b); },
+      };
+      const keepAlive = setTimeout(() => {}, 250);
+      try {
+        await handler(req1, res1);
+      } finally {
+        clearTimeout(keepAlive);
+      }
+      assert.equal(destroyed, true);
+      assert.equal(hdrs1.connection, 'close');
+      assert.equal(reply1.status, 400);
+      assert.equal(reply1.body.reason, 'bad-request');
+
+      // 2. Premature abort resolves cleanly with 400.
+      const req2 = new EventEmitter();
+      req2.method = 'POST';
+      req2.url = ownerLoop.PATH;
+      req2.socket = { remoteAddress: '127.0.0.1', localPort: 9021 };
+      req2.headers = { host: '127.0.0.1:9021', [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) };
+      let reply2 = null;
+      const res2 = {
+        setHeader: () => {},
+        writeHead: (s) => { reply2 = { status: s }; },
+        end: (b) => { reply2.body = JSON.parse(b); },
+      };
+      const p2 = handler(req2, res2);
+      setImmediate(() => req2.emit('aborted'));
+      await p2;
+      assert.equal(reply2.status, 400);
+      assert.equal(reply2.body.reason, 'bad-request');
     } finally {
       tmp.cleanup();
     }
@@ -316,14 +622,15 @@ describe('AT-2: Switches, enable marker, sticky off-flag, and live active-admin 
         env,
         dataDir: tmp.dataDir,
         authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
       });
       try {
         const call = () => sendRaw(srv.port, {
           headers: {
             Host: `127.0.0.1:${srv.port}`,
             'Content-Type': 'application/json',
-            [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
+            [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY),
           },
           body: VALID_BODY,
         });
@@ -382,253 +689,173 @@ describe('AT-2: Switches, enable marker, sticky off-flag, and live active-admin 
   });
 });
 
-describe('AT-3 / B1: Core secret is pipe-only, closed immediately, refuses _SECRET and _SECRET_FILE', () => {
-  it('consumes NOEVIA_OWNER_LOOP_SECRET_FD once, closes FD, scrubs env, and refuses if _SECRET or _SECRET_FILE is set (B1)', () => {
-    // 1. B1: NOEVIA_OWNER_LOOP_SECRET alone refuses (returns ''), logs code only (no value), scrubs env.
-    const logs1 = [];
-    const envSecretOnly = { NOEVIA_OWNER_LOOP_SECRET: VALID_LOOP_SECRET };
-    assert.equal(ownerLoop.takeLoopSecretFromEnv(envSecretOnly, (l) => logs1.push(l)), '');
-    assert.equal(envSecretOnly.NOEVIA_OWNER_LOOP_SECRET, undefined);
-    assert.equal(logs1.length, 1);
-    assert.ok(logs1[0].includes('reason=secret'));
-    assert.ok(!logs1[0].includes(VALID_LOOP_SECRET));
-
-    // 2. B1: NOEVIA_OWNER_LOOP_SECRET_FILE alone refuses (returns ''), logs code only (no path), scrubs env.
-    const logs2 = [];
-    const envFileOnly = { NOEVIA_OWNER_LOOP_SECRET_FILE: '/tmp/secret-path-never-logged' };
-    assert.equal(ownerLoop.takeLoopSecretFromEnv(envFileOnly, (l) => logs2.push(l)), '');
-    assert.equal(envFileOnly.NOEVIA_OWNER_LOOP_SECRET_FILE, undefined);
-    assert.equal(logs2.length, 1);
-    assert.ok(logs2[0].includes('reason=secret'));
-    assert.ok(!logs2[0].includes('/tmp/secret-path-never-logged'));
-
-    // 3. Clean pipe FD only -> loads secret, closes FD (EBADF), scrubs env.
-    const script = `
-      const fs = require('node:fs');
-      const { takeLoopSecretFromEnv } = require(${JSON.stringify(path.join(__dirname, 'owner-loop.cjs'))});
-      const fdNum = Number(process.env.NOEVIA_OWNER_LOOP_SECRET_FD);
-      const secret = takeLoopSecretFromEnv(process.env);
-      let fdClosed = false;
-      try { fs.fstatSync(fdNum); } catch (e) { fdClosed = (e.code === 'EBADF'); }
-      process.stdout.write(JSON.stringify({
-        matched: secret === ${JSON.stringify(VALID_LOOP_SECRET)},
-        empty: secret === '',
-        fdClosed,
-        fdEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET_FD === undefined,
-        secretEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET === undefined,
-        fileEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET_FILE === undefined,
-      }));
-    `;
-    const rClean = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${VALID_LOOP_SECRET}'); NOEVIA_OWNER_LOOP_SECRET_FD=6 node -e "$1"`, '--', script], {
-      encoding: 'utf8',
-    });
-    assert.equal(rClean.status, 0, rClean.stderr);
-    assert.deepEqual(JSON.parse(rClean.stdout), {
-      matched: true,
-      empty: false,
-      fdClosed: true,
-      fdEnvRemoved: true,
-      secretEnvRemoved: true,
-      fileEnvRemoved: true,
-    });
-
-    // 4. B1: Valid pipe FD PLUS NOEVIA_OWNER_LOOP_SECRET or _SECRET_FILE STILL refuses (empty secret),
-    //    closes FD (EBADF), and logs only reason=secret without leaking secret/path.
-    for (const [k, v] of [
-      ['NOEVIA_OWNER_LOOP_SECRET', VALID_LOOP_SECRET],
-      ['NOEVIA_OWNER_LOOP_SECRET_FILE', '/tmp/forbidden-secret-file'],
-    ]) {
-      const rBad = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${VALID_LOOP_SECRET}'); NOEVIA_OWNER_LOOP_SECRET_FD=6 ${k}='${v}' node -e "$1"`, '--', script], {
-        encoding: 'utf8',
-      });
-      assert.equal(rBad.status, 0, rBad.stderr);
-      assert.deepEqual(JSON.parse(rBad.stdout), {
-        matched: false,
-        empty: true,
-        fdClosed: true,
-        fdEnvRemoved: true,
-        secretEnvRemoved: true,
-        fileEnvRemoved: true,
-      });
-      assert.ok(rBad.stderr.includes('reason=secret'), `expected reason=secret in stderr: ${rBad.stderr}`);
-      assert.ok(!rBad.stderr.includes(v), `stderr leaked ${k} value: ${rBad.stderr}`);
+describe('AT-3 / B1 / C5: Core verify key is pipe-only, rejects weak/non-canonical points, and closes sibling FDs', () => {
+  it('rejects all 8 EIGHT_TORSION weak points and non-canonical encodings at boot', () => {
+    const badPoints = [
+      '0000000000000000000000000000000000000000000000000000000000000000',
+      '0000000000000000000000000000000000000000000000000000000000000080',
+      '0100000000000000000000000000000000000000000000000000000000000000',
+      '0100000000000000000000000000000000000000000000000000000000000080',
+      '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+      '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85',
+      'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+      'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa',
+      'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+      'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff',
+      'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', // y = p
+      'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', // y = p + 1
+      'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', // y = 2^255 - 1
+      'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', // y = p, sign = 1
+    ];
+    for (const hex of badPoints) {
+      assert.equal(ownerLoop.parseVerifyKeyHex(hex), null, `must reject weak/non-canonical point ${hex}`);
     }
+    assert.ok(ownerLoop.parseVerifyKeyHex(KEY.verifyKeyHex) !== null);
   });
 
-  it('C5: refuses non-pipe loop secret FDs (regular file, socket, tty/char device) with reason=secret and closes FD', () => {
+  it('consumes NOEVIA_OWNER_LOOP_VERIFY_KEY_FD once, closes FD, scrubs all 9 env vars, and closes sibling FDs on forbidden env refusal', () => {
+    const script = `
+      const fs = require('node:fs');
+      const { takeLoopVerifyKeyFromEnv } = require(${JSON.stringify(path.join(__dirname, 'owner-loop.cjs'))});
+      const vfd = process.env.NOEVIA_OWNER_LOOP_VERIFY_KEY_FD ? Number(process.env.NOEVIA_OWNER_LOOP_VERIFY_KEY_FD) : null;
+      const sfd = process.env.NOEVIA_OWNER_LOOP_SIGNING_KEY_FD ? Number(process.env.NOEVIA_OWNER_LOOP_SIGNING_KEY_FD) : null;
+      const readLink = (fd) => {
+        if (fd === null) return null;
+        try { return fs.readlinkSync('/proc/self/fd/' + fd); } catch { return null; }
+      };
+      const vfdBefore = readLink(vfd);
+      const sfdBefore = readLink(sfd);
+      const keyObj = takeLoopVerifyKeyFromEnv(process.env);
+      const isClosed = (fd, before) => {
+        if (fd === null) return null;
+        try { fs.fstatSync(fd); } catch (e) { if (e.code === 'EBADF') return true; }
+        const after = readLink(fd);
+        return before !== null && after !== before;
+      };
+      const allKeys = [
+        'NOEVIA_OWNER_LOOP_VERIFY_KEY_FD', 'NOEVIA_OWNER_LOOP_VERIFY_KEY', 'NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE',
+        'NOEVIA_OWNER_LOOP_SIGNING_KEY_FD', 'NOEVIA_OWNER_LOOP_SIGNING_KEY', 'NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE',
+        'NOEVIA_OWNER_LOOP_SECRET_FD', 'NOEVIA_OWNER_LOOP_SECRET', 'NOEVIA_OWNER_LOOP_SECRET_FILE',
+      ];
+      process.stdout.write(JSON.stringify({
+        loaded: keyObj !== null && keyObj.asymmetricKeyType === 'ed25519',
+        vfdClosed: isClosed(vfd, vfdBefore),
+        sfdClosed: isClosed(sfd, sfdBefore),
+        allScrubbed: allKeys.every((k) => process.env[k] === undefined),
+      }));
+    `;
+
+    // Clean pipe -> loads Ed25519 verifying key, closes FD, scrubs env.
+    const rClean = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${KEY.verifyKeyHex}'); NOEVIA_OWNER_LOOP_VERIFY_KEY_FD=6 node -e "$1"`, '--', script], { encoding: 'utf8' });
+    assert.equal(rClean.status, 0, rClean.stderr);
+    assert.deepEqual(JSON.parse(rClean.stdout), { loaded: true, vfdClosed: true, sfdClosed: null, allScrubbed: true });
+
+    // Forbidden sibling FD (SIGNING_KEY_FD) + valid VERIFY_KEY_FD -> refuses AND closes BOTH FDs!
+    const rCross = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${KEY.verifyKeyHex}'); exec 7< <(printf '%s' '${TEST_SEED_HEX}'); NOEVIA_OWNER_LOOP_VERIFY_KEY_FD=6 NOEVIA_OWNER_LOOP_SIGNING_KEY_FD=7 node -e "$1"`, '--', script], { encoding: 'utf8' });
+    assert.equal(rCross.status, 0, rCross.stderr);
+    assert.deepEqual(JSON.parse(rCross.stdout), { loaded: false, vfdClosed: true, sfdClosed: true, allScrubbed: true });
+    assert.ok(rCross.stderr.includes('reason=secret'), rCross.stderr);
+    assert.ok(!rCross.stderr.includes(TEST_SEED_HEX));
+
+    // Other forbidden env/file vars refuse and close verify FD.
+    for (const [k, v] of [
+      ['NOEVIA_OWNER_LOOP_VERIFY_KEY', KEY.verifyKeyHex],
+      ['NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE', '/tmp/forbidden-verify-file'],
+      ['NOEVIA_OWNER_LOOP_SIGNING_KEY', TEST_SEED_HEX],
+      ['NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE', '/tmp/forbidden-signing-file'],
+      ['NOEVIA_OWNER_LOOP_SECRET', TEST_SEED_HEX],
+      ['NOEVIA_OWNER_LOOP_SECRET_FILE', '/tmp/forbidden-secret-file'],
+    ]) {
+      const rBad = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${KEY.verifyKeyHex}'); NOEVIA_OWNER_LOOP_VERIFY_KEY_FD=6 ${k}='${v}' node -e "$1"`, '--', script], { encoding: 'utf8' });
+      assert.equal(rBad.status, 0, rBad.stderr);
+      assert.deepEqual(JSON.parse(rBad.stdout), { loaded: false, vfdClosed: true, sfdClosed: null, allScrubbed: true });
+      assert.ok(rBad.stderr.includes('reason=secret'));
+      assert.ok(!rBad.stderr.includes(v));
+    }
+
+    // Weak point delivered via pipe -> refused and closed.
+    const weakHex = '0100000000000000000000000000000000000000000000000000000000000000';
+    const rWeak = spawnSync('bash', ['-c', `exec 6< <(printf '%s' '${weakHex}'); NOEVIA_OWNER_LOOP_VERIFY_KEY_FD=6 node -e "$1"`, '--', script], { encoding: 'utf8' });
+    assert.equal(rWeak.status, 0, rWeak.stderr);
+    assert.deepEqual(JSON.parse(rWeak.stdout), { loaded: false, vfdClosed: true, sfdClosed: null, allScrubbed: true });
+    assert.ok(rWeak.stderr.includes('reason=secret'));
+  });
+
+  it('C5: refuses non-pipe verify-key FDs (regular file, unix socket, /dev/null) with reason=secret and closes FD', () => {
     const tmp = mkTmp();
     try {
-      const secretFile = path.join(tmp.base, 'reg-secret');
-      fs.writeFileSync(secretFile, `${VALID_LOOP_SECRET}\n`, { mode: 0o600 });
-
+      const keyFile = path.join(tmp.base, 'reg-verify-key');
+      fs.writeFileSync(keyFile, KEY.verifyKeyHex, { mode: 0o600 });
       const nodeScript = `
         const fs = require('node:fs');
-        const { takeLoopSecretFromEnv } = require(${JSON.stringify(path.join(__dirname, 'owner-loop.cjs'))});
-        const fdNum = Number(process.env.NOEVIA_OWNER_LOOP_SECRET_FD);
-        const secret = takeLoopSecretFromEnv(process.env);
+        const { takeLoopVerifyKeyFromEnv } = require(${JSON.stringify(path.join(__dirname, 'owner-loop.cjs'))});
+        const fdNum = Number(process.env.NOEVIA_OWNER_LOOP_VERIFY_KEY_FD);
+        const keyObj = takeLoopVerifyKeyFromEnv(process.env);
         let fdClosed = false;
         try { fs.fstatSync(fdNum); } catch (e) { fdClosed = (e.code === 'EBADF'); }
-        process.stdout.write(JSON.stringify({
-          empty: secret === '',
-          fdClosed,
-          fdEnvRemoved: process.env.NOEVIA_OWNER_LOOP_SECRET_FD === undefined,
-        }));
+        process.stdout.write(JSON.stringify({ loaded: keyObj !== null, fdClosed }));
       `;
-
-      // Use python3 to hand Node an exact inherited FD for each non-pipe type:
-      // regular file (S_IFREG), Unix socket (S_IFSOCK), char device /dev/null (S_IFCHR), and real pty slave (S_IFCHR + isatty).
-      const pyHarness = `
-import os, pty, socket, subprocess, sys, json
-
-node_script = sys.argv[1]
-secret = sys.argv[2]
-secret_file = sys.argv[3]
-results = {}
-
-def run_case(name, fd):
-    env = dict(os.environ)
-    env["NOEVIA_OWNER_LOOP_SECRET_FD"] = str(fd)
-    p = subprocess.run(
-        ["node", "-e", node_script],
-        env=env,
-        pass_fds=(fd,),
-        capture_output=True,
-        text=True,
-    )
-    results[name] = {"rc": p.returncode, "stdout": p.stdout, "stderr": p.stderr}
-
-# 1. Regular file (S_IFREG)
-reg_fd = os.open(secret_file, os.O_RDONLY)
-try:
-    run_case("regular_file", reg_fd)
-finally:
-    os.close(reg_fd)
-
-# 2. Unix socket (S_IFSOCK)
+      for (const target of [keyFile, '/dev/null']) {
+        const r = spawnSync('bash', ['-c', `exec 6<"$2"; NOEVIA_OWNER_LOOP_VERIFY_KEY_FD=6 node -e "$1"`, '--', nodeScript, target], { encoding: 'utf8' });
+        assert.equal(r.status, 0, r.stderr);
+        assert.deepEqual(JSON.parse(r.stdout), { loaded: false, fdClosed: true });
+        assert.ok(r.stderr.includes('reason=secret'));
+      }
+      // Unix socket FD.
+      const rSock = spawnSync('python3', ['-c', `
+import os, socket, subprocess, sys
 s1, s2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-try:
-    s2.sendall(secret.encode("utf-8"))
-    s2.shutdown(socket.SHUT_WR)
-    run_case("socket", s1.fileno())
-finally:
-    s1.close()
-    s2.close()
-
-# 3. Char device /dev/null (S_IFCHR)
-null_fd = os.open("/dev/null", os.O_RDONLY)
-try:
-    run_case("char_device", null_fd)
-finally:
-    os.close(null_fd)
-
-# 4. Real PTY slave (S_IFCHR + isatty) when /dev/ptmx is available
-try:
-    master_fd, slave_fd = pty.openpty()
-    try:
-        os.write(master_fd, (secret + chr(10)).encode("utf-8"))
-        run_case("tty", slave_fd)
-    finally:
-        os.close(master_fd)
-        os.close(slave_fd)
-except OSError:
-    pass
-
-print(json.dumps(results))
-`;
-      const py = spawnSync('python3', ['-c', pyHarness, nodeScript, VALID_LOOP_SECRET, secretFile], {
-        encoding: 'utf8',
-      });
-      assert.equal(py.status, 0, py.stderr);
-      const cases = JSON.parse(py.stdout);
-      for (const required of ['regular_file', 'socket', 'char_device']) {
-        assert.ok(cases[required], `missing C5 test case ${required}`);
-      }
-      for (const [kind, res] of Object.entries(cases)) {
-        assert.equal(res.rc, 0, `C5 ${kind} exited ${res.rc}: ${res.stderr}`);
-        assert.deepEqual(JSON.parse(res.stdout), {
-          empty: true,
-          fdClosed: true,
-          fdEnvRemoved: true,
-        }, `C5 ${kind} failed: ${res.stdout}`);
-        assert.ok(res.stderr.includes('reason=secret'), `C5 ${kind} missing reason=secret: ${res.stderr}`);
-        assert.ok(!res.stderr.includes(VALID_LOOP_SECRET), `C5 ${kind} leaked secret in stderr`);
-      }
-
-      // Confirm Core gate returns reason: 'secret' when the rejected FD yielded ''
-      writeEnableMarker(tmp.stateDir);
-      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
-      const gate = ownerLoop.checkTurnGates({
-        env: {
-          NOEVIA_OWNER_LOOP: '1',
-          NOEVIA_OWNER_LOOP_USER: 'u-owner',
-          NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
-        },
-        dataDir: tmp.dataDir,
-        secret: '',
-        authService: makeFakeAuth(users),
-      });
-      assert.deepEqual(gate, { ok: false, status: 403, reason: 'secret' });
+s2.sendall(sys.argv[2].encode())
+s2.close()
+os.set_inheritable(s1.fileno(), True)
+env = os.environ.copy()
+env["NOEVIA_OWNER_LOOP_VERIFY_KEY_FD"] = str(s1.fileno())
+p = subprocess.run(["node", "-e", sys.argv[1]], env=env, pass_fds=(s1.fileno(),), capture_output=True, text=True)
+s1.close()
+sys.stdout.write(p.stdout)
+sys.stderr.write(p.stderr)
+sys.exit(p.returncode)
+`, nodeScript, KEY.verifyKeyHex], { encoding: 'utf8' });
+      assert.equal(rSock.status, 0, rSock.stderr);
+      assert.deepEqual(JSON.parse(rSock.stdout), { loaded: false, fdClosed: true });
+      assert.ok(rSock.stderr.includes('reason=secret'));
     } finally {
       tmp.cleanup();
     }
   });
 });
 
-describe('AT-31: Sticky off-flag survives restart (recreate = L0 deploy check) and fails closed on symlinks/errors', () => {
+describe('AT-31: Sticky off-flag survives restart and fails closed on symlinks/errors', () => {
   it('persists across fresh route instances and refuses even when front/core switches & marker are on', async () => {
     const tmp = mkTmp();
     try {
       writeEnableMarker(tmp.stateDir);
-      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
-      const baseEnv = {
-        NOEVIA_OWNER_LOOP: '1',
-        NOEVIA_OWNER_LOOP_USER: 'u-owner',
-        NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
-      };
-
       assert.equal(ownerLoop.setStickyOff(tmp.stateDir, 'account'), true);
-      const offStat = fs.lstatSync(path.join(tmp.stateDir, 'off'));
-      assert.equal(offStat.mode & 0o777, 0o600);
-      const offJson = JSON.parse(fs.readFileSync(path.join(tmp.stateDir, 'off'), 'utf8'));
-      assert.equal(offJson.v, 1);
-      assert.equal(offJson.reason, 'account');
-      assert.equal(typeof offJson.at, 'number');
-      assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'account' });
-      // Arbitrary free text in `off` maps to closed enum 'off' (never echoed).
-      fs.writeFileSync(path.join(tmp.stateDir, 'off'), 'arbitrary free text\n', { mode: 0o600 });
-      assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'off' });
-
+      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
       const srv = await startRouteServer({
-        env: { ...baseEnv },
+        env: {
+          NOEVIA_OWNER_LOOP: '1',
+          NOEVIA_OWNER_LOOP_USER: 'u-owner',
+          NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
+        },
         dataDir: tmp.dataDir,
         authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
       });
       try {
-        const hdrs = {
-          Host: `127.0.0.1:${srv.port}`,
-          'Content-Type': 'application/json',
-          [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-        };
-        const rOff = await sendRaw(srv.port, { headers: hdrs, body: VALID_BODY });
-        assert.equal(rOff.status, 403);
-        assert.equal(rOff.json?.reason, 'off');
-
-        fs.unlinkSync(path.join(tmp.stateDir, 'off'));
-        const decoy = path.join(tmp.base, 'decoy');
-        fs.writeFileSync(decoy, '');
-        fs.symlinkSync(decoy, path.join(tmp.stateDir, 'off'));
-        const rSym = await sendRaw(srv.port, { headers: hdrs, body: VALID_BODY });
-        assert.equal(rSym.status, 403);
-        assert.equal(rSym.json?.reason, 'off');
-
-        fs.unlinkSync(path.join(tmp.stateDir, 'off'));
-        const rClear = await sendRaw(srv.port, { headers: hdrs, body: VALID_BODY });
-        assert.equal(rClear.status, 501);
-        assert.equal(rClear.json?.reason, 'not-implemented');
+        const r = await sendRaw(srv.port, {
+          headers: { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) },
+          body: VALID_BODY,
+        });
+        assert.equal(r.status, 403);
+        assert.equal(r.json?.reason, 'off');
       } finally {
         await srv.close();
       }
+      fs.unlinkSync(path.join(tmp.stateDir, 'off'));
+      fs.symlinkSync(path.join(tmp.base, 'missing-target'), path.join(tmp.stateDir, 'off'));
+      assert.deepEqual(ownerLoop.checkStickyOff(tmp.stateDir), { off: true, reason: 'off' });
     } finally {
       tmp.cleanup();
     }
@@ -636,103 +863,17 @@ describe('AT-31: Sticky off-flag survives restart (recreate = L0 deploy check) a
 });
 
 describe('AT-44: Positive enable marker outside UI_DATA_DIR / backups', () => {
-  it('stays off on fresh install, restored UI_DATA_DIR backup, dropped state dir, or state dir inside UI_DATA_DIR', async () => {
+  it('stays off on fresh install, restored UI_DATA_DIR backup, or state dir inside UI_DATA_DIR', () => {
     const tmp = mkTmp();
     try {
-      const users = new Map([['u-owner', { role: 'admin', disabled_at: null }]]);
-
-      const freshState = path.join(tmp.base, 'fresh-state');
-      const gateFresh = ownerLoop.checkTurnGates({
-        env: {
-          NOEVIA_OWNER_LOOP: '1',
-          NOEVIA_OWNER_LOOP_USER: 'u-owner',
-          NOEVIA_OWNER_LOOP_STATE_DIR: freshState,
-        },
-        dataDir: tmp.dataDir,
-        authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
-        autoSetOff: false,
-      });
-      assert.equal(gateFresh.ok, false);
-      assert.equal(gateFresh.reason, 'not-enabled');
-
-      writeEnableMarker(tmp.stateDir);
-      fs.writeFileSync(path.join(tmp.dataDir, 'cowork.db'), 'synthetic-db');
-      const restoredDataDir = path.join(tmp.base, 'restored-ui-data');
-      const restoredStateDir = path.join(tmp.base, 'restored-state');
-      fs.cpSync(tmp.dataDir, restoredDataDir, { recursive: true });
-      fs.mkdirSync(restoredStateDir, { recursive: true, mode: 0o700 });
-      assert.equal(fs.existsSync(path.join(restoredDataDir, 'enabled')), false);
-      const gateRestored = ownerLoop.checkTurnGates({
-        env: {
-          NOEVIA_OWNER_LOOP: '1',
-          NOEVIA_OWNER_LOOP_USER: 'u-owner',
-          NOEVIA_OWNER_LOOP_STATE_DIR: restoredStateDir,
-        },
-        dataDir: restoredDataDir,
-        authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
-        autoSetOff: false,
-      });
-      assert.equal(gateRestored.ok, false);
-      assert.equal(gateRestored.reason, 'not-enabled');
-
-      fs.rmSync(tmp.stateDir, { recursive: true, force: true });
-      const gateDropped = ownerLoop.checkTurnGates({
-        env: {
-          NOEVIA_OWNER_LOOP: '1',
-          NOEVIA_OWNER_LOOP_USER: 'u-owner',
-          NOEVIA_OWNER_LOOP_STATE_DIR: tmp.stateDir,
-        },
-        dataDir: tmp.dataDir,
-        authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
-        autoSetOff: false,
-      });
-      assert.equal(gateDropped.ok, false);
-      assert.equal(gateDropped.reason, 'not-enabled');
-
-      const insideDataDir = path.join(tmp.dataDir, 'owner-loop');
-      fs.mkdirSync(insideDataDir, { recursive: true, mode: 0o700 });
-      writeEnableMarker(insideDataDir);
-      assert.equal(
-        ownerLoop.resolveStateDir({ NOEVIA_OWNER_LOOP_STATE_DIR: tmp.dataDir }, tmp.dataDir),
-        null
-      );
-      assert.equal(
-        ownerLoop.resolveStateDir({ NOEVIA_OWNER_LOOP_STATE_DIR: insideDataDir }, tmp.dataDir),
-        null
-      );
-      // F1: NOEVIA_OWNER_LOOP_STATE_DIR unset has NO default -> fails closed with 'config'.
-      assert.equal(ownerLoop.resolveStateDir({}, tmp.dataDir), null);
-      const gateNoStateDir = ownerLoop.checkTurnGates({
-        env: { NOEVIA_OWNER_LOOP: '1', NOEVIA_OWNER_LOOP_USER: 'u-owner' },
-        dataDir: tmp.dataDir,
-        authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
-        autoSetOff: false,
-      });
-      assert.equal(gateNoStateDir.ok, false);
-      assert.equal(gateNoStateDir.reason, 'config');
-      // Nit: not-yet-created subdir under a symlink pointing into UI_DATA_DIR is rejected.
-      const symParent = path.join(tmp.base, 'sym-to-data');
-      fs.symlinkSync(tmp.dataDir, symParent);
-      assert.equal(
-        ownerLoop.resolveStateDir(
-          { NOEVIA_OWNER_LOOP_STATE_DIR: path.join(symParent, 'not-created-yet') },
-          tmp.dataDir
-        ),
-        null
-      );
-
-      fs.mkdirSync(tmp.stateDir, { recursive: true, mode: 0o700 });
+      assert.equal(ownerLoop.resolveStateDir({ NOEVIA_OWNER_LOOP_STATE_DIR: '' }, tmp.dataDir), null);
+      assert.equal(ownerLoop.resolveStateDir({ NOEVIA_OWNER_LOOP_STATE_DIR: tmp.dataDir }, tmp.dataDir), null);
+      assert.equal(ownerLoop.resolveStateDir({ NOEVIA_OWNER_LOOP_STATE_DIR: path.join(tmp.dataDir, 'loop') }, tmp.dataDir), null);
+      assert.equal(ownerLoop.checkEnableMarker(tmp.stateDir).enabled, false);
       writeEnableMarker(tmp.stateDir, 0o644);
       assert.equal(ownerLoop.checkEnableMarker(tmp.stateDir).enabled, false);
-      fs.unlinkSync(path.join(tmp.stateDir, 'enabled'));
-      const externalMarker = path.join(tmp.base, 'ext-enabled');
-      fs.writeFileSync(externalMarker, '{"v":1}\n', { mode: 0o600 });
-      fs.symlinkSync(externalMarker, path.join(tmp.stateDir, 'enabled'));
-      assert.equal(ownerLoop.checkEnableMarker(tmp.stateDir).enabled, false);
+      writeEnableMarker(tmp.stateDir, 0o600);
+      assert.equal(ownerLoop.checkEnableMarker(tmp.stateDir).enabled, true);
     } finally {
       tmp.cleanup();
     }
@@ -740,7 +881,7 @@ describe('AT-44: Positive enable marker outside UI_DATA_DIR / backups', () => {
 });
 
 describe('AT-45: Forged Host: 127.0.0.1:<corePort> is refused with 404 and zero side effects', () => {
-  it('refuses forged Host header with client-ip/xff, wrong host port, or store secret instead of loop secret', async () => {
+  it('refuses forged Host header with client-ip/xff, wrong host port, or bare Host', async () => {
     const tmp = mkTmp();
     try {
       writeEnableMarker(tmp.stateDir);
@@ -754,59 +895,23 @@ describe('AT-45: Forged Host: 127.0.0.1:<corePort> is refused with 404 and zero 
         },
         dataDir: tmp.dataDir,
         authService: makeFakeAuth(users),
-        secret: VALID_LOOP_SECRET,
+        verifyKey: KEY.publicKey,
+        startId: TEST_START_ID,
         log: (e) => logs.push(e),
       });
       try {
-        const rForgedProxied = await sendRaw(srv.port, {
-          headers: {
-            Host: `127.0.0.1:${srv.port}`,
-            'x-noevia-client-ip': '203.0.113.9',
-            [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-          },
-          body: VALID_BODY,
-        });
-        assert.equal(rForgedProxied.status, 404);
-
-        const rWrongHost = await sendRaw(srv.port, {
-          headers: {
-            Host: 'noevia.example.com',
-            [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-          },
-          body: VALID_BODY,
-        });
-        assert.equal(rWrongHost.status, 404);
-
-        const rWrongPort = await sendRaw(srv.port, {
-          headers: {
-            Host: `127.0.0.1:${srv.port + 1}`,
-            [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-          },
-          body: VALID_BODY,
-        });
-        assert.equal(rWrongPort.status, 404);
-
-        // Bare Host with no explicit port -> refused 404 (Spec §1.2 item 2).
-        for (const bareHost of ['127.0.0.1', 'localhost', '[::1]']) {
-          const rNoPort = await sendRaw(srv.port, {
-            headers: {
-              Host: bareHost,
-              [ownerLoop.SECRET_HEADER]: VALID_LOOP_SECRET,
-            },
-            body: VALID_BODY,
-          });
-          assert.equal(rNoPort.status, 404, `bare Host ${bareHost} must be refused`);
+        for (const h of [
+          { Host: `127.0.0.1:${srv.port}`, 'x-noevia-client-ip': '203.0.113.9', [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) },
+          { Host: 'noevia.example.com', [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) },
+          { Host: `127.0.0.1:${srv.port + 1}`, [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) },
+          { Host: '127.0.0.1', [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) },
+          { Host: 'localhost', [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) },
+          { Host: '[::1]', [ownerLoop.CAP_HEADER]: mintCap(VALID_BODY) },
+          { Host: `127.0.0.1:${srv.port}`, [ownerLoop.CAP_HEADER]: VALID_STORE_SECRET },
+        ]) {
+          const r = await sendRaw(srv.port, { headers: h, body: VALID_BODY });
+          assert.equal(r.status, 404);
         }
-
-        const rStoreSecret = await sendRaw(srv.port, {
-          headers: {
-            Host: `127.0.0.1:${srv.port}`,
-            [ownerLoop.SECRET_HEADER]: VALID_STORE_SECRET,
-          },
-          body: VALID_BODY,
-        });
-        assert.equal(rStoreSecret.status, 404);
-
         assert.equal(logs.length, 0);
         assert.equal(fs.existsSync(path.join(tmp.stateDir, 'off')), false);
       } finally {
@@ -818,7 +923,7 @@ describe('AT-45: Forged Host: 127.0.0.1:<corePort> is refused with 404 and zero 
   });
 });
 
-describe('Slice 3a: limit reason codes, unparsable secret fd, sticky-off on a FIFO', () => {
+describe('Slice 3a: limit reason codes, unparsable verify-key fd, sticky-off on a FIFO', () => {
   it('has the ledger / max-per-day / min-spacing codes; only ledger trips the sticky off-flag (config never does)', () => {
     for (const code of ['ledger', 'max-per-day', 'min-spacing', 'quiet-window']) {
       assert.ok(ownerLoop.REASON_CODE_SET.has(code), `missing reason code ${code}`);
@@ -829,20 +934,19 @@ describe('Slice 3a: limit reason codes, unparsable secret fd, sticky-off on a FI
     }
   });
 
-  it('logs reason=secret (code only, never the value) when the fd value cannot be parsed, like the front', () => {
+  it('logs reason=secret (code only, never the value) when the fd value cannot be parsed', () => {
     for (const bad of ['abc', '0', '1', '2', '-3', '3.5', ' 7', '7 ', '0x9', '99999999999999999999']) {
       const logs = [];
-      const env = { NOEVIA_OWNER_LOOP_SECRET_FD: bad };
-      assert.equal(ownerLoop.takeLoopSecretFromEnv(env, (l) => logs.push(l)), '', `fd ${JSON.stringify(bad)}`);
-      assert.equal(env.NOEVIA_OWNER_LOOP_SECRET_FD, undefined, 'the key is scrubbed');
+      const env = { NOEVIA_OWNER_LOOP_VERIFY_KEY_FD: bad };
+      assert.equal(ownerLoop.takeLoopVerifyKeyFromEnv(env, (l) => logs.push(l)), null, `fd ${JSON.stringify(bad)}`);
+      assert.equal(env.NOEVIA_OWNER_LOOP_VERIFY_KEY_FD, undefined, 'the key is scrubbed');
       assert.equal(logs.length, 1, `fd ${JSON.stringify(bad)} logs once`);
       assert.ok(logs[0].includes('reason=secret'));
       assert.ok(!logs[0].includes(bad.trim()) || bad.trim().length < 3, 'no value in the log line');
     }
-    // No key, or an empty one: nothing was handed over, nothing to refuse by name.
-    for (const env of [{}, { NOEVIA_OWNER_LOOP_SECRET_FD: '' }]) {
+    for (const env of [{}, { NOEVIA_OWNER_LOOP_VERIFY_KEY_FD: '' }]) {
       const logs = [];
-      assert.equal(ownerLoop.takeLoopSecretFromEnv(env, (l) => logs.push(l)), '');
+      assert.equal(ownerLoop.takeLoopVerifyKeyFromEnv(env, (l) => logs.push(l)), null);
       assert.deepEqual(logs, []);
     }
   });

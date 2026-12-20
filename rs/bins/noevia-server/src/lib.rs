@@ -648,8 +648,8 @@ pub const FEATURES: &[&str] = &[
     "project-store",
     // sbstndalton/noevia#4174: front reads NOEVIA_PROJECT_STORE_TOKEN_FD (and closes it at boot).
     "store-token-fd",
-    // Owner-account loop Slice 1: front reads NOEVIA_OWNER_LOOP_SECRET_FD (and closes it at boot).
-    "owner-loop-secret-fd",
+    // Owner-account loop Option (c) C1: front reads Ed25519 signing seed from NOEVIA_OWNER_LOOP_SIGNING_KEY_FD.
+    "owner-loop-cap-ed25519-v1",
     "rust-research",
     // Rust port track R4: POST /v1/retrieval/search on the store listener (native_retrieval.rs).
     "rust-retrieval-v1",
