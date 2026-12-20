@@ -30,7 +30,7 @@ render() {  # render <name-or-id> <format>
   f=${f//'{{with index .Config.Labels "com.docker.compose.project"}}{{.}}{{end}}'/$(rd "$n" Project)}
   f=${f//'{{index .Config.Labels "com.docker.compose.project"}}'/$(rd "$n" Project)}
   f=${f//'{{with index .Config "StopTimeout"}}{{.}}{{else}}-{{end}}'/$(rd "$n" StopTimeout -)}
-  f=${f//'{{.Name}}'//$n}; f=${f//'{{.Id}}'/$(rd "$n" Id "id-$n")}; f=${f//'{{.Image}}'/$(rd "$n" Image)}
+  f=${f//'{{.Names}}'/"$n"}; f=${f//'{{.Name}}'//$n}; f=${f//'{{.Id}}'/$(rd "$n" Id "id-$n")}; f=${f//'{{.Image}}'/$(rd "$n" Image)}
   f=${f//'{{.Config.Image}}'/$(rd "$n" ConfigImage)}
   f=${f//'{{.Config.User}}'/$(rd "$n" User "10001:10001")}
   f=${f//'{{range .HostConfig.CapDrop}}{{.}} {{end}}'/$(rd "$n" CapDrop "ALL ")}
@@ -39,7 +39,7 @@ render() {  # render <name-or-id> <format>
   f=${f//'{{range .Config.Cmd}}{{.}} {{end}}'/$(rd "$n" Cmd "")}
   f=${f//'{{.State.StartedAt}}'/$(rd "$n" Started 2026-01-01T00:00:00Z)}
   f=${f//'{{.State.FinishedAt}}'/$(rd "$n" Finished 0001-01-01T00:00:00Z)}
-  f=${f//'{{.State.Status}}'/$(rd "$n" Status running)}
+  f=${f//'{{.State.Status}}'/$(rd "$n" Status running)}; f=${f//'{{.State}}'/$(rd "$n" Status running)}
   f=${f//'{{.State.Health.Status}}'/$(rd "$n" Health healthy)}; f=${f//'{{.RestartCount}}'/$(rd "$n" RC 0)}
   f=${f//'{{.State.ExitCode}}'/0}; f=${f//'{{.State.Running}}'/true}
   printf '%s

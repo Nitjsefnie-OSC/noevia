@@ -328,7 +328,7 @@ rbw "$B"
 check "the resume finishes the override edit and reports the dropped switch" '[ $rc = 0 ] && grep -q "override edit finished" <<<"$out" && ! grep -q NOEVIA_CODE_EXECUTOR "$C/docker-compose.override.yml" && grep -qF "dropped_switches=[NOEVIA_CODE_EXECUTOR ]" <<<"$out"'
 fi
 rbw "$B"
-check "after a finished rollback a third run is refused (nothing to resume)" '[ $rc != 0 ] && grep -q live_env_not_release <<<"$out"'
+check "#3415: after a finished rollback a third run verifies already_rolled_back=yes without rewriting" '[ $rc = 0 ] && grep -q "^rollback=verified already_rolled_back=yes" <<<"$out" && ! grep -q "^files committed" <<<"$out"'
 cutover r11; touch "$FAKE/up_fail"; rbw "$B"; echo QA_HAND_EDIT=1 >>"$A/config/.env"; rbw "$B"
 check "no resume over files changed after the interrupted run" '[ $rc != 0 ] && grep -q committed_env_changed_since_the_interrupted_run <<<"$out"'
 cutover r12; rm "$A/tools/preflight.bak.before-${V:0:7}/diary-models-check.sh"; envh=$(h "$A/config/.env"); rbw "$B"
@@ -351,8 +351,8 @@ cutover r17; echo 'NOEVIA_QA_CORE_ONLY ^1$ core' >>"$K/web-switches.txt"; later 
 printf 'const q = "NOEVIA_QA_CORE_ONLY";\n' >>"$A/releases/$OV/rs/bins/noevia-server/src/config.rs"; printf "// process.env.NOEVIA_QA_CORE_ONLY\n/**\n * env.NOEVIA_QA_CORE_ONLY\n */\n" >"$Q/rust-qa.cjs"
 printf "process.env.NOEVIA_QA_CORE_ONLY\n" >"$Q/rust-qa.test.cjs"; printf "process.env.NOEVIA_QA_CORE_ONLY\n" >"$Q/test/helper.cjs"; rbw "$B"
 check "#2686: Core comments, a .test.cjs and a test/ helper do not count, and the front reading a Core-only key does not either" '[ $rc != 0 ] && grep -qF "target_cannot_run_switches=[NOEVIA_QA_CORE_ONLY ]" <<<"$out"'
-cutover r8; ( exec 9>>"$F/.switch.lock"; flock 9; bash "$K/rollback-web.sh" "$B" >"$S/locked.out" 2>&1 ); out=$(cat "$S/locked.out")
-check "rollback-web.sh waits for no flip: it refuses while a flip holds the lock" 'grep -q rollback_error=locked_by_a_flip <<<"$out"'
+cutover r8; ( exec 9>>"$F/.switch.lock"; flock 9; DRY=1 bash "$K/rollback-web.sh" "$B" >"$S/locked.out" 2>&1 ); out=$(cat "$S/locked.out")
+check "#3415: DRY=1 rollback-web.sh refuses at once while a flip holds the lock" 'grep -q rollback_error=locked_by_a_flip <<<"$out"'
 cutover r9; rm -rf "$A/releases/$OV/rs"; rbw "$B"
 check "an unreadable target tree is refused" '[ $rc != 0 ] && grep -q target_tree_unreadable <<<"$out"'
 
@@ -1875,6 +1875,7 @@ if [ "\${1:-}" = exec ]; then
   exec -a "$TAG_RB" /bin/sleep 120
 fi
 if [ "\${1:-}" = inspect ] && [ -f "$S/hang_inspect" ]; then
+  rm -f "$S/hang_inspect"
   exec -a "$TAG_RB" /bin/sleep 120
 fi
 exec "$here/fake/docker" "\$@"
@@ -2012,6 +2013,256 @@ dg=$(sed -n 's/.*CONFIRM_DRY=\([0-9a-f]\{12\}\).*/\1/p' <<<"$out")
 tick 61; run env CONFIRM_DRY="$dg" bash "$K/switch.sh" NOEVIA_RUST_RETRIEVAL shadow -
 check "#4317 Phase 2: switch.sh refuses silent fallback to reduced-root without WEB_HARDENING_MODE=reduced-root" \
   '[ $rc != 0 ] && grep -q "reason=web_running_as_root" <<<"$out"'
+
+
+# ==============================================================================
+# #3415: PB24 rollback-web.sh patches 16-18 (leftover <12hex>_web cleanup,
+# allow-list reconcile/verify on every exit + already_rolled_back fast path,
+# cutover-added release-key override removal, .switch.lock wait, $W/ovr stale)
+# ==============================================================================
+
+# Helper: configure a fake FW_HOOK and FW_LIST_FILE on the current fixture $K/$S.
+setup_fw_3415() {
+  FW_LIST_3415=$S/fw.list
+  FW_HOOK_3415=$S/fw-hook.sh
+  printf "%s\n%s\n" "-N NOEVIA_MS02_WEB" "-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT" >"$FW_LIST_3415"  # host-hygiene: allow private-ipv4 -- fake docker default fixture IP
+  cat >"$FW_HOOK_3415" <<FWSH
+#!/bin/bash
+if [ "\${1:-}" = allow-web ]; then
+  printf "%s\n%s\n" "-N NOEVIA_MS02_WEB" "-A NOEVIA_MS02_WEB -s 10.0.0.2/32 -j ACCEPT" >"$FW_LIST_3415"  # host-hygiene: allow private-ipv4 -- fake docker default fixture IP
+  exit 0
+fi
+exit 1
+FWSH
+  chmod +x "$FW_HOOK_3415"
+  printf "FW_HOOK=%s\nFW_LIST_FILE=%s\n" "$FW_HOOK_3415" "$FW_LIST_3415" >>"$K/kit.conf"
+}
+
+# Helper: create an unstarted recreate leftover <12hex>_cowork-web-1.
+mk_leftover_3415() {
+  LO=0123456789ab_cowork-web-1
+  mkdir -p "$FAKE/c/$LO"
+  echo cowork >"$FAKE/c/$LO/Project"
+  echo web >"$FAKE/c/$LO/Service"
+  echo "${1:-created}" >"$FAKE/c/$LO/Status"
+  echo "${2:-0001-01-01T00:00:00Z}" >"$FAKE/c/$LO/Started"
+  echo "id-leftover" >"$FAKE/c/$LO/Id"
+  echo "$OID" >"$FAKE/c/$LO/Image"
+}
+
+# (1a) Leftover unstarted <12hex>_web: DRY reports would remove; real run removes it and verifies.
+cutover p3415_lo_basic; setup_fw_3415; mk_leftover_3415
+run env DRY=1 bash "$K/rollback-web.sh" "$B"
+check "#3415 patch18: DRY reports unstarted <12hex>_web leftover without removing it" \
+  '[ $rc = 0 ] && grep -q "DRY: would remove the unstarted recreate leftover 0123456789ab_cowork-web-1" <<<"$out" && [ -d "$FAKE/c/$LO" ]'
+rbw "$B"
+check "#3415 patch18: unstarted <12hex>_web leftover is removed before rollback verifies" \
+  '[ $rc = 0 ] && grep -q "removed_unstarted_recreate_leftover=0123456789ab_cowork-web-1 try=1" <<<"$out" && grep -q "^rollback=verified " <<<"$out" && [ ! -d "$FAKE/c/$LO" ]'
+
+# (1b) Leftover disappears with "No such object" (s9) during Id inspect: treated as gone, set -e safe.
+cutover p3415_lo_s9; setup_fw_3415; mk_leftover_3415
+LBIN=$S/lbin_s9; mkdir -p "$LBIN"
+cat >"$LBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = inspect ] && [[ "\$*" == *"{{.Id}}"* ]] && [[ "\${@: -1}" =~ ^[0-9a-f]{12}_ ]]; then
+  rm -rf "$FAKE/c/\${@: -1}"
+  echo "Error: No such object: \${@: -1}" >&2
+  exit 1
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$LBIN/docker"
+run env PATH="$LBIN:$PATH" bash "$K/rollback-web.sh" "$B"
+check "#3415 patch18 (s9): leftover gone with No such object is treated as gone and rollback verifies" \
+  '[ $rc = 0 ] && grep -q "leftover_already_gone=0123456789ab_cowork-web-1" <<<"$out" && grep -q "^rollback=verified " <<<"$out" && [ ! -d "$FAKE/c/$LO" ]'
+
+# (1c) Leftover disappears with "No such container" during StartedAt inspect: treated as gone, set -e safe.
+cutover p3415_lo_s9b; setup_fw_3415; mk_leftover_3415
+LBIN=$S/lbin_s9b; mkdir -p "$LBIN"
+cat >"$LBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = inspect ] && [[ "\$*" == *"{{.State.StartedAt}}"* ]] && [[ "\${@: -1}" =~ ^[0-9a-f]{12}_ ]]; then
+  rm -rf "$FAKE/c/\${@: -1}"
+  echo "Error: No such container: \${@: -1}" >&2
+  exit 1
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$LBIN/docker"
+run env PATH="$LBIN:$PATH" bash "$K/rollback-web.sh" "$B"
+check "#3415 patch18: leftover gone with No such container on StartedAt inspect is treated as gone" \
+  '[ $rc = 0 ] && grep -q "leftover_already_gone=0123456789ab_cowork-web-1" <<<"$out" && grep -q "^rollback=verified " <<<"$out"'
+
+# (1d) Two transient docker inspect errors on {{.Id}} retried, removed on try=3 (s10).
+cutover p3415_lo_s10; setup_fw_3415; mk_leftover_3415
+LBIN=$S/lbin_s10; mkdir -p "$LBIN"
+cat >"$LBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = inspect ] && [[ "\$*" == *"{{.Id}}"* ]] && [[ "\${@: -1}" =~ ^[0-9a-f]{12}_ ]]; then
+  n=\$(cat "$S/tr.n" 2>/dev/null || echo 0)
+  if [ "\$n" -lt 2 ]; then
+    echo \$((n+1)) >"$S/tr.n"
+    echo "Cannot connect to the Docker daemon" >&2
+    exit 1
+  fi
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$LBIN/docker"
+run env PATH="$LBIN:$PATH" bash "$K/rollback-web.sh" "$B"
+check "#3415 patch18 (s10): two transient docker inspect errors retried, leftover removed on try=3" \
+  '[ $rc = 0 ] && grep -q "removed_unstarted_recreate_leftover=0123456789ab_cowork-web-1 try=3" <<<"$out" && grep -q "^rollback=verified " <<<"$out" && [ ! -d "$FAKE/c/$LO" ]'
+
+# (1e) Transient StartedAt inspect error retried cleanly and leftover removed.
+cutover p3415_lo_sa_tr; setup_fw_3415; mk_leftover_3415
+LBIN=$S/lbin_satr; mkdir -p "$LBIN"
+cat >"$LBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = inspect ] && [[ "\$*" == *"{{.State.StartedAt}}"* ]] && [[ "\${@: -1}" =~ ^[0-9a-f]{12}_ ]]; then
+  n=\$(cat "$S/satr.n" 2>/dev/null || echo 0)
+  if [ "\$n" -lt 1 ]; then
+    echo \$((n+1)) >"$S/satr.n"
+    echo "temporary daemon timeout" >&2
+    exit 1
+  fi
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$LBIN/docker"
+run env PATH="$LBIN:$PATH" bash "$K/rollback-web.sh" "$B"
+check "#3415 patch18: transient StartedAt inspect error is retried and leftover removed" \
+  '[ $rc = 0 ] && grep -q "removed_unstarted_recreate_leftover=0123456789ab_cowork-web-1" <<<"$out" && grep -q "^rollback=verified " <<<"$out" && [ ! -d "$FAKE/c/$LO" ]'
+
+# (1f) Persistent docker rm failure exhausts 6 tries and fails closed with leftover_remove_failed.
+cutover p3415_lo_rmfail; setup_fw_3415; mk_leftover_3415
+LBIN=$S/lbin_rmfail; mkdir -p "$LBIN"
+cat >"$LBIN/docker" <<SHIM
+#!/bin/bash
+if [ "\${1:-}" = rm ] && [[ "\${@: -1}" =~ ^[0-9a-f]{12}_ ]]; then
+  echo "\$(( \$(cat "$S/rm.n" 2>/dev/null || echo 0) + 1 ))" >"$S/rm.n"
+  echo "rm busy" >&2
+  exit 1
+fi
+exec "$here/fake/docker" "\$@"
+SHIM
+chmod +x "$LBIN/docker"
+run env PATH="$LBIN:$PATH" bash "$K/rollback-web.sh" "$B"
+check "#3415 patch18: persistent docker rm failure retries 6 times and fails closed" \
+  '[ $rc != 0 ] && [ "$(cat "$S/rm.n")" = 6 ] && grep -q "rollback_error=leftover_remove_failed:0123456789ab_cowork-web-1" <<<"$out"'
+
+# (1g) Unexpected extra container (wrong name / running / non-zero StartedAt) is refused.
+cutover p3415_lo_bad1; setup_fw_3415; mk_leftover_3415 running
+rbw "$B"
+check "#3415 patch18: extra web container in running state is refused" \
+  '[ $rc != 0 ] && grep -q "rollback_error=web_service_unexpected_container:0123456789ab_cowork-web-1:running" <<<"$out"'
+
+cutover p3415_lo_bad2; setup_fw_3415; mk_leftover_3415 created 2026-01-01T00:00:01Z
+rbw "$B"
+check "#3415 patch18: extra <12hex>_web container with non-zero StartedAt is refused" \
+  '[ $rc != 0 ] && grep -q "rollback_error=web_service_unexpected_container:0123456789ab_cowork-web-1:created" <<<"$out"'
+
+# (1h) Extra container appearing after up.sh fails with web_service_not_only_the_named_web.
+cutover p3415_lo_postup; setup_fw_3415
+cat >"$FAKE/on_up" <<ONUP
+mkdir -p "$FAKE/c/extra-web-2"
+echo cowork >"$FAKE/c/extra-web-2/Project"
+echo web >"$FAKE/c/extra-web-2/Service"
+echo running >"$FAKE/c/extra-web-2/Status"
+ONUP
+rbw "$B"
+check "#3415 patch18: extra web container present after up.sh fails closed" \
+  '[ $rc != 0 ] && grep -q "rollback_error=web_service_not_only_the_named_web" <<<"$out"'
+
+# (2a) Allow-list reconcile on standalone rollback success; missing hook keeps marker and exits non-zero.
+cutover p3415_fw_ok; setup_fw_3415
+printf "%s\n" "-N NOEVIA_MS02_WEB" >"$FW_LIST_3415"
+rbw "$B"
+check "#3415 patch17: empty allow-list is reconciled before rollback=verified and marker removed" \
+  '[ $rc = 0 ] && grep -q "allow_list=reconciled rules=1" <<<"$out" && grep -q "^rollback=verified " <<<"$out" && [ ! -e "$F/rollback-web-${V:0:7}.committed" ] && [ "$(grep -c "^-A " "$FW_LIST_3415")" = 1 ]'
+
+cutover p3415_fw_miss; setup_fw_3415
+printf "%s\n" "-N NOEVIA_MS02_WEB" >"$FW_LIST_3415"
+mv "$FW_HOOK_3415" "$FW_HOOK_3415.off"
+rbw "$B"
+check "#3415 patch17: missing FW_HOOK with empty allow-list exits non-zero and keeps marker" \
+  '[ $rc != 0 ] && grep -q "allow_list=NOT_RECONCILED" <<<"$out" && grep -q "rollback_error=allow_list_not_reconciled" <<<"$out" && [ -e "$F/rollback-web-${V:0:7}.committed" ] && ! grep -q "^rollback=verified " <<<"$out"'
+
+# (2b) Wait on .switch.lock + already_rolled_back fast path + allow-list reconcile/verify (s8).
+cutover p3415_s8; setup_fw_3415
+rbw "$B"
+check "#3415 s8 setup: initial rollback succeeds" '[ $rc = 0 ] && grep -q "^rollback=verified image=" <<<"$out"'
+h_s8=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+( exec 9>>"$F/.switch.lock"; flock 9; /bin/sleep 2 ) & hpid=$!
+/bin/sleep 0.3
+t0_s8=$(/usr/bin/date +%s)
+rbw "$B"
+el_s8=$(( $(/usr/bin/date +%s) - t0_s8 ))
+wait "$hpid" 2>/dev/null || true
+check "#3415 s8: standalone rollback waits for .switch.lock, finds already_rolled_back=yes, exits 0 without rewriting" \
+  '[ $rc = 0 ] && [ "$el_s8" -ge 1 ] && grep -q "^rollback=verified already_rolled_back=yes " <<<"$out" && ! grep -q "^files committed" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$h_s8" ]'
+
+# Already-rolled-back fast path reconciles wrong allow-list and fails on missing hook.
+printf "%s\n" "-N NOEVIA_MS02_WEB" >"$FW_LIST_3415"
+rbw "$B"
+check "#3415 s8: already_rolled_back fast path reconciles empty allow-list (exit 0)" \
+  '[ $rc = 0 ] && grep -q "allow_list=reconciled rules=1" <<<"$out" && grep -q "^rollback=verified already_rolled_back=yes " <<<"$out" && [ "$(grep -c "^-A " "$FW_LIST_3415")" = 1 ]'
+
+printf "%s\n" "-N NOEVIA_MS02_WEB" >"$FW_LIST_3415"
+mv "$FW_HOOK_3415" "$FW_HOOK_3415.off"
+rbw "$B"
+mv "$FW_HOOK_3415.off" "$FW_HOOK_3415"
+check "#3415 s8: already_rolled_back fast path with missing FW_HOOK fails with NOT_RECONCILED (exit 1)" \
+  '[ $rc = 1 ] && grep -q "NOT_RECONCILED" <<<"$out" && grep -q "rollback_error=allow_list_not_reconciled" <<<"$out" && ! grep -q "^rollback=verified " <<<"$out"'
+
+# (2c) Already-rolled-back fast path also works on #3586 sealed backup format (env_hash).
+cutover_new p3415_arb_envhash; setup_fw_3415
+rbw "$B"
+check "#3415/#3586 setup: sealed backup initial rollback succeeds" '[ $rc = 0 ] && grep -q "^rollback=verified image=" <<<"$out"'
+rbw "$B"
+check "#3415/#3586: already_rolled_back fast path works with env_hash backup format" \
+  '[ $rc = 0 ] && grep -qx backup_format=env_hash <<<"$out" && grep -q "^rollback=verified already_rolled_back=yes " <<<"$out"'
+
+# (3) Release keys (RELEASE_KEYS minus COWORK_VERSION) returning to absent drop cutover-added web override lines,
+# keep backup override lines, are NOT reported as stale, and keep $W/ovr stale warnings for unrelated keys.
+cutover p3415_relo; setup_fw_3415
+printf "RELEASE_KEYS=COWORK_VERSION,NOEVIA_RUST_MCP_CALLS,NOEVIA_RUST_DRIVE_TOOLS\n" >>"$K/kit.conf"
+# Pre-cutover override already had NOEVIA_RUST_DRIVE_TOOLS, did NOT have NOEVIA_RUST_MCP_CALLS.
+awk '{print} /NOEVIA_RUST_STATS:/{print "      NOEVIA_RUST_DRIVE_TOOLS: ${NOEVIA_RUST_DRIVE_TOOLS:-}"}' "$C/docker-compose.override.yml" >"$B/override.yml"
+(cd "$B" && sha256sum .env key-before.sha256 override.yml >SHA256SUMS)
+# Cutover added both keys to .env and both override lines to live override, plus an unrelated override-only stale key.
+printf "NOEVIA_RUST_MCP_CALLS=1\nNOEVIA_RUST_DRIVE_TOOLS=1\n" >>"$A/config/.env"
+cp "$B/override.yml" "$C/docker-compose.override.yml"
+awk '{print} /NOEVIA_RUST_STATS:/{print "      NOEVIA_RUST_MCP_CALLS: ${NOEVIA_RUST_MCP_CALLS:-}"; print "      NOEVIA_RUST_CODE_RELAY: ${NOEVIA_RUST_CODE_RELAY:-}"}' "$C/docker-compose.override.yml" >"$C/o" && mv "$C/o" "$C/docker-compose.override.yml"
+up web
+# DRY checks exact key count and override removal count without changing files.
+h_relo=$(h "$A/config/.env" "$C/docker-compose.override.yml")
+run env DRY=1 bash "$K/rollback-web.sh" "$B"
+check "#3415 relo: DRY drops only cutover-added release override line, warns on remaining stale line in W/ovr" \
+  '[ $rc = 0 ] && grep -q "rollback_removes_release_override_lines=\[NOEVIA_RUST_MCP_CALLS \]" <<<"$out" && grep -q "override lines removed: 1;" <<<"$out" && grep -q "stale_override_lines=\[NOEVIA_RUST_DRIVE_TOOLS NOEVIA_RUST_CODE_RELAY \]" <<<"$out" && ! grep -q "stale_override_lines=.*NOEVIA_RUST_MCP_CALLS" <<<"$out" && [ "$(h "$A/config/.env" "$C/docker-compose.override.yml")" = "$h_relo" ]'
+rbw "$B"
+check "#3415 relo: rollback removes cutover-added override line and keeps backup override line" \
+  '[ $rc = 0 ] && grep -q "^rollback=verified " <<<"$out" && ! grep -q "NOEVIA_RUST_MCP_CALLS" "$C/docker-compose.override.yml" && grep -q "NOEVIA_RUST_DRIVE_TOOLS:" "$C/docker-compose.override.yml" && cmp -s "$A/config/.env" "$B/.env"'
+
+# (3b) Without $B/override.yml, rollback fails safe and does NOT strip a release key override line.
+cutover p3415_relo_nobovr; setup_fw_3415
+printf "RELEASE_KEYS=COWORK_VERSION,NOEVIA_RUST_MCP_CALLS\n" >>"$K/kit.conf"
+later NOEVIA_RUST_MCP_CALLS 1 web
+run env DRY=1 bash "$K/rollback-web.sh" "$B"
+check "#3415 relo: without backup override.yml, release override line is kept and reported as stale" \
+  '[ $rc = 0 ] && ! grep -q "rollback_removes_release_override_lines" <<<"$out" && grep -q "override lines removed: 0;" <<<"$out" && grep -q "stale_override_lines=\[NOEVIA_RUST_MCP_CALLS \]" <<<"$out"'
+
+# (3c) already_rolled_back fast path does NOT skip when a cutover-added release-key override line is still present.
+cutover p3415_arb_ovr; setup_fw_3415
+printf "RELEASE_KEYS=COWORK_VERSION,NOEVIA_RUST_MCP_CALLS\n" >>"$K/kit.conf"
+cp "$C/docker-compose.override.yml" "$B/override.yml"
+(cd "$B" && sha256sum .env key-before.sha256 override.yml >SHA256SUMS)
+# Simulate rolled-back .env/current/container, except the cutover-added override line was left behind.
+sed -i "s/^COWORK_VERSION=.*/COWORK_VERSION=$OV/" "$A/config/.env"
+awk '{print} /NOEVIA_RUST_STATS:/{print "      NOEVIA_RUST_MCP_CALLS: ${NOEVIA_RUST_MCP_CALLS:-}"}' "$C/docker-compose.override.yml" >"$C/o" && mv "$C/o" "$C/docker-compose.override.yml"
+up web; ln -sfn "$A/releases/$OV" "$A/current"
+rbw "$B"
+check "#3415 arb: cutover-added release override line still present prevents already_rolled_back skip" \
+  '[ $rc != 0 ] && grep -q "live_env_not_release_" <<<"$out" && ! grep -q "already_rolled_back=yes" <<<"$out"'
 
 echo "release-kit web: $passes passed, $fails failed"
 [ "$fails" = 0 ]
