@@ -43,7 +43,7 @@ export function SecretRow({ label, value }: { label: string; value: string }) {
       <span className="text-xs text-fg-muted">{label}</span>
       <Textarea readOnly rows={1} value={value} aria-label={label} spellCheck={false} autoComplete="off" onFocus={(e) => e.currentTarget.select()} className="min-h-0 min-w-0 break-all font-mono text-sm" />
       <span className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" aria-label={t('account.devices.copyLabel', { label })} onClick={() => void copy()}>{state === 'done' ? <Check className="text-success" /> : <Copy />}{state === 'done' ? t('common.copied') : t('common.copy')}</Button>
+        <Button size="sm" variant="outline" data-secret-copy="" aria-label={t('account.devices.copyLabel', { label })} onClick={() => void copy()}>{state === 'done' ? <Check className="text-success" /> : <Copy />}{state === 'done' ? t('common.copied') : t('common.copy')}</Button>
         {state === 'failed' && <span role="alert" className="text-xs text-danger">{t('account.devices.copyFailed')}</span>}
       </span>
     </div>
