@@ -446,8 +446,8 @@ pub struct Service {
     held: Arc<dyn Fn() -> usize + Send + Sync>,
     cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
     lock: Option<PathBuf>,
-    /// A task that was still waiting for a model when the last process ended: it is run again by `resume_waiting`.
-    resume: Mutex<Option<(String, String)>>,
+    /// Fresh tasks that were still waiting for a model when the last process ended, in FIFO order: run sequentially by `resume_waiting` (#3901).
+    resume: Mutex<Vec<(String, String)>>,
     #[cfg(test)]
     fail_take_steers: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -900,7 +900,7 @@ impl Service {
         let handoff_ok = handoff.as_ref().is_none_or(Result::is_ok);
         let probe = lock.as_deref().map(|path| open_lock(path, Duration::ZERO));
         let free = handoff_ok && probe.as_ref().is_none_or(Result::is_ok);
-        let mut resume = None;
+        let mut resume = Vec::new();
         if free {
             match store.recover_resuming(now) {
                 Ok((n, kept)) => {
@@ -2249,30 +2249,67 @@ impl Service {
         }
     }
 
-    /// Runs again the task that was queued, not started, when the last process ended (see
-    /// `Store::recover_resuming`). Call once, from inside the runtime, after `new`.
+    /// Runs again the fresh tasks that were queued, not started, when the last process ended
+    /// (see `Store::recover_resuming`), sequentially in FIFO order so each respects the
+    /// single-active-run lock (#3901). Call once, from inside the runtime, after `new`.
     pub fn resume_waiting(self: &Arc<Self>) {
-        let kept = self.resume.lock().ok().and_then(|mut r| r.take());
-        if let Some((user, run)) = kept {
-            // R8-1 defense-in-depth: never resume a `rhythm_tick` run across a restart.
+        let kept = self
+            .resume
+            .lock()
+            .map(|mut r| std::mem::take(&mut *r))
+            .unwrap_or_default();
+        if kept.is_empty() {
+            return;
+        }
+        // R8-1 defense-in-depth: cancel any `rhythm_tick` runs immediately so they never resume
+        // or sit behind an earlier waiting run.
+        let mut queue = Vec::with_capacity(kept.len());
+        for (user, run) in kept {
             if self.is_tick_run(&user, &run) {
                 let now = crate::identity::now_ms();
                 let _ = self
                     .store
                     .finish(&user, &run, "cancelled", Some("restart"), now);
-                return;
+                continue;
             }
-            eprintln!("[agents] queued run {run} resumes after the restart");
-            self.audit(
-                &user,
-                Some(&run),
-                "system",
-                "run.resume",
-                "ok",
-                Some("restart"),
-            );
-            self.spawn_with(user, run, None);
+            queue.push((user, run));
         }
+        if queue.is_empty() {
+            return;
+        }
+        let svc = Arc::clone(self);
+        crate::egress::spawn_in_context(async move {
+            for (user, run) in queue {
+                let still_queued = svc
+                    .store
+                    .run(&user, &run)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.state == "queued");
+                if !still_queued {
+                    continue;
+                }
+                // Defense-in-depth: re-check tick guard immediately before spawning.
+                if svc.is_tick_run(&user, &run) {
+                    let now = crate::identity::now_ms();
+                    let _ = svc
+                        .store
+                        .finish(&user, &run, "cancelled", Some("restart"), now);
+                    continue;
+                }
+                eprintln!("[agents] queued run {run} resumes after the restart");
+                svc.audit(
+                    &user,
+                    Some(&run),
+                    "system",
+                    "run.resume",
+                    "ok",
+                    Some("restart"),
+                );
+                let handle = svc.spawn_with_handle(user, run, None);
+                let _ = handle.await;
+            }
+        });
     }
 
     /// A chat turn (or a Diary exchange) arrived: a run in flight steps aside now.
@@ -2515,6 +2552,15 @@ impl Service {
     }
 
     fn spawn_with(self: &Arc<Self>, user: String, run: String, lock: Option<std::fs::File>) {
+        drop(self.spawn_with_handle(user, run, lock));
+    }
+
+    fn spawn_with_handle(
+        self: &Arc<Self>,
+        user: String,
+        run: String,
+        lock: Option<std::fs::File>,
+    ) -> tokio::task::JoinHandle<()> {
         let (tx, rx) = watch::channel(false);
         if let Ok(mut c) = self.cancels.lock() {
             c.insert(run.clone(), tx);
@@ -2601,11 +2647,12 @@ impl Service {
             if let Ok(mut c) = svc.cancels.lock() {
                 c.remove(&run);
             }
+            drop(lock);
         };
         if let Some(src) = src_opt {
-            crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut);
+            crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut)
         } else {
-            crate::egress::spawn_in_context(fut);
+            crate::egress::spawn_in_context(fut)
         }
     }
 
