@@ -114,25 +114,27 @@ fn parity_reference_script_equals_live_script_except_stop_deadline_4250() {
     );
 }
 
+type ProfileCase<'a> = (&'a str, bool, &'a [(&'a str, &'a str)]);
+
 /// Behavioural parity: compares `web_supervisor::profile::{worktree_helper_configured, profile_gate}`
 /// directly against the frozen shell reference `tests/parity/web-supervisor.sh` across unset,
 /// partially set, fully set, and invalid worktree helper configurations, every `code_mode_detect`
 /// branch, and both unprivileged and reduced-root profiles.
 #[test]
-fn profile_gate_and_worktree_helper_match_reference_shell_script() {
+fn profile_gate_and_worktree_helper_match_reference_shell_script() -> Result<(), String> {
     if !have("bash") {
         assert!(
             std::env::var_os("CI").is_none(),
             "the profile parity test needs bash on PATH"
         );
         eprintln!("skip - the profile parity test needs bash on PATH");
-        return;
+        return Ok(());
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parity/web-supervisor.sh");
     let sock = "/run/noevia-worktree-helper/helper.sock";
     let tok = "/run/noevia-worktree-helper/helper.token";
 
-    let cases: &[(&str, bool, &[(&str, &str)])] = &[
+    let cases: &[ProfileCase<'_>] = &[
         // Helper unset, empty, whitespace-only.
         ("unset-unpriv", false, &[]),
         ("unset-root", true, &[]),
@@ -342,7 +344,7 @@ fn profile_gate_and_worktree_helper_match_reference_shell_script() {
             .arg(&script);
         let out = cmd
             .output()
-            .unwrap_or_else(|e| panic!("failed to run bash for case {name}: {e}"));
+            .map_err(|e| format!("failed to run bash for case {name}: {e}"))?;
         let sh_stdout = String::from_utf8_lossy(&out.stdout);
         let sh_stderr = String::from_utf8_lossy(&out.stderr);
         let sh_helper = sh_stdout.trim() == "helper=1";
@@ -363,4 +365,5 @@ fn profile_gate_and_worktree_helper_match_reference_shell_script() {
             "case {name}: profile_gate stderr mismatch"
         );
     }
+    Ok(())
 }
