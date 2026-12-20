@@ -973,6 +973,7 @@ afterNativeReady(() => { for (const f of features.describe()) {
 let sensitivityBackend = null, sensitivityDecisions = null;
 // ── Chat: the loop lives in chat.cjs; everything it needs is handed over here ──
 const { handleChat } = require('./chat.cjs').createChatHandler({
+  dataDir: DATA_DIR,
   stepSupervision: chatStepSupervision,
   recordOutcome: (entry) => recordDecision('outcome', entry),
   chatMachines,

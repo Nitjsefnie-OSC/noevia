@@ -433,6 +433,9 @@ pub struct Service {
     /// effort cap at dispatch time (`Some(max)` for non-admins, `None` for admins).
     effort_cap: std::sync::OnceLock<EffortCapResolver>,
     egress_source: std::sync::OnceLock<Arc<crate::egress::TaintSource>>,
+    /// Data directory (`<data_dir>/constitution` + per-user `account-instructions.json`) for
+    /// hash-verified constitution injection. Set by `from_config` or `set_data_dir` in tests.
+    data_dir: std::sync::OnceLock<PathBuf>,
     timing: Timing,
     /// The last chat turn or Diary exchange this front saw arrive (epoch ms).
     last_interactive: AtomicI64,
@@ -842,6 +845,7 @@ impl Service {
             Arc::new(|| engine_admission::authority::global().held()),
             Some(dir.join(LOCK_FILE)),
         );
+        svc.set_data_dir(dir);
         Some(svc)
     }
 
@@ -922,6 +926,7 @@ impl Service {
             inflight: std::sync::atomic::AtomicUsize::new(0),
             loader: std::sync::OnceLock::new(),
             tool_host: std::sync::OnceLock::new(),
+            data_dir: std::sync::OnceLock::new(),
             tick_harness: std::sync::OnceLock::new(),
             tick_families: Mutex::new(HashMap::new()),
             tick_rejected: Mutex::new(std::collections::HashSet::new()),
@@ -957,6 +962,66 @@ impl Service {
 
     pub(crate) fn egress_source(&self) -> Option<Arc<crate::egress::TaintSource>> {
         self.egress_source.get().cloned()
+    }
+
+    /// Sets the deployment data dir used to load the SHA-256-verified Tier 1 constitution and
+    /// Tier 2 personal additive instructions for each turn.
+    pub fn set_data_dir(&self, dir: PathBuf) {
+        let _ = self.data_dir.set(dir);
+    }
+
+    async fn load_verified_constitution(
+        &self,
+        user: &str,
+        run: &str,
+    ) -> Result<(Option<String>, Option<String>), Stop> {
+        let Some(dir) = self.data_dir.get().cloned() else {
+            // Production `Service::from_config` always calls `set_data_dir`; unit tests without a
+            // deployment data dir omit it intentionally.
+            return Ok((None, None));
+        };
+        let user_dir = server_projects::store::user_dir(&dir, user).ok();
+        let loaded = tokio::task::spawn_blocking(move || {
+            crate::constitution_routes::load_for_turn(
+                &dir.join("constitution"),
+                user_dir.as_deref(),
+            )
+        })
+        .await
+        .map_err(|_| Stop::Failed("constitution-corrupt"))?;
+        match loaded {
+            Ok((tier1, tier2)) => {
+                let block = crate::constitution_routes::format_tier1_and_tier2(
+                    tier1.as_ref(),
+                    tier2.as_deref(),
+                );
+                let sha = tier1.map(|c| c.sha256);
+                Ok((block, sha))
+            }
+            Err(e) => {
+                let code = match e {
+                    crate::constitution_routes::ConstitutionLoadError::HashMismatch => {
+                        "constitution-mismatch"
+                    }
+                    crate::constitution_routes::ConstitutionLoadError::CorruptIndex => {
+                        "constitution-corrupt"
+                    }
+                };
+                eprintln!(
+                    "[constitution] refusing agent run {run}: {} ({code})",
+                    e.code()
+                );
+                self.audit(
+                    user,
+                    Some(run),
+                    "system",
+                    "constitution.verify",
+                    "refused",
+                    Some(e.code()),
+                );
+                Err(Stop::Failed(code))
+            }
+        }
     }
 
     pub fn set_loader(&self, loader: Arc<dyn Loader>) {
@@ -2229,6 +2294,8 @@ impl Service {
     /// One short completion on the chat model that is already loaded (never loads one), for a request a person is
     /// waiting on (reading "every fortnight, tell me the news" into a schedule). The agent runs step aside for it, as
     /// for a chat turn. `None` when no engine or loaded model is there, or it did not answer.
+    /// Intentionally exempt from Tier 1 constitution injection: strictly a fixed-schema JSON
+    /// schedule-rule parser, not a conversational or agent execution turn.
     pub async fn complete_short(
         self: &Arc<Self>,
         system: &str,
@@ -3784,6 +3851,13 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let room = self.token_room(user)?;
+            let (constitution_block, constitution_sha) =
+                self.load_verified_constitution(user, run).await?;
+            if constitution_sha.is_some() {
+                self.store
+                    .set_constitution_sha256(user, run, constitution_sha.as_deref())
+                    .map_err(|_| Stop::Failed("store"))?;
+            }
             let mut body = match &spec {
                 Some(spec) => {
                     // Load attachments BEFORE closing the steer window so disk I/O never widens a race window.
@@ -3846,6 +3920,7 @@ impl Service {
             let is_rhythm_tick = run_row
                 .as_ref()
                 .is_some_and(|r| r.trigger == crate::agents_tick::RHYTHM_TICK_TRIGGER);
+            prepend_constitution_to_body(&mut body, constitution_block.as_deref());
             stamp_run_body(
                 &mut body,
                 spec.as_ref().and_then(|s| s.client_sent_at),
@@ -5611,6 +5686,12 @@ fn failure_text(code: &str) -> &'static str {
         "busy" => "The brief stopped: the engine stayed busy with chats.",
         "model-changed" => "The brief stopped: the engine answered with another model.",
         "other-front" => "The brief did not start: another server instance runs agents.",
+        "constitution-mismatch" => {
+            "The brief stopped: the Core Constitution failed its SHA-256 integrity check (HASH_MISMATCH)."
+        }
+        "constitution-corrupt" => {
+            "The brief stopped: the Core Constitution index is corrupt."
+        }
         _ => "The brief stopped because of an error.",
     }
 }
@@ -5628,6 +5709,12 @@ fn task_failure_text(code: &str) -> &'static str {
         "busy" => "The task stopped: the engine stayed busy with chats.",
         "model-changed" => "The task stopped: the engine answered with another model.",
         "other-front" => "The task did not start: another server instance runs agents.",
+        "constitution-mismatch" => {
+            "The task stopped: the Core Constitution failed its SHA-256 integrity check (HASH_MISMATCH)."
+        }
+        "constitution-corrupt" => {
+            "The task stopped: the Core Constitution index is corrupt."
+        }
         "spec" => "The task stopped: its request details could not be read.",
         _ => "The task stopped because of an error.",
     }
@@ -5760,6 +5847,31 @@ fn task_request_body(
             {"role": "user", "content": user_msg},
         ],
     })
+}
+
+/// Prepends the verified Core Constitution (Tier 1 + optional additive Tier 2) to the root system
+/// message (`messages[0]`) of a task or brief request body.
+fn prepend_constitution_to_body(body: &mut Value, constitution: Option<&str>) {
+    let Some(block) = constitution.filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if let Some(sys_msg) = messages
+        .iter_mut()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+    {
+        if let Some(Value::String(sys)) = sys_msg.get_mut("content") {
+            *sys = if sys.is_empty() {
+                block.to_owned()
+            } else {
+                format!("{block}\n\n{sys}")
+            };
+            return;
+        }
+    }
+    messages.insert(0, json!({"role": "system", "content": block}));
 }
 
 /// #3867: the run's time line in front of the user message of a request body (`messages[1]`), for the brief and
@@ -14314,5 +14426,237 @@ mod task_tests {
             Ok(false),
             "r3-LOW-2: 02:30 local (07:30 UTC) MUST be deferred as quiet_hours"
         );
+    }
+
+    fn seed_constitution_dir(data_dir: &std::path::Path, content: &str, tamper: bool) -> String {
+        use sha2::{Digest, Sha256};
+        let sha: String = Sha256::digest(content.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let root = data_dir.join("constitution");
+        std::fs::create_dir_all(root.join("versions")).unwrap();
+        let disk = if tamper { "TAMPERED" } else { content };
+        std::fs::write(root.join("versions/1-synth.md"), disk).unwrap();
+        std::fs::write(
+            root.join("index.json"),
+            serde_json::json!({
+                "active_seq": 1,
+                "versions": [{
+                    "seq": 1,
+                    "sha256": sha,
+                    "author_id": "admin-1",
+                    "created_at": 1_700_000_000_000i64,
+                    "summary": "baseline",
+                    "filename": "1-synth.md"
+                }],
+                "events": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sha
+    }
+
+    #[tokio::test]
+    async fn task_run_prepends_verified_tier1_and_tier2_and_persists_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let sha = seed_constitution_dir(dir.path(), "Rule 1: Never leak private keys.", false);
+        let user_dir = server_projects::store::user_dir(dir.path(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(
+            user_dir.join("account-instructions.json"),
+            r#"{"text":"Prefer short bullet lists.","style":"default","language":""}"#,
+        )
+        .unwrap();
+
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            store.clone(),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        svc.set_effort_cap(Arc::new(|_| None));
+        svc.set_data_dir(dir.path().to_path_buf());
+
+        let spec = TaskSpec {
+            reply_scope: None,
+            prompt: "Check health".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "high".to_owned(),
+            approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
+            channel: None,
+            channel_context: None,
+        };
+        let run_id = svc.create_task("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "Check health", spec).unwrap().unwrap();
+        for _ in 0..80 {
+            if let Some(r) = store.run("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", &run_id).unwrap() {
+                if !r.active() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let run = store.run("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", &run_id).unwrap().unwrap();
+        assert_eq!(run.state, "done", "err={:?}", run.error_code);
+        assert_eq!(run.constitution_sha256.as_deref(), Some(sha.as_str()));
+        assert_eq!(run.detail_json(1_700_000_000_000)["constitutionSha256"], sha);
+
+        let calls = eng.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let sys = calls[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.starts_with(&format!("Core Constitution (Tier 1, v1, sha256:{sha}")), "{sys}");
+        let i1 = sys.find("Rule 1: Never leak private keys.").unwrap();
+        let i2 = sys.find("Prefer short bullet lists.").unwrap();
+        let i3 = sys.find("You are Novie,").unwrap();
+        assert!(i1 < i2 && i2 < i3, "order must be Tier 1 -> Tier 2 -> base prompt: {sys}");
+    }
+
+    #[tokio::test]
+    async fn task_run_fails_closed_on_constitution_hash_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let _sha = seed_constitution_dir(dir.path(), "Rule 1: Never leak private keys.", true);
+
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            store.clone(),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        svc.set_effort_cap(Arc::new(|_| None));
+        svc.set_data_dir(dir.path().to_path_buf());
+
+        let spec = TaskSpec {
+            reply_scope: None,
+            prompt: "Should refuse".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "high".to_owned(),
+            approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
+            channel: None,
+            channel_context: None,
+        };
+        let run_id = svc.create_task("alice", "Should refuse", spec).unwrap().unwrap();
+        for _ in 0..80 {
+            if let Some(r) = store.run("alice", &run_id).unwrap() {
+                if !r.active() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let run = store.run("alice", &run_id).unwrap().unwrap();
+        assert_eq!(run.state, "failed");
+        assert_eq!(run.error_code.as_deref(), Some("constitution-mismatch"));
+        assert_eq!(run.constitution_sha256, None);
+        assert!(eng.calls.lock().unwrap().is_empty(), "model must never be called on HASH_MISMATCH");
+    }
+
+    #[tokio::test]
+    async fn brief_run_prepends_verified_constitution_and_persists_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let sha = seed_constitution_dir(dir.path(), "Rule 1: Ground every brief in facts.", false);
+
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+        });
+        let eng = Arc::new(CapturingEngine {
+            ready: AtomicBool::new(true),
+            calls: StdMutex::new(Vec::new()),
+        });
+        let svc = Service::new(
+            store.clone(),
+            Some(eng.clone()),
+            Timing {
+                quiet: Duration::ZERO,
+                poll: Duration::from_millis(10),
+                poll_max: Duration::from_millis(20),
+                no_model_notice: Duration::from_secs(5),
+                no_model_max: Duration::from_secs(10),
+                max_wait: Duration::from_secs(10),
+            },
+            Arc::new(|| 0),
+            Some(dir.path().join("agents.lock")),
+        );
+        svc.set_effort_cap(Arc::new(|_| None));
+        svc.set_data_dir(dir.path().to_path_buf());
+
+        let run_id = svc.create("alice", "manual").unwrap().unwrap();
+        for _ in 0..80 {
+            if let Some(r) = store.run("alice", &run_id).unwrap() {
+                if !r.active() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let run = store.run("alice", &run_id).unwrap().unwrap();
+        assert_eq!(run.constitution_sha256.as_deref(), Some(sha.as_str()));
+        let calls = eng.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let sys = calls[0]["messages"][0]["content"].as_str().unwrap();
+        assert!(sys.starts_with(&format!("Core Constitution (Tier 1, v1, sha256:{sha}")), "{sys}");
+        assert!(sys.contains("You are Novie, the user's personal AI partner"), "{sys}");
+    }
+
+    #[test]
+    fn prepend_constitution_to_body_checks_system_role_and_inserts_when_absent() {
+        let mut no_sys = json!({
+            "messages": [{"role": "user", "content": "Hello"}]
+        });
+        prepend_constitution_to_body(&mut no_sys, Some("TIER1"));
+        assert_eq!(no_sys["messages"][0]["role"], "system");
+        assert_eq!(no_sys["messages"][0]["content"], "TIER1");
+        assert_eq!(no_sys["messages"][1]["role"], "user");
+        assert_eq!(no_sys["messages"][1]["content"], "Hello");
+
+        let mut with_sys = json!({
+            "messages": [
+                {"role": "user", "content": "lead"},
+                {"role": "system", "content": "base"}
+            ]
+        });
+        prepend_constitution_to_body(&mut with_sys, Some("TIER1"));
+        assert_eq!(with_sys["messages"][0]["content"], "lead");
+        assert_eq!(with_sys["messages"][1]["content"], "TIER1\n\nbase");
     }
 }

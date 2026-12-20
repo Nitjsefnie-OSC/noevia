@@ -2084,6 +2084,34 @@ pub async fn try_serve(
     bytes: &[u8],
     detach: Option<Arc<crate::chat_detach::Detach>>,
 ) -> Outcome {
+    // Verify the pinned Tier 1 Core Constitution before any defer path (including NEW_PROJECT_CHAT)
+    // so HASH_MISMATCH or a corrupt index always fails closed.
+    let verified_constitution = match app.config.data_dir.as_ref() {
+        Some(dir) => match crate::constitution_routes::load_active_verified_async(
+            dir.join("constitution"),
+        )
+        .await
+        {
+            Ok(c) => c.map(Arc::new),
+            Err(e) => {
+                eprintln!("[constitution] refusing chat turn: {}", e.code());
+                return Outcome::Response(crate::constitution_routes::load_error_response(e));
+            }
+        },
+        None => None,
+    };
+    try_serve_with_constitution(app, authn, bytes, detach, verified_constitution).await
+}
+
+/// Like [`try_serve`], reusing an already-verified Tier 1 constitution snapshot from the caller
+/// (`chat_turn::turn`) so native-prepared turns perform only one disk read and SHA-256 check.
+pub async fn try_serve_with_constitution(
+    app: &Arc<App>,
+    authn: &Identity,
+    bytes: &[u8],
+    detach: Option<Arc<crate::chat_detach::Detach>>,
+    verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
+) -> Outcome {
     if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
         return Outcome::Response(refused);
     }
@@ -2092,7 +2120,7 @@ pub async fn try_serve(
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
     // the chat (or not) itself: the entry is made once, by one of the two, and only core refuses.
     let mut new_chat = false;
-    match serve(app, authn, bytes, &mut new_chat, detach).await {
+    match Box::pin(serve(app, authn, bytes, &mut new_chat, detach, verified_constitution)).await {
         Outcome::Response(res) if new_chat && res.status() != StatusCode::OK => {
             Outcome::Defer(NEW_PROJECT_CHAT)
         }
@@ -2122,6 +2150,7 @@ async fn serve(
     bytes: &[u8],
     new_chat: &mut bool,
     detach: Option<Arc<crate::chat_detach::Detach>>,
+    verified_constitution: Option<Arc<crate::constitution_routes::VerifiedConstitution>>,
 ) -> Outcome {
     let started_at = crate::identity::now_ms();
     let Some(data_dir) = app.config.data_dir.clone() else {
@@ -3397,6 +3426,12 @@ async fn serve(
         Err(_) => return Outcome::Defer("prepare-error"),
     };
     let mut wire_messages = prepared_msgs.messages;
+    // Prepend verified Tier 1 Core Constitution strictly ahead of Tier 2 (PartKind::Account) and
+    // every other system prompt segment.
+    if let Some(c) = verified_constitution.as_deref() {
+        let block = crate::constitution_routes::format_system_block(c);
+        crate::constitution_routes::prepend_to_first_system(&mut wire_messages, &block);
+    }
     if let Some(images) = asset_images {
         match unattached_pass(
             images,

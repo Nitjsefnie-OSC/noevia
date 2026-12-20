@@ -59,12 +59,14 @@ export interface ConstitutionRollbackResult {
 export class ConstitutionApiError extends Error {
   status: number;
   code?: string;
+  activeSeq?: number | null;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, activeSeq?: number | null) {
     super(message);
     this.name = 'ConstitutionApiError';
     this.status = status;
     this.code = code;
+    this.activeSeq = activeSeq;
   }
 }
 
@@ -74,7 +76,13 @@ async function readJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const message = typeof body.error === 'string' && body.error.trim() ? body.error : `HTTP ${res.status}`;
     const code = typeof body.code === 'string' ? body.code : undefined;
-    throw new ConstitutionApiError(message, res.status, code);
+    const activeSeq =
+      typeof body.activeSeq === 'number'
+        ? body.activeSeq
+        : body.activeSeq === null
+          ? null
+          : undefined;
+    throw new ConstitutionApiError(message, res.status, code, activeSeq);
   }
   return body as T;
 }
@@ -83,11 +91,22 @@ export function fetchConstitution(): Promise<ConstitutionResponse> {
   return readJson<ConstitutionResponse>('/api/constitution');
 }
 
-export function saveConstitution(content: string, summary: string): Promise<ConstitutionWriteResult> {
+export function saveConstitution(
+  content: string,
+  summary: string,
+  expectedActiveSeq?: number | null,
+): Promise<ConstitutionWriteResult> {
+  const payload: { content: string; summary: string; expectedActiveSeq?: number | null } = {
+    content,
+    summary,
+  };
+  if (expectedActiveSeq !== undefined) {
+    payload.expectedActiveSeq = expectedActiveSeq;
+  }
   return readJson<ConstitutionWriteResult>('/api/admin/constitution', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content, summary }),
+    body: JSON.stringify(payload),
   });
 }
 

@@ -271,7 +271,7 @@ async function* withIdleLimit(iterable, ms, onIdle = null) {
 }
 
 function createChatHandler({
-  stepSupervision = null, chatMachines = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
+  stepSupervision = null, chatMachines = null, dataDir = null, fs, path, crypto, fetch, codeTasksFor = () => [], heuristicWantsCode = require('./auto-router.cjs').createAutoRouter({}).heuristicWantsCode, reasoningEffort, diaryExtras, createToolExchange, rag, prefill, reduceToolResult, HISTORY_CAP, DEFAULT_PROVIDER_ID, DIARY_BASE, TOOL_RESULT_CAP, authService, toolPolicy, modelManager, requestScope, currentWorkspace, json, getProject, getProvider, providerHeaders, saveChats, endpointApproved, diaryHeaders, diaryStorageRetry = (send) => send(true), autoRoles, lastLoadedModel, classifyFastOrSmart, servedCatalogue, modelsInstalled, missingRoles, staleRolesError, visionProbe, visionDescriptions, skillsIndexFor, chatSkillRouter, chatToolRouter, toolGate = null, chatFramingEnabled = () => false, freeChats = () => [], framingReasoner = null, reasoningTraces = null, DEFAULT_TOOLBOXES, CONNECTOR_BOXES, connectedBoxes, allToolboxes, resolveTools, isWriteTool: injectedIsWriteTool, executeToolCall, oauthServerIds, accountReady, chatWideApproved, redeemChatGrant = null, awaitApproval, openApproval = async ({ onCard } = {}) => { onCard?.(true); return true; }, recordUsage, recordToolUse, chatListHolder = () => undefined, revokeChatGrant = () => {}, grantContext = (chat) => currentWorkspace().chatPermissions.context(chat),
   // #1550: per request, whether a box Automatic may add is usable by this account (its Nextcloud connection, for one).
   automaticToolsReady = () => () => true,
   // L38 F8: a text-free record of which front served the turn (decision log kind `chat-path`; the Rust front records its own).
@@ -356,6 +356,21 @@ function createChatHandler({
     try { return await handleChatTurn(req, res, body, authn); } finally { if (res.writableEnded || res.destroyed) uncount(); }
   }
   async function handleChatTurn(req, res, body, authn) {
+    let verifiedConstitution = null;
+    if (dataDir) {
+      try {
+        verifiedConstitution = require('./constitution.cjs').loadActiveVerified(
+          path.join(dataDir, 'constitution'),
+          fs,
+          path,
+          crypto,
+        );
+      } catch (err) {
+        const code = err && err.code === 'HASH_MISMATCH' ? 'HASH_MISMATCH' : 'CORRUPT_INDEX';
+        const message = code === 'HASH_MISMATCH' ? 'constitution integrity mismatch' : 'corrupt constitution index';
+        return json(res, 500, { error: message, code });
+      }
+    }
     let preparation;
     const execution = {};
     if(body?.spaceId==='diary-extras'&&body.recoveryId){
@@ -364,7 +379,7 @@ function createChatHandler({
       try{preparation=require('./diary-jobs.cjs').start(currentWorkspace(),{entryDay:body.entryDay,exchangeId:body.recoveryId,message:body.message,kind:'preparation'});}
       catch(error){return json(res,error.status||500,{error:error.status?error.message:'Could not save preparation recovery; no tools were run.'});}
     }
-    try{return await handleChatInner(req,res,body,authn,preparation,execution);}
+    try{return await handleChatInner(req,res,body,authn,preparation,execution,verifiedConstitution);}
     finally{
       // Track R16: a journal the front's native executor feeds (rust-chat-journal.cjs) is finished by its op; one held
       // for a hand-off that did not happen (any return or throw before the cut) is let go of and finished here.
@@ -412,7 +427,7 @@ function createChatHandler({
     catch { /* logging never breaks a chat */ }
   }
 
-  async function handleChatInner(req, res, body, authn, preparation, execution = {}) {
+  async function handleChatInner(req, res, body, authn, preparation, execution = {}, verifiedConstitution = null) {
     // Read (and its header removed) before anything else, so no later code sees the front's secret.
     const handoff = !!nativeHandoff?.requested?.(req);
     // What the front's executor runs beyond the first step (rust-chat-native.cjs CAPS_HEADER), read with the request.
@@ -721,6 +736,9 @@ function createChatHandler({
     }
 
     const sysParts = [];
+    if (verifiedConstitution) {
+      sysParts.push(require('./constitution.cjs').formatSystemBlock(verifiedConstitution));
+    }
     let excerptPart = null; // #3547: the knowledge-file excerpts in sysParts are the user's file text, not app text
     let autoSkillBlock = '';
     const accountSettings = require('./account-instructions.cjs').read(currentWorkspace().dir);

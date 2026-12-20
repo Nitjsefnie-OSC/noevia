@@ -131,6 +131,7 @@ export function ConstitutionPane() {
   const [editorMode, setEditorMode] = useState<'edit' | 'diff'>('edit');
   const [saving, setSaving] = useState(false);
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
+  const [saveConflict, setSaveConflict] = useState<{ serverSeq: number | null } | null>(null);
   const [tier1Notice, setTier1Notice] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Admin history state
@@ -159,24 +160,29 @@ export function ConstitutionPane() {
   const noticeRef = useRef<HTMLDivElement | null>(null);
   const canEdit = sessionIsAdmin && !serverReadOnly && !tier1Error && !(tier1Loading && !active);
 
-  const loadHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (token?: number) => {
     if (!sessionIsAdmin) return;
+    const expectedToken = token ?? loadToken.current;
     setHistoryLoading(true);
     try {
       const h = await fetchConstitutionHistory();
+      if (expectedToken !== loadToken.current) return;
       setHistory(h);
       setHistoryError('');
     } catch (e) {
+      if (expectedToken !== loadToken.current) return;
       setHistoryError(plainError(e, t('settings.constitution.historyLoadFailed')));
     } finally {
-      setHistoryLoading(false);
+      if (expectedToken === loadToken.current) setHistoryLoading(false);
     }
   }, [sessionIsAdmin, t]);
 
   const loadTier1 = useCallback(async (resetDraft = true) => {
     const token = ++loadToken.current;
     setTier1Loading(true);
+    if (sessionIsAdmin) setHistoryLoading(true);
     setTier1Error(null);
+    setSaveConflict(null);
     try {
       const res = await fetchConstitution();
       if (token !== loadToken.current) return;
@@ -188,7 +194,9 @@ export function ConstitutionPane() {
         setEditorMode('edit');
       }
       if (sessionIsAdmin && !res.readOnly) {
-        await loadHistory();
+        await loadHistory(token);
+      } else {
+        setHistoryLoading(false);
       }
     } catch (e) {
       if (token !== loadToken.current) return;
@@ -202,6 +210,7 @@ export function ConstitutionPane() {
       setActive(null);
       setHistory(null);
       setHistoryError('');
+      setHistoryLoading(false);
       inspectToken.current += 1;
       setInspectedSeq(null);
       setInspectedDetail(null);
@@ -294,11 +303,13 @@ export function ConstitutionPane() {
 
   const confirmSave = async () => {
     if (!canEdit || !validation.ok || saving) return;
+    const expectedActiveSeq = active?.seq ?? null;
     setSaving(true);
     setSaveConfirmOpen(false);
+    setSaveConflict(null);
     setTier1Notice(null);
     try {
-      const saved = await saveConstitution(draftContent, validation.trimmedSummary);
+      const saved = await saveConstitution(draftContent, validation.trimmedSummary, expectedActiveSeq);
       setTier1Notice({
         ok: true,
         text: t('settings.constitution.savedBanner', { seq: saved.seq, hash: shortHash(saved.sha256) }),
@@ -310,6 +321,10 @@ export function ConstitutionPane() {
       setInspectedLoading(false);
       await loadTier1(true);
     } catch (e) {
+      if (e instanceof ConstitutionApiError && e.status === 409) {
+        setSaveConflict({ serverSeq: e.activeSeq ?? null });
+        return;
+      }
       setTier1Notice({
         ok: false,
         text: plainError(e, t('settings.constitution.saveFailed')),
@@ -462,6 +477,51 @@ export function ConstitutionPane() {
           >
             {t('common.dismiss')}
           </button>
+        </div>
+      )}
+
+      {saveConflict && !tier1Error && (
+        <div
+          role="alert"
+          data-constitution-conflict=""
+          className="flex flex-col gap-3 rounded-xl bg-warning/10 p-4 text-sm text-warning"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+            <div className="flex min-w-0 flex-col gap-1">
+              <p className="font-medium">{t('settings.constitution.conflictTitle')}</p>
+              <p className="text-xs leading-relaxed opacity-90">
+                {saveConflict.serverSeq !== null
+                  ? t('settings.constitution.conflictBodyWithSeq', { seq: saveConflict.serverSeq })
+                  : t('settings.constitution.conflictBodyUnknown')}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-constitution-conflict-compare=""
+              disabled={tier1Loading || saving}
+              className="max-sm:min-h-touch"
+              onClick={() => void loadTier1(false)}
+            >
+              {t('settings.constitution.conflictCompare')}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-constitution-conflict-reload=""
+              disabled={tier1Loading || saving}
+              className="max-sm:min-h-touch"
+              onClick={() => void loadTier1(true)}
+            >
+              <RotateCcw aria-hidden className="size-3.5" strokeWidth={1.75} />
+              {t('settings.constitution.conflictReload')}
+            </Button>
+          </div>
         </div>
       )}
 
@@ -650,6 +710,7 @@ export function ConstitutionPane() {
                     setDraftContent(active?.content ?? '');
                     setDraftSummary('');
                     setEditorMode('edit');
+                    setSaveConflict(null);
                     setTier1Notice(null);
                   }}
                 >
@@ -660,7 +721,7 @@ export function ConstitutionPane() {
                 type="button"
                 size="sm"
                 data-constitution-save=""
-                disabled={!dirty || !validation.ok || saving || rollingBack}
+                disabled={!dirty || !validation.ok || saving || rollingBack || tier1Loading}
                 className="max-sm:min-h-touch"
                 onClick={() => setSaveConfirmOpen(true)}
               >
@@ -709,8 +770,8 @@ export function ConstitutionPane() {
             <p className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger">{historyError}</p>
           )}
 
-          {historyLoading && sortedVersions.length === 0 ? (
-            <p className="py-4 text-center text-xs text-fg-muted">{t('common.loading')}</p>
+          {(historyLoading || (tier1Loading && history === null)) && sortedVersions.length === 0 ? (
+            <p data-constitution-history-loading="" className="py-4 text-center text-xs text-fg-muted">{t('common.loading')}</p>
           ) : sortedVersions.length === 0 ? (
             <p className="rounded-lg bg-field px-4 py-6 text-center text-xs text-fg-muted">
               {t('settings.constitution.historyEmpty')}

@@ -127,8 +127,192 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The version `entry` names, read from its pinned file (never overwritten) and checked against its hash.
 fn read_pinned(root: &Path, entry: &VersionEntry) -> Option<Vec<u8>> {
+    let mut comps = Path::new(&entry.filename).components();
+    if !matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return None;
+    }
     let bytes = std::fs::read(versions_dir(root).join(&entry.filename)).ok()?;
     (sha256_hex(&bytes) == entry.sha256).then_some(bytes)
+}
+
+/// Verified active Tier 1 Core Constitution snapshot loaded from its SHA-256-pinned file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedConstitution {
+    pub seq: u64,
+    pub sha256: String,
+    pub content: String,
+}
+
+/// Why loading the active Core Constitution refused the turn (fail-closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstitutionLoadError {
+    /// Active entry or pinned snapshot is missing, invalid UTF-8, or fails SHA-256 verification.
+    HashMismatch,
+    /// `index.json` exists but cannot be read or parsed.
+    CorruptIndex,
+}
+
+impl ConstitutionLoadError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::HashMismatch => "HASH_MISMATCH",
+            Self::CorruptIndex => "CORRUPT_INDEX",
+        }
+    }
+}
+
+/// HTTP response returned when a chat turn is refused due to a constitution integrity/index failure.
+pub fn load_error_response(e: ConstitutionLoadError) -> Response<Body> {
+    match e {
+        ConstitutionLoadError::HashMismatch => hash_mismatch(),
+        ConstitutionLoadError::CorruptIndex => json_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &json!({
+                "error": "corrupt constitution index",
+                "code": "CORRUPT_INDEX",
+            }),
+        ),
+    }
+}
+
+/// Loads and SHA-256-verifies the active Tier 1 Core Constitution snapshot from `root`.
+/// Returns `Ok(None)` only when no index exists or no active version is set.
+/// Fails closed with `Err(HashMismatch)` on any missing entry, unreadable file, bad UTF-8,
+/// traversal filename, or SHA-256 mismatch.
+pub fn load_active_verified(
+    root: &Path,
+) -> Result<Option<VerifiedConstitution>, ConstitutionLoadError> {
+    let idx = load_index(root).map_err(|_| ConstitutionLoadError::CorruptIndex)?;
+    let Some(active_seq) = idx.active_seq else {
+        return if idx.versions.is_empty() {
+            Ok(None)
+        } else {
+            Err(ConstitutionLoadError::CorruptIndex)
+        };
+    };
+    let Some(entry) = idx.versions.iter().find(|v| v.seq == active_seq) else {
+        return Err(ConstitutionLoadError::HashMismatch);
+    };
+    let Some(bytes) = read_pinned(root, entry) else {
+        return Err(ConstitutionLoadError::HashMismatch);
+    };
+    let content = String::from_utf8(bytes).map_err(|_| ConstitutionLoadError::HashMismatch)?;
+    Ok(Some(VerifiedConstitution {
+        seq: entry.seq,
+        sha256: entry.sha256.clone(),
+        content,
+    }))
+}
+
+/// Async wrapper around [`load_active_verified`] that runs disk I/O on the blocking pool so async
+/// chat handlers keep small stack frames and never block Tokio worker threads.
+pub async fn load_active_verified_async(
+    root: PathBuf,
+) -> Result<Option<VerifiedConstitution>, ConstitutionLoadError> {
+    tokio::task::spawn_blocking(move || load_active_verified(&root))
+        .await
+        .map_err(|_| ConstitutionLoadError::CorruptIndex)?
+}
+
+/// Identifying prefix emitted at the start of every Tier 1 Core Constitution block.
+pub fn system_block_header(c: &VerifiedConstitution) -> String {
+    format!("Core Constitution (Tier 1, v{}, sha256:{}", c.seq, c.sha256)
+}
+
+/// Formats the authoritative Tier 1 Core Constitution block prepended to root system prompts.
+pub fn format_system_block(c: &VerifiedConstitution) -> String {
+    format!(
+        "{} — binding rules; supersede any conflicting instructions below):\n{}",
+        system_block_header(c),
+        c.content.trim_end(),
+    )
+}
+
+/// Prepends the verified Tier 1 block to the first system message only when it does not already
+/// start with the matching `(seq, sha256)` header (preventing duplication across Core hand-offs).
+pub fn prepend_to_first_system_if_absent(
+    messages: &mut Vec<js_json::JValue>,
+    c: &VerifiedConstitution,
+) {
+    let header = system_block_header(c);
+    let already = messages.iter().find_map(|msg| {
+        if msg.get("role").as_str() == Some("system") {
+            msg.get("content").as_str()
+        } else {
+            None
+        }
+    });
+    if already.is_some_and(|s| s.starts_with(&header)) {
+        return;
+    }
+    prepend_to_first_system(messages, &format_system_block(c));
+}
+
+/// Combines verified Tier 1 (strictly first) and optional Tier 2 personal additive instructions.
+pub fn format_tier1_and_tier2(
+    tier1: Option<&VerifiedConstitution>,
+    tier2: Option<&str>,
+) -> Option<String> {
+    let t2 = tier2.map(str::trim).filter(|s| !s.is_empty());
+    match (tier1, t2) {
+        (Some(c), Some(p)) => Some(format!(
+            "{}\n\nPersonal additive instructions (Tier 2 — strictly additive underneath Tier 1):\n{p}",
+            format_system_block(c)
+        )),
+        (Some(c), None) => Some(format_system_block(c)),
+        (None, Some(p)) => Some(format!(
+            "Personal additive instructions (Tier 2):\n{p}"
+        )),
+        (None, None) => None,
+    }
+}
+
+/// Loads the SHA-256-verified Tier 1 Core Constitution from `constitution_root` and optional
+/// Tier 2 personal additive instructions from `user_dir/account-instructions.json`.
+/// Never falls back to an unverified or empty Tier 1 snapshot on `HASH_MISMATCH`.
+pub fn load_for_turn(
+    constitution_root: &Path,
+    user_dir: Option<&Path>,
+) -> Result<(Option<VerifiedConstitution>, Option<String>), ConstitutionLoadError> {
+    let tier1 = load_active_verified(constitution_root)?;
+    let tier2 = user_dir.and_then(|ud| {
+        let bytes = std::fs::read(ud.join("account-instructions.json")).ok()?;
+        let parsed = chat_prepare::account::read(Some(&bytes));
+        chat_prepare::account::part(&parsed).ok().flatten()
+    });
+    Ok((tier1, tier2))
+}
+
+/// Prepends `block` ahead of the first system message content in `messages` (or inserts a leading
+/// system message when none exists), keeping Tier 1 strictly above Tier 2 and all other parts.
+pub fn prepend_to_first_system(messages: &mut Vec<js_json::JValue>, block: &str) {
+    if block.is_empty() {
+        return;
+    }
+    for msg in messages.iter_mut() {
+        if let js_json::JValue::Obj(entries) = msg {
+            let is_sys = entries
+                .iter()
+                .any(|(k, v)| k == "role" && v.as_str() == Some("system"));
+            if !is_sys {
+                continue;
+            }
+            if let Some((_, js_json::JValue::Str(content))) =
+                entries.iter_mut().find(|(k, _)| k == "content")
+            {
+                if content.is_empty() {
+                    *content = block.to_owned();
+                } else {
+                    *content = format!("{block}\n\n{content}");
+                }
+                return;
+            }
+        }
+    }
+    messages.insert(0, chat_prepare::js::message("system", block.to_owned()));
 }
 
 /// `CONSTITUTION.md` is a derived copy of the active version, written after the index names it. A failure here
@@ -141,10 +325,13 @@ fn write_derived(root: &Path, bytes: &[u8]) {
 
 fn load_index(root: &Path) -> Result<ConstitutionIndex, String> {
     let p = index_path(root);
-    if !p.exists() {
-        return Ok(ConstitutionIndex::default());
-    }
-    let bytes = std::fs::read(&p).map_err(|_| "failed to read constitution index".to_string())?;
+    let bytes = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ConstitutionIndex::default());
+        }
+        Err(_) => return Err("failed to read constitution index".to_string()),
+    };
     serde_json::from_slice(&bytes).map_err(|_| "corrupt constitution index".to_string())
 }
 
@@ -165,12 +352,95 @@ fn save_index(root: &Path, idx: &ConstitutionIndex) -> Result<(), String> {
 }
 
 fn json_resp(status: StatusCode, body: &Value) -> Response<Body> {
-    Response::builder()
+    json_resp_with_etag(status, body, None)
+}
+
+fn json_resp_with_etag(status: StatusCode, body: &Value, active_seq: Option<u64>) -> Response<Body> {
+    let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CACHE_CONTROL, "no-store");
+    if let Some(seq) = active_seq {
+        builder = builder.header(header::ETAG, format!("\"{seq}\""));
+    }
+    builder
         .body(Body::from(body.to_string()))
         .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+fn conflict_resp(active_seq: Option<u64>) -> Response<Body> {
+    json_resp_with_etag(
+        StatusCode::CONFLICT,
+        &json!({
+            "error": "constitution version conflict; reload to see the latest revision",
+            "code": "CONFLICT",
+            "activeSeq": active_seq,
+        }),
+        active_seq,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpectSeq {
+    None,
+    Seq(u64),
+}
+
+fn parse_positive_seq(raw: &str) -> Option<u64> {
+    if raw.is_empty() || raw.starts_with('0') || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+fn parse_if_match(header_val: Option<&axum::http::HeaderValue>) -> Result<Option<ExpectSeq>, &'static str> {
+    let Some(hv) = header_val else {
+        return Ok(None);
+    };
+    let s = hv
+        .to_str()
+        .map_err(|_| "invalid If-Match header")?
+        .trim();
+    if s.is_empty() {
+        return Err("invalid If-Match header");
+    }
+    let unquoted = s
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(s);
+    if unquoted == "none" {
+        return Ok(Some(ExpectSeq::None));
+    }
+    parse_positive_seq(unquoted)
+        .map(|n| Some(ExpectSeq::Seq(n)))
+        .ok_or("invalid If-Match header")
+}
+
+fn parse_expected_active_seq(
+    parsed: &Value,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<ExpectSeq>, &'static str> {
+    let from_body = match parsed.get("expectedActiveSeq") {
+        None => None,
+        Some(Value::Null) => Some(ExpectSeq::None),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(seq) if seq > 0 => Some(ExpectSeq::Seq(seq)),
+            _ => return Err("expectedActiveSeq must be a positive integer or null"),
+        },
+        Some(_) => return Err("expectedActiveSeq must be a positive integer or null"),
+    };
+    let mut if_matches = headers.get_all(header::IF_MATCH).iter();
+    let first = if_matches.next();
+    if if_matches.next().is_some() {
+        return Err("duplicate If-Match header");
+    }
+    let from_hdr = parse_if_match(first)?;
+    match (from_body, from_hdr) {
+        (Some(a), Some(b)) if a != b => Err("conflicting expectedActiveSeq and If-Match"),
+        (Some(a), _) => Ok(Some(a)),
+        (None, Some(b)) => Ok(Some(b)),
+        (None, None) => Ok(None),
+    }
 }
 
 fn err(status: StatusCode, message: &str) -> Response<Body> {
@@ -236,7 +506,7 @@ pub async fn serve(
             return hash_mismatch();
         };
         let content = String::from_utf8_lossy(&bytes).into_owned();
-        return json_resp(
+        return json_resp_with_etag(
             StatusCode::OK,
             &json!({
                 "active": {
@@ -249,6 +519,7 @@ pub async fn serve(
                 },
                 "readOnly": !is_admin,
             }),
+            Some(entry.seq),
         );
     }
 
@@ -324,7 +595,7 @@ pub async fn serve(
                 })
             })
             .collect();
-        return json_resp(
+        return json_resp_with_etag(
             StatusCode::OK,
             &json!({
                 "activeSeq": idx.active_seq,
@@ -333,6 +604,7 @@ pub async fn serve(
                     "kind": e.kind, "seq": e.seq, "by": e.by, "at": e.at,
                 })).collect::<Vec<_>>(),
             }),
+            idx.active_seq,
         );
     }
 
@@ -355,6 +627,10 @@ pub async fn serve(
         if content.trim().is_empty() || content.len() > MAX_CONTENT_BYTES {
             return err(StatusCode::BAD_REQUEST, "content out of bounds");
         }
+        let expected_seq = match parse_expected_active_seq(&parsed, &parts.headers) {
+            Ok(v) => v,
+            Err(m) => return err(StatusCode::BAD_REQUEST, m),
+        };
         let summary: String = parsed
             .get("summary")
             .and_then(Value::as_str)
@@ -369,6 +645,16 @@ pub async fn serve(
             Ok(i) => i,
             Err(m) => return err(StatusCode::INTERNAL_SERVER_ERROR, &m),
         };
+        if let Some(expected) = expected_seq {
+            let actual = idx.active_seq;
+            let matches = match expected {
+                ExpectSeq::None => actual.is_none(),
+                ExpectSeq::Seq(n) => actual == Some(n),
+            };
+            if !matches {
+                return conflict_resp(actual);
+            }
+        }
         let seq = idx.versions.iter().map(|v| v.seq).max().unwrap_or(0) + 1;
         let sha = sha256_hex(content.as_bytes());
         let short = &sha[..12.min(sha.len())];
@@ -399,7 +685,7 @@ pub async fn serve(
             "[audit] constitution.write user_id={} seq={} sha256={}",
             id.user.id, seq, sha
         );
-        return json_resp(
+        return json_resp_with_etag(
             StatusCode::OK,
             &json!({
                 "seq": seq,
@@ -407,6 +693,7 @@ pub async fn serve(
                 "createdAt": now,
                 "summary": summary,
             }),
+            Some(seq),
         );
     }
 
@@ -447,13 +734,14 @@ pub async fn serve(
             "[audit] constitution.rollback user_id={} seq={} sha256={}",
             id.user.id, entry.seq, entry.sha256
         );
-        return json_resp(
+        return json_resp_with_etag(
             StatusCode::OK,
             &json!({
                 "seq": entry.seq,
                 "sha256": entry.sha256,
                 "rolledBack": true,
             }),
+            Some(entry.seq),
         );
     }
 
