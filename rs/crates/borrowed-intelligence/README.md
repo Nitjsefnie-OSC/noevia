@@ -71,8 +71,14 @@ A label such as `password` or `secret_key` is a credential field whatever follow
 `PASSWORD_PRIMARY`). Only the **last word** of the label is judged against the harmless list
 (`count`, `limit`, `policy`, `url`, `file`, `type`, `name`, `id`, ...; `field`, `label`, `hint` and
 `input` are not on it), so `db_password_policy_value` is still a credential label; and even a harmless
-ending is a setting only when the value looks like one (a number, a duration, a URL or path, or a
-plain word): `password_policy: Summer2024!x` is flagged. A short bare number from a flagged value
+ending is a setting only when the value looks like one (a signed/approximate/scientific number,
+a real time/size duration or compound duration such as `1h30m`/`1.5s`, a valid URL or clean
+POSIX/Windows path, a plain word without mixed-case randomness, a lowercase hyphenated identifier
+under `name`/`type`, a narrow regex under `regex`/`pattern`, or a `{placeholder}` template under
+`format`): `password_policy: Summer2024!x`, `secret_name: CorrectHorseBatteryStaple`,
+`password_file: /Summer2024!x`, `secret_type: 2024abc`, and `api_key_type: x://...` are flagged,
+as are UUIDs/ULIDs under `*_id`. Known residual limits (plain lowercase words like `swordfish`,
+the first token of a quoted multi-word phrase, and plain numeric ids like `48291375`) are pinned in `tests/prereqs_3939.rs`. A short bare number from a flagged value
 (`max_token_count = 4096`) is not added to the list, so one false positive cannot withhold every
 item that mentions the number. A hex value under a git-reference name (`*_REV`, `*_REF`, `*_ID`,
 `*_TAG`, `*_BASE`, `*_HEAD`, `*_VERSION`) is skipped only at exactly 40 or 64 characters; a 128-hex
@@ -82,9 +88,17 @@ A send has an overall deadline (30 s for the request, head and body together): a
 reading cannot hold the send gate. Reading the reply has its own overall deadline (30 s) and ends at
 the reply's `Content-Length`, so a remote that leaves the socket open after a complete answer costs
 no wait, and one that drips its answer cannot hold `send`, or stop `run` from continuing locally.
+Response framing is **strict and fail-closed**: any `Transfer-Encoding` header (alone or with
+`Content-Length`), duplicate `Content-Length` headers (even identical), non-digit/`+`/comma-separated
+or overflowing `Content-Length`, whitespace before `:` on framing headers, obs-fold lines, bare
+CR/LF inside headers, or a body truncated before `Content-Length` is rejected immediately once the
+header block arrives. Trailing bytes after a valid `Content-Length` are dropped; replies without
+either framing header are read to EOF within the deadline and byte cap.
 A `run` has **one** time budget for all its attempts (`RUN_BUDGET`, 60 s; `Borrower::with_run_budget`
-to change it). Each connection is cut at the run's limit, and an attempt that would start past it is
-recorded as `run_deadline` with nothing sent, so retries and fallbacks cannot add up to 63 s each. The
+to change it). Each connect (`Transport::connect_by`, capped at 3 s) and connection is bounded by
+the run's remaining time; the limit is re-checked after connect and inside the send gate before
+spending the grant, so a budget that expires during connect leaves a `once` grant unspent and records
+`run_deadline` with 0 items sent. Retries and fallbacks cannot add up to 63 s each. The
 decision record's `sent_items` is the packet's item count whenever any byte was, or began to be,
 written (a 503, a 429 or a timed-out write included), and 0 only when nothing left the machine.
 

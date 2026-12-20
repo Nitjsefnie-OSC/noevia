@@ -605,6 +605,7 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
             let mut pos = end;
             // Whether the LAST word of the label is a harmless one (`token_count`).
             let mut last_harmless = false;
+            let mut last_seg = "";
             loop {
                 let seg_from;
                 match bytes.get(pos) {
@@ -636,6 +637,7 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                 // setting (`password_policy: Summer2024!x`).
                 let seg = lower.get(seg_from..pos).unwrap_or_default();
                 last_harmless = HARMLESS_SUFFIX_WORDS.contains(&seg);
+                last_seg = seg;
             }
             let rest = text.get(pos..).unwrap_or_default();
             let skip = rest
@@ -646,7 +648,16 @@ fn scan_credentials(text: &str, found: &mut bool, values: &mut Vec<String>) {
                 Some(':' | '=')
             ) {
                 let value = value_at(text, pos + skip + 1);
-                if last_harmless && value.as_deref().is_none_or(looks_like_setting) {
+                let setting_value = if matches!(last_seg, "regex" | "pattern") {
+                    value_at_regex(text, pos + skip + 1)
+                } else {
+                    value.clone()
+                };
+                if last_harmless
+                    && setting_value
+                        .as_deref()
+                        .is_none_or(|v| looks_like_setting_for(last_seg, v))
+                {
                     continue;
                 }
                 *found = true;
@@ -868,24 +879,416 @@ const HARMLESS_SUFFIX_WORDS: &[&str] = &[
     "required",
 ];
 
-/// Whether a value after a harmless-ending label reads as a setting rather than a secret: a
-/// number, a duration (`30s`), a URL or a path, or a plain word (`Bearer`, `true`, `deploy`).
-/// Anything with a digit and a letter or a symbol mixed in (`Summer2024!x`) is not.
-fn looks_like_setting(v: &str) -> bool {
-    let number = !v.is_empty()
-        && v.bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',' | b'_'));
-    let digits = v.bytes().take_while(u8::is_ascii_digit).count();
-    let unit = v.get(digits..).unwrap_or_default();
-    let duration = digits > 0
-        && (1..=3).contains(&unit.len())
-        && unit.bytes().all(|b| b.is_ascii_alphabetic());
-    let location = v.contains("://") || ["/", "./", "../", "~/"].iter().any(|p| v.starts_with(p));
-    let word = !v.is_empty()
-        && v.len() <= 32
-        && v.bytes()
-            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'));
-    number || duration || location || word
+/// Whether a value after a harmless-ending label (`last_seg`) reads as a setting rather than a
+/// secret. Tuned against a labelled synthetic corpus (`tests/prereqs_3939.rs`):
+///
+/// - Fails safe (flags as credential) on mixed-case passphrases or random alpha runs, fake URL
+///   schemes (`x://...`), paths with password punctuation (`!`), non-duration `digits+letters`
+///   (`2024abc`), UUIDs/ULIDs (e.g. Vault AppRole SecretIDs), and unknown shapes.
+/// - Accepts signed/approximate/scientific numbers (`-1`, `~1500`, `1e6`, `3/4`), real time and
+///   size/count units including decimals and compound durations (`1h30m`, `1.5s`, `1.5M`, `10/s`,
+///   `12chars`), URLs with a valid scheme and host, clean POSIX/Windows paths (`secrets/db.txt`,
+///   `/run/secrets/db`, `C:\\run\\secrets\\db`), `host:port/path` under `url`/`uri`, plain single
+///   words without mixed-case randomness, lowercase hyphen/underscore identifiers under `name` or
+///   `type` (plus lowercase `urn:...` under `type`), narrow anchored/class regexes under `regex` or
+///   `pattern`, and `{placeholder}` templates under `format`.
+/// - Known residual limit: short plain lowercase words (`swordfish`), the first token of a quoted
+///   multi-word passphrase (`value_at` stops at whitespace), and plain numeric ids (`48291375`)
+///   under harmless-ending labels cannot be separated from ordinary settings by value shape alone.
+fn looks_like_setting_for(last_seg: &str, v: &str) -> bool {
+    if v.is_empty() {
+        return false;
+    }
+    if looks_like_number(v)
+        || looks_like_duration_or_rate(v)
+        || looks_like_plain_word(v)
+        || looks_like_url(v)
+        || looks_like_prefixed_path(v)
+    {
+        return true;
+    }
+    match last_seg {
+        "file" | "path" => looks_like_file_path(v),
+        "name" | "type" => looks_like_named_identifier(v, last_seg == "type"),
+        "url" | "uri" => looks_like_host_port_path(v),
+        "regex" | "pattern" => looks_like_regex(v),
+        "format" => looks_like_format_template(v),
+        _ => false,
+    }
+}
+
+fn looks_like_number(v: &str) -> bool {
+    let body = v
+        .strip_prefix('-')
+        .or_else(|| v.strip_prefix('~'))
+        .unwrap_or(v);
+    if body.is_empty() {
+        return false;
+    }
+    if body
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',' | b'_'))
+        && body.bytes().next().is_some_and(|b| b.is_ascii_digit())
+        && body.bytes().last().is_some_and(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    // Scientific notation: `1e6`, `1.5e-3`.
+    if let Some((mantissa, exp)) = body.split_once(['e', 'E']) {
+        let exp = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        let mantissa_ok = !mantissa.is_empty()
+            && mantissa.split('.').count() <= 2
+            && mantissa.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && mantissa.bytes().any(|b| b.is_ascii_digit());
+        let exp_ok = !exp.is_empty() && exp.bytes().all(|b| b.is_ascii_digit());
+        if mantissa_ok && exp_ok {
+            return true;
+        }
+    }
+    // Small ratio such as `3/4` or `10/10`.
+    if v.len() <= 7 {
+        if let Some((a, b)) = v.split_once('/') {
+            let small_num =
+                |s: &str| (1..=3).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit());
+            if small_num(a) && small_num(b) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn take_decimal(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut saw_dot = false;
+    let mut saw_digit = false;
+    while let Some(&b) = bytes.get(i) {
+        if b.is_ascii_digit() {
+            saw_digit = true;
+            i += 1;
+        } else if b == b'.' && !saw_dot && saw_digit {
+            saw_dot = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if !saw_digit || (saw_dot && bytes.get(i.saturating_sub(1)) == Some(&b'.')) {
+        return None;
+    }
+    s.get(..i)
+}
+
+fn looks_like_duration_or_rate(v: &str) -> bool {
+    const TIME_UNITS: &[&str] = &[
+        "ns", "us", "ms", "s", "sec", "secs", "m", "min", "mins", "h", "hr", "hrs", "d", "day",
+        "days", "w", "wk", "wks", "y", "yr", "yrs",
+    ];
+    const SIZE_COUNT_UNITS: &[&str] = &[
+        "b", "kb", "mb", "gb", "tb", "kib", "mib", "gib", "tib", "k", "m", "g", "t", "char",
+        "chars", "bit", "bits", "byte", "bytes",
+    ];
+    const RATE_UNITS: &[&str] = &[
+        "ns", "us", "ms", "s", "sec", "m", "min", "h", "hr", "d", "day",
+    ];
+    if let Some((num, unit)) = v.split_once('/') {
+        return take_decimal(num) == Some(num) && RATE_UNITS.contains(&unit);
+    }
+    // Single `<decimal><size/count unit>` such as `1.5M`, `512MB`, `12chars`.
+    if let Some(num) = take_decimal(v) {
+        let rest = v.get(num.len()..).unwrap_or_default();
+        let rest_lo = rest.to_ascii_lowercase();
+        if SIZE_COUNT_UNITS.contains(&rest_lo.as_str()) {
+            return true;
+        }
+    }
+    // Compound durations: one or more `<decimal><time unit>` chunks (`90d`, `1.5s`, `1h30m`).
+    let mut rest = v;
+    let mut chunks = 0usize;
+    while !rest.is_empty() {
+        let Some(num) = take_decimal(rest) else {
+            return false;
+        };
+        rest = rest.get(num.len()..).unwrap_or_default();
+        let unit_len = rest.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let unit = rest.get(..unit_len).unwrap_or_default();
+        if !TIME_UNITS.contains(&unit) {
+            return false;
+        }
+        rest = rest.get(unit_len..).unwrap_or_default();
+        chunks += 1;
+    }
+    chunks > 0
+}
+
+fn looks_like_plain_word(v: &str) -> bool {
+    if v.is_empty()
+        || v.len() > 32
+        || !v
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'-' | b'_'))
+    {
+        return false;
+    }
+    let has_sep = v.bytes().any(|b| matches!(b, b'-' | b'_'));
+    if !has_sep && v.len() >= 24 {
+        return false;
+    }
+    let has_lower = v.bytes().any(|b| b.is_ascii_lowercase());
+    if has_lower {
+        let mut inner_uppers = 0usize;
+        let mut prev_lower = false;
+        let mut upper_after_lower = false;
+        for seg in v.split(['-', '_']) {
+            for (i, b) in seg.bytes().enumerate() {
+                if i > 0 && b.is_ascii_uppercase() {
+                    inner_uppers += 1;
+                    if prev_lower {
+                        upper_after_lower = true;
+                    }
+                }
+                prev_lower = b.is_ascii_lowercase();
+            }
+            prev_lower = false;
+        }
+        if inner_uppers >= 2 || (!has_sep && upper_after_lower && v.len() >= 16) {
+            return false;
+        }
+    }
+    true
+}
+
+fn looks_like_url(v: &str) -> bool {
+    let Some((scheme, rest)) = v.split_once("://") else {
+        return false;
+    };
+    let scheme_ok = scheme.len() >= 2
+        && scheme
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase())
+        && scheme.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'.' | b'-')
+        });
+    if !scheme_ok {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if host_port.starts_with('[') {
+        host_port
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    !host.is_empty() && (host.contains('.') || host == "localhost" || host.starts_with('['))
+}
+
+/// Rejects path segments that look like random base64 or mixed-case passwords
+/// (e.g. `kL9mN2pQ`, `AbC123dEf456`, `Hunter2`, `MyP4ss`).
+fn safe_path_segment(seg: &str) -> bool {
+    let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
+    let has_digit = seg.bytes().any(|b| b.is_ascii_digit());
+    if has_upper && has_lower && has_digit {
+        return false;
+    }
+    if has_upper && has_lower {
+        let inner_uppers = seg
+            .bytes()
+            .skip(1)
+            .filter(|b| b.is_ascii_uppercase())
+            .count();
+        if inner_uppers >= 2 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Prefixed POSIX paths (`/run/secrets/db`, `~/...`, `./...`, `../...`) with safe segments.
+fn looks_like_prefixed_path(v: &str) -> bool {
+    if v.contains("://")
+        || !v
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'~'))
+    {
+        return false;
+    }
+    if let Some(after) = v.strip_prefix('/') {
+        if after.is_empty() {
+            return false;
+        }
+        return if after.contains('/') {
+            after
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .all(safe_path_segment)
+        } else {
+            looks_like_plain_word(after)
+        };
+    }
+    if ["~/", "./", "../"].iter().any(|p| v.starts_with(p)) {
+        return v.len() > 2
+            && v.split('/')
+                .filter(|s| !s.is_empty())
+                .all(safe_path_segment);
+    }
+    false
+}
+
+/// Bare relative paths (`secrets/db.txt`) and Windows drive paths (`C:\\run\\secrets\\db`),
+/// scoped to `*_file` and `*_path` labels so slash-containing secrets under other labels
+/// (`secret_id`, `password_policy`, `api_key_id`) cannot pass as paths.
+fn looks_like_file_path(v: &str) -> bool {
+    if v.contains("://") {
+        return false;
+    }
+    // Windows path such as `C:\\run\\secrets\\db`.
+    let bytes = v.as_bytes();
+    if bytes.len() >= 4
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && bytes.get(2) == Some(&b'\\')
+    {
+        let rest = v.get(3..).unwrap_or_default();
+        return rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'\\'))
+            && rest
+                .split('\\')
+                .filter(|s| !s.is_empty())
+                .all(safe_path_segment);
+    }
+    if !v
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'~'))
+    {
+        return false;
+    }
+    v.contains('/')
+        && v.bytes().any(|b| b.is_ascii_alphabetic())
+        && v.split('/')
+            .filter(|s| !s.is_empty())
+            .all(safe_path_segment)
+}
+
+fn looks_like_host_port_path(v: &str) -> bool {
+    let (host_port, path) = match v.split_once('/') {
+        Some((hp, p)) => (hp, Some(p)),
+        None => (v, None),
+    };
+    let Some((host, port)) = host_port.split_once(':') else {
+        return false;
+    };
+    let host_ok = !host.is_empty()
+        && (host == "localhost" || host.contains('.'))
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
+    let port_ok = (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit());
+    let path_ok = path.is_none_or(|p| {
+        p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+    });
+    host_ok && port_ok && path_ok
+}
+
+fn is_uuid_shape(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('-').collect();
+    matches!(
+        parts.as_slice(),
+        [a, b, c, d, e]
+            if a.len() == 8
+                && b.len() == 4
+                && c.len() == 4
+                && d.len() == 4
+                && e.len() == 12
+                && parts
+                    .iter()
+                    .all(|p| p.bytes().all(|ch| ch.is_ascii_hexdigit()))
+    )
+}
+
+fn is_random_alnum_segment(seg: &str) -> bool {
+    seg.len() >= 8
+        && seg.bytes().any(|b| b.is_ascii_lowercase())
+        && seg.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn looks_like_named_identifier(v: &str, allow_urn: bool) -> bool {
+    if v.len() > 64 || is_uuid_shape(v) {
+        return false;
+    }
+    if allow_urn {
+        if let Some(rest) = v.strip_prefix("urn:") {
+            let parts: Vec<&str> = rest.split(':').collect();
+            return parts.len() >= 2
+                && parts.iter().all(|p| {
+                    !p.is_empty()
+                        && !is_uuid_shape(p)
+                        && p.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        && p.split('-').all(|sub| !is_random_alnum_segment(sub))
+                });
+        }
+    }
+    let parts: Vec<&str> = v.split(['-', '_']).collect();
+    parts.len() >= 2
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.len() < 16
+                && p.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && !is_random_alnum_segment(p)
+        })
+        && parts
+            .iter()
+            .any(|p| p.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+fn looks_like_regex(v: &str) -> bool {
+    if v.is_empty() || v.len() > 64 || v.bytes().any(|b| !b.is_ascii_graphic()) {
+        return false;
+    }
+    if v.starts_with('^') && v.ends_with('$') && v.len() >= 3 {
+        return true;
+    }
+    let has_class = v.contains('[') && v.contains(']');
+    let has_quant =
+        v.contains('{') && v.contains('}') || v.bytes().any(|b| matches!(b, b'+' | b'*' | b'?'));
+    has_class && has_quant
+}
+
+fn looks_like_format_template(v: &str) -> bool {
+    let mut rest = v;
+    let mut placeholders = 0usize;
+    while let Some(open) = rest.find('{') {
+        let prefix = rest.get(..open).unwrap_or_default();
+        if !prefix
+            .bytes()
+            .all(|b| matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
+        {
+            return false;
+        }
+        let after = rest.get(open + 1..).unwrap_or_default();
+        let Some(close) = after.find('}') else {
+            return false;
+        };
+        let name = after.get(..close).unwrap_or_default();
+        if name.is_empty()
+            || name.len() > 24
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return false;
+        }
+        placeholders += 1;
+        rest = after.get(close + 1..).unwrap_or_default();
+    }
+    placeholders > 0
+        && rest
+            .bytes()
+            .all(|b| matches!(b, b'-' | b'_' | b'.' | b'/' | b':'))
 }
 
 /// Whether an uppercase `NAME=<hex>` assignment is a digest, not a key. Names with a digest word
@@ -979,6 +1382,29 @@ fn value_at(text: &str, at: usize) -> Option<String> {
         .take_while(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | ';'))
         .collect();
     (!v.is_empty()).then_some(v)
+}
+
+/// Like [`value_at`], but keeps commas inside `{m,n}` regex quantifiers (`^.{12,}$`).
+fn value_at_regex(text: &str, at: usize) -> Option<String> {
+    let rest = text.get(at..)?;
+    let rest = rest.trim_start_matches([' ', '\t', '"', '\'']);
+    let mut brace_depth = 0usize;
+    let mut out = String::new();
+    for c in rest.chars() {
+        if c.is_whitespace() || matches!(c, '"' | '\'' | ';') {
+            break;
+        }
+        if c == ',' && brace_depth == 0 {
+            break;
+        }
+        if c == '{' {
+            brace_depth += 1;
+        } else if c == '}' {
+            brace_depth = brace_depth.saturating_sub(1);
+        }
+        out.push(c);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Card numbers. The text is put in NFKC first (full-width digits become ASCII) and every
