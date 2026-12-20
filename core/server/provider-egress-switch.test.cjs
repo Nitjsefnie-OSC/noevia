@@ -21,7 +21,7 @@ function fakePort(answers = {}) {
   const fn = (name) => (...args) => { calls.push([name, args]); return (answers[name] || fault)(...args); };
   return {
     calls,
-    wasmLoader: () => ({ providerEgressExternal: fn('external'), providerEgressRefusal: fn('refusal'), providerEgressStrip: fn('strip'), providerEgressToolRefusal: fn('tool') }),
+    wasmLoader: () => ({ providerEgressExternal: fn('external'), providerEgressRefusal: fn('refusal'), providerEgressStrip: fn('strip'), providerEgressToolRefusal: fn('tool'), providerEgressDiaryView: fn('diaryView') }),
   };
 }
 function quietly(fn) {
@@ -31,7 +31,7 @@ function quietly(fn) {
 }
 
 test('the module exports the rules chat.cjs calls and the port projections: no JS rule, switch or canonicaliser remains', () => {
-  assert.deepEqual(Object.keys(pe).sort(), ['__setStreamGuardEnabledForTests', 'egressRefusal', 'evaluateToolCall', 'isExternalProvider', 'isTrialTermsHost',
+  assert.deepEqual(Object.keys(pe).sort(), ['__setStreamGuardEnabledForTests', 'diaryRowProjection', 'diaryRowView', 'egressRefusal', 'evaluateToolCall', 'isExternalProvider', 'isTrialTermsHost',
     'providerProjection', 'setToolArgumentSchema', 'storageProjection', 'stripPrivateToolboxes', 'toolRefusal', 'validateToolArguments']);
 });
 
@@ -152,5 +152,34 @@ test('toolRefusal routes Diary tool names through shared isDiaryTool helper (#42
     const res = pe.toolRefusal({ provider: REMOTE, toolName: name, rawArgs: '{}', storage: STORAGE }, fakePort({ external: EXTERNAL }));
     assert.match(res, /Diary content is never sent to an external provider/, name);
     assert.equal(pe.toolRefusal({ provider: LOCAL, toolName: name, rawArgs: '{}', storage: STORAGE }, fakePort({ external: LOCAL_REPLY })), null, `local allows ${name}`);
+  }
+});
+
+test('diaryRowView: delegates to op 7 with diaryRowProjection and fails closed on fault or bad reply', () => {
+  const row = { id: 'custom', label: 'Custom', baseUrl: 'https://example.invalid/v1', apiKey: 'sk-synthetic' };
+  // Local when the port says external: false (exact same object returned).
+  const okPort = fakePort({ diaryView: () => ({ external: false }) });
+  assert.equal(pe.diaryRowView(row, 'default', okPort), row);
+  assert.deepEqual(okPort.calls, [['diaryView', [{ id: 'custom', external: false, machineId: null }, 'default']]]);
+  // External when the port says external: true, faults, or throws.
+  assert.deepEqual(pe.diaryRowView(row, 'default', fakePort({ diaryView: () => ({ external: true }) })), { ...row, external: true });
+  assert.deepEqual(quietly(() => pe.diaryRowView(row, 'default', fakePort({ diaryView: fault }))).value, { ...row, external: true });
+  assert.deepEqual(quietly(() => pe.diaryRowView(row, 'default', fakePort({ diaryView: () => { throw new TypeError('bad'); } }))).value, { ...row, external: true });
+  // Non-string defaultProviderId is sent as null.
+  const defPort = fakePort({ diaryView: () => ({ external: true }) });
+  pe.diaryRowView(row, undefined, defPort);
+  assert.equal(defPort.calls[0][1][1], null);
+  // Null and already-external rows return unchanged without calling the port.
+  const unused = fakePort();
+  assert.equal(pe.diaryRowView(null, 'default', unused), null);
+  const flagged = { ...row, external: true };
+  assert.equal(pe.diaryRowView(flagged, 'default', unused), flagged);
+  assert.deepEqual(unused.calls, []);
+  // Projection keeps only id, external, and own non-empty string machine.id.
+  assert.deepEqual(pe.diaryRowProjection(null), null);
+  assert.deepEqual(pe.diaryRowProjection({ id: 'machine:box', machine: { id: 'box', name: 'Box' }, apiKey: 'sk-synthetic' }),
+    { id: 'machine:box', external: false, machineId: 'box' });
+  for (const machine of [{}, [], { id: '' }, { id: 7 }, 'box', true, null, undefined, Object.create({ id: 'box' }), Object.assign([], { id: 'box' })]) {
+    assert.equal(pe.diaryRowProjection({ id: 'machine:box', machine }).machineId, null, JSON.stringify(machine));
   }
 });

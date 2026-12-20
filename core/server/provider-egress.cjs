@@ -157,6 +157,32 @@ function providerProjection(provider) {
   };
 }
 
+/** What the Diary view rule (op 7, #4176/#4216) reads of a provider row: id, external flag, and
+ *  own non-empty string machine.id (no keys, URLs or inherited properties). */
+function diaryRowProjection(provider) {
+  if (!provider) return null;
+  const m = provider.machine;
+  const machineId = m && typeof m === 'object' && !Array.isArray(m) && Object.hasOwn(m, 'id')
+    && typeof m.id === 'string' && m.id !== '' ? m.id : null;
+  return {
+    id: typeof provider.id === 'string' ? provider.id : null,
+    external: provider.external === true,
+    machineId,
+  };
+}
+
+/** The row as the Diary rules read it (op 7, #4176/#4216): external unless the port clears it as
+ *  the built-in local router (`defaultProviderId`) or one of the owner's Inference machines. Null
+ *  and already-flagged rows return as given; a fault or bad reply marks the row external. Pass its
+ *  result, not the raw row, to `egressRefusal`, `stripPrivateToolboxes` and `evaluateToolCall`. */
+function diaryRowView(provider, defaultProviderId, { wasmLoader = defaultLoader } = {}) {
+  if (!provider || provider.external === true) return provider;
+  const port = ask(wasmLoader, (m) => m.providerEgressDiaryView(diaryRowProjection(provider),
+    typeof defaultProviderId === 'string' ? defaultProviderId : null));
+  if (port && port.external === false) return provider;
+  return { ...provider, external: true };
+}
+
 /** What the Diary-folder rule reads of a storage connection (no credentials). */
 function storageProjection(storage) {
   if (!storage) return null;
@@ -236,7 +262,9 @@ module.exports = {
   stripPrivateToolboxes,
   toolRefusal,
   evaluateToolCall,
+  diaryRowView,
   providerProjection,
+  diaryRowProjection,
   storageProjection,
   setToolArgumentSchema,
   validateToolArguments,
