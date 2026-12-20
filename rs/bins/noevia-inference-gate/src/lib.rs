@@ -1375,10 +1375,20 @@ impl InflightGuard {
         }
     }
 
+    /// Whether this request runs at `Priority::User` — either by its request class or by its
+    /// scheduler ticket (e.g., a `Priority::User`-leased turn that omitted `x-noevia-class: user`).
+    fn is_user_priority(&self) -> bool {
+        self.class == Priority::User
+            || self
+                .ticket
+                .as_ref()
+                .is_some_and(|t| t.class == Priority::User)
+    }
+
     /// Marks this request as a chat/completion response eligible for the opt-in user-queued soft
     /// decode budget (when enabled and non-user).
     pub(crate) fn enable_decode_budget(&mut self) {
-        if self.class != Priority::User && self.gate.cfg.user_queued_decode_budget_secs > 0 {
+        if !self.is_user_priority() && self.gate.cfg.user_queued_decode_budget_secs > 0 {
             self.allow_decode_budget = true;
         }
     }
@@ -1389,7 +1399,7 @@ impl InflightGuard {
         &self,
     ) -> Option<(tokio::sync::watch::Receiver<bool>, u64, u64, u64)> {
         if !self.allow_decode_budget
-            || self.class == Priority::User
+            || self.is_user_priority()
             || self.gate.cfg.user_queued_decode_budget_secs == 0
         {
             return None;

@@ -39,6 +39,8 @@ enum Script {
     ToolCallComplete { pause: Duration },
     /// Emit opening `tool_calls` delta, then stall for `stall`.
     ToolCallStall { stall: Duration },
+    /// Emit `chunks` content deltas spaced by `interval` WITH an exact `Content-Length` header.
+    ContentWithContentLength { chunks: u64, interval: Duration },
 }
 
 struct ScriptDropFlag(Arc<AtomicBool>);
@@ -205,11 +207,31 @@ fn sse_user() -> Response<SseBoxBody> {
 }
 
 fn sse_script(script: Script, dropped: Arc<AtomicBool>) -> Response<SseBoxBody> {
+    let content_length = match &script {
+        Script::ContentWithContentLength { chunks, .. } => {
+            let mut total = 0usize;
+            for i in 0..*chunks {
+                let msg = format!(
+                    r#"data: {{"id":"a1","choices":[{{"index":0,"delta":{{"content":"c{i}"}}}}]}}"#,
+                );
+                total += msg.len() + 2;
+            }
+            total += concat!(
+                r#"data: {"id":"a1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+                "\n\n",
+                "data: [DONE]\n\n"
+            )
+            .len();
+            Some(total)
+        }
+        _ => None,
+    };
     let (tx, rx) = mpsc::channel(16);
     tokio::spawn(async move {
         let _flag = ScriptDropFlag(dropped);
         match script {
-            Script::Content { chunks, interval } => {
+            Script::Content { chunks, interval }
+            | Script::ContentWithContentLength { chunks, interval } => {
                 for i in 0..chunks {
                     let msg = format!(
                         "data: {{\"id\":\"a1\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"c{i}\"}}}}]}}\n\n"
@@ -294,7 +316,12 @@ fn sse_script(script: Script, dropped: Arc<AtomicBool>) -> Response<SseBoxBody> 
             }
         }
     });
-    sse_response(rx)
+    let mut resp = sse_response(rx);
+    if let Some(cl) = content_length {
+        resp.headers_mut()
+            .insert("content-length", cl.to_string().parse().unwrap());
+    }
+    resp
 }
 
 fn req_body(label: &str) -> String {
@@ -735,4 +762,165 @@ async fn cancelled_user_waiter_resets_budget_and_lets_agent_finish() {
     let done = wait_for_done(&logs, "agent").await;
     assert_eq!(done["client_gone"], false);
     assert!(done.get("yielded_for_user").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn user_leased_stream_without_class_header_is_never_preempted() {
+    let router = ScriptRouter::start(Script::Content {
+        chunks: 16,
+        interval: Duration::from_millis(80),
+    })
+    .await;
+    let (gate, logs) = setup_gate(router.url(), 1, 1, 0).await;
+    let gate = Arc::new(gate);
+
+    let lease_resp = client()
+        .post(gate.url("/gate/v1/leases"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .header("x-noevia-ticket", "t-user-lease-no-class")
+        .body(
+            serde_json::json!({ "model": MODEL, "holder": "owner", "max_wait_ms": 5000 })
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(lease_resp.status().as_u16(), 200);
+    let lease_sse = lease_resp.text().await.unwrap();
+    let lease_token = lease_sse
+        .lines()
+        .find_map(|l| l.strip_prefix("data: "))
+        .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+        .and_then(|v| v["lease"].as_str().map(str::to_owned))
+        .unwrap();
+
+    // Send on the Priority::User lease WITHOUT repeating x-noevia-class or x-noevia-class-token.
+    let leased_gate = Arc::clone(&gate);
+    let leased = tokio::spawn(async move {
+        client()
+            .post(leased_gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-lease", &lease_token)
+            .header("x-noevia-ticket", "t-user-lease-no-class")
+            .body(req_body("AGENT"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    });
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // A second user request queues behind the active user-leased stream; the budget must NOT fire.
+    let user_text = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(req_body("USER"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+
+    let leased_text = leased.await.unwrap();
+    assert_eq!(count_content_chunks(&leased_text), 16, "{leased_text}");
+    assert!(leased_text.contains("\"finish_reason\":\"stop\""));
+    assert!(!leased_text.contains("\"finish_reason\":\"length\""));
+    assert!(user_text.contains("user-ok"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let done = loop {
+        if let Some(ev) = logs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e["event"] == "gate.done" && e["ticket"] == "t-user-lease-no-class")
+            .cloned()
+        {
+            break ev;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for leased gate.done"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(done["class"], "user");
+    assert_eq!(done["client_gone"], false);
+    assert!(done.get("yielded_for_user").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn content_length_sse_response_is_chunked_and_preempts_cleanly() {
+    let router = ScriptRouter::start(Script::ContentWithContentLength {
+        chunks: 20,
+        interval: Duration::from_millis(100),
+    })
+    .await;
+    let (gate, logs) = setup_gate(router.url(), 30, 2, 0).await;
+    let gate = Arc::new(gate);
+
+    let agent_gate = Arc::clone(&gate);
+    let agent = tokio::spawn(async move {
+        let resp = client()
+            .post(agent_gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "agent")
+            .header("x-noevia-class-token", AGENT_SECRET)
+            .body(req_body("AGENT"))
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            resp.headers().get("content-length").is_none(),
+            "decode-budgeted SSE response must not carry Content-Length: {:?}",
+            resp.headers().get("content-length")
+        );
+        resp.text().await.unwrap()
+    });
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let user_start = Instant::now();
+    let user_text = client()
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(req_body("USER"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let user_wait = user_start.elapsed();
+
+    let agent_text = agent.await.unwrap();
+    let emitted = count_content_chunks(&agent_text);
+    assert!(emitted < 12, "agent should yield early, emitted {emitted}");
+    assert!(
+        agent_text.contains("\"finish_reason\":\"length\""),
+        "{agent_text}"
+    );
+    assert!(agent_text.ends_with("data: [DONE]\n\n"), "{agent_text}");
+    assert!(user_text.contains("user-ok"));
+    assert!(
+        user_wait < Duration::from_millis(1500),
+        "user should be admitted promptly after yield, waited {user_wait:?}"
+    );
+    let done = wait_for_done(&logs, "agent").await;
+    assert_eq!(done["client_gone"], false);
+    assert_eq!(done["yielded_for_user"], true);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !router.agent_dropped.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("upstream agent stream should be dropped immediately");
 }

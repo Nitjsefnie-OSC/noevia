@@ -1173,6 +1173,7 @@ struct DecodeBudget {
     saw_finish_reason: bool,
     saw_done: bool,
     grace_deadline: Option<std::time::Instant>,
+    sleep_deadline: Option<std::time::Instant>,
     sleep: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
@@ -1196,6 +1197,7 @@ impl DecodeBudget {
             saw_finish_reason: false,
             saw_done: false,
             grace_deadline: None,
+            sleep_deadline: None,
             sleep: None,
         };
         if initial_waiting {
@@ -1204,21 +1206,37 @@ impl DecodeBudget {
         this
     }
 
+    fn arm_sleep(&mut self, deadline: std::time::Instant) {
+        if self.sleep_deadline == Some(deadline) && self.sleep.is_some() {
+            return;
+        }
+        let target = tokio::time::Instant::from_std(deadline);
+        if let Some(sleep) = self.sleep.as_mut() {
+            sleep.as_mut().reset(target);
+        } else {
+            self.sleep = Some(Box::pin(tokio::time::sleep_until(target)));
+        }
+        self.sleep_deadline = Some(deadline);
+    }
+
+    fn clear_sleep(&mut self) {
+        self.sleep = None;
+        self.sleep_deadline = None;
+    }
+
     fn on_user_waiting_changed(&mut self, waiting: bool, now: std::time::Instant) {
         if waiting {
             if self.wait_started.is_none() {
                 self.wait_started = Some(now);
                 self.tokens_since_wait = 0;
                 self.grace_deadline = None;
-                self.sleep = Some(Box::pin(tokio::time::sleep_until(
-                    tokio::time::Instant::from_std(now + self.budget_duration),
-                )));
+                self.arm_sleep(now + self.budget_duration);
             }
         } else {
             self.wait_started = None;
             self.tokens_since_wait = 0;
             self.grace_deadline = None;
-            self.sleep = None;
+            self.clear_sleep();
         }
     }
 
@@ -1274,9 +1292,7 @@ impl DecodeBudget {
                     YieldDecision::YieldWithLength
                 };
             }
-            self.sleep = Some(Box::pin(tokio::time::sleep_until(
-                tokio::time::Instant::from_std(deadline),
-            )));
+            self.arm_sleep(deadline);
             return YieldDecision::Continue;
         }
         YieldDecision::YieldWithLength
@@ -1309,7 +1325,7 @@ impl DecodeBudget {
             };
             match sleep.as_mut().poll(cx) {
                 Poll::Ready(()) => {
-                    self.sleep = None;
+                    self.clear_sleep();
                     // Re-evaluate with the current instant (handles budget -> tool grace transition).
                     let next = self.evaluate(std::time::Instant::now());
                     if !matches!(next, YieldDecision::Continue) {
@@ -1341,15 +1357,28 @@ struct GuardedBody {
 }
 
 impl GuardedBody {
+    fn release_preempted_guard(&mut self) {
+        if let Some(mut guard) = self.guard.take() {
+            guard.mark_preempted();
+            drop(guard);
+        }
+    }
+
+    fn begin_preempt_tail(&mut self, include_length: bool) {
+        self.inner = None;
+        self.decode_budget = None;
+        self.tail = Some(make_preempt_tail(include_length, self.trailing_newlines));
+        // Release the scheduler slot immediately alongside dropping upstream so client TCP
+        // backpressure before the next `poll_frame` cannot pin the slot.
+        self.release_preempted_guard();
+    }
+
     fn emit_tail_now(&mut self, tail: Bytes) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
         self.inner = None;
         self.decode_budget = None;
         self.tail = None;
         self.tail_sent = true;
-        if let Some(mut guard) = self.guard.take() {
-            guard.mark_preempted();
-            drop(guard);
-        }
+        self.release_preempted_guard();
         Poll::Ready(Some(Ok(Frame::data(tail))))
     }
 }
@@ -1404,18 +1433,12 @@ impl HttpBody for GuardedBody {
                             match budget.on_frame(scan, std::time::Instant::now()) {
                                 YieldDecision::Continue => {}
                                 YieldDecision::YieldWithLength => {
-                                    // Drop upstream immediately and deliver the synthetic tail on
-                                    // the next poll right after this complete frame.
-                                    self.inner = None;
-                                    self.decode_budget = None;
-                                    self.tail =
-                                        Some(make_preempt_tail(true, self.trailing_newlines));
+                                    // Drop upstream and release the slot immediately; deliver the
+                                    // synthetic tail on the next poll right after this frame.
+                                    self.begin_preempt_tail(true);
                                 }
                                 YieldDecision::YieldDoneOnly => {
-                                    self.inner = None;
-                                    self.decode_budget = None;
-                                    self.tail =
-                                        Some(make_preempt_tail(false, self.trailing_newlines));
+                                    self.begin_preempt_tail(false);
                                 }
                             }
                         }
@@ -1457,12 +1480,15 @@ impl HttpBody for GuardedBody {
     }
 
     fn size_hint(&self) -> SizeHint {
-        match (&self.inner, &self.tail) {
-            (Some(inner), _) => inner.size_hint(),
-            (None, Some(tail)) => {
-                SizeHint::with_exact(u64::try_from(tail.len()).unwrap_or(u64::MAX))
-            }
-            (None, None) => SizeHint::with_exact(0),
+        // Never expose an exact upstream Content-Length while decode budgeting may truncate the
+        // stream early; otherwise hyper HTTP/1.1 re-synthesizes Content-Length and aborts the
+        // client response on preemption.
+        if self.decode_budget.is_some() || self.tail.is_some() || self.tail_sent {
+            return SizeHint::default();
+        }
+        match &self.inner {
+            Some(inner) => inner.size_hint(),
+            None => SizeHint::with_exact(0),
         }
     }
 }
