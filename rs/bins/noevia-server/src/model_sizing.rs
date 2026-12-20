@@ -491,6 +491,11 @@ impl Presets {
         self.sections.iter().find(|s| s.name == name)
     }
 
+    /// Whether a section named `name` is present in `models.ini`.
+    pub(crate) fn has_section(&self, name: &str) -> bool {
+        self.section(name).is_some()
+    }
+
     /// Preset-level kind flags for a single model section (`embedding`, `rerank`, `mmproj`,
     /// `no-mmproj`). Never inspects model or file names.
     pub fn kind_flags(&self, model: &str) -> PresetKindFlags {
