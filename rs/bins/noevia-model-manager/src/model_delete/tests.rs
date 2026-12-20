@@ -428,7 +428,7 @@ fn a_folder_swapped_for_a_link_is_never_entered() {
         hostname: String::new(),
         embed: None,
     };
-    let (ok, message, freed) = fs::delete(&config, &models, &entry);
+    let (ok, message, freed, _files) = fs::delete(&config, &models, &entry);
     assert!(!ok, "{message}");
     assert_eq!(freed, 0);
     assert!(
@@ -1110,4 +1110,127 @@ async fn a_delete_waiting_for_the_hold_at_the_deadline_times_out_by_the_route_bu
     assert_eq!(state.permits.available_permits(), 4);
     drop(other);
     assert!(!embedding_held(&service).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn include_files_reports_deleted_relative_paths_and_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let ini = models.join("models.ini");
+    std::fs::create_dir_all(models.join("sub")).unwrap();
+    std::fs::write(&ini, "version = 1\n").unwrap();
+    std::fs::write(models.join("sub/m.gguf"), vec![0u8; 123]).unwrap();
+    std::fs::write(models.join("sub/mmproj-m.gguf"), vec![0u8; 45]).unwrap();
+
+    let docker = Arc::new(FakeDocker {
+        spec: serde_json::json!([]),
+        lists: AtomicUsize::new(0),
+    });
+    let config = Config {
+        models: models.display().to_string(),
+        ini,
+        host_path: String::new(),
+        targets: String::new(),
+        mountinfo: dir.path().join("mountinfo"),
+        hostname: String::new(),
+        embed: None,
+    };
+    let deleter = ModelDelete::with_root(config, docker, Root::new);
+
+    let body =
+        crate::prompts::parse_json(r#"{"models":["sub/m.gguf"],"includeFiles":true}"#).unwrap();
+    let bytes = match deleter.post(&body).await {
+        Outcome::Json(bytes) => bytes,
+        other => panic!("expected json outcome, got {other:?}"),
+    };
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    let results = parsed["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["ok"], true);
+    assert_eq!(results[0]["freed"], 168);
+    let mut files = results[0]["files"].as_array().unwrap().clone();
+    files.sort_by_key(|f| f["path"].as_str().unwrap().to_owned());
+    assert_eq!(
+        files,
+        vec![
+            serde_json::json!({"path": "sub/m.gguf", "bytes": 123}),
+            serde_json::json!({"path": "sub/mmproj-m.gguf", "bytes": 45}),
+        ]
+    );
+    assert!(!models.join("sub").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_symlink_never_deletes_outside_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let outside = dir.path().join("outside");
+    let ini = models.join("models.ini");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(&ini, "version = 1\n").unwrap();
+    let secret = outside.join("keep.gguf");
+    std::fs::write(&secret, vec![1u8; 99]).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, models.join("link-out.gguf")).unwrap();
+
+    let docker = Arc::new(FakeDocker {
+        spec: serde_json::json!([]),
+        lists: AtomicUsize::new(0),
+    });
+    let config = Config {
+        models: models.display().to_string(),
+        ini,
+        host_path: String::new(),
+        targets: String::new(),
+        mountinfo: dir.path().join("mountinfo"),
+        hostname: String::new(),
+        embed: None,
+    };
+    let deleter = ModelDelete::with_root(config, docker, Root::new);
+    let body =
+        crate::prompts::parse_json(r#"{"models":["link-out.gguf"],"includeFiles":true}"#).unwrap();
+    match deleter.post(&body).await {
+        Outcome::Refused => {}
+        Outcome::Json(bytes) => {
+            let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(parsed["results"][0]["freed"], 0);
+            assert_eq!(parsed["results"][0]["files"], serde_json::json!([]));
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert!(secret.exists());
+    assert_eq!(std::fs::metadata(&secret).unwrap().len(), 99);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn omit_include_files_keeps_legacy_result_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    let ini = models.join("models.ini");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(&ini, "version = 1\n").unwrap();
+    std::fs::write(models.join("solo.gguf"), vec![0u8; 42]).unwrap();
+
+    let docker = Arc::new(FakeDocker {
+        spec: serde_json::json!([]),
+        lists: AtomicUsize::new(0),
+    });
+    let config = Config {
+        models: models.display().to_string(),
+        ini,
+        host_path: String::new(),
+        targets: String::new(),
+        mountinfo: dir.path().join("mountinfo"),
+        hostname: String::new(),
+        embed: None,
+    };
+    let deleter = ModelDelete::with_root(config, docker, Root::new);
+    let body = crate::prompts::parse_json(r#"{"models":["solo.gguf"]}"#).unwrap();
+    let Outcome::Json(bytes) = deleter.post(&body).await else {
+        panic!("expected json outcome");
+    };
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(parsed["results"][0].get("files").is_none());
+    assert_eq!(parsed["results"][0]["freed"], 42);
 }

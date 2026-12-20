@@ -60,21 +60,53 @@ export function deleteKind(m: Pick<InstalledModel, 'missingFile' | 'sidecarProte
   return m.missingFile === true ? 'missing' : system ? 'system' : m.sidecarProtected === true ? 'inuse' : 'normal';
 }
 
-async function deleteByName(name: string, extra: Record<string, unknown> = {}): Promise<string[]> {
+export interface DeletedFile { path: string; bytes: number }
+export type DeleteNotDeletedReason = 'fileNotFound' | 'outsideModelsFolder';
+interface DeleteByNameResult {
+  rolesCleared: string[];
+  fileDeleted?: boolean;
+  files?: DeletedFile[];
+  freedBytes?: number;
+  reason?: DeleteNotDeletedReason;
+}
+
+async function deleteByName(name: string, extra: Record<string, unknown> = {}): Promise<DeleteByNameResult> {
   const r = await apiFetch('/api/models/delete', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ name, ...extra }) });
   if (!r.ok) {
     const b = (await readErrorBody(r)) as { error?: string; errorId?: string; code?: string };
     throw new ModelOpError(httpErrorMessage(r.status, b.error), r.status, b.code, b.errorId);
   }
-  const body = (await r.json().catch(() => ({}))) as { rolesCleared?: string[] };
-  return Array.isArray(body.rolesCleared) ? body.rolesCleared : [];
+  const body = (await r.json().catch(() => ({}))) as {
+    rolesCleared?: string[];
+    fileDeleted?: boolean;
+    files?: DeletedFile[];
+    freedBytes?: number;
+    reason?: DeleteNotDeletedReason;
+  };
+  return {
+    rolesCleared: Array.isArray(body.rolesCleared) ? body.rolesCleared : [],
+    fileDeleted: typeof body.fileDeleted === 'boolean' ? body.fileDeleted : undefined,
+    files: Array.isArray(body.files) ? body.files : undefined,
+    freedBytes: typeof body.freedBytes === 'number' ? body.freedBytes : undefined,
+    reason: body.reason === 'fileNotFound' || body.reason === 'outsideModelsFolder' ? body.reason : undefined,
+  };
 }
 
-export interface DeleteOutcome { rolesCleared?: string[]; settingsCleanupFailed: boolean }
+export interface DeleteOutcome {
+  rolesCleared?: string[];
+  settingsCleanupFailed: boolean;
+  fileDeleted?: boolean;
+  files?: DeletedFile[];
+  freedBytes?: number;
+  reason?: DeleteNotDeletedReason;
+}
 
 /** Delete a model the way classic's DeleteModel does for the three confirms v2 offers (normal, missing, system). */
 export async function deleteModel(m: InstalledModel, kind: Exclude<DeleteKind, 'inuse'>, file: ModelFile | undefined, removeSettings: boolean): Promise<DeleteOutcome> {
-  if (kind === 'missing' || kind === 'system') return { rolesCleared: await deleteByName(m.name, kind === 'system' ? { confirmSystem: true } : {}), settingsCleanupFailed: false };
+  if (kind === 'missing' || kind === 'system') {
+    const res = await deleteByName(m.name, kind === 'system' ? { confirmSystem: true } : {});
+    return { ...res, settingsCleanupFailed: false };
+  }
   // Folder-configured models take the model manager's own delete: it also unloads the engine model(s) the file backed and clears
   // any auto-role that named them. Everything else (cache models, a preset the scan has no file for) goes through /api/models/delete.
   if (file && (m.canDelete === false || m.source === 'preset')) {
@@ -92,8 +124,19 @@ export async function deleteModel(m: InstalledModel, kind: Exclude<DeleteKind, '
     );
     return { rolesCleared: outcome.rolesCleared, settingsCleanupFailed: !!outcome.error };
   }
-  const outcome = await runDeleteModelFiles(() => deleteByName(m.name));
-  return { rolesCleared: outcome.rolesCleared, settingsCleanupFailed: !!outcome.error };
+  let detail: DeleteByNameResult | undefined;
+  const outcome = await runDeleteModelFiles(async () => {
+    detail = await deleteByName(m.name);
+    return detail.rolesCleared;
+  });
+  return {
+    rolesCleared: outcome.rolesCleared,
+    settingsCleanupFailed: !!outcome.error,
+    fileDeleted: detail?.fileDeleted,
+    files: detail?.files,
+    freedBytes: detail?.freedBytes,
+    reason: detail?.reason,
+  };
 }
 
 // ---------- Roles a model holds, and waiting for a service to let go ----------

@@ -124,8 +124,15 @@ struct Hold {
     reserved: Vec<crate::downloads::Reservation>,
 }
 
-/// One phase-two answer: `(ok, message, freed)`.
-type Deleted = (bool, String, u128);
+/// One regular file deleted inside `MODELS_DIR`, with its models-relative path and byte size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DeletedFile {
+    pub(super) path: String,
+    pub(super) bytes: u64,
+}
+
+/// One phase-two answer: `(ok, message, freed, files)`.
+type Deleted = (bool, String, u128, Vec<DeletedFile>);
 
 impl ModelDelete {
     pub fn new(config: Config, docker: Arc<dyn DockerRead>) -> Self {
@@ -184,6 +191,7 @@ impl ModelDelete {
             _embedding: embedding,
             reserved: Vec::new(),
         };
+        let include_files = matches!(body.get("includeFiles"), Some(JsonValue::Bool(true)));
         let keys = match keys(body) {
             Ok(keys) => keys,
             Err(outcome) => return outcome,
@@ -240,7 +248,7 @@ impl ModelDelete {
         drop(snap);
         let hold = Arc::new(hold);
         for (key, entry) in todo {
-            let (ok, message, freed) = self
+            let (ok, message, freed, files) = self
                 .delete_gguf(&entry.model.base, &entry.model.subdir, hold.clone())
                 .await;
             let freed_h = if freed == 0 {
@@ -248,8 +256,23 @@ impl ModelDelete {
             } else {
                 crate::model_detail::human_bytes(freed)
             };
+            let extra_files = if include_files {
+                let items: Vec<String> = files
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{{\"path\":{},\"bytes\":{}}}",
+                            json_string(&f.path),
+                            f.bytes
+                        )
+                    })
+                    .collect();
+                format!(",\"files\":[{}]", items.join(","))
+            } else {
+                String::new()
+            };
             results.push(format!(
-                "{{\"key\":{},\"ok\":{ok},\"message\":{},\"freed\":{freed},\"freedH\":{}}}",
+                "{{\"key\":{},\"ok\":{ok},\"message\":{},\"freed\":{freed},\"freedH\":{}{extra_files}}}",
                 json_string(&key),
                 json_string(&message),
                 json_string(&freed_h)
@@ -309,6 +332,7 @@ impl ModelDelete {
                 "the native model manager could not read the models folder; nothing was deleted"
                     .to_owned(),
                 0,
+                Vec::new(),
             )
         };
         let snap = match self.snapshot().await {
@@ -319,11 +343,12 @@ impl ModelDelete {
             // A file in place of the folder lists nothing; a missing folder is the snapshot's
             // own error.
             return match exists(Path::new(&self.config.models)) {
-                Ok(Some(_)) => (false, format!("not found: {display_name}"), 0),
+                Ok(Some(_)) => (false, format!("not found: {display_name}"), 0, Vec::new()),
                 _ => (
                     false,
                     "directory not found (is the volume mounted?)".into(),
                     0,
+                    Vec::new(),
                 ),
             };
         };
@@ -334,22 +359,27 @@ impl ModelDelete {
             .find(|g| g.model.base == display_name && g.model.subdir == subdir)
             .cloned()
         else {
-            return (false, format!("not found: {display_name}"), 0);
+            return (false, format!("not found: {display_name}"), 0, Vec::new());
         };
         if found.unknowable {
             return refused();
         }
         let containers = match self.running().await {
             Ok(list) => list,
-            Err(message) => return (false, message, 0),
+            Err(message) => return (false, message, 0, Vec::new()),
         };
         let holders = holders(&self.config, &found, &containers);
         if !holders.is_empty() {
-            return (false, in_use_message(&found, &holders), 0);
+            return (false, in_use_message(&found, &holders), 0, Vec::new());
         }
         let downloads = self.download_blockers(&found);
         if !downloads.is_empty() {
-            return (false, downloading_message(&found, &downloads), 0);
+            return (
+                false,
+                downloading_message(&found, &downloads),
+                0,
+                Vec::new(),
+            );
         }
         let config = self.config.clone();
         let base = snap.base.clone();

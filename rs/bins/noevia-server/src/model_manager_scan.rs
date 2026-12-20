@@ -330,6 +330,18 @@ impl Loader {
         query: &str,
         timeout: Duration,
     ) -> Option<(StatusCode, Option<JValue>)> {
+        self.send_bounded_with_body(method, path, query, None, timeout)
+            .await
+    }
+
+    async fn send_bounded_with_body(
+        &self,
+        method: Method,
+        path: &str,
+        query: &str,
+        body: Option<String>,
+        timeout: Duration,
+    ) -> Option<(StatusCode, Option<JValue>)> {
         let base = self.base.as_ref()?;
         let endpoint = if query.is_empty() {
             format!("{base}{path}")
@@ -346,6 +358,9 @@ impl Loader {
             .request(method, url)
             .header(header::CONTENT_TYPE, "application/json")
             .timeout(timeout);
+        if let Some(body) = body {
+            request = request.body(body);
+        }
         if let Some(token) = &self.token {
             let mut value = HeaderValue::from_str(token).ok()?;
             value.set_sensitive(true);
@@ -495,6 +510,25 @@ impl Loader {
             removed: self.delete_section(name, listing.revision.as_deref()).await,
             has_file: None,
         }
+    }
+
+    /// `POST /api/v1/models/delete` with `includeFiles: true` for a single models-folder key.
+    pub(crate) async fn delete_files(&self, key: &str) -> Option<(StatusCode, Option<JValue>)> {
+        if !self.configured() || key.is_empty() || key.starts_with('/') || key.contains('\0') {
+            return None;
+        }
+        if key.split('/').any(|seg| seg == "..") {
+            return None;
+        }
+        let body = serde_json::json!({ "models": [key], "includeFiles": true }).to_string();
+        self.send_bounded_with_body(
+            Method::POST,
+            "/api/v1/models/delete",
+            "",
+            Some(body),
+            Duration::from_secs(600),
+        )
+        .await
     }
 }
 

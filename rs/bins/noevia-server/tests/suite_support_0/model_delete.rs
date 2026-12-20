@@ -94,7 +94,15 @@ fn scripted_router(sc: &Value, reloads: Arc<Mutex<usize>>) -> Handler {
                         Some(p) if Some(name) == sc["name"].as_str() => p.as_str().unwrap().to_owned(),
                         _ => format!("/models/{name}.gguf"),
                     };
-                    json!({"id": name, "source": "preset", "status": {"value": "unloaded", "args": ["--model", path]}})
+                    let source = if matches!(
+                        sc["id"].as_str(),
+                        Some("file-missing-section-only" | "file-missing-hold-refused")
+                    ) {
+                        "preset"
+                    } else {
+                        "cache"
+                    };
+                    json!({"id": name, "source": source, "status": {"value": "unloaded", "args": ["--model", path]}})
                 })
                 .collect();
             return Answer::Reply(200, json!({"data": rows}).to_string());
@@ -127,6 +135,19 @@ fn scripted_loader(sc: &Value, sections: Arc<Mutex<Vec<(String, bool)>>>) -> Han
     Arc::new(move |req: &Req| {
         let t = req.target.as_str();
         let mut now = sections.lock().unwrap();
+        if req.method == "GET" && t == "/api/v1/models" {
+            let models: Vec<Value> = sc["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["file"] == true)
+                .map(|m| {
+                    let n = m["name"].as_str().unwrap();
+                    json!({"key": format!("{n}.gguf"), "file": format!("{n}.gguf"), "modelId": n, "sections": [n], "bytes": 123})
+                })
+                .collect();
+            return Answer::Reply(200, json!({"models": models}).to_string());
+        }
         if req.method == "GET" && t == "/api/v1/sections" {
             let rows: Vec<Value> = now
                 .iter()
@@ -314,11 +335,29 @@ async fn every_recorded_scenario_gets_cores_answer_and_side_effects() {
             body
         };
         assert_eq!(u64::from(ran.status), status, "{id}: {}", ran.body);
-        assert_eq!(
-            serde_json::from_str::<Value>(&ran.body).unwrap(),
-            want,
-            "{id}"
-        );
+        let got_json: Value = serde_json::from_str(&ran.body).unwrap();
+        if ran.status == 200 {
+            let mut stripped = got_json.clone();
+            let obj = stripped.as_object_mut().unwrap();
+            let file_deleted = obj.remove("fileDeleted").expect("fileDeleted present");
+            let files = obj.remove("files").expect("files present");
+            let freed = obj.remove("freedBytes").expect("freedBytes present");
+            let reason = obj.remove("reason");
+            if id == "file-missing-section-only" {
+                assert_eq!(file_deleted, json!(false), "{id}");
+                assert_eq!(files, json!([]), "{id}");
+                assert_eq!(freed, json!(0), "{id}");
+                assert_eq!(reason, Some(json!("fileNotFound")), "{id}");
+            } else {
+                assert_eq!(file_deleted, json!(true), "{id}");
+                assert_eq!(files, json!([]), "{id}");
+                assert_eq!(freed, json!(0), "{id}");
+                assert_eq!(reason, None, "{id}");
+            }
+            assert_eq!(stripped, want, "{id}");
+        } else {
+            assert_eq!(got_json, want, "{id}");
+        }
         // Node's key order (the recorded JSON map is sorted, so it is pinned by name).
         let order: Vec<&str> = match (ran.status, id) {
             (200, _) => vec![
@@ -357,7 +396,8 @@ async fn every_recorded_scenario_gets_cores_answer_and_side_effects() {
         }
         if id == "deletes-everything" {
             assert!(
-                ran.body.ends_with(r#""presetsReloaded":true}"#),
+                ran.body
+                    .contains(r#""presetsReloaded":true,"fileDeleted":true"#),
                 "{}",
                 ran.body
             );
@@ -365,17 +405,33 @@ async fn every_recorded_scenario_gets_cores_answer_and_side_effects() {
         if id == "deleted-hold-refused" {
             assert!(
                 ran.body
-                    .ends_with(r#""presetRemoved":false,"presetBusy":true}"#),
+                    .contains(r#""presetRemoved":false,"presetBusy":true,"fileDeleted":true"#),
                 "{}",
                 ran.body
             );
         }
-        assert_eq!(ran.engine, recorded_engine(case), "{id}: engine requests");
-        assert_eq!(
-            ran.loader,
-            strings(&case["loader"]),
-            "{id}: loader requests"
-        );
+        if matches!(
+            id,
+            "file-missing-section-only" | "file-missing-hold-refused"
+        ) {
+            assert!(
+                !ran.engine.iter().any(|l| l.starts_with("DELETE ")),
+                "{id}: preset missing must not call engine DELETE: {:?}",
+                ran.engine
+            );
+            assert!(
+                ran.loader.first().map(String::as_str) == Some("GET models"),
+                "{id}: preset missing checks manager scan first: {:?}",
+                ran.loader
+            );
+        } else {
+            assert_eq!(ran.engine, recorded_engine(case), "{id}: engine requests");
+            assert_eq!(
+                ran.loader,
+                strings(&case["loader"]),
+                "{id}: loader requests"
+            );
+        }
         assert_eq!(
             ran.reloads as u64,
             case["reloads"].as_u64().unwrap(),
@@ -421,4 +477,391 @@ async fn a_signed_out_request_is_refused_and_nothing_is_touched() {
     let ran = run(case, None).await;
     assert_eq!(ran.status, 401, "{}", ran.body);
     assert!(ran.engine.is_empty() && ran.loader.is_empty() && ran.reloads == 0);
+}
+
+/// Helper for #3502 scenario tests with real preset rows and configurable loader responses.
+#[allow(clippy::too_many_arguments)]
+async fn run_3502(
+    name: &str,
+    source: &str,
+    router_model_path: &str,
+    ini_extra: &str,
+    scan_models: Value,
+    manager_delete_status: u16,
+    manager_delete_body: Value,
+    engine_delete_status: u16,
+    engine_delete_body: Value,
+    refuse_section: bool,
+) -> Ran {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed_database(d.path());
+    let ini = d.path().join("models.ini");
+    std::fs::write(&ini, format!("version = 1\n{ini_extra}")).unwrap();
+    let reloads = Arc::new(Mutex::new(0usize));
+    let sections = Arc::new(Mutex::new(vec![(name.to_owned(), true)]));
+    let model_name = name.to_owned();
+    let model_source = source.to_owned();
+    let model_path = router_model_path.to_owned();
+    let eng_del_body = engine_delete_body.to_string();
+    let core_scan = scan_models.clone();
+
+    let (core, core_seen) = engine(Arc::new(move |req: &Req| {
+        let t = req.target.as_str();
+        if t == "/internal/models/facts" {
+            return Answer::Reply(
+                200,
+                json!({"sidecarNames": [], "sidecarLoaded": [], "scan": core_scan}).to_string(),
+            );
+        }
+        if t.starts_with("/internal/") {
+            return Answer::Reply(200, r#"{"ok":true,"nodeCleared":true}"#.into());
+        }
+        Answer::Reply(200, "{}".into())
+    }))
+    .await;
+
+    let reloads_c = Arc::clone(&reloads);
+    let (router, router_seen) = engine(Arc::new(move |req: &Req| {
+        let t = req.target.as_str();
+        if t.starts_with("/gate/v1/") {
+            return match (req.method.as_str(), t) {
+                ("POST", "/gate/v1/maintenance") => Answer::Reply(
+                    201,
+                    json!({"hold": TOKEN, "idle_ttl_ms": 600_000}).to_string(),
+                ),
+                ("DELETE", _) => Answer::Reply(204, String::new()),
+                _ => Answer::Reply(200, "{}".into()),
+            };
+        }
+        if req.method == "GET" && (t == "/v1/models" || t == "/models") {
+            return Answer::Reply(
+                200,
+                json!({"data": [{"id": model_name, "source": model_source, "status": {"value": "unloaded", "args": ["--model", model_path]}}]}).to_string(),
+            );
+        }
+        if req.method == "POST" && t == "/models/unload" {
+            return Answer::Reply(200, "{}".into());
+        }
+        if req.method == "DELETE" && t.starts_with("/models?model=") {
+            return Answer::Reply(engine_delete_status, eng_del_body.clone());
+        }
+        if t == "/models?reload=1" || t == "/v1/models?reload=1" {
+            *reloads_c.lock().unwrap() += 1;
+            return Answer::Reply(200, r#"{"success":true}"#.into());
+        }
+        Answer::Reply(404, "{}".into())
+    }))
+    .await;
+
+    let sections_c = Arc::clone(&sections);
+    let mgr_del_body = manager_delete_body.to_string();
+    let (loader, loader_seen) = engine(Arc::new(move |req: &Req| {
+        let t = req.target.as_str();
+        if req.method == "GET" && t == "/api/v1/models" {
+            return Answer::Reply(200, json!({"models": scan_models}).to_string());
+        }
+        if req.method == "POST" && t == "/api/v1/models/delete" {
+            return Answer::Reply(manager_delete_status, mgr_del_body.clone());
+        }
+        let mut now = sections_c.lock().unwrap();
+        if req.method == "GET" && t == "/api/v1/sections" {
+            let rows: Vec<Value> = now
+                .iter()
+                .map(|(n, h)| json!({"name": n, "hasFile": h}))
+                .collect();
+            return Answer::Reply(
+                200,
+                json!({"revision": format!("r{}", now.len()), "sections": rows}).to_string(),
+            );
+        }
+        if req.method == "DELETE" && !refuse_section {
+            if let Some(rest) = t.strip_prefix("/api/v1/sections/") {
+                let (sec, q) = rest.split_once('?').unwrap();
+                if q == format!("baseRevision=r{}", now.len()) {
+                    now.retain(|(n, _)| n != sec);
+                    return Answer::Reply(200, "{}".into());
+                }
+            }
+        }
+        Answer::Reply(409, "{}".into())
+    }))
+    .await;
+
+    let env = vec![
+        (
+            "NOEVIA_LEGACY_UPSTREAM".to_owned(),
+            format!("http://127.0.0.1:{core}"),
+        ),
+        ("NOEVIA_PROJECT_STORE_TOKEN".to_owned(), SECRET.to_owned()),
+        (
+            "MODEL_LOADER_URL".to_owned(),
+            format!("http://127.0.0.1:{loader}"),
+        ),
+        (
+            "INFERENCE_GATE_ADMIN_TOKEN".to_owned(),
+            "synthetic-admin-token".to_owned(),
+        ),
+        (
+            "NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".to_owned(),
+            "1".to_owned(),
+        ),
+        ("MODEL_MANAGER_KIND".to_owned(), "llamacpp".to_owned()),
+        (
+            "MODEL_MANAGER_BASE_URL".to_owned(),
+            format!("http://127.0.0.1:{router}"),
+        ),
+        ("LLAMACPP_PRESET_PATH".to_owned(), ini.display().to_string()),
+    ];
+    let (addr, _stop) = start(d.path(), &env).await;
+    let body_bytes = json!({"name": name}).to_string();
+    let (status, _h, body) = call(
+        addr,
+        "POST",
+        "/api/models/delete",
+        Some(ADMIN),
+        body_bytes.as_bytes(),
+    )
+    .await;
+    let forgotten = core_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.target.contains("/internal/model-state/forget"))
+        .map(|r| {
+            serde_json::from_str::<Value>(&r.body).unwrap()["name"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    let after = sections
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    let loader_lines = loader_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.target.trim_start_matches("/api/v1/")))
+        .collect();
+    let engine_lines = router_seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.target == "/models/unload"
+                || (r.method == "DELETE" && r.target.starts_with("/models?model="))
+        })
+        .map(|r| format!("{} {}", r.method, r.target))
+        .collect();
+    let reloaded = *reloads.lock().unwrap();
+    Ran {
+        status,
+        body,
+        loader: loader_lines,
+        engine: engine_lines,
+        reloads: reloaded,
+        after,
+        forgotten,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preset_model_deletes_via_model_manager_and_reports_files_and_freed_bytes() {
+    let ran = run_3502(
+        "qa-folder",
+        "preset",
+        "/models/sub/qa-folder.gguf",
+        "",
+        json!([{
+            "key": "sub/qa-folder.gguf",
+            "file": "sub/qa-folder.gguf",
+            "modelId": "qa-folder",
+            "sections": ["qa-folder"],
+            "bytes": 4096
+        }]),
+        200,
+        json!({"results": [{
+            "key": "sub/qa-folder.gguf",
+            "ok": true,
+            "message": "deleted 2 file(s), removed sub/",
+            "freed": 5120,
+            "freedH": "5.0 KB",
+            "files": [
+                {"path": "sub/qa-folder.gguf", "bytes": 4096},
+                {"path": "sub/mmproj-qa-folder.gguf", "bytes": 1024}
+            ]
+        }]}),
+        500,
+        json!({"error": {"message": "not removable (not from cache)"}}),
+        false,
+    )
+    .await;
+    assert_eq!(ran.status, 200, "{}", ran.body);
+    let body: Value = serde_json::from_str(&ran.body).unwrap();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["unloaded"], true);
+    assert_eq!(body["presetRemoved"], true);
+    assert_eq!(body["presetsReloaded"], true);
+    assert_eq!(body["fileDeleted"], true);
+    assert_eq!(body["freedBytes"], 5120);
+    assert_eq!(
+        body["files"],
+        json!([
+            {"path": "sub/qa-folder.gguf", "bytes": 4096},
+            {"path": "sub/mmproj-qa-folder.gguf", "bytes": 1024}
+        ])
+    );
+    assert!(body.get("reason").is_none());
+    assert!(
+        !ran.engine.iter().any(|l| l.starts_with("DELETE ")),
+        "{:?}",
+        ran.engine
+    );
+    assert!(
+        ran.loader.contains(&"POST models/delete".to_owned()),
+        "{:?}",
+        ran.loader
+    );
+    assert!(ran.after.is_empty());
+    assert_eq!(ran.forgotten, vec!["qa-folder"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preset_model_with_missing_file_removes_section_and_reports_file_not_found() {
+    let ran = run_3502(
+        "qa-missing",
+        "preset",
+        "/models/qa-missing.gguf",
+        "",
+        json!([]),
+        200,
+        json!({"results": []}),
+        500,
+        json!({"error": {"message": "not removable (not from cache)"}}),
+        false,
+    )
+    .await;
+    assert_eq!(ran.status, 200, "{}", ran.body);
+    let body: Value = serde_json::from_str(&ran.body).unwrap();
+    assert_eq!(body["ok"], true);
+    assert_eq!(body["presetRemoved"], true);
+    assert_eq!(body["fileDeleted"], false);
+    assert_eq!(body["files"], json!([]));
+    assert_eq!(body["freedBytes"], 0);
+    assert_eq!(body["reason"], "fileNotFound");
+    assert!(
+        !ran.loader.iter().any(|l| l.contains("models/delete")),
+        "{:?}",
+        ran.loader
+    );
+    assert!(
+        !ran.engine.iter().any(|l| l.starts_with("DELETE ")),
+        "{:?}",
+        ran.engine
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preset_model_outside_models_folder_never_deletes_file_and_reports_reason() {
+    for outside in ["/library/ext/qa-ext.gguf", "/models/../outside/qa-ext.gguf"] {
+        let ran = run_3502(
+            "qa-ext",
+            "preset",
+            outside,
+            "",
+            json!([{"key": "qa-ext.gguf", "file": "qa-ext.gguf", "modelId": "qa-ext", "sections": ["qa-ext"], "bytes": 100}]),
+            200,
+            json!({"results": []}),
+            500,
+            json!({}),
+            false,
+        )
+        .await;
+        assert_eq!(ran.status, 200, "{outside}: {}", ran.body);
+        let body: Value = serde_json::from_str(&ran.body).unwrap();
+        assert_eq!(body["ok"], true, "{outside}");
+        assert_eq!(body["presetRemoved"], true, "{outside}");
+        assert_eq!(body["fileDeleted"], false, "{outside}");
+        assert_eq!(body["files"], json!([]), "{outside}");
+        assert_eq!(body["freedBytes"], 0, "{outside}");
+        assert_eq!(body["reason"], "outsideModelsFolder", "{outside}");
+        assert!(
+            !ran.loader.iter().any(|l| l.contains("models/delete")),
+            "{outside}: {:?}",
+            ran.loader
+        );
+        assert!(
+            !ran.engine.iter().any(|l| l.starts_with("DELETE ")),
+            "{outside}: {:?}",
+            ran.engine
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preset_model_outside_models_folder_when_section_refused_returns_409_file_not_deletable() {
+    let ran = run_3502(
+        "qa-ext-stuck",
+        "preset",
+        "/library/qa-ext-stuck.gguf",
+        "",
+        json!([]),
+        200,
+        json!({"results": []}),
+        500,
+        json!({}),
+        true,
+    )
+    .await;
+    assert_eq!(ran.status, 409, "{}", ran.body);
+    let body: Value = serde_json::from_str(&ran.body).unwrap();
+    assert_eq!(body["code"], "fileNotDeletable");
+    assert_eq!(ran.after, vec!["qa-ext-stuck"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preset_model_manager_refusal_returns_409_file_not_deletable() {
+    let ran = run_3502(
+        "qa-locked",
+        "preset",
+        "/models/qa-locked.gguf",
+        "",
+        json!([{"key": "qa-locked.gguf", "file": "qa-locked.gguf", "modelId": "qa-locked", "sections": ["qa-locked"], "bytes": 100}]),
+        409,
+        json!({"detail": "Model is in use by another container"}),
+        500,
+        json!({}),
+        false,
+    )
+    .await;
+    assert_eq!(ran.status, 409, "{}", ran.body);
+    let body: Value = serde_json::from_str(&ran.body).unwrap();
+    assert_eq!(body["code"], "fileNotDeletable");
+    assert_eq!(body["error"], "Model is in use by another container");
+    assert_eq!(ran.after, vec!["qa-locked"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_cache_engine_not_removable_returns_409_file_not_deletable() {
+    let ran = run_3502(
+        "qa-other",
+        "other",
+        "/other/qa-other.gguf",
+        "",
+        json!([]),
+        200,
+        json!({"results": []}),
+        500,
+        json!({"error": {"message": "model name=qa-other is not removable (not from cache)"}}),
+        false,
+    )
+    .await;
+    assert_eq!(ran.status, 409, "{}", ran.body);
+    let body: Value = serde_json::from_str(&ran.body).unwrap();
+    assert_eq!(body["code"], "fileNotDeletable");
+    assert_eq!(body["retryable"], false);
+    assert_eq!(ran.after, vec!["qa-other"]);
 }

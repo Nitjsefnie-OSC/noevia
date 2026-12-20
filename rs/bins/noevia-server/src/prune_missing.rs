@@ -58,23 +58,78 @@ pub async fn run(app: &Arc<App>, user: &str) -> Answer {
         return refuse(502, LIST_FAILED, None);
     };
     let ordinary: Vec<&JValue> = installed.iter().filter(|m| ordinary(m)).collect();
-    let candidates: Vec<String> = ordinary
+    let missing_names: Vec<String> = ordinary
         .iter()
         .filter(|m| m.get("missingFile").as_bool() == Some(true))
         .filter_map(|m| m.get("name").as_str().map(str::to_owned))
         .collect();
+    // #3502: never prune a preset whose `model =` path points outside `MODELS_DIR` (for example `/library/...`
+    // when the library root is unset or slow, or another mount), because that file may still exist.
+    let presets = match app.config.sizing.presets_path() {
+        Some(path) if !missing_names.is_empty() => {
+            let path = path.to_path_buf();
+            tokio::task::spawn_blocking(move || crate::model_sizing::read_presets(&path).ok())
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    };
+    let router_paths: std::collections::HashMap<String, String> = if !missing_names.is_empty() {
+        match app.config.maint.router.as_ref() {
+            Some(router) => {
+                let listing = router.models(None).await.ok().filter(|l| l.ok);
+                listing
+                    .as_ref()
+                    .and_then(|l| crate::model_maint::router::rows(&l.body))
+                    .map(|rows| {
+                        rows.iter()
+                            .filter_map(|r| {
+                                let id =
+                                    r.get("id").and_then(serde_json::Value::as_str)?.to_owned();
+                                let path = crate::model_state_routes::listing_row_path(r)?;
+                                Some((id, path))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            None => std::collections::HashMap::new(),
+        }
+    } else {
+        std::collections::HashMap::new()
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    let mut kept_outside: Vec<String> = Vec::new();
+    for name in missing_names {
+        let model_path = presets
+            .as_ref()
+            .and_then(|p| p.files(&name).0)
+            .or_else(|| router_paths.get(&name).cloned());
+        if model_path
+            .as_deref()
+            .is_some_and(|p| !crate::delete_model::is_inside_models_folder(p))
+        {
+            kept_outside.push(name);
+        } else {
+            candidates.push(name);
+        }
+    }
     if !candidates.is_empty() && candidates.len() * 2 > ordinary.len() {
         return refuse(409, SCAN_UNTRUSTED, Some("scanUntrusted"));
     }
     if candidates.is_empty() {
         return Answer {
             status: 200,
-            body: r#"{"removed":[],"kept":[],"reloaded":false}"#.to_owned(),
+            body: format!(
+                r#"{{"removed":[],"kept":{},"reloaded":false}}"#,
+                json!(kept_outside)
+            ),
         };
     }
     // The sections go and the router re-reads models.ini inside one hold (#2219).
     let sweep = async {
-        let (mut removed, mut kept) = (Vec::new(), Vec::new());
+        let (mut removed, mut kept) = (Vec::new(), kept_outside);
         for name in candidates {
             if loader.remove_section(&name, true).await.removed {
                 removed.push(name);

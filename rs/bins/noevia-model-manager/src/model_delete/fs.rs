@@ -2,7 +2,7 @@
 //! freed. Paths are named as Python names them (`settings.models_dir / ...`, for messages and the
 //! protected-folder rules); every read and removal goes through directory handles opened from the
 //! canonical models folder one component at a time without following links.
-use super::{normpath, own_rels, py_strip, Config, Deleted};
+use super::{normpath, own_rels, py_strip, Config, Deleted, DeletedFile};
 use crate::model_detail::Entry;
 use crate::model_updates::companion;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
@@ -343,20 +343,22 @@ impl Tree<'_> {
 
     /// Sizes and names `delete_gguf` counts before a folder goes: files that are not links add
     /// their size, files and links add their name.
-    fn tally(&mut self, rel: &str) -> Res<(u128, usize)> {
+    fn tally(&mut self, rel: &str) -> Res<(u128, usize, Vec<DeletedFile>)> {
         let mut all = Vec::new();
         self.rglob(rel, 0, &mut all)?;
         let mut freed = 0u128;
         let mut removed = 0;
-        for (_, kind) in all {
+        let mut files = Vec::new();
+        for (path, kind) in all {
             if let Kind::File(size) = kind {
                 freed += u128::from(size);
+                files.push(DeletedFile { path, bytes: size });
             }
             if kind.is_file() || matches!(kind, Kind::Link { .. }) {
                 removed += 1;
             }
         }
-        Ok((freed, removed))
+        Ok((freed, removed, files))
     }
 
     /// `Path.resolve()` of a link inside the models folder (`None`: it cannot be resolved).
@@ -471,7 +473,7 @@ pub(super) fn hf_repo(subdir: &str) -> Option<String> {
 
 /// `delete_gguf` from the point where the model and its holders are settled.
 pub(super) fn delete(config: &Config, base: &Path, entry: &Entry) -> Deleted {
-    let failed = |message: String| (false, message, 0);
+    let failed = |message: String| (false, message, 0, Vec::new());
     let fd = match rustix::fs::open(
         base,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -497,7 +499,7 @@ pub(super) fn delete(config: &Config, base: &Path, entry: &Entry) -> Deleted {
         && !tree.protected(subdir)
         && !tree.other_models_below(subdir, &own)
     {
-        let (freed, removed) = match tree.tally(subdir) {
+        let (freed, removed, files) = match tree.tally(subdir) {
             Ok(t) => t,
             Err(e) => return failed(format!("failed to remove {subdir}/: {}", e.text())),
         };
@@ -506,11 +508,13 @@ pub(super) fn delete(config: &Config, base: &Path, entry: &Entry) -> Deleted {
                 true,
                 format!("deleted {removed} file(s), removed {subdir}/"),
                 freed,
+                files,
             ),
             Err(e) => (
                 false,
                 format!("failed to remove {subdir}/: {}", e.text()),
                 freed,
+                Vec::new(),
             ),
         };
     }
@@ -531,12 +535,13 @@ pub(super) fn delete(config: &Config, base: &Path, entry: &Entry) -> Deleted {
     }
     let mut freed = 0u128;
     let mut removed: Vec<String> = Vec::new();
+    let mut files: Vec<DeletedFile> = Vec::new();
     for rel in victims {
-        let step = (|| -> Res<u128> {
+        let step = (|| -> Res<Option<u64>> {
             let size = match tree.kind(&rel)? {
-                Some(Kind::Link { .. }) => 0,
-                Some(Kind::File(size)) => u128::from(size),
-                Some(_) => 0,
+                Some(Kind::Link { .. }) => None,
+                Some(Kind::File(size)) => Some(size),
+                Some(_) => None,
                 None => {
                     return Err(Failure(
                         std::io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error()),
@@ -549,7 +554,13 @@ pub(super) fn delete(config: &Config, base: &Path, entry: &Entry) -> Deleted {
         })();
         match step {
             Ok(size) => {
-                freed += size;
+                if let Some(bytes) = size {
+                    freed += u128::from(bytes);
+                    files.push(DeletedFile {
+                        path: rel.clone(),
+                        bytes,
+                    });
+                }
                 removed.push(name_of(&rel).to_owned());
             }
             Err(e) => {
@@ -562,6 +573,7 @@ pub(super) fn delete(config: &Config, base: &Path, entry: &Entry) -> Deleted {
                         py_list(&removed)
                     ),
                     freed,
+                    files,
                 )
             }
         }
@@ -573,7 +585,12 @@ pub(super) fn delete(config: &Config, base: &Path, entry: &Entry) -> Deleted {
     {
         let _ = tree.rmdir(subdir);
     }
-    (true, format!("deleted {} file(s)", removed.len()), freed)
+    (
+        true,
+        format!("deleted {} file(s)", removed.len()),
+        freed,
+        files,
+    )
 }
 
 /// `_delete_hf_snapshot(match, repo_dir)`.
@@ -581,11 +598,12 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
     let folder = entry.model.subdir.clone();
     let snaps = format!("{repo}/snapshots");
     let own: HashSet<String> = own_rels(entry).into_iter().collect();
-    let failed_while = |freed: u128, e: &Failure| {
+    let failed_while = |freed: u128, files: Vec<DeletedFile>, e: &Failure| {
         (
             false,
             format!("failed while deleting {}: {}", entry.model.base, e.text()),
             freed,
+            files,
         )
     };
     let victims: Vec<String> = if tree.other_models_below(&folder, &own) {
@@ -608,7 +626,7 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
     } else {
         let mut all = Vec::new();
         if let Err(e) = tree.rglob(&folder, 0, &mut all) {
-            return failed_while(0, &e);
+            return failed_while(0, Vec::new(), &e);
         }
         let mut v: Vec<String> = all
             .into_iter()
@@ -624,7 +642,7 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
     if matches!(tree.kind(&snaps), Ok(Some(k)) if k.is_dir()) {
         let mut all = Vec::new();
         if let Err(e) = tree.rglob(&snaps, 0, &mut all) {
-            return failed_while(0, &e);
+            return failed_while(0, Vec::new(), &e);
         }
         for (rel, kind) in all {
             if matches!(kind, Kind::Link { .. }) && !victim_set.contains(&rel) {
@@ -636,12 +654,14 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
     }
     let mut freed = 0u128;
     let mut removed = 0usize;
+    let mut files: Vec<DeletedFile> = Vec::new();
     let repo_real = tree.resolve(repo);
     for rel in &victims {
         let kind = match tree.kind(rel) {
             Ok(kind) => kind,
-            Err(e) => return failed_while(freed, &e),
+            Err(e) => return failed_while(freed, files, &e),
         };
+        let mut victim_file_size = None;
         match kind {
             Some(Kind::Link { .. }) => {
                 if let (Some(target), Some(repo_real)) = (tree.resolve(rel), repo_real.as_ref()) {
@@ -656,19 +676,30 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
                         {
                             if let Ok(Some(Kind::File(size))) = tree.kind(&blob) {
                                 if let Err(e) = tree.unlink(&blob) {
-                                    return failed_while(freed, &e);
+                                    return failed_while(freed, files, &e);
                                 }
                                 freed += u128::from(size);
+                                files.push(DeletedFile {
+                                    path: blob,
+                                    bytes: size,
+                                });
                             }
                         }
                     }
                 }
             }
-            Some(Kind::File(size)) => freed += u128::from(size),
+            Some(Kind::File(size)) => victim_file_size = Some(size),
             _ => {}
         }
         if let Err(e) = tree.unlink(rel) {
-            return failed_while(freed, &e);
+            return failed_while(freed, files, &e);
+        }
+        if let Some(bytes) = victim_file_size {
+            freed += u128::from(bytes);
+            files.push(DeletedFile {
+                path: rel.clone(),
+                bytes,
+            });
         }
         removed += 1;
     }
@@ -677,7 +708,7 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
     if matches!(tree.kind(&folder), Ok(Some(k)) if k.is_dir()) {
         let mut all = Vec::new();
         if let Err(e) = tree.rglob(&folder, 0, &mut all) {
-            return failed_while(freed, &e);
+            return failed_while(freed, files, &e);
         }
         let mut dirs: Vec<String> = all
             .into_iter()
@@ -690,11 +721,11 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
             match tree.empty(&d) {
                 Ok(true) if !tree.protected(&d) => {
                     if let Err(e) = tree.rmdir(&d) {
-                        return failed_while(freed, &e);
+                        return failed_while(freed, files, &e);
                     }
                 }
                 Ok(_) => {}
-                Err(e) => return failed_while(freed, &e),
+                Err(e) => return failed_while(freed, files, &e),
             }
         }
     }
@@ -706,37 +737,39 @@ fn hf_snapshot(tree: &mut Tree<'_>, entry: &Entry, repo: &str) -> Deleted {
         match tree.empty(&here) {
             Ok(true) => {
                 if let Err(e) = tree.rmdir(&here) {
-                    return failed_while(freed, &e);
+                    return failed_while(freed, files, &e);
                 }
                 here = here
                     .rsplit_once('/')
                     .map_or(String::new(), |(p, _)| p.to_owned());
             }
             Ok(false) => break,
-            Err(e) => return failed_while(freed, &e),
+            Err(e) => return failed_while(freed, files, &e),
         }
     }
     let snaps_left = match tree.kind(&snaps) {
         Ok(Some(k)) if k.is_dir() => match tree.empty(&snaps) {
             Ok(empty) => !empty,
-            Err(e) => return failed_while(freed, &e),
+            Err(e) => return failed_while(freed, files, &e),
         },
         _ => false,
     };
     if !snaps_left && !tree.protected(repo) {
-        let (more, _) = match tree.tally(repo) {
+        let (more, _, more_files) = match tree.tally(repo) {
             Ok(t) => t,
-            Err(e) => return failed_while(freed, &e),
+            Err(e) => return failed_while(freed, files, &e),
         };
         freed += more;
         if let Err(e) = tree.rmtree(repo, 0) {
-            return failed_while(freed, &e);
+            return failed_while(freed, files, &e);
         }
+        files.extend(more_files);
         return (
             true,
             format!("deleted {removed} file(s), removed {repo}/"),
             freed,
+            files,
         );
     }
-    (true, format!("deleted {removed} file(s)"), freed)
+    (true, format!("deleted {removed} file(s)"), freed, files)
 }
