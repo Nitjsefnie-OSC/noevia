@@ -117,6 +117,8 @@ pub struct FakeConfig {
     pub listing_status: Option<u16>,
     /// When true, `POST /models` returns 200 instead of 404 (and always records its body).
     pub download_ok: bool,
+    /// Value returned for `total_slots` in `GET /props?model=...` (`None` omits the field).
+    pub props_total_slots: Option<serde_json::Value>,
 }
 
 /// How the fake's session lookup answers.
@@ -152,6 +154,7 @@ impl Default for FakeConfig {
             listing_ms: 0,
             listing_status: None,
             download_ok: false,
+            props_total_slots: Some(serde_json::json!(1)),
         }
     }
 }
@@ -741,10 +744,14 @@ async fn route(
                     200,
                     serde_json::json!([{ "id": 0, "is_processing": false }]),
                 ),
-                _ => json(
-                    200,
-                    serde_json::json!({ "default_generation_settings": { "n_ctx": 4096 }, "total_slots": 1 }),
-                ),
+                _ => {
+                    let mut props =
+                        serde_json::json!({ "default_generation_settings": { "n_ctx": 4096 } });
+                    if let Some(slots) = state.lock().unwrap().cfg.props_total_slots.clone() {
+                        props["total_slots"] = slots;
+                    }
+                    json(200, props)
+                }
             }
         }
         ("POST", "/models") => {

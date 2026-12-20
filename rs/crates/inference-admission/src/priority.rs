@@ -88,6 +88,11 @@ pub struct QueuePolicy {
     pub slots: usize,
     /// A waiter is promoted one class for every this-long it has waited (up to `user`), and among equals the oldest goes first, so a flood of better work delays but cannot starve it: a background request is served ahead of newer work after twice this long.
     pub max_background_wait_ms: u64,
+    /// When true (opt-in; default false), derive each model's effective slot limit from its
+    /// observed `total_slots` (capped by `slots` when `slots > 0`) and cap non-user admissions at
+    /// `max(1, effective_slots - 1)` so one slot stays reserved for `Priority::User` whenever
+    /// `effective_slots >= 2`.
+    pub reserve_user_slot: bool,
 }
 
 impl Default for QueuePolicy {
@@ -95,6 +100,7 @@ impl Default for QueuePolicy {
         Self {
             slots: 0,
             max_background_wait_ms: 600_000,
+            reserve_user_slot: false,
         }
     }
 }

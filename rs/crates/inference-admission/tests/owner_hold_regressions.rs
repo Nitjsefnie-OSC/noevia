@@ -76,6 +76,7 @@ fn owner_model_switch_does_not_lose_slot_to_aged_background() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[
         (CHAT, RowStatus::Loaded),
@@ -160,6 +161,7 @@ fn owner_model_switch_with_default_slots_0_does_not_admit_background_concurrentl
     s.set_policy(QueuePolicy {
         slots: 0,
         max_background_wait_ms: 150_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[
         (CHAT, RowStatus::Loaded),
@@ -235,6 +237,7 @@ fn refused_unload_during_owner_switch_preserves_hold_on_chat() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 150_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[
         (CHAT, RowStatus::Loaded),
@@ -309,6 +312,7 @@ fn user_read_only_ticket_does_not_activate_or_refresh_owner_hold() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[(CHAT, RowStatus::Loaded)]));
 
@@ -340,6 +344,7 @@ fn aged_background_does_not_invert_user_group_order_during_hold() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[
         (CHAT, RowStatus::Loaded),
@@ -410,6 +415,7 @@ fn user_in_flight_symmetry_has_no_leak() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[(CHAT, RowStatus::Loaded)]));
 
@@ -499,6 +505,7 @@ fn zero_owner_hold_disables_hold_and_fail_closed() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[(CHAT, RowStatus::Loaded)]));
 
@@ -542,6 +549,7 @@ fn user_read_only_ticket_does_not_activate_while_in_flight_or_extend_existing_ho
     s.set_policy(QueuePolicy {
         slots: 2,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[(CHAT, RowStatus::Loaded)]));
 
@@ -590,6 +598,7 @@ fn queued_user_waiter_keeps_owner_hold_active_until_granted_or_cancelled() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[
         (CHAT, RowStatus::Loaded),
@@ -636,6 +645,7 @@ fn non_forced_admin_unload_and_maintenance_respect_owner_hold_active() {
     s.set_policy(QueuePolicy {
         slots: 1,
         max_background_wait_ms: 10_000,
+        reserve_user_slot: false,
     });
     s.observe(listing(&[
         (CHAT, RowStatus::Loaded),

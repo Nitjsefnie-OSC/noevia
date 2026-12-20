@@ -213,10 +213,6 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
                 .into(),
         );
     }
-    let policy = QueuePolicy {
-        slots,
-        max_background_wait_ms,
-    };
     let parse_bool_env = |name: &str, default: bool| -> Result<bool, String> {
         match read(name) {
             None => Ok(default),
@@ -229,6 +225,12 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     };
     // Explicit opt-in default (false) so existing deployments without lane tokens wired on every
     // user-facing caller are not broken on upgrade.
+    let reserve_user_slot = parse_bool_env("INFERENCE_GATE_RESERVE_USER_SLOT", false)?;
+    let policy = QueuePolicy {
+        slots,
+        max_background_wait_ms,
+        reserve_user_slot,
+    };
     let automated_no_load = parse_bool_env("INFERENCE_GATE_AUTOMATED_NO_LOAD", false)?;
     let low_reasoning_budget_tokens = match read("GATE_LOW_REASONING_BUDGET_TOKENS") {
         None => None,
@@ -332,6 +334,10 @@ mod tests {
         assert_eq!(c.default_class, Priority::Background);
         assert!(c.user_token.is_none() && c.agent_token.is_none());
         assert_eq!(c.policy.slots, 0, "no slot limit: as before");
+        assert!(
+            !c.policy.reserve_user_slot,
+            "reserved user slot defaults OFF"
+        );
         assert_eq!(
             c.policy.max_background_wait_ms, 150_000,
             "a quarter of the 600 s wait limit"
@@ -807,5 +813,24 @@ mod tests {
 
         assert!(from_env(env(&[base, ("GATE_LOW_REASONING_BUDGET_MODELS", "badid")])).is_err());
         assert!(from_env(env(&[base, ("GATE_HERMES_PRESERVE_REASONING", "maybe")])).is_err());
+    }
+
+    #[test]
+    fn reserve_user_slot_env_flag() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert!(!from_env(env(&[base])).unwrap().policy.reserve_user_slot);
+        assert!(
+            !from_env(env(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "0")]))
+                .unwrap()
+                .policy
+                .reserve_user_slot
+        );
+        assert!(
+            from_env(env(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "1")]))
+                .unwrap()
+                .policy
+                .reserve_user_slot
+        );
+        assert!(from_env(env(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "maybe")])).is_err());
     }
 }

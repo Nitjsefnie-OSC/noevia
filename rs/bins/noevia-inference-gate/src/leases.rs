@@ -176,6 +176,9 @@ async fn acquire(gate: Arc<Gate>, request: Request) -> Response {
     let explicit_class = crate::queue::explicit_class_of(&headers);
     let meta = crate::queue::meta_of(&gate, &headers);
     let client = crate::client_label(&headers);
+    if gate.cfg.policy.reserve_user_slot && gate.is_model_loaded(&model) {
+        let _ = gate.ensure_runtime_props(&model).await;
+    }
     let automated_no_load = gate.cfg.automated_no_load
         && by_hold.is_none()
         && crate::queue::is_automated_no_load_caller(lane, explicit_class, None);

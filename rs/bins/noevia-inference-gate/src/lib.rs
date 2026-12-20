@@ -314,6 +314,9 @@ struct Inner {
     props_neg_until: HashMap<String, Instant>,
 }
 
+/// Upper bound on parsed `total_slots` from `/props` (matches `INFERENCE_GATE_SLOTS` max).
+pub(crate) const MAX_MODEL_TOTAL_SLOTS: usize = 64;
+
 /// Cached per-model runtime capabilities used for H3 capability checks and H6 per-request
 /// `preserve_reasoning` handling. Authoritative `/props` values are stored separately from
 /// heuristic `/models` `status.args` parses so periodic `/models` polls can never overwrite
@@ -323,6 +326,7 @@ pub(crate) struct ModelRuntimeCaps {
     pub(crate) props_observed: bool,
     pub(crate) props_has_vision: Option<bool>,
     pub(crate) props_ctx_size: Option<u32>,
+    pub(crate) props_total_slots: Option<usize>,
     pub(crate) listing_has_vision: Option<bool>,
     pub(crate) listing_ctx_size: Option<u32>,
     pub(crate) supports_tools: Option<bool>,
@@ -336,6 +340,10 @@ impl ModelRuntimeCaps {
 
     pub(crate) fn effective_ctx_size(&self) -> Option<u32> {
         self.props_ctx_size.or(self.listing_ctx_size)
+    }
+
+    pub(crate) fn effective_total_slots(&self) -> usize {
+        self.props_total_slots.unwrap_or(1).max(1)
     }
 }
 
@@ -590,6 +598,9 @@ impl Gate {
     /// Asks the router to unload an idle model for a switch, and reports the answer.
     async fn unload_for_switch(self: Arc<Self>, model: String) {
         let outcome = self.post_unload(&model).await;
+        if matches!(outcome, UnloadOutcome::Accepted | UnloadOutcome::NotRunning) {
+            self.invalidate_model_caps(&model);
+        }
         self.with(|inner, now| inner.sched.unload_result(now, &model, outcome));
         self.kick.notify_one();
     }
@@ -662,12 +673,15 @@ impl Gate {
         if update.props_ctx_size.is_some() {
             entry.props_ctx_size = update.props_ctx_size;
         }
+        entry.props_total_slots = update.props_total_slots;
         if update.supports_tools.is_some() {
             entry.supports_tools = update.supports_tools;
         }
         if update.supports_preserve_reasoning {
             entry.supports_preserve_reasoning = true;
         }
+        let total_slots = entry.effective_total_slots();
+        inner.sched.set_model_total_slots(canon, total_slots);
     }
 
     pub(crate) fn invalidate_model_caps(&self, canon: &str) {
@@ -675,6 +689,7 @@ impl Gate {
         let mut inner = self.lock();
         inner.model_caps.remove(canon);
         inner.props_neg_until.remove(canon);
+        inner.sched.clear_model_total_slots(canon);
     }
 
     pub(crate) fn clear_model_caps(&self) {
@@ -682,6 +697,7 @@ impl Gate {
         let mut inner = self.lock();
         inner.model_caps.clear();
         inner.props_neg_until.clear();
+        inner.sched.clear_all_model_total_slots();
     }
 
     /// Probe `GET /props?model=<canon>&autoload=false` if `/props` runtime caps have not yet been
@@ -1404,6 +1420,10 @@ pub async fn run(
             ),
             ("require_token", gate.cfg.require_token.into()),
             ("slots", gate.cfg.policy.slots.into()),
+            (
+                "reserve_user_slot",
+                gate.cfg.policy.reserve_user_slot.into(),
+            ),
         ],
     );
     let app = Router::new().fallback(handle).with_state(Arc::clone(&gate));
@@ -1507,6 +1527,9 @@ pub(crate) async fn admit_request(
 ) -> Result<Option<InflightGuard>, Refusal> {
     if !gate.known(model).await {
         return Err(Refusal::ModelNotFound);
+    }
+    if gate.cfg.policy.reserve_user_slot && gate.is_model_loaded(model) {
+        let _ = gate.ensure_runtime_props(model).await;
     }
     let queued_cap = gate.buffer_permits / 2;
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
@@ -1827,10 +1850,16 @@ fn parse_props_runtime_caps(v: &serde_json::Value) -> ModelRuntimeCaps {
         .and_then(serde_json::Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
         .filter(|&n| n > 0);
+    let props_total_slots = v
+        .get("total_slots")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&n| (1..=MAX_MODEL_TOTAL_SLOTS as u64).contains(&n))
+        .and_then(|n| usize::try_from(n).ok());
     ModelRuntimeCaps {
         props_observed: true,
         props_has_vision,
         props_ctx_size,
+        props_total_slots,
         listing_has_vision: None,
         listing_ctx_size: None,
         supports_tools,
@@ -1950,6 +1979,33 @@ mod tests {
         assert_eq!(session_states(b"[]", &asked), Some(vec![Unknown; 6]));
         assert_eq!(session_states(b"{}", &asked), None);
         assert_eq!(session_states(b"not json", &asked), None);
+    }
+
+    #[test]
+    fn parse_props_total_slots_valid_and_fail_closed() {
+        use serde_json::json;
+        for valid in [1usize, 2, 4, MAX_MODEL_TOTAL_SLOTS] {
+            let caps = parse_props_runtime_caps(&json!({ "total_slots": valid }));
+            assert_eq!(caps.props_total_slots, Some(valid));
+            assert_eq!(caps.effective_total_slots(), valid);
+        }
+        for bad in [
+            json!({}),
+            json!({ "total_slots": 0 }),
+            json!({ "total_slots": -1 }),
+            json!({ "total_slots": "2" }),
+            json!({ "total_slots": 2.5 }),
+            json!({ "total_slots": true }),
+            json!({ "total_slots": null }),
+            json!({ "total_slots": {} }),
+            json!({ "total_slots": [] }),
+            json!({ "total_slots": MAX_MODEL_TOTAL_SLOTS + 1 }),
+            json!({ "total_slots": 1_000_000 }),
+        ] {
+            let caps = parse_props_runtime_caps(&bad);
+            assert_eq!(caps.props_total_slots, None, "bad={bad}");
+            assert_eq!(caps.effective_total_slots(), 1, "bad={bad}");
+        }
     }
 
     #[test]
