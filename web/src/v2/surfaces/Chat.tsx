@@ -553,29 +553,42 @@ function ChatScreen() {
 
   // Track messages that were already present when this chat finished loading, so history switches stay instant
   // while newly appended user/assistant turns animate in with .nv-msg-in (<= 240ms, transform + opacity only).
-  const arrivedState = useRef<{ chatId: string; seeded: boolean; seen: Set<string>; arrived: Set<string> }>({
+  // Kept strictly inside useEffect (no ref mutation during render) for React 19 StrictMode / concurrent safety.
+  const arrivedTracker = useRef<{ chatId: string; seeded: boolean; seen: Set<string> }>({
     chatId: '',
     seeded: false,
     seen: new Set(),
-    arrived: new Set(),
   });
-  if (arrivedState.current.chatId !== chatId) {
-    arrivedState.current = { chatId, seeded: false, seen: new Set(), arrived: new Set() };
-  }
-  if (!chat.loading) {
-    if (!arrivedState.current.seeded) {
-      arrivedState.current.seeded = true;
-      for (const m of messages) arrivedState.current.seen.add(m.id);
-    } else {
-      for (const m of messages) {
-        if (!arrivedState.current.seen.has(m.id)) {
-          arrivedState.current.seen.add(m.id);
-          arrivedState.current.arrived.add(m.id);
-        }
+  const [arrivedIds, setArrivedIds] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    const tracker = arrivedTracker.current;
+    if (tracker.chatId !== chatId) {
+      tracker.chatId = chatId;
+      tracker.seeded = false;
+      tracker.seen = new Set();
+      setArrivedIds((prev) => (prev.size === 0 ? prev : new Set()));
+    }
+    if (chat.loading) return;
+    if (!tracker.seeded) {
+      tracker.seeded = true;
+      for (const m of messages) tracker.seen.add(m.id);
+      return;
+    }
+    const added: string[] = [];
+    for (const m of messages) {
+      if (!tracker.seen.has(m.id)) {
+        tracker.seen.add(m.id);
+        added.push(m.id);
       }
     }
-  }
-  const arrivedIds = arrivedState.current.arrived;
+    if (added.length > 0) {
+      setArrivedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of added) next.add(id);
+        return next;
+      });
+    }
+  }, [chatId, chat.loading, messages]);
 
   // The chat's polite announcer: one line when a card arrives on this page's own stream (never on load, never the card's content).
   // The cards already in the chat when it opens are not new, so a remount or a return to the chat says nothing again.

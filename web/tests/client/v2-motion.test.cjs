@@ -78,7 +78,7 @@ test('reduced-motion rules disable all nv-* animations, caret, press scale, and 
   for (const selector of ['@media (prefers-reduced-motion: reduce)', ':root[data-motion="reduce"]']) {
     const idx = css.indexOf(selector);
     assert.ok(idx !== -1, `missing ${selector}`);
-    const slice = css.slice(idx, idx + 1200);
+    const slice = css.slice(idx, idx + 1600);
     assert.match(slice, /--dur-fast:\s*0ms/);
     assert.match(slice, /--dur-md:\s*0ms/);
     assert.match(slice, /animation-delay:\s*0ms !important/);
@@ -240,4 +240,84 @@ test('nv-drawer overrides Vaul slideFromBottom specificity while keeping reduced
   const css = read('tokens.css');
   assert.match(css, /\[data-slot="drawer-content"\]\[data-vaul-drawer\]\[data-vaul-snap-points="false"\]\[data-vaul-drawer-direction="bottom"\]\.nv-drawer\[data-state="open"\]/);
   assert.match(css, /\[data-slot="drawer-content"\]\[data-vaul-drawer\]\[data-vaul-snap-points="false"\]\[data-vaul-drawer-direction="bottom"\]\.nv-drawer\[data-state="closed"\]/);
+});
+
+test('T2 MED #1/#2/#4 & LOW #5: ToastViewport avoids mobile overflow, clears tabbar safe area, omits nested aria-live, and portals above overlays', async () => {
+  const css = read('tokens.css');
+  assert.match(css, /--z-toast:\s*60;/);
+  assert.match(css, /@utility z-toast\s*\{\s*z-index:\s*var\(--z-toast\);\s*\}/);
+  assert.match(css, /@utility bottom-tabbar-safe\s*\{[^}]*env\(safe-area-inset-bottom,\s*0px\)/);
+
+  await withDom(server, { hash: '#/chat' }, async (d) => {
+    const toastMod = await d.ssr('/src/v2/components/ui/toast.tsx');
+    await d.act(async () => { toastMod.clearToasts(); });
+    await d.mount(d.React.createElement(toastMod.ToastViewport));
+    await d.act(async () => {
+      toastMod.showToast({ message: 'Synced safely', tone: 'success', durationMs: 0 });
+    });
+
+    const vp = d.q('[data-slot="toast-viewport"]');
+    assert.ok(vp, 'toast viewport mounted');
+    assert.equal(vp.parentElement, d.w.document.body, 'ToastViewport portals into document.body above Radix dialogs');
+    assert.equal(vp.getAttribute('aria-live'), null, 'no redundant nested aria-live on viewport wrapper');
+    assert.equal(vp.getAttribute('aria-relevant'), null, 'no aria-relevant removals announcement');
+    assert.match(vp.className, /\bz-toast\b/);
+    assert.match(vp.className, /\bmax-md:w-auto\b/);
+    assert.match(vp.className, /\bmax-md:bottom-tabbar-safe\b/);
+    assert.doesNotMatch(vp.className, /\bmax-md:bottom-tabbar\b(?!-safe)/);
+
+    await d.act(async () => { toastMod.clearToasts(); });
+  });
+});
+
+test('T2 LOW #6: MAX_TOASTS eviction clears timers for evicted toasts', async () => {
+  await withDom(server, { hash: '#/chat' }, async (d) => {
+    const toastMod = await d.ssr('/src/v2/components/ui/toast.tsx');
+    await d.act(async () => { toastMod.clearToasts(); });
+    assert.equal(toastMod.getActiveToastTimerCount(), 0);
+
+    await d.act(async () => {
+      for (let i = 1; i <= 6; i++) {
+        toastMod.showToast({ message: `Toast ${i}`, durationMs: 60_000 });
+      }
+    });
+    assert.equal(toastMod.getToasts().length, 4, 'capped at MAX_TOASTS=4');
+    assert.equal(toastMod.getActiveToastTimerCount(), 4, 'evicted toast timers must be cleared immediately');
+    assert.deepEqual(
+      toastMod.getToasts().map((t) => t.message),
+      ['Toast 3', 'Toast 4', 'Toast 5', 'Toast 6'],
+    );
+
+    await d.act(async () => { toastMod.clearToasts(); });
+    assert.equal(toastMod.getActiveToastTimerCount(), 0);
+  });
+});
+
+test('T2 MED #3 & NIT #9: streaming caret selector is strictly scoped to final trailing leaf block (no multi-list match, no dead fallback)', () => {
+  const css = read('tokens.css');
+  assert.doesNotMatch(css, /\.nv-streaming-prose :is\(p, li\):last-child::after/);
+  assert.doesNotMatch(css, /data-caret-fallback/);
+  assert.match(css, /\.nv-streaming-prose \.markdown-preview > p:last-child::after/);
+  assert.match(css, /\.nv-streaming-prose \.markdown-preview > :is\(ul, ol\):last-child > li:last-child:not\(:has\(> :is\(ul, ol\)\)\)::after/);
+});
+
+test('T2 LOW #7: enter/open animations on dialogs, routes, tabs, popovers, toasts, and messages use backwards fill-mode', () => {
+  const css = read('tokens.css');
+  for (const re of [
+    /\.nv-dialog\[data-state="open"\]\s*\{[^}]*backwards;/,
+    /\.nv-route-in\s*\{[^}]*backwards;/,
+    /\.nv-tab-in\[data-state="active"\]\s*\{[^}]*backwards;/,
+    /\.nv-toast\s*\{[^}]*backwards;/,
+    /\.nv-msg-in\s*\{[^}]*backwards;/,
+    /:is\(\.nv-popover, \.nv-dropdown, \.nv-select\)\[data-state="open"\]\s*\{[^}]*backwards;/,
+  ]) {
+    assert.match(css, re, `expected backwards fill-mode for ${re}`);
+  }
+});
+
+test('T2 LOW #8: Chat.tsx updates arrivedIds inside useEffect without mutating refs during render', () => {
+  const chat = read('surfaces/Chat.tsx');
+  assert.doesNotMatch(chat, /arrivedState\.current/);
+  assert.match(chat, /const \[arrivedIds, setArrivedIds\] = useState<ReadonlySet<string>>/);
+  assert.match(chat, /useEffect\(\(\) => \{[\s\S]*?arrivedTracker\.current[\s\S]*?\}, \[chatId, chat\.loading, messages\]\);/);
 });

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import { XIcon } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { Button } from './button';
@@ -51,6 +52,10 @@ export function clearToasts() {
   emit();
 }
 
+export function getActiveToastTimerCount(): number {
+  return timers.size;
+}
+
 export function getToasts(): readonly ToastItem[] {
   return items;
 }
@@ -84,7 +89,14 @@ export function showToast(input: Omit<ToastItem, 'id' | 'closing'>): string {
   const id = `nv-toast-${++seq}`;
   const durationMs = input.durationMs ?? DEFAULT_DURATION_MS;
   const next: ToastItem = { ...input, id, tone: input.tone ?? 'default', durationMs };
-  items = [...items, next].slice(-MAX_TOASTS);
+  const combined = [...items, next];
+  if (combined.length > MAX_TOASTS) {
+    const evicted = combined.slice(0, combined.length - MAX_TOASTS);
+    for (const old of evicted) clearTimer(old.id);
+    items = combined.slice(combined.length - MAX_TOASTS);
+  } else {
+    items = combined;
+  }
   emit();
   if (durationMs > 0) {
     const timer = setTimeout(() => dismissToast(id), durationMs);
@@ -105,13 +117,11 @@ export function ToastViewport({ className }: { className?: string }) {
   const list = React.useSyncExternalStore(subscribeToasts, getToasts, getToasts);
   if (list.length === 0) return null;
 
-  return (
+  const viewport = (
     <div
       data-slot="toast-viewport"
-      aria-live="polite"
-      aria-relevant="additions removals"
       className={cn(
-        'pointer-events-none fixed right-4 bottom-4 z-overlay flex w-full max-w-sm flex-col gap-2 max-md:right-4 max-md:bottom-tabbar max-md:left-4 max-md:max-w-none max-md:pb-3 print:hidden',
+        'pointer-events-none fixed right-4 bottom-4 z-toast flex w-full max-w-sm flex-col gap-2 max-md:right-4 max-md:bottom-tabbar-safe max-md:left-4 max-md:w-auto max-md:max-w-none print:hidden',
         className,
       )}
     >
@@ -154,4 +164,9 @@ export function ToastViewport({ className }: { className?: string }) {
       ))}
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(viewport, document.body);
+  }
+  return viewport;
 }

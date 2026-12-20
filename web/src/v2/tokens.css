@@ -439,6 +439,7 @@
   --z-base: 0;
   --z-sticky: 10;
   --z-overlay: 50;
+  --z-toast: 60;
 }
 
 /* Corner radius choice. */
@@ -525,7 +526,10 @@
     transform: none !important;
   }
   .nv-caret,
-  .nv-streaming-prose :is(p, li):last-child::after {
+  .nv-streaming-prose .markdown-preview > p:last-child::after,
+  .nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol)))::after,
+  .nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol)))::after,
+  .nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child::after {
     display: none !important;
     animation: none !important;
   }
@@ -558,7 +562,13 @@
   animation: none !important;
   transform: none !important;
 }
-:root[data-motion="reduce"] :is(.nv-caret, .nv-streaming-prose :is(p, li):last-child::after) {
+:root[data-motion="reduce"] :is(
+  .nv-caret,
+  .nv-streaming-prose .markdown-preview > p:last-child::after,
+  .nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol)))::after,
+  .nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol)))::after,
+  .nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child::after
+) {
   display: none !important;
   animation: none !important;
 }
@@ -691,6 +701,8 @@
 @utility transition-width { transition-property: width; transition-timing-function: var(--ease-snap); }
 @utility z-sticky { z-index: var(--z-sticky); }
 @utility z-overlay { z-index: var(--z-overlay); }
+@utility z-toast { z-index: var(--z-toast); }
+@utility bottom-tabbar-safe { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--sp-3)); }
 /* The visible viewport as public/viewport.js measures it (a phone keyboard shrinks it); 100dvh where that script has not run. */
 @utility h-dvh-shell { height: var(--visible-viewport-height, 100dvh); }
 /* Chat/Diary empty state: greeting centred at about 38% of the viewport (§4.1). The VISIBLE viewport, not 100dvh: on iOS Safari the on-screen keyboard
@@ -1712,7 +1724,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   transform-origin: var(--nv-origin, center);
 }
 .nv-dialog[data-state="open"] {
-  animation: nv-dialog-in var(--dur-md) var(--ease-emphasized) both;
+  animation: nv-dialog-in var(--dur-md) var(--ease-emphasized) backwards;
 }
 .nv-dialog[data-state="closed"] {
   animation: nv-dialog-out var(--dur-exit-md) var(--ease-exit) both;
@@ -1728,7 +1740,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   transform-origin: var(--radix-select-content-transform-origin, center);
 }
 :is(.nv-popover, .nv-dropdown, .nv-select)[data-state="open"] {
-  animation: nv-popover-in var(--dur-sm) var(--ease-emphasized) both;
+  animation: nv-popover-in var(--dur-sm) var(--ease-emphasized) backwards;
 }
 :is(.nv-popover, .nv-dropdown, .nv-select)[data-state="closed"] {
   animation: nv-popover-out var(--dur-exit-sm) var(--ease-exit) both;
@@ -1740,7 +1752,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-tooltip[data-state="open"],
 .nv-tooltip[data-state="delayed-open"],
 .nv-tooltip[data-state="instant-open"] {
-  animation: nv-popover-in var(--dur-xs) var(--ease-emphasized) both;
+  animation: nv-popover-in var(--dur-xs) var(--ease-emphasized) backwards;
 }
 .nv-tooltip[data-state="closed"] {
   animation: nv-popover-out var(--dur-exit-xs) var(--ease-exit) both;
@@ -1770,22 +1782,22 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 
 .nv-toast {
-  animation: nv-toast-in var(--dur-md) var(--ease-emphasized) both;
+  animation: nv-toast-in var(--dur-md) var(--ease-emphasized) backwards;
 }
 .nv-toast[data-state="closed"] {
   animation: nv-toast-out var(--dur-exit-md) var(--ease-exit) both;
 }
 
 .nv-msg-in {
-  animation: nv-msg-in var(--dur-md) var(--ease-emphasized) both;
+  animation: nv-msg-in var(--dur-md) var(--ease-emphasized) backwards;
 }
 
 .nv-route-in {
-  animation: nv-route-in var(--dur-sm) var(--ease-standard) both;
+  animation: nv-route-in var(--dur-sm) var(--ease-standard) backwards;
 }
 
 .nv-tab-in[data-state="active"] {
-  animation: nv-tab-in var(--dur-sm) var(--ease-standard) both;
+  animation: nv-tab-in var(--dur-sm) var(--ease-standard) backwards;
 }
 
 .nv-press {
@@ -1797,9 +1809,14 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   transform: scale(0.97);
 }
 
-/* Non-jank streaming caret: opacity-only animation, fixed inline dimensions, zero layout shift. */
+/* Non-jank streaming caret: opacity-only animation, fixed inline dimensions, zero layout shift.
+   Strictly scoped to the single final leaf block of .markdown-preview so multi-list or nested-list
+   replies never show more than one blinking caret at a time. */
 .nv-caret,
-.nv-streaming-prose :is(p, li):last-child::after {
+.nv-streaming-prose .markdown-preview > p:last-child::after,
+.nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol)))::after,
+.nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol)))::after,
+.nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child::after {
   content: "";
   display: inline-block;
   width: 0.42em;
@@ -1810,10 +1827,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   background-color: var(--accent);
   pointer-events: none;
   animation: nv-caret-pulse 900ms var(--ease-in-out) infinite;
-}
-/* Avoid doubling the caret when MarkdownPreview ends in a p/li and fallback span is absent. */
-.nv-streaming-prose[data-caret-fallback="true"] :is(p, li):last-child::after {
-  display: none;
 }
 
 /* Clean global reduced-motion guards for utility animations (spin/pulse). */
