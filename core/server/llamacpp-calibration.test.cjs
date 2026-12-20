@@ -390,8 +390,9 @@ test('legacy guard: a tombstone that cannot be written is treated the same (no r
   const written=original.replace('c = 8192','ctx-size = 65536');fs.writeFileSync(ini,written);
   const revision=require('node:crypto').createHash('sha256').update(written).digest('hex');
   fs.writeFileSync(stateFile,JSON.stringify({job:{model:'synthetic',status:'running',steps:[],originalText:original,lastRevision:revision},history:{}}));
-  // Another writer holds the baseline lock (fresh, so it is waited for, then the write gives up).
-  fs.writeFileSync(`${reloadStatePath}.lock`,'other');
+  // Another writer holds the baseline kernel flock (#3562), so the write waits and gives up.
+  const held=await require('./preset-reload.cjs').acquireLock(reloadStatePath);
+  t.after(()=>held.release());
   await manager.calibration.recover();
   assert.equal(fs.readFileSync(ini,'utf8'),original);
   assert.equal(router.calls.filter(c=>c==='RELOAD').length,0);
