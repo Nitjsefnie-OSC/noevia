@@ -402,7 +402,7 @@ function WhoAnswers({ machines, roles, models, routing, providers, failed, onCha
 
 /** Everything on the Models page about what answers: the jobs first, then (`children`, this server's own models), then the accounts,
  *  other engines and machines. One read of providers, routing and machines feeds all of them. */
-export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles, children }: { isAdmin: boolean; models: InstalledModel[] | null; roles: AutoRoles | null; onMachines?: (v: MachinesView) => void; onChangeRoles?: () => void; children?: ReactNode }) {
+export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles, addRequest = 0, children }: { isAdmin: boolean; models: InstalledModel[] | null; roles: AutoRoles | null; onMachines?: (v: MachinesView) => void; onChangeRoles?: () => void; addRequest?: number; children?: ReactNode }) {
   const t = useT();
   const gpt = useFeature('chatgptOAuth');
   const [machinesFailed, setMachinesFailed] = useState(false);
@@ -438,6 +438,7 @@ export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles,
             only={(rows) => otherProviders(rows, isAdmin)}
             external={{ providers, error, onRetry: reload }}
             reloadKey={tick}
+            addRequest={addRequest}
             onChanged={reload}
           />
           {isAdmin && <MachinesPanel onFailed={setMachinesFailed} onChanged={(v) => { setMachines(v); onMachines?.(v); }} />}

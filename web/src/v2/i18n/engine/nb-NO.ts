@@ -1018,6 +1018,8 @@ export const NB_NO_ENGINE: Record<EngineKey, string> = {
   "engine.drawer.engineCpu": "Motor-CPU",
   "engine.drawer.modelsList": "Installerte modeller",
   "engine.drawer.modelSettings": "Modellinnstillinger",
+  "engine.drawer.addService": "Legg til en modelltjeneste",
+  "engine.page.addService": "Legg til en modelltjeneste",
   "engine.drawer.quickSettings": "Raske modellinnstillinger",
   "engine.drawer.routing": "Nye samtaler",
   "engine.drawer.routeAuto": "Autoruting",

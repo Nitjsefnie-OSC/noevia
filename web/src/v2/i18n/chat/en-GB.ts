@@ -482,7 +482,7 @@ export const EN_GB_CHAT = {
   "chat.model.favorites": "Favourites",
   "chat.model.railAll": "All",
   "chat.model.railLocal": "Local",
-  "chat.model.railAdd": "Manage providers in Accounts & AI",
+  "chat.model.railAdd": "Add a model service",
   "chat.model.railAria": "Filter by provider",
   "chat.model.starAdd": "Add {name} to favourites",
   "chat.model.starRemove": "Remove {name} from favourites",

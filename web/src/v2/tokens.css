@@ -1411,7 +1411,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .model-picker-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   padding: 6px 10px;
   border-top: 1px solid var(--border);
   flex: none;

@@ -483,7 +483,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.favorites": "Favorieten",
   "chat.model.railAll": "Alle",
   "chat.model.railLocal": "Lokaal",
-  "chat.model.railAdd": "Providers beheren onder Accounts en AI",
+  "chat.model.railAdd": "Modelservice toevoegen",
   "chat.model.railAria": "Filteren op provider",
   "chat.model.starAdd": "{name} toevoegen aan favorieten",
   "chat.model.starRemove": "{name} verwijderen uit favorieten",

@@ -1,6 +1,6 @@
 import { cn } from '../lib/utils';
 
-export type DotState = 'idle' | 'running' | 'waiting' | 'done' | 'connected' | 'disconnected' | 'busy';
+export type DotState = 'idle' | 'running' | 'waiting' | 'done' | 'connected' | 'disconnected' | 'busy' | 'error';
 
 const TONE: Record<DotState, string> = {
   idle: 'bg-fg-subtle',
@@ -10,6 +10,7 @@ const TONE: Record<DotState, string> = {
   connected: 'bg-success',
   waiting: 'bg-warning',
   busy: 'bg-warning',
+  error: 'bg-danger',
 };
 
 export function StatusDot({ state, className }: { state: DotState; className?: string }) {

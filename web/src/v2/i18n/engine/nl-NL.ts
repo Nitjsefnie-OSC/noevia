@@ -1018,6 +1018,8 @@ export const NL_NL_ENGINE: Record<EngineKey, string> = {
   "engine.drawer.engineCpu": "Engine-CPU",
   "engine.drawer.modelsList": "Geïnstalleerde modellen",
   "engine.drawer.modelSettings": "Modelinstellingen",
+  "engine.drawer.addService": "Modelservice toevoegen",
+  "engine.page.addService": "Modelservice toevoegen",
   "engine.drawer.quickSettings": "Snelle modelinstellingen",
   "engine.drawer.routing": "Nieuwe chats",
   "engine.drawer.routeAuto": "Auto-routeren",

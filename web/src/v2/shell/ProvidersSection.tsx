@@ -1,23 +1,29 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { scrollPaneTo } from '../lib/scroll-pane';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { createProvider, deleteProvider, fetchProviders, testProvider, updateProvider } from '../../shared/api';
+import { fetchProviderStatus, type ProviderStatusEntry } from '../../shared/providers-api';
 import type { Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
+import { getProviderStatusSummary } from '../lib/provider-status';
+import { Badge } from '../components/ui/badge';
 import { Button, buttonVariants } from '../components/ui/button';
 import { SecretInput } from '../components/SecretInput';
+import { StatusDot, type DotState } from '../components/StatusDot';
 import { Input } from '../components/ui/input';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
+import { useFeature } from '../data/features';
 import { SessionContext } from '../data/session';
 import { providerPresets } from '../lib/setup-model';
 import { providerFailure, isNvidiaHost, parseContextInput, providerProblem } from '../lib/connections-model';
+import { cn } from '../lib/utils';
 import '../i18n/common';
 import '../i18n/account';
 import '../i18n/settings';
-import { useT } from '../i18n';
+import { useT, type Translate } from '../i18n';
 import { Row, Section, SettingCard, SettingRow } from './settings-ui';
 import { isSignInRow } from '../../shared/slots-api';
 
@@ -38,13 +44,84 @@ const Field = ({ label, hint, children }: { label: string; hint?: string; childr
  * test has to come second. A row that could not be saved is refused before anything is tested (a member's address must be approved).
  * Shared by the add form and the Add provider steps.
  */
-export async function connectProvider({ label, baseUrl, apiKey, model, context, shared }: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean }): Promise<Provider> {
+export interface ConnectProbeResult {
+  provider: Provider;
+  models: string[];
+}
+
+export interface LiveReachability {
+  state: 'reachable' | 'unreachable' | 'checking';
+  modelCount?: number;
+  error?: string;
+  checkedAt: number;
+}
+
+export interface ResolvedReachability {
+  state: 'reachable' | 'unreachable' | 'attention' | 'off' | 'checking' | 'unknown';
+  dot: DotState;
+  badgeVariant: 'success' | 'destructive' | 'warning' | 'outline';
+  label: string;
+  detail: string | null;
+}
+
+/** Resolve honest reachability for a provider row from live probe results and server status cache (no fake Connected state). */
+export function resolveProviderReachability(
+  provider: Provider,
+  live: LiveReachability | undefined,
+  statusEntry: ProviderStatusEntry | undefined,
+  t: Translate,
+): ResolvedReachability {
+  if (provider.enabled === false) {
+    return { state: 'off', dot: 'disconnected', badgeVariant: 'outline', label: t('account.prov.reach.off'), detail: null };
+  }
+  if (live?.state === 'checking') {
+    return { state: 'checking', dot: 'idle', badgeVariant: 'outline', label: t('account.prov.reach.checking'), detail: null };
+  }
+  if (live?.state === 'reachable') {
+    const label = live.modelCount === 1
+      ? t('account.prov.reach.reachableOne')
+      : typeof live.modelCount === 'number' && live.modelCount > 1
+        ? t('account.prov.reach.reachableModels', { n: String(live.modelCount) })
+        : t('account.prov.reach.reachable');
+    return { state: 'reachable', dot: 'connected', badgeVariant: 'success', label, detail: null };
+  }
+  if (live?.state === 'unreachable') {
+    return { state: 'unreachable', dot: 'error', badgeVariant: 'destructive', label: t('account.prov.reach.unreachable'), detail: live.error ?? null };
+  }
+  if (statusEntry) {
+    const summary = getProviderStatusSummary(provider, statusEntry, false, false);
+    if (summary.kind === 'disabled') {
+      return { state: 'off', dot: 'disconnected', badgeVariant: 'outline', label: t('account.prov.reach.off'), detail: summary.detailText };
+    }
+    if (summary.kind === 'available' || summary.kind === 'authenticated') {
+      const count = statusEntry.models.length;
+      const label = count === 1
+        ? t('account.prov.reach.reachableOne')
+        : count > 1
+          ? t('account.prov.reach.reachableModels', { n: String(count) })
+          : t('account.prov.reach.reachable');
+      return { state: 'reachable', dot: 'connected', badgeVariant: 'success', label, detail: null };
+    }
+    if (summary.kind === 'not-authenticated' || summary.kind === 'needs-attention') {
+      return { state: 'attention', dot: 'waiting', badgeVariant: 'warning', label: t('account.prov.reach.attention'), detail: summary.detailText };
+    }
+    return { state: 'unreachable', dot: 'error', badgeVariant: 'destructive', label: t('account.prov.reach.unreachable'), detail: summary.detailText };
+  }
+  return { state: 'unknown', dot: 'disconnected', badgeVariant: 'outline', label: t('account.prov.reach.notChecked'), detail: null };
+}
+
+/**
+ * Keep the service, then prove the connection by the saved row's own id, returning the models answered by /v1/models.
+ * If the proof fails, take the row away again (or throw ProviderKept if delete fails too).
+ */
+export async function connectProviderWithProbe({ label, baseUrl, apiKey, model, context, shared }: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean }): Promise<ConnectProbeResult> {
   const ctx = parseContextInput(context);
   const url = baseUrl.trim();
   const key = apiKey.trim();
   const created = await createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined, shared, ...(ctx && ctx !== 'invalid' ? { contextTokens: ctx } : {}) });
   try {
-    await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: created.id });
+    const probe = await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: created.id });
+    return { provider: created, models: Array.isArray(probe?.models) ? probe.models : [] };
   } catch (e) {
     // A service that does not answer is not left in the list. If it cannot be taken away either, it stays saved: say so, and the caller
     // reloads the list so the row shows (to remove by hand) and a second try cannot quietly make a duplicate.
@@ -52,7 +129,17 @@ export async function connectProvider({ label, baseUrl, apiKey, model, context, 
     await deleteProvider(created.id).catch(() => { gone = false; });
     throw gone ? e : new ProviderKept(created);
   }
-  return created;
+}
+
+/**
+ * Keep the service, then prove the connection by the saved row's own id, and take the row away again if the proof fails. The server tests
+ * a typed public address for nobody (400) and any address with no row for a member (403), but it tests a saved row's own address, so the
+ * test has to come second. A row that could not be saved is refused before anything is tested (a member's address must be approved).
+ * Shared by the add form and the Add provider steps.
+ */
+export async function connectProvider(args: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean }): Promise<Provider> {
+  const { provider } = await connectProviderWithProbe(args);
+  return provider;
 }
 
 /** A service was saved, its test failed, and taking it out again failed too: it is still in the list. */
@@ -60,7 +147,7 @@ export class ProviderKept extends Error {
   constructor(readonly provider: Provider) { super(providerFailure('kept')); this.name = 'ProviderKept'; }
 }
 
-export function ProviderForm({ provider, allowShared, onSaved, onCancel, onLeftBehind }: { provider?: Provider; allowShared: boolean; onSaved: (p: Provider) => void; onCancel: () => void; /** A new service was saved, failed its test and could not be taken out again: reload the list so it shows. */ onLeftBehind?: () => void }) {
+export function ProviderForm({ provider, allowShared, onSaved, onCancel, onLeftBehind }: { provider?: Provider; allowShared: boolean; onSaved: (p: Provider, probeModels?: string[]) => void; onCancel: () => void; /** A new service was saved, failed its test and could not be taken out again: reload the list so it shows. */ onLeftBehind?: (kept: Provider, err: string) => void }) {
   const t = useT();
   const presets = providerPresets();
   const editing = !!provider;
@@ -90,18 +177,27 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel, onLeftB
     try {
       if (provider) {
         // Only a new address or a new key can break the connection, so only then is it tested again.
-        if (url.replace(/\/+$/, '') !== provider.baseUrl || key) await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: provider.id });
+        let probeModels: string[] | undefined;
+        if (url.replace(/\/+$/, '') !== provider.baseUrl || key) {
+          const probe = await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: provider.id });
+          probeModels = Array.isArray(probe?.models) ? probe.models : [];
+        }
         const saved = await updateProvider(provider.id, { label: label.trim(), baseUrl: url, ...(key ? { apiKey: key } : {}), defaultModel: model.trim(), contextTokens: ctx === 'invalid' ? null : ctx });
         setApiKey('');
-        onSaved(saved);
+        onSaved(saved, probeModels);
       } else {
-        const created = await connectProvider({ label, baseUrl, apiKey, model, context, shared: allowShared && shared });
+        const { provider: created, models } = await connectProviderWithProbe({ label, baseUrl, apiKey, model, context, shared: allowShared && shared });
         setApiKey('');
-        onSaved(created);
+        onSaved(created, models);
       }
     } catch (e) {
-      if (e instanceof ProviderKept) { setError(providerFailure('kept')); onLeftBehind?.(); }
-      else setError(plainError(e, editing ? providerFailure('save') : providerFailure('connect')));
+      if (e instanceof ProviderKept) {
+        const msg = providerFailure('kept');
+        setError(msg);
+        onLeftBehind?.(e.provider, msg);
+      } else {
+        setError(plainError(e, editing ? providerFailure('save') : providerFailure('connect')));
+      }
     }
     finally { setBusy(false); }
   };
@@ -126,6 +222,7 @@ export function ProviderForm({ provider, allowShared, onSaved, onCancel, onLeftB
       {allowShared && !editing && (
         <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={shared} onChange={(e) => setShared(e.target.checked)} /><span>{t('account.prov.share')}<span className="block text-xs text-fg-subtle">{t('account.prov.shareHint')}</span></span></label>
       )}
+      {!allowShared && !editing && <p className={note}>{t('account.prov.memberHint')}</p>}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" variant="brand" disabled={busy || !label.trim() || !baseUrl.trim()}>{busy ? (editing ? t('common.saving') : t('account.devices.connecting')) : editing ? t('account.prov.saveChanges') : t('account.prov.connect')}</Button>
@@ -147,6 +244,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
 }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const aiProvidersOn = useFeature('aiProviders').on;
   const [ownProviders, setOwnProviders] = useState<Provider[] | null>(null);
   const [ownError, setOwnError] = useState('');
   const [adding, setAdding] = useState(false);
@@ -154,17 +252,24 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
   const [removing, setRemoving] = useState<Provider | null>(null);
   const [status, setStatus] = useState('');
   const [tick, setTick] = useState(0);
+  const [serverStatus, setServerStatus] = useState<Map<string, ProviderStatusEntry>>(() => new Map());
+  const [liveReach, setLiveReach] = useState<Record<string, LiveReachability>>({});
+  const [highlightId, setHighlightId] = useState<string | null>(null);
   const addBox = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!addRequest) return;
-    setAdding(true);
-    // After the form is drawn: show it from the top and put the cursor in its first field.
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const settledAddRef = useRef(0);
+  const focusAdd = useCallback(() => {
     const frame = requestAnimationFrame(() => {
       if (addBox.current) scrollPaneTo(addBox.current);
       addBox.current?.querySelector<HTMLElement>('input, select')?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [addRequest]);
+  }, []);
+  useEffect(() => {
+    if (!addRequest) return;
+    setAdding(true);
+    return focusAdd();
+  }, [addRequest, focusAdd]);
   const managedExternally = external !== undefined;
   useEffect(() => {
     if (managedExternally) return;
@@ -172,14 +277,53 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
     fetchProviders().then((v) => { if (live) { setOwnProviders(v.providers); setOwnError(''); } }).catch(() => { if (live) setOwnError(providerFailure('load')); });
     return () => { live = false; };
   }, [tick, reloadKey, managedExternally]);
+  useEffect(() => {
+    if (!aiProvidersOn) return;
+    let live = true;
+    fetchProviderStatus().then((res) => {
+      if (!live) return;
+      const next = new Map<string, ProviderStatusEntry>();
+      for (const entry of res.providers ?? []) next.set(entry.id, entry);
+      setServerStatus(next);
+    }).catch(() => { /* route off or unavailable: keep unknown instead of faking success */ });
+    return () => { live = false; };
+  }, [aiProvidersOn, tick, reloadKey]);
   const providers = managedExternally ? external.providers : ownProviders;
   const error = managedExternally ? external.error : ownError;
   const refresh = () => { if (managedExternally) external.onRetry(); else setTick((n) => n + 1); };
+  // Once the initial providers list finishes loading above, bring the requested add form back into view.
+  useEffect(() => {
+    if (!addRequest || !adding || !providers || settledAddRef.current === addRequest) return;
+    settledAddRef.current = addRequest;
+    return focusAdd();
+  }, [addRequest, adding, providers, focusAdd]);
+  useEffect(() => {
+    if (!highlightId) return;
+    const el = rowRefs.current.get(highlightId);
+    if (!el) return;
+    scrollPaneTo(el);
+    const timer = window.setTimeout(() => setHighlightId((cur) => (cur === highlightId ? null : cur)), 2500);
+    return () => window.clearTimeout(timer);
+  }, [highlightId, providers]);
   // A subscription sign-in (ChatGPT, Claude, Codex) is its own card and never a saved provider; the server is the authority on who may
   // change a shared row, this only hides the button.
   const all = (providers ?? []).filter((p) => !isSignInRow(p));
   const rows = only ? only(all) : all;
   const canEdit = (p: Provider) => !p.isDefault && !p.managed && (!p.shared || isAdmin);
+  const checkRow = async (p: Provider) => {
+    if (!p.baseUrl) return;
+    setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'checking', checkedAt: Date.now() } }));
+    try {
+      const probe = await testProvider({ baseUrl: p.baseUrl, providerId: p.id });
+      const models = Array.isArray(probe?.models) ? probe.models : [];
+      setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'reachable', modelCount: models.length, checkedAt: Date.now() } }));
+      setStatus(t('account.prov.connectedReachable', { name: p.label }));
+    } catch (e) {
+      const msg = plainError(e, t('account.prov.reach.unreachable'));
+      setLiveReach((prev) => ({ ...prev, [p.id]: { state: 'unreachable', error: msg, checkedAt: Date.now() } }));
+      setStatus(`${p.label}: ${t('account.prov.reach.unreachable')} — ${msg}`);
+    }
+  };
   const remove = async (p: Provider) => {
     setStatus('');
     try { await deleteProvider(p.id); setStatus(t('account.prov.removed', { name: p.label })); onChanged?.(); refresh(); }
@@ -190,19 +334,91 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
       {error && <p role="alert" className="text-xs text-danger">{error} <Button size="sm" variant="ghost" onClick={refresh}>{t('common.tryAgain')}</Button></p>}
       {!error && !providers && <p className={note}>{t('common.loading')}</p>}
       {providers && rows.length === 0 && !only && <p className={note}>{t('account.prov.onlyLocal')}</p>}
-      {rows.map((p) => (
-        <div key={p.id} className="flex flex-col gap-2">
-          <Row label={p.label} hint={[isAdmin ? p.baseUrl : '', p.apiKeyMasked ? t('account.prov.keyMasked', { key: p.apiKeyMasked }) : '', p.shared ? t('account.prov.sharedWith') : ''].filter(Boolean).join(' · ') || undefined}>
-            {p.defaultModel && <span className="hidden min-w-0 max-w-40 truncate text-xs text-fg-subtle sm:inline">{p.defaultModel}</span>}
-            {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.change', { name: p.label })} aria-expanded={editing === p.id} onClick={() => setEditing(editing === p.id ? null : p.id)}><Pencil /></Button>}
-            {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.removeLabel', { name: p.label })} onClick={() => setRemoving(p)}><Trash2 /></Button>}
-          </Row>
-          {editing === p.id && <ProviderForm key={p.id} provider={p} allowShared={false} onCancel={() => setEditing(null)} onSaved={() => { setEditing(null); setStatus(t('account.prov.saved', { name: p.label })); onChanged?.(); refresh(); }} />}
-        </div>
-      ))}
+      {rows.map((p) => {
+        const reach = resolveProviderReachability(p, liveReach[p.id], serverStatus.get(p.id), t);
+        const hintParts = [
+          isAdmin ? p.baseUrl : '',
+          p.apiKeyMasked ? t('account.prov.keyMasked', { key: p.apiKeyMasked }) : '',
+          p.shared ? t('account.prov.sharedWith') : '',
+          reach.state === 'unreachable' && reach.detail ? reach.detail : '',
+        ].filter(Boolean);
+        return (
+          <div
+            key={p.id}
+            ref={(el) => { if (el) rowRefs.current.set(p.id, el); else rowRefs.current.delete(p.id); }}
+            data-provider-row-item={p.id}
+            data-provider-reachability={reach.state}
+            className={cn('flex scroll-mt-20 flex-col gap-2 rounded-lg transition-colors duration-fast', highlightId === p.id && 'ring-2 ring-brand/60')}
+          >
+            <Row label={p.label} hint={hintParts.join(' · ') || undefined}>
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                <Badge variant={reach.badgeVariant} data-provider-status-badge={p.id} title={reach.detail ?? undefined}>
+                  <StatusDot state={reach.dot} className="size-1.5" />
+                  <span>{reach.label}</span>
+                </Badge>
+                {p.defaultModel && <span className="hidden min-w-0 max-w-40 truncate text-xs text-fg-subtle sm:inline">{p.defaultModel}</span>}
+                {canEdit(p) && p.baseUrl && (
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    data-provider-check={p.id}
+                    className="[@media(pointer:coarse)]:min-h-touch [@media(pointer:coarse)]:min-w-touch"
+                    aria-label={t('account.prov.reach.checkLabel', { name: p.label })}
+                    disabled={reach.state === 'checking'}
+                    onClick={() => void checkRow(p)}
+                  >
+                    <RefreshCw className={cn('size-3.5', reach.state === 'checking' && 'animate-spin')} />
+                  </Button>
+                )}
+                {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.change', { name: p.label })} aria-expanded={editing === p.id} onClick={() => setEditing(editing === p.id ? null : p.id)}><Pencil /></Button>}
+                {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.removeLabel', { name: p.label })} onClick={() => setRemoving(p)}><Trash2 /></Button>}
+              </div>
+            </Row>
+            {editing === p.id && (
+              <ProviderForm
+                key={p.id}
+                provider={p}
+                allowShared={false}
+                onCancel={() => setEditing(null)}
+                onSaved={(saved, probeModels) => {
+                  setEditing(null);
+                  if (probeModels !== undefined) {
+                    setLiveReach((prev) => ({ ...prev, [saved.id]: { state: 'reachable', modelCount: probeModels.length, checkedAt: Date.now() } }));
+                  }
+                  setStatus(probeModels !== undefined ? t('account.prov.connectedReachable', { name: saved.label }) : t('account.prov.saved', { name: saved.label }));
+                  onChanged?.();
+                  refresh();
+                }}
+              />
+            )}
+          </div>
+        );
+      })}
       {adding
-        ? <div ref={addBox} className="scroll-mt-4"><ProviderForm allowShared={isAdmin} onCancel={() => setAdding(false)} onSaved={(created) => { setAdding(false); setStatus(t('account.prov.connected', { name: created.label })); onChanged?.(); refresh(); }} onLeftBehind={() => { onChanged?.(); refresh(); }} /></div>
-        : <Button variant="secondary" className="self-start" onClick={() => setAdding(true)}><Plus /> {addLabel ?? t('account.prov.add')}</Button>}
+        ? (
+          <div ref={addBox} data-add-service-form="" className="scroll-mt-24">
+            <ProviderForm
+              allowShared={isAdmin}
+              onCancel={() => setAdding(false)}
+              onSaved={(created, probeModels) => {
+                setAdding(false);
+                setLiveReach((prev) => ({ ...prev, [created.id]: { state: 'reachable', modelCount: probeModels?.length, checkedAt: Date.now() } }));
+                setHighlightId(created.id);
+                setStatus(t('account.prov.connectedReachable', { name: created.label }));
+                onChanged?.();
+                refresh();
+              }}
+              onLeftBehind={(kept, errMsg) => {
+                setLiveReach((prev) => ({ ...prev, [kept.id]: { state: 'unreachable', error: errMsg, checkedAt: Date.now() } }));
+                setHighlightId(kept.id);
+                onChanged?.();
+                refresh();
+              }}
+            />
+          </div>
+        )
+        : <Button variant="secondary" className="self-start" data-providers-add-btn="" onClick={() => { setAdding(true); focusAdd(); }}><Plus /> {addLabel ?? t('account.prov.add')}</Button>}
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
       <AlertDialog open={!!removing} onOpenChange={(o) => { if (!o) setRemoving(null); }}>
         <AlertDialogContent>
@@ -222,7 +438,16 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
 
 /** The Providers page's detail pane for one saved AI service: what it is, change it, remove it. Same requests and the same server-side
  *  authority as the list above (PUT / DELETE /api/providers/:id). The on/off switch is on the list row and, when this person may use it, also passed in as `useInChat`. */
-export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat }: { provider: Provider; onChanged: () => void; onRemoved: () => void; /** The on/off switch, when this person may switch the service. */ useInChat?: React.ReactNode }) {
+export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat, reachability, onCheck, checking = false }: {
+  provider: Provider;
+  onChanged: () => void;
+  onRemoved: () => void;
+  /** The on/off switch, when this person may switch the service. */
+  useInChat?: React.ReactNode;
+  reachability?: ResolvedReachability;
+  onCheck?: () => void;
+  checking?: boolean;
+}) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   const [editing, setEditing] = useState(false);
@@ -235,11 +460,24 @@ export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat }:
     try { await deleteProvider(provider.id); onRemoved(); }
     catch { setStatus(providerFailure('remove')); }
   };
+  const fallbackReach = resolveProviderReachability(provider, undefined, undefined, t);
+  const reach = reachability ?? fallbackReach;
   return (
-    <div data-api-provider-detail={provider.id} className="flex min-w-0 flex-col gap-4">
+    <div data-api-provider-detail={provider.id} data-provider-reachability={reach.state} className="flex min-w-0 flex-col gap-4">
       <SettingCard>
-        <SettingRow label={t('settings.prov.status')}>
-          <span className="text-sm text-fg-muted">{provider.enabled === false ? t('common.off') : t('settings.pm.connected')}</span>
+        <SettingRow label={t('settings.prov.status')} hint={reach.state === 'unreachable' && reach.detail ? reach.detail : undefined}>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Badge variant={reach.badgeVariant} data-api-provider-status-badge={provider.id}>
+              <StatusDot state={reach.dot} className="size-1.5" />
+              <span>{reach.label}</span>
+            </Badge>
+            {onCheck && canEdit && provider.baseUrl && (
+              <Button type="button" size="sm" variant="ghost" data-api-provider-check="" disabled={checking || reach.state === 'checking'} onClick={onCheck}>
+                <RefreshCw className={cn('mr-1 size-3.5', (checking || reach.state === 'checking') && 'animate-spin')} />
+                {t('account.prov.reach.check')}
+              </Button>
+            )}
+          </div>
         </SettingRow>
         <SettingRow label={t('settings.pm.name')}><span className="min-w-0 truncate text-sm text-fg-muted">{provider.label}</span></SettingRow>
         {address && <SettingRow label={t('settings.pm.address')}><span className="min-w-0 break-all text-right text-sm text-fg-muted">{address}</span></SettingRow>}

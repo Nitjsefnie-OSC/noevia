@@ -483,7 +483,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.favorites": "Favoritter",
   "chat.model.railAll": "Alle",
   "chat.model.railLocal": "Lokal",
-  "chat.model.railAdd": "Administrer leverandører under Kontoer og KI",
+  "chat.model.railAdd": "Legg til en modelltjeneste",
   "chat.model.railAria": "Filtrer etter leverandør",
   "chat.model.starAdd": "Legg til {name} i favoritter",
   "chat.model.starRemove": "Fjern {name} fra favoritter",

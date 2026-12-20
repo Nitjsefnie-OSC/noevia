@@ -483,7 +483,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.favorites": "Favoriten",
   "chat.model.railAll": "Alle",
   "chat.model.railLocal": "Lokal",
-  "chat.model.railAdd": "Anbieter unter Konten & KI verwalten",
+  "chat.model.railAdd": "Modelldienst hinzufügen",
   "chat.model.railAria": "Nach Anbieter filtern",
   "chat.model.starAdd": "{name} zu Favoriten hinzufügen",
   "chat.model.starRemove": "{name} aus Favoriten entfernen",
