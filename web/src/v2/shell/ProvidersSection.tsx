@@ -395,7 +395,7 @@ export function ProvidersSection({ onChanged, title, hint, addLabel, only, reloa
                     disabled={reach.state === 'checking'}
                     onClick={() => void checkRow(p)}
                   >
-                    <RefreshCw className={cn('size-3.5', reach.state === 'checking' && 'animate-spin')} />
+                    <RefreshCw className={cn('size-3.5', reach.state === 'checking' && 'motion-safe:animate-spin')} />
                   </Button>
                 )}
                 {canEdit(p) && <Button size="icon-sm" variant="ghost" aria-label={t('account.prov.change', { name: p.label })} aria-expanded={editing === p.id} onClick={() => setEditing(editing === p.id ? null : p.id)}><Pencil /></Button>}
@@ -513,7 +513,7 @@ export function ApiProviderDetail({ provider, onChanged, onRemoved, useInChat, r
             </Badge>
             {onCheck && canEdit && provider.baseUrl && (
               <Button type="button" size="sm" variant="ghost" data-api-provider-check="" disabled={checking || reach.state === 'checking'} onClick={onCheck}>
-                <RefreshCw className={cn('mr-1 size-3.5', (checking || reach.state === 'checking') && 'animate-spin')} />
+                <RefreshCw className={cn('mr-1 size-3.5', (checking || reach.state === 'checking') && 'motion-safe:animate-spin')} />
                 {t('account.prov.reach.check')}
               </Button>
             )}

@@ -148,7 +148,7 @@ test('the line writes no model names, respects reduced motion, and the German wo
   for (const f of [['data', 'inference-queue.ts'], ['lib', 'queue-words.ts'], ['components', 'AiBusyPill.tsx']]) {
     assert.doesNotMatch(read(...f), /\b(?:qwen|llama|gemma|mistral|deepseek|nemotron)\b/i, `${f.join('/')} names no model`);
   }
-  assert.match(read('surfaces', 'Chat.tsx'), /data-queue=\{m\.queue \? m\.queue\.state : undefined\}[^>]*motion-reduce:animate-none/s);
+  assert.match(read('surfaces', 'Chat.tsx'), /data-queue=\{m\.queue \? m\.queue\.state : undefined\}[^>]*motion-safe:animate-pulse/s);
   const { queueLine } = await server.ssrLoadModule('/src/v2/lib/queue-words.ts');
   const { translate, whenReady } = await server.ssrLoadModule('/src/v2/i18n/registry.ts');
   await whenReady('de-DE', 30000);

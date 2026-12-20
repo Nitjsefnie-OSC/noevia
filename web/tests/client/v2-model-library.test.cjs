@@ -255,6 +255,6 @@ test('the library writes no model names of its own, shows no sample data, and re
   }
   const ui = read('surfaces', 'ModelLibrary.tsx');
   assert.match(ui, /motion-reduce:transition-none/);
-  assert.match(ui, /motion-reduce:animate-none/);
+  assert.match(ui, /motion-safe:animate-spin/);
   assert.doesNotMatch(ui, /text-fg-subtle/, 'readable text only (contrast)');
 });
