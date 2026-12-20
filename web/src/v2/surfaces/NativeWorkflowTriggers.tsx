@@ -8,10 +8,10 @@ import { Input } from '../components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { createFlowHook, removeFlowHook, setFlowSchedule, type Flow } from '../data/flows-api';
 
-type Preset = 'off' | 'hourly' | 'daily' | 'weekly' | 'custom';
-interface Timing { preset: Preset; minute: string; time: string; day: string; cron: string }
+export type FlowPreset = 'off' | 'hourly' | 'daily' | 'weekly' | 'custom';
+export interface FlowTiming { preset: FlowPreset; minute: string; time: string; day: string; cron: string }
 
-const PRESETS: { id: Preset; label: () => string }[] = [
+const PRESETS: { id: FlowPreset; label: () => string }[] = [
   { id: 'off', label: () => t('agents.flows.when.off') },
   { id: 'hourly', label: () => t('agents.flows.when.hourly') },
   { id: 'daily', label: () => t('agents.flows.when.daily') },
@@ -19,12 +19,16 @@ const PRESETS: { id: Preset; label: () => string }[] = [
   { id: 'custom', label: () => t('agents.flows.when.custom') },
 ];
 
-const SELECT = 'h-9 phone:min-h-touch rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring';
+export const SELECT = 'h-9 phone:min-h-touch rounded-md bg-field px-3 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring';
 const two = (n: string) => n.padStart(2, '0');
 
+export function defaultFlowTiming(preset: FlowPreset = 'daily'): FlowTiming {
+  return { preset, minute: '0', time: '08:00', day: '1', cron: '0 8 * * *' };
+}
+
 /** A stored rule as the form shows it. Anything the simple choices cannot say stays a custom rule. */
-function readCron(cron: string | null): Timing {
-  const base: Timing = { preset: 'off', minute: '0', time: '08:00', day: '1', cron: cron ?? '0 8 * * *' };
+function readCron(cron: string | null): FlowTiming {
+  const base: FlowTiming = { preset: 'off', minute: '0', time: '08:00', day: '1', cron: cron ?? '0 8 * * *' };
   if (!cron) return base;
   const [minute = '', hour = '', date, month, day = '', extra] = cron.trim().split(/\s+/);
   const plain = (v: string, max: number) => /^\d{1,2}$/.test(v) && Number(v) <= max;
@@ -38,7 +42,7 @@ function readCron(cron: string | null): Timing {
 }
 
 /** The rule to save; `null` turns the timetable off. The server checks it. */
-function writeCron(x: Timing): string | null {
+export function writeCron(x: FlowTiming): string | null {
   const [hour = '0', minute = '0'] = x.time.split(':');
   const at = `${Number(minute)} ${Number(hour)}`;
   if (x.preset === 'hourly') return `${Number(x.minute)} * * * *`;
@@ -64,6 +68,79 @@ export function describeCron(cron: string): string {
   return t('agents.flows.review.custom', { cron });
 }
 
+/** Reusable timetable controls shared between FlowTriggers and starter template scheduling. */
+export function FlowScheduleFields({
+  timing,
+  zone,
+  onChange,
+  showSummary = false,
+}: {
+  timing: FlowTiming;
+  zone: string;
+  onChange: (next: Partial<FlowTiming>) => void;
+  showSummary?: boolean;
+}) {
+  const cron = writeCron(timing);
+  const sideBySide = timing.preset === 'daily' || timing.preset === 'hourly';
+  return (
+    <>
+      <div className={sideBySide ? 'grid grid-cols-2 gap-2.5' : 'flex flex-col gap-3'}>
+        <label className="flex min-w-0 flex-col gap-1 text-sm">
+          <span className="text-fg-muted">{t('agents.flows.when.schedule')}</span>
+          <select className={SELECT} value={timing.preset} onChange={(e) => onChange({ preset: e.target.value as FlowPreset })} data-flows-preset>
+            {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label()}</option>)}
+          </select>
+        </label>
+        {timing.preset === 'hourly' && (
+          <label className="flex min-w-0 flex-col gap-1 text-sm">
+            <span className="text-fg-muted truncate">{t('agents.flows.when.minute')}</span>
+            <Input className="h-9 phone:min-h-touch" type="number" min={0} max={59} required value={timing.minute} onChange={(e) => onChange({ minute: e.target.value })} data-flows-minute />
+          </label>
+        )}
+        {timing.preset === 'daily' && (
+          <label className="flex min-w-0 flex-col gap-1 text-sm">
+            <span className="text-fg-muted">{t('agents.flows.when.time')}</span>
+            <Input className="h-9 phone:min-h-touch" type="time" required value={timing.time} onChange={(e) => onChange({ time: e.target.value })} data-flows-time />
+          </label>
+        )}
+        {timing.preset === 'weekly' && (
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="flex min-w-0 flex-col gap-1 text-sm">
+              <span className="text-fg-muted">{t('agents.flows.when.day')}</span>
+              <select className={SELECT} value={timing.day} onChange={(e) => onChange({ day: e.target.value })} data-flows-day>
+                {[1, 2, 3, 4, 5, 6, 0].map((d) => <option key={d} value={String(d)}>{weekday(d)}</option>)}
+              </select>
+            </label>
+            <label className="flex min-w-0 flex-col gap-1 text-sm">
+              <span className="text-fg-muted">{t('agents.flows.when.time')}</span>
+              <Input className="h-9 phone:min-h-touch" type="time" required value={timing.time} onChange={(e) => onChange({ time: e.target.value })} data-flows-time />
+            </label>
+          </div>
+        )}
+        {timing.preset === 'custom' && (
+          <label className="flex min-w-0 flex-col gap-1 text-sm">
+            <span className="text-fg-muted">{t('agents.flows.when.cron')}</span>
+            <Input className="h-9 phone:min-h-touch font-mono" spellCheck={false} required value={timing.cron} onChange={(e) => onChange({ cron: e.target.value })} data-flows-cron />
+            <span className="text-xs text-fg-subtle">{t('agents.flows.when.cronHint')}</span>
+          </label>
+        )}
+      </div>
+      {showSummary ? (
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 rounded-md bg-field px-3 py-2 text-xs">
+          <span className="text-fg-muted" data-flows-schedule-summary>
+            {cron ? describeCron(cron) : t('agents.flows.review.manual')}
+          </span>
+          {timing.preset !== 'off' && (
+            <span className="text-fg-subtle">{t('agents.flows.when.zone', { zone })}</span>
+          )}
+        </div>
+      ) : (
+        timing.preset !== 'off' && <p className="text-xs text-fg-subtle">{t('agents.flows.when.zone', { zone })}</p>
+      )}
+    </>
+  );
+}
+
 const sentence = (err: unknown) => (err instanceof Error && err.message ? err.message : t('agents.workflows.error.generic'));
 
 export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose: () => void; onChanged: () => void }) {
@@ -74,9 +151,9 @@ export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [made, setMade] = useState<{ url: string; secret: string } | null>(null);
-  const change = (next: Partial<Timing>) => {
+  const change = (next: Partial<FlowTiming>) => {
     setSaved(false);
-    setTiming({ ...timing, ...next });
+    setTiming((prev) => ({ ...prev, ...next }));
   };
 
   const act = async (work: () => Promise<void>) => {
@@ -114,40 +191,7 @@ export function FlowTriggers({ flow, onClose, onChanged }: { flow: Flow; onClose
         </DialogHeader>
 
         <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void saveSchedule(); }}>
-          <label className="flex flex-col gap-1 text-sm">
-            <span className="text-fg-muted">{t('agents.flows.when.schedule')}</span>
-            <select className={SELECT} value={timing.preset} onChange={(e) => change({ preset: e.target.value as Preset })} data-flows-preset>
-              {PRESETS.map((p) => <option key={p.id} value={p.id}>{p.label()}</option>)}
-            </select>
-          </label>
-          {timing.preset === 'hourly' && (
-            <label className="flex flex-col gap-1 text-sm">
-              <span className="text-fg-muted">{t('agents.flows.when.minute')}</span>
-              <Input type="number" min={0} max={59} required value={timing.minute} onChange={(e) => change({ minute: e.target.value })} data-flows-minute />
-            </label>
-          )}
-          {timing.preset === 'weekly' && (
-            <label className="flex flex-col gap-1 text-sm">
-              <span className="text-fg-muted">{t('agents.flows.when.day')}</span>
-              <select className={SELECT} value={timing.day} onChange={(e) => change({ day: e.target.value })} data-flows-day>
-                {[1, 2, 3, 4, 5, 6, 0].map((d) => <option key={d} value={String(d)}>{weekday(d)}</option>)}
-              </select>
-            </label>
-          )}
-          {(timing.preset === 'daily' || timing.preset === 'weekly') && (
-            <label className="flex flex-col gap-1 text-sm">
-              <span className="text-fg-muted">{t('agents.flows.when.time')}</span>
-              <Input type="time" required value={timing.time} onChange={(e) => change({ time: e.target.value })} data-flows-time />
-            </label>
-          )}
-          {timing.preset === 'custom' && (
-            <label className="flex flex-col gap-1 text-sm">
-              <span className="text-fg-muted">{t('agents.flows.when.cron')}</span>
-              <Input className="font-mono" spellCheck={false} required value={timing.cron} onChange={(e) => change({ cron: e.target.value })} data-flows-cron />
-              <span className="text-xs text-fg-subtle">{t('agents.flows.when.cronHint')}</span>
-            </label>
-          )}
-          {timing.preset !== 'off' && <p className="text-xs text-fg-subtle">{t('agents.flows.when.zone', { zone })}</p>}
+          <FlowScheduleFields timing={timing} zone={zone} onChange={change} />
           {flow.schedule?.nextRunAt && flow.enabled && (
             <p className="text-sm" data-flows-next>{t('agents.flows.next', { when: formatDateTime(flow.schedule.nextRunAt) })}</p>
           )}

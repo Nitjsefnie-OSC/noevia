@@ -676,5 +676,15 @@ export const EN_GB_AGENTS = {
   "agents.flows.try.notSent": "Not sent: {method} {url}",
   "agents.flows.try.needsWeb": "Not tried: it needs what the web address answers.",
   "agents.flows.try.note": "Would leave this note:",
+  "agents.flows.starter.scheduleTitle": "When should {name} run?",
+  "agents.flows.starter.scheduleConfirm": "Add workflow",
+  "agents.flows.starter.addedScheduled": "Added {name}. {when}",
+  "agents.flows.starter.cronRequired": "Enter a cron rule.",
+  "agents.tasksPanel.scheduleEmptyWithTemplates": "Nothing scheduled yet. Type a time above, or start from a template below.",
+  "agents.tasksPanel.templatesHint": "Start from a ready-made workflow and choose when it runs.",
+  "agents.tasksPanel.manageWorkflows": "Open Workflows",
+  "agents.tasksPanel.workflowEditSchedule": "Edit timetable for {name}",
+  "agents.tasksPanel.workflowBadge": "Workflow",
+  "agents.tasksPanel.workflowLoadError": "Couldn't load workflows.",
 };
 export type AgentsKey = keyof typeof EN_GB_AGENTS;

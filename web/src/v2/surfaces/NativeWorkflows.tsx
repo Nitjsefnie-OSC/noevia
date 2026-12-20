@@ -535,9 +535,14 @@ export function NativeWorkflowsSurface() {
         <FlowStarters
           existing={(flows ?? []).map((flow) => flow.name)}
           onClose={() => setStarters(false)}
-          onAdded={(name) => {
+          onAdded={(name, cron) => {
             setStarters(false);
-            setNotice({ tone: 'info', text: t('agents.flows.starter.added', { name }) });
+            setNotice({
+              tone: 'info',
+              text: cron
+                ? t('agents.flows.starter.addedScheduled', { name, when: describeCron(cron) })
+                : t('agents.flows.starter.added', { name }),
+            });
             reload();
           }}
         />
