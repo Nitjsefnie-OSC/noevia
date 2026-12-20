@@ -34,17 +34,19 @@
 #   --web-port PORT          STAGE3_WEB_PORT (default: 8021)
 #   --dav-port PORT          STAGE3_DAV_PORT (default: 8031)
 #   --hardening-mode MODE    WEB_HARDENING_MODE (default: unprivileged)
+#   --expect-rust-supervisor {0,1,auto}  EXPECT_RUST_SUPERVISOR (default: auto)
 #   --growing-tables CSV     POST_STAGE3_GROWING_TABLES
 #   --min-tables N           POST_STAGE3_MIN_TABLES (default: 9)
 #   -h, --help               Show this help and exit
 set -u
 
 usage() {
-  sed -n "2,38p" "$0" | sed "s/^# \{0,1\}//"
+  sed -n "2,40p" "$0" | sed "s/^# \{0,1\}//"
 }
 
 A="${APP_DATA_DIR:-}"
-STAGE="${STAGE3_KIT_DIR:-$(cd -- "$(dirname -- "$0")" && pwd)}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+STAGE="${STAGE3_KIT_DIR:-$SCRIPT_DIR}"
 K="${STAGE3_RELEASE_PREP_DIR:-}"
 V="${STAGE3_WEB_VERSION:-}"
 WANT_WEB_IMAGE="${STAGE3_WEB_IMAGE_ID:-}"
@@ -56,6 +58,7 @@ WANT_DIARY_ID="${STAGE3_DIARY_IMAGE_ID:-}"
 WEB_PORT="${STAGE3_WEB_PORT:-8021}"
 DAV_PORT="${STAGE3_DAV_PORT:-8031}"
 HARDENING_MODE="${WEB_HARDENING_MODE:-unprivileged}"
+EXPECT_RUST_SUPERVISOR="${EXPECT_RUST_SUPERVISOR:-auto}"
 GROWING_TABLES="${POST_STAGE3_GROWING_TABLES:-audit_events,audit,run_events,agent_decision_events,agent_feed_messages,runs,run_steps}"
 MIN_TABLES="${POST_STAGE3_MIN_TABLES:-9}"
 B=""
@@ -79,6 +82,7 @@ while [ "$#" -gt 0 ]; do
     --web-port) WEB_PORT="${2:?missing value for $1}"; shift 2 ;;
     --dav-port) DAV_PORT="${2:?missing value for $1}"; shift 2 ;;
     --hardening-mode) HARDENING_MODE="${2:?missing value for $1}"; shift 2 ;;
+    --expect-rust-supervisor) EXPECT_RUST_SUPERVISOR="${2:?missing value for $1}"; shift 2 ;;
     --growing-tables) GROWING_TABLES="${2:?missing value for $1}"; shift 2 ;;
     --min-tables) MIN_TABLES="${2:?missing value for $1}"; shift 2 ;;
     --) shift; break ;;
@@ -119,6 +123,13 @@ if [ -n "$missing" ]; then
   usage >&2
   exit 2
 fi
+case "$EXPECT_RUST_SUPERVISOR" in
+  0|1|auto) ;;
+  *)
+    echo "error: --expect-rust-supervisor must be 0, 1, or auto" >&2
+    exit 2
+    ;;
+esac
 
 A="${A%/}"
 SHORT_V="${V:0:8}"
@@ -163,6 +174,21 @@ if bash "$STAGE/check-web-nonroot.sh" --mode "$HARDENING_MODE" "$WEB_CFG_IMG" co
   ok "check_web_nonroot_${HARDENING_MODE}"
 else
   fail "check_web_nonroot_${HARDENING_MODE}"
+fi
+
+VWS=""
+for cand in "$SCRIPT_DIR/verify-web-supervisor.sh" "$STAGE/verifiers/verify-web-supervisor.sh" "$STAGE/verify-web-supervisor.sh"; do
+  if [ -f "$cand" ]; then
+    VWS="$cand"
+    break
+  fi
+done
+if [ -z "$VWS" ]; then
+  fail "verify_web_supervisor_missing"
+elif bash "$VWS" --container cowork-web-1 --expect-active "$EXPECT_RUST_SUPERVISOR" "$WEB_CFG_IMG" >/dev/null 2>&1; then
+  ok "verify_web_supervisor_${EXPECT_RUST_SUPERVISOR}"
+else
+  fail "verify_web_supervisor_${EXPECT_RUST_SUPERVISOR}"
 fi
 
 # 3. Sealed sidecars & Stage-3 containers (explicitly allows Stage-3 recreates; checks diary untouched)

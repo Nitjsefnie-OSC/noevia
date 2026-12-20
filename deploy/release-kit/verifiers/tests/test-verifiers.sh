@@ -6,6 +6,7 @@ echo "=== test-verifiers: $DIR ==="
 
 # 1. Syntax checks
 bash -n "$DIR/post-stage3.sh"
+bash -n "$DIR/verify-web-supervisor.sh"
 bash -n "$DIR/tests/test-verifiers.sh"
 echo "PASS: bash -n"
 
@@ -32,6 +33,7 @@ echo "PASS: node --check"
 
 # 2. --help / arg parsing checks
 bash "$DIR/post-stage3.sh" --help >/dev/null
+bash "$DIR/verify-web-supervisor.sh" --help >/dev/null
 python3 "$DIR/verify-rhythm-tick.py" --help >/dev/null
 python3 "$DIR/verify-wave4-step.py" --help >/dev/null
 python3 "$DIR/verify-diary-bridge.py" --help >/dev/null
@@ -46,6 +48,8 @@ echo "PASS: --help on all verifiers"
 
 # 3. Verify missing required args fail cleanly with non-zero exit
 ! bash "$DIR/post-stage3.sh" >/dev/null 2>&1
+! bash "$DIR/verify-web-supervisor.sh" >/dev/null 2>&1
+! bash "$DIR/verify-web-supervisor.sh" --expect-active bogus cowork-web:test >/dev/null 2>&1
 ! python3 "$DIR/verify-rhythm-tick.py" --since 2026-01-01T00:00:00Z --expect-v1 1 >/dev/null 2>&1
 ! python3 "$DIR/verify-wave4-step.py" step3b >/dev/null 2>&1
 ! python3 "$DIR/verify-diary-bridge.py" on >/dev/null 2>&1
@@ -126,3 +130,147 @@ print("PASS: verify-rhythm-tick.py build_kit_conf_cmd preserves $1/$2")
 PY
 
 echo "ALL_VERIFIER_TESTS_PASS"
+
+
+# 7. Unit check: verify-web-supervisor.sh with stubbed docker (passes clean image, rejects bad outputs/echoes)
+tmp_vws="$(mktemp -d)"
+trap 'rm -rf "$tmp_vws"' EXIT
+cat > "$tmp_vws/docker" <<'STUB'
+#!/usr/bin/env bash
+cmd="$1"; shift
+case "$cmd" in
+  run)
+    args="$*"
+    if [[ "$args" == *"SECRET_INVALID_SENTINEL"* ]]; then
+      if [ "${STUB_ECHO_BAD:-0}" = 1 ]; then
+        echo "bad SECRET_INVALID_SENTINEL" >&2
+      else
+        echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" >&2
+      fi
+      exit "${STUB_BAD_RC:-2}"
+    fi
+    if [[ "$args" == *"NOEVIA_WEB_SUPERVISOR_BIN="* ]]; then
+      echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_BIN override is not allowed; refusing to start" >&2
+      exit 2
+    fi
+    if [[ "$args" == *"--check"* ]]; then
+      printf "web-supervisor: pair ok\nweb-supervisor: memory: %s\n" "${STUB_MEM_LINE:-RLIMIT_CORE=0/0 dumpable=0}"
+      exit "${STUB_CHECK_RC:-0}"
+    fi
+    exit 0
+    ;;
+  image)
+    printf "%s\n" "${STUB_IMG_ENV:-UI_PORT=8021}"
+    exit 0
+    ;;
+  inspect)
+    printf "%s\n" "${STUB_CTR_ENV:-UI_PORT=8021}"
+    exit 0
+    ;;
+  exec)
+    if [[ "$*" == *"--health"* ]]; then exit 0; fi
+    if [[ "$*" == *"environ"* ]]; then exit 0; fi
+    echo "ok:sup_pid=42 uid=10001 gid=10001 core=0/0"
+    exit 0
+    ;;
+esac
+exit 1
+STUB
+chmod +x "$tmp_vws/docker"
+PATH="$tmp_vws:$PATH" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active auto cowork-web:test >/dev/null
+PATH="$tmp_vws:$PATH" STUB_CTR_ENV="NOEVIA_WEB_SUPERVISOR_RUST=1" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active 1 cowork-web:test >/dev/null
+! PATH="$tmp_vws:$PATH" STUB_MEM_LINE="RLIMIT_CORE=0/0 dumpable=1" bash "$DIR/verify-web-supervisor.sh" cowork-web:test >/dev/null 2>&1
+! PATH="$tmp_vws:$PATH" STUB_ECHO_BAD=1 bash "$DIR/verify-web-supervisor.sh" cowork-web:test >/dev/null 2>&1
+! PATH="$tmp_vws:$PATH" STUB_IMG_ENV="NOEVIA_WEB_SUPERVISOR_BIN=/tmp/x" bash "$DIR/verify-web-supervisor.sh" cowork-web:test >/dev/null 2>&1
+! PATH="$tmp_vws:$PATH" STUB_CTR_ENV="NOEVIA_WEB_SUPERVISOR_RUST=0" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active 1 cowork-web:test >/dev/null 2>&1
+! PATH="$tmp_vws:$PATH" STUB_CTR_ENV="NOEVIA_WEB_SUPERVISOR_RUST=1" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active 0 cowork-web:test >/dev/null 2>&1
+set +e
+bad_ctr_out="$(PATH="$tmp_vws:$PATH" STUB_CTR_ENV="NOEVIA_WEB_SUPERVISOR_RUST=SECRET_BAD_4358" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active auto cowork-web:test 2>&1)"
+bad_ctr_rc=$?
+set -e
+[ "$bad_ctr_rc" -ne 0 ] && ! grep -qF "SECRET_BAD_4358" <<<"$bad_ctr_out"
+! PATH="$tmp_vws:$PATH" bash "$DIR/verify-web-supervisor.sh" -- cowork-web:test extra-arg >/dev/null 2>&1
+! bash "$DIR/post-stage3.sh" --app-data-dir /tmp --web-version deadbeef --web-image-id sha256:x --cli-runner-tag a:1 --helper-tag b:1 --sandbox-tag c:1 --egress-image-id sha256:y --diary-image-id sha256:z --expect-rust-supervisor bogus /tmp >/dev/null 2>&1
+bash "$DIR/post-stage3.sh" --help | grep -q -- "--expect-rust-supervisor"
+bash "$DIR/post-stage3.sh" --help | grep -q -- "--min-tables"
+bash "$DIR/post-stage3.sh" --help | grep -q -- "-h, --help"
+! bash "$DIR/verify-web-supervisor.sh" --help | grep -q "set -euo pipefail"
+echo "PASS: verify-web-supervisor.sh & post-stage3.sh CLI/negative checks"
+
+# 8. Real shell-level test of check_proc_nondumpable (no mocking of the refusal logic; covers H1 + L3).
+# shellcheck source=../verify-web-supervisor.sh
+source "$DIR/verify-web-supervisor.sh"
+# 8a. Invalid/non-numeric PID fails closed.
+! check_proc_nondumpable "abc" "$tmp_vws" >/dev/null 2>&1
+# 8b. Vanished PID (missing environ/mem) fails closed (never false-passes on ENOENT).
+! check_proc_nondumpable "999999" "$tmp_vws" >/dev/null 2>&1
+# 8c. Real dumpable process (O_RDONLY open on /proc/<pid>/mem succeeds) MUST FAIL.
+sleep 30 &
+dump_pid=$!
+trap 'kill "$dump_pid" 2>/dev/null || true; wait "$dump_pid" 2>/dev/null || true; rm -rf "$tmp_vws"' EXIT
+set +e
+dump_err="$(check_proc_nondumpable "$dump_pid" /proc 2>&1)"
+dump_rc=$?
+set -e
+[ "$dump_rc" -ne 0 ] && [[ "$dump_err" == *"readable"* ]]
+# 8d. Mocked proc dir with unreadable environ (chmod 000) and readable mem MUST FAIL (isolates mem check).
+mkdir -p "$tmp_vws/proc_mem/100"
+: > "$tmp_vws/proc_mem/100/environ"
+: > "$tmp_vws/proc_mem/100/mem"
+chmod 000 "$tmp_vws/proc_mem/100/environ"
+set +e
+mem_err="$(check_proc_nondumpable 100 "$tmp_vws/proc_mem" 2>&1)"
+mem_rc=$?
+set -e
+chmod 600 "$tmp_vws/proc_mem/100/environ"
+[ "$mem_rc" -ne 0 ] && [[ "$mem_err" == *"err:mem_readable"* ]]
+# 8e. Confirm O_RDONLY open on /proc/self/mem directly succeeds (proving H1 fix vs EIO at offset 0,
+# independent of yama.ptrace_scope on sibling/child PIDs).
+( exec <"/proc/self/mem" ) 2>/dev/null
+# Also confirm unreadable non-root-owned mock entries fail the root-owner check.
+chmod 000 "$tmp_vws/proc_mem/100/environ" "$tmp_vws/proc_mem/100/mem"
+set +e
+owner_err="$(check_proc_nondumpable 100 "$tmp_vws/proc_mem" 2>&1)"
+owner_rc=$?
+set -e
+chmod 600 "$tmp_vws/proc_mem/100/environ" "$tmp_vws/proc_mem/100/mem"
+[ "$owner_rc" -ne 0 ] && [[ "$owner_err" == *"err:proc_owner_not_root"* ]]
+# 8f. Confirm post-stage3.sh fails closed with verify_web_supervisor_missing when verifier script is absent.
+mkdir -p "$tmp_vws/empty-kit" "$tmp_vws/bin-stub"
+cp "$DIR/post-stage3.sh" "$tmp_vws/empty-kit/post-stage3.sh"
+cat > "$tmp_vws/empty-kit/check-web-nonroot.sh" <<'CHK'
+#!/usr/bin/env bash
+exit 0
+CHK
+chmod +x "$tmp_vws/empty-kit/check-web-nonroot.sh"
+mkdir -p "$tmp_vws/bkp"
+for f in key-before.sha256 keydir-before.stat egress-control-dir.tar.gz state-web.pre-stage3.tar.gz before-web.schema before-web.counts; do
+  echo x > "$tmp_vws/bkp/$f"
+done
+cat > "$tmp_vws/bin-stub/docker" <<'DK'
+#!/usr/bin/env bash
+if [[ "$*" == *"Config.Image"* ]]; then echo "cowork-web:deadbeef"; exit 0; fi
+if [[ "$*" == *"{{.Image}}"* ]]; then echo "sha256:x"; exit 0; fi
+if [[ "$*" == *"Health.Status"* ]]; then echo "running healthy 0"; exit 0; fi
+exit 0
+DK
+chmod +x "$tmp_vws/bin-stub/docker"
+set +e
+miss_out="$(PATH="$tmp_vws/bin-stub:$PATH" bash "$tmp_vws/empty-kit/post-stage3.sh" --app-data-dir "$tmp_vws" --kit-dir "$tmp_vws/empty-kit" --web-version deadbeef --web-image-id sha256:x --cli-runner-tag a:1 --helper-tag b:1 --sandbox-tag c:1 --egress-image-id sha256:y --diary-image-id sha256:z --expect-rust-supervisor 1 "$tmp_vws/bkp" 2>&1)"
+miss_rc=$?
+set -e
+[ "$miss_rc" -ne 0 ] && grep -qF "POST_STAGE3_FAIL verify_web_supervisor_missing" <<<"$miss_out"
+# 8g. Confirm post-stage3.sh resolves verify-web-supervisor.sh from $SCRIPT_DIR even when --kit-dir lacks it.
+cat > "$tmp_vws/empty-kit/verify-web-supervisor.sh" <<'VWS'
+#!/usr/bin/env bash
+exit 0
+VWS
+mkdir -p "$tmp_vws/other-kit"
+cp "$tmp_vws/empty-kit/check-web-nonroot.sh" "$tmp_vws/other-kit/check-web-nonroot.sh"
+set +e
+found_out="$(PATH="$tmp_vws/bin-stub:$PATH" bash "$tmp_vws/empty-kit/post-stage3.sh" --app-data-dir "$tmp_vws" --kit-dir "$tmp_vws/other-kit" --web-version deadbeef --web-image-id sha256:x --cli-runner-tag a:1 --helper-tag b:1 --sandbox-tag c:1 --egress-image-id sha256:y --diary-image-id sha256:z --expect-rust-supervisor 1 "$tmp_vws/bkp" 2>&1)"
+set -e
+grep -qF "ok verify_web_supervisor_1" <<<"$found_out" && ! grep -qF "verify_web_supervisor_missing" <<<"$found_out"
+kill "$dump_pid" 2>/dev/null || true
+wait "$dump_pid" 2>/dev/null || true
+echo "PASS: check_proc_nondumpable real shell & negative checks"
