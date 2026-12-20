@@ -742,6 +742,7 @@ pub fn prepare(
                     .any(|l| flag_line(l, k))
             })
         };
+        // Deliberately name-based fallback for default `cache-ram = 0` sizing, not a role check (#3560 F4).
         let lower = model.to_ascii_lowercase();
         let no_cache = flag("embedding")
             || flag("embeddings")

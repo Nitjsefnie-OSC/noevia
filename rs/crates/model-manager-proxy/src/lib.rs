@@ -1179,7 +1179,8 @@ fn non_chat_aliases(
             .iter()
             .find(|m| m.truthy() && strict_eq(m.get("name"), alias));
         let labels = entry.map_or(&JValue::Undefined, |m| m.get("labels"));
-        if !chat_generation(host, alias, labels)? {
+        let chat_capable = entry.map_or(&JValue::Undefined, |m| m.get("chatCapable"));
+        if !chat_generation(host, alias, labels, chat_capable)? {
             bad.push(alias.clone());
         }
     }
@@ -1194,15 +1195,30 @@ fn non_chat_label(s: &str) -> bool {
     )
 }
 
-/// chat-model-kind.cjs `isChatGenerationModel(name, labels)`.
-fn chat_generation(host: &mut impl Host, name: &JValue, labels: &JValue) -> Result<bool, Thrown> {
+/// chat-model-kind.cjs `isChatGenerationModel(name, labels, chatCapable)`.
+fn chat_generation(
+    host: &mut impl Host,
+    name: &JValue,
+    labels: &JValue,
+    chat_capable: &JValue,
+) -> Result<bool, Thrown> {
     let n = string_or_empty(name)?;
     if n.is_empty() || is_system(host, &JValue::Str(n.clone()))? {
         return Ok(false);
     }
-    let lower = n.to_ascii_lowercase();
-    if lower.contains("embed") || lower.contains("rerank") {
+    // #3571: an explicit `chatCapable: false` from the structural classifier refuses non-chat
+    // models (unlabelled drafters, projectors, embeddings, rerankers).
+    if matches!(chat_capable, JValue::Bool(false)) {
         return Ok(false);
+    }
+    // #3560 F4: when `chatCapable: true` is supplied, labels and explicit system roles decide —
+    // never the name. Keep the `/embed|rerank/i` fallback only when `chatCapable` is absent
+    // (unreadable catalogue or legacy fixtures).
+    if !matches!(chat_capable, JValue::Bool(true)) {
+        let lower = n.to_ascii_lowercase();
+        if lower.contains("embed") || lower.contains("rerank") {
+            return Ok(false);
+        }
     }
     if let JValue::Arr(items) = labels {
         for l in items {

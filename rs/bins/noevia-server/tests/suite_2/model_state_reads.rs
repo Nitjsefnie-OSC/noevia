@@ -1048,6 +1048,65 @@ async fn the_first_loaded_pick_and_labels_come_from_metadata_not_flags_or_names(
     assert_eq!(chat["chatCapable"], true);
 }
 
+/// sbstndalton/noevia#3560 F3: rows flagged `system: true` by `models.roles.json` (both
+/// `system-routing` and legacy `laya`) are never sent as `firstLoaded` or adopted. An unassigned
+/// model with a former routing name is NOT `system: true` and may be picked as `firstLoaded`.
+#[tokio::test]
+async fn a_system_role_row_is_never_sent_as_first_loaded_or_adopted() {
+    let roles = r#"{"syn-sys":"system-routing","syn-legacy":"laya"}"#;
+    // Case A: system rows loaded before an unassigned model.
+    {
+        let d = tempfile::tempdir().unwrap();
+        let _db = seed(d.path(), None);
+        std::fs::write(d.path().join("models.ini"), "version = 1\n").unwrap();
+        std::fs::write(d.path().join("models.roles.json"), roles).unwrap();
+        let listing = json!({"data":[
+            {"id":"syn-sys","source":"cache","status":{"value":"loaded","args":[]}},
+            {"id":"syn-legacy","source":"cache","status":{"value":"loaded","args":[]}},
+            {"id":"laya_unassigned","source":"cache","status":{"value":"loaded","args":[]}},
+        ]});
+        let (np, n) = node(json!({"sidecarNames":[],"sidecarLoaded":[],"scan":null})).await;
+        let (ep, _e) = router(listing).await;
+        let addr = front_with(d.path(), np, Some(ep), &[]).await;
+        let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+        assert_eq!(status, 200, "{body}");
+        let sent = parse(n.seen()[0].split_once("\r\n\r\n").unwrap().1);
+        assert_eq!(sent["firstLoaded"], "laya_unassigned", "{sent}");
+        let list = parse(&body);
+        for id in ["syn-sys", "syn-legacy"] {
+            let row = row_3516(&list, id);
+            assert_eq!(row["system"], true, "{row}");
+            assert_eq!(row["kind"], "system", "{row}");
+            assert_eq!(row["chatCapable"], false, "{row}");
+        }
+        let plain = row_3516(&list, "laya_unassigned");
+        assert_eq!(plain["system"], false, "{plain}");
+        assert_eq!(plain["kind"], "chat", "{plain}");
+        assert_eq!(plain["chatCapable"], true, "{plain}");
+    }
+    // Case B: only system rows loaded -> no firstLoaded is sent.
+    {
+        let d = tempfile::tempdir().unwrap();
+        let _db = seed(d.path(), None);
+        std::fs::write(d.path().join("models.ini"), "version = 1\n").unwrap();
+        std::fs::write(d.path().join("models.roles.json"), roles).unwrap();
+        let listing = json!({"data":[
+            {"id":"syn-sys","source":"cache","status":{"value":"loaded","args":[]}},
+            {"id":"syn-legacy","source":"cache","status":{"value":"loaded","args":[]}},
+        ]});
+        let (np, n) = node(json!({"sidecarNames":[],"sidecarLoaded":[],"scan":null})).await;
+        let (ep, _e) = router(listing).await;
+        let addr = front_with(d.path(), np, Some(ep), &[]).await;
+        let (status, _, body) = call(addr, "GET", "/api/models/installed", ADMIN).await;
+        assert_eq!(status, 200, "{body}");
+        let sent = parse(n.seen()[0].split_once("\r\n\r\n").unwrap().1);
+        assert!(
+            sent.get("firstLoaded").is_none(),
+            "system rows must not be sent as firstLoaded: {sent}"
+        );
+    }
+}
+
 /// Looped Depth: the installed list shows `loopAdapter: {available, maxDepth, defaultDepth}` on a loaded chat model whose
 /// engine advertises it on `/props`, and nowhere else; a malformed or off advertisement and an unreachable `/props` leave
 /// the list as it was (never an error).

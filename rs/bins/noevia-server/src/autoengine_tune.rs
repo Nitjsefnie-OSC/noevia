@@ -409,6 +409,7 @@ impl Tuner {
                 system.push(id.to_owned());
                 continue;
             }
+            // Deliberately name-based auto-tune candidate filter, not a role check (#3560 F4).
             if lower.contains("embed") || lower.contains("rerank") || path.is_empty() {
                 continue;
             }

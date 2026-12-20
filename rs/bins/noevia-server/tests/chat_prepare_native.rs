@@ -6167,7 +6167,8 @@ async fn project_manual_model_gone_failed_or_missing_file_falls_back_to_auto_wit
     assert_eq!(st, 200, "{sse}");
     let m = meta_of(&sse);
     assert_eq!(m["model"], "good", "{sse}");
-    let expected_chat = serde_json::json!({"role":"chat","was":"broken","now":"good","why":"load_failed"});
+    let expected_chat =
+        serde_json::json!({"role":"chat","was":"broken","now":"good","why":"load_failed"});
     assert_eq!(m["fallbacks"][0], expected_chat, "{sse}");
     assert_eq!(m["routingDecision"]["fallbacks"][0], expected_chat, "{sse}");
 
@@ -6206,13 +6207,7 @@ async fn project_manual_model_gone_failed_or_missing_file_falls_back_to_auto_wit
     // Flag OFF: unchanged — meta.model stays the broken model with no fallback note.
     let (loader_off, _hits_off) = mock_loader(&["good", "broken"], 0).await;
     let url_off = format!("http://{loader_off}");
-    let off = spawn_front(
-        true,
-        true,
-        true,
-        &[("MODEL_LOADER_URL", url_off.as_str())],
-    )
-    .await;
+    let off = spawn_front(true, true, true, &[("MODEL_LOADER_URL", url_off.as_str())]).await;
     {
         let mut presets = off.engine.presets.lock().unwrap();
         presets.push("broken".to_owned());
@@ -6235,4 +6230,67 @@ async fn project_manual_model_gone_failed_or_missing_file_falls_back_to_auto_wit
         assert_eq!(m["model"], model, "off {model}: {sse}");
         assert!(m.get("fallbacks").is_none(), "off {model}: {sse}");
     }
+}
+
+/// sbstndalton/noevia#3560 F3: `served_catalogue_and_loaded` never picks or adopts a row flagged
+/// `system: true` by `models.roles.json` (neither `system-routing` nor legacy `laya`), while an
+/// unassigned model with a former routing name remains chat-capable and adoptable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn served_catalogue_and_loaded_never_picks_or_adopts_a_system_role_row() {
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let ini = cfg_dir.path().join("models.ini");
+    std::fs::write(&ini, "version = 1\n").unwrap();
+    std::fs::write(
+        cfg_dir.path().join("models.roles.json"),
+        r#"{"syn-sys":"system-routing","syn-legacy":"laya"}"#,
+    )
+    .unwrap();
+    let ini_str = ini.display().to_string();
+    let f = spawn_front(true, true, true, &[("LLAMACPP_PRESET_PATH", &ini_str)]).await;
+    // Sub-case A: only system-role rows are loaded -> first_loaded is None and nothing is adopted.
+    *f.engine.served.lock().unwrap() = "syn-sys".to_owned();
+    *f.engine.extra.lock().unwrap() = vec!["syn-legacy".to_owned()];
+    *f.engine.load_requests.lock().unwrap() = vec!["syn-legacy".to_owned()];
+    let cat = chat_prepare_native::served_catalogue_and_loaded(&f.app)
+        .await
+        .expect("catalogue");
+    assert_eq!(
+        cat.first_loaded, None,
+        "system rows must not be first_loaded"
+    );
+    assert_eq!(
+        f.app.config.maint.last_loaded(),
+        None,
+        "system rows must not be adopted"
+    );
+    for id in ["syn-sys", "syn-legacy"] {
+        let row = cat.rows.iter().find(|r| r.name == id).expect(id);
+        assert!(!row.chat_capable, "{id} must not be chat_capable");
+    }
+
+    // Sub-case B: an unassigned model loaded after the system rows IS picked and adopted.
+    f.engine
+        .extra
+        .lock()
+        .unwrap()
+        .push("laya_unassigned".to_owned());
+    f.engine
+        .load_requests
+        .lock()
+        .unwrap()
+        .push("laya_unassigned".to_owned());
+    let cat = chat_prepare_native::served_catalogue_and_loaded(&f.app)
+        .await
+        .expect("catalogue");
+    assert_eq!(cat.first_loaded.as_deref(), Some("laya_unassigned"));
+    assert_eq!(
+        f.app.config.maint.last_loaded().as_deref(),
+        Some("laya_unassigned")
+    );
+    let plain = cat
+        .rows
+        .iter()
+        .find(|r| r.name == "laya_unassigned")
+        .expect("laya_unassigned");
+    assert!(plain.chat_capable);
 }
