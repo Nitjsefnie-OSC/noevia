@@ -707,19 +707,11 @@ impl<M: Machines> Relay<M> {
         self.lease(owner, task_id, t, key, None, base_url, context_tokens)
     }
 
-    /// Open the relay for one Executor run on the engine of this machine (noevia#2122). `engine` is
-    /// its address as this process reaches it (`/v1` included), `model` the one model the run may
-    /// generate with, `api_key` the engine's key (kept here, never given to the harness). Nothing is
-    /// asked of the engine. Refuses when there is no relay, no model or no http address.
-    pub fn open_local(
+    fn validate_local(
         &self,
-        owner: &str,
-        task_id: &str,
         engine: Option<&str>,
         model: Option<&str>,
-        api_key: Option<&str>,
-        context_tokens: Option<f64>,
-    ) -> Result<Opened, Refusal> {
+    ) -> Result<(String, String, String), Refusal> {
         let Some(base_url) = self.url() else {
             return Err(refusal(
                 "localRelayOff",
@@ -739,11 +731,40 @@ impl<M: Machines> Relay<M> {
                 "No model engine address is set for Code. The task was not started.".into(),
             ));
         }
+        Ok((base_url, engine.to_string(), model.to_string()))
+    }
+
+    /// Validate that a local relay lease could be opened for `(engine, model)` without minting a
+    /// token, inserting a lease, starting the `LEASE_TTL` timer, or logging `relay.opened`
+    /// (noevia#3599 R1). Returns `(engine_url, model)` normalized as [`Self::open_local`] uses them.
+    pub fn check_local(
+        &self,
+        engine: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(String, String), Refusal> {
+        let (_, engine, model) = self.validate_local(engine, model)?;
+        Ok((engine, model))
+    }
+
+    /// Open the relay for one Executor run on the engine of this machine (noevia#2122). `engine` is
+    /// its address as this process reaches it (`/v1` included), `model` the one model the run may
+    /// generate with, `api_key` the engine's key (kept here, never given to the harness). Nothing is
+    /// asked of the engine. Refuses when there is no relay, no model or no http address.
+    pub fn open_local(
+        &self,
+        owner: &str,
+        task_id: &str,
+        engine: Option<&str>,
+        model: Option<&str>,
+        api_key: Option<&str>,
+        context_tokens: Option<f64>,
+    ) -> Result<Opened, Refusal> {
+        let (base_url, engine, model) = self.validate_local(engine, model)?;
         let target = Target {
             machine_id: LOCAL_ID.into(),
             machine_name: LOCAL_NAME.into(),
-            base_url: engine.to_string(),
-            model: model.to_string(),
+            base_url: engine,
+            model,
         };
         let local = LocalEngine {
             key: api_key

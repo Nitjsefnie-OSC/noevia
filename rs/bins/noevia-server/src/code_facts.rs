@@ -94,6 +94,36 @@ impl Settings {
             .filter(|k| !k.is_empty())
             .map(str::to_owned)
     }
+
+    /// Server-side `(normalized_base_url, api_key)` for the default local provider so `FrontRoles`
+    /// can authenticate its own Planner/reviewer/auditor calls to a keyed local router after
+    /// `resolve()` scrubs `facts.role.apiKey` under `NOEVIA_RUST_CODE_RELAY_LOCAL=1` (noevia#3599 R3).
+    pub fn local_role_auth(&self) -> Option<(String, String)> {
+        let provider = self.deployment.as_ref()?.provider();
+        let base = provider
+            .get("baseUrl")
+            .as_str()
+            .and_then(normalize_local_base)?;
+        let key = provider
+            .get("apiKey")
+            .as_str()
+            .filter(|k| !k.is_empty())
+            .map(str::to_owned)?;
+        Some((base, key))
+    }
+}
+
+/// Normalize an http(s) engine base URL by stripping trailing `/` and one optional trailing `/v1`.
+pub fn normalize_local_base(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_end_matches('/');
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return None;
+    }
+    let without_v1 = trimmed
+        .strip_suffix("/v1")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    Some(without_v1.to_string())
 }
 
 /// core's native machines client: a target is `null` or an object whose machine id, address and

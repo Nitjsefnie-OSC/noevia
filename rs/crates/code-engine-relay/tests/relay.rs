@@ -1347,6 +1347,17 @@ fn a_local_lease_is_refused_without_a_relay_a_model_or_an_address() {
             .map(|_| ())
             .map_err(|e| e.code)
     };
+    let check = |engine, model| r.relay.check_local(engine, model).map_err(|e| e.code);
+    assert_eq!(
+        check(Some("http://qa-router.invalid:8080/v1/"), Some(MODEL)),
+        Ok((ENGINE.to_string(), MODEL.to_string()))
+    );
+    assert_eq!(r.relay.active(), 0);
+    assert!(r.logs.lock().unwrap().is_empty());
+    assert_eq!(
+        check(Some(ENGINE), None),
+        Err("localRelayNoModel".to_string())
+    );
     assert_eq!(
         open(Some(ENGINE), None),
         Err("localRelayNoModel".to_string())
@@ -1354,6 +1365,10 @@ fn a_local_lease_is_refused_without_a_relay_a_model_or_an_address() {
     assert_eq!(
         open(Some(ENGINE), Some("")),
         Err("localRelayNoModel".to_string())
+    );
+    assert_eq!(
+        check(None, Some(MODEL)),
+        Err("localRelayNoEngine".to_string())
     );
     assert_eq!(
         open(None, Some(MODEL)),
@@ -1365,8 +1380,74 @@ fn a_local_lease_is_refused_without_a_relay_a_model_or_an_address() {
     );
     r.relay.disable();
     assert_eq!(
+        check(Some(ENGINE), Some(MODEL)),
+        Err("localRelayOff".to_string())
+    );
+    assert_eq!(
         open(Some(ENGINE), Some(MODEL)),
         Err("localRelayOff".to_string())
     );
     assert_eq!(r.relay.active(), 0);
+}
+
+/// noevia#3599 (R1): a local relay lease carries the same `LEASE_TTL` backstop (#3223): once its
+/// deadline passes, the token is revoked (401), `active()` drops to 0, and `relay.expired` is logged.
+#[tokio::test]
+async fn a_local_lease_expires_after_ttl_and_logs_expired() {
+    let logs: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut o = Options::new(
+        Arc::new(Fake::default()),
+        Arc::new(|_: &str| None),
+        Some("http://egress:8095/v1".into()),
+    );
+    o.lease_ttl = Duration::from_millis(40);
+    o.log = {
+        let logs = Arc::clone(&logs);
+        Arc::new(move |e| {
+            logs.lock()
+                .unwrap()
+                .push(wtf16::stringify(&e).unwrap_or_default());
+        })
+    };
+    let relay = Relay::new(o);
+    let lease = relay
+        .open_local(
+            "qa-owner",
+            "local-ttl-1",
+            Some(ENGINE),
+            Some(MODEL),
+            Some(ENGINE_KEY),
+            None,
+        )
+        .unwrap();
+    let token = lease.token.clone();
+    assert!(lease.expires_at().is_some());
+    assert_eq!(relay.active(), 1);
+    assert_eq!(
+        json(
+            relay
+                .handle(req("GET", "/v1/models", Some(&token), ""))
+                .await
+        )
+        .0,
+        200
+    );
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(relay.active(), 0);
+    assert_eq!(
+        json(
+            relay
+                .handle(req("GET", "/v1/models", Some(&token), ""))
+                .await
+        ),
+        error(401, "No running Code task holds this token.", None)
+    );
+    let recorded = logs.lock().unwrap().clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|l| l.contains(r#""event":"relay.expired""#)
+                && l.contains(r#""taskId":"local-ttl-1""#)),
+        "expected relay.expired for local lease: {recorded:?}"
+    );
 }
