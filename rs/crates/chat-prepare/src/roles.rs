@@ -682,7 +682,17 @@ where
         if !row_is_warm(cand_row, turn.context_high) {
             return false;
         }
-        let cand_model = roles.get(cand.as_str()).as_str().unwrap_or("");
+        // #4154 LOW 2: on context_high turns serve switches to `longVariant`, whose tool verdicts
+        // are cached under the `-long` model id.
+        let cand_model = if turn.context_high {
+            cand_row
+                .get("longVariant")
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| roles.get(cand.as_str()).as_str().unwrap_or(""))
+        } else {
+            roles.get(cand.as_str()).as_str().unwrap_or("")
+        };
         if turn.needs_tools && !model_allows_tools(cand_model) {
             return false;
         }
@@ -2350,5 +2360,88 @@ mod hysteresis_tests_4104 {
             ),
             Role::Fast
         );
+    }
+
+    #[test]
+    fn apply_warm_hysteresis_queries_long_variant_for_tools_when_context_high_4154() {
+        use std::cell::RefCell;
+
+        let roles = JValue::obj([
+            ("fast", JValue::from("qwen-fast")),
+            ("smart", JValue::from("qwen-smart")),
+        ]);
+        let cat_long_warm = JValue::Arr(vec![
+            row_with(
+                "qwen-fast",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("longVariant", JValue::from("qwen-fast-long")),
+                    ("longLoaded", JValue::Bool(true)),
+                ],
+            ),
+            row_with(
+                "qwen-smart",
+                &[
+                    ("loaded", JValue::Bool(false)),
+                    ("longVariant", JValue::from("qwen-smart-long")),
+                    ("longLoaded", JValue::Bool(false)),
+                ],
+            ),
+        ]);
+        let high_tools_turn = HysteresisTurn {
+            context_high: true,
+            needs_tools: true,
+            ..HysteresisTurn::simple("Check my notes.", None)
+        };
+        let queried = RefCell::new(Vec::<String>::new());
+        let picked =
+            apply_warm_hysteresis(Role::Smart, &roles, &cat_long_warm, &high_tools_turn, |m| {
+                queried.borrow_mut().push(m.to_owned());
+                // Base id allows tools, `-long` id rejects them.
+                m != "qwen-fast-long"
+            });
+        assert_eq!(picked, Role::Smart);
+        assert_eq!(
+            queried.borrow().as_slice(),
+            ["qwen-fast-long"],
+            "context_high tool check must query the longVariant id, not the base id"
+        );
+
+        // When context_high is true and candidate has no longVariant, fall back to base id.
+        let cat_no_long = JValue::Arr(vec![row("qwen-fast", true), row("qwen-smart", false)]);
+        queried.borrow_mut().clear();
+        let picked_no_long =
+            apply_warm_hysteresis(Role::Smart, &roles, &cat_no_long, &high_tools_turn, |m| {
+                queried.borrow_mut().push(m.to_owned());
+                m != "qwen-fast"
+            });
+        assert_eq!(picked_no_long, Role::Smart);
+        assert_eq!(queried.borrow().as_slice(), ["qwen-fast"]);
+
+        // When context_high is false, even with a longVariant present, query the base id.
+        let low_tools_turn = HysteresisTurn {
+            context_high: false,
+            needs_tools: true,
+            ..HysteresisTurn::simple("Check my notes.", None)
+        };
+        let cat_base_warm = JValue::Arr(vec![
+            row_with(
+                "qwen-fast",
+                &[
+                    ("loaded", JValue::Bool(true)),
+                    ("longVariant", JValue::from("qwen-fast-long")),
+                    ("longLoaded", JValue::Bool(false)),
+                ],
+            ),
+            row("qwen-smart", false),
+        ]);
+        queried.borrow_mut().clear();
+        let picked_low =
+            apply_warm_hysteresis(Role::Smart, &roles, &cat_base_warm, &low_tools_turn, |m| {
+                queried.borrow_mut().push(m.to_owned());
+                m != "qwen-fast"
+            });
+        assert_eq!(picked_low, Role::Smart);
+        assert_eq!(queried.borrow().as_slice(), ["qwen-fast"]);
     }
 }
