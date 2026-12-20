@@ -872,3 +872,36 @@ async fn chatgpt_oauth_delegates_through_generic_auth_routes_and_keeps_legacy_ro
     assert_eq!(st, 200, "{status}");
     assert_eq!(status["state"], "connected");
 }
+
+#[tokio::test]
+async fn stored_openrouter_row_enforces_public_only_scope_and_blocks_spoofed_dns() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front_with_env(d.path(), &[], true).await;
+    let (_stub_addr, stub_hits) = counting_stub().await;
+    let secret = "sk-or-v1-stored-openrouter-never-leak-9999";
+
+    std::fs::write(
+        d.path().join("users").join(A).join("providers.json"),
+        serde_json::json!({"providers":[
+            {"id":"or-ok","kind":"openrouter","label":"OR","baseUrl":"https://openrouter.ai/api/v1","apiKey":seal(secret, 11),"shared":false}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+
+    for spoof in [
+        "127.0.0.1",
+        "10.0.0.1",        // host-hygiene: allow private-ipv4 -- RFC 1918 SSRF test vector
+        "169.254.169.254", // host-hygiene: allow link-local-ula -- standard IMDS SSRF test vector
+    ] {
+        resolve(
+            d.path(),
+            vec![("openrouter.ai".into(), vec![spoof.parse().unwrap()])],
+        );
+        let (st, resp) = call_json(f.addr, "GET", "/api/providers/or-ok/models", ADMIN, "").await;
+        assert_eq!(st, 400, "or-ok spoof={spoof}: {resp}");
+        assert!(!resp.to_string().contains(secret));
+    }
+    assert_eq!(stub_hits.load(Ordering::SeqCst), 0);
+}

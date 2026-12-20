@@ -71,6 +71,7 @@ const PROJECTS_NOT_UPDATED: &str =
     "Removed; its projects could not be updated, remove again to finish";
 const OFF_MESSAGE: &str = "Sign in with ChatGPT is turned off on this server.";
 const ANTHROPIC_BASE_REQUIRED: &str = "Anthropic providers must use https://api.anthropic.com/v1";
+const OPENROUTER_BASE_REQUIRED: &str = "OpenRouter providers must use https://openrouter.ai/api/v1";
 /// Provider kind allowlist (sbstndalton/noevia#3503).
 pub(crate) const KIND_ANTHROPIC: &str = "anthropic";
 pub(crate) const KIND_OPENAI: &str = "openai";
@@ -1308,6 +1309,11 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
     {
         return error(400, ANTHROPIC_BASE_REQUIRED);
     }
+    if (kind == KIND_OPENROUTER || crate::provider_probe::is_openrouter_host(&base_url))
+        && !crate::provider_probe::is_canonical_openrouter_base_url(&base_url)
+    {
+        return error(400, OPENROUTER_BASE_REQUIRED);
+    }
     let capabilities = match body.get("capabilities") {
         JValue::Undefined | JValue::Null => None,
         c => match parse_capabilities(c) {
@@ -1590,6 +1596,11 @@ fn edit_rows(
         && !crate::provider_probe::is_canonical_anthropic_base_url(&next_base_url)
     {
         return refuse(400, ANTHROPIC_BASE_REQUIRED);
+    }
+    if (next_kind == KIND_OPENROUTER || crate::provider_probe::is_openrouter_host(&next_base_url))
+        && !crate::provider_probe::is_canonical_openrouter_base_url(&next_base_url)
+    {
+        return refuse(400, OPENROUTER_BASE_REQUIRED);
     }
     let context = match body.get("contextTokens") {
         JValue::Undefined => Ok(valid_context_tokens(row.get("contextTokens"))),
@@ -2020,7 +2031,11 @@ fn is_hidden_or_control(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            '\u{061c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
         )
 }
 
@@ -2589,14 +2604,16 @@ mod kind_tests {
 
         // Control chars and BiDi overrides stripped, long labels capped at 120 UTF-16 units.
         let noisy = format!(
-            "{{\"data\":{{\"label\":\"Team\\u0000\\u202e   {}\"}}}}",
+            "{{\"data\":{{\"label\":\"Team\\u0000\\u061c\\u202e\\ufeff   {}\"}}}}",
             "A".repeat(200)
         );
         let acct = extract_openrouter_account(&js_json::parse(&noisy).unwrap(), secret).unwrap();
         let label = acct.get("label").as_str().unwrap();
         assert_eq!(label.encode_utf16().count(), 120);
         assert!(!label.contains('\0'));
+        assert!(!label.contains('\u{061c}'));
         assert!(!label.contains('\u{202e}'));
+        assert!(!label.contains('\u{feff}'));
 
         // Raw secret echoed in label is redacted completely.
         let leaked = js_json::parse(&format!(r#"{{"data":{{"label":"{secret}"}}}}"#)).unwrap();

@@ -51,6 +51,7 @@ use zeroize::Zeroizing;
 pub(crate) const FLOW_TTL_MS: i64 = 10 * 60 * 1000;
 const TERMINAL_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_FLOWS_PER_USER: usize = 5;
+const MAX_TERMINAL_FLOWS_PER_USER: usize = 10;
 const MAX_TOTAL_FLOWS: usize = 500;
 const MAX_FLOW_ID_LEN: usize = 256;
 const MAX_STATE_LEN: usize = 256;
@@ -364,6 +365,17 @@ impl FlowStore {
         found
     }
 
+    /// Serializes cancellation against `persist_openrouter_key` under `commit_fence` (F1).
+    async fn cancel_fenced(
+        &self,
+        user_id: &str,
+        flow_id: &str,
+        now_ms: i64,
+    ) -> Result<bool, FlowLookupError> {
+        let _fence = self.commit_fence.lock().await;
+        self.cancel(user_id, flow_id, now_ms)
+    }
+
     /// Starts a new OpenRouter PKCE flow. Returns `(flow_id, state_token, code_challenge)`.
     fn start(
         &self,
@@ -381,11 +393,35 @@ impl FlowStore {
             return Err(FlowLookupError::TooManyForUser);
         }
 
+        // N1: cap terminal entries per user and only evict the caller's own oldest terminal
+        // entry, never another user's recently completed Connected entry.
+        let mut user_terminal = entries
+            .iter()
+            .filter(|e| e.state.is_terminal() && server_auth::js::ct_eq(&e.user_id, user_id))
+            .count();
+        while user_terminal >= MAX_TERMINAL_FLOWS_PER_USER {
+            if let Some((pos, _)) = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| {
+                    e.state.is_terminal() && server_auth::js::ct_eq(&e.user_id, user_id)
+                })
+                .min_by_key(|(_, e)| e.terminal_at_ms.unwrap_or(e.created_at_ms))
+            {
+                entries.remove(pos);
+                user_terminal -= 1;
+            } else {
+                break;
+            }
+        }
+
         if entries.len() >= MAX_TOTAL_FLOWS {
             if let Some((pos, _)) = entries
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| e.state.is_terminal())
+                .filter(|(_, e)| {
+                    e.state.is_terminal() && server_auth::js::ct_eq(&e.user_id, user_id)
+                })
                 .min_by_key(|(_, e)| e.terminal_at_ms.unwrap_or(e.created_at_ms))
             {
                 entries.remove(pos);
@@ -712,6 +748,7 @@ pub async fn serve(
                 regate_creds,
                 path,
                 &user,
+                admin,
                 account_admin,
                 &query,
             )
@@ -801,7 +838,11 @@ async fn cancel_openrouter(app: &Arc<App>, user: &str, body: Body) -> Response<B
         Ok(id) => id,
         Err(res) => return *res,
     };
-    match app.provider_auth.cancel(user, &flow_id, identity::now_ms()) {
+    match app
+        .provider_auth
+        .cancel_fenced(user, &flow_id, identity::now_ms())
+        .await
+    {
         Ok(_) => json_answer(200, &JValue::obj([("ok", JValue::Bool(true))])),
         Err(FlowLookupError::WrongUser) => {
             json_error(403, "This sign-in was started by a different account.")
@@ -870,12 +911,14 @@ async fn persist_openrouter_key(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn callback_openrouter(
     app: &Arc<App>,
     data_dir: std::path::PathBuf,
     creds: server_auth::Creds,
     path: String,
     user: &str,
+    admin: bool,
     account_admin: bool,
     query: &str,
 ) -> Response<Body> {
@@ -915,6 +958,14 @@ async fn callback_openrouter(
             false,
             "The sign-in service did not send a valid code. Start again.",
         );
+    }
+    // N2: re-check origin approval right before exchange in case role or MEMBER_OUTBOUND_ORIGINS
+    // changed while the user was authorizing on OpenRouter.
+    if !endpoint_approved(admin, provider_probe::OPENROUTER_DEFAULT_BASE) {
+        let _ = app
+            .provider_auth
+            .fail_by_state(user, &state, "not_approved", now);
+        return html_page(403, false, NOT_APPROVED);
     }
     let (flow_id, verifier) = match app.provider_auth.begin_exchange(user, &state, now) {
         Ok(pair) => pair,
@@ -1324,5 +1375,89 @@ mod tests {
         );
         assert!(extract_exchanged_key(&js_json::parse(r#"{"key":""}"#).unwrap()).is_none());
         assert!(extract_exchanged_key(&js_json::parse(r#"{"other":"x"}"#).unwrap()).is_none());
+    }
+
+    #[tokio::test]
+    async fn cancel_and_persist_serialize_under_commit_fence() {
+        // Case 1: commit holds commit_fence -> concurrent cancel waits until commit finishes,
+        // so the flow stays Connected and cancel never produces a 400 with an orphaned key.
+        let store = Arc::new(FlowStore::new());
+        let t0 = 2_000_000;
+        let (flow1, state1, _) = store.start("user-a", t0).unwrap();
+        assert!(store.begin_exchange("user-a", &state1, t0 + 1).is_ok());
+
+        let fence = store.commit_fence.lock().await;
+        assert!(store.can_commit("user-a", &flow1, t0 + 2));
+
+        let store_bg = Arc::clone(&store);
+        let flow1_bg = flow1.clone();
+        let cancel_task =
+            tokio::spawn(async move { store_bg.cancel_fenced("user-a", &flow1_bg, t0 + 3).await });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !cancel_task.is_finished(),
+            "cancel must wait on commit_fence while persist is in progress"
+        );
+        assert!(store.mark_connected("user-a", &flow1, "prov-1".into(), t0 + 2));
+        drop(fence);
+
+        assert_eq!(cancel_task.await.unwrap(), Ok(false));
+        assert_eq!(
+            store.poll("user-a", &flow1, t0 + 4),
+            Ok(PollResult::Connected {
+                provider_id: "prov-1".into()
+            })
+        );
+
+        // Case 2: cancel wins commit_fence first -> subsequent persist sees !can_commit and writes nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let user = "11111111-2222-4333-8444-555555555555";
+        std::fs::create_dir_all(dir.path().join("users").join(user)).unwrap();
+        std::fs::write(dir.path().join("secrets.key"), [5u8; 32]).unwrap();
+        let (flow2, state2, _) = store.start(user, t0 + 10).unwrap();
+        assert!(store.begin_exchange(user, &state2, t0 + 11).is_ok());
+
+        assert_eq!(store.cancel_fenced(user, &flow2, t0 + 12).await, Ok(true));
+        let _fence = store.commit_fence.lock().await;
+        assert!(!store.can_commit(user, &flow2, t0 + 13));
+        assert!(!dir
+            .path()
+            .join("users")
+            .join(user)
+            .join("providers.json")
+            .exists());
+    }
+
+    #[test]
+    fn noisy_user_cannot_evict_another_users_connected_terminal_flow() {
+        let store = FlowStore::new();
+        let t0 = 3_000_000;
+
+        let (victim_flow, victim_state, _) = store.start("victim", t0).unwrap();
+        assert!(store
+            .begin_exchange("victim", &victim_state, t0 + 1)
+            .is_ok());
+        assert!(store.mark_connected("victim", &victim_flow, "prov-v".into(), t0 + 2));
+
+        // Attacker churns start + cancel far past MAX_TERMINAL_FLOWS_PER_USER and MAX_TOTAL_FLOWS.
+        for i in 0..(MAX_TOTAL_FLOWS + 50) {
+            let now = t0 + 10 + i as i64;
+            let (fid, _, _) = store.start("noisy", now).unwrap();
+            assert_eq!(store.cancel("noisy", &fid, now), Ok(true));
+        }
+
+        // Noisy user's terminal entries are bounded; victim's Connected flow is still intact.
+        let noisy_count = store.lock().iter().filter(|e| e.user_id == "noisy").count();
+        assert!(
+            noisy_count <= MAX_TERMINAL_FLOWS_PER_USER,
+            "noisy_count={noisy_count}"
+        );
+        assert_eq!(
+            store.poll("victim", &victim_flow, t0 + 1000),
+            Ok(PollResult::Connected {
+                provider_id: "prov-v".into()
+            })
+        );
     }
 }

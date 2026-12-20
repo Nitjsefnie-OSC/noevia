@@ -781,6 +781,9 @@ pub(crate) async fn probe_openrouter_models(
     let deadline = Instant::now() + timeout;
     let url = url::Url::parse(OPENROUTER_MODELS_URL).map_err(|_| Refusal::Invalid)?;
     let target = check_target(app, url, Scope::OpenRouterApi, deadline).await?;
+    if target.url.as_str() != OPENROUTER_MODELS_URL || target.scope != Scope::OpenRouterApi {
+        return Ok(Probe::Thrown(FETCH_FAILED));
+    }
     Ok(fetch_models_with_auth(&target, key, ProbeAuth::Bearer, deadline).await)
 }
 
