@@ -593,7 +593,7 @@ test('Connections: entering an API key tests it, then saves it; the key leaves t
     await d.settle(150);
     const urls = d.requests.filter((r) => r.method === 'POST' && r.url.startsWith('/api/providers')).map((r) => r.url);
     assert.deepEqual(urls, ['/api/providers', '/api/providers/test'], 'kept first, then tested by its own id');
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1/', apiKey: 'sk-ant-secret-WXYZ', providerId: 'p1' });
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1/', apiKey: 'sk-ant-secret-WXYZ', providerId: 'p1', kind: 'anthropic' });
     assert.equal(d.requests.find((r) => r.url === '/api/providers' && r.method === 'POST').body.label, 'Anthropic');
     assert.match(card(d, 'anthropic').textContent, /Connected[\s\S]*Signed in with key ••••WXYZ/);
     assert.match(d.text(), /Anthropic is connected/);
@@ -914,7 +914,7 @@ test('Connections: an account card changes its default model and memory size (as
     await d.click(button(d, 'Save changes'));
     await d.settle(150);
     assert.equal(d.requests.some((r) => r.url === '/api/providers/test'), false, 'no new key, so no new test');
-    assert.deepEqual(d.requests.find((r) => r.method === 'PUT').body, { label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-y', contextTokens: 200000 });
+    assert.deepEqual(d.requests.find((r) => r.method === 'PUT').body, { label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', defaultModel: 'claude-y', contextTokens: 200000, kind: 'anthropic' });
     assert.match(a().textContent, /Model: claude-y · Memory: 200,000 tokens/);
     assert.match(a().textContent, /Anthropic was saved/);
     // A new key is tested first, then saved with the rest.
@@ -922,7 +922,7 @@ test('Connections: an account card changes its default model and memory size (as
     await d.setValue(a().querySelector('input[name="provider-key"]'), 'sk-ant-new-WXYZ');
     await d.click(button(d, 'Save changes'));
     await d.settle(150);
-    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant-new-WXYZ', providerId: 'p9' });
+    assert.deepEqual(d.requests.find((r) => r.url === '/api/providers/test').body, { baseUrl: 'https://api.anthropic.com/v1', apiKey: 'sk-ant-new-WXYZ', providerId: 'p9', kind: 'anthropic' });
     assert.equal(d.requests.filter((r) => r.method === 'PUT').at(-1).body.apiKey, 'sk-ant-new-WXYZ');
     assert.match(a().textContent, /••••WXYZ/);
   });
