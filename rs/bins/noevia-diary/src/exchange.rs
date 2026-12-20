@@ -844,6 +844,8 @@ pub(crate) fn client(app: &App, setup: &Setup, aux: bool, model: String) -> Opti
         api_key: c.api_key.clone(),
         chat_model: model,
         setting_key: c.setting_key.clone(),
+        gate_lane_token: c.gate_lane_token.clone(),
+        gate_class: c.gate_class.clone().unwrap_or_else(|| "background".into()),
         timeout_s: setup.settings.timeout_s,
         max_retries: setup.settings.max_retries,
         reasoning_tokens: setup.settings.reasoning_tokens,

@@ -135,6 +135,8 @@ class AppState:
             embed_base_url=cfg.get("llm.embed_base_url") or "",
             resolve_served_model=True,
             fallback_model=cfg.get("llm.chat_fallback_model") or "",
+            gate_token=cfg.get("llm.gate_lane_token") or "",
+            gate_class=cfg.get("llm.gate_class") or "background",
         )
         self.llm_aux = LLMClient(
             base_url=cfg.get("llm.aux.base_url"),
@@ -149,6 +151,8 @@ class AppState:
             fallback_setting_key="LLM_AUX_FALLBACK_MODEL",
             # Same engine: when the aux model is not served either, follow the chat model's choice.
             prefer_model_from=self.llm_main if cfg.get("llm.aux.base_url") == cfg.get("llm.base_url") else None,
+            gate_token=cfg.get("llm.gate_lane_token") or "",
+            gate_class=cfg.get("llm.gate_class") or "background",
         )
         # #127: the token cap sent with every companion answer.
         self.max_answer_tokens = answer_token_cap(cfg)

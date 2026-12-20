@@ -304,14 +304,50 @@ fn client(
         // httpx encodes the Authorization header as ASCII: the client cannot be built.
         return Err("UnicodeEncodeError: the API key is not ASCII".into());
     }
-    Ok(json!({
-        "base_url": base,
-        "api_key": raw(Some(key))?,
-        "chat_model": raw(Some(or_empty(cfg(model))))?,
-        "fallback_model": strip_or_empty(cfg(fallback))?,
-        "setting_key": setting_key,
-        "fallback_setting_key": fallback_setting_key,
-    }))
+    let mut out = Map::new();
+    out.insert("base_url".into(), json!(base));
+    out.insert("api_key".into(), raw(Some(key))?);
+    out.insert("chat_model".into(), raw(Some(or_empty(cfg(model))))?);
+    out.insert(
+        "fallback_model".into(),
+        json!(strip_or_empty(cfg(fallback))?),
+    );
+    out.insert("setting_key".into(), json!(setting_key));
+    out.insert("fallback_setting_key".into(), json!(fallback_setting_key));
+    if let Some(tok) = clean_gate_token(cfg("llm.gate_lane_token")) {
+        out.insert("gate_lane_token".into(), json!(tok));
+        out.insert(
+            "gate_class".into(),
+            json!(clean_gate_class(cfg("llm.gate_class"))),
+        );
+    }
+    Ok(Json::Object(out))
+}
+
+/// Validate an optional inference-gate lane token (never an admin token): trimmed, non-empty,
+/// printable non-whitespace ASCII only (no spaces, control chars, or CRLF).
+fn clean_gate_token(value: Option<Value>) -> Option<String> {
+    let owned = value?.as_str()?;
+    let raw = strip(&owned);
+    if raw.is_empty() || !raw.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+/// Normalize an optional inference-gate lane class to `user`, `agent`, or `background`.
+fn clean_gate_class(value: Option<Value>) -> &'static str {
+    let Some(raw) = value
+        .and_then(|v| v.as_str())
+        .map(|s| strip(&s).to_ascii_lowercase())
+    else {
+        return "background";
+    };
+    match raw.as_str() {
+        "user" => "user",
+        "agent" => "agent",
+        _ => "background",
+    }
 }
 
 /// rust_answer/rust_index `mode() != ""`: the stripped, lower-cased value is one of `modes`.

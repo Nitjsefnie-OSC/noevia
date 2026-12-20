@@ -273,6 +273,12 @@ fn serve(
         api_key: app.llm_main.api_key.clone(),
         chat_model: app.llm_main.chat_model.clone(),
         setting_key: app.llm_main.setting_key.clone(),
+        gate_lane_token: app.llm_main.gate_lane_token.clone(),
+        gate_class: app
+            .llm_main
+            .gate_class
+            .clone()
+            .unwrap_or_else(|| "background".into()),
         timeout_s: cfg.timeout_s,
         max_retries: cfg.max_retries,
         reasoning_tokens: cfg

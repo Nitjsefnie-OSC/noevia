@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -274,6 +275,43 @@ def _served_entries(data: Any) -> List[Dict[str, Any]]:
     return out
 
 
+_GATE_CLASS_HEADER = "x-noevia-class"
+_GATE_TOKEN_HEADER = "x-noevia-class-token"
+_VALID_GATE_CLASSES = frozenset(("user", "agent", "background"))
+
+
+def _clean_gate_token(raw: str) -> str:
+    token = (raw or "").strip()
+    if not token:
+        return ""
+    if not all(0x21 <= ord(ch) <= 0x7E for ch in token):
+        log.warning("INFERENCE_GATE_LANE_TOKEN contains invalid characters; ignoring it")
+        return ""
+    return token
+
+
+def _clean_gate_class(raw: str) -> str:
+    word = (raw or "").strip().lower()
+    if not word:
+        return "background"
+    if word not in _VALID_GATE_CLASSES:
+        log.warning("INFERENCE_GATE_CLASS must be user, agent, or background; defaulting to background")
+        return "background"
+    return word
+
+
+def _origin_of(url: str) -> Optional[Tuple[str, str, int]]:
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+    return (scheme, parsed.hostname.lower(), port)
+
+
 class LLMClient:
     def __init__(
         self,
@@ -290,6 +328,8 @@ class LLMClient:
         fallback_model: str = "",
         setting_key: str = "LLM_CHAT_MODEL",
         fallback_setting_key: str = "LLM_CHAT_FALLBACK_MODEL",
+        gate_token: str = "",
+        gate_class: str = "background",
     ):
         self.base_url = base_url.rstrip("/")
         self.chat_model = chat_model
@@ -309,14 +349,37 @@ class LLMClient:
         # #164: added to every capped request; the cap itself is enforced on the visible answer.
         self.reasoning_tokens = DEFAULT_MAX_REASONING_TOKENS
         self.retry_backoff_s = retry_backoff_s
+        self._gate_token = _clean_gate_token(gate_token)
+        self._gate_class = _clean_gate_class(gate_class)
+        self._origin = _origin_of(self.base_url)
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
-        # Operator-configured endpoint (not user-supplied), so redirects stay allowed.
-        self._client = make_client(base_url=self.base_url, timeout_s=timeout_s, headers=headers, follow_redirects=True)
+        if self._gate_token:
+            headers[_GATE_CLASS_HEADER] = self._gate_class
+            headers[_GATE_TOKEN_HEADER] = self._gate_token
+        event_hooks = None
+        if self._gate_token:
+            expected_origin = self._origin
+
+            def _strip_gate_token_cross_origin(request: httpx.Request) -> None:
+                if expected_origin is None or _origin_of(str(request.url)) != expected_origin:
+                    request.headers.pop(_GATE_TOKEN_HEADER, None)
+                    request.headers.pop(_GATE_CLASS_HEADER, None)
+
+            event_hooks = {"request": [_strip_gate_token_cross_origin]}
+        # Operator-configured endpoint (not user-supplied), so redirects stay allowed; any
+        # cross-origin redirect strips the inference-gate lane headers before dispatch.
+        self._client = make_client(
+            base_url=self.base_url,
+            timeout_s=timeout_s,
+            headers=headers,
+            follow_redirects=True,
+            event_hooks=event_hooks,
+        )
         # #697: embeddings may have their own server (the CPU `embed` sidecar), so they never ask
         # the one-model inference engine to swap its chat model out. Like web's EMBEDDING_BASE_URL,
-        # the inference credential is not sent there.
+        # the inference credential and gate lane token are not sent there.
         embed_base = (embed_base_url or "").rstrip("/")
         # Embedding calls never follow a redirect, on either path: the administrator can point them at
         # another address at runtime (embedding_migration), and a 307/308 would carry the Diary's text
@@ -326,13 +389,19 @@ class LLMClient:
             if embed_base and embed_base != self.base_url
             else make_client(base_url=self.base_url, timeout_s=timeout_s, headers=headers, follow_redirects=False)
         )
+
+    def __repr__(self) -> str:
+        return (
+            f"LLMClient(base_url={self.base_url!r}, chat_model={self.chat_model!r}, "
+            f"gate_token_set={bool(self._gate_token)}, gate_class={self._gate_class!r})"
+        )
     # ---------------- served-model resolution ----------------
 
     def _list_served(self) -> List[Dict[str, Any]]:
         # #112: inside one_listing_per_check, clients that reach the same endpoint with the same
         # credential share one listing, a failed one included.
         memo = getattr(_listing_scope, "memo", None)
-        key = (self.base_url, self._client.headers.get("Authorization", ""))
+        key = (self.base_url, self._client.headers.get("Authorization", ""), self._gate_class, self._gate_token)
         if memo is not None and key in memo:
             shared = memo[key]
             if isinstance(shared, Exception):

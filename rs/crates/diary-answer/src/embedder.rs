@@ -72,11 +72,21 @@ impl HttpEmbedder {
         let client = Arc::new(
             Client::new(Config {
                 base_url: self.engine.base_url.clone(),
-                // The engine key goes to the engine only; a dedicated embeddings server never gets it.
+                // The engine key and gate lane token go to the engine only; a dedicated embeddings server never gets them.
                 api_key: if target.base_url.is_none() {
                     self.engine.api_key.clone()
                 } else {
                     String::new()
+                },
+                gate_lane_token: if target.base_url.is_none() {
+                    self.engine.gate_lane_token.clone()
+                } else {
+                    None
+                },
+                gate_class: if target.base_url.is_none() {
+                    self.engine.gate_class.clone()
+                } else {
+                    "background".into()
                 },
                 embed_base_url: key.clone(),
                 timeout_s: self.engine.timeout_s,

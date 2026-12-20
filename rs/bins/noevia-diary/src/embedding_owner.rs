@@ -171,6 +171,12 @@ impl Owner {
         let engine = EngineConfig {
             base_url: app.llm_main.base_url.clone(),
             api_key: app.llm_main.api_key.clone(),
+            gate_lane_token: app.llm_main.gate_lane_token.clone(),
+            gate_class: app
+                .llm_main
+                .gate_class
+                .clone()
+                .unwrap_or_else(|| "background".into()),
             timeout_s: num(cfg, "llm.timeout_s").unwrap_or(300.0),
             #[allow(clippy::cast_possible_truncation)]
             max_retries: num(cfg, "llm.max_retries").map_or(3, |v| v as i64),

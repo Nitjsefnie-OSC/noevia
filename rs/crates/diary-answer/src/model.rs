@@ -21,24 +21,71 @@ use std::time::Duration;
 
 use diary_core::llm::{self, ChatReply, Completion, Event, Flow, LlmError, StreamState};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 use crate::deadline::Progress;
 
 pub type Sleep = Arc<dyn Fn(f64) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-#[derive(Debug, Clone)]
+pub const GATE_CLASS_HEADER: &str = "x-noevia-class";
+pub const GATE_TOKEN_HEADER: &str = "x-noevia-class-token";
+
+/// Validate an optional inference-gate lane token (never an admin token).
+/// Trims whitespace and requires non-empty printable non-whitespace ASCII (`0x21..=0x7e`).
+pub fn clean_gate_token(raw: &str) -> Option<Zeroizing<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return None;
+    }
+    Some(Zeroizing::new(trimmed.to_owned()))
+}
+
+/// Normalize an optional inference-gate lane class to `user`, `agent`, or `background`.
+pub fn clean_gate_class(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "user" => "user",
+        "agent" => "agent",
+        _ => "background",
+    }
+}
+
+#[derive(Clone)]
 pub struct Config {
     pub base_url: String,
     pub api_key: String,
     pub chat_model: String,
     pub embed_model: String,
-    /// A dedicated embeddings server; the engine credential is never sent there.
+    /// A dedicated embeddings server; the engine credential and gate lane token are never sent there.
     pub embed_base_url: String,
     pub timeout_s: f64,
     pub max_retries: i64,
     pub retry_backoff_s: f64,
     pub reasoning_tokens: i64,
     pub setting_key: String,
+    /// Optional inference-gate lane token (`INFERENCE_GATE_LANE_TOKEN`), zeroized on drop and
+    /// redacted from `Debug`. Never populated from an admin token.
+    pub gate_lane_token: Option<Zeroizing<String>>,
+    /// Optional inference-gate lane class (`INFERENCE_GATE_CLASS`), defaulting to `"background"`.
+    pub gate_class: String,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("base_url", &self.base_url)
+            .field("api_key_set", &(!self.api_key.is_empty()))
+            .field("chat_model", &self.chat_model)
+            .field("embed_model", &self.embed_model)
+            .field("embed_base_url", &self.embed_base_url)
+            .field("timeout_s", &self.timeout_s)
+            .field("max_retries", &self.max_retries)
+            .field("retry_backoff_s", &self.retry_backoff_s)
+            .field("reasoning_tokens", &self.reasoning_tokens)
+            .field("setting_key", &self.setting_key)
+            .field("gate_lane_token_set", &self.gate_lane_token.is_some())
+            .field("gate_class", &clean_gate_class(&self.gate_class))
+            .finish()
+    }
 }
 
 impl Default for Config {
@@ -54,6 +101,8 @@ impl Default for Config {
             retry_backoff_s: 2.0,
             reasoning_tokens: llm::DEFAULT_MAX_REASONING_TOKENS,
             setting_key: "LLM_CHAT_MODEL".into(),
+            gate_lane_token: None,
+            gate_class: "background".into(),
         }
     }
 }
@@ -64,6 +113,8 @@ pub struct Client {
     embed: reqwest::Client,
     embed_base: String,
     embed_auth: bool,
+    gate_token: Option<Zeroizing<String>>,
+    gate_class: &'static str,
     sleep: Sleep,
 }
 
@@ -170,28 +221,50 @@ impl Client {
     pub fn new(cfg: Config) -> Result<Self, LlmError> {
         let timeout =
             Duration::try_from_secs_f64(cfg.timeout_s.max(0.0)).unwrap_or(Duration::from_secs(300));
-        let build = |redirects: bool| {
+        let base = cfg.base_url.trim_end_matches('/').to_owned();
+        let embed_base = cfg.embed_base_url.trim_end_matches('/').to_owned();
+        let separate = !embed_base.is_empty() && embed_base != base;
+        let gate_token = cfg
+            .gate_lane_token
+            .as_deref()
+            .and_then(|s| clean_gate_token(s.as_str()));
+        let gate_class = clean_gate_class(&cfg.gate_class);
+        let chat_policy = if gate_token.is_some() {
+            let expected_origin = reqwest::Url::parse(&base).ok().map(|u| u.origin());
+            reqwest::redirect::Policy::custom(move |attempt| {
+                if attempt.previous().len() >= 20 {
+                    return attempt.error("too many redirects");
+                }
+                if expected_origin
+                    .as_ref()
+                    .is_some_and(|origin| attempt.url().origin() == *origin)
+                {
+                    attempt.follow()
+                } else {
+                    // Never carry x-noevia-class-token to a different origin on redirect.
+                    attempt.stop()
+                }
+            })
+        } else {
+            reqwest::redirect::Policy::limited(20)
+        };
+        let build = |policy: reqwest::redirect::Policy| {
             reqwest::Client::builder()
                 .connect_timeout(timeout)
                 .read_timeout(timeout)
-                .redirect(if redirects {
-                    reqwest::redirect::Policy::limited(20)
-                } else {
-                    reqwest::redirect::Policy::none()
-                })
+                .redirect(policy)
                 .no_proxy()
                 .build()
                 .map_err(|_| LlmError::Transport("ConnectError"))
         };
-        let base = cfg.base_url.trim_end_matches('/').to_owned();
-        let embed_base = cfg.embed_base_url.trim_end_matches('/').to_owned();
-        let separate = !embed_base.is_empty() && embed_base != base;
         Ok(Self {
-            chat: build(true)?,
+            chat: build(chat_policy)?,
             // Embedding calls never follow a redirect: it would carry the Diary's text elsewhere.
-            embed: build(false)?,
+            embed: build(reqwest::redirect::Policy::none())?,
             embed_base: if separate { embed_base } else { base.clone() },
             embed_auth: !separate,
+            gate_token,
+            gate_class,
             cfg: Config {
                 base_url: base,
                 ..cfg
@@ -232,8 +305,17 @@ impl Client {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .body(body.to_string());
-        if auth && !self.cfg.api_key.is_empty() {
-            req = req.bearer_auth(&self.cfg.api_key);
+        if auth {
+            if !self.cfg.api_key.is_empty() {
+                req = req.bearer_auth(&self.cfg.api_key);
+            }
+            if let Some(tok) = self.gate_token.as_deref() {
+                req = req.header(GATE_CLASS_HEADER, self.gate_class);
+                if let Ok(mut hv) = reqwest::header::HeaderValue::from_str(tok.as_str()) {
+                    hv.set_sensitive(true);
+                    req = req.header(GATE_TOKEN_HEADER, hv);
+                }
+            }
         }
         req
     }
