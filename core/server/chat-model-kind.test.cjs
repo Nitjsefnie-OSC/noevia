@@ -21,11 +21,23 @@ test('chat models pass; embedding, reranking and routing models do not (#206)', 
   assert.equal(isChatGenerationModel('dspark-Inkling-2-Mini-Q8_0', [], false), false, 'by chatCapable=false without labels (#3571)');
   assert.equal(isChatGenerationModel('synthetic-chat-7b', [], true), true, 'by chatCapable=true');
   assert.equal(isChatGenerationModel('synthetic-chat-7b', [], undefined), true, 'absent chatCapable keeps default');
+  // #3560 F4: when the structural classifier explicitly reports chatCapable=true, labels and
+  // explicit system roles decide — never the name. Absent chatCapable keeps the name fallback.
+  assert.equal(isChatGenerationModel('x-embed', [], true), true, 'chatCapable=true overrides embed name (#3560)');
+  assert.equal(isChatGenerationModel('x-rerank', [], true), true, 'chatCapable=true overrides rerank name (#3560)');
+  assert.equal(isChatGenerationModel('x-embed', ['embeddings'], true), false, 'label still refuses even with chatCapable=true');
+  assert.equal(isChatGenerationModel('x-embed', [], false), false, 'chatCapable=false refuses (#3571)');
+  assert.equal(isChatGenerationModel('x-embed', [], undefined), false, 'absent chatCapable keeps name fallback');
 });
 
 test('nonChatAliases uses catalogue labels and falls back to names when the catalogue is unreadable', () => {
-  const cat = [{ name: 'chat-x', labels: [], chatCapable: true }, { name: 'vec-y', labels: ['embedding'] }, { name: 'dspark-draft', labels: [], chatCapable: false }];
-  assert.deepEqual(nonChatAliases(['chat-x', 'vec-y', 'dspark-draft', 'syn-system-one'], cat), ['vec-y', 'dspark-draft', 'syn-system-one']);
+  const cat = [
+    { name: 'chat-x', labels: [], chatCapable: true },
+    { name: 'x-embed', labels: [], chatCapable: true },
+    { name: 'vec-y', labels: ['embedding'] },
+    { name: 'dspark-draft', labels: [], chatCapable: false },
+  ];
+  assert.deepEqual(nonChatAliases(['chat-x', 'x-embed', 'vec-y', 'dspark-draft', 'syn-system-one'], cat), ['vec-y', 'dspark-draft', 'syn-system-one']);
   assert.deepEqual(nonChatAliases(['chat-x', 'nomic-embed-text-v1'], null), ['nomic-embed-text-v1']);
   assert.deepEqual(nonChatAliases(undefined, cat), []);
 });

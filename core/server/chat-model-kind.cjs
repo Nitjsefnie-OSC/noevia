@@ -6,14 +6,15 @@
 const { isSystemModel } = require('./model-system.cjs');
 
 const NON_CHAT_LABEL = /^(embedding|embeddings|rerank|reranking|reranker)$/i;
-// Labels come from engine flags (--embedding/--rerank); a models.ini section without those
-// flags still names itself, so the name is checked too.
+// Fallback when the caller/catalogue does not supply `chatCapable` (unreadable catalogue or
+// legacy fixtures). When `chatCapable === true` from the structural classifier, labels and
+// explicit system roles decide — never the name (sbstndalton/noevia#3560 F4).
 const NON_CHAT_NAME = /embed|rerank/i;
 
-function isChatGenerationModel(name, labels = [], chatCapable = true) {
+function isChatGenerationModel(name, labels = [], chatCapable) {
   const n = String(name || '');
   if (!n || isSystemModel(n) || chatCapable === false) return false;
-  if (NON_CHAT_NAME.test(n)) return false;
+  if (chatCapable !== true && NON_CHAT_NAME.test(n)) return false;
   return !(Array.isArray(labels) ? labels : []).some((l) => NON_CHAT_LABEL.test(String(l)));
 }
 

@@ -213,6 +213,8 @@ fn truthy_flag(cp: &Parser, name: &str, key: &str) -> bool {
     )
 }
 
+/// Deliberately name-based fallback used only by `bound_cache_ram` to default `cache-ram = 0`,
+/// not a role or chat-eligibility check (#3560 F4).
 fn non_chat(cp: &Parser, name: &str) -> bool {
     if name == "*" || !cp.has_section(name) {
         return false;

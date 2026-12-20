@@ -509,3 +509,170 @@ fn the_token_stays_out_of_debug() {
     };
     assert!(!format!("{fetch:?}").contains("qa-secret"));
 }
+
+/// sbstndalton/noevia#3560 F4 & #3571: `POST benchmark/start` respects `chatCapable` from the
+/// structural classifier: `chatCapable: true` skips the `/embed|rerank/i` name fallback (while
+/// labels and system roles still refuse), `chatCapable: false` refuses unlabelled non-chat models,
+/// and absent `chatCapable` preserves the legacy name fallback.
+#[test]
+fn benchmark_start_respects_chat_capable_over_name() {
+    let run = |aliases: &str, catalogue: JValue, system: bool, ok_forward: bool| {
+        let mut calls = VecDeque::new();
+        calls.push_back(JValue::obj([("call", JValue::from("rerankerSettings"))]));
+        calls.push_back(JValue::obj([(
+            "call",
+            JValue::from("invalidateModelReads"),
+        )]));
+        calls.push_back(JValue::obj([
+            ("call", JValue::from("servedCatalogue")),
+            ("answer", catalogue),
+        ]));
+        for id in aliases
+            .trim_matches(['[', ']'])
+            .split(',')
+            .map(|x| x.trim().trim_matches('"'))
+        {
+            calls.push_back(JValue::obj([
+                ("call", JValue::from("isSystemModel")),
+                ("id", JValue::from(id)),
+                ("answer", JValue::Bool(system && id == "sys-one")),
+            ]));
+        }
+        if ok_forward {
+            calls.push_back(JValue::obj([("call", JValue::from("scanCacheClear"))]));
+            calls.push_back(JValue::obj([
+                ("call", JValue::from("fetch")),
+                (
+                    "url",
+                    JValue::from("http://qa-loader.invalid:8090/api/v1/benchmark/start"),
+                ),
+                ("method", JValue::from("POST")),
+                (
+                    "headers",
+                    JValue::obj([
+                        ("Content-Type", JValue::from("application/json")),
+                        ("X-Model-Loader-Token", JValue::from("qa-loader-token")),
+                    ]),
+                ),
+                ("body", JValue::from(format!("{{\"aliases\":{aliases}}}"))),
+                ("timeoutMs", JValue::Num(600_000.0)),
+                (
+                    "answer",
+                    JValue::obj([
+                        ("ok", JValue::Bool(true)),
+                        ("status", JValue::Num(200.0)),
+                        ("body", JValue::obj([("ok", JValue::Bool(true))])),
+                    ]),
+                ),
+            ]));
+        }
+        calls.push_back(JValue::obj([(
+            "call",
+            JValue::from("invalidateModelReads"),
+        )]));
+        let mut host = Fake {
+            normalise: true,
+            permissive: false,
+            name: "benchmark_start_chat_capable".into(),
+            calls,
+            now: 1_700_000_000_000.0,
+        };
+        let cfg = Config {
+            loader_url: Some("http://qa-loader.invalid:8090".into()),
+            loader_token: Some("qa-loader-token".into()),
+            caps: Caps::default(),
+        };
+        let body = format!("{{\"aliases\":{aliases}}}");
+        let req = Request {
+            method: "POST",
+            path: "/api/model-manager/benchmark/start",
+            search: "",
+            role: "admin",
+            body: Some(body.as_bytes()),
+        };
+        match handle(&req, &cfg, &mut host) {
+            Outcome::Answer(a) => a,
+            other => panic!("expected Answer, got {other:?}"),
+        }
+    };
+
+    // chatCapable: true overrides an embed-like name when labels are empty.
+    let ok = run(
+        r#"["x-embed"]"#,
+        JValue::Arr(vec![JValue::obj([
+            ("name", JValue::from("x-embed")),
+            ("labels", JValue::Arr(vec![])),
+            ("chatCapable", JValue::Bool(true)),
+        ])]),
+        false,
+        true,
+    );
+    assert_eq!(
+        ok.status, 200,
+        "x-embed with chatCapable=true should pass: {:?}",
+        ok.body
+    );
+
+    // chatCapable: false refuses unlabelled non-chat models (#3571).
+    let draft = run(
+        r#"["dspark-draft"]"#,
+        JValue::Arr(vec![JValue::obj([
+            ("name", JValue::from("dspark-draft")),
+            ("labels", JValue::Arr(vec![])),
+            ("chatCapable", JValue::Bool(false)),
+        ])]),
+        false,
+        false,
+    );
+    assert_eq!(
+        draft.status, 400,
+        "chatCapable=false should be refused: {:?}",
+        draft.body
+    );
+
+    // Labels still refuse even when chatCapable: true.
+    let labelled = run(
+        r#"["x-embed"]"#,
+        JValue::Arr(vec![JValue::obj([
+            ("name", JValue::from("x-embed")),
+            ("labels", JValue::Arr(vec![JValue::from("embeddings")])),
+            ("chatCapable", JValue::Bool(true)),
+        ])]),
+        false,
+        false,
+    );
+    assert_eq!(
+        labelled.status, 400,
+        "embeddings label should refuse: {:?}",
+        labelled.body
+    );
+
+    // Absent chatCapable preserves the legacy name fallback.
+    let legacy = run(
+        r#"["x-embed"]"#,
+        JValue::Arr(vec![JValue::obj([
+            ("name", JValue::from("x-embed")),
+            ("labels", JValue::Arr(vec![])),
+        ])]),
+        false,
+        false,
+    );
+    assert_eq!(
+        legacy.status, 400,
+        "absent chatCapable keeps fallback: {:?}",
+        legacy.body
+    );
+
+    // Explicit system role still refuses even when chatCapable: true.
+    let sys = run(
+        r#"["sys-one"]"#,
+        JValue::Arr(vec![JValue::obj([
+            ("name", JValue::from("sys-one")),
+            ("labels", JValue::Arr(vec![])),
+            ("chatCapable", JValue::Bool(true)),
+        ])]),
+        true,
+        false,
+    );
+    assert_eq!(sys.status, 400, "system role should refuse: {:?}", sys.body);
+}
