@@ -9,7 +9,7 @@
 
 use std::process::ExitCode;
 
-use sandbox_model_proxy::{listen_address, serve, verify, verify_gate, Config};
+use sandbox_model_proxy::{listen_address, parse_gate_pubkey, serve, verify, verify_gate, Config};
 
 fn var(name: &str) -> Result<String, String> {
     std::env::var(name)
@@ -29,12 +29,16 @@ fn secret(name: &str) -> Result<String, String> {
 }
 
 async fn run() -> Result<(), String> {
-    let cfg = Config::new(
+    let mut cfg = Config::new(
         var("SMP_GATEWAY")?,
         secret("SMP_GATEWAY_TOKEN_FILE")?,
         var("SMP_GATE")?,
         secret("SMP_GATE_TOKEN_FILE")?,
     );
+    cfg.gate_pubkey = match std::env::var("SMP_GATE_PUBKEY") {
+        Ok(raw) if !raw.trim().is_empty() => Some(parse_gate_pubkey(raw.trim())?),
+        _ => None,
+    };
     match std::env::args().nth(1).as_deref() {
         None => {}
         Some("check") => {

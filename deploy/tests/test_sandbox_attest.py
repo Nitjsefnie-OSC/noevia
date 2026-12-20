@@ -351,6 +351,53 @@ class AttestTest(unittest.TestCase):
         self.assertTrue(attest.check({}, {}, TOOLS, IMAGE))
         self.assertTrue(attest.check_proxy({}, "p_inner", "p_outer", IMAGE, DIGEST, None, "gateway:8000", "gate:1"))
 
+    def test_gate_pubkey_is_pinned_when_configured(self):
+        pk = "c" * 64
+        other = "d" * 64
+        pinned = copy.deepcopy(PROXY)
+        pinned["Config"]["Env"].append(f"SMP_GATE_PUBKEY={pk}")
+        self.assertEqual(
+            attest.check_proxy(
+                pinned, "p_inner", "p_outer", IMAGE, DIGEST, DIGEST,
+                "gateway:8000", "gate:11445", REPO_DIGESTS, IMAGE_ENV, gate_pubkey=pk,
+            ),
+            [],
+        )
+        # Missing SMP_GATE_PUBKEY when --gate-pubkey is given is refused.
+        self.assertTrue(
+            attest.check_proxy(
+                copy.deepcopy(PROXY), "p_inner", "p_outer", IMAGE, DIGEST, DIGEST,
+                "gateway:8000", "gate:11445", REPO_DIGESTS, IMAGE_ENV, gate_pubkey=pk,
+            )
+        )
+        # Wrong SMP_GATE_PUBKEY is refused.
+        self.assertTrue(
+            attest.check_proxy(
+                pinned, "p_inner", "p_outer", IMAGE, DIGEST, DIGEST,
+                "gateway:8000", "gate:11445", REPO_DIGESTS, IMAGE_ENV, gate_pubkey=other,
+            )
+        )
+        # Unattested SMP_GATE_PUBKEY is refused when --gate-pubkey is not passed.
+        self.assertTrue(peer(pinned))
+        # Duplicate SMP_GATE_PUBKEY is refused.
+        dup = copy.deepcopy(pinned)
+        dup["Config"]["Env"].append(f"SMP_GATE_PUBKEY={pk}")
+        self.assertTrue(
+            attest.check_proxy(
+                dup, "p_inner", "p_outer", IMAGE, DIGEST, DIGEST,
+                "gateway:8000", "gate:11445", REPO_DIGESTS, IMAGE_ENV, gate_pubkey=pk,
+            )
+        )
+        # Invalid --gate-pubkey rejected by CLI parser.
+        argv = [
+            "--container", "c", "--tools-dir", TOOLS, "--proxy-image", IMAGE, "--proxy-sha256", DIGEST,
+            "--gateway", "g:1", "--gate", "g:2", "--outer-network", "o", "--sandbox-image", IMAGE,
+            "--gate-pubkey", "not-hex",
+        ]
+        with self.assertRaises(SystemExit) as stopped, contextlib.redirect_stderr(io.StringIO()):
+            attest.main(argv)
+        self.assertEqual(stopped.exception.code, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

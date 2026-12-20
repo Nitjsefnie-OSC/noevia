@@ -371,7 +371,13 @@ pub(crate) fn user_active_endpoint(gate: &Arc<Gate>, headers: &HeaderMap) -> Res
         Err(refused) => return *refused,
     };
     let active = gate.lock().sched.owner_busy(now);
-    number(serde_json::json!({ "userActive": active }))
+    let mut response =
+        crate::identity::signed_json(gate, headers, &serde_json::json!({ "userActive": active }));
+    response.headers_mut().insert(
+        "cache-control",
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 fn number(body: serde_json::Value) -> Response {

@@ -5,7 +5,7 @@
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -24,6 +24,9 @@ const MAX_BODY: usize = 4096;
 /// How long an undo waits for a pass (and its self-test) before answering `tool_busy`.
 const UNDO_WAIT: Duration = Duration::from_secs(10);
 const PREFIX: &str = "/api/missions/";
+/// Header carrying the keeper's wall clock in epoch milliseconds so callers can compare
+/// `letter.at` on their own clock without cross-host skew (`noevia#4143`).
+pub const KEEPER_NOW_HEADER: &str = "x-keeper-now-ms";
 
 pub struct Keeper {
     /// The only one that changes anything; held for a whole pass, self-test included.
@@ -78,6 +81,11 @@ fn answer(status: StatusCode, body: &Value) -> Response<Full<Bytes>> {
         .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     r.headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        if let Ok(val) = HeaderValue::from_str(&now.as_millis().to_string()) {
+            r.headers_mut().insert(KEEPER_NOW_HEADER, val);
+        }
+    }
     r
 }
 

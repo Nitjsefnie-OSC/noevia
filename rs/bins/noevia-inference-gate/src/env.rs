@@ -35,6 +35,22 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
             Some(token)
         }
     };
+    let identity_key = match read("INFERENCE_GATE_IDENTITY_KEY_FILE") {
+        None => None,
+        Some(path) => {
+            let ok = path.len() <= 4096
+                && std::path::Path::new(&path).is_absolute()
+                && !path.bytes().any(|b| b < 0x20 || b == 0x7f);
+            if !ok {
+                return Err(
+                    "INFERENCE_GATE_IDENTITY_KEY_FILE must be an absolute file path".into(),
+                );
+            }
+            let key = crate::identity::IdentityKey::from_file(std::path::Path::new(&path))
+                .map_err(|why| format!("INFERENCE_GATE_IDENTITY_KEY_FILE: {why}"))?;
+            Some(std::sync::Arc::new(key))
+        }
+    };
     let agent_status_file = match read("GATE_AGENT_STATUS_FILE") {
         None => None,
         Some(path) => {
@@ -248,6 +264,7 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         upstream,
         admin_token,
         agent_status_file,
+        identity_key,
         admission,
         max_body_bytes: usize::try_from(max_body_bytes)
             .map_err(|_| "GATE_MAX_BODY_BYTES is too large")?,
@@ -391,6 +408,39 @@ mod tests {
         let mut pairs = vec![("GATE_UPSTREAM", "http://router:8080")];
         pairs.extend(names.iter().copied().zip(own));
         assert!(from_env(env(&pairs)).is_ok(), "four distinct secrets");
+    }
+
+    #[test]
+    fn identity_key_file_loads_valid_seed_and_rejects_bad_paths_without_leaking() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        assert!(from_env(env(&[base])).unwrap().identity_key.is_none());
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_IDENTITY_KEY_FILE", "rel/key"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("INFERENCE_GATE_IDENTITY_KEY_FILE"), "{err}");
+
+        let path =
+            std::env::temp_dir().join(format!("noevia-gate-id-test-{}.hex", std::process::id()));
+        let seed = "42".repeat(32);
+        std::fs::write(&path, format!("{seed}\n")).unwrap();
+        let cfg = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_IDENTITY_KEY_FILE", path.to_str().unwrap()),
+        ]))
+        .unwrap();
+        assert!(cfg.identity_key.is_some());
+
+        std::fs::write(&path, "not-a-valid-seed-secret").unwrap();
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_IDENTITY_KEY_FILE", path.to_str().unwrap()),
+        ]))
+        .unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("INFERENCE_GATE_IDENTITY_KEY_FILE"), "{err}");
+        assert!(!err.contains("not-a-valid-seed-secret"), "{err}");
     }
 
     #[test]

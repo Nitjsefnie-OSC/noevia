@@ -60,6 +60,7 @@
 mod agent_status;
 pub mod env;
 mod forward;
+pub mod identity;
 mod leases;
 mod queue;
 mod respond;
@@ -118,6 +119,10 @@ pub struct GateConfig {
     /// The file the mind loop keeps its status in (`GATE_AGENT_STATUS_FILE`, absolute path), served
     /// rebuilt at `GET /gate/v1/agent-status`. `None`: the route does not exist.
     pub agent_status_file: Option<std::path::PathBuf>,
+    /// Optional Ed25519 signing identity loaded from `INFERENCE_GATE_IDENTITY_KEY_FILE`.
+    /// When set, health and owner-activity responses carrying a valid `x-noevia-gate-nonce`
+    /// header are signed with `x-noevia-gate-sig` and `x-noevia-gate-pubkey` (`noevia#4143`).
+    pub identity_key: Option<Arc<identity::IdentityKey>>,
     pub admission: Config,
     /// Largest request body read (bytes).
     pub max_body_bytes: usize,
@@ -198,6 +203,10 @@ impl std::fmt::Debug for GateConfig {
             .field("listen", &self.listen)
             .field("upstream", &self.upstream)
             .field("admin_token", &self.admin_token.as_ref().map(|_| "<set>"))
+            .field(
+                "identity_key",
+                &self.identity_key.as_ref().map(|k| k.pubkey_hex()),
+            )
             .field("admission", &self.admission)
             .field("max_body_bytes", &self.max_body_bytes)
             .field("max_buffered_bytes", &self.max_buffered_bytes)
@@ -213,6 +222,7 @@ impl GateConfig {
             upstream,
             admin_token: None,
             agent_status_file: None,
+            identity_key: None,
             admission: Config::default(),
             max_body_bytes: 64 * 1024 * 1024,
             max_buffered_bytes: 256 * 1024 * 1024,

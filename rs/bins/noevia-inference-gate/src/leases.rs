@@ -27,8 +27,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
     match (method, path.as_str()) {
         (Method::GET, "/gate/v1/health") => {
             let router_up = !gate.lock().sched.router_down();
-            respond::json(
-                200,
+            crate::identity::signed_json(
+                &gate,
+                request.headers(),
                 &serde_json::json!({ "ok": true, "router_up": router_up }),
             )
         }
