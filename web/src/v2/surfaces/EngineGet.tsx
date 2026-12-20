@@ -384,7 +384,7 @@ export function ModelSearch({ machine, fitOnly, progress, onQueued }: { machine:
       </p>
       {placeable && <PlacementPicker value={mode} onChange={chooseMode} />}
       <div aria-live="polite" className="flex flex-col gap-2 empty:hidden">
-        {searching && <p role="status" data-searching className="flex items-center gap-2 text-sm text-fg-subtle"><Loader2 className="size-4 animate-spin" aria-hidden />{t('ai.models.search.busy')}</p>}
+        {searching && <p role="status" data-searching className="flex items-center gap-2 text-sm text-fg-subtle"><Loader2 className="size-4 motion-safe:animate-spin" aria-hidden />{t('ai.models.search.busy')}</p>}
         {look.state === 'link' && <p className="text-sm text-fg-subtle">{t('ai.models.search.linkHint')}</p>}
         {look.state === 'failed' && (
           <div className="flex flex-wrap items-center gap-2">

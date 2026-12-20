@@ -213,7 +213,7 @@ function SpecialistRunView({ run }: { run: ReturnType<typeof useSpecialistRun> }
           </ul>
         )}
         {run.isActive && !run.text && !run.thinking && run.toolCalls.length === 0 && (
-          <p className="text-sm text-fg-subtle animate-pulse">{t('chat.waitingModel')}</p>
+          <p className="text-sm text-fg-subtle motion-safe:animate-pulse">{t('chat.waitingModel')}</p>
         )}
         {run.reconnecting && (
           <p role="status" className="text-xs text-fg-subtle">{t('spaces.asst.run.reconnecting')}</p>

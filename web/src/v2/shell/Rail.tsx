@@ -557,9 +557,36 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
   }, [restoredShown, restored]);
   const tags = framing ? tagTree(rows) : [];
 
+  // Track chat rows present on initial load so only newly inserted rows animate in (no scroll/keyboard flicker).
+  const seenChatIds = useRef<{ seeded: boolean; ids: Set<string> }>({ seeded: false, ids: new Set() });
+  const [newChatIds, setNewChatIds] = useState<ReadonlySet<string>>(() => new Set());
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    const tracker = seenChatIds.current;
+    if (!tracker.seeded) {
+      tracker.seeded = true;
+      for (const r of rows) tracker.ids.add(r.id);
+      return;
+    }
+    const added: string[] = [];
+    for (const r of rows) {
+      if (!tracker.ids.has(r.id)) {
+        tracker.ids.add(r.id);
+        added.push(r.id);
+      }
+    }
+    if (added.length > 0) {
+      setNewChatIds((prev) => {
+        const next = new Set(prev);
+        for (const id of added) next.add(id);
+        return next;
+      });
+    }
+  }, [loaded, rows]);
+
   const row = (c: ChatRow) => (
     <div key={c.id} data-chat-row={c.id} data-restored={restoredShown && restored === c.id ? '' : undefined}
-      className={cn(LIST_ROW, 'pr-1', restoredShown && restored === c.id && 'bg-selected text-fg')}>
+      className={cn(LIST_ROW, 'pr-1', restoredShown && restored === c.id && 'bg-selected text-fg', newChatIds.has(c.id) && 'nv-list-item')}>
       {renaming === c.id ? (
         <input
           autoFocus
@@ -1112,16 +1139,20 @@ export function Rail({
   surface, mode, collapsed, rail, onToggle, onSettings, agentNav, homeHref = '#/agents',
 }: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string }) {
   const t = useT();
+  const [railToggled, setRailToggled] = useState(false);
+  const handleToggle = () => { setRailToggled(true); onToggle(); };
   return (
     <nav
       aria-label={t('shell.nav.main')}
       data-rail-mode={mode}
-      className={cn('side print:hidden transition-width duration-sheet ease-snap', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
+      data-rail-collapsed={collapsed ? 'true' : 'false'}
+      data-rail-toggled={railToggled ? 'true' : undefined}
+      className={cn('side nv-rail-settle print:hidden', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
     >
       <div className="side-head">
         {!collapsed && <a href={homeHref} data-brand-home="" aria-label={t('shell.nav.homeLink')} className="brand"><NoeviaMark className="logo" />Noevia</a>}
         {!collapsed && <span className="sp" />}
-        <button type="button" className="icon-btn" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} aria-expanded={!collapsed} onClick={onToggle}>
+        <button type="button" className="icon-btn" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} aria-expanded={!collapsed} onClick={handleToggle}>
           {collapsed ? <PanelLeftOpen className="i" strokeWidth={1.6} /> : <PanelLeftClose className="i" strokeWidth={1.6} />}
         </button>
       </div>

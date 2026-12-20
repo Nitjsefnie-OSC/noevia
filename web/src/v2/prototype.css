@@ -113,8 +113,8 @@
 @media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } .suggest button:hover .i { color: var(--accent) } }
 /* A new chat: the mark's inner stone comes on once, like a machine waking. One short play; nothing loops. */
 @media (prefers-reduced-motion: no-preference) {
-  .chat-home .greet[data-wake] .logo circle { transform-box: fill-box; transform-origin: center; animation: mark-wake var(--dur-wake) var(--ease-out) both }
-  @keyframes mark-wake { from { opacity: 0; transform: scale(.4) } 60% { opacity: 1; transform: scale(1.18) } to { opacity: 1; transform: scale(1) } }
+  .chat-home .greet[data-wake] .logo circle { transform-box: fill-box; transform-origin: center; animation: mark-wake var(--dur-md) var(--ease-emphasized) backwards }
+  @keyframes mark-wake { from { opacity: 0; transform: scale(0.88) } to { opacity: 1; transform: scale(1) } }
 }
 .thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }
 .msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }

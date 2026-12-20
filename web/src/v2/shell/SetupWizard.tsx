@@ -142,7 +142,7 @@ export function SetupWizard({ mode, initialUser, publicOrigin, onFinished, onSig
     try { await onSignOut(); } catch { setError(t('setup.signOutFailed')); setFinishing(false); }
   };
 
-  if (resolving) return <Frame><div role="status" className="flex items-center gap-2 text-sm text-fg-muted"><NoeviaMark className="size-6 animate-pulse text-fg" />{t('setup.opening')}</div></Frame>;
+  if (resolving) return <Frame><div role="status" className="flex items-center gap-2 text-sm text-fg-muted"><NoeviaMark className="size-6 text-fg motion-safe:nv-mark-pulse" />{t('setup.opening')}</div></Frame>;
 
   const back = created && steps.indexOf(step) > (mode === 'fresh' ? steps.indexOf('provider') : 0) ? steps[steps.indexOf(step) - 1] : null;
   const member = mode === 'invited';

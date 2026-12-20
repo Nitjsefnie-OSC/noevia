@@ -142,7 +142,7 @@ export function ModelLibrary({ view }: { view: LibraryView }) {
           </select>
         </label>
         <Button type="button" size="sm" variant="outline" data-library-refresh onClick={view.refresh} disabled={view.refreshing}>
-          <RefreshCw aria-hidden className={cn('size-3.5', view.refreshing && 'animate-spin motion-reduce:animate-none')} />
+          <RefreshCw aria-hidden className={cn('size-3.5', view.refreshing && 'motion-safe:animate-spin')} />
           {view.refreshing ? t('ai.library.refreshing') : t('ai.library.refresh')}
         </Button>
       </div>

@@ -521,10 +521,19 @@
   .nv-drawer,
   .nv-toast,
   .nv-overlay,
-  .nv-caret {
+  .nv-caret,
+  .nv-collapsible-content,
+  .nv-list-item,
+  .nv-shimmer,
+  .nv-shimmer-bar,
+  .nv-mark-pulse,
+  .nv-rail-settle :is(.side-head, .side-top, .side-scroll, .side-foot) {
     animation: none !important;
     transform: none !important;
   }
+  .nv-shimmer { opacity: 0.85 !important; }
+  .nv-shimmer-bar { width: 100% !important; translate: none !important; opacity: 0.55 !important; }
+  .nv-mark-pulse { opacity: 1 !important; }
   .nv-caret,
   .nv-streaming-prose .markdown-preview > p:last-child::after,
   .nv-streaming-prose .markdown-preview > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol)))::after,
@@ -558,10 +567,17 @@
   transition-duration: 0ms !important;
   transition-delay: 0ms !important;
 }
-:root[data-motion="reduce"] :is(.nv-press:active, .nv-msg-in, .nv-route-in, .nv-tab-in, .nv-dialog, .nv-popover, .nv-dropdown, .nv-select, .nv-tooltip, .nv-sheet-left, .nv-sheet-right, .nv-drawer, .nv-toast, .nv-overlay, .nv-caret) {
+:root[data-motion="reduce"] :is(.nv-press:active, .nv-msg-in, .nv-route-in, .nv-tab-in, .nv-dialog, .nv-popover, .nv-dropdown, .nv-select, .nv-tooltip, .nv-sheet-left, .nv-sheet-right, .nv-drawer, .nv-toast, .nv-overlay, .nv-caret, .nv-collapsible-content, .nv-list-item, .nv-shimmer, .nv-shimmer-bar, .nv-mark-pulse) {
   animation: none !important;
   transform: none !important;
 }
+:root[data-motion="reduce"] .nv-rail-settle :is(.side-head, .side-top, .side-scroll, .side-foot) {
+  animation: none !important;
+  transform: none !important;
+}
+:root[data-motion="reduce"] .nv-shimmer { opacity: 0.85 !important; }
+:root[data-motion="reduce"] .nv-shimmer-bar { width: 100% !important; translate: none !important; opacity: 0.55 !important; }
+:root[data-motion="reduce"] .nv-mark-pulse { opacity: 1 !important; }
 :root[data-motion="reduce"] :is(
   .nv-caret,
   .nv-streaming-prose .markdown-preview > p:last-child::after,
@@ -698,7 +714,6 @@
 @utility duration-fast { transition-duration: var(--dur-fast); animation-duration: var(--dur-fast); --tw-animation-duration: var(--dur-fast); }
 @utility duration-base { transition-duration: var(--dur-base); animation-duration: var(--dur-base); --tw-animation-duration: var(--dur-base); }
 @utility duration-sheet { transition-duration: var(--dur-sheet); animation-duration: var(--dur-sheet); --tw-animation-duration: var(--dur-sheet); }
-@utility transition-width { transition-property: width; transition-timing-function: var(--ease-snap); }
 @utility z-sticky { z-index: var(--z-sticky); }
 @utility z-overlay { z-index: var(--z-overlay); }
 @utility z-toast { z-index: var(--z-toast); }
@@ -1713,6 +1728,39 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   50% { opacity: 0.15; }
 }
 
+@keyframes nv-collapsible-in {
+  from { opacity: 0; translate: 0 -4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes nv-collapsible-out {
+  from { opacity: 1; translate: 0 0; }
+  to { opacity: 0; translate: 0 -2px; }
+}
+
+@keyframes nv-list-in {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes nv-shimmer {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes nv-shimmer-bar {
+  from { translate: -100% 0; }
+  to { translate: 250% 0; }
+}
+
+@keyframes nv-rail-settle-collapsed {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
+}
+@keyframes nv-rail-settle-expanded {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
+}
+
 .nv-overlay[data-state="open"] {
   animation: nv-fade-in var(--dur-sm) var(--ease-standard) both;
 }
@@ -1759,13 +1807,13 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 
 .nv-sheet-left[data-state="open"] {
-  animation: nv-sheet-left-in var(--dur-md) var(--ease-spring) both;
+  animation: nv-sheet-left-in var(--dur-md) var(--ease-spring) backwards;
 }
 .nv-sheet-left[data-state="closed"] {
   animation: nv-sheet-left-out var(--dur-exit-lg) var(--ease-exit) both;
 }
 .nv-sheet-right[data-state="open"] {
-  animation: nv-sheet-right-in var(--dur-md) var(--ease-spring) both;
+  animation: nv-sheet-right-in var(--dur-md) var(--ease-spring) backwards;
 }
 .nv-sheet-right[data-state="closed"] {
   animation: nv-sheet-right-out var(--dur-exit-lg) var(--ease-exit) both;
@@ -1800,6 +1848,38 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   animation: nv-tab-in var(--dur-sm) var(--ease-standard) backwards;
 }
 
+.nv-collapsible-content[data-state="open"] {
+  animation: nv-collapsible-in var(--dur-sm) var(--ease-emphasized) backwards;
+}
+.nv-collapsible-content[data-state="closed"] {
+  animation: nv-collapsible-out var(--dur-exit-xs) var(--ease-exit) both;
+}
+
+.nv-list-item {
+  animation: nv-list-in var(--dur-sm) var(--ease-emphasized) backwards;
+  animation-delay: calc(var(--nv-stagger, 0) * 18ms);
+}
+
+.nv-shimmer {
+  background-color: var(--selected);
+  animation: nv-shimmer 1.4s var(--ease-in-out) infinite;
+}
+
+.nv-shimmer-bar {
+  animation: nv-shimmer-bar 1.35s var(--ease-in-out) infinite;
+}
+
+.nv-mark-pulse {
+  animation: nv-shimmer 1.4s var(--ease-in-out) infinite;
+}
+
+.nv-rail-settle[data-rail-toggled="true"][data-rail-collapsed="true"] :is(.side-head, .side-top, .side-scroll, .side-foot) {
+  animation: nv-rail-settle-collapsed var(--dur-xs) var(--ease-standard) backwards;
+}
+.nv-rail-settle[data-rail-toggled="true"][data-rail-collapsed="false"] :is(.side-head, .side-top, .side-scroll, .side-foot) {
+  animation: nv-rail-settle-expanded var(--dur-xs) var(--ease-standard) backwards;
+}
+
 .nv-press {
   transition-property: color, background-color, opacity, transform;
   transition-duration: var(--dur-xs);
@@ -1831,8 +1911,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 
 /* Clean global reduced-motion guards for utility animations (spin/pulse). */
 @media (prefers-reduced-motion: reduce) {
-  .animate-pulse, .animate-spin, .animate-engine-flow { animation: none !important; }
+  .animate-pulse, .animate-spin, .animate-engine-flow, .nv-shimmer, .nv-shimmer-bar, .nv-mark-pulse { animation: none !important; }
 }
-:root[data-motion="reduce"] :is(.animate-pulse, .animate-spin, .animate-engine-flow) {
+:root[data-motion="reduce"] :is(.animate-pulse, .animate-spin, .animate-engine-flow, .nv-shimmer, .nv-shimmer-bar, .nv-mark-pulse) {
   animation: none !important;
 }

@@ -315,7 +315,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="min-w-0 text-sm text-fg-muted">{t('settings.prov.hint')}</p>
         <Button size="sm" variant="ghost" disabled={checking} onClick={() => void recheck()} aria-label={t('settings.prov.recheck')}>
-          <RefreshCw strokeWidth={1.75} className={cn(checking && 'animate-spin')} /> {t('settings.prov.recheck')}
+          <RefreshCw strokeWidth={1.75} className={cn(checking && 'motion-safe:animate-spin')} /> {t('settings.prov.recheck')}
         </Button>
       </div>
       {(cli.error || rowsFailed || machinesFailed) && <p role="status" data-pm-load-failed="" className="text-sm text-warning">{t('settings.prov.loadFailed')}</p>}

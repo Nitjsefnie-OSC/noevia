@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { staggerStyle } from '../lib/motion';
 import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -124,12 +125,14 @@ const STATUS_TONE: Record<TaskRingKind, string> = {
 
 function TaskRow({
   item,
+  index = 0,
   busy,
   onOpen,
   onCancel,
   onArchiveRun,
 }: {
   item: TasksPanelItem;
+  index?: number;
   busy: boolean;
   onOpen: (item: TasksPanelItem) => void;
   onCancel: (item: TasksPanelItem) => void;
@@ -159,7 +162,7 @@ function TaskRow({
   const channelLabel = item.channel && item.channel !== 'brief' && item.channel !== 'general' ? item.channel : '';
 
   return (
-    <li data-tasks-panel-row={item.id} data-task-ring={item.ring} className="group flex flex-col gap-1.5 py-1.5">
+    <li data-tasks-panel-row={item.id} data-task-ring={item.ring} style={staggerStyle(index)} className="nv-list-item group flex flex-col gap-1.5 py-1.5">
       <div className="flex items-start gap-2.5">
         <button
           type="button"
@@ -732,7 +735,7 @@ export function TasksPanel({
               >
                 <span>{t('agents.tasksPanel.groupImportant')}</span>
                 <span className="text-fg-subtle tabular-nums">· {groups.important.length}</span>
-                <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-fast', importantOpen && 'rotate-90')} aria-hidden />
+                <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-sm ease-standard motion-reduce:transition-none', importantOpen && 'rotate-90')} aria-hidden />
               </button>
             </CollapsibleTrigger>
             <CollapsibleContent>
@@ -742,10 +745,11 @@ export function TasksPanel({
                 </p>
               ) : (
                 <ul aria-label={t('agents.tasksPanel.groupImportant')} className="mt-1 flex flex-col divide-y divide-border/50">
-                  {groups.important.map((item) => (
+                  {groups.important.map((item, idx) => (
                     <TaskRow
                       key={item.id}
                       item={item}
+                      index={idx}
                       busy={rowBusy === item.id}
                       onOpen={handleOpenItem}
                       onCancel={(it) => void handleCancelItem(it)}
@@ -767,15 +771,16 @@ export function TasksPanel({
                 >
                   <span>{t('agents.tasksPanel.groupResolved')}</span>
                   <span className="text-fg-subtle tabular-nums">· {groups.resolved.length}</span>
-                  <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-fast', resolvedOpen && 'rotate-90')} aria-hidden />
+                  <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-sm ease-standard motion-reduce:transition-none', resolvedOpen && 'rotate-90')} aria-hidden />
                 </button>
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <ul aria-label={t('agents.tasksPanel.groupResolved')} className="mt-1 flex flex-col divide-y divide-border/50">
-                  {groups.resolved.map((item) => (
+                  {groups.resolved.map((item, idx) => (
                     <TaskRow
                       key={item.id}
                       item={item}
+                      index={idx}
                       busy={rowBusy === item.id}
                       onOpen={handleOpenItem}
                       onCancel={(it) => void handleCancelItem(it)}
@@ -797,15 +802,16 @@ export function TasksPanel({
                 >
                   <span>{t('agents.tasksPanel.groupArchived')}</span>
                   <span className="text-fg-subtle tabular-nums">· {groups.archived.length}</span>
-                  <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-fast', archivedOpen && 'rotate-90')} aria-hidden />
+                  <ChevronRight className={cn('size-3.5 text-fg-subtle transition-transform duration-sm ease-standard motion-reduce:transition-none', archivedOpen && 'rotate-90')} aria-hidden />
                 </button>
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <ul aria-label={t('agents.tasksPanel.groupArchived')} className="mt-1 flex flex-col divide-y divide-border/50">
-                  {groups.archived.map((item) => (
+                  {groups.archived.map((item, idx) => (
                     <TaskRow
                       key={item.id}
                       item={item}
+                      index={idx}
                       busy={rowBusy === item.id}
                       onOpen={handleOpenItem}
                       onCancel={(it) => void handleCancelItem(it)}
@@ -862,11 +868,11 @@ export function TasksPanel({
           )}
           {schedulesAvailable && filteredSchedules.length > 0 && (
             <ul aria-label={t('agents.tasksPanel.tabScheduled')} className="flex flex-col divide-y divide-border/50">
-              {filteredSchedules.map((s) => {
+              {filteredSchedules.map((s, idx) => {
                 const nextWhen = formatScheduleNext(s);
                 const isBusy = scheduleRowBusy === s.id;
                 return (
-                  <li key={s.id} data-schedule-row={s.id} className="flex items-start gap-2.5 py-2">
+                  <li key={s.id} data-schedule-row={s.id} style={staggerStyle(idx)} className="nv-list-item flex items-start gap-2.5 py-2">
                     <Clock className={cn('mt-0.5 size-4 shrink-0', s.enabled ? 'text-success' : 'text-fg-subtle')} aria-hidden />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-medium text-fg">{s.title}</p>

@@ -458,7 +458,7 @@ export function AiSurface({ embedded = false, sub: heldSub }: { embedded?: boole
                 aria-label={t('ai.providers.refresh')}
                 onClick={() => void refreshStatus()}
               >
-                <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
+                <RefreshCw className={cn('size-3.5', refreshing && 'motion-safe:animate-spin')} />
               </Button>
               {isAdmin && !discoverHidden && (
                 <Button
@@ -470,7 +470,7 @@ export function AiSurface({ embedded = false, sub: heldSub }: { embedded?: boole
                   data-discover-btn
                   onClick={() => void handleDiscover()}
                 >
-                  <Radar className={cn('size-3.5', discovering && 'animate-spin')} />
+                  <Radar className={cn('size-3.5', discovering && 'motion-safe:animate-spin')} />
                   <span>{t(discovering ? 'ai.providers.discover.busy' : 'ai.providers.discover.button')}</span>
                 </Button>
               )}

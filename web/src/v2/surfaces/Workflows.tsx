@@ -199,7 +199,7 @@ export function WorkflowsSurface() {
             disabled={refreshing}
             data-workflows-refresh
           >
-            <RefreshCw className={cn('i', refreshing && 'animate-spin')} strokeWidth={1.6} aria-hidden="true" />
+            <RefreshCw className={cn('i', refreshing && 'motion-safe:animate-spin')} strokeWidth={1.6} aria-hidden="true" />
             <span>{t('agents.workflows.refresh')}</span>
           </button>
           {state === 'ready' && (

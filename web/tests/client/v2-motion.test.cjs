@@ -78,7 +78,7 @@ test('reduced-motion rules disable all nv-* animations, caret, press scale, and 
   for (const selector of ['@media (prefers-reduced-motion: reduce)', ':root[data-motion="reduce"]']) {
     const idx = css.indexOf(selector);
     assert.ok(idx !== -1, `missing ${selector}`);
-    const slice = css.slice(idx, idx + 1600);
+    const slice = css.slice(idx, idx + 2400);
     assert.match(slice, /--dur-fast:\s*0ms/);
     assert.match(slice, /--dur-md:\s*0ms/);
     assert.match(slice, /animation-delay:\s*0ms !important/);
@@ -88,7 +88,7 @@ test('reduced-motion rules disable all nv-* animations, caret, press scale, and 
     assert.match(slice, /display:\s*none !important/);
   }
 
-  assert.match(css, /\.animate-pulse,\s*\.animate-spin,\s*\.animate-engine-flow\s*\{\s*animation:\s*none !important;/);
+  assert.match(css, /\.animate-pulse,\s*\.animate-spin,\s*\.animate-engine-flow,\s*\.nv-shimmer,\s*\.nv-shimmer-bar,\s*\.nv-mark-pulse\s*\{\s*animation:\s*none !important;/);
 });
 
 test('popover, dropdown, select, tooltip bind Radix trigger transform-origin', () => {
@@ -315,9 +315,137 @@ test('T2 LOW #7: enter/open animations on dialogs, routes, tabs, popovers, toast
   }
 });
 
-test('T2 LOW #8: Chat.tsx updates arrivedIds inside useEffect without mutating refs during render', () => {
+test('T2 LOW #8 (PR 2): Chat.tsx updates arrivedIds inside useLayoutEffect without mutating refs during render', () => {
   const chat = read('surfaces/Chat.tsx');
   assert.doesNotMatch(chat, /arrivedState\.current/);
   assert.match(chat, /const \[arrivedIds, setArrivedIds\] = useState<ReadonlySet<string>>/);
-  assert.match(chat, /useEffect\(\(\) => \{[\s\S]*?arrivedTracker\.current[\s\S]*?\}, \[chatId, chat\.loading, messages\]\);/);
+  assert.match(chat, /useLayoutEffect\(\(\) => \{[\s\S]*?arrivedTracker\.current[\s\S]*?\}, \[chatId, chat\.loading, messages\]\);/);
+});
+
+test('PR 2: progress, ContextMeter, and Rail eliminate transition-width and use GPU scaleX / compositor settle', async () => {
+  const css = read('tokens.css');
+  assert.doesNotMatch(css, /@utility transition-width/);
+
+  const progress = read('components/ui/progress.tsx');
+  assert.doesNotMatch(progress, /transition-width/);
+  assert.match(progress, /origin-left/);
+  assert.match(progress, /transition-transform/);
+  assert.match(progress, /scaleX\(/);
+
+  const meter = read('components/ContextMeter.tsx');
+  assert.doesNotMatch(meter, /transition-width/);
+  assert.match(meter, /origin-left/);
+  assert.match(meter, /transition-transform/);
+  assert.match(meter, /scaleX\(/);
+
+  const rail = read('shell/Rail.tsx');
+  assert.doesNotMatch(rail, /transition-width/);
+  assert.match(rail, /nv-rail-settle/);
+  assert.match(rail, /data-rail-collapsed/);
+  assert.match(rail, /data-rail-toggled/);
+
+  // Verify Progress renders clamped scaleX transform inline
+  await withDom(server, { hash: '#/chat' }, async (d) => {
+    const mod = await d.ssr('/src/v2/components/ui/progress.tsx');
+    await d.mount(d.React.createElement(mod.Progress, { value: 42, 'aria-label': 'Test progress' }));
+    const ind = d.q('[data-slot="progress-indicator"]');
+    assert.ok(ind, 'progress indicator mounted');
+    assert.equal(ind.style.transform, 'scaleX(0.42)');
+    assert.equal(ind.style.width, '', 'indicator must not animate layout width');
+
+    await d.mount(d.React.createElement(mod.Progress, { value: 150, 'aria-label': 'Clamped' }));
+    assert.equal(d.q('[data-slot="progress-indicator"]').style.transform, 'scaleX(1)');
+  });
+});
+
+test('PR 2: collapsible disclosures animate with nv-collapsible-content, synced chevrons, and reduced-motion disablement', () => {
+  const css = read('tokens.css');
+  assert.match(css, /\.nv-collapsible-content\[data-state="open"\]\s*\{[^}]*nv-collapsible-in[^}]*backwards;/);
+  assert.match(css, /\.nv-collapsible-content\[data-state="closed"\]\s*\{[^}]*nv-collapsible-out[^}]*var\(--dur-exit-xs\)/);
+
+  const coll = read('components/ui/collapsible.tsx');
+  assert.match(coll, /nv-collapsible-content/);
+  assert.match(coll, /data-slot="collapsible-content"/);
+
+  for (const rel of ['surfaces/Chat.tsx', 'surfaces/Agents.tsx', 'surfaces/ProjectSkills.tsx', 'surfaces/TasksPanel.tsx']) {
+    const src = read(rel);
+    assert.match(src, /transition-transform duration-sm ease-standard motion-reduce:transition-none/, `${rel} should sync collapsible chevron transition`);
+  }
+
+  for (const selector of ['@media (prefers-reduced-motion: reduce)', ':root[data-motion="reduce"]']) {
+    const idx = css.indexOf(selector);
+    assert.ok(idx !== -1);
+    const slice = css.slice(idx, idx + 2200);
+    assert.match(slice, /\.nv-collapsible-content/);
+    assert.match(slice, /\.nv-list-item/);
+    assert.match(slice, /\.nv-shimmer/);
+    assert.match(slice, /\.nv-shimmer-bar/);
+    assert.match(slice, /\.nv-mark-pulse/);
+    assert.match(slice, /\.nv-rail-settle/);
+  }
+});
+
+test('PR 2: list choreography uses bounded stagger and shared nv-list-item without stuck opacity', async () => {
+  const css = read('tokens.css');
+  assert.match(css, /\.nv-list-item\s*\{[^}]*nv-list-in[^}]*backwards;/);
+  assert.match(css, /animation-delay:\s*calc\(var\(--nv-stagger,\s*0\)\s*\*\s*18ms\);/);
+
+  for (const rel of ['surfaces/Chat.tsx', 'components/QueueStrip.tsx', 'surfaces/TasksPanel.tsx', 'components/DownloadsTray.tsx', 'shell/Rail.tsx']) {
+    assert.match(read(rel), /nv-list-item/, `${rel} should use nv-list-item`);
+  }
+
+  await withDom(server, { hash: '#/chat' }, async (d) => {
+    const motion = await d.ssr('/src/v2/lib/motion.ts');
+    assert.equal(motion.MOTION_CLASSES.collapsible, 'nv-collapsible-content');
+    assert.equal(motion.MOTION_CLASSES.listItem, 'nv-list-item');
+    assert.equal(motion.MOTION_CLASSES.shimmer, 'nv-shimmer');
+    assert.equal(motion.MOTION_CLASSES.shimmerBar, 'nv-shimmer-bar');
+    assert.equal(motion.MOTION_CLASSES.markPulse, 'nv-mark-pulse');
+    assert.equal(motion.MOTION_CLASSES.railSettle, 'nv-rail-settle');
+    assert.equal(motion.staggerStyle(0), undefined);
+    assert.deepEqual(motion.staggerStyle(2), { '--nv-stagger': 2 });
+    assert.deepEqual(motion.staggerStyle(99), { '--nv-stagger': 4 });
+  });
+});
+
+test('PR 2: unified loading shimmers and explicit motion-safe guards on all animate-spin/pulse usages', () => {
+  const css = read('tokens.css');
+  assert.match(css, /\.nv-shimmer\s*\{[^}]*animation:\s*nv-shimmer/);
+  assert.match(css, /\.nv-shimmer-bar\s*\{[^}]*animation:\s*nv-shimmer-bar/);
+  assert.match(css, /\.nv-mark-pulse\s*\{[^}]*animation:\s*nv-shimmer/);
+
+  assert.match(read('surfaces/Chat.tsx'), /data-chat-loading[\s\S]*?nv-shimmer/);
+  assert.match(read('shell/StartupMark.tsx'), /motion-safe:nv-mark-pulse/);
+  assert.match(read('shell/SetupWizard.tsx'), /motion-safe:nv-mark-pulse/);
+  assert.match(read('shell/DeviceApprovalPage.tsx'), /motion-safe:nv-mark-pulse/);
+  assert.match(read('components/DownloadsTray.tsx'), /nv-shimmer-bar/);
+
+  // Every animate-spin / animate-pulse class in web/src/v2 must be prefixed with motion-safe:
+  const bare = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(tsx?|jsx?)$/.test(entry.name)) {
+        const src = fs.readFileSync(full, 'utf8');
+        for (const m of src.matchAll(/(?<!motion-safe:)\banimate-(?:spin|pulse|bounce|ping)\b/g)) {
+          const line = src.slice(0, m.index).split('\n').length;
+          bare.push(`${path.relative(V2, full)}:${line} (${m[0]})`);
+        }
+      }
+    }
+  }
+  walk(V2);
+  assert.deepEqual(bare, [], `found unguarded animate-* utilities: ${bare.join(', ')}`);
+});
+
+test('PR 2: mark-wake removes overshoot and nv-sheet open rules use backwards fill-mode', () => {
+  const proto = read('prototype.css');
+  assert.doesNotMatch(proto, /scale\(1\.18\)/);
+  assert.match(proto, /animation:\s*mark-wake var\(--dur-md\) var\(--ease-emphasized\) backwards/);
+  assert.match(proto, /@keyframes mark-wake\s*\{\s*from\s*\{\s*opacity:\s*0;\s*transform:\s*scale\(0\.88\)\s*\}\s*to\s*\{\s*opacity:\s*1;\s*transform:\s*scale\(1\)\s*\}\s*\}/);
+
+  const css = read('tokens.css');
+  assert.match(css, /\.nv-sheet-left\[data-state="open"\]\s*\{[^}]*backwards;/);
+  assert.match(css, /\.nv-sheet-right\[data-state="open"\]\s*\{[^}]*backwards;/);
 });
