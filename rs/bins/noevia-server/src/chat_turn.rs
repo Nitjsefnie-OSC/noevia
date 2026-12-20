@@ -328,11 +328,25 @@ async fn turn(
     // Per-chat model choice (`perChatModel`, chat_model.rs): a turn's `routing` / `model` are checked
     // here, before any path answers, so an invalid one is a 400 whoever would have prepared the turn.
     // Off, the fields are not read at all.
-    if target == TURN_PATH && app.config.per_chat_model {
-        if let Err(chat_model::Invalid) = chat_model::from_bytes(&bytes) {
-            return chat_model::invalid_response();
+    let initial_model = if target == TURN_PATH && app.config.per_chat_model {
+        match chat_model::from_bytes(&bytes) {
+            Ok(chat_model::Choice::Manual(m)) => Some(m),
+            Ok(_) => None,
+            Err(chat_model::Invalid) => return chat_model::invalid_response(),
         }
-    }
+    } else {
+        None
+    };
+    let turn_lane = if target == chat_edge::COWORK_PATH {
+        crate::turn_log::TurnLane::Cowork
+    } else {
+        crate::turn_log::TurnLane::Chat
+    };
+    let turn_guard = app.turn_log.start(
+        turn_lane,
+        crate::turn_log::PromptBucket::from_request_bytes(bytes.len()),
+        initial_model,
+    );
     // Track R7 leftover (council p1, noevia#2671): with core saying the front owns Code, the Cowork
     // start is the front's own Code service's (code_routes.rs `cowork`); otherwise it goes to Core,
     // which refuses it (409) since it runs no Code tasks.
@@ -362,6 +376,7 @@ async fn turn(
                             .is_ok_and(|meta| meta.is_dir())
                     };
                     let Some(exists) = chat_admission::until_lost(&lease, checking).await else {
+                        turn_guard.finish(crate::turn_log::TurnOutcome::Error);
                         return chat_admission::lost_answer(chat_admission::Gate::Chat);
                     };
                     !exists
@@ -379,9 +394,11 @@ async fn turn(
                     authn.account_role == server_auth::Role::Admin,
                 );
                 let Some(ensured) = chat_admission::until_lost(&lease, ensuring).await else {
+                    turn_guard.finish(crate::turn_log::TurnOutcome::Error);
                     return chat_admission::lost_answer(chat_admission::Gate::Chat);
                 };
                 if let Err(answer) = ensured {
+                    turn_guard.finish(crate::turn_log::TurnOutcome::from_status(answer.status()));
                     return *answer;
                 }
             }
@@ -389,6 +406,7 @@ async fn turn(
     }
     if front_cowork(target, harness) {
         if let Some(answer) = crate::code_routes::cowork(app, &authn, &bytes).await {
+            turn_guard.finish(crate::turn_log::TurnOutcome::from_status(answer.status()));
             lease.release().await;
             return answer;
         }
@@ -428,9 +446,11 @@ async fn turn(
         );
         let preparing = crate::chat_detach::unless_stopped(detach.as_ref(), preparing);
         let Some(outcome) = chat_admission::until_lost(&lease, preparing).await else {
+            turn_guard.finish(crate::turn_log::TurnOutcome::Error);
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
         };
         let Some(outcome) = outcome else {
+            turn_guard.finish(crate::turn_log::TurnOutcome::Cancelled);
             return stopped();
         };
         // noevia-rs#681: one secret-free line per turn, the live proof of native vs deferred.
@@ -448,7 +468,11 @@ async fn turn(
                 let res = not_kept(res, asked, detach.as_ref());
                 let Some((stream, signals)) = chat_admission::until_lost(
                     &lease,
-                    chat_wire::stream_with_signals(res, detach.is_none()),
+                    chat_wire::stream_with_signals_and_turn_log(
+                        res,
+                        detach.is_none(),
+                        Some(turn_guard),
+                    ),
                 )
                 .await
                 else {
@@ -466,6 +490,7 @@ async fn turn(
                     signals.errored,
                 )
             } else {
+                turn_guard.finish(crate::turn_log::TurnOutcome::from_status(res.status()));
                 chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
             };
         }
@@ -483,11 +508,13 @@ async fn turn(
     if app.config.front_only {
         // sbstndalton/noevia#3310: do not burn the user's chat allowance when the turn 502s.
         chat_edge::refund(app, &authn.user.id, charged.window);
+        turn_guard.finish(crate::turn_log::TurnOutcome::Error);
         return unavailable();
     }
     if target == TURN_PATH {
         if let Some(held) = crate::chat_prepare_native::held_pick(app, &authn.user.id, &bytes).await
         {
+            turn_guard.finish(crate::turn_log::TurnOutcome::Error);
             lease.release().await;
             return chat_model::held_response(held);
         }
@@ -500,6 +527,7 @@ async fn turn(
     ) else {
         // sbstndalton/noevia#3310: do not burn the user's chat allowance when the relay cannot run.
         chat_edge::refund(app, &authn.user.id, charged.window);
+        turn_guard.finish(crate::turn_log::TurnOutcome::Error);
         return unavailable();
     };
     // Track R8 P7a: the request body again (shared, not copied), for the native preparation in
@@ -546,6 +574,7 @@ async fn turn(
             );
             if m.chip_off() {
                 m.end();
+                turn_guard.finish(crate::turn_log::TurnOutcome::Error);
                 return crate::web_chip_turns::unenforceable();
             }
             Some(m)
@@ -614,12 +643,15 @@ async fn turn(
     };
     let relaying = crate::chat_detach::unless_stopped(detach.as_ref(), relaying);
     let Some(res) = chat_admission::until_lost(&lease, relaying).await else {
+        turn_guard.finish(crate::turn_log::TurnOutcome::Error);
         return chat_admission::lost_answer(chat_admission::Gate::Chat);
     };
     let Some(res) = res else {
+        turn_guard.finish(crate::turn_log::TurnOutcome::Cancelled);
         return stopped();
     };
     let Some(res) = res else {
+        turn_guard.finish(crate::turn_log::TurnOutcome::Error);
         return unavailable();
     };
     let res = crate::web_chip_turns::hold(res, web_off, relayed);
@@ -635,7 +667,7 @@ async fn turn(
         let close_on_error = detach.is_none();
         let first = crate::chat_detach::unless_stopped(
             detach.as_ref(),
-            chat_wire::stream_with_signals(res, close_on_error),
+            chat_wire::stream_with_signals_and_turn_log(res, close_on_error, Some(turn_guard)),
         );
         let Some(first) = chat_admission::until_lost(&lease, first).await else {
             return chat_admission::lost_answer(chat_admission::Gate::Chat);
@@ -657,8 +689,10 @@ async fn turn(
             errored,
         )
     } else if chat_wire::is_event_stream(res.headers()) {
+        turn_guard.finish(crate::turn_log::TurnOutcome::Error);
         unavailable()
     } else {
+        turn_guard.finish(crate::turn_log::TurnOutcome::from_status(res.status()));
         chat_admission::hold_until_end(res, lease, chat_admission::OnLoss::Abort)
     }
 }

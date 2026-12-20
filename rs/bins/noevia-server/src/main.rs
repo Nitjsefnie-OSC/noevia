@@ -720,6 +720,7 @@ async fn server_main(
             return ExitCode::from(1);
         }
     };
+    let turn_log = std::sync::Arc::clone(&app.turn_log);
     let server = serve::serve(listener, app, serve::Limits::default(), async move {
         let mut rx = stop_rx;
         let _ = rx.wait_for(|s| *s).await;
@@ -747,6 +748,7 @@ async fn server_main(
         _ = drained => ExitCode::SUCCESS,
     };
     let _ = worker_stop.send(true);
+    let _ = turn_log.flush_timeout(Duration::from_secs(1));
     if let Some(mut watch) = budget_watch {
         if tokio::time::timeout(Duration::from_secs(2), &mut watch)
             .await

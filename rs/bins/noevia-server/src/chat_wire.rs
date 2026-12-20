@@ -158,6 +158,16 @@ pub async fn stream_with_signals(
     res: Response<Body>,
     close_on_error: bool,
 ) -> (Response<Body>, WireSignals) {
+    stream_with_signals_and_turn_log(res, close_on_error, None).await
+}
+
+/// [`stream_with_signals`], recording TTFT, model id, prompt bucket, and outcome to `turn_guard`
+/// when provided (`sbstndalton/noevia#3226`).
+pub async fn stream_with_signals_and_turn_log(
+    res: Response<Body>,
+    close_on_error: bool,
+    turn_guard: Option<crate::turn_log::TurnGuard>,
+) -> (Response<Body>, WireSignals) {
     let (mut parts, body) = res.into_parts();
     for name in [
         header::CONTENT_TYPE,
@@ -170,6 +180,7 @@ pub async fn stream_with_signals(
         parts.headers.insert(name, HeaderValue::from_static(value));
     }
     let mut wire = EventWire::with_mode(body, Arc::clone(&BUDGET), HEARTBEAT, close_on_error);
+    wire.turn_guard = turn_guard;
     std::future::poll_fn(|cx| wire.fill(cx)).await;
     if wire.complete {
         wire.completed
@@ -1027,6 +1038,8 @@ pub struct EventWire {
     error_queued: bool,
     /// #3627: set when the last chunk of the terminal `error` frame has been yielded by `poll_frame`.
     errored: Arc<std::sync::atomic::AtomicBool>,
+    /// Optional durable turn-metrics guard (`sbstndalton/noevia#3226`).
+    turn_guard: Option<crate::turn_log::TurnGuard>,
     /// The event streaming through, checked as it goes.
     json: Json,
     done: bool,
@@ -1058,7 +1071,7 @@ struct Markup {
 }
 
 /// An event's `type`, read from the start of its line (`{"type":"…"`, as every turn writes it).
-fn event_type(line: &[u8]) -> Option<&str> {
+pub(crate) fn event_type(line: &[u8]) -> Option<&str> {
     let rest = line.strip_prefix(b"{\"type\":\"")?;
     let end = rest.iter().position(|b| *b == b'"')?;
     std::str::from_utf8(rest.get(..end)?).ok()
@@ -1232,6 +1245,7 @@ impl EventWire {
             close_on_error,
             error_queued: false,
             errored: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            turn_guard: None,
             json: Json::new(Reservation {
                 budget: Arc::clone(&budget),
                 bytes: 0,
@@ -1262,11 +1276,18 @@ impl EventWire {
 
     /// The stream ends here with [`FAILED_FRAME`] (unless an event's start is already out, or the
     /// turn is already complete: no failure event follows `done`, #2494); Core's socket closes.
+    fn finish_turn(&mut self, outcome: crate::turn_log::TurnOutcome) {
+        if let Some(guard) = self.turn_guard.take() {
+            guard.finish(outcome);
+        }
+    }
+
     fn fail(&mut self) {
         drop(self.held.take());
         if (!self.overflow || self.quiet) && !self.complete {
             self.send(Bytes::from_static(FAILED_FRAME.as_bytes()));
         }
+        self.finish_turn(crate::turn_log::TurnOutcome::Error);
         self.end();
     }
 
@@ -1278,6 +1299,21 @@ impl EventWire {
     fn note_completion(&mut self, completion: Option<Completion>) {
         if let Some(c) = completion {
             self.complete = true;
+            let outcome = match c {
+                Completion::Done => crate::turn_log::TurnOutcome::Ok,
+                Completion::Error => {
+                    if self
+                        .turn_guard
+                        .as_ref()
+                        .is_some_and(crate::turn_log::TurnGuard::saw_timeout)
+                    {
+                        crate::turn_log::TurnOutcome::Timeout
+                    } else {
+                        crate::turn_log::TurnOutcome::Error
+                    }
+                }
+            };
+            self.finish_turn(outcome);
             if c == Completion::Error {
                 // #3627: nothing follows a terminal `error` event (`title` only follows `done`).
                 // Stop heartbeats immediately; non-detached streams close at once, while detached
@@ -1306,6 +1342,9 @@ impl EventWire {
                 let Some(completion) = event_line(&[&line], self.held.reservation.none()) else {
                     return false;
                 };
+                if let Some(guard) = self.turn_guard.as_mut() {
+                    guard.observe_ndjson_line(&line);
+                }
                 let marked = self.markup.check(&line);
                 if !self.checked(marked) {
                     self.note_completion(completion);
@@ -1366,6 +1405,9 @@ impl EventWire {
     /// A relayed frame (module docs) goes out after what the check held, unless it is answer text after a cut.
     fn send_relayed(&mut self, frame: Bytes) {
         let kind = frame.strip_prefix(b"data: ").and_then(event_type);
+        if let (Some(k), Some(guard)) = (kind, self.turn_guard.as_mut()) {
+            guard.observe_event_type(k);
+        }
         let marked = self.markup.unread(kind);
         if self.checked(marked) {
             self.send(frame);
@@ -1384,12 +1426,16 @@ impl EventWire {
                     let Some(frame) = self.held.take() else {
                         return false;
                     };
-                    let Some(completion) = frame
-                        .get(6..frame.len().saturating_sub(2))
-                        .and_then(|l| event_line(&[l], self.held.reservation.none()))
+                    let Some(line_bytes) = frame.get(6..frame.len().saturating_sub(2)) else {
+                        return false;
+                    };
+                    let Some(completion) = event_line(&[line_bytes], self.held.reservation.none())
                     else {
                         return false;
                     };
+                    if let Some(guard) = self.turn_guard.as_mut() {
+                        guard.observe_ndjson_line(line_bytes);
+                    }
                     let marked = frame
                         .get(6..frame.len().saturating_sub(2))
                         .map_or(Marked::Same, |l| self.markup.check(l));
@@ -1408,6 +1454,9 @@ impl EventWire {
                     return false;
                 };
                 let kind = self.held.buf.get(6..).and_then(event_type);
+                if let (Some(k), Some(guard)) = (kind, self.turn_guard.as_mut()) {
+                    guard.observe_event_type(k);
+                }
                 let marked = self.markup.unread(kind);
                 let start = self.held.take();
                 if self.checked(marked) {
@@ -1524,6 +1573,9 @@ impl EventWire {
             Some(start) if !start.is_empty() => event_type(start),
             _ => event_type(&data),
         };
+        if let (Some(k), Some(guard)) = (kind, self.turn_guard.as_mut()) {
+            guard.observe_event_type(k);
+        }
         let marked = self.markup.unread(kind);
         self.quiet = !self.checked(marked);
         let start = self.held.take();
@@ -1574,6 +1626,9 @@ impl EventWire {
                     // An unfinished line at Core's end is not an event: it never reaches the client;
                     // nor does an end before the turn is complete.
                     if self.overflow && !self.quiet {
+                        if !self.complete {
+                            self.finish_turn(crate::turn_log::TurnOutcome::Error);
+                        }
                         self.end();
                     } else if self.held.is_empty() && self.complete {
                         self.done = true;
@@ -2839,5 +2894,112 @@ mod accounting_tests {
             .unwrap();
         assert!(end.is_none(), "no keep-alive or trailing frame after error");
         drop(tx);
+    }
+
+    #[tokio::test]
+    async fn turn_log_records_ndjson_stream_ttft_model_bucket_and_outcomes() {
+        use http_body_util::BodyExt as _;
+        type Chan = http_body_util::channel::Channel<Bytes, std::io::Error>;
+        let dir = tempfile::tempdir().unwrap();
+        let log = crate::turn_log::TurnLog::new(Some(dir.path().to_path_buf()));
+
+        // 1. Successful streamed turn with meta, delayed delta, usage, done.
+        let (mut tx, body) = Chan::new(4);
+        let res = Response::builder()
+            .header(header::CONTENT_TYPE, WIRE)
+            .body(Body::new(body))
+            .unwrap();
+        let guard = log.start(
+            crate::turn_log::TurnLane::Chat,
+            crate::turn_log::PromptBucket::Under2k,
+            None,
+        );
+        let send = tokio::spawn(async move {
+            tx.send_data(Bytes::from_static(
+                b"{\"type\":\"meta\",\"model\":\"synthetic-model\",\"chatId\":\"private-chat\"}\n",
+            ))
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            tx.send_data(Bytes::from_static(
+                b"{\"type\":\"delta\",\"text\":\"secret-reply\"}\n",
+            ))
+            .await
+            .unwrap();
+            tx.send_data(Bytes::from_static(
+                b"{\"type\":\"usage\",\"promptTokens\":9000}\n",
+            ))
+            .await
+            .unwrap();
+            tx.send_data(Bytes::from_static(b"{\"type\":\"done\"}\n"))
+                .await
+                .unwrap();
+        });
+        let (streamed, _) = stream_with_signals_and_turn_log(res, true, Some(guard)).await;
+        let _ = streamed.into_body().collect().await.unwrap();
+        send.await.unwrap();
+
+        // 2. Timeout error before first token.
+        let res_err = Response::builder()
+            .header(header::CONTENT_TYPE, WIRE)
+            .body(Body::from(
+                "{\"type\":\"error\",\"code\":\"timeout\",\"text\":\"timed out\"}\n",
+            ))
+            .unwrap();
+        let guard_err = log.start(
+            crate::turn_log::TurnLane::Chat,
+            crate::turn_log::PromptBucket::From2kTo8k,
+            Some("fallback-model".to_owned()),
+        );
+        let (streamed_err, _) =
+            stream_with_signals_and_turn_log(res_err, true, Some(guard_err)).await;
+        let _ = streamed_err.into_body().collect().await.unwrap();
+
+        // 3. Dropped mid-stream before completion => cancelled.
+        let (mut tx_cancel, body_cancel) = Chan::new(4);
+        let res_cancel = Response::builder()
+            .header(header::CONTENT_TYPE, WIRE)
+            .body(Body::new(body_cancel))
+            .unwrap();
+        tx_cancel
+            .send_data(Bytes::from_static(
+                b"{\"type\":\"meta\",\"model\":\"m-cancel\"}\n",
+            ))
+            .await
+            .unwrap();
+        let guard_cancel = log.start(
+            crate::turn_log::TurnLane::Chat,
+            crate::turn_log::PromptBucket::Under2k,
+            None,
+        );
+        let (streamed_cancel, _) =
+            stream_with_signals_and_turn_log(res_cancel, true, Some(guard_cancel)).await;
+        drop(streamed_cancel);
+        drop(tx_cancel);
+
+        assert_eq!(log.in_flight(), 0);
+        assert!(log.flush_timeout(Duration::from_secs(2)));
+        let text = std::fs::read_to_string(dir.path().join(crate::turn_log::FILE_NAME)).unwrap();
+        assert!(!text.contains("private-chat"));
+        assert!(!text.contains("secret-reply"));
+        assert!(!text.contains("9000"));
+        let recs: Vec<crate::turn_log::TurnRecord> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(recs.len(), 3);
+        assert_eq!(recs[0].outcome, crate::turn_log::TurnOutcome::Ok);
+        assert_eq!(recs[0].model.as_deref(), Some("synthetic-model"));
+        assert_eq!(
+            recs[0].prompt_bucket,
+            crate::turn_log::PromptBucket::From8kTo32k
+        );
+        assert!(recs[0].ttft_ms.unwrap() >= 10);
+        assert_eq!(recs[1].outcome, crate::turn_log::TurnOutcome::Timeout);
+        assert_eq!(recs[1].ttft_ms, None);
+        assert_eq!(recs[1].model.as_deref(), Some("fallback-model"));
+        assert_eq!(recs[2].outcome, crate::turn_log::TurnOutcome::Cancelled);
+        assert_eq!(recs[2].model.as_deref(), Some("m-cancel"));
+        assert_eq!(recs[2].ttft_ms, None);
     }
 }

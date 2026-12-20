@@ -287,6 +287,7 @@ pub mod toolbox_picker;
 pub mod toolbox_routes;
 pub mod turn_fence;
 pub mod turn_fence_routes;
+pub mod turn_log;
 pub mod upkeep;
 pub mod usage_routes;
 pub mod usage_writes;
@@ -918,6 +919,8 @@ pub struct App {
     pub(crate) llm_rate: std::sync::Mutex<server_account::rate::RateLimiter>,
     /// Who made an authenticated request, for Node's chat change journal reader (chat port S3).
     pub activity: Arc<chat_activity::Activity>,
+    /// Durable, rotated, zero-PII per-turn capacity metrics log (`sbstndalton/noevia#3226`).
+    pub turn_log: Arc<turn_log::TurnLog>,
     /// Agents S1 (agents_runner.rs, agents_routes.rs): only with `NOEVIA_AGENTS_FEED=1`; `None` otherwise.
     pub agents: Option<Arc<agents_runner::Service>>,
     /// Native workflows (flows.rs): only with `NOEVIA_FEATURE_NATIVE_WORKFLOWS`; `None` otherwise.
@@ -1163,6 +1166,7 @@ impl App {
                 identity::now_ms(),
             )),
             activity: chat_activity::Activity::new(config.data_dir.clone()),
+            turn_log: turn_log::TurnLog::new(config.data_dir.clone()),
             flows,
             agents,
             reasoning_settings: Arc::new(tokio::sync::Semaphore::new(4)),
