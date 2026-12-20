@@ -167,42 +167,82 @@ pub(crate) fn ticket_of(headers: &HeaderMap) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Finds the first real answer token in a server-sent-event stream, across frames. Bytes are
-/// buffered up to a line end; a `data:` line (with or without the space after the colon) is read as
-/// JSON and counts when a choice carries a non-empty `delta.content`, `delta.reasoning_content`,
-/// `delta.reasoning` or `text`. A role-only chunk, an empty delta, a comment line or `[DONE]` does
-/// not.
+/// Summary of SSE events parsed from a single streamed frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScanResult {
+    /// At least one non-empty `delta.content`, `delta.reasoning_content`, `delta.reasoning` or
+    /// `text` was seen in this frame.
+    pub(crate) saw_token: bool,
+    /// Number of SSE `data:` chunks carrying non-empty content/reasoning/text in this frame.
+    pub(crate) token_chunks: u64,
+    /// Whether the stream is currently inside an open `tool_calls` delta after this frame
+    /// (entered on a non-empty `delta.tool_calls` array, cleared on a non-empty `finish_reason`
+    /// or `[DONE]`).
+    pub(crate) in_tool_call: bool,
+    /// Whether a non-empty `finish_reason` was observed on any choice in this frame.
+    pub(crate) saw_finish_reason: bool,
+    /// Whether `data: [DONE]` was observed in this frame.
+    pub(crate) saw_done: bool,
+}
+
+/// Finds real answer tokens and tracks open `tool_calls` deltas in a server-sent-event stream,
+/// across frames, using bounded memory (`MAX_LINE`). Bytes are buffered up to a line end; a
+/// `data:` line (with or without the space after the colon) is read as JSON and counts as a token
+/// when a choice carries a non-empty `delta.content`, `delta.reasoning_content`, `delta.reasoning`
+/// or `text`. A role-only chunk, an empty delta, a comment line or `[DONE]` does not.
 #[derive(Default)]
 pub(crate) struct TokenScanner {
     line: Vec<u8>,
     overflow: bool,
+    in_tool_call: bool,
 }
 
 /// A longer line than this is not scanned (it is dropped to its end).
 const MAX_LINE: usize = 256 * 1024;
 
-fn is_token(payload: &[u8]) -> bool {
+#[derive(Default)]
+struct PayloadInfo {
+    has_token: bool,
+    opens_tool_call: bool,
+    has_finish_reason: bool,
+}
+
+fn inspect_payload(payload: &[u8]) -> PayloadInfo {
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) else {
-        return false;
+        return PayloadInfo::default();
     };
     let text =
         |x: Option<&serde_json::Value>| x.and_then(|s| s.as_str()).is_some_and(|s| !s.is_empty());
-    v.get("choices")
-        .and_then(|c| c.as_array())
-        .is_some_and(|choices| {
-            choices.iter().any(|choice| {
-                let delta = choice.get("delta");
-                text(delta.and_then(|d| d.get("content")))
-                    || text(delta.and_then(|d| d.get("reasoning_content")))
-                    || text(delta.and_then(|d| d.get("reasoning")))
-                    || text(choice.get("text"))
-            })
-        })
+    let mut info = PayloadInfo::default();
+    if let Some(choices) = v.get("choices").and_then(|c| c.as_array()) {
+        for choice in choices {
+            let delta = choice.get("delta");
+            if text(delta.and_then(|d| d.get("content")))
+                || text(delta.and_then(|d| d.get("reasoning_content")))
+                || text(delta.and_then(|d| d.get("reasoning")))
+                || text(choice.get("text"))
+            {
+                info.has_token = true;
+            }
+            if delta
+                .and_then(|d| d.get("tool_calls"))
+                .and_then(|tc| tc.as_array())
+                .is_some_and(|arr| !arr.is_empty())
+            {
+                info.opens_tool_call = true;
+            }
+            if text(choice.get("finish_reason")) {
+                info.has_finish_reason = true;
+            }
+        }
+    }
+    info
 }
 
 impl TokenScanner {
-    /// Feeds the next frame; true once a token has been seen in what has arrived so far.
-    pub(crate) fn feed(&mut self, chunk: &[u8]) -> bool {
+    /// Feeds the next frame and returns detailed token and `tool_calls` state.
+    pub(crate) fn feed_scan(&mut self, chunk: &[u8]) -> ScanResult {
+        let mut out = ScanResult::default();
         for piece in chunk.split_inclusive(|b| *b == b'\n') {
             let ends = piece.last() == Some(&b'\n');
             if !self.overflow {
@@ -228,11 +268,32 @@ impl TokenScanner {
                 continue;
             };
             let payload = rest.strip_prefix(b" ").unwrap_or(rest);
-            if is_token(payload) {
-                return true;
+            if payload.trim_ascii() == b"[DONE]" {
+                self.in_tool_call = false;
+                out.saw_done = true;
+                continue;
+            }
+            let info = inspect_payload(payload);
+            if info.has_token {
+                out.saw_token = true;
+                out.token_chunks = out.token_chunks.saturating_add(1);
+            }
+            if info.opens_tool_call {
+                self.in_tool_call = true;
+            }
+            if info.has_finish_reason {
+                self.in_tool_call = false;
+                out.saw_finish_reason = true;
             }
         }
-        false
+        out.in_tool_call = self.in_tool_call;
+        out
+    }
+
+    /// Feeds the next frame; true once a token has been seen in what has arrived so far.
+    #[cfg(test)]
+    pub(crate) fn feed(&mut self, chunk: &[u8]) -> bool {
+        self.feed_scan(chunk).saw_token
     }
 }
 
@@ -632,6 +693,34 @@ mod tests {
         let token = b"\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n";
         assert!(s.feed(token));
         assert!(s.line.len() <= MAX_LINE);
+    }
+
+    #[test]
+    fn scanner_tracks_tool_calls_finish_and_done_across_frames() {
+        let mut s = TokenScanner::default();
+        let r1 = s.feed_scan(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\"}}]}}]}\n\n",
+        );
+        assert!(r1.in_tool_call);
+        assert!(!r1.saw_finish_reason);
+        assert_eq!(r1.token_chunks, 0);
+
+        let r2 = s.feed_scan(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"hi\\\"}\"}}]}}]}\n\n",
+        );
+        assert!(r2.in_tool_call);
+        assert!(!r2.saw_finish_reason);
+
+        let r3 = s.feed_scan(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        );
+        assert!(!r3.in_tool_call);
+        assert!(r3.saw_finish_reason);
+        assert!(!r3.saw_done);
+
+        let r4 = s.feed_scan(b"data: [DONE]\n\n");
+        assert!(!r4.in_tool_call);
+        assert!(r4.saw_done);
     }
 
     #[test]

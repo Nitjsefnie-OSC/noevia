@@ -182,6 +182,17 @@ pub struct GateConfig {
     /// (`GATE_LOW_REASONING_BUDGET_MODELS`). When empty, defaults to `Lane::HermesAgent` on
     /// templates without `enable_thinking`.
     pub low_reasoning_budget_models: HashSet<String>,
+    /// Opt-in soft decode budget (seconds) applied to non-user (`Agent` / `Background`) streaming
+    /// SSE completions while a `Priority::User` waiter is queued
+    /// (`INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_SECS`, default `0` = disabled).
+    pub user_queued_decode_budget_secs: u64,
+    /// Soft decode chunk/token budget applied while a `Priority::User` waiter is queued and
+    /// `user_queued_decode_budget_secs > 0` (`INFERENCE_GATE_USER_QUEUED_DECODE_BUDGET_TOKENS`,
+    /// default `128`).
+    pub user_queued_decode_budget_tokens: u64,
+    /// Extra grace window (seconds) to let an open `tool_calls` delta finish before yielding
+    /// (`INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS`, default `3`).
+    pub user_queued_tool_grace_secs: u64,
     /// Whether `Lane::HermesAgent` requests keep `preserve_reasoning` enabled (`GATE_HERMES_PRESERVE_REASONING`,
     /// default `true`). When `false`, injects `chat_template_kwargs.preserve_reasoning = false`
     /// per-request only for `Lane::HermesAgent` on templates supporting `supports_preserve_reasoning`.
@@ -246,6 +257,9 @@ impl GateConfig {
             low_reasoning_budget_tokens: None,
             low_reasoning_budget_models: HashSet::new(),
             hermes_preserve_reasoning: true,
+            user_queued_decode_budget_secs: 0,
+            user_queued_decode_budget_tokens: 128,
+            user_queued_tool_grace_secs: 3,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
@@ -398,6 +412,8 @@ pub(crate) struct Gate {
     kick: Notify,
     /// Woken when the maintenance hold ends (released or expired).
     pub(crate) hold_ended: Notify,
+    /// Signals whether at least one `Priority::User` waiter is currently queued/blocked.
+    user_waiting_tx: tokio::sync::watch::Sender<bool>,
     /// One listing read at a time for names the last listing does not know.
     unknown_read: tokio::sync::Mutex<()>,
     /// How many such reads have started.
@@ -453,6 +469,7 @@ impl Gate {
             buffer_permits: permits,
             kick: Notify::new(),
             hold_ended: Notify::new(),
+            user_waiting_tx: tokio::sync::watch::channel(false).0,
             unknown_read: tokio::sync::Mutex::new(()),
             unknown_reads: AtomicU64::new(0),
             effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache::new(),
@@ -598,6 +615,19 @@ impl Gate {
                 }
             }
         }
+        let user_waiting = inner.sched.user_waiting() > 0;
+        self.user_waiting_tx.send_if_modified(|cur| {
+            if *cur == user_waiting {
+                false
+            } else {
+                *cur = user_waiting;
+                true
+            }
+        });
+    }
+
+    pub(crate) fn subscribe_user_waiting(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.user_waiting_tx.subscribe()
     }
 
     fn count_refusal(self: &Arc<Self>, refusal: Refusal) {
@@ -1306,6 +1336,9 @@ enum FinishKind {
     Completed,
     /// Upstream failed or answered with a buffered error before streaming.
     UpstreamEnded,
+    /// Terminated early by the gate's user-queued soft decode budget so a waiting user is
+    /// admitted without holding the session slot.
+    Preempted,
 }
 
 pub(crate) struct InflightGuard {
@@ -1320,6 +1353,8 @@ pub(crate) struct InflightGuard {
     session: Option<String>,
     /// The conversation id of a resume: its end means the generation ended.
     resume_of: Option<String>,
+    /// Whether this request is a chat/completion path eligible for user-queued decode budgeting.
+    allow_decode_budget: bool,
     finish: FinishKind,
 }
 
@@ -1335,8 +1370,36 @@ impl InflightGuard {
             admitted_at,
             session: None,
             resume_of: None,
+            allow_decode_budget: false,
             finish: FinishKind::ClientGone,
         }
+    }
+
+    /// Marks this request as a chat/completion response eligible for the opt-in user-queued soft
+    /// decode budget (when enabled and non-user).
+    pub(crate) fn enable_decode_budget(&mut self) {
+        if self.class != Priority::User && self.gate.cfg.user_queued_decode_budget_secs > 0 {
+            self.allow_decode_budget = true;
+        }
+    }
+
+    /// Returns `(watch_rx, budget_secs, budget_tokens, tool_grace_secs)` when decode budgeting is
+    /// active for this request; `None` when disabled (default) or ineligible.
+    pub(crate) fn decode_budget_params(
+        &self,
+    ) -> Option<(tokio::sync::watch::Receiver<bool>, u64, u64, u64)> {
+        if !self.allow_decode_budget
+            || self.class == Priority::User
+            || self.gate.cfg.user_queued_decode_budget_secs == 0
+        {
+            return None;
+        }
+        Some((
+            self.gate.subscribe_user_waiting(),
+            self.gate.cfg.user_queued_decode_budget_secs,
+            self.gate.cfg.user_queued_decode_budget_tokens,
+            self.gate.cfg.user_queued_tool_grace_secs,
+        ))
     }
 
     /// Records the request's class and ticket id: its service time feeds the wait estimates, and
@@ -1396,6 +1459,14 @@ impl InflightGuard {
             self.finish = FinishKind::UpstreamEnded;
         }
     }
+
+    /// The gate terminated this stream early because a user was queued and the soft decode budget
+    /// expired; `drop` releases the slot immediately without activating a `hold_session`.
+    pub(crate) fn mark_preempted(&mut self) {
+        if self.finish != FinishKind::Completed {
+            self.finish = FinishKind::Preempted;
+        }
+    }
 }
 
 impl Drop for InflightGuard {
@@ -1403,7 +1474,12 @@ impl Drop for InflightGuard {
         if let Some(ticket) = self.ticket.take() {
             let completed = self.finish == FinishKind::Completed;
             let client_gone = self.finish == FinishKind::ClientGone;
-            let detached = if completed { None } else { self.session.take() };
+            let preempted = self.finish == FinishKind::Preempted;
+            let detached = if completed || preempted {
+                None
+            } else {
+                self.session.take()
+            };
             let total_ms = self.gate.with(|inner, now| {
                 inner.sched.finish(now, &ticket);
                 if let Some(id) = &self.ticket_id {
@@ -1425,17 +1501,21 @@ impl Drop for InflightGuard {
                 ("total_ms", total_ms.into()),
                 ("client_gone", client_gone.into()),
             ];
+            if preempted {
+                done_fields.push(("yielded_for_user", true.into()));
+            }
             if let Some(id) = self.ticket_id.as_deref() {
                 done_fields.push(("ticket", id.into()));
             }
             self.gate.emit_log("gate.done", &done_fields);
             // The generation reached its end (directly or through a resume): no hold is needed.
-            if completed {
+            if completed || preempted {
+                let why = if preempted { "preempted" } else { "ended" };
                 for conv_id in [self.session.take(), self.resume_of.take()]
                     .into_iter()
                     .flatten()
                 {
-                    self.gate.end_session(&conv_id, "ended");
+                    self.gate.end_session(&conv_id, why);
                 }
             }
             if detached.is_some() {
@@ -1563,6 +1643,18 @@ pub async fn run(
             (
                 "reserve_user_slot",
                 gate.cfg.policy.reserve_user_slot.into(),
+            ),
+            (
+                "user_queued_decode_budget_secs",
+                gate.cfg.user_queued_decode_budget_secs.into(),
+            ),
+            (
+                "user_queued_decode_budget_tokens",
+                gate.cfg.user_queued_decode_budget_tokens.into(),
+            ),
+            (
+                "user_queued_tool_grace_secs",
+                gate.cfg.user_queued_tool_grace_secs.into(),
             ),
         ],
     );
