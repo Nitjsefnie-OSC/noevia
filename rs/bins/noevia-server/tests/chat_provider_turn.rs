@@ -134,6 +134,10 @@ struct Seen {
     provider: Vec<(String, HashMap<String, String>, JValue)>,
     /// The provider's answer: the recorded round's frames.
     answer: Vec<JValue>,
+    /// Optional per-request scripted answers (1st request uses index 0, etc.).
+    answers: Vec<Vec<JValue>>,
+    /// Bodies received by `/internal/chat/tools/execute`.
+    tool_exec: Vec<JValue>,
 }
 
 type Shared = Arc<Mutex<Seen>>;
@@ -142,7 +146,7 @@ async fn core_service(
     s: Shared,
     req: Request<Incoming>,
 ) -> Result<Response<UpBody>, std::io::Error> {
-    let (method, path, headers, _body) = read_req(req).await;
+    let (method, path, headers, body) = read_req(req).await;
     let ok = |v: JValue| Ok(json(200, &v));
     if path == "/internal/chat/gate" {
         return Ok(empty(204));
@@ -184,6 +188,15 @@ async fn core_service(
             Ok(full(200, "application/x-ndjson", lines.concat()))
         }
         "/internal/chat/native/tools-allowed" => ok(js::obj([("allowed", JValue::Bool(true))])),
+        "/internal/chat/tools/execute" => {
+            seen.tool_exec
+                .push(wtf16::parse(&body).unwrap_or(JValue::Null));
+            ok(js::obj([
+                ("text", js::s("ERROR: blocked by test core")),
+                ("failed", JValue::Bool(false)),
+                ("notRun", JValue::Bool(true)),
+            ]))
+        }
         "/internal/chat/native/busy" => ok(js::obj([("busy", JValue::Bool(false))])),
         "/internal/chat/native/title-auto-named" => {
             ok(js::obj([("autoNamed", JValue::Bool(true))]))
@@ -210,10 +223,12 @@ async fn provider_service(
 ) -> Result<Response<UpBody>, std::io::Error> {
     let (_method, path, headers, body) = read_req(req).await;
     let mut seen = s.lock().unwrap();
+    let idx = seen.provider.len();
     seen.provider
         .push((path, headers, wtf16::parse(&body).unwrap_or(JValue::Null)));
+    let frames = seen.answers.get(idx).unwrap_or(&seen.answer);
     let mut out = String::new();
-    for f in &seen.answer {
+    for f in frames {
         if f.get("done") == &JValue::Bool(true) {
             out.push_str("data: [DONE]\n\n");
         } else {
@@ -587,4 +602,146 @@ async fn provider_row_turns_stay_in_node_with_the_switch_off_and_run_here_with_i
     assert!(sse.contains(chat_turn::native::FAILED_TEXT), "{sse}");
     assert!(!sse.contains("Hello from "), "{sse}");
     assert!(seen.lock().unwrap().provider.is_empty());
+}
+
+/// noevia#4217: a plain custom provider row (`Plan::Provider`) marks every tool-bridge call with
+/// `"egress": true` + `turnFence`, and refuses tool calls without a turn fence before reaching core.
+#[tokio::test]
+async fn plain_provider_row_tool_call_carries_egress_mark_and_refuses_unfenced() {
+    std::env::remove_var("DEFAULT_PROVIDER_ID");
+    std::env::remove_var("SECRETS_KEY_PREVIOUS");
+    let (body, before, prepared, done_answer) = plain_case();
+    let tool_round = vec![
+        js::obj([(
+            "choices",
+            JValue::Arr(vec![js::obj([(
+                "delta",
+                js::obj([(
+                    "tool_calls",
+                    JValue::Arr(vec![js::obj([
+                        ("index", js::n(0.0)),
+                        ("id", js::s("call_4217")),
+                        ("type", js::s("function")),
+                        (
+                            "function",
+                            js::obj([
+                                ("name", js::s("nc_webdav_read_file")),
+                                ("arguments", js::s(r#"{"path":"/Diary/2026-12-01.md"}"#)),
+                            ]),
+                        ),
+                    ])]),
+                )]),
+            )])]),
+        )]),
+        js::obj([(
+            "choices",
+            JValue::Arr(vec![js::obj([
+                ("delta", js::obj::<&str>([])),
+                ("finish_reason", js::s("tool_calls")),
+            ])]),
+        )]),
+        js::obj([("done", JValue::Bool(true))]),
+    ];
+    let seen: Shared = Arc::new(Mutex::new(Seen {
+        before,
+        answer: done_answer.clone(),
+        answers: vec![tool_round.clone(), done_answer.clone()],
+        ..Seen::default()
+    }));
+    let s = Arc::clone(&seen);
+    let core = listen(move |r| core_service(Arc::clone(&s), r)).await;
+    let s = Arc::clone(&seen);
+    let provider = listen(move |r| provider_service(Arc::clone(&s), r)).await;
+    let base = format!("http://{provider}/v1");
+    let url = format!("{base}/chat/completions");
+
+    let f = front(core, Some("1")).await;
+    prepare_account(&f, &body);
+    let dir = f.data.join("users").join(&f.user);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mine = bound(Some(&f.user), "qa-provider", "sk-qa-bound-private", 1);
+    std::fs::write(
+        dir.join("providers.json"),
+        format!(
+            r#"{{"providers":[{}]}}"#,
+            provider_row("qa-provider", &base, &mine)
+        ),
+    )
+    .unwrap();
+
+    let with_tool = |mut p: JValue, fence: Option<&str>| {
+        js::set(
+            &mut p,
+            "tools",
+            JValue::Arr(vec![js::obj([
+                ("type", js::s("function")),
+                (
+                    "function",
+                    js::obj([
+                        ("name", js::s("nc_webdav_read_file")),
+                        ("parameters", js::obj([("type", js::s("object"))])),
+                    ]),
+                ),
+            ])]),
+        );
+        js::set(&mut p, "routes", JValue::Arr(Vec::new()));
+        let mut chat = p.get("chat").clone();
+        js::set(&mut chat, "key", js::s("qa-chat-4217"));
+        if let Some(tok) = fence {
+            js::set(&mut chat, "turnFence", js::s(tok));
+        } else {
+            js::set(&mut chat, "turnFence", JValue::Null);
+        }
+        js::set(&mut p, "chat", chat);
+        p
+    };
+
+    // Fenced Plan::Provider turn: tool bridge receives `"egress": true` and the turn's fence token.
+    let token = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    {
+        let mut s = seen.lock().unwrap();
+        s.frame = Some(with_tool(
+            provider_frame(&prepared, "qa-provider", &url),
+            Some(token),
+        ));
+        s.provider.clear();
+        s.tool_exec.clear();
+    }
+    let (status, sse) = chat(&f, &js::stringify(&body)).await;
+    assert_eq!(status, 200, "{sse}");
+    {
+        let s = seen.lock().unwrap();
+        assert_eq!(s.tool_exec.len(), 1, "expected 1 tool execute call: {sse}");
+        let exec = &s.tool_exec[0];
+        assert_eq!(
+            exec.get("egress"),
+            &JValue::Bool(true),
+            "{}",
+            js::stringify(exec)
+        );
+        assert_eq!(
+            exec.get("turnFence").get("token").as_str(),
+            Some(token),
+            "{}",
+            js::stringify(exec)
+        );
+    }
+
+    // Unfenced Plan::Provider turn: tool call is refused before reaching core.
+    {
+        let mut s = seen.lock().unwrap();
+        s.frame = Some(with_tool(
+            provider_frame(&prepared, "qa-provider", &url),
+            None,
+        ));
+        s.provider.clear();
+        s.tool_exec.clear();
+        s.answers = vec![tool_round, done_answer];
+    }
+    let (status, sse) = chat(&f, &js::stringify(&body)).await;
+    assert_eq!(status, 200, "{sse}");
+    assert!(
+        seen.lock().unwrap().tool_exec.is_empty(),
+        "unfenced Plan::Provider tool call reached core: {sse}"
+    );
 }

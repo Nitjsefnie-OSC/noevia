@@ -472,13 +472,17 @@ const egressTurns = createEgressTurns();
  * storage paths against the Diary folder, #452 Rule 4; no connection closes storage). The refusal text, or null.
  */
 function egressCallRefusal(entry, name, rawArgs, storage) {
-  const f = entry.facts;
-  if (f.routeCloud && f.hybridUngranted && (require('./tools-mode.cjs').PRIVATE_CORE_TOOLS.has(name) || f.privateTools.includes(name))) return privateToolRefusal(name);
+  const f = entry && entry.facts && typeof entry.facts === 'object' ? entry.facts : {};
+  if (f.routeCloud && f.hybridUngranted && (require('./tools-mode.cjs').PRIVATE_CORE_TOOLS.has(name) || (Array.isArray(f.privateTools) && f.privateTools.includes(name)))) return privateToolRefusal(name);
   try {
     // noevia#4217: always evaluate through diaryRowView (short-circuits when already external: true; fails closed
-    // to external for any plain custom row even if noted without diaryRowView).
+    // to external for any plain custom row or missing/non-object entry.provider).
     const pe = require('./provider-egress.cjs');
-    const provider = pe.diaryRowView(entry.provider, entry.defaultProviderId ?? null);
+    const rawProvider = entry?.provider && typeof entry.provider === 'object' && !Array.isArray(entry.provider)
+      ? entry.provider
+      : { external: true };
+    const viewed = pe.diaryRowView(rawProvider, entry?.defaultProviderId ?? null);
+    const provider = viewed?.external === true ? viewed : { ...rawProvider, external: true };
     return pe.evaluateToolCall({ provider, toolName: name, rawArgs, storage });
   } catch {
     return `ERROR: ${name} was not run: it could not be checked against the external-provider rules, so nothing was sent. Do not retry; tell the user to use a local model for this.`;
@@ -1098,16 +1102,19 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       let ran;
       try {
         ran = await asUser(user, async () => {
-          // noevia-core#443 (#844 F1): a call naming an egress turn's token gets chat.cjs's per-call rules here too,
-          // whatever the front decided; a call of a chat with a live egress turn whose token is missing or unknown here
-          // is refused outright. Refused, it runs nothing and is not counted (chat.cjs's audit).
+          // noevia-core#443 (#844 F1) / noevia-rs#957 / noevia#4217: a call naming an egress turn's token gets
+          // chat.cjs's per-call rules here too, whatever the front decided. If the front marks `egress: true`, the
+          // call is refused fail-closed whenever this process holds no egress record for its token (e.g. core restart
+          // under NOEVIA_RUST_TURN_FENCE=1 or after 24h EGRESS_TURN_TTL_MS), even if the turn fence is still open.
+          // A call of a chat with a live egress turn whose token is missing or unknown here is also refused outright.
+          // Refused, it runs nothing and is not counted (chat.cjs's audit).
           const noted = held ? egressRegistry.find(user, held.token) : null;
           let refused = null;
           if (noted?.egress) {
             let storage = null;
             try { storage = egressStorage(user) || null; } catch { storage = null; }
             refused = egressCallRefusal(noted.egress, name, args, storage);
-          } else if (!noted && (egressRegistry.live(user, keyChat) || (held && egressRegistry.live(user, held.chat)))) {
+          } else if (body.egress === true || (!noted && (egressRegistry.live(user, keyChat) || (held && egressRegistry.live(user, held.chat))))) {
             refused = egressTurnUnknown(name);
           }
           if (refused) {

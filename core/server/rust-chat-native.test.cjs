@@ -2579,3 +2579,65 @@ test('noevia#4217: NOEVIA_RUST_CHAT_PROVIDERS defaults to OFF in Rust config', (
   assert.ok(block, 'ChatProviders enum present');
   assert.match(block[0], /#\[default\]\s*Off/);
 });
+
+test('noevia#4217 r2: body.egress === true fails closed after egressTurns wipe/TTL expiry even while turn fence is open', async () => {
+  const turnFence = require('./turn-fence.cjs');
+  const chatId = 'qa-chat-4217-restart';
+  const liveTok = turnFence.start('qa-user', chatId);
+  // Case 1: Core restart wiped in-memory egressTurns while turnFence stays open.
+  const wipedTable = native.createEgressTurns();
+  const audits = [];
+  const { call, calls } = egressBridge({ egressTurns: wipedTable, egressStorage: () => QA_PLAIN_STORAGE, audit: (...a) => audits.push(a) });
+  for (const [name, args] of [
+    ['nc_webdav_read_file', '{"path":"/Diary/2026-12-01.md"}'],
+    ['diary_search', '{"query":"QA"}'],
+    ['web_search', '{}'],
+  ]) {
+    const r = (await call(native.EXECUTE_PATH, qaCall(name, { chatKey: chatId, args, egress: true, ...fenced(liveTok, chatId) }))).body;
+    assert.equal(r.notRun, true, `wiped egressTurns must refuse ${name}`);
+    assert.equal(r.text, native.egressTurnUnknown(name));
+  }
+  assert.equal(calls.some((c) => c[0] === 'execute' || c[0] === 'recordToolUse'), false);
+  assert.equal(audits.length, 3);
+  // Missing turnFence with egress: true also fails closed.
+  const noFence = (await call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: chatId, args: '{"path":"/Diary/2026-12-01.md"}', egress: true }))).body;
+  assert.equal(noFence.notRun, true);
+  assert.equal(noFence.text, native.egressTurnUnknown('nc_webdav_read_file'));
+  // Case 2: TTL expired (>24h) while turnFence stays open.
+  let clock = 1000;
+  const expiringTable = native.createEgressTurns({ now: () => clock, ttlMs: 100 });
+  const expChat = 'qa-chat-4217-expired';
+  const expTok = turnFence.start('qa-user', expChat);
+  assert.equal(expiringTable.note('qa-user', expChat, expTok, { provider: { id: 'qa-custom', label: 'QA Custom', baseUrl: 'https://qa-custom.invalid/v1', external: true }, facts: {} }), true);
+  clock += 101;
+  const expBridge = egressBridge({ egressTurns: expiringTable, egressStorage: () => QA_PLAIN_STORAGE });
+  const expRes = (await expBridge.call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: expChat, args: '{"path":"/Diary/2026-12-01.md"}', egress: true, ...fenced(expTok, expChat) }))).body;
+  assert.equal(expRes.notRun, true);
+  assert.equal(expRes.text, native.egressTurnUnknown('nc_webdav_read_file'));
+  assert.equal(expBridge.calls.some((c) => c[0] === 'execute'), false);
+  // Case 3: egress: true with a local (egress: null) record under that token also fails closed.
+  const mismatchTable = native.createEgressTurns();
+  const misChat = 'qa-chat-4217-mismatch';
+  const misTok = turnFence.start('qa-user', misChat);
+  // Force a live egress record in another chat turn so note() stores the null entry under misTok.
+  const priorTok = turnFence.start('qa-user', misChat);
+  assert.equal(mismatchTable.note('qa-user', misChat, priorTok, { provider: { id: 'qa-custom', external: true }, facts: {} }), true);
+  assert.equal(mismatchTable.note('qa-user', misChat, misTok, null), true);
+  const misBridge = egressBridge({ egressTurns: mismatchTable, egressStorage: () => QA_PLAIN_STORAGE });
+  const misRes = (await misBridge.call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { chatKey: misChat, args: '{"path":"/Diary/2026-12-01.md"}', egress: true, ...fenced(misTok, misChat) }))).body;
+  assert.equal(misRes.notRun, true);
+  assert.equal(misRes.text, native.egressTurnUnknown('nc_webdav_read_file'));
+  assert.equal(misBridge.calls.some((c) => c[0] === 'execute'), false);
+});
+
+test('noevia#4217 r2: egressCallRefusal fails closed for null or non-object entry.provider', () => {
+  for (const badProvider of [null, undefined, 'custom', 42, false, []]) {
+    const entry = { provider: badProvider, facts: {} };
+    const diary = native.egressCallRefusal(entry, 'diary_search', '{}', QA_PLAIN_STORAGE);
+    assert.match(diary, /^ERROR: diary_search is not available/, `badProvider=${JSON.stringify(badProvider)}`);
+    const dav = native.egressCallRefusal(entry, 'nc_webdav_read_file', '{"path":"/Diary/2026-12-01.md"}', QA_PLAIN_STORAGE);
+    assert.match(dav, /^ERROR: nc_webdav_read_file /, `badProvider=${JSON.stringify(badProvider)}`);
+  }
+  // Missing facts object does not throw and still refuses Diary/storage calls.
+  assert.match(native.egressCallRefusal({ provider: null }, 'diary_search', '{}', QA_PLAIN_STORAGE), /^ERROR: diary_search is not available/);
+});
