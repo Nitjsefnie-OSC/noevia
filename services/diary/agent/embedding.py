@@ -596,6 +596,8 @@ class Embedder:
                     # The engine key goes to the engine only; a dedicated embeddings server never gets it.
                     api_key=(self._cfg.get("llm.api_key") or "") if not target.base_url else "",
                     embed_base_url=target.base_url or "",
+                    gate_token=(self._cfg.get("llm.gate_lane_token") or "") if not target.base_url else "",
+                    gate_class=self._cfg.get("llm.gate_class") or "background",
                     timeout_s=float(self._cfg.get("llm.timeout_s", 300)),
                     max_retries=int(self._cfg.get("llm.max_retries", 3)),
                 )

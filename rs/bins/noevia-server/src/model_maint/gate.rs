@@ -104,6 +104,9 @@ pub struct Gate {
     /// beside a `user` or an `agent` class. A lane is sent only with its own secret.
     user_token: Option<String>,
     agent_token: Option<String>,
+    /// Optional `INFERENCE_GATE_BACKGROUND_TOKEN`, zeroized on drop and redacted from `Debug`.
+    /// When unset, `Lane::Background` falls back to `agent_token` (never the admin token).
+    background_token: Option<zeroize::Zeroizing<String>>,
     /// The engine key, sent as the bearer on gateway chat calls (never logged).
     api_key: Option<String>,
     absent_at: Mutex<Option<Instant>>,
@@ -116,6 +119,7 @@ impl std::fmt::Debug for Gate {
             .field("admin", &self.token.is_some())
             .field("user_token", &self.user_token.is_some())
             .field("agent_token", &self.agent_token.is_some())
+            .field("background_token", &self.background_token.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -154,6 +158,7 @@ impl Gate {
                 .map(str::to_owned),
             user_token: None,
             agent_token: None,
+            background_token: None,
             api_key: None,
             absent_at: Mutex::new(None),
         })
@@ -171,6 +176,37 @@ impl Gate {
         self.user_token = clean(user);
         self.agent_token = clean(agent);
         self
+    }
+
+    /// Optional dedicated secret (`INFERENCE_GATE_BACKGROUND_TOKEN`) for `Lane::Background`.
+    /// Blank is none (falls back to `agent_token`). Zeroized on drop, never logged, and never
+    /// sent if equal to the admin token.
+    #[must_use]
+    pub fn with_background_token(mut self, background: Option<&str>) -> Self {
+        self.background_token = background
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| zeroize::Zeroizing::new(t.to_owned()));
+        self
+    }
+
+    /// The lane token for `Lane::Background`: dedicated background token if configured, else
+    /// `agent_token` (the gate caps upward by token ceiling, so an agent token can request
+    /// `background` class). Never returns the admin token.
+    fn background_token(&self) -> Option<&str> {
+        let candidate = self
+            .background_token
+            .as_deref()
+            .map(String::as_str)
+            .or(self.agent_token.as_deref())?;
+        if self
+            .token
+            .as_deref()
+            .is_some_and(|admin| server_auth::js::ct_eq(admin, candidate))
+        {
+            return None;
+        }
+        Some(candidate)
     }
 
     /// The inference gate's base URL.
@@ -239,7 +275,7 @@ impl Gate {
         let secret = match lane {
             crate::inference_queue::Lane::User => self.user_token.as_deref(),
             crate::inference_queue::Lane::Agent => self.agent_token.as_deref(),
-            crate::inference_queue::Lane::Background => None,
+            crate::inference_queue::Lane::Background => self.background_token(),
         };
         if let Some(mut token) = secret.and_then(|t| HeaderValue::from_str(t).ok()) {
             token.set_sensitive(true);
@@ -2799,6 +2835,128 @@ newline",
             Some("synthetic-agent-secret"),
         );
         assert!(!bad_user.has_lane_token(Lane::User));
+    }
+
+    #[tokio::test]
+    async fn background_lane_sends_agent_token_fallback_when_configured_and_omits_when_unset() {
+        let (base, seen) = fake_gate(200).await;
+        let gate = Arc::new(
+            Gate::new(&base, Some("synthetic-admin-secret"))
+                .unwrap()
+                .with_lane_tokens(
+                    Some("synthetic-user-secret"),
+                    Some("synthetic-agent-secret"),
+                ),
+        );
+        let queued = Queued {
+            lane: Lane::Background,
+            ticket: "t-bg-1".into(),
+        };
+        let _ = QUEUED.scope(queued, gate.lease("model-a")).await;
+
+        let unset = Arc::new(
+            Gate::new(&base, Some("synthetic-admin-secret"))
+                .unwrap()
+                .with_lane_tokens(Some("synthetic-user-secret"), None),
+        );
+        let queued = Queued {
+            lane: Lane::Background,
+            ticket: "t-bg-2".into(),
+        };
+        let _ = QUEUED.scope(queued, unset.lease("model-a")).await;
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(header(&seen[0], "x-noevia-class"), Some("background"));
+        assert_eq!(
+            header(&seen[0], "x-noevia-class-token"),
+            Some("synthetic-agent-secret")
+        );
+        assert_eq!(header(&seen[0], "x-noevia-gate-admin"), None);
+        assert_eq!(header(&seen[1], "x-noevia-class"), Some("background"));
+        assert_eq!(header(&seen[1], "x-noevia-class-token"), None);
+        assert_eq!(header(&seen[1], "x-noevia-gate-admin"), None);
+    }
+
+    #[tokio::test]
+    async fn background_lane_prefers_dedicated_token_never_sends_admin_and_redacts_debug() {
+        let (base, seen) = fake_gate(200).await;
+        let dedicated = Arc::new(
+            Gate::new(&base, Some("synthetic-admin-secret"))
+                .unwrap()
+                .with_lane_tokens(
+                    Some("synthetic-user-secret"),
+                    Some("synthetic-agent-secret"),
+                )
+                .with_background_token(Some("  synthetic-background-secret  ")),
+        );
+        let dbg = format!("{dedicated:?}");
+        assert!(!dbg.contains("synthetic-background-secret"), "{dbg}");
+        assert!(dbg.contains("background_token: true"), "{dbg}");
+
+        let _ = QUEUED
+            .scope(
+                Queued {
+                    lane: Lane::Background,
+                    ticket: "t-bg-ded".into(),
+                },
+                dedicated.lease("model-a"),
+            )
+            .await;
+
+        // If background token is mistakenly set equal to admin token, omit it.
+        let bg_eq_admin = Arc::new(
+            Gate::new(&base, Some("synthetic-admin-secret"))
+                .unwrap()
+                .with_lane_tokens(
+                    Some("synthetic-user-secret"),
+                    Some("synthetic-agent-secret"),
+                )
+                .with_background_token(Some("synthetic-admin-secret")),
+        );
+        let _ = QUEUED
+            .scope(
+                Queued {
+                    lane: Lane::Background,
+                    ticket: "t-bg-adm-1".into(),
+                },
+                bg_eq_admin.lease("model-a"),
+            )
+            .await;
+
+        // If agent fallback is mistakenly set equal to admin token, omit it.
+        let agent_eq_admin = Arc::new(
+            Gate::new(&base, Some("synthetic-admin-secret"))
+                .unwrap()
+                .with_lane_tokens(
+                    Some("synthetic-user-secret"),
+                    Some("synthetic-admin-secret"),
+                ),
+        );
+        let _ = QUEUED
+            .scope(
+                Queued {
+                    lane: Lane::Background,
+                    ticket: "t-bg-adm-2".into(),
+                },
+                agent_eq_admin.lease("model-a"),
+            )
+            .await;
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(header(&seen[0], "x-noevia-class"), Some("background"));
+        assert_eq!(
+            header(&seen[0], "x-noevia-class-token"),
+            Some("synthetic-background-secret")
+        );
+        assert_eq!(header(&seen[0], "x-noevia-gate-admin"), None);
+
+        assert_eq!(header(&seen[1], "x-noevia-class"), Some("background"));
+        assert_eq!(header(&seen[1], "x-noevia-class-token"), None);
+        assert_eq!(header(&seen[1], "x-noevia-gate-admin"), None);
+
+        assert_eq!(header(&seen[2], "x-noevia-class"), Some("background"));
+        assert_eq!(header(&seen[2], "x-noevia-class-token"), None);
+        assert_eq!(header(&seen[2], "x-noevia-gate-admin"), None);
     }
 
     #[tokio::test]

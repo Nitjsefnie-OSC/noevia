@@ -84,3 +84,63 @@ fn unresolvable_home_forms_leave_the_external_sources_to_the_child() {
     // os.path.expanduser("~") with HOME="//" is "/"; pathlib then joins the rest.
     assert_eq!(v["external_sources"], serde_json::json!(["/qa/x"]));
 }
+
+#[test]
+fn gate_lane_token_and_class_are_emitted_only_when_valid_and_admin_tokens_are_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        "llm:\n  base_url: http://qa-engine.invalid/v1\n  aux:\n    base_url: http://qa-engine.invalid/v1\nretrieval:\n  db_path: /data/qa/index.db\n",
+    )
+    .unwrap();
+    let start = Start {
+        port: 8010,
+        control_token: "qa-control",
+        forward_secret: "qa-forward",
+    };
+    let env_admin_only = BTreeMap::from([
+        ("DIARY_ALLOW_OPEN".to_owned(), "1".to_owned()),
+        ("GATE_ADMIN_TOKEN".to_owned(), "admin-ignored".to_owned()),
+        (
+            "INFERENCE_GATE_ADMIN_TOKEN".to_owned(),
+            "admin-ignored-2".to_owned(),
+        ),
+    ]);
+    let cfg = load(Some(path.as_path()), dir.path(), &env_admin_only).unwrap();
+    let v = main_mode(&cfg.data, &env_admin_only, &start).unwrap();
+    assert!(v["llm"]["main"].get("gate_lane_token").is_none());
+    assert!(v["llm"]["aux"].get("gate_lane_token").is_none());
+
+    let env_set = BTreeMap::from([
+        ("DIARY_ALLOW_OPEN".to_owned(), "1".to_owned()),
+        (
+            "INFERENCE_GATE_LANE_TOKEN".to_owned(),
+            "  synthetic-diary-token-01  ".to_owned(),
+        ),
+        ("INFERENCE_GATE_CLASS".to_owned(), "AGENT".to_owned()),
+    ]);
+    let cfg = load(Some(path.as_path()), dir.path(), &env_set).unwrap();
+    let v = main_mode(&cfg.data, &env_set, &start).unwrap();
+    assert_eq!(
+        v["llm"]["main"]["gate_lane_token"],
+        "synthetic-diary-token-01"
+    );
+    assert_eq!(v["llm"]["main"]["gate_class"], "agent");
+    assert_eq!(
+        v["llm"]["aux"]["gate_lane_token"],
+        "synthetic-diary-token-01"
+    );
+    assert_eq!(v["llm"]["aux"]["gate_class"], "agent");
+
+    let env_bad = BTreeMap::from([
+        ("DIARY_ALLOW_OPEN".to_owned(), "1".to_owned()),
+        (
+            "INFERENCE_GATE_LANE_TOKEN".to_owned(),
+            "bad space token".to_owned(),
+        ),
+    ]);
+    let cfg = load(Some(path.as_path()), dir.path(), &env_bad).unwrap();
+    let v = main_mode(&cfg.data, &env_bad, &start).unwrap();
+    assert!(v["llm"]["main"].get("gate_lane_token").is_none());
+}

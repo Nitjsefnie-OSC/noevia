@@ -53,6 +53,8 @@ pub const ENV: &[(&str, &str)] = &[
     ("LLM_AUX_BASE_URL", "llm.aux.base_url"),
     ("LLM_AUX_MODEL", "llm.aux.model"),
     ("LLM_AUX_API_KEY", "llm.aux.api_key"),
+    ("INFERENCE_GATE_LANE_TOKEN", "llm.gate_lane_token"),
+    ("INFERENCE_GATE_CLASS", "llm.gate_class"),
     ("LLM_MAX_ANSWER_TOKENS", "llm.max_answer_tokens"),
     ("LLM_MAX_REASONING_TOKENS", "llm.max_reasoning_tokens"),
     ("CORPUS_BACKEND", "corpus.backend"),

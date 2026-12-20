@@ -15,6 +15,7 @@ def make_client(
     gate=None,
     transport: Optional[httpx.BaseTransport] = None,
     root_paths=(),
+    event_hooks: Optional[dict] = None,
 ) -> httpx.Client:
     """Shared httpx.Client factory — connection pooling, explicit timeouts.
 
@@ -48,6 +49,7 @@ def make_client(
         headers=merged,
         trust_env=False,
         follow_redirects=follow_redirects,
+        event_hooks=event_hooks,
         **extra,
     )
 

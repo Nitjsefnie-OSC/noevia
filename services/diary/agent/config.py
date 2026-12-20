@@ -3,6 +3,7 @@
 Env overrides:
   LLM_BASE_URL, LLM_API_KEY, LLM_CHAT_MODEL, LLM_EMBED_MODEL, LLM_EMBED_BASE_URL,
   LLM_AUX_BASE_URL, LLM_AUX_MODEL, LLM_AUX_API_KEY,
+  INFERENCE_GATE_LANE_TOKEN, INFERENCE_GATE_CLASS (optional lane token/class; never admin),
   LLM_CHAT_FALLBACK_MODEL, LLM_AUX_FALLBACK_MODEL (optional explicit substitutes, #2099),
   CORPUS_BACKEND, CORPUS_ROOT, CORPUS_LOCAL_ROOT,
   WEBDAV_BASE_URL, WEBDAV_USERNAME, WEBDAV_PASSWORD, CORPUS_REMOTE_ROOT (legacy),
@@ -85,6 +86,8 @@ def _apply_env(cfg: Config) -> None:
         "LLM_AUX_BASE_URL": "llm.aux.base_url",
         "LLM_AUX_MODEL": "llm.aux.model",
         "LLM_AUX_API_KEY": "llm.aux.api_key",
+        "INFERENCE_GATE_LANE_TOKEN": "llm.gate_lane_token",
+        "INFERENCE_GATE_CLASS": "llm.gate_class",
         "LLM_MAX_ANSWER_TOKENS": "llm.max_answer_tokens",
         "LLM_MAX_REASONING_TOKENS": "llm.max_reasoning_tokens",
         "CORPUS_BACKEND": "corpus.backend",

@@ -163,6 +163,12 @@ pub async fn internal(
         let engine = ClientConfig {
             base_url: app2.llm_main.base_url.clone(),
             api_key: app2.llm_main.api_key.clone(),
+            gate_lane_token: app2.llm_main.gate_lane_token.clone(),
+            gate_class: app2
+                .llm_main
+                .gate_class
+                .clone()
+                .unwrap_or_else(|| "background".into()),
             timeout_s: cfg.timeout_s,
             max_retries: cfg.max_retries,
             ..ClientConfig::default()
@@ -451,6 +457,12 @@ fn plans(
     let engine = ClientConfig {
         base_url: app.llm_main.base_url.clone(),
         api_key: app.llm_main.api_key.clone(),
+        gate_lane_token: app.llm_main.gate_lane_token.clone(),
+        gate_class: app
+            .llm_main
+            .gate_class
+            .clone()
+            .unwrap_or_else(|| "background".into()),
         timeout_s: cfg.timeout_s,
         max_retries: cfg.max_retries,
         ..ClientConfig::default()

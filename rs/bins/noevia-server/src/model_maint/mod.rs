@@ -340,6 +340,7 @@ impl Maint {
                         get("INFERENCE_GATE_USER_TOKEN").as_deref(),
                         get("INFERENCE_GATE_AGENT_TOKEN").as_deref(),
                     )
+                    .with_background_token(get("INFERENCE_GATE_BACKGROUND_TOKEN").as_deref())
                     .with_api_key(key.as_deref()),
             ))
         } else {

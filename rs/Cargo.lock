@@ -1060,6 +1060,7 @@ dependencies = [
  "serde_json",
  "test-ports",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -2688,6 +2689,7 @@ dependencies = [
  "test-ports",
  "tokio",
  "workspace-restore-verify",
+ "zeroize",
 ]
 
 [[package]]

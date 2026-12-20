@@ -184,9 +184,14 @@ def _binary() -> Optional[str]:
 def server_config(base_cfg, state, port: int, control_token: str, forward_secret: str) -> dict:
     """What the Rust process needs, resolved from this service's own config (config.yaml + env)."""
     def client(c, api_key_setting):
-        return {"base_url": c.base_url, "api_key": base_cfg.get(api_key_setting) or "",
-                "chat_model": c.chat_model or "", "fallback_model": c.fallback_model,
-                "setting_key": c.setting_key, "fallback_setting_key": c.fallback_setting_key}
+        out = {"base_url": c.base_url, "api_key": base_cfg.get(api_key_setting) or "",
+               "chat_model": c.chat_model or "", "fallback_model": c.fallback_model,
+               "setting_key": c.setting_key, "fallback_setting_key": c.fallback_setting_key}
+        gate_token = getattr(c, "_gate_token", "")
+        if gate_token:
+            out["gate_lane_token"] = gate_token
+            out["gate_class"] = getattr(c, "_gate_class", "background")
+        return out
     db_path = str(base_cfg.get("retrieval.db_path") or "")
     return {
         "port": port,

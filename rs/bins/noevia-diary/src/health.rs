@@ -19,7 +19,17 @@ pub const LIST_TIMEOUT: Duration = Duration::from_secs(3);
 pub const MODEL_CHECK_BUDGET: Duration = LIST_TIMEOUT;
 const NON_CHAT_FLAGS: [&str; 4] = ["--embedding", "--embeddings", "--reranking", "--rerank"];
 
-#[derive(Debug, Clone, Deserialize, Default)]
+fn deserialize_gate_token<'de, D>(
+    deserializer: D,
+) -> Result<Option<zeroize::Zeroizing<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.and_then(|s| diary_answer::model::clean_gate_token(&s)))
+}
+
+#[derive(Clone, Deserialize, Default)]
 pub struct ClientConfig {
     pub base_url: String,
     #[serde(default)]
@@ -30,6 +40,34 @@ pub struct ClientConfig {
     pub fallback_model: String,
     pub setting_key: String,
     pub fallback_setting_key: String,
+    /// Optional inference-gate lane token (`INFERENCE_GATE_LANE_TOKEN`), wrapped in `Zeroizing`
+    /// and redacted from `Debug`. Never populated from an admin token.
+    #[serde(default, deserialize_with = "deserialize_gate_token")]
+    pub gate_lane_token: Option<zeroize::Zeroizing<String>>,
+    /// Optional inference-gate lane class (`INFERENCE_GATE_CLASS`), defaulting to `"background"`.
+    #[serde(default)]
+    pub gate_class: Option<String>,
+}
+
+impl std::fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("base_url", &self.base_url)
+            .field("api_key_set", &(!self.api_key.is_empty()))
+            .field("chat_model", &self.chat_model)
+            .field("fallback_model", &self.fallback_model)
+            .field("setting_key", &self.setting_key)
+            .field("fallback_setting_key", &self.fallback_setting_key)
+            .field("gate_lane_token_set", &self.gate_lane_token.is_some())
+            .field(
+                "gate_class",
+                &self
+                    .gate_class
+                    .as_deref()
+                    .map_or("background", diary_answer::model::clean_gate_class),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -374,5 +412,35 @@ mod tests {
         assert!(h.ok);
         assert_eq!(h.model_source, "unreachable");
         assert_eq!(h.model, Value::String("stub-chat".into()));
+    }
+
+    #[test]
+    fn client_config_redacts_and_validates_gate_lane_token() {
+        let cfg: ClientConfig = serde_json::from_value(serde_json::json!({
+            "base_url": "http://127.0.0.1:9/v1",
+            "api_key": "api-secret-canary",
+            "setting_key": "LLM_CHAT_MODEL",
+            "fallback_setting_key": "LLM_CHAT_FALLBACK_MODEL",
+            "gate_lane_token": "  synthetic-health-lane-canary  ",
+            "gate_class": "AGENT"
+        }))
+        .unwrap();
+        assert_eq!(
+            cfg.gate_lane_token.as_deref().map(String::as_str),
+            Some("synthetic-health-lane-canary")
+        );
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("synthetic-health-lane-canary"), "{dbg}");
+        assert!(!dbg.contains("api-secret-canary"), "{dbg}");
+        assert!(dbg.contains("gate_lane_token_set: true"), "{dbg}");
+
+        let bad: ClientConfig = serde_json::from_value(serde_json::json!({
+            "base_url": "http://127.0.0.1:9/v1",
+            "setting_key": "LLM_CHAT_MODEL",
+            "fallback_setting_key": "LLM_CHAT_FALLBACK_MODEL",
+            "gate_lane_token": "invalid with space"
+        }))
+        .unwrap();
+        assert!(bad.gate_lane_token.is_none());
     }
 }
