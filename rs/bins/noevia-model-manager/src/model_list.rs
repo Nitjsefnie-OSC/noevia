@@ -46,7 +46,10 @@
 use crate::bench_runs::{Row, Val};
 use crate::model_detail::{self, Entry, Watched};
 use crate::model_updates::{exists, json_string, py_float_repr, read_ini, Stop};
-use crate::sections::{access::Root, Error as WalkError};
+use crate::sections::{
+    access::Root, file_identity, populate_held_removed_claims, read_held_ini_from,
+    read_removed_from, Budget as SectionBudget, ClaimSet, Error as WalkError,
+};
 #[cfg(test)]
 use futures_util::StreamExt;
 use rusqlite::{types::ValueRef, Connection};
@@ -311,7 +314,7 @@ pub(crate) fn list(
     ini: &Path,
     disk: &DiskUsage,
     deadline: Instant,
-    open: impl FnOnce(&Path) -> Result<Root, WalkError>,
+    open: impl Fn(&Path) -> Result<Root, WalkError>,
     shapes: &Mutex<HashMap<ShapeKey, String>>,
 ) -> Result<Listed, Stop> {
     // `snapshot_models_dir()` takes the disk usage of an existing folder first: an OSError is only
@@ -321,7 +324,7 @@ pub(crate) fn list(
             return Err(Stop::Failed); // ZeroDivisionError
         }
     }
-    let snapshot = model_detail::snapshot(models, ini, open)?;
+    let snapshot = model_detail::snapshot(models, ini, &open)?;
     let (names, claimed, stems) = match &snapshot {
         Some(snap) => (
             snap.names.clone(),
@@ -354,32 +357,114 @@ pub(crate) fn list(
             });
         }
     }
+    let mut budget = SectionBudget::default();
+    let held_removed = load_held_removed_claims(
+        models,
+        ini,
+        snapshot.as_ref().map(|s| &s.root),
+        &open,
+        &mut budget,
+    )?;
+    let unregistered_json = unregistered(
+        &names,
+        &claimed,
+        &stems,
+        held_removed.as_ref(),
+        snapshot.as_ref().map(|s| &s.root),
+        &mut budget,
+    )?;
     Ok(Listed {
         entries,
         keys,
-        unregistered: unregistered(&names, &claimed, &stems),
+        unregistered: unregistered_json,
         revision: revision(ini)?,
     })
 }
 
+/// Read `models.held.ini` and `models.removed.json` beside `models.ini` (noevia#4265 / #3506).
+/// Returns `Ok(None)` when neither file exists or both are empty, preserving exact oracle parity.
+/// Corrupt, oversized, non-UTF-8, or symlink-escaping files fail closed (`Stop::Refused`).
+fn load_held_removed_claims(
+    models: &Path,
+    ini: &Path,
+    models_root: Option<&Root>,
+    open: &impl Fn(&Path) -> Result<Root, WalkError>,
+    budget: &mut SectionBudget,
+) -> Result<Option<ClaimSet>, Stop> {
+    let Some(ini_dir) = ini.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    let opened_ini;
+    let ini_root = if ini_dir == models {
+        // When `models` is missing or not a directory (`models_root` is `None`),
+        // `models/models.held.ini` and `models/models.removed.json` cannot exist.
+        let Some(root) = models_root else {
+            return Ok(None);
+        };
+        root
+    } else if exists(ini_dir)? == Some(true) {
+        opened_ini = open(ini_dir).map_err(|_| Stop::Refused)?;
+        &opened_ini
+    } else {
+        return Ok(None);
+    };
+    let held_ini = read_held_ini_from(ini_root, budget).map_err(|_| Stop::Refused)?;
+    let removed_store = read_removed_from(ini_root, budget).map_err(|_| Stop::Refused)?;
+    if held_ini.is_none() && removed_store.entries.is_empty() {
+        return Ok(None);
+    }
+    let mut set = ClaimSet::default();
+    populate_held_removed_claims(
+        &mut set,
+        models_root,
+        held_ini.as_ref(),
+        &removed_store,
+        false,
+        budget,
+    )
+    .map_err(|_| Stop::Refused)?;
+    Ok(Some(set))
+}
+
 /// `ini.unregistered_gguf_stems()`: stems with no section of their name whose file no section
-/// configures, sorted. (A section whose `model =` path the reader cannot check could only claim
-/// its own stem's file, whose stem is that section's name: it never changes this list.)
+/// configures and that are not held (`models.held.ini`) or operator-removed (`models.removed.json`),
+/// sorted. (A section whose `model =` path the reader cannot check could only claim its own
+/// stem's file, whose stem is that section's name: it never changes this list.)
 fn unregistered(
     names: &[String],
     claimed: &HashSet<String>,
     stems: &HashMap<String, String>,
-) -> String {
+    held_removed: Option<&ClaimSet>,
+    models_root: Option<&Root>,
+    budget: &mut SectionBudget,
+) -> Result<String, Stop> {
     let have: HashSet<&str> = names.iter().map(String::as_str).collect();
-    let mut out: Vec<&str> = stems
-        .iter()
-        .filter(|(stem, rel)| !have.contains(stem.as_str()) && !claimed.contains(*rel))
-        .map(|(stem, _)| stem.as_str())
-        .collect();
+    let mut out: Vec<&str> = Vec::new();
+    for (stem, rel) in stems {
+        if have.contains(stem.as_str()) || claimed.contains(rel) {
+            continue;
+        }
+        if let Some(claims) = held_removed {
+            if claims.reason_for_name(stem.as_str()).is_some() {
+                continue;
+            }
+            let target_id = if let Some(root) = models_root {
+                root.file(rel, false, budget)
+                    .map_err(|_| Stop::Refused)?
+                    .and_then(|f| file_identity(&f).ok())
+            } else {
+                None
+            };
+            if claims.reason_for_file(rel, target_id).is_some() {
+                continue;
+            }
+        }
+        out.push(stem.as_str());
+    }
     // Python sorts str by code point, which is UTF-8 byte order.
     out.sort_unstable();
     let items: Vec<String> = out.iter().map(|s| json_string(s)).collect();
-    format!("[{}]", items.join(","))
+    Ok(format!("[{}]", items.join(",")))
 }
 
 /// `ini.section_names()`: `read_ini().sections()` (raises on an unreadable file).

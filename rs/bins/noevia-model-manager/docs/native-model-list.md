@@ -114,3 +114,11 @@ the router, the real opener and a child stand-in on Linux, and checks the runtim
 body and the token header). `tests/model_list_lifecycle.rs` checks the selectors at process level.
 
 Readiness requires exact HTTP 200 `{"startup_ready":1}` from a child containing services#101. Unknown successful bodies, oversized replies and old children refuse the read. A ten-second total wait bounds startup retries; success is cached per list instance. Public child health remains 503 (#2044).
+
+## Held and operator-removed models (noevia#3506)
+
+When `models.held.ini` or `models.removed.json` exists beside `models.ini`, `GET /api/v1/models`
+excludes matching stems and claimed file paths/`(dev, ino)` identities from `unregistered`, using
+the same `ClaimSet` helper as `GET /api/v1/sections` (noevia#4265). When neither file exists or both
+are empty, the response is unchanged and matches the Python oracle byte for byte. Corrupt,
+oversized, non-UTF-8, or symlink-escaping hold/removal files fail closed with 503.

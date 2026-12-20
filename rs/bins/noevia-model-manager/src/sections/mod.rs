@@ -447,19 +447,19 @@ pub(super) fn collect_model_stems(models: &[Model], log_orphans: bool) -> Result
 }
 
 #[cfg(unix)]
-pub(super) fn file_identity(file: &std::fs::File) -> Result<(u64, u64), Error> {
+pub(crate) fn file_identity(file: &std::fs::File) -> Result<(u64, u64), Error> {
     use std::os::unix::fs::MetadataExt;
     let meta = file.metadata().map_err(|_| Error::Refused)?;
     Ok((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-pub(super) fn file_identity(_file: &std::fs::File) -> Result<(u64, u64), Error> {
+pub(crate) fn file_identity(_file: &std::fs::File) -> Result<(u64, u64), Error> {
     Err(Error::Refused)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ClaimReason {
+pub(crate) enum ClaimReason {
     PrimaryModel,
     DraftOf(String),
     ProjectorOf(String),
@@ -501,7 +501,7 @@ impl ClaimReason {
 }
 
 #[derive(Default)]
-pub(super) struct ClaimSet {
+pub(crate) struct ClaimSet {
     pub(super) blocked_names: HashMap<String, ClaimReason>,
     pub(super) paths: HashMap<String, ClaimReason>,
     pub(super) ids: HashMap<(u64, u64), ClaimReason>,
@@ -530,11 +530,11 @@ impl ClaimSet {
             .or_insert(reason);
     }
 
-    pub(super) fn reason_for_name(&self, name: &str) -> Option<&ClaimReason> {
+    pub(crate) fn reason_for_name(&self, name: &str) -> Option<&ClaimReason> {
         self.blocked_names.get(name)
     }
 
-    pub(super) fn reason_for_file(
+    pub(crate) fn reason_for_file(
         &self,
         canonical_rel: &str,
         target_id: Option<(u64, u64)>,
@@ -550,30 +550,104 @@ impl ClaimSet {
     }
 }
 
-impl Files {
-    /// Read `models.held.ini` through `access::Root` (openat2 RESOLVE_BENEATH, regular file,
-    /// INI_CAP). Fails closed (`Err(Error::Refused)`) on read/UTF-8/parse errors.
-    pub(super) fn read_held_ini(&self, budget: &mut Budget) -> Result<Option<ini::Ini>, Error> {
-        let bytes = self.ini_root.ini(removed::HELD_FILE, budget)?;
-        if bytes.is_empty() {
-            return Ok(None);
+/// Read `models.held.ini` through `access::Root` (openat2 RESOLVE_BENEATH, regular file,
+/// INI_CAP). Fails closed (`Err(Error::Refused)`) on read/UTF-8/parse errors.
+pub(crate) fn read_held_ini_from(
+    root: &access::Root,
+    budget: &mut Budget,
+) -> Result<Option<ini::Ini>, Error> {
+    let bytes = root.ini(removed::HELD_FILE, budget)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let decoded = std::str::from_utf8(&bytes).map_err(|_| Error::Refused)?;
+    let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    Ok(Some(ini::Ini::parse(&normalized, budget)?))
+}
+
+/// Read `models.removed.json` through `access::Root` (openat2 RESOLVE_BENEATH, regular file,
+/// INI_CAP). Fails closed (`Err(Error::Refused)`) on read/UTF-8/JSON errors.
+pub(crate) fn read_removed_from(
+    root: &access::Root,
+    budget: &mut Budget,
+) -> Result<removed::RemovedStore, Error> {
+    let bytes = root.ini(removed::REMOVED_FILE, budget).inspect_err(|_| {
+        eprintln!(
+            "model-manager: {} could not be read or exceeds INI_CAP; refusing (delete or rename {} to recover)",
+            removed::REMOVED_FILE,
+            removed::REMOVED_FILE
+        );
+    })?;
+    removed::RemovedStore::parse(&bytes)
+}
+
+/// Populate `set` with entries from `models.held.ini` and `models.removed.json` (noevia#4265,
+/// reused by `GET /api/v1/models` for noevia#3506).
+pub(crate) fn populate_held_removed_claims(
+    set: &mut ClaimSet,
+    models_root: Option<&access::Root>,
+    held: Option<&ini::Ini>,
+    removed: &removed::RemovedStore,
+    strict_paths: bool,
+    budget: &mut Budget,
+) -> Result<(), Error> {
+    if let Some(held_ini) = held {
+        for hname in held_ini.names() {
+            set.blocked_names
+                .entry(hname.to_owned())
+                .or_insert(ClaimReason::HeldName);
+            let items = held_ini.items(hname, budget)?.unwrap_or_default();
+            for (key, value) in &items {
+                if !CLAIM_KEYS.iter().any(|ck| key.eq_ignore_ascii_case(ck))
+                    || value.trim().is_empty()
+                {
+                    continue;
+                }
+                match removed::normalize_claim_path(value) {
+                    None => {
+                        if strict_paths {
+                            return Err(Error::Refused);
+                        }
+                    }
+                    Some((norm, in_models)) => {
+                        set.insert_path(norm.clone(), ClaimReason::HeldFile);
+                        if in_models {
+                            if let Some(root) = models_root {
+                                if let Some(f) = root.file(&norm, false, budget)? {
+                                    if let Ok(id) = file_identity(&f) {
+                                        set.insert_id(id, ClaimReason::HeldFile);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let decoded = std::str::from_utf8(&bytes).map_err(|_| Error::Refused)?;
-        let normalized = decoded.replace("\r\n", "\n").replace('\r', "\n");
-        Ok(Some(ini::Ini::parse(&normalized, budget)?))
+    }
+    for entry in &removed.entries {
+        set.blocked_names
+            .entry(entry.name.clone())
+            .or_insert(ClaimReason::Removed);
+        for f in &entry.files {
+            if !f.path.is_empty() {
+                set.insert_path(f.path.clone(), ClaimReason::Removed);
+            }
+            if let (Some(d), Some(i)) = (f.dev, f.ino) {
+                set.insert_id((d, i), ClaimReason::Removed);
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Files {
+    pub(super) fn read_held_ini(&self, budget: &mut Budget) -> Result<Option<ini::Ini>, Error> {
+        read_held_ini_from(&self.ini_root, budget)
     }
 
-    /// Read `models.removed.json` through `access::Root` (openat2 RESOLVE_BENEATH, regular file,
-    /// INI_CAP). Fails closed (`Err(Error::Refused)`) on read/UTF-8/JSON errors.
     pub(super) fn read_removed(&self, budget: &mut Budget) -> Result<removed::RemovedStore, Error> {
-        let bytes = self.ini_root.ini(removed::REMOVED_FILE, budget).inspect_err(|_| {
-            eprintln!(
-                "model-manager: {} could not be read or exceeds INI_CAP; refusing (delete or rename {} to recover)",
-                removed::REMOVED_FILE,
-                removed::REMOVED_FILE
-            );
-        })?;
-        removed::RemovedStore::parse(&bytes)
+        read_removed_from(&self.ini_root, budget)
     }
 
     /// Build the unified claim set shared by `GET /api/v1/sections` (`unregistered`) and
@@ -655,51 +729,14 @@ impl Files {
                 }
             }
         }
-        if let Some(held_ini) = held {
-            for hname in held_ini.names() {
-                set.blocked_names
-                    .entry(hname.to_owned())
-                    .or_insert(ClaimReason::HeldName);
-                let items = held_ini.items(hname, budget)?.unwrap_or_default();
-                for (key, value) in &items {
-                    if !CLAIM_KEYS.iter().any(|ck| key.eq_ignore_ascii_case(ck))
-                        || value.trim().is_empty()
-                    {
-                        continue;
-                    }
-                    match removed::normalize_claim_path(value) {
-                        None => {
-                            if strict_paths {
-                                return Err(Error::Refused);
-                            }
-                        }
-                        Some((norm, in_models)) => {
-                            set.insert_path(norm.clone(), ClaimReason::HeldFile);
-                            if in_models {
-                                if let Some(f) = self.models.file(&norm, false, budget)? {
-                                    if let Ok(id) = file_identity(&f) {
-                                        set.insert_id(id, ClaimReason::HeldFile);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for entry in &removed.entries {
-            set.blocked_names
-                .entry(entry.name.clone())
-                .or_insert(ClaimReason::Removed);
-            for f in &entry.files {
-                if !f.path.is_empty() {
-                    set.insert_path(f.path.clone(), ClaimReason::Removed);
-                }
-                if let (Some(d), Some(i)) = (f.dev, f.ino) {
-                    set.insert_id((d, i), ClaimReason::Removed);
-                }
-            }
-        }
+        populate_held_removed_claims(
+            &mut set,
+            Some(&self.models),
+            held,
+            removed,
+            strict_paths,
+            budget,
+        )?;
         Ok(set)
     }
 }
