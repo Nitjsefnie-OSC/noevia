@@ -596,6 +596,11 @@ impl Scheduler {
         self.model_total_slots.get(&id).copied().unwrap_or(1).max(1)
     }
 
+    /// The read number of the listing applied last (`0` before any listing).
+    pub fn listing_ticket(&self) -> u64 {
+        self.listing_ticket
+    }
+
     pub fn config(&self) -> &Config {
         &self.cfg
     }

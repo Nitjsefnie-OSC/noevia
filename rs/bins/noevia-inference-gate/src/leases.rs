@@ -482,6 +482,9 @@ async fn lease_after_hold(
         let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let left_ms = max_wait.saturating_sub(waited).max(1);
         drop(waiting.take());
+        if gate.cfg.policy.reserve_user_slot && gate.is_model_loaded(&model) {
+            let _ = gate.ensure_runtime_props(&model).await;
+        }
         let (arrival, rx, _claimed_ticket) =
             arrive_lease(&gate, &model, left_ms, by_hold, meta.clone(), &client);
         match arrival {

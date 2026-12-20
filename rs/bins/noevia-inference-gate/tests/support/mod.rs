@@ -119,6 +119,10 @@ pub struct FakeConfig {
     pub download_ok: bool,
     /// Value returned for `total_slots` in `GET /props?model=...` (`None` omits the field).
     pub props_total_slots: Option<serde_json::Value>,
+    /// Delay before answering `GET /props?model=...` (ms), capturing `props_total_slots` before sleeping.
+    pub props_delay_ms: u64,
+    /// When true, `GET /props?model=...` returns 503 while the model is `St::Loading`.
+    pub props_503_while_loading: bool,
 }
 
 /// How the fake's session lookup answers.
@@ -155,6 +159,8 @@ impl Default for FakeConfig {
             listing_status: None,
             download_ok: false,
             props_total_slots: Some(serde_json::json!(1)),
+            props_delay_ms: 0,
+            props_503_while_loading: false,
         }
     }
 }
@@ -174,6 +180,7 @@ pub struct State {
     pub lookups: u32,
     /// Listing reads (`GET /models`, not a reload) received.
     pub listings: u32,
+    pub props_probes: u32,
     /// The most chat models (not small) it ever ran at once.
     pub peak_chat_running: usize,
 }
@@ -222,6 +229,7 @@ impl FakeRouter {
             done_sessions: Default::default(),
             lookups: 0,
             listings: 0,
+            props_probes: 0,
             peak_chat_running: 0,
         }));
         {
@@ -326,6 +334,10 @@ impl FakeRouter {
 
     pub fn listings(&self) -> u32 {
         self.state.lock().unwrap().listings
+    }
+
+    pub fn props_probes(&self) -> u32 {
+        self.state.lock().unwrap().props_probes
     }
 
     pub fn configure(&self, f: impl FnOnce(&mut FakeConfig)) {
@@ -745,9 +757,28 @@ async fn route(
                     serde_json::json!([{ "id": 0, "is_processing": false }]),
                 ),
                 _ => {
+                    let (delay_ms, slots, loading_503) = {
+                        let mut s = state.lock().unwrap();
+                        s.props_probes = s.props_probes.saturating_add(1);
+                        let is_loading = s
+                            .models
+                            .get(&model)
+                            .is_some_and(|m| m.status == St::Loading);
+                        (
+                            s.cfg.props_delay_ms,
+                            s.cfg.props_total_slots.clone(),
+                            s.cfg.props_503_while_loading && is_loading,
+                        )
+                    };
+                    if loading_503 {
+                        return error(503, "model is still loading");
+                    }
+                    if delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
                     let mut props =
                         serde_json::json!({ "default_generation_settings": { "n_ctx": 4096 } });
-                    if let Some(slots) = state.lock().unwrap().cfg.props_total_slots.clone() {
+                    if let Some(slots) = slots {
                         props["total_slots"] = slots;
                     }
                     json(200, props)

@@ -359,3 +359,56 @@ fn reserve_on_respects_agent_lease_and_autoload_false() {
         },
     ));
 }
+
+#[test]
+fn shrinking_total_slots_drains_cleanly_and_aged_non_user_does_not_block_user() {
+    let mut s = loaded(
+        0,
+        QueuePolicy {
+            slots: 0,
+            max_background_wait_ms: 600_000,
+            reserve_user_slot: true,
+        },
+        Some(3),
+    );
+    let a1 = admitted(arrive(&mut s, 0, Priority::Agent, "a1"));
+    let a2 = admitted(arrive(&mut s, 1, Priority::Agent, "a2"));
+
+    // Shrink total_slots from 3 -> 1 while 2 agents are still in flight.
+    s.set_model_total_slots(CODE, 1);
+    let _a3 = queued(arrive(&mut s, 2, Priority::Agent, "a3"));
+    let u1 = queued(arrive(&mut s, 3, Priority::User, "u1"));
+
+    // Dropping from 2 -> 1 still meets/exceeds cap (1), so nothing is granted yet.
+    s.finish(10, &a1);
+    assert!(granted(s.poll(10)).is_empty());
+
+    // Dropping to 0 grants the waiting User ahead of Agent 3.
+    s.finish(20, &a2);
+    let g = granted(s.poll(20));
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, u1);
+    assert_eq!(s.waiting(), 1);
+
+    // Aged Background waiter must not head-of-line block a queued User from taking the reserved slot.
+    let mut s2 = loaded(
+        0,
+        QueuePolicy {
+            slots: 0,
+            max_background_wait_ms: 100,
+            reserve_user_slot: true,
+        },
+        Some(1),
+    );
+    let _running = admitted(arrive(&mut s2, 0, Priority::Agent, "r1"));
+    let _bg = queued(arrive(&mut s2, 1, Priority::Background, "bg1"));
+    let u2 = queued(arrive(&mut s2, 500, Priority::User, "u2"));
+    // Grow total_slots from 1 -> 2 once both waiters are already queued.
+    // At t = 500, bg1 has aged to User-effective priority and ranks before u2 in group_waiters,
+    // yet grant_group must skip bg1 and admit u2 into slot 2 immediately.
+    s2.set_model_total_slots(CODE, 2);
+    let g2 = granted(s2.poll(500));
+    assert_eq!(g2.len(), 1);
+    assert_eq!(g2[0].0, u2);
+    assert_eq!(s2.waiting(), 1);
+}

@@ -223,14 +223,15 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
             },
         }
     };
-    // Explicit opt-in default (false) so existing deployments without lane tokens wired on every
-    // user-facing caller are not broken on upgrade.
+    // Opt-in (default false): reserve 1 slot for `Priority::User` when active model total_slots >= 2.
     let reserve_user_slot = parse_bool_env("INFERENCE_GATE_RESERVE_USER_SLOT", false)?;
     let policy = QueuePolicy {
         slots,
         max_background_wait_ms,
         reserve_user_slot,
     };
+    // Explicit opt-in default (false) so existing deployments without lane tokens wired on every
+    // user-facing caller are not broken on upgrade.
     let automated_no_load = parse_bool_env("INFERENCE_GATE_AUTOMATED_NO_LOAD", false)?;
     let low_reasoning_budget_tokens = match read("GATE_LOW_REASONING_BUDGET_TOKENS") {
         None => None,
