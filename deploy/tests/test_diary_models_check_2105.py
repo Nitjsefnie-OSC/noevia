@@ -36,6 +36,7 @@ case "${1:-}" in
   compose)
     case " $* " in
       *" ps -q diary "*) [ -z "${STUB_DIARY_CID:-}" ] || echo "$STUB_DIARY_CID"; exit 0 ;;
+      *" ps -q web "*) [ -z "${STUB_WEB_CID:-}" ] || echo "$STUB_WEB_CID"; exit 0 ;;
       *" config "*) ;;
       *) exit 64 ;;
     esac
@@ -43,14 +44,26 @@ case "${1:-}" in
     cat "$STUB_COMPOSE_JSON"
     ;;
   exec)
-    # `docker exec -i <container> python -c <script>`: runs the script here with stdin passed through. Inside the
-    # diary container the Compose service name resolves; here the alias is mapped to the loopback interface.
-    [ -z "${STUB_EXEC_FAIL:-}" ] || exit "$STUB_EXEC_FAIL"
-    [ "${2:-}" = -i ] && [ "${3:-}" = "${STUB_DIARY_CID:-none}" ] && [ "${4:-}" = python ] && [ "${5:-}" = -I ] && [ "${6:-}" = -c ] || exit 64
-    exec python3 -c 'import socket, sys
+    # `docker exec -i <diary> python -I -c <script>` or `docker exec -i <web> node -e <script>` (#3416):
+    # runs the script here with stdin passed through, mapping the Compose service alias to loopback.
+    if [ "${2:-}" = -i ] && [ "${3:-}" = "${STUB_DIARY_CID:-none}" ] && [ "${4:-}" = python ] && [ "${5:-}" = -I ] && [ "${6:-}" = -c ]; then
+      [ -z "${STUB_EXEC_FAIL:-}" ] || exit "$STUB_EXEC_FAIL"
+      exec python3 -c 'import socket, sys
 _g = socket.getaddrinfo
 socket.getaddrinfo = lambda h, *a, **k: _g("127.0.0.1" if h == "router-relay" else h, *a, **k)
 exec(sys.argv[1])' "$7"
+    elif [ "${2:-}" = -i ] && [ "${3:-}" = "${STUB_WEB_CID:-none}" ] && [ "${4:-}" = node ] && [ "${5:-}" = -e ]; then
+      [ -z "${STUB_WEB_EXEC_FAIL:-}" ] || exit "$STUB_WEB_EXEC_FAIL"
+      exec node -e 'const dns = require("dns");
+const _l = dns.lookup;
+dns.lookup = (h, opts, cb) => {
+  if (typeof opts === "function") { cb = opts; opts = {}; }
+  return _l(h === "router-relay" ? "127.0.0.1" : h, opts, cb);
+};
+eval(process.argv[1]);' "$6"
+    else
+      exit 64
+    fi
     ;;
   *) exit 64 ;;
 esac
@@ -64,6 +77,7 @@ exec "$STUB_REAL_CURL" "$@"
 
 ALIAS = 'router-relay'
 CID = 'synthetic-diary-container-id'
+WEB_CID = 'synthetic-web-container-id'
 
 
 def listing(*ids, flags=None):
@@ -155,7 +169,7 @@ class CheckTestCase(unittest.TestCase):
         return path
 
     def run_check(self, env=None, bash_flags=(), extra_args=(), compose_fail=None, raw=None, services=None, path=None,
-                  diary_cid=None, exec_fail=None):
+                  diary_cid=None, exec_fail=None, web_cid=None, web_exec_fail=None):
         compose_json = self.compose(env if env is not None else {}, services=services, raw=raw)
         environ = dict(os.environ, PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}', STUB_DOCKER_LOG=str(self.docker_log),
                        STUB_COMPOSE_JSON=str(compose_json), STUB_SECRET=KEY, STUB_REAL_CURL=self.real_curl or 'curl')
@@ -165,6 +179,10 @@ class CheckTestCase(unittest.TestCase):
             environ['STUB_DIARY_CID'] = diary_cid
         if exec_fail:
             environ['STUB_EXEC_FAIL'] = str(exec_fail)
+        if web_cid:
+            environ['STUB_WEB_CID'] = web_cid
+        if web_exec_fail:
+            environ['STUB_WEB_EXEC_FAIL'] = str(web_exec_fail)
         if path is not None:
             environ['PATH'] = path
         return subprocess.run([shutil.which('bash'), *bash_flags, str(CHECK), '--env-file', str(self.env_path), *extra_args],
@@ -516,6 +534,154 @@ class ComposeServiceRouter(CheckTestCase):
         self.assertEqual(len(self.exec_calls()), 1, 'only the address the host cannot resolve goes through the container')
 
 
+class StandaloneDiaryWebFallback(CheckTestCase):
+    """#3416: when the running diary container cannot execute python (exit 127/126, standalone Rust Diary image), the
+    check falls back to the exact same single GET from inside the running web container via `node -e`."""
+
+    def alias_url(self, router):
+        return router.url.replace('127.0.0.1', ALIAS)
+
+    def exec_calls(self):
+        return [l for l in self.docker_log.read_text().splitlines() if '|exec ' in l]
+
+    def test_pythonless_diary_falls_back_to_web_and_passes(self):
+        for exec_fail in (127, 126):
+            with self.subTest(exec_fail=exec_fail), Router([CHAT, AUX, OTHER]) as router:
+                self.docker_log.unlink(missing_ok=True)
+                env = diary_env(url=self.alias_url(router), LLM_API_KEY=KEY)
+                result = self.run_check(env, diary_cid=CID, web_cid=WEB_CID, exec_fail=exec_fail)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('diary model check passed', result.stdout)
+                self.assertIn('inside the web container', result.stdout)
+                self.assertEqual(router.requests, [('GET', '/v1/models')])
+                self.assertEqual(router.auth, [f'Bearer {KEY}'])
+                self.assert_no_values(result, KEY, TOKEN, CHAT, AUX, OTHER, ALIAS)
+                calls = self.exec_calls()
+                self.assertEqual(len(calls), 2, calls)
+                self.assertIn(f'|exec -i {CID} python -I -c ', calls[0])
+                self.assertIn(f'|exec -i {WEB_CID} node -e ', calls[1])
+                self.assertIn('15000', calls[1])
+                self.assertIn('timeout: 10000', calls[1])
+                self.assertIn('4194304', calls[1])
+                for secret in (KEY, TOKEN, ALIAS, CHAT, '/v1/models'):
+                    self.assertNotIn(secret, '\n'.join(self.docker_log.read_text().splitlines()[1:]))
+
+    def test_web_fallback_runs_ps_in_project_dir(self):
+        project = self.temp / 'project'
+        project.mkdir()
+        with Router([CHAT, AUX]) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router)), diary_cid=CID, web_cid=WEB_CID,
+                                    exec_fail=127, extra_args=('--project-dir', str(project)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        ps_web = [l for l in self.docker_log.read_text().splitlines() if ' ps -q web' in l]
+        self.assertEqual(len(ps_web), 1, ps_web)
+        self.assertTrue(ps_web[0].startswith(f'{project.resolve()}|compose --env-file {self.env_path} ps -q web'), ps_web)
+
+    def test_web_fallback_refuses_unreachable_router_exit_7(self):
+        with Router([CHAT, AUX]) as router:
+            url = self.alias_url(router)
+        result = self.run_check(diary_env(url=url, LLM_API_KEY=KEY), diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+        self.assert_refused(result, 'LLM_BASE_URL', 'web container', 'exit 7')
+        self.assert_no_values(result, KEY, TOKEN, CHAT, AUX, ALIAS, url)
+
+    def test_web_fallback_refuses_unserved_model_id_and_accepts_served_fallback(self):
+        with Router([AUX, OTHER]) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router), LLM_API_KEY=KEY),
+                                    diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assert_refused(result, 'LLM_CHAT_MODEL', 'LLM_CHAT_FALLBACK_MODEL')
+            self.assert_no_values(result, KEY, TOKEN, CHAT, AUX, OTHER, ALIAS)
+        with Router([CHAT, AUX]) as router:
+            env = diary_env(url=self.alias_url(router), LLM_CHAT_MODEL=OTHER, LLM_CHAT_FALLBACK_MODEL=AUX)
+            result = self.run_check(env, diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('NOTICE: diary chat model', result.stdout)
+
+    def test_web_fallback_refuses_redirects_and_non_200_and_bad_bodies(self):
+        with Router(status=302, headers={'Location': '/v1/models2'}, body=b'') as router:
+            router.answers['/v1/models2'] = (200, {}, listing(CHAT, AUX))
+            result = self.run_check(diary_env(url=self.alias_url(router)), diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assert_refused(result, 'HTTP 302')
+            self.assertEqual(router.requests, [('GET', '/v1/models')], 'redirects must not be followed')
+        for status in (401, 403, 500):
+            with self.subTest(status=status), Router(status=status, body=b'{}') as router:
+                result = self.run_check(diary_env(url=self.alias_url(router)),
+                                        diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+                self.assert_refused(result, f'HTTP {status}')
+        for body in (b'not json', b'{"data": {"id": "x"}}', b'{"data": []}'):
+            with self.subTest(body=body), Router(body=body) as router:
+                result = self.run_check(diary_env(url=self.alias_url(router)),
+                                        diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+                self.assert_refused(result)
+
+    def test_web_fallback_refuses_oversized_response_and_allows_exact_cap(self):
+        oversized = b'{' + b'"data": []' + b' ' * 4194304 + b'}'
+        self.assertGreater(len(oversized), 4194304)
+        with Router(body=oversized) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router)), diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assert_refused(result, 'LLM_BASE_URL', 'web container', 'exit 8')
+            self.assert_no_values(result, KEY, TOKEN, CHAT, AUX, ALIAS)
+        payload = listing(CHAT, AUX)
+        exact = b' ' * (4194304 - len(payload)) + payload
+        self.assertEqual(len(exact), 4194304)
+        with Router(body=exact) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router)), diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_web_fallback_refuses_when_no_web_container_is_running(self):
+        with Router([CHAT, AUX]) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router), LLM_API_KEY=KEY),
+                                    diary_cid=CID, web_cid=None, exec_fail=127)
+            self.assert_refused(result, 'LLM_BASE_URL', 'no web container is running')
+            self.assert_no_values(result, KEY, TOKEN, CHAT, AUX, ALIAS)
+            self.assertEqual(router.requests, [])
+        calls = self.exec_calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(f'|exec -i {CID} python -I -c ', calls[0])
+
+    def test_non_126_127_diary_exec_failure_does_not_try_web(self):
+        with Router([CHAT, AUX]) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router)), diary_cid=CID, web_cid=WEB_CID, exec_fail=1)
+            self.assert_refused(result, 'LLM_BASE_URL', 'diary container either', 'exit 1')
+            self.assertEqual(router.requests, [])
+        calls = self.exec_calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(f'|exec -i {CID} python -I -c ', calls[0])
+
+    def test_web_fallback_zero_secret_leakage_with_bash_x_and_tricky_key(self):
+        tricky = 'synthetic"key\\x'
+        with Router([OTHER]) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router), LLM_API_KEY=tricky),
+                                    bash_flags=('-x',), diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assert_refused(result, 'LLM_CHAT_MODEL')
+            self.assertEqual(router.auth, [f'Bearer {tricky}'])
+            self.assert_no_values(result, tricky, TOKEN, CHAT, AUX, OTHER, ALIAS)
+        with Router([CHAT, AUX]) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router), LLM_API_KEY=tricky),
+                                    bash_flags=('-x',), diary_cid=CID, web_cid=WEB_CID, exec_fail=127, web_exec_fail=127)
+            self.assert_refused(result, 'LLM_BASE_URL', 'web container', 'exit 127')
+            self.assert_no_values(result, tricky, TOKEN, CHAT, AUX, ALIAS)
+
+    def test_web_fallback_with_separate_aux_router(self):
+        aux_key = KEY + '-aux'
+        with Router([CHAT]) as chat_router, Router([AUX]) as aux_router:
+            env = diary_env(chat_router, LLM_API_KEY=KEY, LLM_AUX_BASE_URL=self.alias_url(aux_router), LLM_AUX_API_KEY=aux_key)
+            result = self.run_check(env, diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(chat_router.auth, [f'Bearer {KEY}'])
+            self.assertEqual(aux_router.auth, [f'Bearer {aux_key}'])
+            self.assert_no_values(result, KEY, aux_key, TOKEN, CHAT, AUX, ALIAS)
+        calls = self.exec_calls()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertIn(f'|exec -i {CID} python -I -c ', calls[0])
+        self.assertIn(f'|exec -i {WEB_CID} node -e ', calls[1])
+
+    def test_web_fallback_without_api_key_omits_authorization_header(self):
+        with Router([CHAT, AUX]) as router:
+            result = self.run_check(diary_env(url=self.alias_url(router)), diary_cid=CID, web_cid=WEB_CID, exec_fail=127)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(router.auth, [None])
+
+
 class Secrets(CheckTestCase):
     def test_the_credential_is_sent_as_a_bearer_header_and_never_printed(self):
         with Router([OTHER]) as router:
@@ -551,11 +717,17 @@ class Secrets(CheckTestCase):
         docker_calls = [l for l in code.splitlines() if re.match(r'\s*docker ', l)]
         self.assertEqual(len(docker_calls), 1, docker_calls)
         self.assertIn('config --format json', docker_calls[0])
-        # The in-network read (#2111) is the same single GET: one exec, no other verbs, no redirects.
-        self.assertEqual(len(re.findall(r'docker exec', code)), 1)
+        # The in-network read (#2111, #3416) is the same single GET: diary python exec, web node fallback on 127/126.
+        self.assertEqual(len(re.findall(r'docker exec', code)), 2)
         self.assertEqual(len(re.findall(r'docker compose --env-file "\$env_file" ps -q diary', code)), 1)
+        self.assertEqual(len(re.findall(r'docker compose --env-file "\$env_file" ps -q web', code)), 1)
         self.assertIn('method="GET"', code)
+        self.assertIn('method: "GET"', code)
         self.assertNotRegex(code, r'method="(POST|PUT|DELETE|PATCH)"')
+        self.assertNotRegex(code, r'method:\s*"(POST|PUT|DELETE|PATCH)"')
+        self.assertIn('timeout: 10000', code)
+        self.assertIn('15000', code)
+        self.assertIn('4194304', code)
         self.assertIn('return None', code)  # the redirect handler refuses to follow
         self.assertNotRegex(code, r'docker (run|start|restart|stop|kill|rm|cp|build|compose (up|start|down|run))\b')
 
