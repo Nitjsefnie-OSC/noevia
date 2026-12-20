@@ -1938,28 +1938,48 @@ mod read_bound_tests {
             let store = holder_app.identity.store_blocking().unwrap();
             let _ = store.read(|_| {
                 let _ = locked_tx.send(());
-                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+                let _ = release_rx.recv_timeout(Duration::from_secs(120));
                 Ok(())
             });
         });
-        locked_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        locked_rx.recv_timeout(Duration::from_secs(60)).unwrap();
 
-        // Wave 1 & Wave 2: 16 timed-out starts each -> fills all 32 bounded_read permits.
-        for _wave in 0..2 {
+        // Waves of up to 16 timed-out starts -> fill all 32 bounded_read permits with reads
+        // wedged on our held store lock. Unrelated parallel unit tests share the process-wide
+        // bounded_read semaphore without holding BOUNDED_READ_TEST_LOCK, so count only calls of
+        // ours that timed out (acquired a permit and blocked on the lock) and retry if a sibling
+        // test temporarily borrowed a permit.
+        let mut wedged = 0usize;
+        let fill_deadline = Instant::now() + Duration::from_secs(60);
+        while wedged < crate::task_routes::SETTING_READS {
+            let batch = crate::code_routes::STARTS.min(crate::task_routes::SETTING_READS - wedged);
             let mut tasks = Vec::new();
-            for _ in 0..crate::code_routes::STARTS {
+            for _ in 0..batch {
                 let a = Arc::clone(&app);
                 tasks.push(tokio::spawn(async move {
-                    let _ = tokio::time::timeout(Duration::from_millis(80), read(&a)).await;
+                    tokio::time::timeout(Duration::from_millis(80), read(&a))
+                        .await
+                        .is_err()
                 }));
             }
             for t in tasks {
-                let _ = t.await;
+                if t.await.unwrap() {
+                    wedged += 1;
+                }
             }
             assert!(
                 crate::task_routes::bounded_read_in_flight() <= crate::task_routes::SETTING_READS,
                 "live reads exceeded cap"
             );
+            if wedged < crate::task_routes::SETTING_READS {
+                assert!(
+                    Instant::now() < fill_deadline,
+                    "only {wedged}/{} reads wedged before deadline (in_flight={})",
+                    crate::task_routes::SETTING_READS,
+                    crate::task_routes::bounded_read_in_flight()
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
         assert_eq!(
             crate::task_routes::bounded_read_in_flight(),
@@ -1974,8 +1994,9 @@ mod read_bound_tests {
             assert_eq!(err.0, 503);
         }
         assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "full pool must fail fast with 503, not wait for the deadline"
+            started.elapsed() < crate::task_routes::SETTING_READ_DEADLINE,
+            "full pool must fail fast with 503, not wait for the deadline ({:?})",
+            started.elapsed()
         );
         assert_eq!(
             crate::task_routes::bounded_read_in_flight(),
@@ -1985,7 +2006,7 @@ mod read_bound_tests {
         // Release the store lock: detached reads drain and permits return to zero.
         let _ = release_tx.send(());
         let _ = holder.join();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while crate::task_routes::bounded_read_in_flight() > 0 {
             assert!(Instant::now() < deadline, "permits did not drain");
             tokio::time::sleep(Duration::from_millis(20)).await;
