@@ -351,7 +351,7 @@ export function ProviderDetail({ provider, status, summary, driver, machineName,
       </section>
 
       {undo && (
-        <div role="status" data-undo-toast className="sticky bottom-0 flex items-center justify-between gap-3 rounded-lg bg-popover px-3 py-2 text-sm text-fg shadow-overlay">
+        <div role="status" data-undo-toast className="nv-toast sticky bottom-0 flex items-center justify-between gap-3 rounded-lg bg-popover px-3 py-2 text-sm text-fg shadow-overlay">
           <span>{t(undo.key)}</span>
           {undo.revert && <Button type="button" size="sm" variant="ghost" data-undo onClick={() => void runUndo()}>{t('ai.providers.undo')}</Button>}
         </div>

@@ -70,15 +70,29 @@
   --control-sm: 32px;
   --control-h: 36px;
   --tap: 44px;
+  /* Motion tokens (single source of truth: 120 / 180 / 240 / 320 ms).
+     Entries stay <= 240ms; exits are strictly faster than entries. All curves stay in Y=[0,1]. */
   --dur-instant: 60ms;
-  --dur-fast: 120ms;
-  --dur-base: 200ms;
-  --dur-wake: 640ms;
-  --dur-sheet: 300ms;
-  --ease-out: cubic-bezier(.165, .84, .44, 1);
-  --ease-snap: cubic-bezier(.32, .72, 0, 1);
-  --ease-enter: cubic-bezier(.23, 1, .32, 1);
-  --ease-in-out: cubic-bezier(.77, 0, .175, 1);
+  --dur-xs: 120ms;
+  --dur-sm: 180ms;
+  --dur-md: 240ms;
+  --dur-lg: 320ms;
+  --dur-exit-xs: 80ms;
+  --dur-exit-sm: 110ms;
+  --dur-exit-md: 140ms;
+  --dur-exit-lg: 180ms;
+  --dur-fast: var(--dur-xs);
+  --dur-base: var(--dur-sm);
+  --dur-sheet: var(--dur-md);
+  --dur-wake: var(--dur-md);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 1, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out: var(--ease-standard);
+  --ease-snap: var(--ease-spring);
+  --ease-enter: var(--ease-emphasized);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   /* Engine Live bars (stacked memory segments): two tones, never an outline. Each must reach 3:1 against the track (the --field wash over the card) and
      against the card (the legend swatch), and the two against each other (WCAG 1.4.11). A fixed share of the accent cannot do that on ten palettes
      (a bright accent leaves no room for a lighter neighbour), so the tones are taken from the preset's own text and card with a little of its accent in
@@ -421,15 +435,6 @@
   --control-h: 36px;
   --canvas-split: 420px;
 
-  /* Motion (§2.6) */
-  --dur-instant: 60ms;
-  --dur-fast: 120ms;
-  --dur-base: 200ms;
-  --dur-sheet: 300ms;
-  --ease-out: cubic-bezier(0.165, 0.84, 0.44, 1);
-  --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-enter: cubic-bezier(0.23, 1, 0.32, 1);
-
   /* Stacking (§3.4): the only z values that exist */
   --z-base: 0;
   --z-sticky: 10;
@@ -481,21 +486,82 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-instant: 0ms;
+    --dur-xs: 0ms;
+    --dur-sm: 0ms;
+    --dur-md: 0ms;
+    --dur-lg: 0ms;
+    --dur-exit-xs: 0ms;
+    --dur-exit-sm: 0ms;
+    --dur-exit-md: 0ms;
+    --dur-exit-lg: 0ms;
     --dur-fast: 0ms;
     --dur-base: 0ms;
     --dur-sheet: 0ms;
+    --dur-wake: 0ms;
   }
-  *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+  *, *::before, *::after {
+    animation-duration: 0ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+  }
+  .nv-press:active,
+  .nv-msg-in,
+  .nv-route-in,
+  .nv-tab-in,
+  .nv-dialog,
+  .nv-popover,
+  .nv-dropdown,
+  .nv-select,
+  .nv-tooltip,
+  .nv-sheet-left,
+  .nv-sheet-right,
+  .nv-drawer,
+  .nv-toast,
+  .nv-overlay,
+  .nv-caret {
+    animation: none !important;
+    transform: none !important;
+  }
+  .nv-caret,
+  .nv-streaming-prose :is(p, li):last-child::after {
+    display: none !important;
+    animation: none !important;
+  }
 }
 
 /* Settings → Appearance → Reduce motion: the same rules as the system setting, switched on by the person. */
 :root[data-motion="reduce"] {
   --dur-instant: 0ms;
+  --dur-xs: 0ms;
+  --dur-sm: 0ms;
+  --dur-md: 0ms;
+  --dur-lg: 0ms;
+  --dur-exit-xs: 0ms;
+  --dur-exit-sm: 0ms;
+  --dur-exit-md: 0ms;
+  --dur-exit-lg: 0ms;
   --dur-fast: 0ms;
   --dur-base: 0ms;
   --dur-sheet: 0ms;
+  --dur-wake: 0ms;
 }
-:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+:root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
+  animation-duration: 0ms !important;
+  animation-delay: 0ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}
+:root[data-motion="reduce"] :is(.nv-press:active, .nv-msg-in, .nv-route-in, .nv-tab-in, .nv-dialog, .nv-popover, .nv-dropdown, .nv-select, .nv-tooltip, .nv-sheet-left, .nv-sheet-right, .nv-drawer, .nv-toast, .nv-overlay, .nv-caret) {
+  animation: none !important;
+  transform: none !important;
+}
+:root[data-motion="reduce"] :is(.nv-caret, .nv-streaming-prose :is(p, li):last-child::after) {
+  display: none !important;
+  animation: none !important;
+}
 
 @theme inline {
   /* Noevia names */
@@ -591,14 +657,18 @@
   --spacing-canvas-split: var(--canvas-split);
   --spacing-inspector: var(--inspector-w);
 
+  --ease-standard: var(--ease-standard);
+  --ease-emphasized: var(--ease-emphasized);
+  --ease-exit: var(--ease-exit);
+  --ease-spring: var(--ease-spring);
   --ease-out: var(--ease-out);
   --ease-snap: var(--ease-snap);
   --ease-enter: var(--ease-enter);
 
-  --animate-message-in: message-in 450ms var(--ease-enter);
+  --animate-message-in: message-in 220ms var(--ease-emphasized) both;
   @keyframes message-in {
-    from { opacity: 0; scale: 0.92; translate: 0 6px; }
-    to { opacity: 1; scale: 1; translate: 0 0; }
+    from { opacity: 0; translate: 0 6px; }
+    to { opacity: 1; translate: 0 0; }
   }
   /* Engine > Live: a dot crossing its track while the server says a model is working (translate only). */
   --animate-engine-flow: engine-flow 1.35s linear infinite;
@@ -608,11 +678,16 @@
   }
 }
 
-/* Duration and stacking utilities, so components never write a literal. */
-@utility duration-instant { transition-duration: var(--dur-instant); }
-@utility duration-fast { transition-duration: var(--dur-fast); }
-@utility duration-base { transition-duration: var(--dur-base); }
-@utility duration-sheet { transition-duration: var(--dur-sheet); }
+/* Duration and stacking utilities, so components never write a literal.
+   Wire both transition-duration and animation-duration (plus tw-animate-css var). */
+@utility duration-instant { transition-duration: var(--dur-instant); animation-duration: var(--dur-instant); --tw-animation-duration: var(--dur-instant); }
+@utility duration-xs { transition-duration: var(--dur-xs); animation-duration: var(--dur-xs); --tw-animation-duration: var(--dur-xs); }
+@utility duration-sm { transition-duration: var(--dur-sm); animation-duration: var(--dur-sm); --tw-animation-duration: var(--dur-sm); }
+@utility duration-md { transition-duration: var(--dur-md); animation-duration: var(--dur-md); --tw-animation-duration: var(--dur-md); }
+@utility duration-lg { transition-duration: var(--dur-lg); animation-duration: var(--dur-lg); --tw-animation-duration: var(--dur-lg); }
+@utility duration-fast { transition-duration: var(--dur-fast); animation-duration: var(--dur-fast); --tw-animation-duration: var(--dur-fast); }
+@utility duration-base { transition-duration: var(--dur-base); animation-duration: var(--dur-base); --tw-animation-duration: var(--dur-base); }
+@utility duration-sheet { transition-duration: var(--dur-sheet); animation-duration: var(--dur-sheet); --tw-animation-duration: var(--dur-sheet); }
 @utility transition-width { transition-property: width; transition-timing-function: var(--ease-snap); }
 @utility z-sticky { z-index: var(--z-sticky); }
 @utility z-overlay { z-index: var(--z-overlay); }
@@ -954,13 +1029,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .recent a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 
 /* Compact 3-column chat model picker (desktop popover & mobile bottom sheet). */
-@keyframes model-picker-in {
-  from { opacity: 0; transform: scale(0.97); }
-  to { opacity: 1; transform: scale(1); }
-}
 :root {
   --radix-popover-content-available-height: initial;
   --radix-popover-content-transform-origin: initial;
+  --radix-dropdown-menu-content-transform-origin: initial;
+  --radix-select-content-transform-origin: initial;
+  --radix-tooltip-content-transform-origin: initial;
 }
 [data-slot="popover-content"].model-picker-pop {
   width: min(536px, calc(100vw - 1.5rem));
@@ -972,13 +1046,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
   transform-origin: var(--radix-popover-content-transform-origin, bottom right);
-  animation: model-picker-in var(--dur-fast) var(--ease-out);
 }
 [data-theme="dark"] [data-slot="popover-content"].model-picker-pop {
   background: color-mix(in oklab, var(--bg) 90%, var(--elevated));
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-slot="popover-content"].model-picker-pop { animation: none; }
 }
 [data-slot="popover-content"].model-picker-pop:has([data-no-effort="true"]) {
   width: min(404px, calc(100vw - 1.5rem));
@@ -1550,3 +1620,206 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   }
 }
 #rail-more[hidden] { display: none }
+
+/* ===== Shared Motion Primitives (PR 1 motion foundation) =====
+   Compositor-only properties (opacity, transform, translate, scale).
+   Entry <= 240ms; exit strictly faster than entry. Standalone translate/scale avoid
+   colliding with utility centering transforms (-translate-x-1/2 -translate-y-1/2). */
+@keyframes nv-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes nv-fade-out { from { opacity: 1; } to { opacity: 0; } }
+
+@keyframes nv-dialog-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes nv-dialog-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.98); }
+}
+
+@keyframes nv-popover-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes nv-popover-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.97); }
+}
+
+@keyframes nv-sheet-left-in {
+  from { opacity: 0.6; translate: -100% 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes nv-sheet-left-out {
+  from { opacity: 1; translate: 0 0; }
+  to { opacity: 0.6; translate: -100% 0; }
+}
+@keyframes nv-sheet-right-in {
+  from { opacity: 0.6; translate: 100% 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes nv-sheet-right-out {
+  from { opacity: 1; translate: 0 0; }
+  to { opacity: 0.6; translate: 100% 0; }
+}
+
+@keyframes nv-drawer-in {
+  from { opacity: 0.9; translate: 0 36px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes nv-drawer-out {
+  from { opacity: 1; translate: 0 0; }
+  to { opacity: 0.85; translate: 0 28px; }
+}
+
+@keyframes nv-toast-in {
+  from { opacity: 0; translate: 0 10px; scale: 0.98; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+@keyframes nv-toast-out {
+  from { opacity: 1; translate: 0 0; scale: 1; }
+  to { opacity: 0; translate: 0 6px; scale: 0.98; }
+}
+
+@keyframes nv-msg-in {
+  from { opacity: 0; translate: 0 6px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes nv-route-in {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes nv-tab-in {
+  from { opacity: 0; translate: 0 3px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes nv-caret-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+
+.nv-overlay[data-state="open"] {
+  animation: nv-fade-in var(--dur-sm) var(--ease-standard) both;
+}
+.nv-overlay[data-state="closed"] {
+  animation: nv-fade-out var(--dur-xs) var(--ease-exit) both;
+}
+
+.nv-dialog {
+  transform-origin: var(--nv-origin, center);
+}
+.nv-dialog[data-state="open"] {
+  animation: nv-dialog-in var(--dur-md) var(--ease-emphasized) both;
+}
+.nv-dialog[data-state="closed"] {
+  animation: nv-dialog-out var(--dur-exit-md) var(--ease-exit) both;
+}
+
+.nv-popover {
+  transform-origin: var(--radix-popover-content-transform-origin, center);
+}
+.nv-dropdown {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, center);
+}
+.nv-select {
+  transform-origin: var(--radix-select-content-transform-origin, center);
+}
+:is(.nv-popover, .nv-dropdown, .nv-select)[data-state="open"] {
+  animation: nv-popover-in var(--dur-sm) var(--ease-emphasized) both;
+}
+:is(.nv-popover, .nv-dropdown, .nv-select)[data-state="closed"] {
+  animation: nv-popover-out var(--dur-exit-sm) var(--ease-exit) both;
+}
+
+.nv-tooltip {
+  transform-origin: var(--radix-tooltip-content-transform-origin, center);
+}
+.nv-tooltip[data-state="open"],
+.nv-tooltip[data-state="delayed-open"],
+.nv-tooltip[data-state="instant-open"] {
+  animation: nv-popover-in var(--dur-xs) var(--ease-emphasized) both;
+}
+.nv-tooltip[data-state="closed"] {
+  animation: nv-popover-out var(--dur-exit-xs) var(--ease-exit) both;
+}
+
+.nv-sheet-left[data-state="open"] {
+  animation: nv-sheet-left-in var(--dur-md) var(--ease-spring) both;
+}
+.nv-sheet-left[data-state="closed"] {
+  animation: nv-sheet-left-out var(--dur-exit-lg) var(--ease-exit) both;
+}
+.nv-sheet-right[data-state="open"] {
+  animation: nv-sheet-right-in var(--dur-md) var(--ease-spring) both;
+}
+.nv-sheet-right[data-state="closed"] {
+  animation: nv-sheet-right-out var(--dur-exit-lg) var(--ease-exit) both;
+}
+
+/* Vaul manages drag transform inline; match higher specificity than [vaul-drawer] and use translate/opacity with backwards fill on open so drags never fight it. */
+[data-slot="drawer-content"][data-vaul-drawer][data-vaul-snap-points="false"][data-vaul-drawer-direction="bottom"].nv-drawer[data-state="open"],
+[data-slot="drawer-content"].nv-drawer[data-state="open"] {
+  animation: nv-drawer-in var(--dur-md) var(--ease-spring) backwards;
+}
+[data-slot="drawer-content"][data-vaul-drawer][data-vaul-snap-points="false"][data-vaul-drawer-direction="bottom"].nv-drawer[data-state="closed"],
+[data-slot="drawer-content"].nv-drawer[data-state="closed"] {
+  animation: nv-drawer-out var(--dur-exit-lg) var(--ease-exit) forwards;
+}
+
+.nv-toast {
+  animation: nv-toast-in var(--dur-md) var(--ease-emphasized) both;
+}
+.nv-toast[data-state="closed"] {
+  animation: nv-toast-out var(--dur-exit-md) var(--ease-exit) both;
+}
+
+.nv-msg-in {
+  animation: nv-msg-in var(--dur-md) var(--ease-emphasized) both;
+}
+
+.nv-route-in {
+  animation: nv-route-in var(--dur-sm) var(--ease-standard) both;
+}
+
+.nv-tab-in[data-state="active"] {
+  animation: nv-tab-in var(--dur-sm) var(--ease-standard) both;
+}
+
+.nv-press {
+  transition-property: color, background-color, opacity, transform;
+  transition-duration: var(--dur-xs);
+  transition-timing-function: var(--ease-standard);
+}
+.nv-press:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(0.97);
+}
+
+/* Non-jank streaming caret: opacity-only animation, fixed inline dimensions, zero layout shift. */
+.nv-caret,
+.nv-streaming-prose :is(p, li):last-child::after {
+  content: "";
+  display: inline-block;
+  width: 0.42em;
+  height: 1.05em;
+  margin-inline-start: 0.14em;
+  vertical-align: -0.15em;
+  border-radius: 1px;
+  background-color: var(--accent);
+  pointer-events: none;
+  animation: nv-caret-pulse 900ms var(--ease-in-out) infinite;
+}
+/* Avoid doubling the caret when MarkdownPreview ends in a p/li and fallback span is absent. */
+.nv-streaming-prose[data-caret-fallback="true"] :is(p, li):last-child::after {
+  display: none;
+}
+
+/* Clean global reduced-motion guards for utility animations (spin/pulse). */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse, .animate-spin, .animate-engine-flow { animation: none !important; }
+}
+:root[data-motion="reduce"] :is(.animate-pulse, .animate-spin, .animate-engine-flow) {
+  animation: none !important;
+}

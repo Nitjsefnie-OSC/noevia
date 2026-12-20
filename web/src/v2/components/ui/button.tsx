@@ -4,7 +4,7 @@ import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '../../lib/utils';
 
 const buttonVariants = cva(
-  'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-instant outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
+  'nv-press inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
@@ -19,9 +19,9 @@ const buttonVariants = cva(
       size: {
         // #230: on the phone layout every size has a 44 x 44 px box (the min-h-touch and min-w-touch utilities under the phone variant); desktop sizes are unchanged.
         // L31: on a phone every button is a capsule (the iOS shape); an 8 px corner on a 44 px button read as an old web form.
-        default: 'h-control px-4 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:press',
-        sm: 'h-8 px-3 phone:min-h-touch phone:min-w-touch max-md:rounded-full max-md:press',
-        lg: 'h-11 px-6 phone:min-w-touch max-md:rounded-full max-md:press',
+        default: 'h-control px-4 phone:min-h-touch phone:min-w-touch max-md:rounded-full',
+        sm: 'h-8 px-3 phone:min-h-touch phone:min-w-touch max-md:rounded-full',
+        lg: 'h-11 px-6 phone:min-w-touch max-md:rounded-full',
         icon: 'size-control phone:min-h-touch phone:min-w-touch max-md:rounded-full',
         'icon-sm': 'size-8 phone:min-h-touch phone:min-w-touch max-md:rounded-full',
         round: 'size-8 rounded-full phone:min-h-touch phone:min-w-touch',

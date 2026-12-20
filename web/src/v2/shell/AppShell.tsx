@@ -8,6 +8,7 @@ import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
+import { ToastViewport } from '../components/ui/toast';
 import { ProfileButton, Rail, RailList, RailPrimary, SURFACE_META } from './Rail';
 import { CommandPalette, openPalette } from './CommandPalette';
 import { railModeOf } from './rail-mode';
@@ -353,7 +354,7 @@ export function AppShell() {
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">
             {notice && (
-              <div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
+              <div role="status" className="nv-toast flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>
                 <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
               </div>
@@ -366,7 +367,7 @@ export function AppShell() {
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (
-                    <Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView key={pageSurface} surface={pageSurface} /></HeldHash.Provider></Later>
+                    <div key={pageSurface} data-route-surface={pageSurface} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
                   )}
                   {surface === 'settings' && (
                     <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={overlaid} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
@@ -520,6 +521,7 @@ export function AppShell() {
           </Drawer>
         )}
 
+        <ToastViewport />
       </ShellContext.Provider>
     </TooltipProvider>
   );

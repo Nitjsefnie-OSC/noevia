@@ -1,0 +1,55 @@
+{
+  "round": "before",
+  "source": "./dist",
+  "checks": {
+    "desktopOverflow": false,
+    "desktopHistoryAnimatedCount": 0,
+    "buttonPress": null,
+    "popover": {
+      "slot": "popover-content",
+      "animationName": "none",
+      "animationDuration": "0s",
+      "animationTimingFunction": "ease",
+      "transformOrigin": "192px 88.25px"
+    },
+    "dialog": {
+      "animationName": "enter",
+      "animationDuration": "0.15s",
+      "animationTimingFunction": "ease",
+      "overlayAnimation": "enter",
+      "overlayDuration": "0.15s",
+      "centerX": 720,
+      "centerY": 450,
+      "viewportCenterX": 720,
+      "viewportCenterY": 450
+    },
+    "dialogExit": {
+      "stillMounted": false
+    },
+    "route": null,
+    "caret": null,
+    "toast": {
+      "animationName": "none",
+      "animationDuration": "0s"
+    },
+    "longTasks": [
+      {
+        "name": "self",
+        "duration": 53
+      }
+    ],
+    "reducedMotion": {
+      "msgAnimation": "none",
+      "msgDuration": "0s",
+      "caretDisplay": "inline",
+      "durFast": "0s"
+    },
+    "mobileOverflow": false,
+    "mobileDrawer": {
+      "slot": "drawer-content",
+      "animationName": "slideFromBottom",
+      "animationDuration": "0.5s"
+    }
+  },
+  "errors": []
+}

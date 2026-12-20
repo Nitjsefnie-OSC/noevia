@@ -299,7 +299,7 @@ function cardAnnouncement(t: Translate, spec: unknown): string {
   if (types.includes('table')) return t('chat.genui.announce.table');
   return t('chat.genui.announce.card');
 }
-function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
+function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   const openSettings = useContext(ShellContext)?.openSettings;
   const live = last && chat.streaming;
@@ -309,7 +309,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLim
   const fileSources = project && m.sources && m.sources.length > 0 ? sourceChips(m.sources, project.files) : [];
   const web = live ? [] : webSources(m.toolCalls);
   return (
-    <div className="msg-a group flex min-w-0 flex-col gap-2" data-role="assistant">
+    <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
@@ -330,9 +330,9 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLim
         </div>
       )}
       {live && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
-      {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}</div> : <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={m.content} autolink /></div>)}
+      {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}{live && <span aria-hidden="true" data-streaming-caret="" className="nv-caret" />}</div> : <div dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={m.content} autolink /></div>)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
-      {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse">{t('chat.keptRunning')}</p>}
+      {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{t('chat.keptRunning')}</p>}
       {m.ui && !m.error && <ReplyCard m={m} last={last} live={live} chat={chat} />}
       {!m.error && (fileSources.length > 0 || web.length > 0) && (
         <div role="group" aria-label={t('chat.sources')} className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
@@ -434,7 +434,7 @@ function AssistantMessage({ m, prev, last, chat, project, resetModel, contextLim
   );
 }
 
-function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
+function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: ChatApi }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(m.content);
@@ -454,7 +454,7 @@ function UserMessage({ m, chat }: { m: Message; chat: ChatApi }) {
   return (
     <div className="group ml-auto flex max-w-4/5 min-w-0 flex-col items-end gap-1" data-role="user">
       <AttachmentChips names={m.files ?? []} label={t('chat.filesAttachedToMessage')} />
-      <div dir="auto" className="msg-u forced-outline animate-message-in whitespace-pre-wrap break-words">{m.content}</div>
+      <div dir="auto" data-arrive={arrive ? 'true' : undefined} className={arrive ? 'msg-u forced-outline whitespace-pre-wrap break-words nv-msg-in' : 'msg-u forced-outline whitespace-pre-wrap break-words'}>{m.content}</div>
       <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
         <Stepper kind="version" index={m.branch ?? 0} count={versions} onPick={(n) => chat.chooseVersion(m.id, n)} disabled={chat.streaming} />
         <CopyButton text={m.content} />
@@ -550,6 +550,32 @@ function ChatScreen() {
     onStopForSteer: chat.stopForSteer,
   });
   const steerQueueActive = steerQueue.active;
+
+  // Track messages that were already present when this chat finished loading, so history switches stay instant
+  // while newly appended user/assistant turns animate in with .nv-msg-in (<= 240ms, transform + opacity only).
+  const arrivedState = useRef<{ chatId: string; seeded: boolean; seen: Set<string>; arrived: Set<string> }>({
+    chatId: '',
+    seeded: false,
+    seen: new Set(),
+    arrived: new Set(),
+  });
+  if (arrivedState.current.chatId !== chatId) {
+    arrivedState.current = { chatId, seeded: false, seen: new Set(), arrived: new Set() };
+  }
+  if (!chat.loading) {
+    if (!arrivedState.current.seeded) {
+      arrivedState.current.seeded = true;
+      for (const m of messages) arrivedState.current.seen.add(m.id);
+    } else {
+      for (const m of messages) {
+        if (!arrivedState.current.seen.has(m.id)) {
+          arrivedState.current.seen.add(m.id);
+          arrivedState.current.arrived.add(m.id);
+        }
+      }
+    }
+  }
+  const arrivedIds = arrivedState.current.arrived;
 
   // The chat's polite announcer: one line when a card arrives on this page's own stream (never on load, never the card's content).
   // The cards already in the chat when it opens are not new, so a remount or a return to the chat says nothing again.
@@ -791,14 +817,14 @@ function ChatScreen() {
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
                   return messages.map((m, i) => m.role === 'user' ? (
                     <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
-                      <UserMessage m={m} chat={chat} />
+                      <UserMessage m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
                       {i === firstUserIndex && !firstReplyEmptyStop && framing && frame.drafts[chatId] && (
                         <FrameChips draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
                           onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
                       )}
                     </div>
                   ) : (
-                    <AssistantMessage key={m.id} m={m} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
+                    <AssistantMessage key={m.id} m={m} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                 })()}
                 <WaitingApproval chat={chat} />

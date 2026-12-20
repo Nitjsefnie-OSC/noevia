@@ -64,9 +64,9 @@ test('Button: every size carries the phone enlargement and its desktop classes a
     else if (name === 'lg') assert.ok(tokens(cls).includes('phone:min-w-touch'));
     else assert.ok(tokens(cls).includes('phone:min-h-touch') && tokens(cls).includes('phone:min-w-touch'), `Button size ${name} is 44 x 44 on the phone`);
   }
-  // The shared base string is exactly what it was.
+  // The shared base string matches desktop layout classes plus the PR 1 shared .nv-press motion primitive.
   const base = src.match(/cva\(\n\s*'([^']*)'/)[1];
-  assert.equal(base, 'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-instant outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0');
+  assert.equal(base, 'nv-press inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0');
   assert.ok(src.includes("data-tap={size === 'chip' ? 'own' : undefined}"), 'the chip button opts out of the baseline');
 });
 
