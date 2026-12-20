@@ -87,7 +87,7 @@ test('the fixture files are frozen and pinned, line up, and no JS rule, switch o
   assert.equal(FROZEN.version, 1);
   assert.equal(FROZEN.rows.length, fixtures.rows.length);
   assert.equal(FROZEN.seeded.length, 4000);
-  assert.deepEqual(Object.keys(pe).sort(), ['__setStreamGuardEnabledForTests', 'egressRefusal', 'evaluateToolCall', 'isExternalProvider', 'isTrialTermsHost',
+  assert.deepEqual(Object.keys(pe).sort(), ['__setStreamGuardEnabledForTests', 'diaryRowProjection', 'diaryRowView', 'egressRefusal', 'evaluateToolCall', 'isExternalProvider', 'isTrialTermsHost',
     'providerProjection', 'setToolArgumentSchema', 'storageProjection', 'stripPrivateToolboxes', 'toolRefusal', 'validateToolArguments']);
   assert.ok(!fs.existsSync(path.join(__dirname, '../../tools/gen-provider-egress-fixtures.cjs')));
 });
