@@ -349,12 +349,14 @@ jobs:
             ref=${pair#*:}
             [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::${pair%%:*} noevia-rs pin '$ref' is not a 40-char SHA"; exit 1; }
             git merge-base --is-ancestor "$ref" HEAD || { echo "::error::${pair%%:*} noevia-rs pin $ref is not in this repo's history"; exit 1; }
-            # model-manager (ARG NOEVIA_RS_SUBTREE=rs) and dav-parse (NOEVIA_RS_SUBTREE=rs in dav-parse.lock) may pin
+            # model-manager, egress (ARG NOEVIA_RS_SUBTREE=rs) and dav-parse (NOEVIA_RS_SUBTREE=rs in dav-parse.lock) may pin
             # an rs/ subtree of this repo's own history: the commit then carries rs/Cargo.toml instead of a root
             # Cargo.toml and must already be on origin/main. check-services-rs-pins.sh refuses it for other sidecars.
             name=${pair%%:*}
             subtree_pin=0
             if [ "$name" = model-manager ] && grep -q '^ARG NOEVIA_RS_SUBTREE=rs$' services/model-manager/Dockerfile; then
+              subtree_pin=1
+            elif [ "$name" = egress ] && grep -q '^ARG NOEVIA_RS_SUBTREE=rs$' deploy/egress-proxy/Dockerfile; then
               subtree_pin=1
             elif [ "$name" = dav-parse ] && grep -q '^NOEVIA_RS_SUBTREE=' core/server/dav-parse.lock; then
               dav_sub=$(sed -n 's/^NOEVIA_RS_SUBTREE=//p' core/server/dav-parse.lock)
