@@ -327,7 +327,7 @@ impl Run {
 pub struct Event {
     pub seq: i64,
     pub at: i64,
-    /// `step.started`, `step.completed`, `step.failed`, `step.yielded`, `tool.started`, `tool.completed`.
+    /// `step.started`, `step.completed`, `step.failed`, `step.yielded`, `step.resumed`, `step.finished`, `tool.started`, `tool.completed`.
     pub event: String,
     pub step: Option<String>,
     pub tool: Option<String>,
@@ -1840,6 +1840,34 @@ pub struct NewFeed<'a> {
     pub channel: &'a str,
     pub title: &'a str,
     pub body: &'a Value,
+}
+
+/// Canonical yield/resume reason when a background run steps aside for interactive traffic.
+pub const YIELD_REASON_USER_WAITING: &str = "user_waiting";
+
+/// Formats an allowlisted step wait reason and optional monotonic duration for `run_events.arg`.
+pub fn format_step_wait_arg(reason: &str, duration_ms: Option<u64>) -> String {
+    match duration_ms {
+        Some(ms) => format!("{reason}:{ms}"),
+        None => reason.to_owned(),
+    }
+}
+
+/// Parses an allowlisted step wait reason and optional duration from `run_events.arg`.
+/// Rejects any non-allowlisted string so prompts, model ids, and Diary text can never pass through.
+pub fn parse_step_wait_arg(arg: Option<&str>) -> (Option<&'static str>, Option<u64>) {
+    let Some(raw) = arg else {
+        return (None, None);
+    };
+    let (reason_raw, dur_raw) = match raw.split_once(':') {
+        Some((r, d)) => (r, Some(d)),
+        None => (raw, None),
+    };
+    if reason_raw != YIELD_REASON_USER_WAITING {
+        return (None, None);
+    }
+    let duration_ms = dur_raw.and_then(|d| d.parse::<u64>().ok());
+    (Some(YIELD_REASON_USER_WAITING), duration_ms)
 }
 
 /// A new row of a run's log.

@@ -2486,3 +2486,36 @@ fn constitution_sha256_migrates_existing_v4_runs_table_and_persists() {
         .unwrap();
     assert_eq!(uv, SCHEMA);
 }
+
+#[test]
+fn step_wait_arg_round_trips_and_rejects_non_allowlisted_text() {
+    assert_eq!(
+        format_step_wait_arg(YIELD_REASON_USER_WAITING, None),
+        "user_waiting"
+    );
+    assert_eq!(
+        format_step_wait_arg(YIELD_REASON_USER_WAITING, Some(142)),
+        "user_waiting:142"
+    );
+    assert_eq!(
+        parse_step_wait_arg(Some("user_waiting")),
+        (Some(YIELD_REASON_USER_WAITING), None)
+    );
+    assert_eq!(
+        parse_step_wait_arg(Some("user_waiting:142")),
+        (Some(YIELD_REASON_USER_WAITING), Some(142))
+    );
+    assert_eq!(
+        parse_step_wait_arg(Some("user_waiting:not-a-number")),
+        (Some(YIELD_REASON_USER_WAITING), None)
+    );
+    assert_eq!(parse_step_wait_arg(None), (None, None));
+    assert_eq!(
+        parse_step_wait_arg(Some("secret prompt text")),
+        (None, None)
+    );
+    assert_eq!(
+        parse_step_wait_arg(Some("/var/lib/noevia-diary/entry:5")),
+        (None, None)
+    );
+}

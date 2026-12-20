@@ -587,6 +587,30 @@ async fn run_brief_now_waits_without_a_model_shows_its_steps_and_the_kill_switch
     assert_eq!(steps[0], ("budgets".into(), "done".into()));
     assert_eq!(steps[1], ("wait".into(), "running".into()));
     assert_eq!(steps[2].1, "pending");
+    let step_evs = detail["stepEvents"]
+        .as_array()
+        .expect("GET /api/agents/runs/{id} must include stepEvents");
+    assert!(step_evs.iter().any(|e| e["event"] == "step.started"
+        && e["step"] == "budgets"
+        && e["at"].as_i64().is_some_and(|t| t > 0)));
+    assert!(step_evs
+        .iter()
+        .any(|e| e["event"] == "step.finished" && e["step"] == "budgets" && e["ok"] == true));
+    assert!(step_evs.iter().any(|e| e["event"] == "step.started"
+        && e["step"] == "wait"
+        && e["at"].as_i64().is_some_and(|t| t > 0)));
+    assert_eq!(
+        call(
+            addr,
+            "GET",
+            &format!("/api/agents/runs/{run}"),
+            COOKIE_B,
+            ""
+        )
+        .await
+        .0,
+        404
+    );
     let (_, list) = call(addr, "GET", "/api/agents/runs", COOKIE_A, "").await;
     assert_eq!(list["runs"][0]["id"], run.as_str());
     assert_eq!(list["runs"][0]["bucket"], "active");
