@@ -754,14 +754,17 @@ async fn a_restart_resumes_a_queued_run_and_interrupts_a_started_one() {
     // A run the dead front left behind, and nobody holds the run lock. (A run of a live front keeps the
     // lock, and a front that starts meanwhile leaves it alone: runner tests.) A user has one active
     // run at a time, so the two cases go one after the other. First one that had started.
+    let now = noevia_server::identity::now_ms();
     let store = server_agents::Store::open(d.path()).unwrap();
     let started = store
-        .create_run(QA_A, "brief", "manual", "brief", "t", 1_000)
+        .create_run(QA_A, "brief", "manual", "brief", "t", now - 60_000)
         .unwrap()
         .unwrap();
-    assert!(store
-        .set_state(QA_A, &started, "running", None, 1_001)
-        .unwrap());
+    assert!(
+        store
+            .set_state(QA_A, &started, "running", None, now - 59_000)
+            .unwrap()
+    );
     drop(store);
     let (addr, stop) = start(d.path(), &[ON]).await;
     // It is not replayed: interrupted by the restart.
@@ -780,7 +783,7 @@ async fn a_restart_resumes_a_queued_run_and_interrupts_a_started_one() {
     // Then one that never started: it changed nothing, so it waits for its turn again (noevia#3897).
     let queued = server_agents::Store::open(d.path())
         .unwrap()
-        .create_run(QA_A, "brief", "manual", "brief", "t", 2_000)
+        .create_run(QA_A, "brief", "manual", "brief", "t", now - 30_000)
         .unwrap()
         .unwrap();
     let (addr, stop) = start(d.path(), &[ON]).await;
