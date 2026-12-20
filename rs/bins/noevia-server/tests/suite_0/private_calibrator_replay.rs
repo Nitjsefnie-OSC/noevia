@@ -293,6 +293,16 @@ impl Replay {
                 c = g;
                 continue;
             }
+            if head.v.get("method").as_str() == Some("cancelProbe") {
+                // The stream read resumes when this nested event is consumed. Set the
+                // cancellation state first so the read's error follows the cancelled path.
+                drop(c);
+                self.ctx.get().unwrap().cancel_probe();
+                c = self.cur.lock().unwrap();
+                c.pos += 1;
+                self.changed.notify_all();
+                continue;
+            }
             let at = c.pos;
             c.pos += 1;
             self.changed.notify_all();
@@ -353,10 +363,6 @@ impl Replay {
                 if method == "cancel" || arg(0).as_str() == Some("<token>") {
                     ctx.abort();
                 }
-                None
-            }
-            "cancelProbe" => {
-                ctx.cancel_probe();
                 None
             }
             other => {
