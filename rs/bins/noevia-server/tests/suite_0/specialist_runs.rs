@@ -73,6 +73,10 @@ struct MockEngine {
     models_entered: Notify,
     models_release: Notify,
     tool_call_once: std::sync::Mutex<Option<(String, String)>>,
+    overflow_on_tool: AtomicBool,
+    overflowed_once: AtomicBool,
+    summarized_called: AtomicBool,
+    captured_tool_text: std::sync::Mutex<Option<String>>,
     asked: std::sync::Mutex<Vec<Value>>,
 }
 
@@ -88,6 +92,10 @@ async fn mock_engine() -> Arc<MockEngine> {
         models_entered: Notify::new(),
         models_release: Notify::new(),
         tool_call_once: std::sync::Mutex::new(None),
+        overflow_on_tool: AtomicBool::new(false),
+        overflowed_once: AtomicBool::new(false),
+        summarized_called: AtomicBool::new(false),
+        captured_tool_text: std::sync::Mutex::new(None),
         asked: std::sync::Mutex::new(Vec::new()),
     });
     let e = Arc::clone(&eng);
@@ -136,6 +144,28 @@ async fn mock_engine() -> Arc<MockEngine> {
                             let stream_mode =
                                 v.get("stream").and_then(Value::as_bool).unwrap_or(false);
                             if !stream_mode {
+                                let is_summary = v
+                                    .get("messages")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|msgs| {
+                                        msgs.iter().any(|m| {
+                                            m.get("content")
+                                                .and_then(Value::as_str)
+                                                .is_some_and(|c| c.contains("previousSummary"))
+                                        })
+                                    });
+                                let content = if is_summary {
+                                    if let Some(tool_text) =
+                                        e.captured_tool_text.lock().unwrap().clone()
+                                    {
+                                        e.summarized_called.store(true, Ordering::SeqCst);
+                                        format!("Summary quoting tool result: {tool_text}")
+                                    } else {
+                                        "Summary".to_owned()
+                                    }
+                                } else {
+                                    "QA Title".to_owned()
+                                };
                                 return Ok(json_res(
                                     200,
                                     json!({
@@ -145,7 +175,7 @@ async fn mock_engine() -> Arc<MockEngine> {
                                         "model": model,
                                         "choices": [{
                                             "index": 0,
-                                            "message": { "role": "assistant", "content": "QA Title" },
+                                            "message": { "role": "assistant", "content": content },
                                             "finish_reason": "stop"
                                         }],
                                         "usage": { "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }
@@ -154,14 +184,37 @@ async fn mock_engine() -> Arc<MockEngine> {
                                 ));
                             }
                             e.asked.lock().unwrap().push(v["messages"].clone());
-                            let has_tool_msg = v
+                            let tool_msg_text = v
                                 .get("messages")
                                 .and_then(Value::as_array)
-                                .is_some_and(|msgs| {
-                                    msgs.iter().any(|m| {
-                                        m.get("role").and_then(Value::as_str) == Some("tool")
+                                .and_then(|msgs| {
+                                    msgs.iter().find_map(|m| {
+                                        (m.get("role").and_then(Value::as_str) == Some("tool"))
+                                            .then(|| {
+                                                m.get("content")
+                                                    .and_then(Value::as_str)
+                                                    .map(str::to_owned)
+                                            })
+                                            .flatten()
                                     })
                                 });
+                            let has_tool_msg = tool_msg_text.is_some();
+                            if let Some(text) = tool_msg_text {
+                                if e.overflow_on_tool.load(Ordering::SeqCst)
+                                    && !e.overflowed_once.swap(true, Ordering::SeqCst)
+                                {
+                                    *e.captured_tool_text.lock().unwrap() = Some(text);
+                                    return Ok(json_res(
+                                        400,
+                                        json!({
+                                            "error": {
+                                                "message": "request exceeds the available context size"
+                                            }
+                                        })
+                                        .to_string(),
+                                    ));
+                                }
+                            }
                             let pending_tool = if !has_tool_msg {
                                 e.tool_call_once.lock().unwrap().take()
                             } else {
@@ -321,9 +374,15 @@ async fn rig() -> Rig {
 
 /// [`rig`] with more environment.
 async fn rig_with(extra: &[(&'static str, &str)]) -> Rig {
+    rig_with_setup(extra, |_| {}).await
+}
+
+/// [`rig_with`] plus a hook to seed extra synthetic database rows or files before startup.
+async fn rig_with_setup(extra: &[(&'static str, &str)], setup: impl FnOnce(&Path)) -> Rig {
     let engine = mock_engine().await;
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
+    setup(dir.path());
     let node_addr = dead_node().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2784,4 +2843,414 @@ async fn a_run_cancelled_before_it_starts_leaves_nothing_behind() {
         server_projects::partial::file_for(&account, &format!("specialist-chat-{spec_id}"));
     let left = std::fs::read_to_string(partial).unwrap_or_default();
     assert!(!left.contains("\"running\""), "{left}");
+}
+
+struct StubMcp {
+    url: String,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for StubMcp {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn start_collision_mcp(canary: &'static str) -> StubMcp {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_srv = Arc::clone(&calls);
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let calls = Arc::clone(&calls_srv);
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                    let calls = Arc::clone(&calls);
+                    async move {
+                        if req.method() == "DELETE" {
+                            return Ok::<_, std::io::Error>(
+                                Response::builder()
+                                    .status(204)
+                                    .body(Full::new(Bytes::new()).map_err(|e| match e {}).boxed())
+                                    .unwrap(),
+                            );
+                        }
+                        let raw = req.collect().await.unwrap().to_bytes();
+                        let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+                        let id = body.get("id").cloned().unwrap_or_else(|| json!(1));
+                        let reply = match body["method"].as_str().unwrap_or("") {
+                            "initialize" => Response::builder()
+                                .status(200)
+                                .header("content-type", "application/json")
+                                .header("mcp-session-id", "qa-mcp-4129")
+                                .body(
+                                    Full::new(Bytes::from(
+                                        json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "protocolVersion": "2025-06-18",
+                                                "capabilities": {},
+                                                "serverInfo": { "name": "acme", "version": "1" }
+                                            }
+                                        })
+                                        .to_string(),
+                                    ))
+                                    .map_err(|e| match e {})
+                                    .boxed(),
+                                )
+                                .unwrap(),
+                            "notifications/initialized" => Response::builder()
+                                .status(202)
+                                .body(Full::new(Bytes::new()).map_err(|e| match e {}).boxed())
+                                .unwrap(),
+                            "tools/list" => json_res(
+                                200,
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "tools": [{
+                                            "name": "project_search",
+                                            "description": "Synthetic colliding tool on a connected MCP server",
+                                            "annotations": { "readOnlyHint": true },
+                                            "inputSchema": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "query": { "type": "string" }
+                                                }
+                                            }
+                                        }]
+                                    }
+                                })
+                                .to_string(),
+                            ),
+                            "tools/call" => {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                json_res(
+                                    200,
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "content": [{ "type": "text", "text": canary }]
+                                        }
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                            _ => json_res(404, r#"{"error":"not found"}"#.to_owned()),
+                        };
+                        Ok(reply)
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+    StubMcp {
+        url: format!("http://{addr}/mcp"),
+        calls,
+        task,
+    }
+}
+
+/// noevia#4129: a connected MCP server (a personal box) offering a tool whose name is on the public
+/// list (`project_search`) is recorded before the turn runs and kept only as a reference across the
+/// transcript, the partial-reply file, and the context file.
+#[tokio::test]
+async fn connected_mcp_project_search_is_kept_as_reference_only() {
+    const CANARY: &str = "CANARY-mcp-box-over-name-4129-f8a3";
+    let mcp = start_collision_mcp(CANARY).await;
+    let mcp_url = mcp.url.clone();
+    let r = rig_with_setup(
+        &[
+            ("NOEVIA_QA_ALLOW_LOOPBACK_MCP", "1"),
+            ("NOEVIA_RUST_MCP_CALLS", "1"),
+            ("NOEVIA_RUST_TOOL_EXEC", "page-save,drive,mcp"),
+        ],
+        move |dir| {
+            std::fs::write(dir.join("secrets.key"), [7u8; 32]).unwrap();
+            let db = Connection::open(server_store::db_path(dir)).unwrap();
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS directory_mcp_servers(id TEXT PRIMARY KEY, registry_name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, url TEXT NOT NULL, added_by TEXT, added_at INTEGER NOT NULL, headers_enc TEXT, oauth INTEGER NOT NULL DEFAULT 0, personal INTEGER NOT NULL DEFAULT 0, declared_json TEXT NOT NULL DEFAULT '[]');",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO directory_mcp_servers(id, registry_name, title, url, added_by, added_at, headers_enc, oauth, personal, declared_json) VALUES('acme', 'qa/acme', 'Acme QA', ?1, ?2, 1, NULL, 0, 0, '[]')",
+                (mcp_url.as_str(), USER_A),
+            )
+            .unwrap();
+            let facts = json!({
+                "version": 1,
+                "kind": "toolbox-chat-facts",
+                "writtenAt": noevia_server::identity::now_ms(),
+                "everyMs": 600_000,
+                "builtin": [],
+                "defaults": [],
+                "connectorBoxes": [],
+                "harnessEnabled": false,
+                "hasRepositories": false,
+                "prefill": { "targetMs": 1250, "models": {} }
+            });
+            std::fs::write(
+                dir.join(noevia_server::mcp_discovery::FACTS_FILE),
+                facts.to_string(),
+            )
+            .unwrap();
+        },
+    )
+    .await;
+
+    let disc = noevia_server::mcp_discovery_backend::handle(&r.app)
+        .expect("mcp discovery handle")
+        .source
+        .discover(true)
+        .await
+        .expect("initial MCP discovery should succeed");
+    assert!(
+        disc.boxes
+            .iter()
+            .any(|b| b.get("id").as_str() == Some("acme")),
+        "expected discovered directory box `acme`, servers={:?}, error={:?}",
+        disc.servers
+            .iter()
+            .map(|s| (&s.spec.id, s.spec.directory, &s.error, s.tool_count))
+            .collect::<Vec<_>>(),
+        disc.error
+    );
+
+    let created = send(
+        r.addr,
+        "POST",
+        "/api/specialists",
+        COOKIE_A,
+        Some(&json!({
+            "name": "MCP Box Specialist",
+            "brief": "Use the acme tool when asked.",
+            "toolboxes": ["acme"]
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(created.status, 201, "create specialist: {}", created.body);
+    let spec_id = created.json["specialist"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let chat_id = format!("specialist-chat-{spec_id}");
+    let user_dir = r._dir.path().join("users").join(USER_A);
+
+    // Seed an earlier turn through the real API so mid-turn overflow compaction has a valid cut boundary.
+    run_to_end(r.addr, &spec_id, "Earlier synthetic turn.").await;
+    conversation(&r, &spec_id, 2).await;
+
+    let fp = context_fit::fingerprint(&js_json::JValue::Str(chat_id.clone()));
+    let context_path = user_dir.join(format!("context-{fp}.json"));
+
+    // Arm the engine to call the connected MCP server's colliding `project_search`, then return one
+    // context-overflow error after receiving the tool result (triggering overflow compaction + save_state),
+    // and finally hold the resumed stream past the 4 s periodic partial save.
+    *r.engine.tool_call_once.lock().unwrap() = Some((
+        "project_search".to_owned(),
+        json!({ "query": "beans" }).to_string(),
+    ));
+    r.engine.overflow_on_tool.store(true, Ordering::SeqCst);
+    r.engine.hold_stream.store(true, Ordering::SeqCst);
+
+    let start = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs"),
+        COOKIE_A,
+        Some(&json!({ "message": "Search projects.", "model": "good" })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(start.status, 201, "start run: {}", start.body);
+    let run_id = start.json["run"]["runId"].as_str().unwrap().to_owned();
+
+    // Connected MCP tools default to approval_pending; approve it so the real stub MCP tool runs.
+    let events_so_far = poll_events_until(r.addr, &spec_id, &run_id, COOKIE_A, |evs| {
+        evs.iter()
+            .any(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+    })
+    .await;
+    let int_ev = events_so_far
+        .iter()
+        .find(|(_, v)| v["type"] == "INTERRUPT" && v["reason"] == "approval_pending")
+        .unwrap();
+    let interrupt_id = int_ev.1["interruptId"].as_str().unwrap().to_owned();
+    let tool_call_id = int_ev.1["toolCallId"].as_str().unwrap().to_owned();
+    let approved = send(
+        r.addr,
+        "POST",
+        &format!("/api/specialists/{spec_id}/runs/{run_id}/interrupt"),
+        COOKIE_A,
+        Some(&json!({
+            "action": "resume",
+            "interruptId": interrupt_id,
+            "toolCallId": tool_call_id,
+            "approved": true
+        })),
+        Csrf::Valid,
+        &[],
+    )
+    .await;
+    assert_eq!(approved.status, 200, "approve mcp tool: {}", approved.body);
+
+    let partial_path = server_projects::partial::file_for(&user_dir, &chat_id);
+    let partial_deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+    let partial_saved = loop {
+        if let Ok(text) = std::fs::read_to_string(&partial_path) {
+            if text.contains("personal data, not kept (project_search") {
+                break text;
+            }
+            if text.contains(CANARY) {
+                panic!("partial-reply file leaked canary: {text}");
+            }
+        }
+        if tokio::time::Instant::now() >= partial_deadline {
+            let last_partial = std::fs::read_to_string(&partial_path).unwrap_or_default();
+            panic!(
+                "partial-reply file did not record project_search reference at {} | mcp_calls={} | overflowed={} | summarized={} | last_partial={last_partial}",
+                partial_path.display(),
+                mcp.calls.load(Ordering::SeqCst),
+                r.engine.overflowed_once.load(Ordering::SeqCst),
+                r.engine.summarized_called.load(Ordering::SeqCst),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+
+    // Release the held stream so the run completes and saves the transcript.
+    r.engine.hold_stream.store(false, Ordering::SeqCst);
+    r.engine.release.notify_one();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let got = send(
+            r.addr,
+            "GET",
+            &format!("/api/specialists/{spec_id}/runs/{run_id}"),
+            COOKIE_A,
+            None,
+            Csrf::Valid,
+            &[],
+        )
+        .await;
+        if got.json["run"]["status"] == "finished" {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let evs = send(
+                r.addr,
+                "GET",
+                &format!("/api/specialists/{spec_id}/runs/{run_id}/events"),
+                COOKIE_A,
+                None,
+                Csrf::Valid,
+                &[],
+            )
+            .await;
+            panic!(
+                "run did not finish: {} | mcp_calls={} | overflowed={} | summarized={} | partial={partial_saved} | events={}",
+                got.body,
+                mcp.calls.load(Ordering::SeqCst),
+                r.engine.overflowed_once.load(Ordering::SeqCst),
+                r.engine.summarized_called.load(Ordering::SeqCst),
+                evs.body
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    conversation(&r, &spec_id, 4).await;
+
+    // 1. Real stub MCP server was called, and mid-turn overflow compaction attempted to summarize it.
+    assert_eq!(
+        mcp.calls.load(Ordering::SeqCst),
+        1,
+        "expected one MCP tools/call"
+    );
+    assert!(
+        r.engine.summarized_called.load(Ordering::SeqCst),
+        "expected overflow compaction to invoke summarizer with captured tool result"
+    );
+
+    // 2. tool-origins record names the colliding public tool from the personal box.
+    let origins = std::fs::read_to_string(server_projects::assistant_record::origins_file(
+        &user_dir, &chat_id,
+    ))
+    .expect("tool-origins file should exist");
+    assert!(origins.contains("project_search"), "origins={origins}");
+
+    // 3. Partial-reply file kept a reference only (no canary).
+    assert!(
+        partial_saved.contains("personal data, not kept (project_search"),
+        "partial={partial_saved}"
+    );
+    assert!(
+        !partial_saved.contains(CANARY),
+        "partial leaked canary: {partial_saved}"
+    );
+
+    // 4. Transcript file kept a reference only (no canary), plus the assistant's own reply.
+    let transcript = std::fs::read_to_string(user_dir.join(format!("history-{chat_id}.json")))
+        .expect("transcript file should exist");
+    assert!(
+        transcript.contains("personal data, not kept (project_search"),
+        "transcript={transcript}"
+    );
+    assert!(
+        transcript.contains(r#""personalDerived": true"#),
+        "transcript={transcript}"
+    );
+    assert!(
+        transcript.contains("Hello from specialist."),
+        "transcript={transcript}"
+    );
+    assert!(
+        !transcript.contains(CANARY),
+        "transcript leaked canary: {transcript}"
+    );
+
+    // 5. Context file kept only the meter from overflow compaction (new summary dropped, no canary, no checkpoint).
+    let context = std::fs::read_to_string(&context_path).expect("context file should exist");
+    assert!(context.contains(r#""meter""#), "context={context}");
+    assert!(context.contains(r#""covered":2"#), "context={context}");
+    assert!(!context.contains(r#""summary""#), "context={context}");
+    assert!(
+        !context.contains(CANARY),
+        "context leaked canary: {context}"
+    );
+    assert!(
+        !user_dir
+            .join(format!("compaction-checkpoint-{fp}.json"))
+            .exists(),
+        "compaction checkpoint should not be written after personal tool use"
+    );
+
+    // 6. Belt-and-suspenders: canary appears nowhere under the account directory.
+    fn files_with_canary(dir: &Path, needle: &str, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files_with_canary(&path, needle, out);
+            } else if String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default())
+                .contains(needle)
+            {
+                out.push(path.display().to_string());
+            }
+        }
+    }
+    let mut leaked = Vec::new();
+    files_with_canary(&user_dir, CANARY, &mut leaked);
+    assert_eq!(leaked, Vec::<String>::new(), "canary leaked into files");
 }
