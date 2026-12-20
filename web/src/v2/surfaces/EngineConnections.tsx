@@ -79,12 +79,12 @@ function AccountCard({ preset, provider, admin, routing, onChanged }: { preset: 
     try {
       if (provider) {
         // Only a new key can break the connection, so only then is it tested again; an empty key box keeps the saved key.
-        if (apiKey) await testProvider({ baseUrl: provider.baseUrl, apiKey, providerId: provider.id });
-        await updateProvider(provider.id, { label: provider.label, baseUrl: provider.baseUrl, ...(apiKey ? { apiKey } : {}), defaultModel: model.trim(), contextTokens });
+        if (apiKey) await testProvider({ baseUrl: provider.baseUrl, apiKey, providerId: provider.id, kind: preset.id });
+        await updateProvider(provider.id, { label: provider.label, baseUrl: provider.baseUrl, ...(apiKey ? { apiKey } : {}), defaultModel: model.trim(), contextTokens, kind: preset.id });
         setStatus(t('account.prov.saved', { name: preset.name }));
       } else {
         // Kept first, then tested by the saved row's own id (the server tests a typed public address for nobody and a member's unsaved address for no one), and taken out again if the test fails.
-        await connectProvider({ label: preset.name, baseUrl: preset.baseUrl, apiKey, model, context, shared: admin && shared });
+        await connectProvider({ label: preset.name, baseUrl: preset.baseUrl, apiKey, model, context, shared: admin && shared, kind: preset.id });
         setStatus(t('engine.acct.connected', { name: preset.name }));
       }
       setKey(''); setModel(''); setContext(''); setForm(false);

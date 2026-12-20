@@ -3,7 +3,7 @@ import { scrollPaneTo } from '../lib/scroll-pane';
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { createProvider, deleteProvider, fetchProviders, testProvider, updateProvider } from '../../shared/api';
 import { fetchProviderStatus, type ProviderStatusEntry } from '../../shared/providers-api';
-import type { Provider } from '../../shared/types';
+import type { ApiProviderKind, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { getProviderStatusSummary } from '../lib/provider-status';
 import { Badge } from '../components/ui/badge';
@@ -121,13 +121,13 @@ export function resolveProviderReachability(
  * Keep the service, then prove the connection by the saved row's own id, returning the models answered by /v1/models.
  * If the proof fails, take the row away again (or throw ProviderKept if delete fails too).
  */
-export async function connectProviderWithProbe({ label, baseUrl, apiKey, model, context, shared }: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean }): Promise<ConnectProbeResult> {
+export async function connectProviderWithProbe({ label, baseUrl, apiKey, model, context, shared, kind }: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean; kind?: ApiProviderKind }): Promise<ConnectProbeResult> {
   const ctx = parseContextInput(context);
   const url = baseUrl.trim();
   const key = apiKey.trim();
-  const created = await createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined, shared, ...(ctx && ctx !== 'invalid' ? { contextTokens: ctx } : {}) });
+  const created = await createProvider({ label: label.trim(), baseUrl: url, apiKey: key || undefined, defaultModel: model.trim() || undefined, shared, ...(ctx && ctx !== 'invalid' ? { contextTokens: ctx } : {}), ...(kind ? { kind } : {}) });
   try {
-    const probe = await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: created.id });
+    const probe = await testProvider({ baseUrl: url, apiKey: key || undefined, providerId: created.id, ...(kind ? { kind } : {}) });
     return { provider: created, models: Array.isArray(probe?.models) ? probe.models : [] };
   } catch (e) {
     // A service that does not answer is not left in the list. If it cannot be taken away either, it stays saved: say so, and the caller
@@ -144,7 +144,7 @@ export async function connectProviderWithProbe({ label, baseUrl, apiKey, model, 
  * test has to come second. A row that could not be saved is refused before anything is tested (a member's address must be approved).
  * Shared by the add form and the Add provider steps.
  */
-export async function connectProvider(args: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean }): Promise<Provider> {
+export async function connectProvider(args: { label: string; baseUrl: string; apiKey: string; model: string; context: string; shared: boolean; kind?: ApiProviderKind }): Promise<Provider> {
   const { provider } = await connectProviderWithProbe(args);
   return provider;
 }

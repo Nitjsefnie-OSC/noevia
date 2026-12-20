@@ -32,10 +32,15 @@ export type AccountProvider = Provider & { baseUrl: string };
 /** Whether this person may change or remove a saved provider (the server stays the authority; this only decides what is offered). */
 export const canEditProvider = (p: Provider, admin: boolean): boolean => !p.isDefault && !p.managed && (!p.shared || admin);
 
-/** The saved provider an account card shows: of the providers on this account's host (a member can have their own key next to one an
- *  administrator shared), the one this person can change, else the first. The ChatGPT sign-in row is never one. */
+/** The saved provider an account card shows: matches explicit `row.kind` first when present, else falls back to this account's host
+ *  for legacy rows without `kind` (a member can have their own key next to one an administrator shared). Prefers the row this person
+ *  can change, else the first. Rows without an address (rs#946) and the ChatGPT sign-in row are never matched here. */
 export function accountProvider(preset: AccountPreset, providers: readonly Provider[], admin = false): AccountProvider | null {
-  const here = providers.filter((p): p is AccountProvider => p.kind !== 'chatgpt-oauth' && hostOf(p.baseUrl) === preset.host);
+  const here = providers.filter((p): p is AccountProvider =>
+    p.kind !== 'chatgpt-oauth' &&
+    Boolean(p.baseUrl) &&
+    (p.kind ? p.kind === preset.id : hostOf(p.baseUrl) === preset.host),
+  );
   return here.find((p) => canEditProvider(p, admin)) ?? here[0] ?? null;
 }
 
