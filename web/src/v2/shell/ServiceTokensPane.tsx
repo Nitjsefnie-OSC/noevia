@@ -13,6 +13,7 @@ import {
 } from '../data/service-tokens-api';
 import { useSession } from '../data/session';
 import { plainError } from '../lib/errors';
+import { prefersReducedMotion } from '../lib/motion';
 import {
   SERVICE_TOKEN_DAY_MS,
   SERVICE_TOKEN_DEFAULT_DAYS,
@@ -75,6 +76,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
   const [busy, setBusy] = useState(false);
   const busyNow = useRef(false);
   const asked = useRef(0);
+  const onceRef = useRef<HTMLElement>(null);
 
   const [label, setLabel] = useState('');
   const [selectedScopes, setSelectedScopes] = useState<Set<ServiceTokenScope>>(() => new Set());
@@ -112,6 +114,16 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
   const ownerRuleBroken = hasOwnerScope(scopeList) && !ownerScopeSatisfied(scopeList);
   const parsedDays = parseDays(daysText);
   const atLimit = (tokens?.length ?? 0) >= SERVICE_TOKEN_MAX;
+  const showLimitNotice = atLimit && !created;
+
+  useEffect(() => {
+    const el = onceRef.current;
+    if (!created || !el) return;
+    const reduced = prefersReducedMotion();
+    el.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+    const target = el.querySelector<HTMLElement>('[data-secret-copy]') ?? el;
+    target.focus?.({ preventScroll: true });
+  }, [created]);
 
   const toggleScope = (scope: ServiceTokenScope) => {
     setSelectedScopes((prev) => {
@@ -203,6 +215,8 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
     <div data-service-tokens-pane="" className="flex flex-col gap-6">
       {created && (
         <section
+          ref={onceRef}
+          tabIndex={-1}
           role="region"
           aria-label={t('account.serviceTokens.onceTitle', { label: created.label })}
           data-service-token-once=""
@@ -458,8 +472,8 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
             )}
           </div>
 
-          {atLimit && (
-            <p role="status" className="text-xs text-fg-muted">
+          {showLimitNotice && (
+            <p role="status" data-service-token-limit-notice="" className="text-xs text-fg-muted">
               {t('account.serviceTokens.errLimit')}
             </p>
           )}
