@@ -2334,7 +2334,8 @@ async fn provider_kind_validation_inference_and_secrets_at_rest() {
             "Anthropic providers must use https://api.anthropic.com/v1"
         );
     }
-    let (st, upd) = call(
+    // F2 (#3503): switching an Anthropic URL row to kind "openrouter" must be rejected with 400.
+    let (st, bad_or_switch) = call(
         f.addr,
         "PUT",
         &format!("/api/providers/{ant_id}"),
@@ -2342,22 +2343,117 @@ async fn provider_kind_validation_inference_and_secrets_at_rest() {
         r#"{"kind":"openrouter"}"#,
     )
     .await;
-    assert_eq!(st, 200, "{upd}");
-    assert_eq!(upd["kind"], "openrouter");
-    assert_eq!(upd["apiKeyMasked"], "…7890");
-    assert!(!upd.to_string().contains(secret));
+    assert_eq!(st, 400, "{bad_or_switch}");
+    assert_eq!(
+        bad_or_switch["error"],
+        "OpenRouter providers must use https://openrouter.ai/api/v1"
+    );
 
+    // Explicit kind update + null clear back to inferred host works on a non-vendor row.
+    let (st, gen_row) = call(
+        f.addr,
+        "POST",
+        "/api/providers",
+        ADMIN,
+        r#"{"label":"Generic","baseUrl":"https://example.test/v1","apiKey":"sk-generic-1234567890"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{gen_row}");
+    let gen_id = gen_row["id"].as_str().unwrap().to_owned();
+    let (st, upd) = call(
+        f.addr,
+        "PUT",
+        &format!("/api/providers/{gen_id}"),
+        ADMIN,
+        r#"{"kind":"openai"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{upd}");
+    assert_eq!(upd["kind"], "openai");
+    assert_eq!(upd["apiKeyMasked"], "…7890");
+    assert!(!upd.to_string().contains("sk-generic-1234567890"));
     let (st, cleared) = call(
         f.addr,
         "PUT",
-        &format!("/api/providers/{ant_id}"),
+        &format!("/api/providers/{gen_id}"),
         ADMIN,
         r#"{"kind":null}"#,
     )
     .await;
     assert_eq!(st, 200, "{cleared}");
-    assert_eq!(cleared["kind"], "anthropic");
-    assert!(read_rows(&private_path(&f, A))[0].get("kind").is_none());
+    assert_eq!(cleared["kind"], "openai-compatible");
+    assert!(read_rows(&private_path(&f, A))
+        .iter()
+        .find(|r| r["id"] == gen_id)
+        .unwrap()
+        .get("kind")
+        .is_none());
+
+    // F2 (#3503): POST and PUT reject non-canonical OpenRouter URLs and mismatched hosts.
+    let or_secret = "sk-or-v1-canonical-guard-test-123456";
+    for bad in [
+        serde_json::json!({"label":"OR","baseUrl":"http://openrouter.ai/api/v1","apiKey":or_secret}),
+        serde_json::json!({"label":"OR","baseUrl":"https://openrouter.ai:8443/api/v1","apiKey":or_secret}),
+        serde_json::json!({"label":"OR","baseUrl":"https://openrouter.ai./api/v1","apiKey":or_secret}),
+        serde_json::json!({"label":"OR","baseUrl":"https://openrouter.ai/other/path","apiKey":or_secret}),
+        serde_json::json!({"label":"OR","kind":"openrouter","baseUrl":"https://attacker.example/v1","apiKey":or_secret}),
+    ] {
+        let (st, resp) = call(f.addr, "POST", "/api/providers", ADMIN, &bad.to_string()).await;
+        assert_eq!(st, 400, "POST {bad}: {resp}");
+        assert_eq!(
+            resp["error"],
+            "OpenRouter providers must use https://openrouter.ai/api/v1"
+        );
+    }
+    let (st, or_created) = call(
+        f.addr,
+        "POST",
+        "/api/providers",
+        ADMIN,
+        &serde_json::json!({"label":"OR","kind":"openrouter","baseUrl":"https://openrouter.ai/api/v1","apiKey":or_secret}).to_string(),
+    )
+    .await;
+    assert_eq!(st, 200, "{or_created}");
+    let or_id = or_created["id"].as_str().unwrap().to_owned();
+    for bad in [
+        serde_json::json!({"baseUrl":"http://openrouter.ai/api/v1","apiKey":or_secret}),
+        serde_json::json!({"baseUrl":"https://openrouter.ai:8443/api/v1","apiKey":or_secret}),
+        serde_json::json!({"baseUrl":"https://openrouter.ai./api/v1","apiKey":or_secret}),
+        serde_json::json!({"baseUrl":"https://openrouter.ai/other/path","apiKey":or_secret}),
+        serde_json::json!({"kind":"openrouter","baseUrl":"https://attacker.example/v1","apiKey":or_secret}),
+    ] {
+        let (st, resp) = call(
+            f.addr,
+            "PUT",
+            &format!("/api/providers/{or_id}"),
+            ADMIN,
+            &bad.to_string(),
+        )
+        .await;
+        assert_eq!(st, 400, "PUT {bad}: {resp}");
+        assert_eq!(
+            resp["error"],
+            "OpenRouter providers must use https://openrouter.ai/api/v1"
+        );
+    }
+    let (st, _) = call(
+        f.addr,
+        "DELETE",
+        &format!("/api/providers/{gen_id}"),
+        ADMIN,
+        "",
+    )
+    .await;
+    assert_eq!(st, 200);
+    let (st, _) = call(
+        f.addr,
+        "DELETE",
+        &format!("/api/providers/{or_id}"),
+        ADMIN,
+        "",
+    )
+    .await;
+    assert_eq!(st, 200);
 
     // Legacy rows without kind infer from baseUrl host (exact match only).
     let mut all = read_rows(&private_path(&f, A));

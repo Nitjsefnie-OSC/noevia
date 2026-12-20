@@ -65,6 +65,15 @@ const METADATA_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x025
 pub(crate) const ANTHROPIC_HOST: &str = "api.anthropic.com";
 pub(crate) const ANTHROPIC_MODELS_URL: &str = "https://api.anthropic.com/v1/models";
 pub(crate) const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// Canonical OpenRouter endpoints (#3503).
+pub(crate) const OPENROUTER_HOST: &str = "openrouter.ai";
+pub(crate) const OPENROUTER_DEFAULT_BASE: &str = "https://openrouter.ai/api/v1";
+pub(crate) const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
+pub(crate) const OPENROUTER_AUTH_KEY_URL: &str = "https://openrouter.ai/api/v1/auth/key";
+pub(crate) const OPENROUTER_AUTH_KEYS_URL: &str = "https://openrouter.ai/api/v1/auth/keys";
+pub(crate) const OPENROUTER_AUTHORIZE_URL: &str = "https://openrouter.ai/auth";
+/// Bounded reply cap for OpenRouter key-introspection and PKCE exchange responses.
+const AUTH_REPLY_CAP: usize = 64 * 1024;
 
 /// Authentication header style used when probing a provider's `/v1/models` endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +97,14 @@ pub(crate) enum Scope {
     /// The hardcoded Anthropic API endpoint (`https://api.anthropic.com/v1/models`): allows only
     /// public IP addresses so DNS spoofing cannot steer the key probe at loopback/LAN/CGNAT/IMDS.
     AnthropicApi,
+    /// Hardcoded OpenRouter API endpoints (`https://openrouter.ai/api/v1/*`): allows only public
+    /// IP addresses so DNS spoofing cannot steer key checks, introspection, or PKCE exchanges at
+    /// loopback/LAN/CGNAT/IMDS.
+    OpenRouterApi,
+}
+
+fn is_public_only(scope: Scope) -> bool {
+    matches!(scope, Scope::AnthropicApi | Scope::OpenRouterApi)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,13 +195,13 @@ fn class_of(ip: IpAddr) -> Class {
 pub(crate) fn allowed(ip: IpAddr, scope: Scope, registered: bool) -> bool {
     match class_of(ip) {
         Class::Denied => false,
-        Class::Private => scope != Scope::AnthropicApi,
+        Class::Private => !is_public_only(scope),
         Class::Internal => match scope {
             Scope::Typed => registered,
-            Scope::AnthropicApi => false,
+            Scope::AnthropicApi | Scope::OpenRouterApi => false,
             Scope::RegisteredMachine | Scope::StoredRow => true,
         },
-        Class::Public => matches!(scope, Scope::StoredRow | Scope::AnthropicApi),
+        Class::Public => scope == Scope::StoredRow || is_public_only(scope),
     }
 }
 
@@ -261,6 +278,35 @@ pub(crate) fn is_canonical_anthropic_base_url(raw: &str) -> bool {
         return false;
     };
     is_anthropic_https_url(&url) && matches!(url.path(), "" | "/" | "/v1" | "/v1/")
+}
+
+/// Whether `raw` points at OpenRouter's exact API host (`openrouter.ai`).
+pub(crate) fn is_openrouter_host(raw: &str) -> bool {
+    crate::provider_routes::host_of(raw).as_deref() == Some(OPENROUTER_HOST)
+}
+
+/// Whether a parsed URL is the exact canonical HTTPS OpenRouter host on port 443
+/// (no trailing dot, no non-default port, no userinfo/query/fragment).
+pub(crate) fn is_openrouter_https_url(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case(OPENROUTER_HOST))
+}
+
+/// Whether `raw` is a canonical OpenRouter OpenAI-compatible base URL
+/// (`https://openrouter.ai` with path `""`, `"/"`, `"/api/v1"`, or `"/api/v1/"`).
+pub(crate) fn is_canonical_openrouter_base_url(raw: &str) -> bool {
+    let trimmed = crate::provider_test_routes::trimmed_address(raw);
+    let Ok(url) = url::Url::parse(&trimmed) else {
+        return false;
+    };
+    is_openrouter_https_url(&url) && matches!(url.path(), "" | "/" | "/api/v1" | "/api/v1/")
 }
 
 /// Builds a `/v1/models` GET request with the selected auth style.
@@ -629,12 +675,20 @@ async fn send_models_request(
         Ok(r) => r,
         Err(msg) => return Probe::Thrown(msg),
     };
-    let mut response = match tokio::time::timeout_at(deadline, request.send()).await {
+    let response = match tokio::time::timeout_at(deadline, request.send()).await {
         Err(_) => return Probe::Thrown(ABORTED),
         Ok(Err(e)) if e.is_timeout() => return Probe::Thrown(ABORTED),
         Ok(Err(_)) => return Probe::Thrown(FETCH_FAILED),
         Ok(Ok(r)) => r,
     };
+    read_probe_response(response, REPLY_CAP, deadline).await
+}
+
+async fn read_probe_response(
+    mut response: reqwest::Response,
+    cap: usize,
+    deadline: Instant,
+) -> Probe {
     let status = response.status().as_u16();
     if matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Probe::Thrown(FETCH_FAILED);
@@ -644,7 +698,7 @@ async fn send_models_request(
         loop {
             match response.chunk().await {
                 Ok(Some(chunk)) => {
-                    if body.len() + chunk.len() > REPLY_CAP {
+                    if body.len() + chunk.len() > cap {
                         return Err(None);
                     }
                     body.extend_from_slice(&chunk);
@@ -694,6 +748,12 @@ pub(crate) async fn probe_models(
         }
         return probe_anthropic_models(app, key, timeout).await;
     }
+    if is_openrouter_host(base) {
+        if !is_canonical_openrouter_base_url(base) {
+            return Err(Refusal::Invalid);
+        }
+        return probe_openrouter_models(app, key, timeout).await;
+    }
     let target = check_target(app, url, scope, deadline).await?;
     Ok(fetch_models_with_auth(&target, key, ProbeAuth::Bearer, deadline).await)
 }
@@ -709,6 +769,102 @@ pub(crate) async fn probe_anthropic_models(
     let url = url::Url::parse(ANTHROPIC_MODELS_URL).map_err(|_| Refusal::Invalid)?;
     let target = check_target(app, url, Scope::AnthropicApi, deadline).await?;
     Ok(fetch_models_with_auth(&target, key, ProbeAuth::Anthropic, deadline).await)
+}
+
+/// Probes the canonical OpenRouter models endpoint (`https://openrouter.ai/api/v1/models`)
+/// under strict public-IP-only DNS pinning, HTTPS 443, no redirects, no env proxy, and deadline.
+pub(crate) async fn probe_openrouter_models(
+    app: &Arc<App>,
+    key: &str,
+    timeout: Duration,
+) -> Result<Probe, Refusal> {
+    let deadline = Instant::now() + timeout;
+    let url = url::Url::parse(OPENROUTER_MODELS_URL).map_err(|_| Refusal::Invalid)?;
+    let target = check_target(app, url, Scope::OpenRouterApi, deadline).await?;
+    if target.url.as_str() != OPENROUTER_MODELS_URL || target.scope != Scope::OpenRouterApi {
+        return Ok(Probe::Thrown(FETCH_FAILED));
+    }
+    Ok(fetch_models_with_auth(&target, key, ProbeAuth::Bearer, deadline).await)
+}
+
+/// Fetches OpenRouter key metadata (`GET https://openrouter.ai/api/v1/auth/key`) using strict
+/// public-IP-only DNS pinning, HTTPS 443, no redirects, no env proxy, deadline, and 64 KiB cap.
+pub(crate) async fn probe_openrouter_key_info(
+    app: &Arc<App>,
+    key: &str,
+    timeout: Duration,
+) -> Result<Probe, Refusal> {
+    if key.is_empty() {
+        return Err(Refusal::Invalid);
+    }
+    let deadline = Instant::now() + timeout;
+    let url = url::Url::parse(OPENROUTER_AUTH_KEY_URL).map_err(|_| Refusal::Invalid)?;
+    let target = check_target(app, url, Scope::OpenRouterApi, deadline).await?;
+    if target.url.as_str() != OPENROUTER_AUTH_KEY_URL || target.scope != Scope::OpenRouterApi {
+        return Ok(Probe::Thrown(FETCH_FAILED));
+    }
+    let client = match pinned_builder(&target).user_agent(NODE_AGENT).build() {
+        Ok(c) => c,
+        Err(_) => return Ok(Probe::Thrown(FETCH_FAILED)),
+    };
+    let request = crate::bearer::with_bearer(
+        client
+            .get(target.url.clone())
+            .header("Content-Type", "application/json"),
+        key,
+    );
+    let response = match tokio::time::timeout_at(deadline, request.send()).await {
+        Err(_) => return Ok(Probe::Thrown(ABORTED)),
+        Ok(Err(e)) if e.is_timeout() => return Ok(Probe::Thrown(ABORTED)),
+        Ok(Err(_)) => return Ok(Probe::Thrown(FETCH_FAILED)),
+        Ok(Ok(r)) => r,
+    };
+    Ok(read_probe_response(response, AUTH_REPLY_CAP, deadline).await)
+}
+
+fn build_openrouter_exchange_body(code: &str, code_verifier: &str) -> zeroize::Zeroizing<String> {
+    let payload = JValue::obj([
+        ("code", JValue::Str(code.to_owned())),
+        ("code_verifier", JValue::Str(code_verifier.to_owned())),
+        ("code_challenge_method", JValue::Str("S256".into())),
+    ]);
+    zeroize::Zeroizing::new(js_json::stringify(&payload).unwrap_or_default())
+}
+
+/// Exchanges an OpenRouter OAuth PKCE authorization code for an API key at the hardcoded canonical
+/// endpoint `https://openrouter.ai/api/v1/auth/keys` over strict public-IP-only DNS pinning.
+pub(crate) async fn exchange_openrouter_pkce_code(
+    app: &Arc<App>,
+    code: &str,
+    code_verifier: &str,
+    timeout: Duration,
+) -> Result<Probe, Refusal> {
+    if code.is_empty() || code_verifier.is_empty() {
+        return Err(Refusal::Invalid);
+    }
+    let deadline = Instant::now() + timeout;
+    let url = url::Url::parse(OPENROUTER_AUTH_KEYS_URL).map_err(|_| Refusal::Invalid)?;
+    let target = check_target(app, url, Scope::OpenRouterApi, deadline).await?;
+    if target.url.as_str() != OPENROUTER_AUTH_KEYS_URL || target.scope != Scope::OpenRouterApi {
+        return Ok(Probe::Thrown(FETCH_FAILED));
+    }
+    let client = match pinned_builder(&target).user_agent(NODE_AGENT).build() {
+        Ok(c) => c,
+        Err(_) => return Ok(Probe::Thrown(FETCH_FAILED)),
+    };
+    let body = build_openrouter_exchange_body(code, code_verifier);
+    let request = client
+        .post(target.url.clone())
+        .header("Content-Type", "application/json")
+        .body(body.as_str().to_owned());
+    drop(body);
+    let response = match tokio::time::timeout_at(deadline, request.send()).await {
+        Err(_) => return Ok(Probe::Thrown(ABORTED)),
+        Ok(Err(e)) if e.is_timeout() => return Ok(Probe::Thrown(ABORTED)),
+        Ok(Err(_)) => return Ok(Probe::Thrown(FETCH_FAILED)),
+        Ok(Ok(r)) => r,
+    };
+    Ok(read_probe_response(response, AUTH_REPLY_CAP, deadline).await)
 }
 
 #[cfg(test)]
@@ -1112,5 +1268,55 @@ mod tests {
             }
         ));
         server.await.unwrap();
+    }
+
+    #[test]
+    fn openrouter_scope_allows_public_ips_only_and_checks_canonical_urls() {
+        for bad in [
+            "127.0.0.1",
+            "10.0.0.1",    // host-hygiene: allow private-ipv4 -- RFC 1918 SSRF test vector
+            "172.16.0.1",  // host-hygiene: allow private-ipv4 -- RFC 1918 SSRF test vector
+            "192.168.1.1", // host-hygiene: allow private-ipv4 -- RFC 1918 SSRF test vector
+            "100.64.0.1",  // host-hygiene: allow cgnat-tailnet -- CGNAT SSRF test vector
+            "169.254.169.254", // host-hygiene: allow link-local-ula -- standard IMDS SSRF test vector
+            "::1",
+            "fd00::1",       // host-hygiene: allow link-local-ula -- ULA SSRF test vector
+            "fd00:ec2::254", // host-hygiene: allow link-local-ula -- IPv6 IMDS SSRF test vector
+            "::ffff:127.0.0.1",
+        ] {
+            assert!(!allowed(ip(bad), Scope::OpenRouterApi, false), "{bad}");
+            assert!(!allowed(ip(bad), Scope::OpenRouterApi, true), "{bad}");
+        }
+        assert!(allowed(ip("1.1.1.1"), Scope::OpenRouterApi, false));
+        assert!(allowed(ip("8.8.8.8"), Scope::OpenRouterApi, false));
+
+        for ok in [
+            "https://openrouter.ai",
+            "https://openrouter.ai/",
+            "https://openrouter.ai/api/v1",
+            "https://openrouter.ai/api/v1/",
+            "https://OPENROUTER.AI/api/v1",
+        ] {
+            assert!(is_canonical_openrouter_base_url(ok), "{ok}");
+        }
+        for bad in [
+            "http://openrouter.ai/api/v1",
+            "https://openrouter.ai:8443/api/v1",
+            "https://openrouter.ai./api/v1",
+            "https://openrouter.ai/other",
+            "https://openrouter.ai/api/v1?x=1",
+            "https://openrouter.ai/api/v1#frag",
+            "https://u:p@openrouter.ai/api/v1",
+            "https://sub.openrouter.ai/api/v1",
+            "https://openrouter.ai.evil.example/api/v1",
+        ] {
+            assert!(!is_canonical_openrouter_base_url(bad), "{bad}");
+        }
+
+        let body = build_openrouter_exchange_body("code-123", "verifier-456");
+        let parsed = js_json::parse(&body).unwrap();
+        assert_eq!(parsed.get("code").as_str(), Some("code-123"));
+        assert_eq!(parsed.get("code_verifier").as_str(), Some("verifier-456"));
+        assert_eq!(parsed.get("code_challenge_method").as_str(), Some("S256"));
     }
 }

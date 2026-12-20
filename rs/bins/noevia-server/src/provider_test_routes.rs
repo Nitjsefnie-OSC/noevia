@@ -67,6 +67,7 @@ pub(crate) const NOT_APPROVED: &str =
 pub(crate) const NOT_ALLOWED: &str = "This address cannot be checked from the server: only loopback, private network and registered machine addresses, or a saved provider's own address.";
 const ANTHROPIC_BASE_REQUIRED: &str = "Anthropic providers must use https://api.anthropic.com/v1";
 const ANTHROPIC_DEFAULT_BASE: &str = "https://api.anthropic.com/v1";
+const OPENROUTER_BASE_REQUIRED: &str = "OpenRouter providers must use https://openrouter.ai/api/v1";
 /// undici's message, which Node passes on as `e.message`.
 const FETCH_FAILED: &str = "fetch failed";
 
@@ -387,6 +388,8 @@ pub async fn serve(
         }
     } else if body_kind == Some(crate::provider_routes::KIND_ANTHROPIC) {
         base_url = ANTHROPIC_DEFAULT_BASE.to_owned();
+    } else if body_kind == Some(crate::provider_routes::KIND_OPENROUTER) {
+        base_url = provider_probe::OPENROUTER_DEFAULT_BASE.to_owned();
     }
     let mut key = Zeroizing::new(or_empty(body.get("apiKey")));
     // A row the caller may edit, named by `providerId`, at the origin it is stored for: the only
@@ -421,6 +424,10 @@ pub async fn serve(
                     && eff_kind == crate::provider_routes::KIND_ANTHROPIC
                 {
                     ANTHROPIC_DEFAULT_BASE.to_owned()
+                } else if typed_base.is_empty()
+                    && eff_kind == crate::provider_routes::KIND_OPENROUTER
+                {
+                    provider_probe::OPENROUTER_DEFAULT_BASE.to_owned()
                 } else {
                     typed_base
                 };
@@ -462,11 +469,20 @@ pub async fn serve(
     if is_anthropic && !provider_probe::is_canonical_anthropic_base_url(&base_url) {
         return error(400, ANTHROPIC_BASE_REQUIRED);
     }
+    let is_openrouter = !is_anthropic
+        && (body_kind == Some(crate::provider_routes::KIND_OPENROUTER)
+            || (body_kind.is_none() && row_kind == Some(crate::provider_routes::KIND_OPENROUTER))
+            || provider_probe::is_openrouter_host(&base_url));
+    if is_openrouter && !provider_probe::is_canonical_openrouter_base_url(&base_url) {
+        return error(400, OPENROUTER_BASE_REQUIRED);
+    }
     if !admin && !owned {
         return error(403, "administrator required");
     }
     let check_base = if is_anthropic {
         ANTHROPIC_DEFAULT_BASE
+    } else if is_openrouter {
+        provider_probe::OPENROUTER_DEFAULT_BASE
     } else {
         base_url.as_str()
     };
@@ -480,6 +496,15 @@ pub async fn serve(
             Ok(Probe::Reply { status, .. }) => Err(ProbeModelsError::ProviderStatus(status)),
             Ok(Probe::Thrown(message)) => Err(ProbeModelsError::Thrown(message)),
             Err(Refusal::Invalid) => Err(ProbeModelsError::InvalidUrl(ANTHROPIC_BASE_REQUIRED)),
+            Err(Refusal::NotAllowed) => Err(ProbeModelsError::NotAllowed),
+            Err(Refusal::Unresolved) => Err(ProbeModelsError::Thrown(FETCH_FAILED)),
+        }
+    } else if is_openrouter {
+        match provider_probe::probe_openrouter_models(app, &key, provider_probe::DEADLINE).await {
+            Ok(Probe::Reply { ok: true, body, .. }) => Ok(body),
+            Ok(Probe::Reply { status, .. }) => Err(ProbeModelsError::ProviderStatus(status)),
+            Ok(Probe::Thrown(message)) => Err(ProbeModelsError::Thrown(message)),
+            Err(Refusal::Invalid) => Err(ProbeModelsError::InvalidUrl(OPENROUTER_BASE_REQUIRED)),
             Err(Refusal::NotAllowed) => Err(ProbeModelsError::NotAllowed),
             Err(Refusal::Unresolved) => Err(ProbeModelsError::Thrown(FETCH_FAILED)),
         }
@@ -497,9 +522,26 @@ pub async fn serve(
                 .into_iter()
                 .map(JValue::Str)
                 .collect();
+            // Optional account identity lookup (#3503 Item 2): fail open cleanly to null.
+            let account = if is_openrouter && !key.is_empty() {
+                match provider_probe::probe_openrouter_key_info(app, &key, provider_probe::DEADLINE)
+                    .await
+                {
+                    Ok(Probe::Reply { ok: true, body, .. }) => {
+                        crate::provider_routes::extract_openrouter_account(&body, &key)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             answer(
                 StatusCode::OK,
-                &JValue::obj([("ok", JValue::Bool(true)), ("models", JValue::Arr(models))]),
+                &JValue::obj([
+                    ("ok", JValue::Bool(true)),
+                    ("models", JValue::Arr(models)),
+                    ("account", account.unwrap_or(JValue::Null)),
+                ]),
             )
         }
         Err(ProbeModelsError::InvalidUrl(msg)) => error(400, msg),

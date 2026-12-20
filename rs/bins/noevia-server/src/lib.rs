@@ -214,6 +214,8 @@ pub mod project_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod project_storage_io;
 pub mod project_store;
+#[cfg(feature = "rust-storage-reads")]
+pub mod provider_auth_routes;
 pub mod provider_deployment;
 #[cfg(feature = "rust-storage-reads")]
 pub mod provider_discover;
@@ -869,6 +871,9 @@ pub struct App {
     /// `/api/providers/slots`: the single writer of `provider-slots.json` (slot_routes.rs).
     #[cfg(feature = "rust-storage-reads")]
     pub provider_slots: slot_routes::Writer,
+    /// `/api/providers/{kind}/auth/*`: bounded in-memory OAuth PKCE flow state (#3503).
+    #[cfg(feature = "rust-storage-reads")]
+    pub provider_auth: Arc<provider_auth_routes::FlowStore>,
     #[cfg(feature = "rust-storage-reads")]
     pub storage_metadata: Arc<storage_metadata_worker::Worker>,
     /// Storage list/read admission: four at once, one per account (#1368).
@@ -1138,6 +1143,8 @@ impl App {
             provider_status: Arc::new(provider_status::StatusCache::default()),
             #[cfg(feature = "rust-storage-reads")]
             provider_slots: slot_routes::Writer::default(),
+            #[cfg(feature = "rust-storage-reads")]
+            provider_auth: Arc::new(provider_auth_routes::FlowStore::new()),
             #[cfg(feature = "rust-storage-reads")]
             storage_metadata: Arc::new(storage_metadata_worker::Worker::default()),
             #[cfg(feature = "rust-storage-browse")]
