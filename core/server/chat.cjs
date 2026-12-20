@@ -1055,7 +1055,7 @@ function createChatHandler({
       if (Array.isArray(cat)) {
         const entry = cat.find((m) => m && m.name === chatChoice.model);
         const onMachine = !entry && chatMachines && typeof chatMachines.manualTarget === 'function' ? await chatMachines.manualTarget(chatChoice.model, cat) : null;
-        const unusable = entry && isChatGenerationModel(chatChoice.model, entry.labels) && (entry.missingFile || entry.failed);
+        const unusable = entry && isChatGenerationModel(chatChoice.model, entry.labels, entry.chatCapable) && (entry.missingFile || entry.failed);
         if ((!entry && !onMachine) || unusable) {
           // A model that is listed but failed to load (file present) is 'load_failed'; a missing or unlisted one is 'model_gone'.
           chatGone = { was: chatChoice.model, why: entry && !entry.missingFile ? 'load_failed' : 'model_gone' };
@@ -1382,11 +1382,11 @@ function createChatHandler({
       let catalogue = null;
       try { catalogue = await servedCatalogue(); } catch { catalogue = null; }
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m && m.name === model) : null;
-      if (entry && !isChatGenerationModel(model, entry.labels)) return json(res, 409, modelChoice.notChatAnswer(model));
+      if (entry && !isChatGenerationModel(model, entry.labels, entry.chatCapable)) return json(res, 409, modelChoice.notChatAnswer(model));
     } else if (!wantsAuto && project && project.model === model && provider.id === DEFAULT_PROVIDER_ID) {
       const catalogue = await servedCatalogue();
       const entry = Array.isArray(catalogue) ? catalogue.find((m) => m.name === model) : null;
-      if (!isChatGenerationModel(model, entry?.labels)) {
+      if (!isChatGenerationModel(model, entry?.labels, entry?.chatCapable)) {
         return json(res, 409, { error: `${model} is an embedding, reranking or routing model and cannot answer chat messages — pick a chat model in the model popup.` });
       }
     }

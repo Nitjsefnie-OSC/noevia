@@ -400,6 +400,11 @@ model = /models/dspark-draft.gguf
     );
     assert_eq!(body["code"], "chat_model_not_chat", "{body}");
     assert_eq!(
+        engine.count("/models/load"),
+        0,
+        "engine must not be asked to load a non-chat draft model"
+    );
+    assert_eq!(
         engine.count("/v1/chat/completions"),
         0,
         "engine must not be called for a non-chat draft model"

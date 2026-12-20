@@ -844,6 +844,7 @@ fn chat_guard(
     system_roles: &HashMap<String, String>,
 ) -> Result<(), Halt> {
     let mut labels = &JValue::Undefined;
+    let mut chat_capable = &JValue::Undefined;
     if let JValue::Arr(rows) = catalogue {
         for m in rows {
             if m.is_nullish() {
@@ -851,11 +852,14 @@ fn chat_guard(
             }
             if strict_eq(m.get("name"), model) {
                 labels = m.get("labels");
+                chat_capable = m.get("chatCapable");
                 break;
             }
         }
     }
-    if is_chat_generation_model(model, labels, system_roles)? {
+    if !matches!(chat_capable, JValue::Bool(false))
+        && is_chat_generation_model(model, labels, system_roles)?
+    {
         return Ok(());
     }
     let name = js_json::to_js_string(model).map_err(|_| Halt::Thrown)?;
@@ -1539,6 +1543,40 @@ mod fallback_tests {
             is_chat_generation_model(&JValue::from("syn-plain"), &vectors, &none),
             Ok(false)
         ));
+    }
+
+    /// sbstndalton/noevia#3571: `chat_guard` refuses a served model marked `chatCapable: false`
+    /// even when it carries no embedding/reranking labels (e.g. a speculative draft model), while
+    /// allowing normal chat-capable models (explicit `true` or omitted) unchanged.
+    #[test]
+    fn chat_guard_refuses_unlabelled_non_chat_capable_model() {
+        let none = HashMap::new();
+        let catalogue = JValue::Arr(vec![
+            JValue::obj([
+                ("name", JValue::from("dspark-unlabelled-draft")),
+                ("labels", JValue::Arr(vec![])),
+                ("chatCapable", JValue::Bool(false)),
+            ]),
+            JValue::obj([
+                ("name", JValue::from("good-chat-explicit")),
+                ("labels", JValue::Arr(vec![])),
+                ("chatCapable", JValue::Bool(true)),
+            ]),
+            JValue::obj([
+                ("name", JValue::from("good-chat-default")),
+                ("labels", JValue::Arr(vec![])),
+            ]),
+        ]);
+        let refused = chat_guard(&JValue::from("dspark-unlabelled-draft"), &catalogue, &none);
+        match refused {
+            Err(Halt::Refused(r)) => {
+                assert_eq!(r.status, 409);
+                assert!(r.error.contains("dspark-unlabelled-draft"), "{}", r.error);
+            }
+            other => panic!("expected 409 refusal, got {other:?}"),
+        }
+        assert!(chat_guard(&JValue::from("good-chat-explicit"), &catalogue, &none).is_ok());
+        assert!(chat_guard(&JValue::from("good-chat-default"), &catalogue, &none).is_ok());
     }
 }
 

@@ -10,9 +10,9 @@ const NON_CHAT_LABEL = /^(embedding|embeddings|rerank|reranking|reranker)$/i;
 // flags still names itself, so the name is checked too.
 const NON_CHAT_NAME = /embed|rerank/i;
 
-function isChatGenerationModel(name, labels = []) {
+function isChatGenerationModel(name, labels = [], chatCapable = true) {
   const n = String(name || '');
-  if (!n || isSystemModel(n)) return false;
+  if (!n || isSystemModel(n) || chatCapable === false) return false;
   if (NON_CHAT_NAME.test(n)) return false;
   return !(Array.isArray(labels) ? labels : []).some((l) => NON_CHAT_LABEL.test(String(l)));
 }
@@ -23,7 +23,7 @@ function nonChatAliases(aliases, catalogue) {
   const rows = Array.isArray(catalogue) ? catalogue : [];
   return (Array.isArray(aliases) ? aliases : []).filter((alias) => {
     const entry = rows.find((m) => m && m.name === alias);
-    return !isChatGenerationModel(alias, entry?.labels);
+    return !isChatGenerationModel(alias, entry?.labels, entry?.chatCapable);
   });
 }
 
