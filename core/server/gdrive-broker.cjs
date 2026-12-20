@@ -131,7 +131,12 @@ function createDriveAccounts({ broker, dataDir, apiBase = DEFAULT_API, uploadBas
     async function request(url, init = {}) {
       let t = await token(user);
       const send = (accessToken) => {
-        const outbound = () => fetchImpl(url, { ...init, headers: { ...(init.headers || {}), Authorization: `Bearer ${accessToken}` } });
+        const outbound = (_lease, shutdownSignal) => {
+          const signal = init.signal && shutdownSignal && typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([init.signal, shutdownSignal])
+            : (shutdownSignal || init.signal);
+          return fetchImpl(url, { ...init, ...(signal ? { signal } : {}), headers: { ...(init.headers || {}), Authorization: `Bearer ${accessToken}` } });
+        };
         return ['GET', 'HEAD'].includes(String(init.method || 'GET').toUpperCase()) ? outbound() : require('./tool-write-fence.cjs').send(outbound);
       };
       let r = await send(t.accessToken);
