@@ -42,5 +42,39 @@ mkdir "$work/norepo"
 NOEVIA_MONOREPO="$work/norepo" run "$script" "$work/c4"; rc=$?
 check "outside a git checkout it refuses with the reason" '[ $rc -ne 0 ] && grep -q "not in a git checkout" "$work/err"'
 
+# Concurrent cold-cache calls should share one extraction per oracle.
+real_git=$(command -v git)
+cat >"$work/bin/git" <<'SH'
+#!/usr/bin/env bash
+if [[ ${3:-} == archive ]]; then
+  printf '%s\n' "$*" >>"$ORACLE_ARCHIVES"
+  sleep 0.1
+fi
+exec "$REAL_GIT" "$@"
+SH
+chmod +x "$work/bin/git"
+
+pids=()
+for i in {1..8}; do
+  REAL_GIT="$real_git" ORACLE_ARCHIVES="$work/archives" PATH="$work/bin:$PATH" \
+    bash "$script" "$work/shared" >"$work/shared-$i.out" 2>"$work/shared-$i.err" &
+  pids+=("$!")
+done
+all_succeeded=1
+for pid in "${pids[@]}"; do
+  wait "$pid" || all_succeeded=0
+done
+check "all concurrent callers succeed" '[ "$all_succeeded" -eq 1 ]'
+check "every caller sees the same two oracle paths" '
+  (for i in {1..8}; do
+    cmp -s "$work/shared-1.out" "$work/shared-$i.out" || exit 1
+  done
+  [ "$(wc -l <"$work/shared-1.out")" -eq 2 ])
+'
+check "concurrent cold-cache callers extract each oracle once" \
+  '[ -f "$work/archives" ] && [ "$(wc -l <"$work/archives")" -eq 2 ]'
+check "no staged export remains or lands inside an oracle directory" \
+  '[ -z "$(find "$work/shared" -maxdepth 2 \( -name ".export-*" -o -name tree \) -print)" ]'
+
 check "no network was used in any run" '[ ! -e "$work/net" ]'
 exit $fail
