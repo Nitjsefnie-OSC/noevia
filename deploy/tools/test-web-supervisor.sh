@@ -48,7 +48,7 @@ if [ -n "\${NOEVIA_PROJECT_STORE_TOKEN_FD:-}" ]; then
 fi
 echo "\$name SSTORE=\${NOEVIA_RUST_PROJECT_STORE_CONFIRMED:-} SPORT=\${NOEVIA_PROJECT_STORE_PORT:-} STOKLEN=\${#stok}" >> "$work/log"
 echo "\$name STOKENV=\${NOEVIA_PROJECT_STORE_TOKEN-unset} STOKFD=\${NOEVIA_PROJECT_STORE_TOKEN_FD-unset} STOKVAL=\$stok" >> "$work/log"
-echo "\$name OLSECRET=\${NOEVIA_OWNER_LOOP_SECRET-unset} OLFILE=\${NOEVIA_OWNER_LOOP_SECRET_FILE-unset} OLFD=\${NOEVIA_OWNER_LOOP_SECRET_FD-unset}" >> "$work/log"
+echo "\$name OLSECRET=\${NOEVIA_OWNER_LOOP_SECRET-unset} OLFILE=\${NOEVIA_OWNER_LOOP_SECRET_FILE-unset} OLFD=\${NOEVIA_OWNER_LOOP_SECRET_FD-unset} OLSIGN=\${NOEVIA_OWNER_LOOP_SIGNING_KEY-unset} OLSIGNFILE=\${NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE-unset} OLSIGNFD=\${NOEVIA_OWNER_LOOP_SIGNING_KEY_FD-unset} OLVER=\${NOEVIA_OWNER_LOOP_VERIFY_KEY-unset} OLVERFILE=\${NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE-unset} OLVERFD=\${NOEVIA_OWNER_LOOP_VERIFY_KEY_FD-unset}" >> "$work/log"
 echo "\$name AUTH=\${NOEVIA_RUST_AUTH-unset}" >> "$work/log"
 echo "\$name LCLAIM=\${NOEVIA_LEGACY_CLAIM_BIN:-}" >> "$work/log"
 echo "\$name PID=\$\$" >> "$work/log"
@@ -967,8 +967,8 @@ check "store secret arrives via fd with NOEVIA_PROJECT_STORE_TOKEN unset in chil
 
 # Slice 3a nit: an inherited owner-loop secret (any spelling) never reaches Core or the front under the shell supervisor.
 reset; touch "$work/die-front"
-run UI_PORT=8021 NOEVIA_OWNER_LOOP_SECRET=inherited-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_SECRET_FILE=/tmp/inherited NOEVIA_OWNER_LOOP_SECRET_FD=9 >/dev/null 2>"$work/err"; rc=$?
-check "inherited NOEVIA_OWNER_LOOP_SECRET, _FILE and _FD are scrubbed before Core and the front start" '[ $rc -eq 3 ] && grep -q "^node OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && grep -q "^front OLSECRET=unset OLFILE=unset OLFD=unset$" "$work/log" && ! grep -q "inherited-0123" "$work/log"'
+run UI_PORT=8021 NOEVIA_OWNER_LOOP_SECRET=inherited-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_SECRET_FILE=/tmp/inherited NOEVIA_OWNER_LOOP_SECRET_FD=9 NOEVIA_OWNER_LOOP_SIGNING_KEY=inherited-sign-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE=/tmp/inherited-sign NOEVIA_OWNER_LOOP_SIGNING_KEY_FD=7 NOEVIA_OWNER_LOOP_VERIFY_KEY=inherited-ver-0123456789abcdef0123456789abcdef NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE=/tmp/inherited-ver NOEVIA_OWNER_LOOP_VERIFY_KEY_FD=8 >/dev/null 2>"$work/err"; rc=$?
+check "inherited NOEVIA_OWNER_LOOP_{SECRET,SIGNING_KEY,VERIFY_KEY}* are scrubbed before Core and the front start" '[ $rc -eq 3 ] && grep -q "^node OLSECRET=unset OLFILE=unset OLFD=unset OLSIGN=unset OLSIGNFILE=unset OLSIGNFD=unset OLVER=unset OLVERFILE=unset OLVERFD=unset$" "$work/log" && grep -q "^front OLSECRET=unset OLFILE=unset OLFD=unset OLSIGN=unset OLSIGNFILE=unset OLSIGNFD=unset OLVER=unset OLVERFILE=unset OLVERFD=unset$" "$work/log" && ! grep -q "inherited-" "$work/log"'
 
 reset
 run UI_PORT=8021 CODE_HARNESS_COMMAND=opencode >/dev/null 2>"$work/err"; rc=$?

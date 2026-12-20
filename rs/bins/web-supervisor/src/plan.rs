@@ -12,10 +12,20 @@ pub struct ChildSpec {
     pub set: Vec<(String, String)>,
 }
 
+/// Ephemeral per-start Ed25519 keypair for owner-loop capability auth (sbstndalton/noevia#4199).
+/// `signing_seed_hex` is handed ONLY to non-dumpable `noevia-server` (`NOEVIA_OWNER_LOOP_SIGNING_KEY_FD`)
+/// and immediately zeroized/dropped before either child spawns. `verify_key_hex` (public key only)
+/// is handed ONLY to Node Core (`NOEVIA_OWNER_LOOP_VERIFY_KEY_FD`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct OwnerLoopKeypair {
+    pub signing_seed_hex: StoreToken,
+    pub verify_key_hex: String,
+}
+
 /// The per-start project store secret (#4174): passed to each child over a private read-only
-/// file descriptor (never an environment variable), and redacted in Debug output. It is wiped from
-/// memory when dropped (`supervise` takes it out of the `Launch`, writes both pipes and drops it), so
-/// the long-lived supervisor holds no copy once the children have been handed theirs.
+/// file descriptor (never an environment variable), and redacted in Debug output. It wraps `String`
+/// and calls `zeroize::Zeroize::zeroize` on drop (`supervise` takes it out of the `Launch`, writes
+/// pipes and drops it), so the long-lived supervisor holds no copy once children receive theirs.
 #[derive(PartialEq, Eq)]
 pub struct StoreToken(String);
 
@@ -113,10 +123,10 @@ pub struct Launch {
     /// instead of the environment (#4174). `supervise` takes it out (leaving `None`) and wipes it as
     /// soon as both pipes are written.
     pub store_token: Option<StoreToken>,
-    /// Dedicated per-start owner-loop secret handed to each child over NOEVIA_OWNER_LOOP_SECRET_FD
-    /// when NOEVIA_OWNER_LOOP=1 (never in the environment). Taken and wiped on drop as soon as
-    /// both pipes are written.
-    pub owner_loop_secret: Option<StoreToken>,
+    /// Ephemeral per-start Ed25519 keypair created when NOEVIA_OWNER_LOOP=1 (#4199 Option c).
+    /// The signing seed pipe goes solely to non-dumpable `noevia-server`; the verifying public key
+    /// pipe goes solely to Core. Taken and zeroized before either child spawns.
+    pub owner_loop_keypair: Option<OwnerLoopKeypair>,
     /// Notes printed before the launch (stderr).
     pub warnings: Vec<String>,
 }
@@ -162,17 +172,17 @@ pub fn plan(
     store_token: &[u8],
     start_id: &[u8],
 ) -> Result<Launch, Refusal> {
-    plan_with_loop_secret(env, bin, paired, store_token, start_id, None)
+    plan_with_loop_keypair(env, bin, paired, store_token, start_id, None)
 }
 
-/// Variant of [`plan`] accepting the 32-byte per-start owner-loop secret when `NOEVIA_OWNER_LOOP=1`.
-pub fn plan_with_loop_secret(
+/// Variant of [`plan`] accepting the 32-byte CSPRNG Ed25519 signing seed when `NOEVIA_OWNER_LOOP=1`.
+pub fn plan_with_loop_keypair(
     env: &Env,
     bin: &str,
     paired: &Paired,
     store_token: &[u8],
     start_id: &[u8],
-    loop_secret_bytes: Option<&[u8]>,
+    loop_seed_bytes: Option<&[u8]>,
 ) -> Result<Launch, Refusal> {
     // Core must not be started with a way into its own memory (see NODE_HARDENING_ARGS): the flags may
     // not arrive through NODE_OPTIONS (the supervisor passes the environment on) or Core's argv.
@@ -272,7 +282,7 @@ pub fn plan_with_loop_secret(
             ));
         }
     }
-    let owner_loop_secret = if owner_loop {
+    let owner_loop_keypair = if owner_loop {
         // F1: NOEVIA_OWNER_LOOP=1 requires an explicit absolute NOEVIA_OWNER_LOOP_STATE_DIR
         // (no default; must be mounted on a dedicated named volume outside UI_DATA_DIR/backups).
         let state_raw = env.get("NOEVIA_OWNER_LOOP_STATE_DIR").trim();
@@ -296,14 +306,29 @@ pub fn plan_with_loop_secret(
                 ));
             }
         }
-        let bytes = loop_secret_bytes.unwrap_or(&[]);
-        let h = hex(bytes);
-        if h.len() != 64 {
+        let raw = loop_seed_bytes.unwrap_or(&[]);
+        let Ok(arr): Result<[u8; 32], _> = raw.try_into() else {
             return Err(Refusal(
-                "web-supervisor: could not make the owner-loop secret".to_owned(),
+                "web-supervisor: could not make the owner-loop signing keypair".to_owned(),
+            ));
+        };
+        let seed = zeroize::Zeroizing::new(arr);
+        let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let vk = sk.verifying_key();
+        if vk.is_weak() {
+            return Err(Refusal(
+                "web-supervisor: derived weak owner-loop verifying key; refusing to start"
+                    .to_owned(),
             ));
         }
-        Some(StoreToken::new(h))
+        let signing_seed_hex = StoreToken::new(hex(&*seed));
+        let verify_key_hex = hex(vk.as_bytes());
+        drop(sk);
+        drop(seed);
+        Some(OwnerLoopKeypair {
+            signing_seed_hex,
+            verify_key_hex,
+        })
     } else {
         None
     };
@@ -366,7 +391,7 @@ pub fn plan_with_loop_secret(
         legacy_port: legacy,
         store_port,
         store_token: Some(token),
-        owner_loop_secret,
+        owner_loop_keypair,
         warnings,
     })
 }
@@ -720,6 +745,42 @@ mod tests {
         assert_eq!(token.as_str().len(), 64);
         zeroize::Zeroize::zeroize(&mut token.0);
         assert!(token.as_str().is_empty(), "the same wipe Drop runs");
+    }
+
+    #[test]
+    fn plan_with_loop_keypair_derives_distinct_ed25519_public_key_and_rejects_bad_seed_len() {
+        let env = Env::from_pairs([
+            ("NOEVIA_OWNER_LOOP", "1"),
+            ("NOEVIA_OWNER_LOOP_STATE_DIR", "/var/lib/noevia-loop-state"),
+            ("CODE_HARNESS_ENDPOINT", "code-sandbox:8030"),
+        ]);
+        let seed = [0x42u8; 32];
+        let l = plan_with_loop_keypair(
+            &env,
+            "/bin/front",
+            &paired(),
+            &[0xab; 32],
+            &[0x01; 16],
+            Some(&seed),
+        )
+        .unwrap();
+        let kp = l.owner_loop_keypair.as_ref().unwrap();
+        assert_eq!(kp.signing_seed_hex.as_str().len(), 64);
+        assert_eq!(kp.verify_key_hex.len(), 64);
+        assert_ne!(kp.signing_seed_hex.as_str(), kp.verify_key_hex);
+        let dbg = format!("{kp:?}");
+        assert!(dbg.contains("[redacted]"), "{dbg}");
+        assert!(!dbg.contains(kp.signing_seed_hex.as_str()), "{dbg}");
+
+        let bad = plan_with_loop_keypair(
+            &env,
+            "/bin/front",
+            &paired(),
+            &[0xab; 32],
+            &[0x01; 16],
+            Some(&[0x42; 16]),
+        );
+        assert!(bad.is_err());
     }
 }
 

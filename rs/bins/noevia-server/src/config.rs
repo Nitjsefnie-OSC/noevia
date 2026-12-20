@@ -663,11 +663,11 @@ impl Config {
         // inherited descriptor is read and closed immediately and every internal subsystem sees the
         // same secret without ever placing it into the process environment.
         let resolved_store_token = crate::store_token::resolve_store_token(&raw_get)?;
-        let resolved_loop_secret = crate::owner_loop::resolve_loop_secret_from_fd(&raw_get)?;
+        let resolved_signing_key = crate::owner_loop::resolve_signing_key_from_fd(&raw_get)?;
         Self::from_lookup_with_preloaded_secrets(
             raw_get,
             resolved_store_token,
-            resolved_loop_secret,
+            resolved_signing_key,
         )
     }
 
@@ -677,11 +677,11 @@ impl Config {
         raw_get: impl Fn(&str) -> Option<String>,
         preloaded_store_token: Option<zeroize::Zeroizing<String>>,
     ) -> Result<Self, String> {
-        let resolved_loop_secret = crate::owner_loop::resolve_loop_secret_from_fd(&raw_get)?;
+        let resolved_signing_key = crate::owner_loop::resolve_signing_key_from_fd(&raw_get)?;
         Self::from_lookup_with_preloaded_secrets(
             raw_get,
             preloaded_store_token,
-            resolved_loop_secret,
+            resolved_signing_key,
         )
     }
 
@@ -690,7 +690,7 @@ impl Config {
     pub fn from_lookup_with_preloaded_secrets(
         raw_get: impl Fn(&str) -> Option<String>,
         preloaded_store_token: Option<zeroize::Zeroizing<String>>,
-        preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
+        preloaded_signing_key: Option<std::sync::Arc<ed25519_dalek::SigningKey>>,
     ) -> Result<Self, String> {
         let has_resolved_token = preloaded_store_token.is_some();
         Self::from_lookup_with_token(
@@ -704,14 +704,14 @@ impl Config {
                 }
             },
             has_resolved_token,
-            preloaded_loop_secret,
+            preloaded_signing_key,
         )
     }
 
     fn from_lookup_with_token(
         get: impl Fn(&str) -> Option<String>,
         has_resolved_token: bool,
-        preloaded_loop_secret: Option<zeroize::Zeroizing<String>>,
+        preloaded_signing_key: Option<std::sync::Arc<ed25519_dalek::SigningKey>>,
     ) -> Result<Self, String> {
         check_strict_switches(&get)?;
         let host = get("UI_HOST")
@@ -1440,7 +1440,7 @@ impl Config {
                 .then(|| std::sync::Arc::new(crate::native_retrieval::Retrieval::forced_on(&get))),
             model_decider,
             chat_saves,
-            owner_loop: crate::owner_loop::Settings::from_lookup(&get, preloaded_loop_secret)?,
+            owner_loop: crate::owner_loop::Settings::from_lookup(&get, preloaded_signing_key)?,
             chat_routed_local,
             chat_providers,
             chat_egress,
@@ -1553,8 +1553,7 @@ impl Config {
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
             code: {
                 let mut code = crate::code_routes::Settings::from_lookup(&get);
-                code.worktree_helper =
-                    crate::code_worktree_helper::Client::from_env_lookup(&get)?;
+                code.worktree_helper = crate::code_worktree_helper::Client::from_env_lookup(&get)?;
                 // sbstndalton/noevia#4174: refuse Code spawn mode (CODE_HARNESS_COMMAND without
                 // CODE_HARNESS_ENDPOINT) when a store secret exists unless explicitly opted in.
                 let allow_unsafe_spawn = match get("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN").as_deref() {

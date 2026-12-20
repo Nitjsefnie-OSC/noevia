@@ -302,7 +302,7 @@ unset NOEVIA_RUST_AUTH_CONFIRMED NOEVIA_RUST_PROJECTS_CONFIRMED NOEVIA_RUST_PROJ
 unset NOEVIA_FRONT_ONLY
 # The owner loop's secret is the Rust supervisor's to hand out, through a pipe, and only there: the shell
 # supervisor never makes one, so an inherited value (any of the three spellings) is dropped, never passed on.
-unset NOEVIA_OWNER_LOOP_SECRET NOEVIA_OWNER_LOOP_SECRET_FILE NOEVIA_OWNER_LOOP_SECRET_FD
+unset NOEVIA_OWNER_LOOP_SIGNING_KEY NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE NOEVIA_OWNER_LOOP_SIGNING_KEY_FD NOEVIA_OWNER_LOOP_VERIFY_KEY NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE NOEVIA_OWNER_LOOP_VERIFY_KEY_FD NOEVIA_OWNER_LOOP_SECRET NOEVIA_OWNER_LOOP_SECRET_FILE NOEVIA_OWNER_LOOP_SECRET_FD
 
 # sbstndalton/noevia#4204 (F1/F2): hardening of what holds or can reach the per-start store secret.
 # Same checks and the same refusal text as the native supervisor (rs/bins/web-supervisor).

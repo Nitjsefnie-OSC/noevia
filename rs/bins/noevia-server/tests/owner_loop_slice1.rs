@@ -212,7 +212,7 @@ async fn start_front(
     let cfg = Config::from_lookup_with_preloaded_secrets(
         |k| env.get(k).cloned(),
         None,
-        loop_secret.map(|s| zeroize::Zeroizing::new(s.to_owned())),
+        loop_secret.map(|s| Arc::new(owner_loop::parse_signing_key_hex(s).unwrap())),
     )
     .unwrap();
     let app = App::new(cfg);
@@ -282,7 +282,7 @@ async fn at1_and_at45_public_internal_loop_refused_and_headers_stripped_on_forwa
         owner_loop::TURN_PATH,
         Some(&forged_host),
         &[
-            format!("{}: {LOOP_SECRET}", owner_loop::SECRET_HEADER),
+            format!("{}: {LOOP_SECRET}", owner_loop::CAP_HEADER),
             "X-Noevia-Owner-Loop: 1".into(),
             format!("Cookie: {COOKIE_ADMIN}"),
             "Content-Type: application/json".into(),
@@ -307,7 +307,7 @@ async fn at1_and_at45_public_internal_loop_refused_and_headers_stripped_on_forwa
             variant,
             Some(&forged_host),
             &[
-                format!("{}: {LOOP_SECRET}", owner_loop::SECRET_HEADER),
+                format!("{}: {LOOP_SECRET}", owner_loop::CAP_HEADER),
                 "X-Noevia-Owner-Loop: 1".into(),
             ],
             r#"{"v":1,"run":"r1","phase":"private","prompt":"hi","model":"m1"}"#,
@@ -330,7 +330,7 @@ async fn at1_and_at45_public_internal_loop_refused_and_headers_stripped_on_forwa
         None,
         &[
             "X-Noevia-Owner-Loop: 1".into(),
-            format!("{}: {LOOP_SECRET}", owner_loop::SECRET_HEADER),
+            format!("{}: {LOOP_SECRET}", owner_loop::CAP_HEADER),
             "X-Noevia-Owner-Loop-Run: forged".into(),
             "X-Keep-Me: yes".into(),
         ],
@@ -355,7 +355,7 @@ async fn at1_and_at45_public_internal_loop_refused_and_headers_stripped_on_forwa
         .method("POST")
         .uri("/api/chat")
         .header("x-noevia-owner-loop", "1")
-        .header(owner_loop::SECRET_HEADER, LOOP_SECRET)
+        .header(owner_loop::CAP_HEADER, LOOP_SECRET)
         .header("x-noevia-owner-loop-phase", "private")
         .header("x-keep-relay", "yes")
         .body(Body::from("{}"))
@@ -963,7 +963,7 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
             .arg("--check-secret-handoff")
             .env_clear()
             .env("NOEVIA_PROJECT_STORE_TOKEN_FD", raw_store_fd.to_string())
-            .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_loop_fd.to_string())
+            .env("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD", raw_loop_fd.to_string())
             .output()
             .unwrap();
         drop(loop_fd);
@@ -991,6 +991,12 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
     // Part 1b (B1): setting NOEVIA_OWNER_LOOP_SECRET or NOEVIA_OWNER_LOOP_SECRET_FILE refuses
     // (loop_loaded=0), closes the inherited FD, scrubs env, and logs ONLY reason=secret.
     for (bad_k, bad_v) in [
+        ("NOEVIA_OWNER_LOOP_SIGNING_KEY", LOOP_SECRET),
+        (
+            "NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE",
+            "/tmp/forbidden-loop-signing-file",
+        ),
+        ("NOEVIA_OWNER_LOOP_VERIFY_KEY", LOOP_SECRET),
         ("NOEVIA_OWNER_LOOP_SECRET", LOOP_SECRET),
         (
             "NOEVIA_OWNER_LOOP_SECRET_FILE",
@@ -1006,7 +1012,7 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
             .arg("--check-secret-handoff")
             .env_clear()
             .env("NOEVIA_PROJECT_STORE_TOKEN_FD", raw_store_fd.to_string())
-            .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_loop_fd.to_string())
+            .env("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD", raw_loop_fd.to_string())
             .env(bad_k, bad_v)
             .output()
             .unwrap();
@@ -1084,7 +1090,7 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
                 .arg("--check-secret-handoff")
                 .env_clear()
                 .env("NOEVIA_PROJECT_STORE_TOKEN_FD", raw_store_fd.to_string())
-                .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_bad_fd.to_string())
+                .env("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD", raw_bad_fd.to_string())
                 .output()
                 .unwrap();
             drop(bad_fd);
@@ -1095,8 +1101,14 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
             assert!(out.status.success(), "C5 {kind} check failed: {stderr}");
             assert!(stdout.contains("loop_loaded=0\n"), "C5 {kind}: {stdout}");
             assert!(stdout.contains("loop_fd_closed=1\n"), "C5 {kind}: {stdout}");
-            assert!(stdout.contains("loop_env_scrubbed=1\n"), "C5 {kind}: {stdout}");
-            assert!(stderr.contains("reason=secret"), "C5 {kind} stderr: {stderr}");
+            assert!(
+                stdout.contains("loop_env_scrubbed=1\n"),
+                "C5 {kind}: {stdout}"
+            );
+            assert!(
+                stderr.contains("reason=secret"),
+                "C5 {kind} stderr: {stderr}"
+            );
             assert!(
                 !stdout.contains(LOOP_SECRET) && !stderr.contains(LOOP_SECRET),
                 "C5 {kind} leaked loop secret"
@@ -1137,7 +1149,7 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
             .env("UI_DATA_DIR", &data_dir)
             .env("NOEVIA_OWNER_LOOP", "1")
             .env("NOEVIA_OWNER_LOOP_STATE_DIR", &state_dir)
-            .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_loop_fd.to_string())
+            .env("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD", raw_loop_fd.to_string())
             .env(
                 "NOEVIA_LEGACY_UPSTREAM",
                 format!("http://127.0.0.1:{legacy_port}"),
@@ -1182,8 +1194,8 @@ fn at3_real_binary_reads_owner_loop_secret_from_fd_closes_it_and_scrubs_proc_env
     assert!(feat_out.status.success());
     let feat_text = String::from_utf8_lossy(&feat_out.stdout);
     assert!(
-        feat_text.lines().any(|l| l == "owner-loop-secret-fd"),
-        "missing owner-loop-secret-fd in --features"
+        feat_text.lines().any(|l| l == "owner-loop-cap-ed25519-v1"),
+        "missing owner-loop-cap-ed25519-v1 in --features"
     );
 
     #[cfg(target_os = "linux")]
@@ -1289,7 +1301,7 @@ fn at46_front_non_dumpable_zero_core_and_sibling_denied() {
             .env("UI_DATA_DIR", &data_dir)
             .env("NOEVIA_OWNER_LOOP", "1")
             .env("NOEVIA_OWNER_LOOP_STATE_DIR", &state_dir)
-            .env("NOEVIA_OWNER_LOOP_SECRET_FD", raw_loop_fd.to_string())
+            .env("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD", raw_loop_fd.to_string())
             .env(
                 "NOEVIA_LEGACY_UPSTREAM",
                 format!("http://127.0.0.1:{legacy_port}"),
@@ -1629,4 +1641,124 @@ async fn s3a_disable_and_clear_off_write_nothing_when_the_loop_switch_is_off() {
         );
     }
     let _ = shutdown.send(());
+}
+
+#[test]
+fn cross_lang_rust_minted_ed25519_capability_verified_by_node_core() {
+    let node_ok = Command::new("node")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !node_ok {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "cross-language vector test requires node on PATH under CI"
+        );
+        return;
+    }
+
+    let sk = Arc::new(owner_loop::parse_signing_key_hex(LOOP_SECRET).unwrap());
+    let vk_hex: String = sk
+        .verifying_key()
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let settings = owner_loop::Settings::from_lookup(
+        &|k| match k {
+            "NOEVIA_OWNER_LOOP" => Some("1".into()),
+            _ => None,
+        },
+        Some(sk),
+    )
+    .unwrap();
+    let body =
+        br#"{"v":1,"run":"xlang-1","phase":"private","prompt":"hello world","model":"local-m1"}"#;
+    let now_ms: u64 = 1_766_000_000_000;
+    let cap = settings
+        .mint_turn_capability(START_ID, body, now_ms)
+        .unwrap();
+
+    let ol_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../core/server/owner-loop.cjs")
+        .canonicalize()
+        .unwrap();
+    let script = r#"
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const [olPath, vkHex, startId, bodyStr, capHeader, nowMsStr] = process.argv.slice(1);
+const nowMs = Number(nowMsStr);
+const ol = require(olPath);
+const verifyKey = ol.parseVerifyKeyHex(vkHex);
+assert.ok(verifyKey, "Rust-derived verifying key must pass Node boot check");
+
+const base = fs.mkdtempSync(path.join(os.tmpdir(), "noevia-xlang-"));
+const stateDir = path.join(base, "state");
+const dataDir = path.join(base, "data");
+fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+fs.mkdirSync(dataDir, { recursive: true });
+fs.writeFileSync(path.join(stateDir, "enabled"), JSON.stringify({ v: 1, enabledAt: 1, enabledBy: "u-owner" }) + "\n", { mode: 0o600 });
+fs.chmodSync(path.join(stateDir, "enabled"), 0o600);
+
+const handler = ol.createOwnerLoopRoute({
+  verifyKey,
+  startId,
+  env: {
+    NOEVIA_OWNER_LOOP: "1",
+    NOEVIA_OWNER_LOOP_USER: "u-owner",
+    NOEVIA_OWNER_LOOP_STATE_DIR: stateDir,
+    CODE_HARNESS_ENDPOINT: "code-sandbox:8030",
+  },
+  dataDir,
+  authService: { db: { prepare: () => ({ get: () => ({ id: "u-owner", role: "admin", disabled_at: null }) }) } },
+  now: () => nowMs + 1000,
+});
+(async () => {
+  const srv = http.createServer(async (req, res) => { await handler(req, res); });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const { port } = srv.address();
+  const post = (b) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1", port, method: "POST", path: ol.PATH,
+      headers: { Host: `127.0.0.1:${port}`, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(b), [ol.CAP_HEADER]: capHeader },
+    }, (res) => {
+      let d = "";
+      res.on("data", (c) => d += c);
+      res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(d) }));
+    });
+    req.on("error", reject);
+    req.end(b);
+  });
+  const ok = await post(bodyStr);
+  assert.equal(ok.status, 501, `expected 501, got ${JSON.stringify(ok)}`);
+  assert.equal(ok.json.reason, "not-implemented");
+  const rep = await post(bodyStr);
+  assert.equal(rep.status, 403);
+  assert.equal(rep.json.reason, "secret");
+  assert.equal(ol.checkStickyOff(stateDir).reason, "secret");
+  srv.close();
+  fs.rmSync(base, { recursive: true, force: true });
+})().catch((e) => { console.error(e); fs.rmSync(base, { recursive: true, force: true }); process.exit(1); });
+"#;
+    let out = Command::new("node")
+        .arg("-e")
+        .arg(script)
+        .arg(&ol_path)
+        .arg(&vk_hex)
+        .arg(START_ID)
+        .arg(std::str::from_utf8(body).unwrap())
+        .arg(&cap)
+        .arg(now_ms.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "cross-lang verification failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

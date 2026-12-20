@@ -15,7 +15,7 @@ use nix::sys::signal::{kill, Signal};
 use nix::unistd::{pipe, Pid};
 
 use crate::env::Env;
-use crate::plan::{ChildSpec, Launch, StoreToken};
+use crate::plan::{ChildSpec, Launch, OwnerLoopKeypair, StoreToken};
 
 /// The front's share of Docker's default 10 s stop: Core keeps 2 s for its shutdown hooks (#3276). The
 /// front drains in-flight requests for 5 s itself (noevia-server main.rs `DRAIN`), so it gets a
@@ -103,7 +103,25 @@ pub(crate) fn open_secret_pipes(token: StoreToken) -> Result<(OwnedFd, OwnedFd),
     Ok((node, front))
 }
 
-fn verify_supervisor_hardened() -> Result<(), String> {
+/// Opens two distinct FD_CLOEXEC anonymous pipes for Option (c) C1:
+/// - `front_signing_fd` carries the 64-hex Ed25519 private signing seed (shared ONLY with front).
+/// - `node_verify_fd` carries the 64-hex Ed25519 public verifying key (shared ONLY with Core).
+///
+/// `signing_seed_hex` is dropped/zeroized immediately after its pipe write completes.
+pub(crate) fn open_owner_loop_key_pipes(
+    keypair: OwnerLoopKeypair,
+) -> Result<(OwnedFd, OwnedFd), String> {
+    let OwnerLoopKeypair {
+        signing_seed_hex,
+        verify_key_hex,
+    } = keypair;
+    let front_signing_fd = open_secret_pipe(signing_seed_hex.as_str())?;
+    drop(signing_seed_hex);
+    let node_verify_fd = open_secret_pipe(&verify_key_hex)?;
+    Ok((node_verify_fd, front_signing_fd))
+}
+
+pub(crate) fn verify_supervisor_hardened() -> Result<(), String> {
     let (soft, hard) = nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_CORE)
         .map_err(|e| {
             format!(
@@ -135,7 +153,7 @@ fn command(
     spec: &ChildSpec,
     env: &Env,
     secret_fd: &OwnedFd,
-    loop_secret_fd: Option<&OwnedFd>,
+    loop_fd: Option<(&str, &OwnedFd)>,
 ) -> tokio::process::Command {
     let mut cmd = Command::new(&spec.program);
     // stdin from /dev/null, as bash gives its background jobs.
@@ -148,8 +166,8 @@ fn command(
             "NOEVIA_PROJECT_STORE_TOKEN_FD",
             secret_fd.as_raw_fd().to_string(),
         );
-    if let Some(lfd) = loop_secret_fd {
-        cmd.env("NOEVIA_OWNER_LOOP_SECRET_FD", lfd.as_raw_fd().to_string());
+    if let Some((env_name, lfd)) = loop_fd {
+        cmd.env(env_name, lfd.as_raw_fd().to_string());
     }
     tokio::process::Command::from(cmd)
 }
@@ -222,16 +240,18 @@ async fn run_pair(env: &Env, launch: &mut Launch) -> i32 {
             return 2;
         }
     };
-    // Spec v2.3 decision N1: the loop-secret pipes are created ONLY after the supervisor's own
-    // memory hardening (RLIMIT_CORE=0/0 + PR_SET_DUMPABLE=0) has succeeded, and the secret is
-    // wiped from supervisor memory immediately on drop.
-    let (node_loop_fd, front_loop_fd) = match launch.owner_loop_secret.take() {
-        Some(loop_token) => {
+    // Option (c) C1: the owner-loop keypair pipes are created ONLY after the supervisor's own
+    // memory hardening (RLIMIT_CORE=0/0 + PR_SET_DUMPABLE=0) has succeeded. Core receives ONLY
+    // the public verifying key (NOEVIA_OWNER_LOOP_VERIFY_KEY_FD); only non-dumpable noevia-server
+    // receives the private signing seed (NOEVIA_OWNER_LOOP_SIGNING_KEY_FD), which is zeroized
+    // immediately before either child spawns.
+    let (node_verify_fd, front_signing_fd) = match launch.owner_loop_keypair.take() {
+        Some(keypair) => {
             if let Err(msg) = verify_supervisor_hardened() {
                 eprintln!("{msg}");
                 return 2;
             }
-            match open_secret_pipes(loop_token) {
+            match open_owner_loop_key_pipes(keypair) {
                 Ok((n, f)) => (Some(n), Some(f)),
                 Err(msg) => {
                     eprintln!("{msg}");
@@ -245,15 +265,23 @@ async fn run_pair(env: &Env, launch: &mut Launch) -> i32 {
         eprintln!("{msg}");
         return 2;
     }
-    if let Some(ref lfd) = node_loop_fd {
-        if let Err(msg) = share(lfd) {
+    if let Some(ref vfd) = node_verify_fd {
+        if let Err(msg) = share(vfd) {
             eprintln!("{msg}");
             return 2;
         }
     }
-    let node_spawn = command(&launch.node, env, &node_secret_fd, node_loop_fd.as_ref()).spawn();
+    let node_spawn = command(
+        &launch.node,
+        env,
+        &node_secret_fd,
+        node_verify_fd
+            .as_ref()
+            .map(|fd| ("NOEVIA_OWNER_LOOP_VERIFY_KEY_FD", fd)),
+    )
+    .spawn();
     // Drop the supervisor's copies before starting the front so the front never inherits Node's fds.
-    drop(node_loop_fd);
+    drop(node_verify_fd);
     drop(node_secret_fd);
     let mut node = match node_spawn {
         Ok(child) => child,
@@ -272,8 +300,8 @@ async fn run_pair(env: &Env, launch: &mut Launch) -> i32 {
         let _ = node.wait().await;
         return 2;
     }
-    if let Some(ref lfd) = front_loop_fd {
-        if let Err(msg) = share(lfd) {
+    if let Some(ref sfd) = front_signing_fd {
+        if let Err(msg) = share(sfd) {
             eprintln!("{msg}");
             if let Some(pid) = pid_of(&node) {
                 signal(pid, Signal::SIGTERM);
@@ -282,8 +310,16 @@ async fn run_pair(env: &Env, launch: &mut Launch) -> i32 {
             return 2;
         }
     }
-    let front_spawn = command(&launch.front, env, &front_secret_fd, front_loop_fd.as_ref()).spawn();
-    drop(front_loop_fd);
+    let front_spawn = command(
+        &launch.front,
+        env,
+        &front_secret_fd,
+        front_signing_fd
+            .as_ref()
+            .map(|fd| ("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD", fd)),
+    )
+    .spawn();
+    drop(front_signing_fd);
     drop(front_secret_fd);
     let mut front = match front_spawn {
         Ok(child) => child,
@@ -385,6 +421,47 @@ mod tests {
         assert!(!production.contains(reread), "no re-read of the secret");
         assert!(production.contains(take), "taken out of the Launch once");
         assert!(production.contains(consume), "consumed and wiped there");
+        assert!(
+            production.contains("launch.owner_loop_keypair.take()"),
+            "owner-loop keypair taken once"
+        );
+        assert!(
+            production.contains("open_owner_loop_key_pipes(keypair)"),
+            "owner-loop keypair consumed in pipe helper"
+        );
+        assert!(
+            production.contains("drop(signing_seed_hex);"),
+            "signing seed dropped/zeroized immediately"
+        );
+        assert!(
+            !production.contains("NOEVIA_OWNER_LOOP_SECRET_FD"),
+            "legacy shared loop secret FD must never be set on children"
+        );
+    }
+
+    #[test]
+    fn owner_loop_key_pipes_separate_public_verify_key_and_private_signing_seed() {
+        use std::io::Read;
+        use std::os::fd::AsFd;
+        let seed_hex = "42".repeat(32);
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x42u8; 32]);
+        let verify_hex = crate::plan::hex(sk.verifying_key().as_bytes());
+        let (node_fd, front_fd) = open_owner_loop_key_pipes(OwnerLoopKeypair {
+            signing_seed_hex: StoreToken::new(seed_hex.clone()),
+            verify_key_hex: verify_hex.clone(),
+        })
+        .unwrap();
+        for fd in [&node_fd, &front_fd] {
+            let flags = fcntl(fd.as_fd(), FcntlArg::F_GETFD).unwrap();
+            assert!(FdFlag::from_bits_truncate(flags).contains(FdFlag::FD_CLOEXEC));
+        }
+        let mut node_got = String::new();
+        let mut front_got = String::new();
+        File::from(node_fd).read_to_string(&mut node_got).unwrap();
+        File::from(front_fd).read_to_string(&mut front_got).unwrap();
+        assert_eq!(node_got, verify_hex);
+        assert_eq!(front_got, seed_hex);
+        assert_ne!(node_got, front_got);
     }
 
     #[test]

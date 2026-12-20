@@ -2860,6 +2860,7 @@ dependencies = [
  "dav-parse",
  "decision",
  "drive-tools",
+ "ed25519-dalek",
  "edit-target-lookup",
  "egress",
  "egress-issuer",
@@ -5349,6 +5350,7 @@ dependencies = [
 name = "web-supervisor"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "nix",
  "tempfile",
  "tokio",

@@ -27,6 +27,12 @@ pub const SCRUBBED: &[&str] = &[
     "NOEVIA_PROJECT_STORE_TOKEN",
     "NOEVIA_PROJECT_STORE_TOKEN_FD",
     "NOEVIA_PROJECT_STORE_TOKEN_FILE",
+    "NOEVIA_OWNER_LOOP_SIGNING_KEY",
+    "NOEVIA_OWNER_LOOP_SIGNING_KEY_FD",
+    "NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE",
+    "NOEVIA_OWNER_LOOP_VERIFY_KEY",
+    "NOEVIA_OWNER_LOOP_VERIFY_KEY_FD",
+    "NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE",
     "NOEVIA_OWNER_LOOP_SECRET",
     "NOEVIA_OWNER_LOOP_SECRET_FD",
     "NOEVIA_OWNER_LOOP_SECRET_FILE",
@@ -148,6 +154,12 @@ mod tests {
             ("NOEVIA_PROJECT_STORE_TOKEN", "spoof-token"),
             ("NOEVIA_PROJECT_STORE_TOKEN_FD", "7"),
             ("NOEVIA_PROJECT_STORE_TOKEN_FILE", "/tmp/spoof"),
+            ("NOEVIA_OWNER_LOOP_SIGNING_KEY", "spoof-signing"),
+            ("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD", "4"),
+            ("NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE", "/tmp/spoof-signing"),
+            ("NOEVIA_OWNER_LOOP_VERIFY_KEY", "spoof-verify"),
+            ("NOEVIA_OWNER_LOOP_VERIFY_KEY_FD", "5"),
+            ("NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE", "/tmp/spoof-verify"),
             ("NOEVIA_OWNER_LOOP_SECRET", "spoof-loop"),
             ("NOEVIA_OWNER_LOOP_SECRET_FD", "6"),
             ("NOEVIA_OWNER_LOOP_SECRET_FILE", "/tmp/spoof-loop"),
@@ -165,6 +177,12 @@ mod tests {
         assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN"));
         assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN_FD"));
         assert!(!env.is_set("NOEVIA_PROJECT_STORE_TOKEN_FILE"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SIGNING_KEY"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SIGNING_KEY_FD"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_SIGNING_KEY_FILE"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_VERIFY_KEY"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_VERIFY_KEY_FD"));
+        assert!(!env.is_set("NOEVIA_OWNER_LOOP_VERIFY_KEY_FILE"));
         assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET"));
         assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FD"));
         assert!(!env.is_set("NOEVIA_OWNER_LOOP_SECRET_FILE"));
