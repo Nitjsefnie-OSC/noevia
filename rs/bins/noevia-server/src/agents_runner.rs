@@ -3530,6 +3530,20 @@ impl Service {
             .append_event(user, run, crate::identity::now_ms(), e);
     }
 
+    fn step_yielded(&self, user: &str, run: &str, step: &str) {
+        let arg =
+            server_agents::format_step_wait_arg(server_agents::YIELD_REASON_USER_WAITING, None);
+        self.step(user, run, "step.yielded", step, Some(&arg));
+    }
+
+    fn step_resumed(&self, user: &str, run: &str, step: &str, duration_ms: u64) {
+        let arg = server_agents::format_step_wait_arg(
+            server_agents::YIELD_REASON_USER_WAITING,
+            Some(duration_ms),
+        );
+        self.step(user, run, "step.resumed", step, Some(&arg));
+    }
+
     fn tool(
         &self,
         user: &str,
@@ -3944,6 +3958,7 @@ impl Service {
         let run_channel = self.resolve_run_channel(user, run, spec.as_ref());
         let mut facts: Option<brief::Facts> = None;
         let mut applied_steers: Vec<String> = Vec::new();
+        let mut yielded_at: Option<(Instant, &'static str)> = None;
         loop {
             // 2. a quiet engine with a loaded chat model
             self.step(user, run, "step.started", "wait", None);
@@ -3960,6 +3975,10 @@ impl Service {
             }
             let _ = self.store.set_model(user, run, &model);
             self.step(user, run, "step.completed", "wait", Some(&model));
+            if let Some((since, step_name)) = yielded_at.take() {
+                let wait_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                self.step_resumed(user, run, step_name, wait_ms);
+            }
             // 3. facts (brief runs only; task runs never gather cross-channel run summaries)
             if spec.is_none() && facts.is_none() {
                 if self.paused(user) {
@@ -4090,7 +4109,10 @@ impl Service {
                     )
                     .await?
                 {
-                    TaskLoopOutcome::Yielded => continue,
+                    TaskLoopOutcome::Yielded(since) => {
+                        yielded_at = Some((since, "write"));
+                        continue;
+                    }
                     TaskLoopOutcome::Finished(t) => text_owned = t,
                 }
             } else {
@@ -4135,8 +4157,10 @@ impl Service {
                         Some("yielded"),
                         Some(false),
                     );
-                    self.step(user, run, "step.yielded", "write", None);
+                    let yielded_instant = Instant::now();
+                    self.step_yielded(user, run, "write");
                     self.audit_model(user, run, "yielded", None, &model);
+                    yielded_at = Some((yielded_instant, "write"));
                     continue;
                 };
                 let answer = answer.map_err(|()| Stop::Failed("engine"))?;
@@ -4365,6 +4389,7 @@ impl Service {
         let mut total_tokens: i64 = 0;
         let mut round: usize = 0;
         let mut tools_still_enabled = has_tools;
+        let mut pending_resume: Option<Instant> = None;
         let max_toks = if has_tools {
             TASK_TOOLS_MAX_TOKENS
         } else {
@@ -4442,6 +4467,10 @@ impl Service {
                 if self.paused(user) || *cancel.borrow() {
                     return Err(Stop::Cancelled);
                 }
+                if let Some(since) = pending_resume.take() {
+                    let wait_ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    self.step_resumed(user, run, "write", wait_ms);
+                }
             }
 
             let left = run_secs.saturating_sub(*running);
@@ -4479,11 +4508,13 @@ impl Service {
                     Some("yielded"),
                     Some(false),
                 );
-                self.step(user, run, "step.yielded", "write", None);
+                let yielded_instant = Instant::now();
+                self.step_yielded(user, run, "write");
                 self.audit_model(user, run, "yielded", None, model);
                 if round == 0 {
-                    return Ok(TaskLoopOutcome::Yielded);
+                    return Ok(TaskLoopOutcome::Yielded(yielded_instant));
                 }
+                pending_resume = Some(yielded_instant);
                 continue;
             };
             let answer = answer.map_err(|()| Stop::Failed("engine"))?;
@@ -5278,7 +5309,7 @@ impl Service {
 }
 
 enum TaskLoopOutcome {
-    Yielded,
+    Yielded(Instant),
     Finished(String),
 }
 

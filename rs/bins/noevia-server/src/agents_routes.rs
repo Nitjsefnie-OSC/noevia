@@ -1717,6 +1717,148 @@ fn events_allow_steering(events: &[server_agents::Event]) -> bool {
     }
 }
 
+fn allowlisted_step_label(step: Option<&str>) -> Option<&'static str> {
+    match step? {
+        "budgets" => Some("budgets"),
+        "wait" => Some("wait"),
+        "facts" => Some("facts"),
+        "write" => Some("write"),
+        "post" => Some("post"),
+        _ => None,
+    }
+}
+
+fn allowlisted_step_finish_reason(step: &str, arg: Option<&str>, ok: bool) -> Option<&'static str> {
+    let raw = arg?;
+    if touches_diary_text(raw) {
+        return None;
+    }
+    if !ok {
+        return match raw {
+            "busy" => Some("busy"),
+            "no-model" => Some("no-model"),
+            "cap" => Some("cap"),
+            "time" => Some("time"),
+            "engine" => Some("engine"),
+            "store" => Some("store"),
+            "spec" => Some("spec"),
+            "model-changed" => Some("model-changed"),
+            "load-failed" => Some("load-failed"),
+            "diary_denied" => Some("diary_denied"),
+            "task_tools_disabled" => Some("task_tools_disabled"),
+            _ => None,
+        };
+    }
+    // Never expose model ids (wait step arg carries the model name).
+    if step == "wait" {
+        return None;
+    }
+    match raw {
+        "task" => Some("task"),
+        "model" => Some("model"),
+        "facts" => Some("facts"),
+        "suppressed" => Some("suppressed"),
+        _ => None,
+    }
+}
+
+/// Structured, privacy-safe step lifecycle events for `GET /api/agents/runs/<runId>`
+/// (noevia#3720). Projects `step.started`, `step.yielded`, `step.resumed`, and `step.finished`
+/// (normalizing `step.completed` / `step.failed`) with timestamps, allowlisted labels/reasons,
+/// and durations only — never model text, model ids, prompts, or Diary content.
+pub(crate) fn step_events(events: &[server_agents::Event]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut last_started_at: std::collections::HashMap<&'static str, i64> =
+        std::collections::HashMap::new();
+    let mut open_yields: std::collections::HashMap<
+        &'static str,
+        std::collections::VecDeque<(usize, i64)>,
+    > = std::collections::HashMap::new();
+
+    for e in events {
+        let Some(step) = allowlisted_step_label(e.step.as_deref()) else {
+            continue;
+        };
+        match e.event.as_str() {
+            "step.started" => {
+                last_started_at.insert(step, e.at);
+                out.push(json!({
+                    "seq": e.seq,
+                    "event": "step.started",
+                    "step": step,
+                    "at": e.at,
+                    "reason": Value::Null,
+                    "durationMs": Value::Null,
+                    "ok": Value::Null,
+                }));
+            }
+            "step.yielded" => {
+                let (parsed_reason, parsed_duration) =
+                    server_agents::parse_step_wait_arg(e.arg.as_deref());
+                let reason = parsed_reason.unwrap_or(server_agents::YIELD_REASON_USER_WAITING);
+                let idx = out.len();
+                open_yields.entry(step).or_default().push_back((idx, e.at));
+                out.push(json!({
+                    "seq": e.seq,
+                    "event": "step.yielded",
+                    "step": step,
+                    "at": e.at,
+                    "reason": reason,
+                    "durationMs": parsed_duration,
+                    "ok": Value::Null,
+                }));
+            }
+            "step.resumed" => {
+                let (parsed_reason, parsed_duration) =
+                    server_agents::parse_step_wait_arg(e.arg.as_deref());
+                let reason = parsed_reason.unwrap_or(server_agents::YIELD_REASON_USER_WAITING);
+                let paired = open_yields.get_mut(step).and_then(|q| q.pop_front());
+                let duration_ms = parsed_duration.or_else(|| {
+                    paired.and_then(|(_, y_at)| u64::try_from(e.at.saturating_sub(y_at)).ok())
+                });
+                if let (Some((y_idx, _)), Some(dur)) = (paired, duration_ms) {
+                    if let Some(obj) = out.get_mut(y_idx).and_then(Value::as_object_mut) {
+                        if obj.get("durationMs").is_some_and(Value::is_null) {
+                            obj.insert("durationMs".into(), json!(dur));
+                        }
+                    }
+                }
+                out.push(json!({
+                    "seq": e.seq,
+                    "event": "step.resumed",
+                    "step": step,
+                    "at": e.at,
+                    "reason": reason,
+                    "durationMs": duration_ms,
+                    "ok": Value::Null,
+                }));
+            }
+            "step.completed" | "step.finished" | "step.failed" => {
+                let ok = if e.event == "step.failed" {
+                    false
+                } else {
+                    e.ok.unwrap_or(true)
+                };
+                let duration_ms = last_started_at
+                    .remove(step)
+                    .and_then(|start| u64::try_from(e.at.saturating_sub(start)).ok());
+                let reason = allowlisted_step_finish_reason(step, e.arg.as_deref(), ok);
+                out.push(json!({
+                    "seq": e.seq,
+                    "event": "step.finished",
+                    "step": step,
+                    "at": e.at,
+                    "reason": reason,
+                    "durationMs": duration_ms,
+                    "ok": ok,
+                }));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// v2 TOOL_LOG: one entry per call, `ok` null while it runs. Pairs completed to started by raw
 /// tool name in a parallel vec; if either event touches the Diary, both are hidden and closed.
 pub(crate) fn tools(events: &[server_agents::Event]) -> Vec<Value> {
@@ -1838,6 +1980,7 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
     let mut v = run.detail_json(now);
     if let Some(o) = v.as_object_mut() {
         o.insert("steps".into(), json!(steps(&run, &events)));
+        o.insert("stepEvents".into(), json!(step_events(&events)));
         o.insert("tools".into(), json!(tools(&events)));
         o.insert("steerable".into(), json!(steerable));
         o.insert(
@@ -8228,5 +8371,348 @@ mod browser_sidecar_tests {
                 .status(),
             StatusCode::CONFLICT
         );
+    }
+
+}
+
+#[cfg(test)]
+mod step_events_tests {
+    #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+    use super::*;
+
+    async fn decode_answer(ans: Answer) -> (u16, Value) {
+        let resp = ans.unwrap_or_else(|r| *r);
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    struct YieldOnceForStepEventsEngine {
+        attempt: std::sync::atomic::AtomicUsize,
+        first_entered: Arc<tokio::sync::Notify>,
+    }
+
+    impl crate::agents_runner::Engine for YieldOnceForStepEventsEngine {
+        fn models(&self) -> crate::agents_runner::BoxFut<'_, Option<Vec<Value>>> {
+            Box::pin(async {
+                Some(vec![
+                    json!({"id": "synth-model-secret-id", "status": {"value": "loaded"}}),
+                ])
+            })
+        }
+
+        fn complete(
+            &self,
+            _body: Value,
+            _timeout: std::time::Duration,
+        ) -> crate::agents_runner::BoxFut<'_, Result<Value, ()>> {
+            let n = self.attempt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let entered = Arc::clone(&self.first_entered);
+            Box::pin(async move {
+                if n == 0 {
+                    entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Ok(json!({
+                    "choices": [{"message": {"content": "CANARY_MODEL_SECRET_TEXT_DO_NOT_LEAK"}}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 8}
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn step_events_yield_once_emits_lifecycle_without_text_and_is_owner_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(server_agents::Store::open(dir.path()).expect("store"));
+        let _ = store.update_admin(|a| {
+            a.enabled = true;
+            a.allowed_users.push("alice".to_owned());
+            a.allowed_users.push("bob".to_owned());
+        });
+        let held_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let held_fn = {
+            let c = Arc::clone(&held_count);
+            Arc::new(move || c.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        let first_entered = Arc::new(tokio::sync::Notify::new());
+        let eng = Arc::new(YieldOnceForStepEventsEngine {
+            attempt: std::sync::atomic::AtomicUsize::new(0),
+            first_entered: Arc::clone(&first_entered),
+        });
+        let svc = crate::agents_runner::Service::new(
+            Arc::clone(&store),
+            Some(eng),
+            crate::agents_runner::Timing {
+                quiet: std::time::Duration::from_millis(20),
+                poll: std::time::Duration::from_millis(10),
+                poll_max: std::time::Duration::from_millis(20),
+                no_model_notice: std::time::Duration::from_secs(5),
+                no_model_max: std::time::Duration::from_secs(10),
+                max_wait: std::time::Duration::from_secs(10),
+            },
+            held_fn,
+            Some(dir.path().join("agents.lock")),
+        );
+        let spec = TaskSpec {
+            reply_scope: None,
+            prompt: "CANARY_PROMPT_SECRET_TEXT_DO_NOT_LEAK".to_owned(),
+            harness: "auto".to_owned(),
+            effort: "low".to_owned(),
+            approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
+            channel: Some("tasks".to_owned()),
+            channel_context: None,
+        };
+        let entered_fut = first_entered.notified();
+        let run_id = svc
+            .create_task("alice", "Step events yield test", spec)
+            .expect("create_task")
+            .expect("run_id");
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered_fut)
+            .await
+            .expect("attempt 1 must enter engine.complete");
+
+        // Simulate a waiting interactive chat so the run yields once.
+        held_count.store(1, std::sync::atomic::Ordering::SeqCst);
+        svc.note_interactive(identity::now_ms());
+        let mut saw_yield = false;
+        for _ in 0..100 {
+            if store
+                .events("alice", &run_id)
+                .expect("events")
+                .iter()
+                .any(|e| e.event == "step.yielded")
+            {
+                saw_yield = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(saw_yield, "run must emit step.yielded when chat waits");
+
+        // Keep chat active briefly so yield duration is clearly measurable.
+        tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+        held_count.store(0, std::sync::atomic::Ordering::SeqCst);
+
+        let mut finished = false;
+        for _ in 0..200 {
+            if store
+                .run("alice", &run_id)
+                .expect("run")
+                .is_some_and(|r| !r.active())
+            {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert!(finished, "run must complete after chat finishes");
+
+        let (st_owner, body) =
+            decode_answer(run(Arc::clone(&svc), "alice".into(), run_id.clone()).await).await;
+        assert_eq!(st_owner, 200, "{body}");
+        assert_eq!(body["state"], "done");
+        assert!(body["steps"].is_array(), "existing steps field preserved");
+        assert!(body["tools"].is_array(), "existing tools field preserved");
+
+        let step_evs = body["stepEvents"].as_array().expect("stepEvents array");
+        let yielded: Vec<&Value> = step_evs
+            .iter()
+            .filter(|e| e["event"] == "step.yielded")
+            .collect();
+        assert_eq!(
+            yielded.len(),
+            1,
+            "run that yields once must expose exactly one step.yielded: {step_evs:?}"
+        );
+        assert_eq!(yielded[0]["step"], "write");
+        assert_eq!(yielded[0]["reason"], "user_waiting");
+        assert!(yielded[0]["at"].as_i64().is_some_and(|t| t > 0));
+        let y_dur = yielded[0]["durationMs"].as_u64().expect("yield durationMs");
+        assert!(
+            y_dur >= 10,
+            "expected measurable wait duration, got {y_dur}"
+        );
+
+        let resumed: Vec<&Value> = step_evs
+            .iter()
+            .filter(|e| e["event"] == "step.resumed")
+            .collect();
+        assert_eq!(
+            resumed.len(),
+            1,
+            "expected exactly one step.resumed: {step_evs:?}"
+        );
+        assert_eq!(resumed[0]["step"], "write");
+        assert_eq!(resumed[0]["reason"], "user_waiting");
+        assert!(resumed[0]["at"].as_i64().unwrap_or(0) >= yielded[0]["at"].as_i64().unwrap_or(0));
+        assert_eq!(resumed[0]["durationMs"].as_u64(), Some(y_dur));
+
+        assert!(step_evs.iter().any(|e| e["event"] == "step.started"));
+        let fin_evs: Vec<&Value> = step_evs
+            .iter()
+            .filter(|e| e["event"] == "step.finished")
+            .collect();
+        assert!(
+            !fin_evs.is_empty()
+                && fin_evs
+                    .iter()
+                    .all(|e| e["ok"] == true && e["at"].as_i64().is_some_and(|t| t > 0)),
+            "expected step.finished events with timestamps and ok=true: {step_evs:?}"
+        );
+
+        let serialized = serde_json::to_string(&body["stepEvents"]).expect("serialize stepEvents");
+        assert!(!serialized.contains("CANARY_MODEL_SECRET_TEXT_DO_NOT_LEAK"));
+        assert!(!serialized.contains("CANARY_PROMPT_SECRET_TEXT_DO_NOT_LEAK"));
+        assert!(!serialized.contains("synth-model-secret-id"));
+        assert!(!serialized.contains("noevia-diary"));
+
+        // Non-owner cannot read the run or its step events.
+        let (st_other, _) = decode_answer(run(Arc::clone(&svc), "bob".into(), run_id).await).await;
+        assert_eq!(st_other, 404, "non-owner must receive 404");
+    }
+
+    #[test]
+    fn step_events_allowlist_fifo_pairing_and_diary_redaction() {
+        let evs = vec![
+            server_agents::Event {
+                seq: 1,
+                at: 100,
+                event: "step.started".to_owned(),
+                step: Some("budgets".to_owned()),
+                tool: None,
+                arg: None,
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 2,
+                at: 120,
+                event: "step.completed".to_owned(),
+                step: Some("budgets".to_owned()),
+                tool: None,
+                arg: None,
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 3,
+                at: 130,
+                event: "step.started".to_owned(),
+                step: Some("wait".to_owned()),
+                tool: None,
+                arg: None,
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 4,
+                at: 140,
+                event: "step.completed".to_owned(),
+                step: Some("wait".to_owned()),
+                tool: None,
+                arg: Some("private-model-id".to_owned()),
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 5,
+                at: 150,
+                event: "step.started".to_owned(),
+                step: Some("write".to_owned()),
+                tool: None,
+                arg: None,
+                ok: None,
+            },
+            // Legacy yield row without arg.
+            server_agents::Event {
+                seq: 6,
+                at: 200,
+                event: "step.yielded".to_owned(),
+                step: Some("write".to_owned()),
+                tool: None,
+                arg: None,
+                ok: None,
+            },
+            server_agents::Event {
+                seq: 7,
+                at: 260,
+                event: "step.resumed".to_owned(),
+                step: Some("write".to_owned()),
+                tool: None,
+                arg: Some("user_waiting:60".to_owned()),
+                ok: None,
+            },
+            // Second yield left unresumed: durationMs must stay null.
+            server_agents::Event {
+                seq: 8,
+                at: 300,
+                event: "step.yielded".to_owned(),
+                step: Some("write".to_owned()),
+                tool: None,
+                arg: Some("user_waiting".to_owned()),
+                ok: None,
+            },
+            // Unknown/Diary-tainted step name must be dropped completely.
+            server_agents::Event {
+                seq: 9,
+                at: 310,
+                event: "step.started".to_owned(),
+                step: Some("/var/lib/noevia-diary/secret".to_owned()),
+                tool: None,
+                arg: Some("SECRET".to_owned()),
+                ok: None,
+            },
+            // Internal steer events must be excluded.
+            server_agents::Event {
+                seq: 10,
+                at: 320,
+                event: "step.steered".to_owned(),
+                step: Some("write".to_owned()),
+                tool: None,
+                arg: Some("steer-secret-id".to_owned()),
+                ok: None,
+            },
+            // Failed step normalizes to step.finished with ok=false and allowlisted code.
+            server_agents::Event {
+                seq: 11,
+                at: 350,
+                event: "step.failed".to_owned(),
+                step: Some("write".to_owned()),
+                tool: None,
+                arg: Some("time".to_owned()),
+                ok: Some(false),
+            },
+        ];
+        let projected = step_events(&evs);
+        let serialized = serde_json::to_string(&projected).expect("serialize");
+        assert!(!serialized.contains("private-model-id"));
+        assert!(!serialized.contains("noevia-diary"));
+        assert!(!serialized.contains("steer-secret-id"));
+        assert!(!serialized.contains("SECRET"));
+
+        assert_eq!(projected[1]["event"], "step.finished");
+        assert_eq!(projected[1]["durationMs"], 20);
+        assert_eq!(projected[1]["ok"], true);
+        assert_eq!(projected[3]["step"], "wait");
+        assert!(projected[3]["reason"].is_null());
+
+        assert_eq!(projected[5]["event"], "step.yielded");
+        assert_eq!(projected[5]["reason"], "user_waiting");
+        assert_eq!(projected[5]["durationMs"], 60);
+        assert_eq!(projected[6]["event"], "step.resumed");
+        assert_eq!(projected[6]["durationMs"], 60);
+
+        assert_eq!(projected[7]["event"], "step.yielded");
+        assert_eq!(projected[7]["reason"], "user_waiting");
+        assert!(projected[7]["durationMs"].is_null());
+
+        assert_eq!(projected[8]["event"], "step.finished");
+        assert_eq!(projected[8]["ok"], false);
+        assert_eq!(projected[8]["reason"], "time");
+        assert_eq!(projected.len(), 9);
     }
 }
