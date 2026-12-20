@@ -70,6 +70,21 @@ const CREDENTIALS_UNAVAILABLE: &str = "The credential store is unavailable. Try 
 const PROJECTS_NOT_UPDATED: &str =
     "Removed; its projects could not be updated, remove again to finish";
 const OFF_MESSAGE: &str = "Sign in with ChatGPT is turned off on this server.";
+/// Provider kind allowlist (sbstndalton/noevia#3503).
+pub(crate) const KIND_ANTHROPIC: &str = "anthropic";
+pub(crate) const KIND_OPENAI: &str = "openai";
+pub(crate) const KIND_GOOGLE: &str = "google";
+pub(crate) const KIND_OPENROUTER: &str = "openrouter";
+pub(crate) const KIND_OPENAI_COMPATIBLE: &str = "openai-compatible";
+pub(crate) const ALLOWED_KINDS: [&str; 6] = [
+    KIND_ANTHROPIC,
+    KIND_OPENAI,
+    KIND_GOOGLE,
+    KIND_OPENROUTER,
+    KIND_OPENAI_COMPATIBLE,
+    CHATGPT_KIND,
+];
+
 /// core providers.cjs: a context window is a whole number of tokens within these bounds.
 const CONTEXT_MIN: f64 = 2048.0;
 const CONTEXT_MAX: f64 = 2_000_000.0;
@@ -405,6 +420,68 @@ pub(crate) fn is_chatgpt(raw: &JValue) -> bool {
     raw.get("kind").as_str() == Some(CHATGPT_KIND)
 }
 
+/// Lowercased exact hostname of an `http(s)` URL (single trailing dot stripped); `None` for
+/// unparseable URLs, non-http(s) schemes, or URLs containing userinfo.
+pub(crate) fn host_of(raw_url: &str) -> Option<String> {
+    let url = url::Url::parse(&trimmed_address(raw_url)).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+/// Backward-compatible provider kind inference from `baseUrl` host / `chatgpt-oauth` id.
+pub(crate) fn infer_kind_from_url(base_url: &str) -> &'static str {
+    match host_of(base_url).as_deref() {
+        Some("api.anthropic.com") => KIND_ANTHROPIC,
+        Some("api.openai.com") => KIND_OPENAI,
+        Some("generativelanguage.googleapis.com") => KIND_GOOGLE,
+        Some("openrouter.ai") => KIND_OPENROUTER,
+        _ => KIND_OPENAI_COMPATIBLE,
+    }
+}
+
+/// Effective provider kind: explicit allowlisted `kind` when stored, else inferred for legacy rows.
+pub(crate) fn effective_kind(raw: &JValue) -> &'static str {
+    if let Some(stored) = raw.get("kind").as_str() {
+        if let Some(known) = ALLOWED_KINDS.iter().copied().find(|k| *k == stored) {
+            return known;
+        }
+    }
+    if is_chatgpt(raw) || has_string_id(raw, CHATGPT_ID) {
+        return CHATGPT_KIND;
+    }
+    infer_kind_from_url(&or_empty(raw.get("baseUrl")))
+}
+
+/// Validates a caller-supplied `kind` against [`ALLOWED_KINDS`].
+/// `allow_chatgpt` is `false` on write endpoints (`POST`/`PUT`/`test`) so callers cannot forge a
+/// sign-in-managed `chatgpt-oauth` row or trigger token disconnection on delete.
+pub(crate) fn parse_kind(
+    value: &JValue,
+    allow_chatgpt: bool,
+) -> Result<Option<&'static str>, &'static str> {
+    match value {
+        JValue::Undefined | JValue::Null => Ok(None),
+        JValue::Str(s) => {
+            let trimmed = js_trim(s);
+            let Some(known) = ALLOWED_KINDS.iter().copied().find(|k| *k == trimmed) else {
+                return Err("unknown kind");
+            };
+            if known == CHATGPT_KIND && !allow_chatgpt {
+                return Err("chatgpt-oauth is managed by sign-in and cannot be set directly");
+            }
+            Ok(Some(known))
+        }
+        _ => Err("kind must be a string"),
+    }
+}
+
 /// The id and kind of the account's own Claude subscription row (sign-in slice 3c). It is never stored: the listing
 /// adds it for an account signed in to Claude Code through the CLI runner while `cliSignIn` and `cliTurns` are on.
 pub(crate) const CLAUDE_CLI: &str = "claude-cli";
@@ -594,6 +671,7 @@ fn list_row(
     if trial_terms_host(raw) {
         out.push(("external".into(), JValue::Bool(true)));
     }
+    put(&mut out, "kind", JValue::Str(effective_kind(raw).into()));
     if is_chatgpt(raw) {
         put(&mut out, "kind", JValue::Str(CHATGPT_KIND.into()));
         put(&mut out, "external", JValue::Bool(true));
@@ -1187,7 +1265,7 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
     };
     let label = trimmed_slice(body.get("label"), 80);
     let base_url = trimmed_address(&or_empty(body.get("baseUrl")));
-    let api_key = js_trim(&or_empty(body.get("apiKey"))).to_string();
+    let api_key = Zeroizing::new(js_trim(&or_empty(body.get("apiKey"))).to_string());
     let default_model = trimmed_slice(body.get("defaultModel"), 200);
     let shared = matches!(body.get("shared"), JValue::Bool(true));
     if shared && !who.admin {
@@ -1210,6 +1288,11 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
     if !endpoint_approved(who.admin, &base_url) {
         return error(400, NOT_APPROVED);
     }
+    let kind = match parse_kind(body.get("kind"), false) {
+        Ok(Some(k)) => k,
+        Ok(None) => infer_kind_from_url(&base_url),
+        Err(e) => return error(400, e),
+    };
     let capabilities = match body.get("capabilities") {
         JValue::Undefined | JValue::Null => None,
         c => match parse_capabilities(c) {
@@ -1263,6 +1346,7 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
     let reply_body = {
         let mut items = vec![
             ("id".to_string(), JValue::Str(id.clone())),
+            ("kind".to_string(), JValue::Str(kind.into())),
             ("label".to_string(), JValue::Str(label.clone())),
             ("baseUrl".to_string(), JValue::Str(base_url.clone())),
             (
@@ -1296,6 +1380,7 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
             };
             let mut row = vec![
                 ("id".to_string(), JValue::Str(id)),
+                ("kind".to_string(), JValue::Str(kind.into())),
                 ("label".to_string(), JValue::Str(label)),
                 ("baseUrl".to_string(), JValue::Str(base_url)),
                 ("apiKey".to_string(), JValue::Str(sealed)),
@@ -1426,7 +1511,7 @@ fn edit_rows(
         JValue::Undefined => row.get("baseUrl").clone(),
         v => JValue::Str(trimmed_address(&or_empty(v))),
     };
-    let new_key = js_trim(&or_empty(body.get("apiKey"))).to_string();
+    let new_key = Zeroizing::new(js_trim(&or_empty(body.get("apiKey"))).to_string());
     let default_model = match body.get("defaultModel") {
         JValue::Undefined => JValue::Str(or_empty(row.get("defaultModel"))),
         v => JValue::Str(trimmed_slice(v, 200)),
@@ -1468,6 +1553,15 @@ fn edit_rows(
             "Enter the API key again when moving a provider to a different address.",
         );
     }
+    let kind_update = match body.get("kind") {
+        JValue::Undefined => None,
+        JValue::Null => Some(None),
+        v => match parse_kind(v, false) {
+            Ok(Some(k)) => Some(Some(k)),
+            Ok(None) => Some(None),
+            Err(e) => return refuse(400, e),
+        },
+    };
     let context = match body.get("contextTokens") {
         JValue::Undefined => Ok(valid_context_tokens(row.get("contextTokens"))),
         v => parse_context_tokens(v),
@@ -1541,6 +1635,11 @@ fn edit_rows(
     let Some(JValue::Obj(items)) = rows.get_mut(at) else {
         return refuse(404, "no such provider");
     };
+    match kind_update {
+        Some(Some(k)) => put(items, "kind", JValue::Str(k.into())),
+        Some(None) => items.retain(|(k, _)| k != "kind"),
+        None => {}
+    }
     put(items, "label", label);
     put(items, "baseUrl", base_url);
     if let Some(s) = sealed {
@@ -1583,7 +1682,7 @@ fn edit_rows(
     let (key, unreadable) = if new_key.is_empty() {
         (stored_key, unreadable && !forget_key)
     } else {
-        (Zeroizing::new(new_key), false)
+        (new_key, false)
     };
     (
         Edited::Done(Box::new(ViewRow {
@@ -2129,5 +2228,104 @@ mod chat_source_tests {
                 "{connection:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn provider_kind_allowlist_and_inference() {
+        for k in [
+            "anthropic",
+            "openai",
+            "google",
+            "openrouter",
+            "openai-compatible",
+        ] {
+            assert_eq!(parse_kind(&JValue::Str(k.into()), false), Ok(Some(k)));
+            assert_eq!(parse_kind(&JValue::Str(k.into()), true), Ok(Some(k)));
+        }
+        assert_eq!(
+            parse_kind(&JValue::Str("chatgpt-oauth".into()), true),
+            Ok(Some("chatgpt-oauth"))
+        );
+        assert!(parse_kind(&JValue::Str("chatgpt-oauth".into()), false).is_err());
+        assert_eq!(parse_kind(&JValue::Undefined, false), Ok(None));
+        assert_eq!(parse_kind(&JValue::Null, false), Ok(None));
+        assert_eq!(
+            parse_kind(&JValue::Str("gemini".into()), false),
+            Err("unknown kind")
+        );
+        assert_eq!(
+            parse_kind(&JValue::Str("claude-cli".into()), false),
+            Err("unknown kind")
+        );
+        assert_eq!(
+            parse_kind(&JValue::Str("ANTHROPIC".into()), false),
+            Err("unknown kind")
+        );
+        assert_eq!(
+            parse_kind(&JValue::Num(7.0), false),
+            Err("kind must be a string")
+        );
+        assert_eq!(
+            parse_kind(&JValue::Bool(true), false),
+            Err("kind must be a string")
+        );
+
+        assert_eq!(
+            infer_kind_from_url("https://api.anthropic.com/v1/"),
+            "anthropic"
+        );
+        assert_eq!(
+            infer_kind_from_url("HTTPS://API.ANTHROPIC.COM./v1"),
+            "anthropic"
+        );
+        assert_eq!(infer_kind_from_url("https://api.openai.com/v1"), "openai");
+        assert_eq!(
+            infer_kind_from_url("https://generativelanguage.googleapis.com/v1beta/openai/"),
+            "google"
+        );
+        assert_eq!(
+            infer_kind_from_url("https://openrouter.ai/api/v1"),
+            "openrouter"
+        );
+        // Lookalikes, userinfo, non-http(s), double-dot FQDN, and custom hosts must not match.
+        for other in [
+            "https://api.anthropic.com.evil.example/v1",
+            "https://evil-api.anthropic.com/v1",
+            "https://api.anthropic.com../v1",
+            "https://user:pass@api.anthropic.com/v1",
+            "ftp://api.anthropic.com/v1",
+            "https://api.openai.com.evil.example/v1",
+            "https://sub.openrouter.ai/api/v1",
+            "http://127.0.0.1:8080/v1",
+        ] {
+            assert_eq!(infer_kind_from_url(other), "openai-compatible", "{other}");
+        }
+
+        // Legacy chatgpt-oauth row without explicit kind still infers chatgpt-oauth.
+        let legacy_gpt = JValue::obj([
+            ("id", JValue::Str(CHATGPT_ID.into())),
+            (
+                "baseUrl",
+                JValue::Str("https://chatgpt.com/backend-api/codex".into()),
+            ),
+        ]);
+        assert_eq!(effective_kind(&legacy_gpt), "chatgpt-oauth");
+
+        // Legacy row with unknown stored kind falls back to host inference.
+        let legacy_unknown = JValue::obj([
+            ("id", JValue::Str("old-ant".into())),
+            ("kind", JValue::Str("legacy-vendor".into())),
+            (
+                "baseUrl",
+                JValue::Str("https://api.anthropic.com/v1".into()),
+            ),
+        ]);
+        assert_eq!(effective_kind(&legacy_unknown), "anthropic");
     }
 }

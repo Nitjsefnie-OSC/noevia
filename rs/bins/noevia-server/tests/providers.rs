@@ -308,20 +308,20 @@ async fn the_listing_is_the_merged_view_as_core_shows_it() {
     assert_eq!(
         find(&list, "default"),
         &j(
-            r#"{"id":"default","label":"Synthetic engine","baseUrl":"http://127.0.0.1:9","apiKeyMasked":"…0000","isDefault":true,"managed":true,"shared":true,"capabilities":{"jsonSchemaParam":true}}"#
+            r#"{"id":"default","label":"Synthetic engine","baseUrl":"http://127.0.0.1:9","apiKeyMasked":"…0000","isDefault":true,"managed":true,"shared":true,"capabilities":{"jsonSchemaParam":true},"kind":"openai-compatible"}"#
         )
     );
     assert_eq!(
         find(&list, "team"),
         &j(
-            r#"{"id":"team","label":"Team","baseUrl":"http://127.0.0.1:1/v1","apiKeyMasked":"…1111","isDefault":false,"managed":false,"shared":true,"defaultModel":"team-model","contextTokens":8192,"capabilities":{"jsonSchemaParam":true}}"#
+            r#"{"id":"team","label":"Team","baseUrl":"http://127.0.0.1:1/v1","apiKeyMasked":"…1111","isDefault":false,"managed":false,"shared":true,"defaultModel":"team-model","contextTokens":8192,"capabilities":{"jsonSchemaParam":true},"kind":"openai-compatible"}"#
         )
     );
     // A stored row without capabilities points at the OpenAI preset's address: its definition.
     assert_eq!(
         find(&list, "mine"),
         &j(
-            r#"{"id":"mine","label":"Mine","baseUrl":"https://api.openai.com/v1","apiKeyMasked":"…5678","isDefault":false,"managed":false,"shared":false,"capabilities":{"tokenBudgetField":"max_completion_tokens","reasoningEffortParam":true,"reasoningEffortModels":["gpt-5.4"]}}"#
+            r#"{"id":"mine","label":"Mine","baseUrl":"https://api.openai.com/v1","apiKeyMasked":"…5678","isDefault":false,"managed":false,"shared":false,"capabilities":{"tokenBudgetField":"max_completion_tokens","reasoningEffortParam":true,"reasoningEffortModels":["gpt-5.4"]},"kind":"openai"}"#
         )
     );
     // A short key shows no characters, a context window out of bounds is not shown, `local` is
@@ -533,7 +533,7 @@ async fn connecting_follows_core_in_order_and_words() {
     assert_eq!(
         made,
         serde_json::json!({
-            "id": id, "label": "Synthetic one", "baseUrl": "http://127.0.0.1:11/v1",
+            "id": id, "kind": "openai-compatible", "label": "Synthetic one", "baseUrl": "http://127.0.0.1:11/v1",
             "defaultModel": "model-1", "apiKeyMasked": "…3456", "contextTokens": 16384
         })
     );
@@ -544,6 +544,7 @@ async fn connecting_follows_core_in_order_and_words() {
     let text = std::fs::read_to_string(private_path(&f, A)).unwrap();
     let at: Vec<usize> = [
         "\"id\"",
+        "\"kind\"",
         "\"label\"",
         "\"baseUrl\"",
         "\"apiKey\"",
@@ -730,7 +731,7 @@ async fn editing_follows_core() {
     assert_eq!(
         moved,
         j(
-            r#"{"id":"mine","label":"Renamed","baseUrl":"http://127.0.0.1:99/v1","apiKeyMasked":"…6789","isDefault":false,"managed":false,"shared":false,"defaultModel":"m2","contextTokens":4096,"capabilities":{"jsonSchemaParam":true}}"#
+            r#"{"id":"mine","label":"Renamed","baseUrl":"http://127.0.0.1:99/v1","apiKeyMasked":"…6789","isDefault":false,"managed":false,"shared":false,"defaultModel":"m2","contextTokens":4096,"capabilities":{"jsonSchemaParam":true},"kind":"openai-compatible"}"#
         )
     );
     let rows = read_rows(&private_path(&f, A));
@@ -2213,4 +2214,144 @@ async fn m1_the_reseal_rotates_bound_keys_and_keeps_them_bound() {
     );
     let text = report.to_string();
     assert!(!text.contains("sk-qa") && !text.contains("enc:v"), "{text}");
+}
+
+#[tokio::test]
+async fn provider_kind_validation_inference_and_secrets_at_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front(d.path(), "1").await;
+
+    // Unknown, non-string, and sign-in-only chatgpt-oauth kinds are rejected with 400.
+    for (body, msg) in [
+        (
+            r#"{"label":"Bad","baseUrl":"https://api.example.test/v1","kind":"bogus"}"#,
+            "unknown kind",
+        ),
+        (
+            r#"{"label":"Bad","baseUrl":"https://api.example.test/v1","kind":42}"#,
+            "kind must be a string",
+        ),
+        (
+            r#"{"label":"Spoof","baseUrl":"https://api.example.test/v1","kind":"chatgpt-oauth"}"#,
+            "chatgpt-oauth is managed by sign-in and cannot be set directly",
+        ),
+    ] {
+        let (st, resp) = call(f.addr, "POST", "/api/providers", ADMIN, body).await;
+        assert_eq!(st, 400, "{body}: {resp}");
+        assert_eq!(resp["error"], msg);
+    }
+    assert!(!private_path(&f, A).exists());
+
+    // Explicit kind persisted on disk, API key encrypted AES-GCM (enc:v1:), returned masked only.
+    let secret = "sk-ant-synthetic-secret-value-7890";
+    let (st, created) = call(
+        f.addr,
+        "POST",
+        "/api/providers",
+        ADMIN,
+        &serde_json::json!({
+            "label": "Anthropic",
+            "baseUrl": "https://api.anthropic.com/v1/",
+            "kind": "anthropic",
+            "apiKey": secret,
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(st, 200, "{created}");
+    let ant_id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["kind"], "anthropic");
+    assert_eq!(created["apiKeyMasked"], "…7890");
+    assert!(!created.to_string().contains(secret));
+    assert!(created.get("apiKey").is_none());
+
+    let raw_file = std::fs::read_to_string(private_path(&f, A)).unwrap();
+    assert!(!raw_file.contains(secret), "plaintext key leaked on disk");
+    let rows = read_rows(&private_path(&f, A));
+    assert_eq!(rows[0]["kind"], "anthropic");
+    let sealed = rows[0]["apiKey"].as_str().unwrap();
+    assert!(sealed.starts_with("enc:v1:"));
+    assert_eq!(open_v1(sealed), secret);
+
+    // PUT validates kind, updates on valid allowlisted value, clears to inferred on null.
+    for (body, msg) in [
+        (r#"{"kind":"unknown"}"#, "unknown kind"),
+        (r#"{"kind":false}"#, "kind must be a string"),
+        (
+            r#"{"kind":"chatgpt-oauth"}"#,
+            "chatgpt-oauth is managed by sign-in and cannot be set directly",
+        ),
+    ] {
+        let (st, resp) = call(
+            f.addr,
+            "PUT",
+            &format!("/api/providers/{ant_id}"),
+            ADMIN,
+            body,
+        )
+        .await;
+        assert_eq!(st, 400, "{body}: {resp}");
+        assert_eq!(resp["error"], msg);
+    }
+    let (st, upd) = call(
+        f.addr,
+        "PUT",
+        &format!("/api/providers/{ant_id}"),
+        ADMIN,
+        r#"{"kind":"openrouter"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{upd}");
+    assert_eq!(upd["kind"], "openrouter");
+    assert_eq!(upd["apiKeyMasked"], "…7890");
+    assert!(!upd.to_string().contains(secret));
+
+    let (st, cleared) = call(
+        f.addr,
+        "PUT",
+        &format!("/api/providers/{ant_id}"),
+        ADMIN,
+        r#"{"kind":null}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{cleared}");
+    assert_eq!(cleared["kind"], "anthropic");
+    assert!(read_rows(&private_path(&f, A))[0].get("kind").is_none());
+
+    // Legacy rows without kind infer from baseUrl host (exact match only).
+    let mut all = read_rows(&private_path(&f, A));
+    for row in [
+        serde_json::json!({"id":"leg-ant","label":"LA","baseUrl":"https://api.anthropic.com/v1","apiKey":"","shared":false}),
+        serde_json::json!({"id":"leg-oai","label":"LO","baseUrl":"https://api.openai.com/v1","apiKey":"","shared":false}),
+        serde_json::json!({"id":"leg-goo","label":"LG","baseUrl":"https://generativelanguage.googleapis.com/v1beta/openai/","apiKey":"","shared":false}),
+        serde_json::json!({"id":"leg-or","label":"LR","baseUrl":"https://openrouter.ai/api/v1","apiKey":"","shared":false}),
+        serde_json::json!({"id":"leg-look","label":"LL","baseUrl":"https://api.anthropic.com.evil.example/v1","apiKey":"","shared":false}),
+    ] {
+        all.push(row);
+    }
+    write_rows(&private_path(&f, A), &serde_json::Value::Array(all));
+    let (st, list) = call(f.addr, "GET", "/api/providers", ADMIN, "").await;
+    assert_eq!(st, 200, "{list}");
+    assert_eq!(find(&list, "leg-ant")["kind"], "anthropic");
+    assert_eq!(find(&list, "leg-oai")["kind"], "openai");
+    assert_eq!(find(&list, "leg-goo")["kind"], "google");
+    assert_eq!(find(&list, "leg-or")["kind"], "openrouter");
+    assert_eq!(find(&list, "leg-look")["kind"], "openai-compatible");
+    assert!(!list.to_string().contains(secret));
+
+    // DELETE removes the provider row and its encrypted key in full.
+    let (st, del) = call(
+        f.addr,
+        "DELETE",
+        &format!("/api/providers/{ant_id}"),
+        ADMIN,
+        "",
+    )
+    .await;
+    assert_eq!(st, 200, "{del}");
+    let after_raw = std::fs::read_to_string(private_path(&f, A)).unwrap();
+    assert!(!after_raw.contains(&ant_id));
+    assert!(!after_raw.contains(sealed));
+    assert!(!after_raw.contains(secret));
 }

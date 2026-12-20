@@ -651,3 +651,81 @@ async fn gate_935_the_owner_of_a_private_row_still_sees_it_in_full() {
     assert_eq!(theirs["baseUrl"], "http://127.0.0.1:6/v1", "{theirs}");
     assert_eq!(theirs["apiKeyMasked"], "…2222", "{theirs}");
 }
+
+#[tokio::test]
+async fn anthropic_test_route_validates_kind_url_and_blocks_private_or_metadata_dns() {
+    let d = tempfile::tempdir().unwrap();
+    let _db = seed(d.path());
+    let f = front(d.path()).await;
+    let secret = "sk-ant-never-leak-5678";
+
+    // Unknown kind / chatgpt-oauth / non-string kind -> 400.
+    for body in [
+        serde_json::json!({"baseUrl":"https://api.anthropic.com/v1","kind":"bogus","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com/v1","kind":"chatgpt-oauth","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com/v1","kind":99,"apiKey":secret}),
+    ] {
+        let (st, resp) = call(
+            f.addr,
+            "POST",
+            "/api/providers/test",
+            ADMIN,
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(st, 400, "{body}: {resp}");
+        assert!(!resp.to_string().contains(secret));
+    }
+
+    // Mismatched host, plaintext HTTP downgrade, or query string -> 400 before any network call.
+    for body in [
+        serde_json::json!({"baseUrl":"https://evil.example/v1","kind":"anthropic","apiKey":secret}),
+        serde_json::json!({"baseUrl":"http://api.anthropic.com/v1","kind":"anthropic","apiKey":secret}),
+        serde_json::json!({"baseUrl":"http://api.anthropic.com/v1","apiKey":secret}),
+        serde_json::json!({"baseUrl":"https://api.anthropic.com/v1/?api_key=leak","apiKey":secret}),
+    ] {
+        let (st, resp) = call(
+            f.addr,
+            "POST",
+            "/api/providers/test",
+            ADMIN,
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(st, 400, "{body}: {resp}");
+        assert!(!resp.to_string().contains(secret));
+    }
+
+    // Non-admin member cannot probe an unowned Anthropic endpoint (#934).
+    let (st, resp) = call(
+        f.addr,
+        "POST",
+        "/api/providers/test",
+        MEMBER,
+        &serde_json::json!({"kind":"anthropic","apiKey":secret}).to_string(),
+    )
+    .await;
+    assert_eq!(st, 403, "{resp}");
+    assert!(!resp.to_string().contains(secret));
+
+    // Even if DNS for api.anthropic.com resolves to loopback or cloud metadata, Scope::AnthropicApi refuses it.
+    for spoof in [
+        "127.0.0.1",
+        "169.254.169.254", // host-hygiene: allow link-local-ula -- standard IMDS SSRF test vector
+    ] {
+        resolve(
+            d.path(),
+            vec![("api.anthropic.com".into(), vec![spoof.parse().unwrap()])],
+        );
+        let (st, resp) = call(
+            f.addr,
+            "POST",
+            "/api/providers/test",
+            ADMIN,
+            &serde_json::json!({"kind":"anthropic","apiKey":secret}).to_string(),
+        )
+        .await;
+        assert_eq!(st, 400, "{spoof}: {resp}");
+        assert!(!resp.to_string().contains(secret));
+    }
+}
