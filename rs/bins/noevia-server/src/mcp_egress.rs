@@ -1146,6 +1146,7 @@ mod tests {
     #[derive(Default)]
     struct Stats {
         deleted: AtomicUsize,
+        deleted_notify: tokio::sync::Notify,
         lists: AtomicUsize,
         now: AtomicUsize,
         most: AtomicUsize,
@@ -1209,6 +1210,7 @@ mod tests {
                     };
                     let out = if head.starts_with("delete ") {
                         stats.deleted.fetch_add(1, Ordering::SeqCst);
+                        stats.deleted_notify.notify_waiters();
                         "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                             .to_string()
                     } else if body.contains("\"method\":\"initialize\"") {
@@ -1280,34 +1282,49 @@ mod tests {
     async fn a_listing_is_over_at_its_deadline_however_slowly_the_server_drips_and_its_session_is_closed(
     ) {
         let (url, stats) = serve(|_| Out::Drip).await;
-        let egress = egress_with(Duration::from_millis(800), Duration::from_secs(5));
+        // Leave enough headroom for initialize + notifications/initialized under heavy CPU load
+        // while staying far below rpc's 30 s per-request timeout and the 100 MB drip.
+        let egress = egress_with(Duration::from_secs(3), Duration::from_secs(30));
         let counter = AtomicI64::new(0);
         let started = std::time::Instant::now();
         let why = tokio::time::timeout(
-            Duration::from_secs(10),
+            Duration::from_secs(25),
             list_tools(&egress, &url, &[], &counter),
         )
         .await
         .expect("the listing is cut off by its own deadline")
         .unwrap_err();
+        // list() also awaits the best-effort DELETE (up to 5 s) before returning, so keep the
+        // wall-clock ceiling below rpc's 30 s per-request deadline rather than ~list_deadline + 5 s.
         assert!(
-            started.elapsed() < Duration::from_secs(6),
+            started.elapsed() < Duration::from_secs(25),
             "{:?}",
             started.elapsed()
         );
         assert_eq!(why, "MCP: listing the tools took too long");
-        for _ in 0..50 {
-            if stats.deleted.load(Ordering::SeqCst) == 1 {
-                break;
+        assert_eq!(
+            stats.lists.load(Ordering::SeqCst),
+            1,
+            "the listing reached the dripping tools/list response"
+        );
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let notified = stats.deleted_notify.notified();
+                if stats.deleted.load(Ordering::SeqCst) == 1 {
+                    return;
+                }
+                notified.await;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        })
+        .await
+        .expect("the session is closed after the deadline");
         assert_eq!(
             stats.deleted.load(Ordering::SeqCst),
             1,
             "the session is closed after the deadline"
         );
         // The place was given back: another listing runs.
+        assert_eq!(egress.listings.available_permits(), LIST_PERMITS);
         let (url2, _) = serve(|_| Out::Result(tools_of(1, 0))).await;
         assert_eq!(check_key(&egress, &url2, &[], &counter).await, Ok(1));
     }

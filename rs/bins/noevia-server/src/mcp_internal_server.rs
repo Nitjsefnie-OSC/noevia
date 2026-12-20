@@ -939,13 +939,13 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = (bool, bool)>,
 {
-    let until = std::time::Instant::now() + settle;
+    let until = tokio::time::Instant::now() + settle;
     loop {
         let (on, settled) = state().await;
         if settled {
             return on;
         }
-        if std::time::Instant::now() >= until {
+        if tokio::time::Instant::now() >= until {
             if !logged.swap(true, Ordering::SeqCst) {
                 log(DIARY_SETTLE_LOG);
             }
@@ -1357,7 +1357,7 @@ mod tests {
         assert_eq!(catalogue(false, true).len(), 15);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_diary_write_wait_logs_once_when_it_runs_out_and_never_when_settled() {
         let logged = AtomicBool::new(false);
         let lines = Mutex::new(Vec::<String>::new());
@@ -1373,6 +1373,7 @@ mod tests {
             async move { (false, n >= 3) }
         };
         assert!(!settled_diary_write(late, ms30, ms5, &logged, &log).await);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
         assert!(lines.lock().unwrap().is_empty());
         // never settles: the placeholder value after the wait, ONE line, and not again on the next timeout
         assert!(settled_diary_write(|| async { (true, false) }, ms30, ms5, &logged, &log).await);
