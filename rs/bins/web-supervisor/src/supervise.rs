@@ -17,7 +17,7 @@ use nix::unistd::{pipe, Pid};
 use crate::env::Env;
 use crate::plan::{ChildSpec, Launch, StoreToken};
 
-/// The front's share of Docker's default 10 s stop: Core keeps 3 s for its shutdown hooks. The
+/// The front's share of Docker's default 10 s stop: Core keeps 2 s for its shutdown hooks (#3276). The
 /// front drains in-flight requests for 5 s itself (noevia-server main.rs `DRAIN`), so it gets a
 /// second more before it is killed (sbstndalton/noevia#2362): a deadline equal to the drain killed
 /// every stop that ran the full drain.
@@ -28,7 +28,7 @@ pub const FRONT_STOP_DEADLINE: Duration = Duration::from_secs(6);
 #[cfg(test)]
 const FRONT_DRAIN: Duration = Duration::from_secs(5);
 #[cfg(test)]
-const CORE_HOOKS: Duration = Duration::from_secs(3);
+const CORE_HOOKS: Duration = Duration::from_secs(2);
 
 /// Best-effort signal to one process id.
 pub fn signal(pid: u32, sig: Signal) {

@@ -279,7 +279,14 @@ rag.onIndexed(() => { if (embeddingConfig.next()) embeddingMigration.kick(); });
 
 // What runs when the process is told to stop (shutdown-hooks.cjs): the sweeps below, and the inference gate leases
 // further down. One handler runs them all, bounded, and then lets the process end.
+const writeFences = require('./tool-write-fence.cjs');
 const shutdownHooks = require('./shutdown-hooks.cjs').createShutdownHooks();
+const closeServer = (srv) => () => {
+  try { if (srv.listening) srv.close(); } catch { /* already closed */ }
+  try { srv.closeIdleConnections?.(); } catch { /* unsupported */ }
+};
+// sbstndalton/noevia#3276: close write fences and abort in-flight writes first, synchronously, on shutdown.
+shutdownHooks.add(() => writeFences.beginShutdown());
 shutdownHooks.add(require('./rust-embedding-background.cjs').scheduleLegacy({ owner: embeddingOwner, env: process.env, config: embeddingConfig, service: embeddingService, migration: embeddingMigration, afterReady: afterNativeReady }));
 shutdownHooks.install();
 
@@ -371,9 +378,9 @@ const folderSync = process.env.MODEL_LOADER_URL ? require('./model-folder-sync.c
 
 // noevia#2115: leases still held when the process is told to stop are given back (best effort, a short wait); the
 // gate would otherwise end them only after its idle time, holding its queue for that long.
-if (typeof modelManager.releaseLeases === 'function') shutdownHooks.add(() => modelManager.releaseLeases({ timeoutMs: 2000 }));
+if (typeof modelManager.releaseLeases === 'function') shutdownHooks.add(() => modelManager.releaseLeases({ timeoutMs: 1500 }));
 // #2187: so is the inference gate's maintenance hold; a sweep that outlives the restart is adopted again (benchmark-sweep-guard.cjs).
-if (typeof modelManager.releaseMaintenanceHold === 'function') shutdownHooks.add(() => modelManager.releaseMaintenanceHold({ timeoutMs: 2000 }));
+if (typeof modelManager.releaseMaintenanceHold === 'function') shutdownHooks.add(() => modelManager.releaseMaintenanceHold({ timeoutMs: 1500 }));
 // Without the admin token the memory watchdog and "unload anyway" cannot end a model that is answering a request.
 {
   const warning = typeof modelManager.gateAdmin === 'function' && !modelManager.gateAdmin() ? require('./inference-gate-client.cjs').adminTokenWarning() : null;
@@ -1509,6 +1516,7 @@ if (require.main === module) {
   // unset, the listener gets uiHandler itself.
   const contractRecorder = require('./contract-record.cjs').fromEnv(process.env, { accounts: authService.userCount() });
   const server = http.createServer(codeNetGuard.wrap(contractRecorder ? contractRecorder.wrap(uiHandler) : uiHandler, 'ui'));
+  shutdownHooks.add(closeServer(server));
   staticFiles.warm();
   // A chat waiting on a write approval is a legitimately long request. Node's
   // default requestTimeout is 5 minutes measured from the START of the request,
@@ -1592,6 +1600,7 @@ if (require.main === module) {
       });
       internalServer.requestTimeout = 120000;
       internalServer.headersTimeout = 15000;
+      shutdownHooks.add(closeServer(internalServer));
     }
   }
 
