@@ -1120,7 +1120,7 @@ export function TasksPanel({
                               >
                                 {flow.name}
                               </button>
-                              <span className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-xs text-fg-subtle">
+                              <span className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-xs text-fg-muted">
                                 {t('agents.tasksPanel.workflowBadge')}
                               </span>
                             </div>
