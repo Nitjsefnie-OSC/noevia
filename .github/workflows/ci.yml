@@ -899,9 +899,10 @@ jobs:
           test "${PIPESTATUS[0]}" = 0
           grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"
 
-  # #4249: core/server/*.test.cjs (incl. Diary parity, egress, scope, and server unit suites) was never
-  # picked up by web-qualification's two globs (tests/client/*.test.cjs and tests/server/*.test.cjs).
-  # Runs every core/server/*.test.cjs file with DAV_PARSE_WASM_REQUIRED=1, staging the pinned dav-parse.wasm
+  # #4249 / #3517: colocated core/server/{,routes/,decision/}*.test.cjs (incl. Diary parity, egress, scope,
+  # route, decision, and server unit suites) are never picked up by web-qualification's two globs
+  # (tests/client/*.test.cjs and tests/server/*.test.cjs) and require glibc native deps from core/server/package.json.
+  # Runs every colocated core/server test file with DAV_PARSE_WASM_REQUIRED=1, staging the pinned dav-parse.wasm
   # the same way web-qualification and the build host do. Sharded across 4 jobs; wired into CI required.
   core-server-tests:
     name: Core server tests (shard ${{ matrix.shard }}/4)
@@ -1006,7 +1007,7 @@ jobs:
             echo "::error::Diary/scope/egress tests must never appear in core/server/ci-known-failures.txt"
             exit 1
           fi
-          LC_ALL=C ls server/*.test.cjs | sed 's|^server/||' | LC_ALL=C sort > "$RUNNER_TEMP/all-names"
+          LC_ALL=C ls server/*.test.cjs server/routes/*.test.cjs server/decision/*.test.cjs | sed 's|^server/||' | LC_ALL=C sort > "$RUNNER_TEMP/all-names"
           comm -23 "$RUNNER_TEMP/all-names" "$RUNNER_TEMP/known-failures" | sed 's|^|server/|' > "$RUNNER_TEMP/active-files"
           awk -v shard="${{ matrix.shard }}" -v of=4 '((NR - 1) % of) == (shard - 1)' "$RUNNER_TEMP/active-files" > "$RUNNER_TEMP/shard-files"
           # Verify exact 4-way partition of active files (none dropped, none repeated).

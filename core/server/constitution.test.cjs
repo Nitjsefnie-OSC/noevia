@@ -100,7 +100,7 @@ async function runCoreChat(t, { tamper = false, bodyText = 'Hello' } = {}) {
   const toolbox = createToolboxes({
     serverRemote: () => false,
     boxes: [],
-    driveTools: { box: { id: 'gdrive', tools: [] }, execute: async () => '' },
+    driveTools: { box: { id: 'gdrive', tools: [] }, connected: () => false, execute: async () => '' },
     offered: () => false,
     mcpBoxes: () => [],
     mcpTools: () => new Map(),
@@ -202,12 +202,19 @@ test('Core chat.cjs checks constitution before side effects and pushes Tier 1 ah
   assert.ok(iTier1 > 0 && iTier2 > iTier1, 'Tier 1 must be pushed into sysParts strictly ahead of Tier 2');
 });
 
-test('Core chat path prepends verified Tier 1 ahead of Tier 2', { skip: !hasMatchingWasm ? 'matching dav-parse.wasm not present' : false }, async (t) => {
+test('Core chat path prepends verified Tier 1 ahead of Tier 2', { skip: !hasMatchingWasm && process.env.DAV_PARSE_WASM_REQUIRED !== '1' ? 'matching dav-parse.wasm not present' : false }, async (t) => {
   const { sha, tier1, requests, jsonReply } = await runCoreChat(t);
   assert.equal(jsonReply, null, 'must not return error');
   assert.equal(requests.length, 1, 'sent exactly one model request');
-  const sys = requests[0].messages[0].content;
-  assert.ok(sys.startsWith(`Core Constitution (Tier 1, v1, sha256:${sha}`), sys);
+  // reasoningEffort.requestBody() may prepend a fixed app-authored hint system message at messages[0];
+  // verify Tier 1 starts its system message and precedes Tier 2 with no user/account content ahead of it.
+  const sysIdx = requests[0].messages.findIndex((m) => m.role === 'system' && m.content.startsWith(`Core Constitution (Tier 1, v1, sha256:${sha}`));
+  assert.ok(sysIdx >= 0, JSON.stringify(requests[0].messages));
+  for (let i = 0; i < sysIdx; i += 1) {
+    assert.equal(requests[0].messages[i].role, 'system');
+    assert.ok(!requests[0].messages[i].content.includes('Prefer short bullet replies.'));
+  }
+  const sys = requests[0].messages[sysIdx].content;
   const i1 = sys.indexOf(tier1);
   const i2 = sys.indexOf('Prefer short bullet replies.');
   assert.ok(i1 >= 0 && i2 > i1, `Tier 1 must precede Tier 2: ${sys}`);
