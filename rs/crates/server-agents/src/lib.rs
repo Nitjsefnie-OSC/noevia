@@ -49,6 +49,13 @@ pub const WARM_UP_ACTION: &str = "model.warmup";
 /// A warm-up ends within the runner's no-model bound (10 minutes). A `loading` row whose newest
 /// warm-up is older than this was left by a front that died, and a newer run may end it.
 pub const STALE_LOADING_MS: i64 = 15 * 60 * 1000;
+/// Maximum age for a queued, never-started run to auto-resume across a restart (#3907).
+/// Older waiting runs (such as tasks inside a restored backup) are interrupted with
+/// [`STALE_BACKUP_REASON`] so the owner reviews and confirms them before running.
+pub const STALE_RESUME_MAX_AGE_MS: i64 = 24 * 3600 * 1000;
+/// `runs.reason` and `audit.detail_code` for a queued, never-started run held back from
+/// auto-resume because it is at least [`STALE_RESUME_MAX_AGE_MS`] old (#3907).
+pub const STALE_BACKUP_REASON: &str = "stale_backup";
 const MAX_ALLOWED_USERS: usize = 64;
 
 /// The run states (v2 `AgentTask.state` plus the three end states the UI adds; exact strings).
@@ -497,6 +504,13 @@ fn feed_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<FeedItem> {
     })
 }
 
+/// Returns `true` when a queued, never-started run created at `created_at` (epoch ms) is at least
+/// `max_age_ms` old at `now` (epoch ms). Saturating arithmetic ensures clock skew (`created_at > now`)
+/// or extreme `i64` timestamps never panic or underflow (#3907).
+fn is_stale_for_resume(created_at: i64, now: i64, max_age_ms: i64) -> bool {
+    now.saturating_sub(created_at) >= max_age_ms.max(0)
+}
+
 impl Store {
     /// Opens (creating it if needed) `dir/agents.db`.
     pub fn open(dir: &Path) -> Result<Store> {
@@ -539,22 +553,40 @@ impl Store {
     /// is flagged `reason='needs_reconcile'` and audited as `held` so external effects are verified
     /// rather than replayed. Returns how many runs it ended.
     pub fn recover(&self, now: i64) -> Result<usize> {
-        self.recover_inner(now, false).map(|(n, _)| n)
+        self.recover_inner(now, false, STALE_RESUME_MAX_AGE_MS)
+            .map(|(n, _)| n)
     }
 
     /// Restart recovery that keeps a waiting task: like [`Store::recover`], except that the newest run still
-    /// `queued` that never started (no start time, no tool activity: it changed nothing anywhere) stays queued
-    /// and is returned, so the caller runs it. Without this a task queued behind a model that was down is lost
-    /// the moment the server restarts. Every other unfinished run is interrupted exactly as before.
+    /// `queued` that never started (no start time, no tool activity: it changed nothing anywhere) and is
+    /// younger than [`STALE_RESUME_MAX_AGE_MS`] stays queued and is returned, so the caller runs it. Without
+    /// this a task queued behind a model that was down is lost the moment the server restarts. Older waiting
+    /// runs (for example after restoring an old backup, #3907) are interrupted with reason
+    /// [`STALE_BACKUP_REASON`] instead of auto-resuming. Every other unfinished run is interrupted as before.
     ///
     /// The kept run keeps its trigger. A `manual` one may therefore warm a chat model up after the
     /// restart with nobody watching: the account asked for that run, the load still needs the right
     /// to press Load, and it never loads while a chat model is loaded or loading or a chat is busy.
     pub fn recover_resuming(&self, now: i64) -> Result<(usize, Option<(String, String)>)> {
-        self.recover_inner(now, true)
+        self.recover_resuming_with_max_age(now, STALE_RESUME_MAX_AGE_MS)
     }
 
-    fn recover_inner(&self, now: i64, resume: bool) -> Result<(usize, Option<(String, String)>)> {
+    /// Like [`Store::recover_resuming`], with an explicit maximum age in milliseconds for
+    /// auto-resuming a queued, never-started run (#3907).
+    pub fn recover_resuming_with_max_age(
+        &self,
+        now: i64,
+        max_age_ms: i64,
+    ) -> Result<(usize, Option<(String, String)>)> {
+        self.recover_inner(now, true, max_age_ms)
+    }
+
+    fn recover_inner(
+        &self,
+        now: i64,
+        resume: bool,
+        max_age_ms: i64,
+    ) -> Result<(usize, Option<(String, String)>)> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // An unfinished run whose channel is gone is cancelled, never kept or resumed.
@@ -605,30 +637,42 @@ impl Store {
             };
             let mut count = orphaned;
             // The one run that keeps waiting: the newest non-rhythm_tick queued run that never
-            // started and did nothing. `rhythm_tick` rows (pre-CAS staged or post-CAS queued) are
-            // NEVER kept or resumed across a restart (R8-1).
+            // started, did nothing, and is younger than `max_age_ms` (#3907). `rhythm_tick` rows
+            // (pre-CAS staged or post-CAS queued) are NEVER kept or resumed across a restart (R8-1).
             let kept: Option<(String, String)> = if resume {
                 active
                     .iter()
-                    .filter(|(_, _, had_tool, waiting, _, trig)| {
-                        *waiting && !*had_tool && trig != "rhythm_tick"
+                    .filter(|(_, _, had_tool, waiting, created, trig)| {
+                        *waiting
+                            && !*had_tool
+                            && trig != "rhythm_tick"
+                            && !is_stale_for_resume(*created, now, max_age_ms)
                     })
                     .max_by_key(|(_, _, _, _, created, _)| *created)
                     .map(|(id, user, _, _, _, _)| (user.clone(), id.clone()))
             } else {
                 None
             };
-            for (id, user, had_tool, waiting, _, trig) in active {
+            for (id, user, had_tool, waiting, created, trig) in active {
                 if kept.as_ref().is_some_and(|(u, i)| *u == user && *i == id) {
                     continue;
                 }
+                let stale_waiting = resume
+                    && waiting
+                    && !had_tool
+                    && trig != "rhythm_tick"
+                    && is_stale_for_resume(created, now, max_age_ms);
                 let reason: Option<&str> = if had_tool {
                     Some("needs_reconcile")
+                } else if stale_waiting {
+                    Some(STALE_BACKUP_REASON)
                 } else {
                     None
                 };
                 let detail = if had_tool {
                     "needs_reconcile"
+                } else if stale_waiting {
+                    STALE_BACKUP_REASON
                 } else {
                     "restart"
                 };

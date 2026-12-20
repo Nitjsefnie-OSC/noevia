@@ -864,6 +864,46 @@ async fn a_task_that_was_waiting_for_a_model_runs_again_after_a_restart() {
     until("the resumed run finishes", || state(&svc, &id) == "done").await;
 }
 
+#[tokio::test]
+async fn a_stale_queued_task_from_an_old_backup_is_held_not_resumed() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(d.path()).unwrap());
+    allow(&store);
+    let stale_created = crate::identity::now_ms() - server_agents::STALE_RESUME_MAX_AGE_MS - 60_000;
+    let id = store
+        .create_run(A, "brief", "manual", BRIEF_CHANNEL, "stale", stale_created)
+        .unwrap()
+        .unwrap();
+    let mock = Mock::new(
+        chat_rows(),
+        answer(&good_brief(), "qa-chat-model", 5, 5),
+        Duration::ZERO,
+    );
+    let svc = Service::new(
+        Arc::clone(&store),
+        Some(Arc::clone(&mock) as Arc<dyn Engine>),
+        timing(),
+        Arc::new(|| 0),
+        Some(d.path().join(LOCK_FILE)),
+    );
+    let row = svc.store.run(A, &id).unwrap().unwrap();
+    assert_eq!(
+        row.state, "interrupted",
+        "a stale queued run must not auto-resume on boot"
+    );
+    assert_eq!(
+        row.reason.as_deref(),
+        Some(server_agents::STALE_BACKUP_REASON)
+    );
+    svc.resume_waiting();
+    tokio::task::yield_now().await;
+    assert_eq!(
+        mock.complete_calls.load(Ordering::SeqCst),
+        0,
+        "stale queued run must never invoke the engine"
+    );
+}
+
 #[test]
 fn an_in_flight_request_keeps_the_engine_busy_until_it_ends() {
     let mock = Mock::new(vec![], json!({}), Duration::ZERO);
