@@ -314,7 +314,7 @@ async fn queued_lease_logs_client_ticket_and_owner_hold() {
     assert_eq!(granted["owner_hold"], true);
 
     assert!(
-        events(&logs, "gate.grant").len() >= 1,
+        !events(&logs, "gate.grant").is_empty(),
         "expected gate.grant event"
     );
     assert_no_secrets_or_prompt(&logs, &[]);

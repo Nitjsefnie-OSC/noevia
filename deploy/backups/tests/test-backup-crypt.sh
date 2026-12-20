@@ -406,8 +406,14 @@ ok=1; for f in "$R"/release_aaa_20261001T000000Z/data.tar "$R"/diary_bbb_2026100
   "$FIX_AGE" -d -i "$FIX_ID3" "$f.age" >/dev/null 2>&1 && ok=0; done
 check "restore proof: either owner key decrypts to the identical bytes, a third key cannot" '[ $ok = 1 ]'
 f=$R/release_aaa_20261001T000000Z/data.tar.age; head -c $(( $(stat -c %s "$f") - 100 )) "$f" >"$work/trunc.age"
-cp "$f" "$work/flip.age"; printf '\377' | dd of="$work/flip.age" bs=1 seek=$(( $(stat -c %s "$f") - 50 )) conv=notrunc 2>/dev/null
-tr_ok=1; "$FIX_AGE" -d -i "$FIX_ID1" "$work/trunc.age" >/dev/null 2>&1 && tr_ok=0; "$FIX_AGE" -d -i "$FIX_ID1" "$work/flip.age" >/dev/null 2>&1 && tr_ok=0
+cp "$f" "$work/flip.age"
+python3 -c 'import sys
+with open(sys.argv[1], "r+b") as fh:
+    fh.seek(-50, 2)
+    b = fh.read(1)[0]
+    fh.seek(-1, 1)
+    fh.write(bytes([b ^ 0xFF]))' "$work/flip.age"
+tr_ok=1; cmp -s "$f" "$work/flip.age" && tr_ok=0; "$FIX_AGE" -d -i "$FIX_ID1" "$work/trunc.age" >/dev/null 2>&1 && tr_ok=0; "$FIX_AGE" -d -i "$FIX_ID1" "$work/flip.age" >/dev/null 2>&1 && tr_ok=0
 check "a truncated or bit-flipped archive fails to decrypt (no silent bad restore)" '[ $tr_ok = 1 ]'
 run bash "$H/backup-crypt-migrate.sh" run --reserve-gib 0 --budget 120
 check "migrate run again resumes with nothing to do" '[ $rc = 0 ] && grep -q "migrated copies: 0 files" <<<"$out"'
