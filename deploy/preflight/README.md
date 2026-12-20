@@ -125,8 +125,12 @@ and the name resolved by the Diary's network. The request is the same read-only 
 timeout, a 4 MiB cap. The address and the credential are sent on the exec's standard input, never on a
 command line. Nothing is started, built or created. Only an address the host cannot resolve takes this
 path; any other failure (connection refused, timeout, a non-200 answer, a body that is not a model list)
-refuses as before. If no `diary` container is running there is nothing to resolve the name with, so the check
-refuses and says so: start the Diary, or use an address the host can reach.
+refuses as before. If the running `diary` container cannot execute `python` (exit 127 or 126, such as the standalone
+Rust Diary image, #3416), the check falls back to the exact same single `node -e` GET inside the running
+`web` container (no redirects, 10 s socket timeout, 15 s total deadline, 4 MiB cap, URL and credential on
+stdin). If no `diary` container is running (or if `diary` lacks `python` and no `web` container is
+running) there is nothing to resolve the name with, so the check refuses and says so: start the container,
+or use an address the host can reach.
 
 **This check is stricter than the Diary.** It does not accept the Diary's implicit last-resort substitute
 for the aux role (follow whatever the chat role resolved to), because nobody named it. It also refuses a
