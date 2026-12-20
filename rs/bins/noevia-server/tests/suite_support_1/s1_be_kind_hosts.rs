@@ -409,6 +409,42 @@ model = /models/dspark-draft.gguf
         0,
         "engine must not be called for a non-chat draft model"
     );
+
+    // #3557 + #3571: a project whose own manual model is a non-chat draft model (chatCapable=false)
+    // must still refuse with 409 chat_model_not_chat rather than falling back to Auto.
+    let user_dir = dir.path().join("users").join(A);
+    std::fs::create_dir_all(&user_dir).unwrap();
+    std::fs::write(
+        user_dir.join("auto-roles.json"),
+        r#"{"fast":"good-chat","smart":"good-chat"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        user_dir.join(server_projects::store::PROJECTS_FILE),
+        r#"{"projects":[{"id":"p-draft","name":"Draft","routing":"manual","model":"dspark-unlabelled-draft","files":[]}]}"#,
+    )
+    .unwrap();
+    let (ps, pb) = write(
+        front.addr,
+        "POST",
+        "/api/chat",
+        ADMIN,
+        &json!({
+            "projectId": "p-draft",
+            "chatId": "qa-proj-draft-refusal",
+            "message": "hello",
+            "history": []
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(
+        ps, 409,
+        "project unlabelled draft model must be refused: {pb}"
+    );
+    assert_eq!(pb["code"], "chat_model_not_chat", "{pb}");
+    assert_eq!(engine.count("/models/load"), 0);
+    assert_eq!(engine.count("/v1/chat/completions"), 0);
 }
 
 /// The stand-in engine: `good-chat` is loaded, loads again on request and streams one reply.
