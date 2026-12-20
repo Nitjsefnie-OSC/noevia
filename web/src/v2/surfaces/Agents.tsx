@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   RotateCw,
   ShieldCheck,
+  Workflow,
   Wrench,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -815,7 +816,14 @@ export function AgentsSurface() {
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
             <ArrowLeft /> {t('agents.home.backHome')}
           </Button>
-          <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
+            {sub === 'tasks' && nativeWorkflows && flagsSettled && (
+              <Button variant="ghost" size="sm" data-tasks-open-workflows="" onClick={() => go('agents', 'workflows')}>
+                <Workflow className="size-4" aria-hidden /> {t('agents.workflows.title')}
+              </Button>
+            )}
+          </div>
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab

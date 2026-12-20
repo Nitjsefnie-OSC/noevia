@@ -1006,6 +1006,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet }: { 
   const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
   const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
   const agentsAvailable = useAgentsAvailable();
+  const { on: nativeWorkflows } = useFeature('nativeWorkflows');
   const recent = useRecentRuns();
   const stop = useAgentStop();
   const { needsYou } = useActiveTasks();
@@ -1028,10 +1029,14 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet }: { 
   return (
     <>
       {sheet && stopSection}
-      {/* Exact 3 top items in Agents mode: Everything (RailPrimary above), Tasks (#/agents/tasks), Make (#/make). */}
+      {/* Top items in Agents mode: Everything (RailPrimary above), Tasks (#/agents/tasks), Workflows (when enabled for admins), Make (#/make). */}
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
+      {nativeWorkflows && (
+        <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={(onAgents && parts[0] === 'workflows') || surface === 'workflows'}
+          onClick={() => nav('agents', 'workflows')} />
+      )}
       {!sheet && <RailRow icon={LayoutGrid} label={t('shell.make.title')} collapsed={collapsed} active={surface === 'make'}
         onClick={() => nav('make')} />}
       {!collapsed && agentsAvailable && (
