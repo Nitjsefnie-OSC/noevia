@@ -80,7 +80,7 @@ export function DeviceApprovalPage({ initialCode = '' }: { initialCode?: string 
 
   // Known to be off: say so and ask nothing. Not known (the read failed): the server is still the authority, so the page works and its refusal is worded.
   if (known && !on) return <Card title={DEVICE_TEXT.title}><p role="status" className="text-sm text-fg-muted">{DEVICE_TEXT.notOn}</p><a className={buttonVariants({ variant: 'outline' })} href="/">{t('setup.device.open')}</a></Card>;
-  if (!known) return <div className="flex h-dvh-shell items-center justify-center bg-bg text-fg"><NoeviaMark className="size-9 animate-pulse text-fg" /></div>;
+  if (!known) return <div className="flex h-dvh-shell items-center justify-center bg-bg text-fg"><NoeviaMark className="size-9 text-fg nv-mark-pulse" /></div>;
 
   if (step.kind === 'done') {
     return (

@@ -249,7 +249,7 @@ function LinkedFoldersSection({ project, onChanged }: { project: Project; onChan
         <div className="flex flex-wrap items-center gap-1.5">
           {folders.length > 0 && (
             <Button variant="ghost" size="sm" data-linked-folder-sync disabled={syncing || busy} onClick={() => void refreshFromStorage()}>
-              <RefreshCw className={cn('size-3.5', syncing && 'animate-spin')} strokeWidth={1.75} />
+              <RefreshCw className={cn('size-3.5', syncing && 'motion-safe:animate-spin')} strokeWidth={1.75} />
               {syncing ? t('projects.files.linkedSyncing') : t('projects.files.linkedRefresh')}
             </Button>
           )}

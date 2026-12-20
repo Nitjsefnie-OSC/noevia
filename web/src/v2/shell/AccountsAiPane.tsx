@@ -196,7 +196,7 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
         <div className="flex items-center gap-2 text-xs text-fg-subtle">
           <span data-checked="">{when}</span>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => void recheck()} aria-label={t('settings.prov.recheck')}>
-            <RefreshCw strokeWidth={1.75} className={cn(busy && 'animate-spin')} /> {t('settings.prov.recheck')}
+            <RefreshCw strokeWidth={1.75} className={cn(busy && 'motion-safe:animate-spin')} /> {t('settings.prov.recheck')}
           </Button>
         </div>
       </div>

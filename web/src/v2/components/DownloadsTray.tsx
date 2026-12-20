@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, X } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { notifyModelsChanged } from '../../shared/models-changed';
 import { safeLocal } from '../../shared/safe-storage';
 import { Button } from './ui/button';
@@ -17,6 +17,7 @@ import '../i18n/engine';
 import '../i18n/common';
 import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
+import { staggerStyle } from '../lib/motion';
 
 // S5 global downloads tray (plan 2026-12-02-single-pane-models-providers A5, §5 S5): bottom-right on every page for an administrator, behind aiPane + modelCatalog.
 // Reload-safe: everything comes from the server (the model service's download jobs and the auto-tune queue), read on load and again while something runs.
@@ -107,15 +108,15 @@ function Tray({ inDialog }: { inDialog: boolean }) {
       <h2 className="text-xs font-medium text-fg-subtle">
         <button type="button" data-tray-toggle aria-expanded={!!open} onClick={() => setOpen((o) => !o)} className="flex min-h-touch w-full items-center justify-between gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span>{t('ai.dl.titleCount', { n: String(shownJobs.filter(running).length) })}</span>
-          {open ? <ChevronDown className="size-4" aria-hidden /> : <ChevronUp className="size-4" aria-hidden />}
+          <ChevronDown className={cn('size-4 transition-transform duration-sm ease-standard motion-reduce:transition-none', open ? undefined : 'rotate-180')} aria-hidden />
         </button>
       </h2>
       {open && (<>
       {failure && <p role="alert" className="text-xs text-danger">{failure}</p>}
-      {shownJobs.map((j) => {
+      {shownJobs.map((j, i) => {
         const name = j.filename.split('/').pop() || j.repo;
         return (
-          <div key={j.id} data-tray-job={j.id} data-job-status={j.status} className="flex flex-col gap-1.5">
+          <div key={j.id} data-tray-job={j.id} data-job-status={j.status} style={staggerStyle(i)} className="nv-list-item flex flex-col gap-1.5">
             <div className="flex items-center gap-2 text-sm">
               <span className="min-w-0 flex-1 truncate text-fg" title={j.repo}>{name}</span>
               {running(j) ? (
@@ -128,12 +129,12 @@ function Tray({ inDialog }: { inDialog: boolean }) {
             <span data-tray-bytes className={cn('text-xs tabular-nums', j.status === 'error' ? 'text-danger' : 'text-fg-muted')}>{jobLine(j)}</span>
             {j.status === 'downloading' && (j.bytes
               ? <Progress value={Math.min(100, ((j.done ?? 0) / j.bytes) * 100)} aria-label={t('engine.dl.progressName', { name })} />
-              : <div data-indeterminate role="progressbar" aria-label={t('engine.dl.progressName', { name })} className="relative h-1.5 w-full overflow-hidden rounded-full bg-selected"><div className="absolute inset-y-0 w-1/3 animate-pulse rounded-full bg-brand" /></div>)}
+              : <div data-indeterminate role="progressbar" aria-label={t('engine.dl.progressName', { name })} className="relative h-1.5 w-full overflow-hidden rounded-full bg-selected"><div className="nv-shimmer-bar absolute inset-y-0 left-0 w-2/5 rounded-full bg-brand" /></div>)}
           </div>
         );
       })}
-      {shownTunes.map((q) => (
-        <div key={q.id} data-tray-tune={q.id} data-tune-state={q.state} className="flex flex-col gap-1.5 border-t border-border pt-3">
+      {shownTunes.map((q, i) => (
+        <div key={q.id} data-tray-tune={q.id} data-tune-state={q.state} style={staggerStyle(shownJobs.length + i)} className="nv-list-item flex flex-col gap-1.5 border-t border-border pt-3">
           <span className="truncate text-sm text-fg" title={q.repo}>{q.model || q.file}</span>
           <span className="text-xs text-fg-muted">{t(`ai.tune.${q.state}` as 'ai.tune.waiting')}</span>
           <div data-tune-card className="text-xs text-fg-subtle">

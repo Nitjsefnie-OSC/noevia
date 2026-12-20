@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 
 /**
  * Noevia Web v2 motion tokens (mirroring src/v2/tokens.css).
@@ -55,7 +55,19 @@ export const MOTION_CLASSES = {
   press: 'nv-press',
   caret: 'nv-caret',
   streamingProse: 'nv-streaming-prose',
+  collapsible: 'nv-collapsible-content',
+  listItem: 'nv-list-item',
+  shimmer: 'nv-shimmer',
+  shimmerBar: 'nv-shimmer-bar',
+  markPulse: 'nv-mark-pulse',
+  railSettle: 'nv-rail-settle',
 } as const;
+
+/** Bounded CSS stagger delay variable for list item arrivals (capped so long lists settle fast). */
+export function staggerStyle(index: number, maxSteps = 4): CSSProperties | undefined {
+  const step = Math.max(0, Math.min(maxSteps, Math.trunc(index)));
+  return step > 0 ? ({ '--nv-stagger': step } as CSSProperties) : undefined;
+}
 
 const REDUCE_QUERY = '(prefers-reduced-motion: reduce)';
 

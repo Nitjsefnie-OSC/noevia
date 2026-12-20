@@ -432,7 +432,7 @@ function RealAutoTune({ model }: { model: string }) {
             {job.steps.map((st, i) => (
               <div key={`${i}-${st.id}`} className="flex items-center gap-2 text-sm">
                 {st.status === 'done' ? <CheckCircle2 className="size-4 shrink-0 text-success" />
-                  : st.status === 'running' ? <Loader2 className="size-4 shrink-0 animate-spin text-brand" />
+                  : st.status === 'running' ? <Loader2 className="size-4 shrink-0 text-brand motion-safe:animate-spin" />
                   : <Circle className="size-4 shrink-0 text-fg-subtle" />}
                 <span className={cn(st.status === 'pending' && 'text-fg-muted')}>{st.label}</span>
               </div>

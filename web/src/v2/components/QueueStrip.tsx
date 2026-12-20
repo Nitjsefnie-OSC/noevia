@@ -4,6 +4,7 @@ import type { SessionQueueItem } from '../data/steer-queue-api';
 import { useT } from '../i18n';
 import '../i18n/chat';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
+import { staggerStyle } from '../lib/motion';
 import { Button } from './ui/button';
 import { Textarea } from './ui/textarea';
 
@@ -238,7 +239,8 @@ export function QueueStrip({
                 <li
                   key={item.id}
                   data-queue-item={item.id}
-                  className="flex flex-col gap-1.5 rounded-md bg-elevated px-2.5 py-1.5 sm:flex-row sm:items-center sm:gap-2"
+                  style={staggerStyle(idx)}
+                  className="nv-list-item flex flex-col gap-1.5 rounded-md bg-elevated px-2.5 py-1.5 sm:flex-row sm:items-center sm:gap-2"
                 >
                   {isEditing ? (
                     <>

@@ -1,8 +1,9 @@
-import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
 import { QueueStrip } from '../components/QueueStrip';
 import { useSteerQueue } from '../data/use-steer-queue';
@@ -197,13 +198,13 @@ export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide
         }
         const stoppedInFlightPageSave = c.name === 'space_page_save' && c.status === 'stopped' && !c.notRun;
         return (
-          <li key={`${c.name}-${i}`} className="rounded-md bg-surface text-sm">
+          <li key={`${c.name}-${i}`} style={staggerStyle(i)} className="nv-list-item rounded-md bg-surface text-sm">
             <Collapsible>
               <CollapsibleTrigger className="group/tool flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-fg-muted hover:text-fg">
                 <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
                 <span className="min-w-0 flex-1 truncate text-xs" title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${c.target}` : ''}</span>
                 <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{c.notRunReason === 'webOff' && c.status === 'stopped' ? t('chat.tool.notRunWebOff') : t(TOOL_STATUS[c.status ?? 'done'])}</span>
-                <ChevronRight className="size-3.5 shrink-0 transition-transform duration-fast group-data-[state=open]/tool:rotate-90" />
+                <ChevronRight className="size-3.5 shrink-0 transition-transform duration-sm ease-standard motion-reduce:transition-none group-data-[state=open]/tool:rotate-90" />
               </CollapsibleTrigger>
               <CollapsibleContent className="border-t border-border px-2.5 py-2">
                 {c.notRunReason === 'webOff' && <p data-web-off-hint className="mb-2 rounded-sm bg-field px-2.5 py-1.5 text-xs leading-snug text-fg">{t('chat.tool.notRunWebOffHint')}</p>}
@@ -264,7 +265,7 @@ export function ThinkingPanel({ m, live }: { m: { content?: string; reasoning?: 
   return (
     <Collapsible open={open} onOpenChange={(v) => { touched.current = true; setOpen(v); }}>
       <CollapsibleTrigger className="group/think flex min-h-8 phone:min-h-touch items-center gap-1 text-sm text-fg-subtle hover:text-fg-muted">
-        <ChevronRight className="size-3.5 transition-transform duration-fast group-data-[state=open]/think:rotate-90" />
+        <ChevronRight className="size-3.5 transition-transform duration-sm ease-standard motion-reduce:transition-none group-data-[state=open]/think:rotate-90" />
         {thinking ? t('chat.thinking') : m.reasoningMs ? t.plural('chat.thoughtFor', Math.max(1, Math.round(m.reasoningMs / 1000))) : t('chat.thoughts')}
       </CollapsibleTrigger>
       <CollapsibleContent className="mt-1 border-l border-border pl-3 text-sm text-fg-muted"><MarkdownPreview text={m.reasoning ?? ''} /></CollapsibleContent>
@@ -329,10 +330,10 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
+      {live && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle motion-safe:animate-pulse">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}{live && <span aria-hidden="true" data-streaming-caret="" className="nv-caret" />}</div> : <div dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={m.content} autolink /></div>)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
-      {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle animate-pulse motion-reduce:animate-none">{t('chat.keptRunning')}</p>}
+      {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle motion-safe:animate-pulse">{t('chat.keptRunning')}</p>}
       {m.ui && !m.error && <ReplyCard m={m} last={last} live={live} chat={chat} />}
       {!m.error && (fileSources.length > 0 || web.length > 0) && (
         <div role="group" aria-label={t('chat.sources')} className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
@@ -553,14 +554,15 @@ function ChatScreen() {
 
   // Track messages that were already present when this chat finished loading, so history switches stay instant
   // while newly appended user/assistant turns animate in with .nv-msg-in (<= 240ms, transform + opacity only).
-  // Kept strictly inside useEffect (no ref mutation during render) for React 19 StrictMode / concurrent safety.
+  // Kept strictly inside useLayoutEffect (no ref mutation during render) for React 19 StrictMode / concurrent safety
+  // while avoiding a 1-frame flash before arrival motion attaches to newly appended turns.
   const arrivedTracker = useRef<{ chatId: string; seeded: boolean; seen: Set<string> }>({
     chatId: '',
     seeded: false,
     seen: new Set(),
   });
   const [arrivedIds, setArrivedIds] = useState<ReadonlySet<string>>(() => new Set());
-  useEffect(() => {
+  useLayoutEffect(() => {
     const tracker = arrivedTracker.current;
     if (tracker.chatId !== chatId) {
       tracker.chatId = chatId;
@@ -821,7 +823,17 @@ function ChatScreen() {
             <p role="status" aria-live="polite" data-chat-announcer className="sr-only">{announcement}</p>
             <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
               <div className="thread">
-                {chat.loading && <p className="text-sm text-fg-subtle">{t('chat.loadingChat')}</p>}
+                {chat.loading && (
+                  <div role="status" data-chat-loading className="flex flex-col gap-5 py-1">
+                    <span className="sr-only">{t('chat.loadingChat')}</span>
+                    <div className="flex justify-end"><div className="nv-shimmer h-10 w-52 max-w-3/4 rounded-xl" /></div>
+                    <div className="flex flex-col gap-2.5">
+                      <div className="nv-shimmer h-4 w-4/5 rounded-sm" />
+                      <div className="nv-shimmer h-4 w-3/5 rounded-sm" />
+                      <div className="nv-shimmer h-4 w-2/5 rounded-sm" />
+                    </div>
+                  </div>
+                )}
                 {(() => {
                   // C17: the filing suggestion belongs to the first message, the one it was made from: it shows once, under that message, and
                   // does not move down with every new turn (Round 1 friction). It waits while that first reply is stopped with no text.

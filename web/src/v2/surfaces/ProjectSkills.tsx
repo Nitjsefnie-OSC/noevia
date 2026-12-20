@@ -22,7 +22,7 @@ function SkillRow({ skill, busy, recovery, onChoose }: { skill: ProjectSkill; bu
     <li className="border-t border-border py-2 first:border-t-0" data-skill={skill.file}>
       <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger className="flex w-full min-w-0 items-center gap-2 rounded-sm text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <ChevronDown className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-instant', open ? undefined : '-rotate-90')} strokeWidth={1.75} aria-hidden />
+          <ChevronDown className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-sm ease-standard motion-reduce:transition-none', open ? undefined : '-rotate-90')} strokeWidth={1.75} aria-hidden />
           <span className="min-w-0 flex-1 truncate font-medium">{skill.name || skill.file}</span>
           <Badge variant={on && !skill.scripts?.length ? 'success' : 'outline'} className="max-w-48 shrink truncate">{skillStatus(skill)}</Badge>
         </CollapsibleTrigger>
@@ -61,7 +61,7 @@ export function SkillsCard({ project, onFiles }: { project: Project; onFiles?: (
       {recovery && <div><Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void retry()}>{t('projects.skill.reload')}</Button></div>}
       {skills && list.length === 0 && (
         <Collapsible>
-          <CollapsibleTrigger className="flex items-center gap-1 rounded-sm text-sm text-fg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChevronDown className="size-4" strokeWidth={1.75} aria-hidden /> {t('projects.skill.howToAdd')}</CollapsibleTrigger>
+          <CollapsibleTrigger className="group/how flex items-center gap-1 rounded-sm text-sm text-fg-muted hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChevronDown className="size-4 -rotate-90 transition-transform duration-sm ease-standard motion-reduce:transition-none group-data-[state=open]/how:rotate-0" strokeWidth={1.75} aria-hidden /> {t('projects.skill.howToAdd')}</CollapsibleTrigger>
           <CollapsibleContent className="mt-2 flex flex-col gap-2 text-sm text-fg-muted">
             <p>{t('projects.skill.write')}</p>
             <pre className="overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg p-2 font-mono text-xs">{SKILL_EXAMPLE}</pre>

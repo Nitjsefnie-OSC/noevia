@@ -34,7 +34,7 @@ export function ContextMeter({ state, disabled }: { state: ContextState; disable
               {view && (
                 <>
                   <span role="meter" aria-label={t('chat.memory.used')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={view.percent} className="relative h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-selected">
-                    <span className={cn('absolute inset-y-0 left-0 rounded-full transition-width duration-base', tone)} style={{ width: `${view.percent}%` }} />
+                    <span className={cn('absolute inset-0 origin-left rtl:origin-right rounded-full transition-transform duration-sm ease-standard motion-reduce:transition-none', tone)} style={{ transform: `scaleX(${Number.isFinite(view.percent) ? Math.max(0, Math.min(100, view.percent)) / 100 : 0})` }} />
                   </span>
                   <span className="tabular-nums">{t('chat.memory.full', { percent: formatPct(view.percent) })}</span>
                 </>

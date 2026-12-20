@@ -335,7 +335,7 @@ export function CliProviderCards({
               title={t('ai.cli.refreshNamed', { provider: title })}
               onClick={() => void refresh(p)}
             >
-              <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+              <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'motion-safe:animate-spin')} />
               <span className={labelledCheck ? undefined : 'sm:sr-only'}>{t('ai.cli.refresh')}</span>
             </Button>
           );
@@ -493,7 +493,7 @@ export function CliProviderCards({
                     title={t('ai.cli.refreshNamed', { provider: title })}
                     onClick={() => void refresh(p)}
                   >
-                    <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'animate-spin')} />
+                    <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'motion-safe:animate-spin')} />
                   </Button>
                 </div>
               );
