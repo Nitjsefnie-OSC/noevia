@@ -366,3 +366,87 @@ test('#2215: Node\'s identity for a preset with a draft model is the hash noevia
   assert.equal((await manager.evidence('fx')).body.identityHash,'020672eed05cd79afff0a83eb80abfcfb682271e57a2a7585caf35736c02a9d7');
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('live metrics parse all 4 timer-neutral fields and reject bad values (#3621)', () => {
+ const {parseMetrics,summarize,summarizeLive}=require('./llamacpp-metrics.cjs');
+ const parsed=parseMetrics(
+  '# HELP llamacpp:requests_prompt active prompt slots\n'+
+  '# TYPE llamacpp:requests_prompt gauge\n'+
+  'llamacpp:requests_prompt 1\n'+
+  'llamacpp:requests_generating 2\n'+
+  'llamacpp:tokens_predicted_live_total 42\n'+
+  'llamacpp:predicted_tokens_seconds_live 42.5\n'
+ );
+ assert.deepEqual(parsed,{
+  requests_prompt:1,
+  requests_generating:2,
+  tokens_predicted_live_total:42,
+  predicted_tokens_seconds_live:42.5,
+ });
+ assert.deepEqual(
+  parseMetrics('llamacpp:predicted_tokens_seconds_live NaN\nllamacpp:requests_prompt -1\nllamacpp:requests_generating Infinity\nllamacpp:tokens_predicted_live_total -Infinity\n'),
+  {}
+ );
+
+ // Prompt phase
+ assert.deepEqual(
+  summarizeLive(parseMetrics('llamacpp:requests_processing 1\nllamacpp:requests_prompt 1\nllamacpp:requests_generating 0\nllamacpp:predicted_tokens_seconds_live 0\n')),
+  {state:'busy',phase:'prompt',tokens_per_second:null,requests_prompt:1,requests_generating:0,tokens_predicted_live_total:null}
+ );
+ // Generating phase with live tok/s
+ assert.deepEqual(
+  summarizeLive(parseMetrics('llamacpp:requests_processing 1\nllamacpp:requests_prompt 0\nllamacpp:requests_generating 1\nllamacpp:tokens_predicted_live_total 10\nllamacpp:predicted_tokens_seconds_live 42.5\n')),
+  {state:'busy',phase:'generating',tokens_per_second:42.5,requests_prompt:0,requests_generating:1,tokens_predicted_live_total:10}
+ );
+ // Mixed prompt + generating -> generating
+ assert.deepEqual(
+  summarizeLive(parseMetrics('llamacpp:requests_processing 2\nllamacpp:requests_prompt 1\nllamacpp:requests_generating 1\nllamacpp:predicted_tokens_seconds_live 88.25\n')),
+  {state:'busy',phase:'generating',tokens_per_second:88.25,requests_prompt:1,requests_generating:1,tokens_predicted_live_total:null}
+ );
+ // Idle
+ assert.deepEqual(
+  summarizeLive(parseMetrics('llamacpp:requests_processing 0\nllamacpp:requests_prompt 0\nllamacpp:requests_generating 0\nllamacpp:predicted_tokens_seconds_live 0\n')),
+  {state:'idle',phase:null,tokens_per_second:null,requests_prompt:0,requests_generating:0,tokens_predicted_live_total:null}
+ );
+ // Legacy fallback (new metrics absent)
+ assert.deepEqual(
+  summarizeLive(parseMetrics('llamacpp:requests_processing 1\n')),
+  {state:'busy',phase:null,tokens_per_second:null,requests_prompt:null,requests_generating:null,tokens_predicted_live_total:null}
+ );
+ assert.equal(summarizeLive({predicted_tokens_seconds_live:10}),null);
+
+ // Live counter delta fallback while generating when gauge is 0, NaN, or missing
+ const delta=summarizeLive(
+  {requests_generating:1,tokens_predicted_live_total:150,predicted_tokens_seconds_live:0},
+  {tokens:100,atMs:1000},
+  3000
+ );
+ assert.equal(delta.tokens_per_second,25);
+ assert.equal(
+  summarizeLive({requests_generating:1,tokens_predicted_live_total:150,predicted_tokens_seconds_live:Number.NaN},{tokens:100,atMs:1000},3000).tokens_per_second,
+  25
+ );
+ // Stale delta or counter reset -> null
+ assert.equal(
+  summarizeLive({requests_generating:1,tokens_predicted_live_total:150},{tokens:100,atMs:1000},7000).tokens_per_second,
+  null
+ );
+ assert.equal(
+  summarizeLive({requests_generating:1,tokens_predicted_live_total:5},{tokens:100,atMs:1000},2000).tokens_per_second,
+  null
+ );
+
+ // summarize() stays backward-compatible for legacy rows and adds live fields when present
+ const legacy=summarize([{model:'old',values:parseMetrics('llamacpp:tokens_predicted_total 20\n')}]);
+ assert.equal('phase' in legacy,false);
+ assert.equal('predicted_tokens_seconds_live' in legacy,false);
+ const live=summarize([
+  {model:'a',values:{requests_prompt:1,requests_generating:0,tokens_predicted_live_total:10,predicted_tokens_seconds_live:0}},
+  {model:'b',values:{requests_prompt:0,requests_generating:1,tokens_predicted_live_total:25,predicted_tokens_seconds_live:42.5}},
+ ]);
+ assert.equal(live.requests_prompt,1);
+ assert.equal(live.requests_generating,1);
+ assert.equal(live.tokens_predicted_live_total,35);
+ assert.equal(live.predicted_tokens_seconds_live,42.5);
+ assert.equal(live.phase,'generating');
+});

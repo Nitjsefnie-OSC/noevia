@@ -276,3 +276,86 @@ async fn a_loading_model_is_reported_as_loading_without_querying_metrics() {
         ]
     );
 }
+
+/// sbstndalton/noevia#3621: live phase (`prompt` / `generating`) and `predicted_tokens_seconds_live`
+/// from timer-neutral `/metrics`, with legacy fallback when omitted and zero `/slots` requests.
+#[tokio::test]
+async fn live_metrics_report_phase_and_speed_without_querying_slots() {
+    use server_stats::activity::{self, Meter, Phase, State};
+    use std::sync::{Arc, Mutex};
+    const LISTING: &str = r#"{"data":[
+        {"id":"syn-prompt","status":{"value":"loaded"}},
+        {"id":"syn-gen","status":{"value":"loaded"}},
+        {"id":"syn-mixed","status":{"value":"loaded"}},
+        {"id":"syn-idle","status":{"value":"loaded"}},
+        {"id":"syn-legacy","status":{"value":"loaded"}}
+    ]}"#;
+    let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+    let rec = Arc::clone(&recorded);
+    let (port, _) = serve(
+        move |target| {
+            rec.lock().unwrap().push(target.to_owned());
+            match target {
+                "/models" => ok(LISTING),
+                "/metrics?model=syn-prompt&autoload=false" => {
+                    ok("llamacpp:requests_processing 1\n\
+                     llamacpp:requests_prompt 1\n\
+                     llamacpp:requests_generating 0\n\
+                     llamacpp:predicted_tokens_seconds_live 0\n")
+                }
+                "/metrics?model=syn-gen&autoload=false" => ok("llamacpp:requests_processing 1\n\
+                     llamacpp:requests_prompt 0\n\
+                     llamacpp:requests_generating 1\n\
+                     llamacpp:tokens_predicted_live_total 12\n\
+                     llamacpp:predicted_tokens_seconds_live 42.5\n"),
+                "/metrics?model=syn-mixed&autoload=false" => ok("llamacpp:requests_processing 2\n\
+                     llamacpp:requests_prompt 1\n\
+                     llamacpp:requests_generating 1\n\
+                     llamacpp:predicted_tokens_seconds_live 60.0\n"),
+                "/metrics?model=syn-idle&autoload=false" => ok("llamacpp:requests_processing 0\n\
+                     llamacpp:requests_prompt 0\n\
+                     llamacpp:requests_generating 0\n\
+                     llamacpp:predicted_tokens_seconds_live 0\n"),
+                "/metrics?model=syn-legacy&autoload=false" => {
+                    ok("llamacpp:requests_processing 1\n")
+                }
+                _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .into(),
+            }
+        },
+        |_| Duration::ZERO,
+    )
+    .await;
+    let e = Engine::new(
+        Kind::LlamaCpp,
+        &format!("http://127.0.0.1:{port}/v1"),
+        None,
+        Timeouts::default(),
+    )
+    .unwrap();
+    let got = activity::read(&e, &Meter::default()).await;
+    let summary: Vec<(&str, State, Option<Phase>, Option<f64>)> = got
+        .iter()
+        .map(|a| (a.model.as_str(), a.state, a.phase, a.tokens_per_second))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("syn-prompt", State::Busy, Some(Phase::Prompt), None),
+            ("syn-gen", State::Busy, Some(Phase::Generating), Some(42.5)),
+            (
+                "syn-mixed",
+                State::Busy,
+                Some(Phase::Generating),
+                Some(60.0)
+            ),
+            ("syn-idle", State::Idle, None, None),
+            ("syn-legacy", State::Busy, None, None),
+        ]
+    );
+    let requests = recorded.lock().unwrap().clone();
+    assert!(
+        requests.iter().all(|p| !p.contains("/slots")),
+        "never ask /slots: {requests:?}"
+    );
+}

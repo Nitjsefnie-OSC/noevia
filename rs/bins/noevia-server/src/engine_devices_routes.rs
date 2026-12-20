@@ -176,12 +176,15 @@ fn view(snapshot: &Snapshot, id: &str, name: &str, admin: bool) -> Value {
         .activity
         .iter()
         .map(|a| {
-            json!({
-                "model": a.model,
-                "machineId": id,
-                "state": a.state.as_str(),
-                "tokensPerSecond": a.tokens_per_second,
-            })
+            let mut row = Map::new();
+            row.insert("model".into(), a.model.clone().into());
+            row.insert("machineId".into(), id.into());
+            row.insert("state".into(), a.state.as_str().into());
+            row.insert("tokensPerSecond".into(), json!(a.tokens_per_second));
+            if let Some(phase) = a.phase {
+                row.insert("phase".into(), phase.as_str().into());
+            }
+            Value::Object(row)
         })
         .collect();
     json!({
