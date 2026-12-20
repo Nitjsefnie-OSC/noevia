@@ -81,6 +81,8 @@ if [ "${1:-}" = --health ]; then
     if [ -x "$web_sup_bin" ]; then
       exec "$web_sup_bin" --health
     fi
+    echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST=1 but this image has no noevia-web-supervisor; update the image" >&2
+    exit 2
   fi
   health_probe; exit $?
 fi

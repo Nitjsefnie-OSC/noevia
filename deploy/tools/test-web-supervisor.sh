@@ -1217,6 +1217,8 @@ check "#4250 L1: --health refuses malformed NOEVIA_WEB_SUPERVISOR_RUST (2) witho
 reset
 run NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/no-such-binary" >/dev/null 2>"$work/err"; rc=$?
 check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 with missing binary refuses (2)" '[ $rc -eq 2 ] && grep -q "has no noevia-web-supervisor" "$work/err" && [ ! -s "$work/log" ]'
+out="$(cd "$work" && env NOEVIA_WEB_SUPERVISOR_RUST=1 NOEVIA_WEB_SUPERVISOR_TEST_BIN_OVERRIDE=1 NOEVIA_WEB_SUPERVISOR_BIN="$work/no-such-binary" bash "$sup" --health 2>"$work/err")"; rc=$?
+check "#4205: NOEVIA_WEB_SUPERVISOR_RUST=1 --health with missing binary refuses (2)" '[ $rc -eq 2 ] && grep -q "has no noevia-web-supervisor" "$work/err"'
 
 # NOEVIA_WEB_SUPERVISOR_RUST=1 execs the binary (replacing bash, forwarding --check and --health).
 reset

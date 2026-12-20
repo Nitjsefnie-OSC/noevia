@@ -343,6 +343,199 @@ pub fn run() -> i32 {
 
 /// [`run`] with the hardening step given, so a test can make it fail. For tests only: nothing but [`run`]
 /// may call it with a step that can succeed without hardening.
+/// Parse `--require-hardened [--root] [MASK]` from process arguments.
+/// Returns `Ok(None)` when `--require-hardened` is absent, or `Ok(Some((reduced_root, mask_hex)))`.
+pub fn parse_require_hardened(
+    args: &[std::ffi::OsString],
+) -> Result<Option<(bool, String)>, Refusal> {
+    let Some(pos) = args.iter().position(|a| a == "--require-hardened") else {
+        return Ok(None);
+    };
+    let mut idx = pos + 1;
+    let mut reduced_root = false;
+    if args.get(idx).is_some_and(|a| a == "--root") {
+        reduced_root = true;
+        idx += 1;
+    }
+    let mask_hex = if let Some(raw) = args.get(idx) {
+        if raw == "--check" || raw == "--health" {
+            "0".to_owned()
+        } else {
+            let Some(s) = raw.to_str() else {
+                return Err(Refusal(
+                    "web-supervisor: hardening check: the capability mask is not hex".to_owned(),
+                ));
+            };
+            if s.is_empty() || s.len() > 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(Refusal(
+                    "web-supervisor: hardening check: the capability mask is not hex".to_owned(),
+                ));
+            }
+            idx += 1;
+            s.to_owned()
+        }
+    } else {
+        "0".to_owned()
+    };
+    if args
+        .get(idx..)
+        .unwrap_or(&[])
+        .iter()
+        .any(|a| a != "--check" && a != "--health")
+    {
+        return Err(Refusal(
+            "web-supervisor: hardening check: unexpected argument after --require-hardened"
+                .to_owned(),
+        ));
+    }
+    Ok(Some((reduced_root, mask_hex)))
+}
+
+/// Rust mirror of `hardening_verdict()` in `build/web-supervisor.sh`.
+/// Returns `(exit_code, stderr_lines)`: `0` hardened, `1` not hardened, `2` malformed/unreadable.
+pub fn hardening_verdict(status: &str, allow_root: bool, mask_hex: &str) -> (i32, Vec<String>) {
+    let mut lines = Vec::new();
+    if mask_hex.is_empty()
+        || mask_hex.len() > 16
+        || !mask_hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        lines.push("web-supervisor: hardening check: the capability mask is not hex".to_owned());
+        return (2, lines);
+    }
+    let Ok(mask) = u64::from_str_radix(mask_hex, 16) else {
+        lines.push("web-supervisor: hardening check: the capability mask is not hex".to_owned());
+        return (2, lines);
+    };
+    let field = |name: &str| -> Option<Vec<&str>> {
+        status.lines().find_map(|line| {
+            let mut it = line.split_whitespace();
+            if it.next()? == name {
+                Some(it.collect())
+            } else {
+                None
+            }
+        })
+    };
+    let (Some(uids_s), Some(gids_s), Some(nnp_s)) =
+        (field("Uid:"), field("Gid:"), field("NoNewPrivs:"))
+    else {
+        lines.push(
+            "web-supervisor: hardening check: the process status is not readable as expected; refusing"
+                .to_owned(),
+        );
+        return (2, lines);
+    };
+    let (Some(nnp_raw), 4, 4) = (nnp_s.first().copied(), uids_s.len(), gids_s.len()) else {
+        lines.push(
+            "web-supervisor: hardening check: the process status is not readable as expected; refusing"
+                .to_owned(),
+        );
+        return (2, lines);
+    };
+    let nnp = match nnp_raw {
+        "0" => 0u8,
+        "1" => 1u8,
+        _ => {
+            lines.push(
+                "web-supervisor: hardening check: the process status is not readable as expected; refusing"
+                    .to_owned(),
+            );
+            return (2, lines);
+        }
+    };
+    let parse_ids = |vals: &[&str]| -> Option<Vec<u64>> {
+        vals.iter()
+            .map(|v| {
+                if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                    v.parse::<u64>().ok()
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+    let (Some(uids), Some(gids)) = (parse_ids(&uids_s), parse_ids(&gids_s)) else {
+        lines.push(
+            "web-supervisor: hardening check: the process status is not readable as expected; refusing"
+                .to_owned(),
+        );
+        return (2, lines);
+    };
+    let groups_s = field("Groups:").unwrap_or_default();
+    let Some(groups) = parse_ids(&groups_s) else {
+        lines.push(
+            "web-supervisor: hardening check: the group list is malformed; refusing".to_owned(),
+        );
+        return (2, lines);
+    };
+    let mut bad = false;
+    let mut caps_summary = String::new();
+    for key in ["CapPrm", "CapEff", "CapAmb", "CapBnd"] {
+        let val_str = field(&format!("{key}:"))
+            .and_then(|v| v.first().copied())
+            .unwrap_or("");
+        if val_str.is_empty()
+            || val_str.len() > 16
+            || !val_str.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            lines.push(format!(
+                "web-supervisor: hardening check: {key} is missing or malformed; refusing"
+            ));
+            return (2, lines);
+        }
+        let Ok(val) = u64::from_str_radix(val_str, 16) else {
+            lines.push(format!(
+                "web-supervisor: hardening check: {key} is missing or malformed; refusing"
+            ));
+            return (2, lines);
+        };
+        caps_summary.push_str(&format!(" {}={val_str}", key.to_ascii_lowercase()));
+        if (val & !mask) != 0 {
+            bad = true;
+            lines.push(format!(
+                "web-supervisor: not hardened: {key} holds capabilities beyond the allowed set"
+            ));
+        }
+    }
+    let uid_text = uids
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join("/");
+    let gid_text = gids
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join("/");
+    let grp_text = groups
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    lines.push(format!(
+        "web-supervisor: hardening: uid={uid_text} gid={gid_text} groups=[{grp_text}]{caps_summary} nonewprivs={nnp}"
+    ));
+    if !allow_root {
+        if uids.contains(&0) {
+            lines.push("web-supervisor: not hardened: running as root (a uid is 0)".to_owned());
+            bad = true;
+        }
+        if gids.contains(&0) {
+            lines.push("web-supervisor: not hardened: gid 0 (the root group)".to_owned());
+            bad = true;
+        }
+        if groups.contains(&0) {
+            lines.push("web-supervisor: not hardened: a supplementary group is 0".to_owned());
+            bad = true;
+        }
+    }
+    if nnp != 1 {
+        lines.push("web-supervisor: not hardened: no-new-privileges is not set".to_owned());
+        bad = true;
+    }
+    (if bad { 1 } else { 0 }, lines)
+}
+
 /// #4250 L6: refuses to supervise children as PID 1 without an init reaper (`init: true` / `--init`).
 /// One-shot probes (`--check`, `--health`) do not supervise children and remain permitted under PID 1.
 pub fn check_pid_1_guard(pid: u32, check_only: bool) -> Result<(), Refusal> {
@@ -371,7 +564,15 @@ pub fn run_with_pid(pid: u32, harden: impl FnOnce() -> Result<(), String>) -> i3
     if std::env::args_os().skip(1).any(|a| a == "--health") {
         return health_probe(&Env::from_process());
     }
-    let check_only = std::env::args_os().skip(1).any(|a| a == "--check");
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let check_only = args.iter().any(|a| a == "--check");
+    let require_hardened = match parse_require_hardened(&args) {
+        Ok(cfg) => cfg,
+        Err(Refusal(msg)) => {
+            eprintln!("{msg}");
+            return 2;
+        }
+    };
     // #4250 L6: when supervising children, PID 1 must be an init reaper (compose `init: true` or
     // `docker run --init`) so orphaned grandchildren are reaped. `--check` and `--health` are
     // one-shot probes that do not supervise children and remain allowed under PID 1.
@@ -380,6 +581,35 @@ pub fn run_with_pid(pid: u32, harden: impl FnOnce() -> Result<(), String>) -> i3
         return 2;
     }
     let mut env = Env::from_process();
+    if let Some((reduced_root, mask_hex)) = require_hardened {
+        let status_text = match std::fs::read_to_string("/proc/self/status") {
+            Ok(text) => text,
+            Err(_) => {
+                eprintln!(
+                    "web-supervisor: hardening check: cannot read the process status; refusing"
+                );
+                return 2;
+            }
+        };
+        let (code, lines) = hardening_verdict(&status_text, reduced_root, &mask_hex);
+        for line in lines {
+            eprintln!("{line}");
+        }
+        if code != 0 {
+            return code;
+        }
+        let outcome = profile::profile_gate(&env, reduced_root);
+        eprintln!("{}", outcome.profile_line);
+        if let Some(warning) = outcome.warning {
+            eprintln!("{warning}");
+        }
+        if !outcome.allowed {
+            if let Some(refusal) = outcome.refusal {
+                eprintln!("{refusal}");
+            }
+            return 1;
+        }
+    }
     let Ok(cwd) = std::env::current_dir() else {
         eprintln!("web-supervisor: no working directory");
         return 2;
@@ -453,5 +683,57 @@ mod tests {
             "non-PID-1 supervision is permitted"
         );
         assert_eq!(super::run_with_pid(1, || Ok(())), 2);
+    }
+
+    #[test]
+    fn parse_require_hardened_supports_root_mask_and_rejects_bad_args() {
+        use std::ffi::OsString;
+        let args = |xs: &[&str]| xs.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(super::parse_require_hardened(&args(&[])), Ok(None));
+        assert_eq!(
+            super::parse_require_hardened(&args(&["--require-hardened"])),
+            Ok(Some((false, "0".to_owned())))
+        );
+        assert_eq!(
+            super::parse_require_hardened(&args(&["--require-hardened", "--root", "b"])),
+            Ok(Some((true, "b".to_owned())))
+        );
+        assert_eq!(
+            super::parse_require_hardened(&args(&["--require-hardened", "--check"])),
+            Ok(Some((false, "0".to_owned())))
+        );
+        assert_eq!(
+            super::parse_require_hardened(&args(&["--require-hardened", "--root", "b", "--check"])),
+            Ok(Some((true, "b".to_owned())))
+        );
+        assert!(super::parse_require_hardened(&args(&["--require-hardened", "not-hex"])).is_err());
+        assert!(super::parse_require_hardened(&args(&[
+            "--require-hardened",
+            "--root",
+            "b",
+            "extra"
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn hardening_verdict_matches_unprivileged_and_reduced_root_rules() {
+        let unpriv = "Uid:\t10001\t10001\t10001\t10001\nGid:\t10001\t10001\t10001\t10001\nGroups:\t10001\nNoNewPrivs:\t1\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nCapAmb:\t0000000000000000\nCapBnd:\t0000000000000000\n";
+        assert_eq!(super::hardening_verdict(unpriv, false, "0").0, 0);
+
+        let root_ok = "Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nGroups:\t0\nNoNewPrivs:\t1\nCapPrm:\t000000000000000b\nCapEff:\t000000000000000b\nCapAmb:\t0000000000000000\nCapBnd:\t000000000000000b\n";
+        assert_eq!(super::hardening_verdict(root_ok, false, "0").0, 1);
+        assert_eq!(super::hardening_verdict(root_ok, true, "b").0, 0);
+        assert_eq!(super::hardening_verdict(root_ok, true, "0").0, 1);
+
+        let bad_nnp = unpriv.replace("NoNewPrivs:\t1", "NoNewPrivs:\t0");
+        assert_eq!(super::hardening_verdict(&bad_nnp, false, "0").0, 1);
+
+        let bad_cap = unpriv.replace("CapEff:\t0000000000000000", "CapEff:\t0000000000000001");
+        assert_eq!(super::hardening_verdict(&bad_cap, false, "0").0, 1);
+
+        let missing_cap = unpriv.replace("CapBnd:\t0000000000000000\n", "");
+        assert_eq!(super::hardening_verdict(&missing_cap, false, "0").0, 2);
+        assert_eq!(super::hardening_verdict(unpriv, false, "zz").0, 2);
     }
 }

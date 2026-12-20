@@ -6,6 +6,7 @@ echo "=== test-verifiers: $DIR ==="
 
 # 1. Syntax checks
 bash -n "$DIR/post-stage3.sh"
+bash -n "$DIR/verify-web-supervisor.sh"
 bash -n "$DIR/tests/test-verifiers.sh"
 echo "PASS: bash -n"
 
@@ -32,6 +33,7 @@ echo "PASS: node --check"
 
 # 2. --help / arg parsing checks
 bash "$DIR/post-stage3.sh" --help >/dev/null
+bash "$DIR/verify-web-supervisor.sh" --help >/dev/null
 python3 "$DIR/verify-rhythm-tick.py" --help >/dev/null
 python3 "$DIR/verify-wave4-step.py" --help >/dev/null
 python3 "$DIR/verify-diary-bridge.py" --help >/dev/null
@@ -46,6 +48,8 @@ echo "PASS: --help on all verifiers"
 
 # 3. Verify missing required args fail cleanly with non-zero exit
 ! bash "$DIR/post-stage3.sh" >/dev/null 2>&1
+! bash "$DIR/verify-web-supervisor.sh" >/dev/null 2>&1
+! bash "$DIR/verify-web-supervisor.sh" --expect-active bogus cowork-web:test >/dev/null 2>&1
 ! python3 "$DIR/verify-rhythm-tick.py" --since 2026-01-01T00:00:00Z --expect-v1 1 >/dev/null 2>&1
 ! python3 "$DIR/verify-wave4-step.py" step3b >/dev/null 2>&1
 ! python3 "$DIR/verify-diary-bridge.py" on >/dev/null 2>&1
@@ -126,3 +130,57 @@ print("PASS: verify-rhythm-tick.py build_kit_conf_cmd preserves $1/$2")
 PY
 
 echo "ALL_VERIFIER_TESTS_PASS"
+
+
+# 7. Unit check: verify-web-supervisor.sh with stubbed docker (passes clean image, rejects bad outputs/echoes)
+tmp_vws="$(mktemp -d)"
+trap 'rm -rf "$tmp_vws"' EXIT
+cat > "$tmp_vws/docker" <<'STUB'
+#!/usr/bin/env bash
+cmd="$1"; shift
+case "$cmd" in
+  run)
+    args="$*"
+    if [[ "$args" == *"SECRET_INVALID_SENTINEL"* ]]; then
+      if [ "${STUB_ECHO_BAD:-0}" = 1 ]; then
+        echo "bad SECRET_INVALID_SENTINEL" >&2
+      else
+        echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_RUST must be unset, empty, 0 or 1; refusing to start" >&2
+      fi
+      exit "${STUB_BAD_RC:-2}"
+    fi
+    if [[ "$args" == *"NOEVIA_WEB_SUPERVISOR_BIN="* ]]; then
+      echo "web-supervisor: NOEVIA_WEB_SUPERVISOR_BIN override is not allowed; refusing to start" >&2
+      exit 2
+    fi
+    if [[ "$args" == *"--check"* ]]; then
+      printf "web-supervisor: pair ok\nweb-supervisor: memory: %s\n" "${STUB_MEM_LINE:-RLIMIT_CORE=0/0 dumpable=0}"
+      exit "${STUB_CHECK_RC:-0}"
+    fi
+    exit 0
+    ;;
+  image)
+    printf "%s\n" "${STUB_IMG_ENV:-UI_PORT=8021}"
+    exit 0
+    ;;
+  inspect)
+    printf "%s\n" "${STUB_CTR_ENV:-UI_PORT=8021}"
+    exit 0
+    ;;
+  exec)
+    if [[ "$*" == *"--health"* ]]; then exit 0; fi
+    if [[ "$*" == *"environ"* ]]; then exit 0; fi
+    echo "ok:sup_pid=42 uid=10001 gid=10001 core=0/0"
+    exit 0
+    ;;
+esac
+exit 1
+STUB
+chmod +x "$tmp_vws/docker"
+PATH="$tmp_vws:$PATH" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active auto cowork-web:test >/dev/null
+PATH="$tmp_vws:$PATH" STUB_CTR_ENV="NOEVIA_WEB_SUPERVISOR_RUST=1" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active 1 cowork-web:test >/dev/null
+! PATH="$tmp_vws:$PATH" STUB_MEM_LINE="RLIMIT_CORE=0/0 dumpable=1" bash "$DIR/verify-web-supervisor.sh" cowork-web:test >/dev/null 2>&1
+! PATH="$tmp_vws:$PATH" STUB_ECHO_BAD=1 bash "$DIR/verify-web-supervisor.sh" cowork-web:test >/dev/null 2>&1
+! PATH="$tmp_vws:$PATH" STUB_IMG_ENV="NOEVIA_WEB_SUPERVISOR_BIN=/tmp/x" bash "$DIR/verify-web-supervisor.sh" cowork-web:test >/dev/null 2>&1
+! PATH="$tmp_vws:$PATH" STUB_CTR_ENV="NOEVIA_WEB_SUPERVISOR_RUST=0" bash "$DIR/verify-web-supervisor.sh" --container cowork-web-1 --expect-active 1 cowork-web:test >/dev/null 2>&1
+echo "PASS: verify-web-supervisor.sh stubbed docker checks"
