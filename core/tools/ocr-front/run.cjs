@@ -275,8 +275,8 @@ async function scenario(front, mode, workerBase, fixtures, root, calls, { doclin
 }
 async function main() {
   const front = required('NOEVIA_OCR_FRONT_BIN'); const worker = required('NOEVIA_OCR_NATIVE_BIN');
-  // The fixtures come from noevia-rs `synthetic-pdfs ocr-front DIR` (the native port of the retired
-  // fixtures.py and its services generator, byte-equal to them in noevia-rs's own oracle tests).
+  // The Rust generator ports the retired fixtures.py. The oracle tests compare scan.pdf after
+  // decoding its image stream, large.pdf byte for byte, and body.docx by its entries and extracted text.
   const fixturesBin = required('NOEVIA_OCR_FIXTURES_BIN');
   for (const [engine, option] of [['tesseract', '--version'], ['gs', '--version'], ['pdftoppm', '-v'], ['pdftotext', '-v'], ['pdfinfo', '-v']]) {
     const probe = spawnSync(engine, [option], { encoding: 'utf8' });
