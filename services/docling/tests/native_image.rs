@@ -164,6 +164,70 @@ fn temporary_inputs_clean() -> Result<(), Error> {
     }
     Ok(())
 }
+
+fn check_network_isolation(
+    sys_net: &std::path::Path,
+    proc_net: &std::path::Path,
+) -> Result<(), Error> {
+    const IFF_UP: u64 = 0x1;
+    for entry in std::fs::read_dir(sys_net)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == "lo" {
+            continue;
+        }
+        let path = entry.path();
+        if name == "bonding_masters" && !path.is_dir() {
+            continue;
+        }
+        if !path.is_dir() {
+            return Err("external network present".into());
+        }
+        let flags_text = std::fs::read_to_string(path.join("flags"))
+            .map_err(|_| -> Error { "external network present".into() })?;
+        let flags = u64::from_str_radix(
+            flags_text
+                .trim()
+                .trim_start_matches("0x")
+                .trim_start_matches("0X"),
+            16,
+        )
+        .map_err(|_| -> Error { "external network present".into() })?;
+        if flags & IFF_UP != 0 {
+            return Err("external network present".into());
+        }
+    }
+    if let Ok(route) = std::fs::read_to_string(proc_net.join("route")) {
+        for line in route.lines().skip(1) {
+            if let Some(iface) = line.split_whitespace().next() {
+                if iface != "lo" {
+                    return Err("external network present".into());
+                }
+            }
+        }
+    }
+    if let Ok(route6) = std::fs::read_to_string(proc_net.join("ipv6_route")) {
+        for line in route6.lines() {
+            let mut fields = line.split_whitespace();
+            if let Some(iface) = fields.nth(9) {
+                if iface != "lo" {
+                    return Err("external network present".into());
+                }
+            }
+        }
+    }
+    if let Ok(inet6) = std::fs::read_to_string(proc_net.join("if_inet6")) {
+        for line in inet6.lines() {
+            if let Some(iface) = line.split_whitespace().nth(5) {
+                if iface != "lo" {
+                    return Err("external network present".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
 fn isolate() -> Result<(), Error> {
     let status = std::fs::read_to_string("/proc/self/status")?;
     if !status
@@ -184,11 +248,10 @@ fn isolate() -> Result<(), Error> {
     }) {
         return Err("root filesystem writable".into());
     }
-    for entry in std::fs::read_dir("/sys/class/net")? {
-        if entry?.file_name() != "lo" {
-            return Err("external network present".into());
-        }
-    }
+    check_network_isolation(
+        std::path::Path::new("/sys/class/net"),
+        std::path::Path::new("/proc/net"),
+    )?;
     if std::fs::read_to_string("/sys/fs/cgroup/pids.max")?.trim() != "64"
         || std::fs::read_to_string("/sys/fs/cgroup/memory.max")?.trim() != "1073741824"
     {
@@ -525,5 +588,95 @@ mod tests {
         });
         assert!(response(TcpStream::connect(address).expect("connect")).is_err());
         server.join().expect("server");
+    }
+    #[test]
+    fn network_isolation_allows_inert_kernel_entries_and_rejects_active_or_routed_net() {
+        let base =
+            std::env::temp_dir().join(format!("docling-net-isolation-{}", std::process::id()));
+        let reset = |tag: &str| {
+            let dir = base.join(tag);
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("sys/lo")).unwrap();
+            std::fs::create_dir_all(dir.join("proc")).unwrap();
+            std::fs::write(dir.join("sys/lo/flags"), "0x9\n").unwrap();
+            std::fs::write(
+                dir.join("proc/route"),
+                "Iface\tDestination\tGateway\tFlags\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("proc/ipv6_route"),
+                "00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000002 00000000 00000001 lo\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("proc/if_inet6"),
+                "00000000000000000000000000000001 01 80 10 80 lo\n",
+            )
+            .unwrap();
+            dir
+        };
+
+        // lo only
+        let d = reset("lo-only");
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_ok());
+
+        // lo + inert bonding_masters control file + down tunl0 (no IFF_UP, no routes/addrs)
+        let d = reset("inert-kernel");
+        std::fs::write(d.join("sys/bonding_masters"), "").unwrap();
+        std::fs::create_dir_all(d.join("sys/tunl0")).unwrap();
+        std::fs::write(d.join("sys/tunl0/flags"), "0x80\n").unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_ok());
+
+        // tunl0 with IFF_UP set must be rejected
+        let d = reset("tunl0-up");
+        std::fs::create_dir_all(d.join("sys/tunl0")).unwrap();
+        std::fs::write(d.join("sys/tunl0/flags"), "0x81\n").unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_err());
+
+        // eth0 up must be rejected
+        let d = reset("eth0-up");
+        std::fs::create_dir_all(d.join("sys/eth0")).unwrap();
+        std::fs::write(d.join("sys/eth0/flags"), "0x1043\n").unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_err());
+
+        // non-lo directory missing flags fails closed
+        let d = reset("missing-flags");
+        std::fs::create_dir_all(d.join("sys/eth0")).unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_err());
+
+        // unknown non-directory entry fails closed
+        let d = reset("unknown-file");
+        std::fs::write(d.join("sys/unexpected"), "").unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_err());
+
+        // non-lo IPv4 route rejected
+        let d = reset("v4-route");
+        std::fs::write(
+            d.join("proc/route"),
+            "Iface\tDestination\tGateway\tFlags\neth0\t00000000\t010011AC\t0003\n",
+        )
+        .unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_err());
+
+        // non-lo IPv6 route rejected
+        let d = reset("v6-route");
+        std::fs::write(
+            d.join("proc/ipv6_route"),
+            "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001 eth0\n",
+        )
+        .unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_err());
+
+        // non-lo IPv6 address rejected
+        let d = reset("v6-addr");
+        std::fs::write(
+            d.join("proc/if_inet6"),
+            "fe800000000000000000000000000001 02 40 20 80 eth0\n",
+        )
+        .unwrap();
+        assert!(check_network_isolation(&d.join("sys"), &d.join("proc")).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
