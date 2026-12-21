@@ -1,3 +1,3 @@
 # TEMPLATE ONLY — replace placeholders on the server during rollout. Never commit real keys or addresses.
-# Append to ~tideline-push/.ssh/authorized_keys (mode 0600, owned by tideline-push).
+# Install at /etc/ssh/authorized_keys.d/tideline-push (mode 0644, owned by root:root).
 restrict,from="<PRODUCER_ADDRESS>",command="/usr/local/bin/tideline-ingest --dir /srv/novies-place" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDERREPLACEWITHREALPUBLICKEY tideline-push

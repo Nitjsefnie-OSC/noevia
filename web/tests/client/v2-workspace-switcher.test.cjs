@@ -360,3 +360,42 @@ test("Novie's Place handles stale (>7d), missing, and invalid states calmly", as
     });
   }
 });
+
+test("Novie's Place iframe reloads when generatedAt changes", async () => {
+  await withDom(server, {}, async (d) => {
+    const origFetch = d.w.fetch;
+    let gen = '2026-12-21T10:00:00Z';
+    global.fetch = d.w.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        state: 'ok',
+        caption: `Visit ${gen}`,
+        generatedAt: gen,
+        objectCount: 3,
+        cap: 60,
+        ageSeconds: 30,
+      }),
+    });
+    try {
+      const { WorkspaceFrame } = await d.ssr('/src/v2/shell/WorkspaceBar.tsx');
+      const W = await load();
+      await d.mount(d.React.createElement(WorkspaceFrame, { workspace: W.WORKSPACES.find((w) => w.id === 'novies-place') }));
+      await d.waitFor(() => d.q('iframe'), { what: 'initial iframe' });
+      const firstFrame = d.q('iframe');
+      assert.ok(d.q('[data-novies-place-caption]').textContent.includes('just now'));
+      gen = '2026-12-21T11:00:00Z';
+      await d.act(async () => {
+        Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'visible' });
+        d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
+      });
+      await d.waitFor(() => d.q('[data-novies-place-caption]').textContent.includes('2026-12-21T11:00:00Z'), { what: 'updated meta' });
+      const secondFrame = d.q('iframe');
+      assert.notEqual(secondFrame, firstFrame, 'iframe must remount/reload when generatedAt changes');
+      assert.equal(secondFrame.getAttribute('sandbox'), '');
+    } finally {
+      d.w.fetch = origFetch;
+      global.fetch = origFetch;
+    }
+  });
+});

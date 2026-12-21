@@ -27,31 +27,38 @@ import argparse
 import datetime as dt
 import errno
 import fcntl
+import html as html_mod
 import json
 import os
 import re
 import secrets
+import signal
 import stat
 import sys
 
 MAX_STDIN_BYTES = 1_048_576
 MAX_HTML_BYTES = 1_000_000
+MAX_TAG_OPENS = 4_000
 MAX_CAPTION_BYTES = 240
 MAX_COUNT = 1_000
 FUTURE_SKEW_SECS = 5 * 60
-FILE_MODE = 0o644
+STDIN_TIMEOUT_SECS = 30
+FILE_MODE = 0o640
 
 ALLOWED_KEYS = frozenset(
     {"snapshot_html", "caption", "generated_at", "object_count", "cap"}
 )
 
 SECRET_LITERALS = (
-    "Bearer ",
     "nvs_",
+    "nva_",
     "ndb1.",
     "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
     "github_pat_",
-    "-----BEGIN",
     "AIza",
     "xoxb-",
     "xoxp-",
@@ -60,9 +67,16 @@ SECRET_LITERALS = (
     "xoxs-",
 )
 
-SK_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])sk-")
+SECRET_CI_LITERALS = (
+    "bearer ",
+    "-----begin",
+)
+
+SK_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])sk-", re.IGNORECASE)
+AWS_KEY_RE = re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")
+JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.")
 RFC3339_RE = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})$"
+    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})\Z"
 )
 
 SNAPSHOT_NAME = "snapshot.html"
@@ -73,11 +87,28 @@ class RejectError(Exception):
     pass
 
 
-def contains_secret_shape(text: str) -> bool:
+def _matches_secret_shape(text: str) -> bool:
     for lit in SECRET_LITERALS:
         if lit in text:
             return True
-    return SK_TOKEN_RE.search(text) is not None
+    lowered = text.lower()
+    for lit in SECRET_CI_LITERALS:
+        if lit in lowered:
+            return True
+    return (
+        SK_TOKEN_RE.search(text) is not None
+        or AWS_KEY_RE.search(text) is not None
+        or JWT_RE.search(text) is not None
+    )
+
+
+def contains_secret_shape(text: str) -> bool:
+    if _matches_secret_shape(text):
+        return True
+    decoded = html_mod.unescape(text)
+    if decoded != text and _matches_secret_shape(decoded):
+        return True
+    return False
 
 
 def has_forbidden_caption_char(text: str) -> bool:
@@ -145,7 +176,7 @@ def validate_envelope(raw_bytes: bytes, now: dt.datetime | None = None) -> tuple
 
     try:
         data = json.loads(text, object_pairs_hook=reject_dupes)
-    except (ValueError, json.JSONDecodeError) as exc:
+    except (ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise RejectError("invalid JSON envelope") from exc
 
     if not isinstance(data, dict):
@@ -157,11 +188,16 @@ def validate_envelope(raw_bytes: bytes, now: dt.datetime | None = None) -> tuple
     html = data["snapshot_html"]
     if not isinstance(html, str) or not html:
         raise RejectError("snapshot_html must be a non-empty string")
-    html_bytes = html.encode("utf-8")
+    try:
+        html_bytes = html.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise RejectError("snapshot_html contains invalid unicode surrogate") from exc
     if len(html_bytes) > MAX_HTML_BYTES:
         raise RejectError("snapshot_html exceeds byte cap")
     if "\x00" in html:
         raise RejectError("snapshot_html contains NUL byte")
+    if html.count("<") > MAX_TAG_OPENS:
+        raise RejectError("snapshot_html exceeds tag cap")
     if not html.lstrip(" \t\r\n").lower().startswith("<!doctype html>"):
         raise RejectError("snapshot_html must start with <!doctype html>")
     if contains_secret_shape(html):
@@ -170,7 +206,11 @@ def validate_envelope(raw_bytes: bytes, now: dt.datetime | None = None) -> tuple
     caption = data["caption"]
     if not isinstance(caption, str):
         raise RejectError("caption must be a string")
-    if len(caption.encode("utf-8")) > MAX_CAPTION_BYTES:
+    try:
+        caption_bytes = caption.encode("utf-8", errors="strict")
+    except UnicodeEncodeError as exc:
+        raise RejectError("caption contains invalid unicode surrogate") from exc
+    if len(caption_bytes) > MAX_CAPTION_BYTES:
         raise RejectError("caption exceeds 240 bytes")
     if has_forbidden_caption_char(caption):
         raise RejectError("caption contains control or bidi character")
@@ -195,7 +235,15 @@ def validate_envelope(raw_bytes: bytes, now: dt.datetime | None = None) -> tuple
         "object_count": object_count,
         "cap": cap,
     }
-    meta_bytes = json.dumps(meta_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+    try:
+        meta_bytes = (
+            json.dumps(meta_obj, ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8", errors="strict"
+            )
+            + b"\n"
+        )
+    except UnicodeEncodeError as exc:
+        raise RejectError("metadata contains invalid unicode surrogate") from exc
     return html_bytes, meta_bytes
 
 
@@ -235,15 +283,32 @@ def write_temp_fsync(dirfd: int, tmp_name: str, data: bytes) -> None:
         os.close(fd)
 
 
+def open_dir_no_symlinks(target_dir: str) -> int:
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    cur_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for seg in target_dir.split("/"):
+            if not seg or seg == ".":
+                continue
+            if seg == "..":
+                raise RejectError("target dir must not contain ..")
+            next_fd = os.open(seg, dir_flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return cur_fd
+    except OSError as exc:
+        os.close(cur_fd)
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise RejectError("target dir must not contain symlinks") from exc
+        raise RejectError("cannot open target dir") from exc
+    except Exception:
+        os.close(cur_fd)
+        raise
+
+
 def atomic_install(target_dir: str, html_bytes: bytes, meta_bytes: bytes, hook=None) -> None:
     validate_target_dir(target_dir)
-    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        dirfd = os.open(target_dir, dir_flags)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise RejectError("target dir must not be a symlink") from exc
-        raise RejectError("cannot open target dir") from exc
+    dirfd = open_dir_no_symlinks(target_dir)
 
     tag = f"{os.getpid()}.{secrets.token_hex(8)}"
     snap_tmp = f"{SNAPSHOT_NAME}.tmp.{tag}"
@@ -280,7 +345,19 @@ def atomic_install(target_dir: str, html_bytes: bytes, meta_bytes: bytes, hook=N
 
 def read_stdin_capped() -> bytes:
     buf = sys.stdin.buffer
-    data = buf.read(MAX_STDIN_BYTES + 1)
+    use_alarm = hasattr(signal, "SIGALRM") and hasattr(signal, "alarm")
+    prev_handler = None
+    if use_alarm:
+        def _on_alarm(_signum, _frame):
+            raise RejectError("stdin read timed out")
+        prev_handler = signal.signal(signal.SIGALRM, _on_alarm)
+        signal.alarm(STDIN_TIMEOUT_SECS)
+    try:
+        data = buf.read(MAX_STDIN_BYTES + 1)
+    finally:
+        if use_alarm:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, prev_handler)
     if len(data) > MAX_STDIN_BYTES:
         raise RejectError("payload exceeds 1 MiB cap")
     return data

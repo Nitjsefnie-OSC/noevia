@@ -61,7 +61,9 @@ struct Reply {
 
 impl Reply {
     fn hdr(&self, name: &str) -> Option<&str> {
-        self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     fn json(&self) -> Value {
@@ -122,7 +124,10 @@ fn seed(dir: &Path, taint_owner: bool) {
     ))
     .unwrap();
     let n = now_ms();
-    for (id, role, tok) in [(OWNER_A, "admin", "qa-np-owner"), (MEMBER, "member", "qa-np-member")] {
+    for (id, role, tok) in [
+        (OWNER_A, "admin", "qa-np-owner"),
+        (MEMBER, "member", "qa-np-member"),
+    ] {
         db.execute(
             "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic',?2,'x',?1,1,1)",
             (id, role),
@@ -178,10 +183,7 @@ fn seed(dir: &Path, taint_owner: bool) {
     }
 }
 
-async fn boot(
-    data_dir: &Path,
-    snap_dir: Option<&Path>,
-) -> (SocketAddr, oneshot::Sender<()>) {
+async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<String, String> = HashMap::from([
@@ -191,6 +193,10 @@ async fn boot(
         ("LEGACY_AUTH_COMPAT".into(), "true".into()),
         ("UI_AUTH_TOKEN".into(), LEGACY_TOKEN.into()),
         ("PUBLIC_ORIGIN".into(), format!("http://{addr}")),
+        (
+            "NOEVIA_START_ID".into(),
+            "11111111111111111111111111111111".into(),
+        ),
         ("NOEVIA_HERMES_DIARY_BRIDGE".into(), "1".into()),
         ("NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK".into(), "1".into()),
         ("NOEVIA_HERMES_DIARY_ALLOWED_IPS".into(), "127.0.0.1".into()),
@@ -204,6 +210,54 @@ async fn boot(
     }
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = noevia_server::App::new(config);
+    // Register native feature context so GET /api/features answers 200 instead of 503.
+    {
+        use server_account::feature_context::{
+            source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ChoiceReason,
+            ContextSource, Control, Registration, Reply, Snapshot, Uuid,
+        };
+        use std::time::Instant;
+        let layer = app.feature_context.clone().unwrap();
+        let controller = layer.controller();
+        let writer = app.writes.writer().unwrap();
+        let initial_snapshot = writer
+            .read(|r| {
+                Ok(Snapshot {
+                    decision: source_fingerprint(r, ContextSource::Decision)?,
+                    machines: source_fingerprint(r, ContextSource::InferenceMachines)?,
+                    choice: Some(ChoiceReason::Unconfigured),
+                    system_one_unconfigured: true,
+                })
+            })
+            .unwrap();
+        let facts = BootFacts {
+            env: app.config.feature_context_env,
+            restart: [false, false],
+            browser: BrowserFact::Available,
+            code: false,
+            trust_proxy: false,
+        };
+        let cancel = Cancellation::default();
+        let control = Control {
+            request: Uuid::new_v4(),
+            deadline: Instant::now() + Duration::from_secs(5),
+            cancelled: cancel.signal(),
+        };
+        let reg = Registration {
+            boot: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            facts: facts.clone(),
+            snapshot: initial_snapshot,
+        };
+        assert!(matches!(
+            controller
+                .register(&writer, &control, reg, |tx| {
+                    startup::initialize(tx, &facts, 1_700_000_000_000)
+                })
+                .unwrap(),
+            Reply::Ready(_)
+        ));
+    }
     let router = noevia_server::router(Arc::clone(&app));
     let (tx, rx) = oneshot::channel::<()>();
     tokio::spawn(async move {
@@ -225,15 +279,24 @@ async fn flag_off_returns_404_and_omits_feature_flag() {
     seed(data.path(), false);
     let (addr, _tx) = boot(data.path(), None).await;
 
-    let r = send(addr, "GET", "/app/novies-place/", &[("Cookie", COOKIE_OWNER)]).await;
+    let r = send(
+        addr,
+        "GET",
+        "/app/novies-place/",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_ne!(r.hdr("x-noevia-workspace"), Some("novies-place"));
     assert!(r.status == 404 || r.status == 502, "got {}", r.status);
 
     let f = send(addr, "GET", "/api/features", &[("Cookie", COOKIE_OWNER)]).await;
-    if f.status == 200 {
-        let v = f.json();
-        assert_ne!(v["flags"]["workspaceNoviesPlace"], json!(true));
-    }
+    assert_eq!(
+        f.status, 200,
+        "GET /api/features must not silently skip: {}",
+        f.body
+    );
+    let v = f.json();
+    assert_ne!(v["flags"]["workspaceNoviesPlace"], json!(true));
 }
 
 #[tokio::test]
@@ -260,11 +323,19 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     let (addr, _tx) = boot(data.path(), Some(snap.path())).await;
 
     // 1. Auth matrix
-    assert_eq!(send(addr, "GET", "/app/novies-place/", &[]).await.status, 401);
     assert_eq!(
-        send(addr, "GET", "/app/novies-place/", &[("Cookie", COOKIE_MEMBER)])
-            .await
-            .status,
+        send(addr, "GET", "/app/novies-place/", &[]).await.status,
+        401
+    );
+    assert_eq!(
+        send(
+            addr,
+            "GET",
+            "/app/novies-place/",
+            &[("Cookie", COOKIE_MEMBER)]
+        )
+        .await
+        .status,
         403
     );
     assert_eq!(
@@ -297,7 +368,10 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     )
     .await
     .status;
-    assert!(dev_status == 401 || dev_status == 403, "device token got {dev_status}");
+    assert!(
+        dev_status == 401 || dev_status == 403,
+        "device token got {dev_status}"
+    );
     assert_eq!(
         send(
             addr,
@@ -322,7 +396,13 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     );
 
     // 2. Owner session succeeds EVEN while Diary-tainted
-    let ok = send(addr, "GET", "/app/novies-place/", &[("Cookie", COOKIE_OWNER)]).await;
+    let ok = send(
+        addr,
+        "GET",
+        "/app/novies-place/",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(ok.status, 200);
     assert_eq!(ok.hdr("content-type"), Some("text/html; charset=utf-8"));
     assert_eq!(ok.hdr("content-security-policy"), Some(CSP_SNAPSHOT));
@@ -347,7 +427,13 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     assert!(!ok.body.contains("evil.test"));
 
     // 3. HEAD returns exact headers + Content-Length and empty body
-    let head = send(addr, "HEAD", "/app/novies-place/", &[("Cookie", COOKIE_OWNER)]).await;
+    let head = send(
+        addr,
+        "HEAD",
+        "/app/novies-place/",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(head.status, 200);
     assert!(head.body.is_empty());
     assert_eq!(
@@ -357,9 +443,18 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     assert_eq!(head.hdr("content-security-policy"), Some(CSP_SNAPSHOT));
 
     // 4. Meta endpoint + exact headers
-    let meta = send(addr, "GET", "/app/novies-place/meta", &[("Cookie", COOKIE_OWNER)]).await;
+    let meta = send(
+        addr,
+        "GET",
+        "/app/novies-place/meta",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(meta.status, 200);
-    assert_eq!(meta.hdr("content-type"), Some("application/json; charset=utf-8"));
+    assert_eq!(
+        meta.hdr("content-type"),
+        Some("application/json; charset=utf-8")
+    );
     assert_eq!(meta.hdr("content-security-policy"), Some(CSP_META));
     assert_eq!(meta.hdr("x-frame-options"), Some("DENY"));
     assert_eq!(meta.hdr("cache-control"), Some("no-store, private"));
@@ -371,16 +466,36 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     assert_eq!(mj["cap"], json!(60));
 
     // 5. Trailing-slash redirect & unknown subpath
-    let redir = send(addr, "GET", "/app/novies-place", &[("Cookie", COOKIE_OWNER)]).await;
+    let redir = send(
+        addr,
+        "GET",
+        "/app/novies-place",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(redir.status, 308);
     assert_eq!(redir.hdr("location"), Some("/app/novies-place/"));
-    let extra_status = send(addr, "GET", "/app/novies-place/extra", &[("Cookie", COOKIE_OWNER)])
-        .await
-        .status;
-    assert!(extra_status == 403 || extra_status == 404, "extra got {extra_status}");
+    let extra_status = send(
+        addr,
+        "GET",
+        "/app/novies-place/extra",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await
+    .status;
+    assert!(
+        extra_status == 403 || extra_status == 404,
+        "extra got {extra_status}"
+    );
 
     // 6. Disallowed methods -> forged POST fails CSRF (403); CSRF-valid mutations and OPTIONS return 405 + Allow: GET, HEAD
-    let forged = send(addr, "POST", "/app/novies-place/", &[("Cookie", COOKIE_OWNER)]).await;
+    let forged = send(
+        addr,
+        "POST",
+        "/app/novies-place/",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(forged.status, 403, "forged POST refused by CSRF gate");
     let origin = format!("http://{addr}");
     for m in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
@@ -410,22 +525,113 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
         "/app/x/../novies-place/",
     ] {
         let r = send(addr, "GET", bad, &[("Cookie", COOKIE_OWNER)]).await;
-        assert!(r.status == 400 || r.status == 403, "path {bad} got {}", r.status);
+        assert!(
+            r.status == 400 || r.status == 403,
+            "path {bad} got {}",
+            r.status
+        );
     }
 
     // 8. Oversize snapshot transitions to calm invalid state (no leak)
-    std::fs::write(snap.path().join("snapshot.html"), vec![b'a'; MAX_SNAPSHOT_BYTES + 1]).unwrap();
-    let inv = send(addr, "GET", "/app/novies-place/", &[("Cookie", COOKIE_OWNER)]).await;
+    std::fs::write(
+        snap.path().join("snapshot.html"),
+        vec![b'a'; MAX_SNAPSHOT_BYTES + 1],
+    )
+    .unwrap();
+    let inv = send(
+        addr,
+        "GET",
+        "/app/novies-place/",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(inv.status, 200);
     assert_eq!(inv.hdr("x-noevia-snapshot-state"), Some("invalid"));
     assert!(inv.body.contains("could not be shown safely"));
-    let inv_meta = send(addr, "GET", "/app/novies-place/meta", &[("Cookie", COOKIE_OWNER)]).await;
+    let inv_meta = send(
+        addr,
+        "GET",
+        "/app/novies-place/meta",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(inv_meta.json()["state"], json!("invalid"));
 
     // 9. Missing snapshot -> calm missing state
     std::fs::remove_file(snap.path().join("snapshot.html")).unwrap();
-    let miss = send(addr, "GET", "/app/novies-place/", &[("Cookie", COOKIE_OWNER)]).await;
+    let miss = send(
+        addr,
+        "GET",
+        "/app/novies-place/",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
     assert_eq!(miss.status, 200);
     assert_eq!(miss.hdr("x-noevia-snapshot-state"), Some("missing"));
     assert!(miss.body.contains("No snapshot yet"));
+
+    // 10. Sibling prefix path must NOT be owned by novies_place_routes (kills M05).
+    let sib = send(
+        addr,
+        "GET",
+        "/app/novies-place2",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
+    assert_ne!(sib.hdr("x-noevia-workspace"), Some("novies-place"));
+    assert!(
+        sib.status == 403 || sib.status == 404,
+        "sibling got {}",
+        sib.status
+    );
+}
+
+#[tokio::test]
+async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
+    let data = tempfile::tempdir().unwrap();
+    let snap = tempfile::tempdir().unwrap();
+    seed(data.path(), false);
+    std::fs::write(
+        snap.path().join("snapshot.html"),
+        "<!doctype html><html><body><p>Hello</p></body></html>",
+    )
+    .unwrap();
+
+    let (addr, _tx) = boot(data.path(), Some(snap.path())).await;
+
+    // GET /api/features reports workspaceNoviesPlace=true for admin browser session.
+    let f = send(addr, "GET", "/api/features", &[("Cookie", COOKIE_OWNER)]).await;
+    assert_eq!(f.status, 200, "GET /api/features body: {}", f.body);
+    assert_eq!(f.json()["flags"]["workspaceNoviesPlace"], json!(true));
+
+    // Direct WHATWG mismatch without forbidden characters returns 400 from novies_place_routes
+    // (kills M11_path_skip_whatwg).
+    for bad in [
+        "/app/novies-place/./",
+        "/app/novies-place/.",
+        "/app/novies-place/../x",
+        "/app/novies-place/%2e%2e/x",
+        "/app/novies-place/%2f",
+        "/app/novies-place/%5c",
+        "/app/novies-place/a\\b",
+        "/app/x/../novies-place/",
+    ] {
+        let r = send(addr, "GET", bad, &[("Cookie", COOKIE_OWNER)]).await;
+        assert_eq!(
+            r.status, 400,
+            "untainted path {bad} got {} body={}",
+            r.status, r.body
+        );
+    }
+
+    // Sibling prefix path must NOT be routed to novies_place_routes (kills M05).
+    let sib = send(
+        addr,
+        "GET",
+        "/app/novies-place2",
+        &[("Cookie", COOKIE_OWNER)],
+    )
+    .await;
+    assert_ne!(sib.hdr("x-noevia-workspace"), Some("novies-place"));
+    assert_ne!(sib.status, 200);
 }

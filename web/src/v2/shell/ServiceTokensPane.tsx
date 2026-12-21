@@ -217,7 +217,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
       <div
         role="note"
         data-diary-lock-note=""
-        className="rounded-lg border border-border bg-surface p-3.5 text-xs leading-relaxed text-fg-muted"
+        className="rounded-lg bg-surface p-3.5 text-xs leading-relaxed text-fg-muted"
       >
         <p className="flex items-center gap-1.5 font-medium text-fg"><Info className="size-3.5 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />{t('account.serviceTokens.diaryLock.title')}</p>
         <p className="mt-1.5">{t('account.serviceTokens.diaryLock.body')}</p>

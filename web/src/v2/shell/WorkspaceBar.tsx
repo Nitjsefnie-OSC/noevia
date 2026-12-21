@@ -158,17 +158,19 @@ interface SnapshotMeta {
   ageSeconds: number | null;
 }
 
-function formatAgeShort(ageSeconds: number): string {
+function formatAgeShort(ageSeconds: number, t: ReturnType<typeof useT>): string {
   const secs = Math.max(0, Math.floor(ageSeconds));
-  if (secs < 60) return 'just now';
-  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
-  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
-  return `${Math.floor(secs / 86400)}d ago`;
+  if (secs < 60) return t('shell.workspaces.noviesPlace.ageJustNow');
+  if (secs < 3600) return t('shell.workspaces.noviesPlace.ageMinutesAgo', { count: Math.floor(secs / 60) });
+  if (secs < 86400) return t('shell.workspaces.noviesPlace.ageHoursAgo', { count: Math.floor(secs / 3600) });
+  return t('shell.workspaces.noviesPlace.ageDaysAgo', { count: Math.floor(secs / 86400) });
 }
 
-function formatAgeWords(ageSeconds: number): string {
+function formatAgeWords(ageSeconds: number, t: ReturnType<typeof useT>): string {
   const days = Math.max(1, Math.floor(Math.max(0, ageSeconds) / 86400));
-  return days === 1 ? '1 day' : `${days} days`;
+  return days === 1
+    ? t('shell.workspaces.noviesPlace.ageDays.one')
+    : t('shell.workspaces.noviesPlace.ageDays.other', { count: days });
 }
 
 function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
@@ -252,7 +254,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
         data-snapshot-state={state}
         className="flex min-h-0 flex-1 items-center justify-center bg-bg p-6"
       >
-        <div className="max-w-sm rounded-lg border border-border bg-surface p-6 text-center">
+        <div className="max-w-sm rounded-lg bg-surface p-6 text-center">
           {state === 'missing'
             ? <Waves className="mx-auto mb-2.5 size-5 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />
             : <ShieldAlert className="mx-auto mb-2.5 size-5 text-warning" strokeWidth={1.75} aria-hidden="true" />}
@@ -266,9 +268,9 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   }
 
   const captionText = meta?.caption?.trim() || t('shell.workspaces.noviesPlace.captionFallback');
-  const ageShort = meta?.ageSeconds != null ? formatAgeShort(meta.ageSeconds) : null;
+  const ageShort = meta?.ageSeconds != null ? formatAgeShort(meta.ageSeconds, t) : null;
   const staleLabel = state === 'stale' && meta?.ageSeconds != null
-    ? t('shell.workspaces.noviesPlace.stale', { age: formatAgeWords(meta.ageSeconds) })
+    ? t('shell.workspaces.noviesPlace.stale', { age: formatAgeWords(meta.ageSeconds, t) })
     : null;
 
   return (
@@ -300,7 +302,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
         </span>
       </header>
       <iframe
-        key={workspace.id}
+        key={`${workspace.id}:${meta?.generatedAt ?? ''}`}
         data-workspace-frame={workspace.id}
         title={t('shell.workspaces.frameTitle', { name: workspace.name })}
         src={workspace.path}

@@ -383,7 +383,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.newChat": "Start en ny chat",
   "settings.keys.openSettings": "Åpne Innstillinger",
   "settings.keys.showShortcuts": "Vis hurtigtaster",
-  "settings.keys.switchWorkspace": "Bytt arbeidsområde (Noevia, Hermes, n8n)",
+  "settings.keys.switchWorkspace": "Bytt arbeidsområde (Noevia, Hermes, Novie's Place)",
   "settings.keys.chat": "Chat",
   "settings.keys.settings": "Innstillinger",
   "settings.keys.send": "Send en melding",

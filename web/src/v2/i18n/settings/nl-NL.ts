@@ -383,7 +383,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.newChat": "Een nieuwe chat starten",
   "settings.keys.openSettings": "Instellingen openen",
   "settings.keys.showShortcuts": "Sneltoetsen tonen",
-  "settings.keys.switchWorkspace": "Werkruimte wisselen (Noevia, Hermes, n8n)",
+  "settings.keys.switchWorkspace": "Werkruimte wisselen (Noevia, Hermes, Novie's Place)",
   "settings.keys.chat": "Chat",
   "settings.keys.settings": "Instellingen",
   "settings.keys.send": "Een bericht verzenden",

@@ -1225,7 +1225,7 @@ http.createServer(async (req, res) => {
         res.writeHead(200, {
           ...common,
           'content-type': 'text/html; charset=utf-8',
-          'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+          'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
           'x-frame-options': 'SAMEORIGIN',
           'x-noevia-snapshot-state': noviesPlace.state,
         });

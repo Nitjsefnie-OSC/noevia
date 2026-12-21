@@ -27,12 +27,14 @@ use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{local_name, ns, parse_document, Attribute, LocalName, Namespace, QualName};
 use rustix::fs::{fstat, openat, FileType, Mode, OFlags, CWD};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -63,8 +65,12 @@ pub const MAX_CAPTION_BYTES: usize = 240;
 pub const STALE_AFTER_SECS: i64 = 7 * 86_400;
 /// Maximum allowed future skew for `generated_at` in `meta.json` (5 minutes).
 pub const FUTURE_SKEW_SECS: i64 = 5 * 60;
+/// Maximum `<` bytes accepted before HTML5 parsing (prevents O(N^2) nested-tag DoS).
+const MAX_TAG_OPEN_BYTES: usize = 4_000;
+/// Chunk size fed to `html5ever` so capped parses abort immediately.
+const PARSE_CHUNK_BYTES: usize = 4_096;
 /// Maximum DOM nodes allocated while parsing a snapshot.
-const MAX_DOM_NODES: usize = 20_000;
+const MAX_DOM_NODES: usize = 4_000;
 /// Maximum element nesting depth emitted during iterative serialization.
 const MAX_EMIT_DEPTH: usize = 128;
 /// Maximum `title` / `aria-label` character length.
@@ -76,7 +82,7 @@ const MAX_CLASS_TOKEN_LEN: usize = 40;
 /// Maximum `object_count` / `cap` values accepted from `meta.json`.
 const MAX_META_COUNT: u64 = 1_000;
 
-pub const CSP_SNAPSHOT: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+pub const CSP_SNAPSHOT: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 pub const CSP_META: &str = "default-src 'none'; frame-ancestors 'none'";
 pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), interest-cohort=(), usb=(), serial=(), hid=(), bluetooth=()";
 pub const HSTS: &str = "max-age=31536000; includeSubDomains";
@@ -181,17 +187,10 @@ struct RawMeta {
     cap: Option<u64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    mtime_sec: i64,
-    mtime_nsec: u64,
-}
+type SnapshotHash = [u8; 32];
 
 struct CachedSnapshot {
-    stamp: FileStamp,
+    hash: SnapshotHash,
     sanitized_html: Arc<Vec<u8>>,
     valid: bool,
     reason: &'static str,
@@ -219,11 +218,11 @@ fn log_state_change(dir: &Path, state: SnapshotState, reason: &'static str, byte
     );
 }
 
-fn cache_get(dir: &Path, stamp: FileStamp) -> Option<(Arc<Vec<u8>>, bool, &'static str)> {
+fn cache_get(dir: &Path, hash: SnapshotHash) -> Option<(Arc<Vec<u8>>, bool, &'static str)> {
     let map = SNAPSHOT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let guard = map.lock().ok()?;
     let entry = guard.get(dir)?;
-    if entry.stamp == stamp {
+    if entry.hash == hash {
         Some((Arc::clone(&entry.sanitized_html), entry.valid, entry.reason))
     } else {
         None
@@ -232,7 +231,7 @@ fn cache_get(dir: &Path, stamp: FileStamp) -> Option<(Arc<Vec<u8>>, bool, &'stat
 
 fn cache_put(
     dir: &Path,
-    stamp: FileStamp,
+    hash: SnapshotHash,
     html: Arc<Vec<u8>>,
     valid: bool,
     reason: &'static str,
@@ -245,7 +244,7 @@ fn cache_put(
     guard.insert(
         dir.to_path_buf(),
         CachedSnapshot {
-            stamp,
+            hash,
             sanitized_html: html,
             valid,
             reason,
@@ -323,7 +322,11 @@ fn text_response(
     snapshot_state: Option<SnapshotState>,
 ) -> Response<Body> {
     let len = body.len();
-    let payload = if is_head { Body::empty() } else { Body::from(body) };
+    let payload = if is_head {
+        Body::empty()
+    } else {
+        Body::from(body)
+    };
     let mut res = Response::new(payload);
     *res.status_mut() = status;
     let h = res.headers_mut();
@@ -409,28 +412,33 @@ pub async fn serve(app: &Arc<App>, dir: &Path, req: Request<Body>) -> Response<B
     let creds = identity::creds_of(&parts);
     let layer = Arc::clone(&app.identity);
     let now_ms = identity::now_ms();
-    let who = match tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now_ms))
-        .await
-    {
-        Ok(Ok(id)) => id,
-        Ok(Err(rejection)) => {
-            let mut res = rejection.into_response();
-            apply_meta_headers(res.headers_mut());
-            return res;
-        }
-        Err(_) => {
-            let mut res = identity::Rejection::Unavailable.into_response();
-            apply_meta_headers(res.headers_mut());
-            return res;
-        }
-    };
+    let who =
+        match tokio::task::spawn_blocking(move || layer.gate_embedded_blocking(&creds, now_ms))
+            .await
+        {
+            Ok(Ok(id)) => id,
+            Ok(Err(rejection)) => {
+                let mut res = rejection.into_response();
+                apply_meta_headers(res.headers_mut());
+                return res;
+            }
+            Err(_) => {
+                let mut res = identity::Rejection::Unavailable.into_response();
+                apply_meta_headers(res.headers_mut());
+                return res;
+            }
+        };
     if who.user.role != server_auth::Role::Admin
         || !matches!(who.credential, server_auth::Credential::Session { .. })
     {
         return json_error(StatusCode::FORBIDDEN, "owner only", is_head);
     }
     if method != Method::GET && method != Method::HEAD {
-        let mut res = json_error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", is_head);
+        let mut res = json_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method not allowed",
+            is_head,
+        );
         res.headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return res;
@@ -504,9 +512,42 @@ fn now_secs() -> i64 {
 }
 
 enum ReadResult {
-    Ok(Vec<u8>, FileStamp),
+    Ok(Vec<u8>, i64),
     Missing,
     Invalid(&'static str),
+}
+
+fn open_dir_no_symlinks(dir: &Path) -> Result<rustix::fd::OwnedFd, &'static str> {
+    if !dir.is_absolute() {
+        return Err("dir_invalid");
+    }
+    let mut cur = openat(
+        CWD,
+        "/",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| "dir_open_failed")?;
+    for comp in dir.components() {
+        match comp {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir | Component::Prefix(_) => return Err("dir_invalid"),
+            Component::Normal(seg) => {
+                cur = openat(
+                    &cur,
+                    seg,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|err| match err {
+                    rustix::io::Errno::NOENT => "dir_missing",
+                    rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => "dir_symlink",
+                    _ => "dir_open_failed",
+                })?;
+            }
+        }
+    }
+    Ok(cur)
 }
 
 fn read_file_no_follow(dirfd: &rustix::fd::OwnedFd, name: &str, max_bytes: usize) -> ReadResult {
@@ -528,6 +569,9 @@ fn read_file_no_follow(dirfd: &rustix::fd::OwnedFd, name: &str, max_bytes: usize
     if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
         return ReadResult::Invalid("not_regular_file");
     }
+    if st.st_nlink != 1 {
+        return ReadResult::Invalid("hardlink");
+    }
     if st.st_size < 0 || (st.st_size as u64) > (max_bytes as u64) {
         return ReadResult::Invalid("oversize");
     }
@@ -545,14 +589,7 @@ fn read_file_no_follow(dirfd: &rustix::fd::OwnedFd, name: &str, max_bytes: usize
     if buf.len() > max_bytes {
         return ReadResult::Invalid("oversize");
     }
-    let stamp = FileStamp {
-        dev: st.st_dev,
-        ino: st.st_ino,
-        size: buf.len() as u64,
-        mtime_sec: st.st_mtime,
-        mtime_nsec: st.st_mtime_nsec,
-    };
-    ReadResult::Ok(buf, stamp)
+    ReadResult::Ok(buf, st.st_mtime)
 }
 
 struct LoadedView {
@@ -583,37 +620,32 @@ impl LoadedView {
 }
 
 fn load_snapshot_view(dir: &Path, now_sec: i64) -> LoadedView {
-    let dirfd = match openat(
-        CWD,
-        dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
+    let dirfd = match open_dir_no_symlinks(dir) {
         Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return LoadedView::missing("dir_missing"),
-        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => return LoadedView::invalid("dir_symlink"),
-        Err(_) => return LoadedView::invalid("dir_open_failed"),
+        Err("dir_missing") => return LoadedView::missing("dir_missing"),
+        Err(why) => return LoadedView::invalid(why),
     };
 
-    let (snap_bytes, snap_stamp) =
+    let (snap_bytes, snap_mtime_sec) =
         match read_file_no_follow(&dirfd, SNAPSHOT_FILE, MAX_SNAPSHOT_BYTES) {
             ReadResult::Missing => return LoadedView::missing("snapshot_missing"),
             ReadResult::Invalid(why) => return LoadedView::invalid(why),
-            ReadResult::Ok(b, s) => (b, s),
+            ReadResult::Ok(b, m) => (b, m),
         };
     let raw_len = snap_bytes.len();
     if raw_len > SOFT_SNAPSHOT_WARN_BYTES {
         eprintln!("[novies-place] warning: snapshot exceeds soft threshold bytes={raw_len}");
     }
 
-    let (html_bytes, snap_valid, snap_reason) = match cache_get(dir, snap_stamp) {
+    let snap_hash: SnapshotHash = Sha256::digest(&snap_bytes).into();
+    let (html_bytes, snap_valid, snap_reason) = match cache_get(dir, snap_hash) {
         Some(hit) => hit,
         None => {
             let result = match validate_and_sanitize_snapshot(&snap_bytes) {
                 Ok(out) => (Arc::new(out.into_bytes()), true, "ok"),
                 Err(why) => (Arc::new(INVALID_HTML.as_bytes().to_vec()), false, why),
             };
-            cache_put(dir, snap_stamp, Arc::clone(&result.0), result.1, result.2);
+            cache_put(dir, snap_hash, Arc::clone(&result.0), result.1, result.2);
             result
         }
     };
@@ -636,7 +668,7 @@ fn load_snapshot_view(dir: &Path, now_sec: i64) -> LoadedView {
         },
     };
 
-    let ref_epoch = generated_epoch.unwrap_or(snap_stamp.mtime_sec);
+    let ref_epoch = generated_epoch.unwrap_or(snap_mtime_sec);
     let age_seconds = (now_sec - ref_epoch).max(0);
     let (state, reason) = if age_seconds > STALE_AFTER_SECS {
         (SnapshotState::Stale, "stale")
@@ -671,10 +703,17 @@ fn validate_and_sanitize_snapshot(bytes: &[u8]) -> Result<String, &'static str> 
     if text.as_bytes().contains(&0) {
         return Err("nul_byte");
     }
+    if text.as_bytes().iter().filter(|&&b| b == b'<').count() > MAX_TAG_OPEN_BYTES {
+        return Err("too_many_tags");
+    }
     if contains_secret_shape(text) {
         return Err("secret_shape");
     }
-    Ok(sanitize_html(text))
+    let sanitized = sanitize_html(text)?;
+    if contains_secret_shape(&sanitized) {
+        return Err("secret_shape");
+    }
+    Ok(sanitized)
 }
 
 #[allow(clippy::type_complexity)]
@@ -771,17 +810,70 @@ pub fn has_forbidden_caption_char(s: &str) -> bool {
         .any(|ch| (ch as u32) < 0x20 || ch == '\x7f' || is_bidi_or_line_sep(ch))
 }
 
-/// Fail-closed check for common secret/token shapes (including Noevia `nvs_`, Diary `ndb1.`,
-/// GitHub `ghp_`/`github_pat_`, PEM private-key headers, `Bearer `, `sk-` at token boundary,
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle_lower.len())
+        .any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+fn contains_aws_access_key(bytes: &[u8]) -> bool {
+    bytes.windows(20).any(|w| {
+        (w.starts_with(b"AKIA") || w.starts_with(b"ASIA"))
+            && w.get(4..20).is_some_and(|rest| {
+                rest.iter()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            })
+    })
+}
+
+fn is_jwt_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn contains_jwt_shape(bytes: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i + 26 < bytes.len() {
+        if bytes.get(i..i + 3) == Some(b"eyJ") {
+            let mut j = i + 3;
+            while bytes.get(j).is_some_and(|&b| is_jwt_char(b)) {
+                j += 1;
+            }
+            if j >= i + 13 && bytes.get(j) == Some(&b'.') && bytes.get(j + 1..j + 4) == Some(b"eyJ")
+            {
+                let mut k = j + 4;
+                while bytes.get(k).is_some_and(|&b| is_jwt_char(b)) {
+                    k += 1;
+                }
+                if k >= j + 14 && bytes.get(k) == Some(&b'.') {
+                    return true;
+                }
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Fail-closed check for common secret/token shapes (including Noevia `nvs_`/`nva_`, Diary
+/// `ndb1.`, GitHub `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, PEM private-key headers,
+/// `Bearer ` (case-insensitive), `sk-`/`SK-` at token boundary, AWS `AKIA`/`ASIA`, JWTs,
 /// Google `AIza`, Slack `xox*`).
 pub fn contains_secret_shape(s: &str) -> bool {
     const LITERALS: &[&str] = &[
-        "Bearer ",
         "nvs_",
+        "nva_",
         "ndb1.",
         "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
         "github_pat_",
-        "-----BEGIN",
         "AIza",
         "xoxb-",
         "xoxp-",
@@ -793,8 +885,11 @@ pub fn contains_secret_shape(s: &str) -> bool {
         return true;
     }
     let bytes = s.as_bytes();
+    if contains_ascii_ci(bytes, b"bearer ") || contains_ascii_ci(bytes, b"-----begin") {
+        return true;
+    }
     for (i, win) in bytes.windows(3).enumerate() {
-        if win == b"sk-" {
+        if win.eq_ignore_ascii_case(b"sk-") {
             let prev = i.checked_sub(1).and_then(|idx| bytes.get(idx)).copied();
             let boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric());
             if boundary {
@@ -802,7 +897,7 @@ pub fn contains_secret_shape(s: &str) -> bool {
             }
         }
     }
-    false
+    contains_aws_access_key(bytes) || contains_jwt_shape(bytes)
 }
 
 /// Parse an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|[+-]HH:MM)`) into Unix epoch seconds.
@@ -1022,10 +1117,7 @@ fn valid_iso_datetime(s: &str) -> bool {
             if rest.len() == 4 {
                 rest.iter().all(|c| c.is_ascii_digit())
             } else if let [a, c, b':', d, e] = rest {
-                a.is_ascii_digit()
-                    && c.is_ascii_digit()
-                    && d.is_ascii_digit()
-                    && e.is_ascii_digit()
+                a.is_ascii_digit() && c.is_ascii_digit() && d.is_ascii_digit() && e.is_ascii_digit()
             } else {
                 false
             }
@@ -1043,6 +1135,7 @@ fn escape_html_text(s: &str, out: &mut String) {
             continue;
         }
         match ch {
+            '\r' => out.push('\n'),
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -1111,7 +1204,8 @@ fn sanitize_style_block(raw: &str) -> Option<String> {
     {
         return None;
     }
-    let stripped = strip_css_comments(raw)?;
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let stripped = strip_css_comments(&normalized)?;
     if stripped.len() > MAX_STYLE_BYTES {
         return None;
     }
@@ -1120,17 +1214,16 @@ fn sanitize_style_block(raw: &str) -> Option<String> {
     }
     // Check both lowered text and whitespace-collapsed lowered text to stop `url (` or `@ import`.
     let lower = stripped.to_ascii_lowercase();
-    let compact: String = lower
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .collect();
+    let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     const FORBIDDEN_CSS: &[&str] = &[
         "@import",
         "@font-face",
         "@namespace",
         "@charset",
         "url(",
+        "image(",
         "image-set(",
+        "src(",
         "cross-fade(",
         "expression(",
         "behavior:",
@@ -1138,6 +1231,8 @@ fn sanitize_style_block(raw: &str) -> Option<String> {
         "javascript:",
         "vbscript:",
         "data:",
+        "http://",
+        "https://",
     ];
     if FORBIDDEN_CSS
         .iter()
@@ -1204,17 +1299,17 @@ impl ElemName for OwnedElemName {
 
 struct SanitizerSink {
     nodes: RefCell<Vec<ArenaNode>>,
-    capped: Cell<bool>,
+    capped: Rc<Cell<bool>>,
 }
 
 impl SanitizerSink {
-    fn new() -> Self {
+    fn new(capped: Rc<Cell<bool>>) -> Self {
         Self {
             nodes: RefCell::new(vec![
                 ArenaNode::new(NodeKind::Document),
                 ArenaNode::new(NodeKind::Other),
             ]),
-            capped: Cell::new(false),
+            capped,
         }
     }
 
@@ -1234,7 +1329,11 @@ impl SanitizerSink {
             return;
         }
         let (parent, prev, next) = match nodes.get_mut(node_id) {
-            Some(n) => (n.parent.take(), n.prev_sibling.take(), n.next_sibling.take()),
+            Some(n) => (
+                n.parent.take(),
+                n.prev_sibling.take(),
+                n.next_sibling.take(),
+            ),
             None => return,
         };
         if let Some(p_id) = prev {
@@ -1600,7 +1699,9 @@ fn collect_plain_text(nodes: &[ArenaNode], root: usize, max_bytes: usize) -> Str
                     while end > 0 && !t.is_char_boundary(end) {
                         end -= 1;
                     }
-                    if let Some(slice) = t.get(..end) { out.push_str(slice); }
+                    if let Some(slice) = t.get(..end) {
+                        out.push_str(slice);
+                    }
                 }
             }
             NodeKind::Element { .. } => {
@@ -1624,15 +1725,45 @@ fn collect_plain_text(nodes: &[ArenaNode], root: usize, max_bytes: usize) -> Str
 ///   `@namespace`, `@charset`, `url(`, `expression(`, `behavior:`, `-moz-binding`, `data:`,
 ///   `javascript:`, `vbscript:`, `\`, `<`, or `-->`, capped at 16 KiB total.
 /// - Forced `<!doctype html><html lang="..."><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">...</head><body>...</body></html>`.
-pub fn sanitize_html(input: &str) -> String {
+pub fn sanitize_html(input: &str) -> Result<String, &'static str> {
     let cleaned_input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    let sink = SanitizerSink::new();
-    let parser = parse_document(sink, Default::default());
-    let nodes = parser.one(cleaned_input);
+    if cleaned_input
+        .as_bytes()
+        .iter()
+        .filter(|&&b| b == b'<')
+        .count()
+        > MAX_TAG_OPEN_BYTES
+    {
+        return Err("too_many_tags");
+    }
+    let capped = Rc::new(Cell::new(false));
+    let sink = SanitizerSink::new(Rc::clone(&capped));
+    let mut parser = parse_document(sink, Default::default());
+    let mut offset = 0usize;
+    while offset < cleaned_input.len() {
+        let mut end = offset
+            .saturating_add(PARSE_CHUNK_BYTES)
+            .min(cleaned_input.len());
+        while end > offset && !cleaned_input.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(chunk) = cleaned_input.get(offset..end) {
+            parser.process(StrTendril::from_slice(chunk));
+        }
+        if capped.get() {
+            return Err("too_complex");
+        }
+        offset = end;
+    }
+    let nodes = parser.finish();
+    if capped.get() {
+        return Err("too_complex");
+    }
 
     let mut html_lang = "en".to_owned();
     let mut title_text: Option<String> = None;
-    let mut styles = String::new();
+    let mut style_blocks: Vec<String> = Vec::new();
+    let mut total_style_bytes: usize = 0;
     let mut body_out = String::new();
 
     // Find <html>, <head>, and <body>.
@@ -1693,11 +1824,9 @@ pub fn sanitize_html(input: &str) -> String {
                 "style" => {
                     let raw = collect_plain_text(&nodes, cid, MAX_STYLE_BYTES + 1);
                     if let Some(safe_css) = sanitize_style_block(&raw) {
-                        if styles.len().saturating_add(safe_css.len()) < MAX_STYLE_BYTES {
-                            if !styles.is_empty() {
-                                styles.push('\n');
-                            }
-                            styles.push_str(&safe_css);
+                        if total_style_bytes.saturating_add(safe_css.len()) < MAX_STYLE_BYTES {
+                            total_style_bytes = total_style_bytes.saturating_add(safe_css.len());
+                            style_blocks.push(safe_css);
                         }
                     }
                 }
@@ -1741,12 +1870,12 @@ pub fn sanitize_html(input: &str) -> String {
                             // Allow safe <style> in body as well (collected into <head>).
                             let raw = collect_plain_text(&nodes, id, MAX_STYLE_BYTES + 1);
                             if let Some(safe_css) = sanitize_style_block(&raw) {
-                                if styles.len().saturating_add(safe_css.len()) < MAX_STYLE_BYTES
+                                if total_style_bytes.saturating_add(safe_css.len())
+                                    < MAX_STYLE_BYTES
                                 {
-                                    if !styles.is_empty() {
-                                        styles.push('\n');
-                                    }
-                                    styles.push_str(&safe_css);
+                                    total_style_bytes =
+                                        total_style_bytes.saturating_add(safe_css.len());
+                                    style_blocks.push(safe_css);
                                 }
                             }
                             continue;
@@ -1806,7 +1935,7 @@ pub fn sanitize_html(input: &str) -> String {
         }
     }
 
-    let mut out = String::with_capacity(256 + styles.len() + body_out.len());
+    let mut out = String::with_capacity(256 + total_style_bytes + body_out.len());
     out.push_str("<!doctype html><html lang=\"");
     escape_html_attr(&html_lang, &mut out);
     out.push_str(
@@ -1815,19 +1944,24 @@ pub fn sanitize_html(input: &str) -> String {
     let title = title_text.as_deref().unwrap_or("Novie's Place");
     escape_html_attr(title, &mut out);
     out.push_str("</title>");
-    if !styles.is_empty() {
+    for block in &style_blocks {
         out.push_str("<style>");
-        out.push_str(&styles);
+        out.push_str(block);
         out.push_str("</style>");
     }
     out.push_str("</head><body>");
     out.push_str(&body_out);
     out.push_str("</body></html>");
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 mod tests {
     use super::*;
 
@@ -2049,10 +2183,10 @@ mod tests {
 
         assert!(payloads.len() >= 108, "expected >= 108 hostile payloads");
         for (label, html) in payloads.drain(..) {
-            let out = sanitize_html(&html);
+            let out = sanitize_html(&html).unwrap();
             assert_clean_output(&out, label);
             // Check idempotence: sanitizing twice yields identical output.
-            let out2 = sanitize_html(&out);
+            let out2 = sanitize_html(&out).unwrap();
             assert_eq!(out, out2, "payload [{label}] sanitizer not idempotent");
         }
     }
@@ -2081,7 +2215,7 @@ mod tests {
   </main>
 </body>
 </html>"#;
-        let out = sanitize_html(html);
+        let out = sanitize_html(html).unwrap();
         assert!(out.contains("<html lang=\"en-GB\">"));
         assert!(out.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
         assert!(out.contains("class=\"shore\""));
@@ -2091,7 +2225,7 @@ mod tests {
         assert!(out.contains("datetime=\"2026-12-21T12:00:00Z\""));
         assert!(out.contains("border-radius: 12px"));
         assert!(out.contains("@media (max-width: 600px)"));
-        assert_eq!(out, sanitize_html(&out));
+        assert_eq!(out, sanitize_html(&out).unwrap());
     }
 
     #[test]
@@ -2253,11 +2387,7 @@ mod tests {
         let fifo_dir = tmp.path().join("fifo-dir");
         std::fs::create_dir(&fifo_dir).unwrap();
         let fifo_path = fifo_dir.join("snapshot.html");
-        nix::unistd::mkfifo(
-            &fifo_path,
-            nix::sys::stat::Mode::from_bits_truncate(0o600),
-        )
-        .unwrap();
+        nix::unistd::mkfifo(&fifo_path, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
         let v = load_snapshot_view(&fifo_dir, now);
         assert_eq!(v.meta.state, SnapshotState::Invalid);
         assert_eq!(v.reason, "not_regular_file");
@@ -2274,5 +2404,174 @@ mod tests {
         assert!(path_has_forbidden_bytes("/app/novies-place/\0"));
         assert!(!path_has_forbidden_bytes("/app/novies-place/"));
         assert!(!path_has_forbidden_bytes("/app/novies-place/meta"));
+    }
+
+    #[test]
+    fn h1_tag_flood_rejected_under_100ms_and_chunk_abort() {
+        let mut flood = String::with_capacity(1_000_000);
+        flood.push_str("<!doctype html>");
+        for _ in 0..199_990 {
+            flood.push_str("<div>");
+        }
+        let start = std::time::Instant::now();
+        let res = validate_and_sanitize_snapshot(flood.as_bytes());
+        let elapsed = start.elapsed();
+        assert_eq!(res, Err("too_many_tags"));
+        assert!(
+            elapsed.as_millis() < 100,
+            "1 MB tag flood took {}ms (expected < 100ms)",
+            elapsed.as_millis()
+        );
+
+        // Within `<` cap (4000) but > MAX_DOM_NODES (4000) via interleaved text nodes.
+        let mut dom_flood = String::from("<!doctype html>");
+        for _ in 0..1_350 {
+            dom_flood.push_str("<div>a<!--x-->");
+        }
+        assert_eq!(sanitize_html(&dom_flood), Err("too_complex"));
+    }
+
+    #[test]
+    fn m1_split_style_cr_idempotence_and_css_image_src_blocked() {
+        let cases = [
+            "<style>@</style><style>import \"https://evil.test/x.css\";</style>",
+            "<style>body{background:url</style><style>(https://evil.test/x.png)}</style>",
+            "<style>body{background:image('https://evil.test/a.png');}</style>",
+            "<style>body{background:src('https://evil.test/a.png');}</style>",
+            "<style>body{--u:\"https://evil.test/b\";}</style>",
+            "<p>a&#13;b</p>",
+            "<style>p{color:red}&#13;div{color:blue}</style>",
+        ];
+        for raw in cases {
+            let once = sanitize_html(raw).unwrap();
+            let twice = sanitize_html(&once).unwrap();
+            assert_eq!(once, twice, "idempotence failed for {raw:?}");
+            assert!(
+                !once.to_ascii_lowercase().contains("evil.test"),
+                "leaked evil.test for {raw:?}: {once}"
+            );
+            assert!(!once.contains('\r'), "raw CR remained for {raw:?}");
+        }
+    }
+
+    #[test]
+    fn m2_entity_encoded_secrets_and_expanded_patterns_rejected() {
+        // Entity-encoded secret caught on post-decode scan (also kills M26).
+        assert_eq!(
+            validate_and_sanitize_snapshot(b"<!doctype html><p>n&#118;s_secret123</p>"),
+            Err("secret_shape")
+        );
+        assert_eq!(
+            validate_and_sanitize_snapshot(b"<!doctype html><p>nvs_raw123</p>"),
+            Err("secret_shape")
+        );
+        let aws_key = ["AKIA", "0123456789ABCDEF"].concat();
+        let aws_temp = ["ASIA", "FEDCBA9876543210"].concat();
+        let jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "sig"].join(".");
+        for secret in [
+            "nva_device123",
+            "gho_123456",
+            "ghu_123456",
+            "ghs_123456",
+            "ghr_123456",
+            "bearer lower123",
+            "BEARER upper123",
+            "-----begin private key-----",
+            "SK-UPPER123",
+            aws_key.as_str(),
+            aws_temp.as_str(),
+            jwt.as_str(),
+        ] {
+            assert!(
+                contains_secret_shape(secret),
+                "missed secret shape {secret:?}"
+            );
+            let html = format!("<!doctype html><p>{secret}</p>");
+            assert_eq!(
+                validate_and_sanitize_snapshot(html.as_bytes()),
+                Err("secret_shape"),
+                "snapshot did not reject {secret:?}"
+            );
+        }
+        assert!(!contains_secret_shape("task-list mask-image desk-lamp"));
+        assert!(!contains_secret_shape("ASK-ME-ANYTHING"));
+    }
+
+    #[test]
+    fn m3_cache_uses_sha256_not_inode_size_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("snap");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("snapshot.html");
+        let now = now_secs();
+        let html_a = "<!doctype html><html><body><p>Alpha</p></body></html>";
+        let html_b = "<!doctype html><html><body><p>Bravo</p></body></html>";
+        assert_eq!(html_a.len(), html_b.len());
+
+        std::fs::write(&path, html_a).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let v1 = load_snapshot_view(&dir, now);
+        assert!(std::str::from_utf8(&v1.html_bytes)
+            .unwrap()
+            .contains("Alpha"));
+
+        // Overwrite in place (same inode, same size, restore identical mtime).
+        {
+            use std::io::{Seek, Write};
+            let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.seek(std::io::SeekFrom::Start(0)).unwrap();
+            f.write_all(html_b.as_bytes()).unwrap();
+            f.set_modified(mtime).unwrap();
+        }
+        let v2 = load_snapshot_view(&dir, now);
+        let body2 = std::str::from_utf8(&v2.html_bytes).unwrap();
+        assert!(
+            body2.contains("Bravo") && !body2.contains("Alpha"),
+            "stale cache returned: {body2}"
+        );
+    }
+
+    #[test]
+    fn l1_ancestor_symlink_and_l2_hardlink_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real_parent = tmp.path().join("real_parent");
+        let snap_dir = real_parent.join("snap");
+        std::fs::create_dir_all(&snap_dir).unwrap();
+        let html = "<!doctype html><html><body><p>Safe</p></body></html>";
+        let snap_path = snap_dir.join("snapshot.html");
+        std::fs::write(&snap_path, html).unwrap();
+        let now = now_secs();
+
+        // L1: symlinked ancestor directory.
+        let anc_link = tmp.path().join("anc_link");
+        std::os::unix::fs::symlink(&real_parent, &anc_link).unwrap();
+        let v = load_snapshot_view(&anc_link.join("snap"), now);
+        assert_eq!(v.meta.state, SnapshotState::Invalid);
+        assert_eq!(v.reason, "dir_symlink");
+
+        // L2: hardlinked snapshot.html (st_nlink > 1).
+        let extra_link = tmp.path().join("extra_link.html");
+        std::fs::hard_link(&snap_path, &extra_link).unwrap();
+        let v = load_snapshot_view(&snap_dir, now);
+        assert_eq!(v.meta.state, SnapshotState::Invalid);
+        assert_eq!(v.reason, "hardlink");
+    }
+
+    #[test]
+    fn l7_owns_strict_prefix_and_unclosed_css_comment_dropped() {
+        // Kills M05_owns_loose_prefix.
+        assert!(owns("/app/novies-place"));
+        assert!(owns("/app/novies-place/"));
+        assert!(owns("/app/novies-place/meta"));
+        assert!(!owns("/app/novies-place2"));
+        assert!(!owns("/app/novies-place-other/"));
+
+        // Kills M41_css_skip_unclosed_comment.
+        let out = sanitize_html("<style>p{color:red} /* unclosed</style><p>ok</p>").unwrap();
+        assert!(
+            !out.contains("<style"),
+            "unclosed CSS comment style block was not dropped: {out}"
+        );
+        assert!(out.contains("<p>ok</p>"));
     }
 }

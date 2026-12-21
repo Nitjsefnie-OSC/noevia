@@ -709,7 +709,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.hermesApp.tokens": "App-tokener",
   "account.hermesApp.create": "Lag app-token",
   "account.hermesApp.validity": "Gjelder i {days} dager. Kan trekkes tilbake her når som helst.",
-  "account.serviceTokens.diaryLock.title": "Diary-read lock (24 hours)",
-  "account.serviceTokens.diaryLock.body": "Reading your Diary places a 24-hour lock on your account's server traffic: all nvs_* service tokens and cloud or external requests through the server are refused until you clear the lock after 24 hours.",
-  "account.serviceTokens.diaryLock.followup": "A per-token fix is queued so unrelated tokens will not be paused.",
+  "account.serviceTokens.diaryLock.title": "Lesesperre for Dagbok (24 timer)",
+  "account.serviceTokens.diaryLock.body": "Å lese Dagboken setter en 24-timers sperre på kontoens servertrafikk: alle nvs_*-tjenestetokens og sky- eller eksterne forespørsler gjennom serveren avvises til du fjerner sperren etter 24 timer.",
+  "account.serviceTokens.diaryLock.followup": "En løsning per token er planlagt slik at urelaterte tokens ikke blir satt på pause.",
 };
