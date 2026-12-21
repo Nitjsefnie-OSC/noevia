@@ -1,5 +1,9 @@
 # n8n inside Noevia (`/app/n8n/`)
 
+> **Status on the production server:** Retired as of 2026-12-21 (owner decision: keep rollback clean and retain backups/volumes).
+> The optional `compose.n8n.yaml` overlay and standalone `integrations/n8n/n8n-nodes-noevia/` package remain in this repo for opt-in or external n8n use.
+> With `NOEVIA_WORKSPACE_N8N_UPSTREAM` unset, `/app/n8n/` returns `404` and the workspace switcher hides n8n.
+
 n8n is a self-hosted workflow tool. Here it runs as an optional, owner-only workspace inside Noevia: it
 shares the Noevia sign-in, lives on the same origin under `/app/n8n/`, and has no other way in.
 

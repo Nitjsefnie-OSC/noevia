@@ -1340,7 +1340,10 @@ fi
 
 check_secret_file "offsite_backup_key" "$backup_key_src" 0
 check_secret_file "hermes_dashboard_token" "$hermes_tok_src" 0
-check_secret_file "n8n_owner_login" "$n8n_login_src" 0
+# n8n may be retired and /run/n8n/owner-login.json unmounted; only verify when mounted in compose.
+if [ -n "$n8n_login_src" ]; then
+  check_secret_file "n8n_owner_login" "$n8n_login_src" 0
+fi
 check_secret_file "project_store_token" "$project_store_tok_src" 0
 check_secret_file "tick_executor_token" "$tick_tok_src" 0
 if [ "$worktree_helper_configured" = 1 ] || has_service "code-worktree-helper"; then
