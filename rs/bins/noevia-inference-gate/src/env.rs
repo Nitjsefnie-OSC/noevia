@@ -282,6 +282,21 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     )?;
     let user_queued_tool_grace_secs =
         bounded_u64("INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS", 3, 0, 60)?;
+    let lane_slot_affinity = parse_bool_env("INFERENCE_GATE_LANE_SLOT_AFFINITY", false)?;
+    let lane_slot_map = if lane_slot_affinity {
+        let map = match read("INFERENCE_GATE_LANE_SLOT_MAP") {
+            None => crate::prefill_policy::LaneSlotMap::default_map(),
+            Some(raw) => crate::prefill_policy::LaneSlotMap::parse(&raw, slots)?,
+        };
+        if reserve_user_slot {
+            map.validate_no_reserved_collision()?;
+        }
+        map
+    } else {
+        crate::prefill_policy::LaneSlotMap::default_map()
+    };
+    let log_cache_stats = parse_bool_env("INFERENCE_GATE_LOG_CACHE_STATS", false)?;
+    let emit_no_persist = parse_bool_env("INFERENCE_GATE_EMIT_NO_PERSIST", false)?;
     Ok(GateConfig {
         listen,
         upstream,
@@ -318,6 +333,10 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         user_queued_decode_budget_secs,
         user_queued_decode_budget_tokens,
         user_queued_tool_grace_secs,
+        lane_slot_affinity,
+        lane_slot_map,
+        log_cache_stats,
+        emit_no_persist,
         policy,
         ..GateConfig::defaults(listen, String::new())
     })
@@ -888,6 +907,78 @@ mod tests {
         ] {
             let err = from_env(env(&[base, (k, bad)])).unwrap_err();
             assert!(err.contains(k), "{k}={bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn prefill_policy_env_flags_default_off_and_validate() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let d = from_env(env(&[base])).unwrap();
+        assert!(!d.lane_slot_affinity);
+        assert!(!d.log_cache_stats);
+        assert!(!d.emit_no_persist);
+        assert_eq!(
+            d.lane_slot_map
+                .effective_slot(crate::prefill_policy::AffinityLane::User),
+            Some(0)
+        );
+        assert_eq!(
+            d.lane_slot_map
+                .effective_slot(crate::prefill_policy::AffinityLane::HermesAgent),
+            Some(1)
+        );
+
+        let c = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "1"),
+            ("INFERENCE_GATE_RESERVE_USER_SLOT", "1"),
+            (
+                "INFERENCE_GATE_LANE_SLOT_MAP",
+                "user=0,hermes-agent=1,future-lane=2",
+            ),
+            ("INFERENCE_GATE_LOG_CACHE_STATS", "1"),
+            ("INFERENCE_GATE_EMIT_NO_PERSIST", "1"),
+        ]))
+        .unwrap();
+        assert!(c.lane_slot_affinity);
+        assert!(c.log_cache_stats);
+        assert!(c.emit_no_persist);
+        assert_eq!(c.lane_slot_map.len(), 2);
+
+        // Collision with reserved user slot must fail startup.
+        let err = from_env(env(&[
+            base,
+            ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "1"),
+            ("INFERENCE_GATE_RESERVE_USER_SLOT", "1"),
+            ("INFERENCE_GATE_LANE_SLOT_MAP", "user=0,agent=0"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("reserved slot"), "{err}");
+
+        // When affinity is OFF, INFERENCE_GATE_LANE_SLOT_MAP is not parsed eagerly.
+        let off = from_env(env(&[base, ("INFERENCE_GATE_LANE_SLOT_MAP", "not-valid")])).unwrap();
+        assert!(!off.lane_slot_affinity);
+
+        // Out-of-range slot (with affinity ON) and bad booleans must fail startup.
+        for (k, bad) in [
+            ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "maybe"),
+            ("INFERENCE_GATE_LOG_CACHE_STATS", "2"),
+            ("INFERENCE_GATE_EMIT_NO_PERSIST", "nope"),
+        ] {
+            let err = from_env(env(&[base, (k, bad)])).unwrap_err();
+            assert!(err.contains(k), "{k}={bad}: {err}");
+        }
+        for bad in ["user=64", "user=-1", "unknown=99"] {
+            let err = from_env(env(&[
+                base,
+                ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "1"),
+                ("INFERENCE_GATE_LANE_SLOT_MAP", bad),
+            ]))
+            .unwrap_err();
+            assert!(
+                err.contains("INFERENCE_GATE_LANE_SLOT_MAP"),
+                "map={bad}: {err}"
+            );
         }
     }
 }

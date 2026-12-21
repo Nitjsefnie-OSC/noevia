@@ -62,6 +62,7 @@ pub mod env;
 mod forward;
 pub mod identity;
 mod leases;
+pub mod prefill_policy;
 mod queue;
 mod respond;
 
@@ -198,6 +199,17 @@ pub struct GateConfig {
     /// default `true`). When `false`, injects `chat_template_kwargs.preserve_reasoning = false`
     /// per-request only for `Lane::HermesAgent` on templates supporting `supports_preserve_reasoning`.
     pub hermes_preserve_reasoning: bool,
+    /// Opt-in lane-to-slot affinity (`INFERENCE_GATE_LANE_SLOT_AFFINITY`, default `false`).
+    pub lane_slot_affinity: bool,
+    /// Optional validated `<lane>=<slot>` map (`INFERENCE_GATE_LANE_SLOT_MAP`). When empty and
+    /// `lane_slot_affinity` is true without explicit env var, defaults to `user=0,hermes-agent=1`.
+    pub lane_slot_map: prefill_policy::LaneSlotMap,
+    /// Opt-in numeric-only cache-stat fields on `gate.done` (`INFERENCE_GATE_LOG_CACHE_STATS`,
+    /// default `false`).
+    pub log_cache_stats: bool,
+    /// Opt-in fail-closed `X-Noevia-No-Persist: 1` emission upstream
+    /// (`INFERENCE_GATE_EMIT_NO_PERSIST`, default `false`).
+    pub emit_no_persist: bool,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -261,6 +273,10 @@ impl GateConfig {
             user_queued_decode_budget_secs: 0,
             user_queued_decode_budget_tokens: 128,
             user_queued_tool_grace_secs: 3,
+            lane_slot_affinity: false,
+            lane_slot_map: prefill_policy::LaneSlotMap::default_map(),
+            log_cache_stats: false,
+            emit_no_persist: false,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
@@ -332,6 +348,13 @@ struct Inner {
     caps_epoch: u64,
     /// Canonical model ids with a background `/props` refresh currently in flight.
     props_refreshing: HashSet<String>,
+    /// Active gate-assigned slot reservations per canonical model id (`slot -> refcount`).
+    slot_busy: HashMap<String, BTreeMap<usize, usize>>,
+    /// Per-model generation incremented whenever `slot_busy[canon]` is cleared on unload/reload,
+    /// preventing stale RAII `SlotLease` drops from decrementing post-reload reservations.
+    slot_busy_gen: HashMap<String, u64>,
+    /// Global generation incremented when all `slot_busy` state is cleared.
+    slot_busy_global_gen: u64,
 }
 
 /// Upper bound on parsed `total_slots` from `/props` (matches `INFERENCE_GATE_SLOTS` max).
@@ -461,6 +484,9 @@ impl Gate {
                 props_neg_until: HashMap::new(),
                 caps_epoch: 0,
                 props_refreshing: HashSet::new(),
+                slot_busy: HashMap::new(),
+                slot_busy_gen: HashMap::new(),
+                slot_busy_global_gen: 0,
             }),
             cfg,
             start: Instant::now(),
@@ -631,6 +657,94 @@ impl Gate {
         self.user_waiting_tx.subscribe()
     }
 
+    /// Atomically chooses and reserves a slot for `lane` on canonical `model`, respecting
+    /// `INFERENCE_GATE_RESERVE_USER_SLOT` and current `slot_busy` state.
+    ///
+    /// Always returns an RAII [`SlotLease`] whenever `decision.assigned` is `Some(slot)` so the
+    /// reservation is released on every path (including `Arrival::Pass`, errors, early returns,
+    /// retries, future cancellation, and streaming body drop).
+    pub(crate) fn reserve_slot(
+        self: &Arc<Self>,
+        canon: &str,
+        lane: prefill_policy::AffinityLane,
+    ) -> (prefill_policy::SlotDecision, Option<SlotLease>) {
+        let mut inner = self.lock();
+        let total_slots = inner
+            .model_caps
+            .get(canon)
+            .and_then(|c| c.props_total_slots)
+            .map(|observed| {
+                if self.cfg.policy.slots > 0 {
+                    observed.min(self.cfg.policy.slots)
+                } else {
+                    observed
+                }
+            });
+        let busy = inner.slot_busy.get(canon).cloned().unwrap_or_default();
+        let decision = prefill_policy::choose_slot(
+            self.cfg.lane_slot_affinity,
+            &self.cfg.lane_slot_map,
+            self.cfg.policy.reserve_user_slot,
+            total_slots,
+            lane,
+            &busy,
+        );
+        let lease = decision.assigned.map(|slot| {
+            *inner
+                .slot_busy
+                .entry(canon.to_owned())
+                .or_default()
+                .entry(slot)
+                .or_insert(0) += 1;
+            let model_gen = *inner.slot_busy_gen.get(canon).unwrap_or(&0);
+            let global_gen = inner.slot_busy_global_gen;
+            SlotLease {
+                gate: Arc::clone(self),
+                model: canon.to_owned(),
+                slot,
+                model_gen,
+                global_gen,
+            }
+        });
+        (decision, lease)
+    }
+
+    /// Current active reservation count for `(canon, slot)` (used by tests).
+    #[cfg(test)]
+    pub(crate) fn slot_busy_count(&self, canon: &str, slot: usize) -> usize {
+        self.lock()
+            .slot_busy
+            .get(canon)
+            .and_then(|m| m.get(&slot).copied())
+            .unwrap_or(0)
+    }
+
+    /// Clears `slot_busy` entries for `canon` and advances its generation.
+    fn clear_slot_busy_locked(inner: &mut Inner, canon: &str) {
+        inner.slot_busy.remove(canon);
+        let gen = inner.slot_busy_gen.entry(canon.to_owned()).or_insert(0);
+        *gen = gen.wrapping_add(1);
+    }
+
+    /// Clears all `slot_busy` entries and advances the global generation.
+    fn clear_all_slot_busy_locked(inner: &mut Inner) {
+        inner.slot_busy.clear();
+        inner.slot_busy_global_gen = inner.slot_busy_global_gen.wrapping_add(1);
+    }
+
+    /// Adds `x-noevia-no-persist: 1` to internal gate-to-router control requests when
+    /// `INFERENCE_GATE_EMIT_NO_PERSIST=1` (no-op when OFF).
+    fn maybe_with_no_persist(
+        &self,
+        builder: axum::http::request::Builder,
+    ) -> axum::http::request::Builder {
+        if self.cfg.emit_no_persist {
+            builder.header(prefill_policy::NO_PERSIST_HEADER, "1")
+        } else {
+            builder
+        }
+    }
+
     fn count_refusal(self: &Arc<Self>, refusal: Refusal) {
         let mut inner = self.lock();
         *inner.gate_refusals.entry(refusal.code()).or_insert(0) += 1;
@@ -649,10 +763,13 @@ impl Gate {
     async fn post_unload(&self, model: &str) -> UnloadOutcome {
         let body = serde_json::json!({ "model": model }).to_string();
         let uri = format!("{}/models/unload", self.cfg.upstream);
-        let request = axum::http::Request::builder()
-            .method(Method::POST)
-            .uri(uri)
-            .header("content-type", "application/json")
+        let request = self
+            .maybe_with_no_persist(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header("content-type", "application/json"),
+            )
             .body(Body::from(body));
         let Ok(request) = request else {
             return UnloadOutcome::Failed;
@@ -789,6 +906,7 @@ impl Gate {
             }
             inner.props_neg_until.remove(&id);
             inner.sched.clear_model_total_slots(&id);
+            Self::clear_slot_busy_locked(inner, &id);
         }
     }
 
@@ -799,6 +917,7 @@ impl Gate {
         inner.model_caps.remove(canon);
         inner.props_neg_until.remove(canon);
         inner.sched.clear_model_total_slots(canon);
+        Self::clear_slot_busy_locked(&mut inner, canon);
     }
 
     pub(crate) fn clear_model_caps(&self) {
@@ -808,6 +927,7 @@ impl Gate {
         inner.model_caps.clear();
         inner.props_neg_until.clear();
         inner.sched.clear_all_model_total_slots();
+        Self::clear_all_slot_busy_locked(&mut inner);
     }
 
     /// Probe `GET /props?model=<canon>&autoload=false` if `/props` runtime caps have not yet been
@@ -841,9 +961,8 @@ impl Gate {
         let encoded = encode_query_component(&canon);
         let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
         let probe = async {
-            let req = axum::http::Request::builder()
-                .method(Method::GET)
-                .uri(uri)
+            let req = self
+                .maybe_with_no_persist(axum::http::Request::builder().method(Method::GET).uri(uri))
                 .body(Body::empty())
                 .ok()?;
             let resp = self.client.request(req).await.ok()?;
@@ -907,9 +1026,12 @@ impl Gate {
         let encoded = encode_query_component(&canon);
         let uri = format!("{}/props?model={encoded}&autoload=false", self.cfg.upstream);
         let probe = async {
-            let req = axum::http::Request::builder()
-                .method(axum::http::Method::GET)
-                .uri(uri)
+            let req = self
+                .maybe_with_no_persist(
+                    axum::http::Request::builder()
+                        .method(axum::http::Method::GET)
+                        .uri(uri),
+                )
                 .body(Body::empty())
                 .ok()?;
             let resp = self.client.request(req).await.ok()?;
@@ -962,10 +1084,13 @@ impl Gate {
     /// not be asked or did not answer as expected.
     async fn lookup_states(self: &Arc<Self>, ids: &[String]) -> Option<Vec<SessionState>> {
         let body = serde_json::json!({ "conversation_ids": ids }).to_string();
-        let request = axum::http::Request::builder()
-            .method(Method::POST)
-            .uri(format!("{}/v1/streams/lookup", self.cfg.upstream))
-            .header("content-type", "application/json")
+        let request = self
+            .maybe_with_no_persist(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("{}/v1/streams/lookup", self.cfg.upstream))
+                    .header("content-type", "application/json"),
+            )
             .body(Body::from(body));
         let Ok(request) = request else {
             return None;
@@ -1103,9 +1228,8 @@ impl Gate {
         // was asked for.
         let ticket = self.lock().sched.listing_requested();
         let uri = format!("{}/models", self.cfg.upstream);
-        let request = axum::http::Request::builder()
-            .method(Method::GET)
-            .uri(uri)
+        let request = self
+            .maybe_with_no_persist(axum::http::Request::builder().method(Method::GET).uri(uri))
             .body(Body::empty());
         let read = match request {
             Ok(request) => {
@@ -1148,7 +1272,7 @@ impl Gate {
                     self.invalidate_non_loaded_caps_locked(inner, &listing);
                 }
                 inner.sched.observe_at(ticket, listing);
-                if applied && self.cfg.policy.reserve_user_slot {
+                if applied && (self.cfg.policy.reserve_user_slot || self.cfg.lane_slot_affinity) {
                     if let Some(holder) = inner.sched.strictly_loaded_holder().map(str::to_owned) {
                         let observed = inner
                             .model_caps
@@ -1356,6 +1480,14 @@ pub(crate) struct InflightGuard {
     resume_of: Option<String>,
     /// Whether this request is a chat/completion path eligible for user-queued decode budgeting.
     allow_decode_budget: bool,
+    /// Authenticated/effective lane label for cache-stat logging.
+    affinity_lane: prefill_policy::AffinityLane,
+    /// Gate-reserved RAII slot lease released automatically on drop.
+    reserved_slot: Option<SlotLease>,
+    /// Requested `id_slot` sent upstream (for `INFERENCE_GATE_LOG_CACHE_STATS`).
+    slot_requested: Option<usize>,
+    /// Numeric-only prompt-cache stats parsed from the upstream response.
+    cache_stats: prefill_policy::CacheStats,
     finish: FinishKind,
 }
 
@@ -1372,6 +1504,10 @@ impl InflightGuard {
             session: None,
             resume_of: None,
             allow_decode_budget: false,
+            affinity_lane: prefill_policy::AffinityLane::Background,
+            reserved_slot: None,
+            slot_requested: None,
+            cache_stats: prefill_policy::CacheStats::default(),
             finish: FinishKind::ClientGone,
         }
     }
@@ -1430,6 +1566,31 @@ impl InflightGuard {
         self
     }
 
+    /// Sets the effective affinity lane label for cache-stat logging.
+    pub(crate) fn set_affinity_lane(&mut self, lane: prefill_policy::AffinityLane) {
+        self.affinity_lane = lane;
+    }
+
+    /// Attaches an RAII [`SlotLease`] so `Drop` releases it back to `Inner::slot_busy`.
+    pub(crate) fn set_slot_lease(&mut self, lease: SlotLease) {
+        self.reserved_slot = Some(lease);
+    }
+
+    /// Stores the `id_slot` requested upstream (for `INFERENCE_GATE_LOG_CACHE_STATS`).
+    pub(crate) fn set_slot_requested(&mut self, slot: Option<usize>) {
+        self.slot_requested = slot;
+    }
+
+    /// Stores numeric-only cache statistics parsed from the upstream response.
+    pub(crate) fn set_cache_stats(&mut self, stats: prefill_policy::CacheStats) {
+        self.cache_stats = stats;
+    }
+
+    /// Whether `INFERENCE_GATE_LOG_CACHE_STATS` is active for this gate.
+    pub(crate) fn log_cache_stats(&self) -> bool {
+        self.gate.cfg.log_cache_stats
+    }
+
     /// The router answered: the request is no longer in its prefill.
     pub(crate) fn mark_streaming(&mut self) {
         if let Some(id) = self.ticket_id.as_deref() {
@@ -1480,8 +1641,46 @@ impl InflightGuard {
     }
 }
 
+/// Standalone RAII lease for one count in `Inner::slot_busy[model][slot]`.
+///
+/// Released on every exit path (normal completion, early return, error, future cancellation,
+/// retry, or client disconnect). Carries the `(model_gen, global_gen)` captured at acquisition
+/// so a stale lease dropped after an unload/reload cannot decrement a post-reload reservation.
+pub(crate) struct SlotLease {
+    gate: Arc<Gate>,
+    model: String,
+    slot: usize,
+    model_gen: u64,
+    global_gen: u64,
+}
+
+impl Drop for SlotLease {
+    fn drop(&mut self) {
+        let mut inner = self.gate.lock();
+        if inner.slot_busy_global_gen != self.global_gen {
+            return;
+        }
+        let cur_model_gen = *inner.slot_busy_gen.get(&self.model).unwrap_or(&0);
+        if cur_model_gen != self.model_gen {
+            return;
+        }
+        if let Some(slots) = inner.slot_busy.get_mut(&self.model) {
+            if let Some(count) = slots.get_mut(&self.slot) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    slots.remove(&self.slot);
+                }
+            }
+            if slots.is_empty() {
+                inner.slot_busy.remove(&self.model);
+            }
+        }
+    }
+}
+
 impl Drop for InflightGuard {
     fn drop(&mut self) {
+        let _ = self.reserved_slot.take();
         if let Some(ticket) = self.ticket.take() {
             let completed = self.finish == FinishKind::Completed;
             let client_gone = self.finish == FinishKind::ClientGone;
@@ -1517,6 +1716,32 @@ impl Drop for InflightGuard {
             }
             if let Some(id) = self.ticket_id.as_deref() {
                 done_fields.push(("ticket", id.into()));
+            }
+            if self.gate.cfg.log_cache_stats {
+                let opt_u64 = |v: Option<u64>| match v {
+                    Some(n) => serde_json::Value::from(n),
+                    None => serde_json::Value::Null,
+                };
+                let opt_usize = |v: Option<usize>| match v {
+                    Some(n) => serde_json::Value::from(n as u64),
+                    None => serde_json::Value::Null,
+                };
+                let opt_f64 = |v: Option<f64>| match v.filter(|x| x.is_finite()) {
+                    Some(n) => serde_json::Number::from_f64(n)
+                        .map_or(serde_json::Value::Null, serde_json::Value::Number),
+                    None => serde_json::Value::Null,
+                };
+                done_fields.push(("lane", self.affinity_lane.label().into()));
+                done_fields.push(("slot_requested", opt_usize(self.slot_requested)));
+                done_fields.push(("slot_served", opt_usize(self.cache_stats.slot_served)));
+                done_fields.push(("prompt_tokens", opt_u64(self.cache_stats.prompt_tokens)));
+                done_fields.push(("cache_n", opt_u64(self.cache_stats.cache_n)));
+                done_fields.push(("prefill_ms", opt_f64(self.cache_stats.prefill_ms)));
+                done_fields.push(("decode_ms", opt_f64(self.cache_stats.decode_ms)));
+                done_fields.push((
+                    "cache_hit_ratio",
+                    opt_f64(self.cache_stats.cache_hit_ratio()),
+                ));
             }
             self.gate.emit_log("gate.done", &done_fields);
             // The generation reached its end (directly or through a resume): no hold is needed.
@@ -1635,40 +1860,8 @@ pub async fn run(
             }
         })
     };
-    log(
-        "gate.start",
-        &[
-            ("max_wait_ms", gate.cfg.admission.max_wait_ms.into()),
-            ("fair_hold_ms", gate.cfg.admission.fair_hold_ms.into()),
-            ("max_waiters", gate.cfg.admission.max_waiters.into()),
-            ("admin", gate.cfg.admin_token.is_some().into()),
-            ("default_class", gate.cfg.default_class.as_str().into()),
-            ("user_token", gate.cfg.user_token.is_some().into()),
-            ("agent_token", gate.cfg.agent_token.is_some().into()),
-            (
-                "hermes_agent_token",
-                gate.cfg.hermes_agent_token.is_some().into(),
-            ),
-            ("require_token", gate.cfg.require_token.into()),
-            ("slots", gate.cfg.policy.slots.into()),
-            (
-                "reserve_user_slot",
-                gate.cfg.policy.reserve_user_slot.into(),
-            ),
-            (
-                "user_queued_decode_budget_secs",
-                gate.cfg.user_queued_decode_budget_secs.into(),
-            ),
-            (
-                "user_queued_decode_budget_tokens",
-                gate.cfg.user_queued_decode_budget_tokens.into(),
-            ),
-            (
-                "user_queued_tool_grace_secs",
-                gate.cfg.user_queued_tool_grace_secs.into(),
-            ),
-        ],
-    );
+    let start_fields = gate_start_fields(&gate.cfg);
+    log("gate.start", &start_fields);
     let app = Router::new().fallback(handle).with_state(Arc::clone(&gate));
     // Served connection by connection so that a client must send its headers in time and the
     // number of open connections is bounded (one past the limit is closed at once).
@@ -1775,7 +1968,9 @@ pub(crate) async fn admit_request(
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
     let started = tokio::time::Instant::now();
     let (arrival, rx, queued_bytes, claimed_ticket) = loop {
-        if gate.cfg.policy.reserve_user_slot && gate.is_model_loaded(model) {
+        if (gate.cfg.policy.reserve_user_slot || gate.cfg.lane_slot_affinity)
+            && gate.is_model_loaded(model)
+        {
             let _ = gate.ensure_runtime_props(model).await;
         }
         // Time spent waiting out a maintenance hold counts against the request's wait limit.
@@ -2319,5 +2514,164 @@ mod route_list {
             }
         }
         assert!(seen > ROUTES.len(), "the sources were not read: {seen}");
+    }
+}
+
+fn gate_start_fields(cfg: &GateConfig) -> Vec<(&'static str, serde_json::Value)> {
+    let mut start_fields: Vec<(&'static str, serde_json::Value)> = vec![
+        ("max_wait_ms", cfg.admission.max_wait_ms.into()),
+        ("fair_hold_ms", cfg.admission.fair_hold_ms.into()),
+        ("max_waiters", cfg.admission.max_waiters.into()),
+        ("admin", cfg.admin_token.is_some().into()),
+        ("default_class", cfg.default_class.as_str().into()),
+        ("user_token", cfg.user_token.is_some().into()),
+        ("agent_token", cfg.agent_token.is_some().into()),
+        (
+            "hermes_agent_token",
+            cfg.hermes_agent_token.is_some().into(),
+        ),
+        ("require_token", cfg.require_token.into()),
+        ("slots", cfg.policy.slots.into()),
+        ("reserve_user_slot", cfg.policy.reserve_user_slot.into()),
+        (
+            "user_queued_decode_budget_secs",
+            cfg.user_queued_decode_budget_secs.into(),
+        ),
+        (
+            "user_queued_decode_budget_tokens",
+            cfg.user_queued_decode_budget_tokens.into(),
+        ),
+        (
+            "user_queued_tool_grace_secs",
+            cfg.user_queued_tool_grace_secs.into(),
+        ),
+    ];
+    if cfg.lane_slot_affinity || cfg.log_cache_stats || cfg.emit_no_persist {
+        start_fields.push(("lane_slot_affinity", cfg.lane_slot_affinity.into()));
+        start_fields.push(("lane_slot_map_entries", cfg.lane_slot_map.len().into()));
+        start_fields.push(("log_cache_stats", cfg.log_cache_stats.into()));
+        start_fields.push(("emit_no_persist", cfg.emit_no_persist.into()));
+    }
+    start_fields
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod slot_lease_tests {
+    #[test]
+    fn gate_start_fields_omits_prefill_keys_when_all_flags_off() {
+        let mut cfg = GateConfig::defaults(
+            "127.0.0.1:0".parse().unwrap(),
+            "http://127.0.0.1:1".to_owned(),
+        );
+        let keys_off: Vec<&str> = gate_start_fields(&cfg)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        for k in [
+            "lane_slot_affinity",
+            "lane_slot_map_entries",
+            "log_cache_stats",
+            "emit_no_persist",
+        ] {
+            assert!(!keys_off.contains(&k), "OFF gate.start must omit {k}");
+        }
+        cfg.emit_no_persist = true;
+        let keys_on: Vec<&str> = gate_start_fields(&cfg)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert!(keys_on.contains(&"emit_no_persist"));
+        assert!(keys_on.contains(&"lane_slot_affinity"));
+    }
+    use super::*;
+
+    #[test]
+    fn slot_lease_releases_on_drop_and_ignores_stale_post_reload_drop() {
+        let mut cfg = GateConfig::defaults(
+            "127.0.0.1:0".parse().unwrap(),
+            "http://127.0.0.1:1".to_owned(),
+        );
+        cfg.lane_slot_affinity = true;
+        cfg.policy.reserve_user_slot = true;
+        cfg.lane_slot_map = prefill_policy::LaneSlotMap::default_map();
+        let gate = Gate::new(cfg);
+
+        {
+            let mut inner = gate.lock();
+            inner
+                .model_caps
+                .entry("m".to_owned())
+                .or_default()
+                .props_total_slots = Some(2);
+        }
+
+        // Repeat reserve + drop (simulating Arrival::Pass or cancelled futures) 10 times.
+        for _ in 0..10 {
+            let (dec, lease) = gate.reserve_slot("m", prefill_policy::AffinityLane::User);
+            assert_eq!(dec.assigned, Some(0));
+            assert!(lease.is_some());
+            assert_eq!(gate.slot_busy_count("m", 0), 1);
+            drop(lease);
+            assert_eq!(gate.slot_busy_count("m", 0), 0);
+        }
+
+        // Hold lease across invalidate_model_caps (unload/reload); stale drop must NOT decrement
+        // the post-reload reservation!
+        let (dec1, stale_lease) = gate.reserve_slot("m", prefill_policy::AffinityLane::User);
+        assert_eq!(dec1.assigned, Some(0));
+        assert_eq!(gate.slot_busy_count("m", 0), 1);
+
+        gate.invalidate_model_caps("m");
+        assert_eq!(gate.slot_busy_count("m", 0), 0);
+
+        {
+            let mut inner = gate.lock();
+            inner
+                .model_caps
+                .entry("m".to_owned())
+                .or_default()
+                .props_total_slots = Some(2);
+        }
+        let (dec2, fresh_lease) = gate.reserve_slot("m", prefill_policy::AffinityLane::User);
+        assert_eq!(dec2.assigned, Some(0));
+        assert_eq!(gate.slot_busy_count("m", 0), 1);
+
+        drop(stale_lease);
+        assert_eq!(
+            gate.slot_busy_count("m", 0),
+            1,
+            "stale pre-reload lease must not decrement post-reload count"
+        );
+        drop(fresh_lease);
+        assert_eq!(gate.slot_busy_count("m", 0), 0);
+
+        // Same isolation for clear_model_caps (Class::Reload).
+        {
+            let mut inner = gate.lock();
+            inner
+                .model_caps
+                .entry("m".to_owned())
+                .or_default()
+                .props_total_slots = Some(2);
+        }
+        let (_d1, stale_global) = gate.reserve_slot("m", prefill_policy::AffinityLane::User);
+        assert_eq!(gate.slot_busy_count("m", 0), 1);
+        gate.clear_model_caps();
+        assert_eq!(gate.slot_busy_count("m", 0), 0);
+        {
+            let mut inner = gate.lock();
+            inner
+                .model_caps
+                .entry("m".to_owned())
+                .or_default()
+                .props_total_slots = Some(2);
+        }
+        let (_d2, fresh_global) = gate.reserve_slot("m", prefill_policy::AffinityLane::User);
+        assert_eq!(gate.slot_busy_count("m", 0), 1);
+        drop(stale_global);
+        assert_eq!(gate.slot_busy_count("m", 0), 1);
+        drop(fresh_global);
+        assert_eq!(gate.slot_busy_count("m", 0), 0);
     }
 }
