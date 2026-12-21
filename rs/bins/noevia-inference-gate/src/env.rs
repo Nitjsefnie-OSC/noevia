@@ -2,6 +2,10 @@
 //! is bounded; an invalid one is an error naming the variable (never its value, which may be a
 //! secret).
 //!
+//! The peer EOF/RST watcher flag (`INFERENCE_GATE_EOF_WATCH_MS`) accepts only exact `"0"`, `""`,
+//! or unset (OFF), or an exact ASCII integer in `50..=500` ms (ON) with no whitespace, sign, or
+//! leading zeros; any other value fails closed with exit code 2 before listening.
+//!
 //! The four strict persistence/prefix boolean flags (`INFERENCE_GATE_EMIT_NO_PERSIST`,
 //! `INFERENCE_GATE_LANE_SLOT_AFFINITY`, `INFERENCE_GATE_RESERVE_USER_SLOT`,
 //! `INFERENCE_GATE_LOG_CACHE_STATS`) accept only exact `"1"` (ON), or unset/`""`/`"0"` (OFF).
@@ -130,6 +134,121 @@ pub fn parse_strict_bool_env_os(
             None => Err(StrictBoolRejection {
                 flag: name,
                 reason: StrictBoolRejectReason::NonUtf8,
+                value_len: os.as_encoded_bytes().len(),
+            }),
+        },
+    }
+}
+
+/// Strict env flag name controlling the peer EOF/RST watcher poll interval (ms). `0` = disabled.
+pub const EOF_WATCH_MS_FLAG: &str = "INFERENCE_GATE_EOF_WATCH_MS";
+/// Minimum enabled poll interval in milliseconds for [`EOF_WATCH_MS_FLAG`].
+pub const EOF_WATCH_MIN_MS: u64 = 50;
+/// Maximum enabled poll interval in milliseconds for [`EOF_WATCH_MS_FLAG`].
+pub const EOF_WATCH_MAX_MS: u64 = 500;
+
+/// Fixed reason enum emitted when a strict bounded unsigned-integer env flag is rejected.
+/// Only this enum and the byte length are emitted — never the raw env value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrictUintRejectReason {
+    /// Value has leading or trailing whitespace (including whitespace-only strings).
+    Whitespace,
+    /// Value is not an exact canonical unsigned ASCII integer (signs, leading zeros, non-digits,
+    /// overflow).
+    Invalid,
+    /// Value is an integer outside the allowed range (`0` or `min..=max`).
+    OutOfRange,
+    /// Value contains non-UTF-8 bytes.
+    NonUtf8,
+}
+
+impl StrictUintRejectReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Whitespace => "whitespace",
+            Self::Invalid => "invalid",
+            Self::OutOfRange => "out_of_range",
+            Self::NonUtf8 => "non_utf8",
+        }
+    }
+}
+
+/// Content-free startup error returned when a strict bounded unsigned-integer env flag is invalid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrictUintRejection {
+    pub flag: &'static str,
+    pub reason: StrictUintRejectReason,
+    pub value_len: usize,
+}
+
+impl StrictUintRejection {
+    /// Formats a content-free error message containing only the flag name, fixed reason enum, and
+    /// byte length (never the raw env value).
+    pub fn error_message(&self) -> String {
+        format!(
+            "flag_invalid flag={} reason={} len={}",
+            self.flag,
+            self.reason.as_str(),
+            self.value_len
+        )
+    }
+}
+
+impl std::fmt::Display for StrictUintRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error_message())
+    }
+}
+
+impl std::error::Error for StrictUintRejection {}
+
+/// Parses a strict optional unsigned-integer env flag without trimming.
+///
+/// Unset, `""`, and `"0"` disable (`Ok(0)`). Any other value must consist strictly of ASCII digits
+/// with no leading zero, no sign, and no whitespace, and fall within `min..=max`.
+pub fn parse_strict_bounded_u64_env(
+    name: &'static str,
+    raw: Option<&str>,
+    min: u64,
+    max: u64,
+) -> Result<u64, StrictUintRejection> {
+    match raw {
+        None | Some("") | Some("0") => Ok(0),
+        Some(other) => {
+            let reason = if other.trim() != other {
+                StrictUintRejectReason::Whitespace
+            } else if !other.bytes().all(|b| b.is_ascii_digit()) || other.starts_with('0') {
+                StrictUintRejectReason::Invalid
+            } else {
+                match other.parse::<u64>() {
+                    Ok(n) if (min..=max).contains(&n) => return Ok(n),
+                    Ok(_) => StrictUintRejectReason::OutOfRange,
+                    Err(_) => StrictUintRejectReason::Invalid,
+                }
+            };
+            Err(StrictUintRejection {
+                flag: name,
+                reason,
+                value_len: other.len(),
+            })
+        }
+    }
+}
+
+/// Parses a strict optional unsigned-integer env flag from an [`OsStr`] without trimming.
+pub fn parse_strict_bounded_u64_env_os(
+    name: &'static str,
+    raw: Option<&OsStr>,
+    min: u64,
+    max: u64,
+) -> Result<u64, StrictUintRejection> {
+    match raw {
+        None => Ok(0),
+        Some(os) => match os.to_str() {
+            Some(s) => parse_strict_bounded_u64_env(name, Some(s), min, max),
+            None => Err(StrictUintRejection {
+                flag: name,
+                reason: StrictUintRejectReason::NonUtf8,
                 value_len: os.as_encoded_bytes().len(),
             }),
         },
@@ -455,6 +574,16 @@ pub fn from_env_os_with_writer(
     };
     let log_cache_stats = strict_bool("INFERENCE_GATE_LOG_CACHE_STATS")?;
     let emit_no_persist = strict_bool("INFERENCE_GATE_EMIT_NO_PERSIST")?;
+    let eof_watch_ms = {
+        let raw = get(EOF_WATCH_MS_FLAG);
+        parse_strict_bounded_u64_env_os(
+            EOF_WATCH_MS_FLAG,
+            raw.as_deref(),
+            EOF_WATCH_MIN_MS,
+            EOF_WATCH_MAX_MS,
+        )
+        .map_err(|rej| rej.error_message())?
+    };
     let cfg = GateConfig {
         listen,
         upstream,
@@ -495,6 +624,7 @@ pub fn from_env_os_with_writer(
         lane_slot_map,
         log_cache_stats,
         emit_no_persist,
+        eof_watch_ms,
         policy,
         ..GateConfig::defaults(listen, String::new())
     };
@@ -1473,5 +1603,84 @@ mod tests {
         assert!(!lenient.hermes_preserve_reasoning);
         assert!(lenient.require_token);
         assert!(err_out.is_empty());
+    }
+
+    #[test]
+    fn eof_watch_ms_strict_parsing_matrix() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let mut out = Vec::new();
+        assert_eq!(
+            from_env_os_with_writer(env_os(&[base]), &mut out)
+                .unwrap()
+                .eof_watch_ms,
+            0
+        );
+        for (raw, want) in [
+            ("", 0),
+            ("0", 0),
+            ("50", 50),
+            ("100", 100),
+            ("250", 250),
+            ("500", 500),
+        ] {
+            let cfg = from_env_os_with_writer(env_os(&[base, (EOF_WATCH_MS_FLAG, raw)]), &mut out)
+                .unwrap();
+            assert_eq!(cfg.eof_watch_ms, want, "raw={raw:?}");
+        }
+        assert!(out.is_empty());
+
+        for (raw, reason) in [
+            (" 50", "whitespace"),
+            ("50 ", "whitespace"),
+            (" 0", "whitespace"),
+            ("0\r", "whitespace"),
+            ("   ", "whitespace"),
+            ("1", "out_of_range"),
+            ("49", "out_of_range"),
+            ("501", "out_of_range"),
+            ("1000", "out_of_range"),
+            ("00", "invalid"),
+            ("050", "invalid"),
+            ("+50", "invalid"),
+            ("-50", "invalid"),
+            ("50ms", "invalid"),
+            ("true", "invalid"),
+            ("false", "invalid"),
+            ("999999999999999999999999", "invalid"),
+            ("secret-canary!", "invalid"),
+        ] {
+            let err = from_env_os_with_writer(env_os(&[base, (EOF_WATCH_MS_FLAG, raw)]), &mut out)
+                .unwrap_err();
+            let want = format!(
+                "flag_invalid flag={EOF_WATCH_MS_FLAG} reason={reason} len={}",
+                raw.len()
+            );
+            assert_eq!(err, want, "raw={raw:?}");
+            assert!(!err.contains("secret-canary"));
+        }
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            for bytes in [b"\xff50".as_slice(), b"50\xff".as_slice()] {
+                let err = from_env_os_with_writer(
+                    |k| match k {
+                        "GATE_UPSTREAM" => Some(OsString::from("http://router:8080")),
+                        EOF_WATCH_MS_FLAG => Some(OsStr::from_bytes(bytes).to_os_string()),
+                        _ => None,
+                    },
+                    &mut out,
+                )
+                .unwrap_err();
+                assert_eq!(
+                    err,
+                    format!(
+                        "flag_invalid flag={EOF_WATCH_MS_FLAG} reason=non_utf8 len={}",
+                        bytes.len()
+                    )
+                );
+            }
+        }
     }
 }

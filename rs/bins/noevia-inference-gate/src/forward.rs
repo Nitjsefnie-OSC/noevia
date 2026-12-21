@@ -294,6 +294,13 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     parts.uri = with_autoload_false(&parts.uri);
                 }
             }
+            // Activate peer EOF/RST watching (when INFERENCE_GATE_EOF_WATCH_MS > 0) after request
+            // body consumption and admission pre-checks, spanning WaitGuard, HoldWaiter, header
+            // wait, 400 retry, and GuardedBody streaming.
+            let mut eof_guard = parts
+                .extensions
+                .get::<crate::eof_watch::EofWatchHandle>()
+                .map(crate::eof_watch::EofWatchHandle::enter);
             match admit_request(
                 &gate,
                 &model,
@@ -309,6 +316,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if let Some(wg) = eof_guard.take() {
+                        guard.attach_eof_watch(wg);
+                    }
                     if let Some((ref req_model, ref active_model)) = rerouted {
                         gate.emit_log(
                             "gate.automated_reroute",
