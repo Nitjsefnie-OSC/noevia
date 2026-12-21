@@ -39,6 +39,9 @@ import pytest  # noqa: E402
 def _no_docker_socket(monkeypatch):
     """The delete guard consults running containers; tests have no Docker socket. Tests of the
     guard itself override this with their own fake containers."""
+    import importlib.util
+    if importlib.util.find_spec("app") is None:
+        return
     from app import services
     monkeypatch.setattr(services, "_running_containers", lambda: [])
 

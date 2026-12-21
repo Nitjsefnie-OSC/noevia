@@ -837,6 +837,11 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
     ),
     (
         "chat-turn/src/native/mod.rs",
+        "append_time_note",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-turn/src/native/mod.rs",
         "apply_loop",
         EntryClass::PrePrLegacy,
     ),
@@ -1147,15 +1152,201 @@ fn has_target_type_token(sig: &str) -> bool {
     false
 }
 
-fn scan_pub_fns(text: &str) -> Vec<String> {
-    let mut src = String::new();
-    for line in text.lines() {
-        if line.trim() == "#[cfg(test)]" {
-            break;
+fn strip_cfg_test_items(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+
+    let skip_ws_and_comments = |mut pos: usize| -> usize {
+        loop {
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
+                pos += 2;
+                while pos < bytes.len() && bytes[pos] != b'\n' {
+                    pos += 1;
+                }
+            } else if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                pos += 2;
+                let mut depth = 1usize;
+                while pos + 1 < bytes.len() && depth > 0 {
+                    if bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+                        depth += 1;
+                        pos += 2;
+                    } else if bytes[pos] == b'*' && bytes[pos + 1] == b'/' {
+                        depth -= 1;
+                        pos += 2;
+                    } else {
+                        pos += 1;
+                    }
+                }
+            } else {
+                break;
+            }
         }
-        src.push_str(line);
-        src.push('\n');
+        pos
+    };
+
+    let skip_string_or_comment = |pos: usize| -> Option<usize> {
+        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'/' {
+            let mut p = pos + 2;
+            while p < bytes.len() && bytes[p] != b'\n' {
+                p += 1;
+            }
+            return Some(p);
+        }
+        if pos + 1 < bytes.len() && bytes[pos] == b'/' && bytes[pos + 1] == b'*' {
+            let mut p = pos + 2;
+            let mut depth = 1usize;
+            while p + 1 < bytes.len() && depth > 0 {
+                if bytes[p] == b'/' && bytes[p + 1] == b'*' {
+                    depth += 1;
+                    p += 2;
+                } else if bytes[p] == b'*' && bytes[p + 1] == b'/' {
+                    depth -= 1;
+                    p += 2;
+                } else {
+                    p += 1;
+                }
+            }
+            return Some(p);
+        }
+        if bytes[pos] == b'"' {
+            let mut p = pos + 1;
+            while p < bytes.len() {
+                if bytes[p] == b'\\' {
+                    p = (p + 2).min(bytes.len());
+                } else if bytes[p] == b'"' {
+                    return Some(p + 1);
+                } else {
+                    p += 1;
+                }
+            }
+            return Some(bytes.len());
+        }
+        if bytes[pos] == b'r' {
+            let mut p = pos + 1;
+            let mut hashes = 0usize;
+            while p < bytes.len() && bytes[p] == b'#' {
+                hashes += 1;
+                p += 1;
+            }
+            if p < bytes.len() && bytes[p] == b'"' {
+                p += 1;
+                while p < bytes.len() {
+                    if bytes[p] == b'"' {
+                        let mut ok = true;
+                        for h in 0..hashes {
+                            if p + 1 + h >= bytes.len() || bytes[p + 1 + h] != b'#' {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if ok {
+                            return Some(p + 1 + hashes);
+                        }
+                    }
+                    p += 1;
+                }
+                return Some(bytes.len());
+            }
+        }
+        None
+    };
+
+    while i < bytes.len() {
+        let line_start = i;
+        while i < bytes.len() && bytes[i] != b'\n' {
+            i += 1;
+        }
+        let line_end = i;
+        let line = &text[line_start..line_end];
+        if line.trim() == "#[cfg(test)]" {
+            let mut p = if i < bytes.len() { i + 1 } else { i };
+            // Skip any following attributes before the item itself.
+            loop {
+                p = skip_ws_and_comments(p);
+                if p + 1 < bytes.len() && bytes[p] == b'#' && bytes[p + 1] == b'[' {
+                    let mut bd = 0usize;
+                    while p < bytes.len() {
+                        if let Some(next) = skip_string_or_comment(p) {
+                            p = next;
+                            continue;
+                        }
+                        if bytes[p] == b'[' {
+                            bd += 1;
+                        } else if bytes[p] == b']' {
+                            bd -= 1;
+                            if bd == 0 {
+                                p += 1;
+                                break;
+                            }
+                        }
+                        p += 1;
+                    }
+                    continue;
+                }
+                break;
+            }
+            // Skip the item body up to its matching `}` (or `;` for unit items like `mod foo;`).
+            let mut brace_depth = 0usize;
+            let mut saw_brace = false;
+            while p < bytes.len() {
+                if let Some(next) = skip_string_or_comment(p) {
+                    p = next;
+                    continue;
+                }
+                if bytes[p] == b'\'' {
+                    let mut c = p + 1;
+                    if c < bytes.len() && bytes[c] == b'\\' {
+                        c += 2;
+                        while c < bytes.len() && bytes[c] != b'\'' && bytes[c] != b'\n' {
+                            c += 1;
+                        }
+                        if c < bytes.len() && bytes[c] == b'\'' {
+                            p = c + 1;
+                            continue;
+                        }
+                    } else if c + 1 < bytes.len() && bytes[c + 1] == b'\'' {
+                        p = c + 2;
+                        continue;
+                    }
+                }
+                if bytes[p] == b'{' {
+                    saw_brace = true;
+                    brace_depth += 1;
+                    p += 1;
+                } else if bytes[p] == b'}' && saw_brace {
+                    brace_depth -= 1;
+                    p += 1;
+                    if brace_depth == 0 {
+                        break;
+                    }
+                } else if bytes[p] == b';' && !saw_brace {
+                    p += 1;
+                    break;
+                } else {
+                    p += 1;
+                }
+            }
+            if p < bytes.len() && bytes[p] == b'\n' {
+                p += 1;
+            }
+            i = p;
+            continue;
+        }
+        out.push_str(line);
+        if i < bytes.len() && bytes[i] == b'\n' {
+            out.push('\n');
+            i += 1;
+        }
     }
+    out
+}
+
+fn scan_pub_fns(text: &str) -> Vec<String> {
+    let src = strip_cfg_test_items(text);
     let bytes = src.as_bytes();
     let mut out = Vec::new();
     for (line_idx, line) in src.lines().enumerate() {
@@ -1291,6 +1482,103 @@ fn pub_fn_inventory_matches_source_tree() {
         discovered == expected,
         "pub fn JValue inventory out of sync!\n  unlisted in INVENTORY: {missing:?}\n  stale in INVENTORY: {extra:?}"
     );
+
+    // Enforce EntryClass classification linkage against the enumerator source (kills R4M27).
+    const ENUMERATED_FNS: &[(&str, &str)] = &[
+        ("chat-prepare/src/lib.rs", "prepare_with_options"),
+        ("chat-prepare/src/project.rs", "attach_files_block"),
+        ("chat-prepare/src/project.rs", "is_chat_attachments"),
+        ("chat-prepare/src/project.rs", "parts_with_options"),
+        ("chat-prepare/src/project.rs", "retrieval_ran"),
+        ("chat-prepare/src/shared.rs", "for_chat"),
+        ("chat-prepare/src/shared.rs", "read"),
+        ("chat-prepare/src/skills.rs", "parts_with_options"),
+        ("chat-prepare/src/sources.rs", "is_unreadable"),
+        ("chat-prepare/src/sources.rs", "is_waiting"),
+        ("chat-prepare/src/sources.rs", "readable"),
+        ("chat-prepare/src/sources.rs", "stored_only"),
+        ("chat-prepare/src/sources.rs", "string_of"),
+        ("chat-prepare/src/sources.rs", "waiting_notice"),
+        ("chat-turn/src/identity.rs", "bound_tools_from_schemas"),
+        ("chat-turn/src/identity.rs", "sync_capability_in_body"),
+        ("chat-turn/src/identity.rs", "sync_capability_in_text"),
+        ("chat-turn/src/identity.rs", "tool_names"),
+        ("chat-turn/src/js.rs", "stringify"),
+        ("chat-turn/src/js.rs", "to_number"),
+        ("chat-turn/src/native/mod.rs", "run"),
+        ("chat-turn/src/native/mod.rs", "run_gated"),
+        ("chat-turn/src/prompt_prefix.rs", "attach_dynamic_context"),
+        (
+            "chat-turn/src/prompt_prefix.rs",
+            "check_request_slice_bounds",
+        ),
+        ("chat-turn/src/prompt_prefix.rs", "check_value_bounds"),
+        ("chat-turn/src/prompt_prefix.rs", "check_values_bounds"),
+        ("chat-turn/src/prompt_prefix.rs", "drop_jvalue"),
+        ("chat-turn/src/prompt_prefix.rs", "request_within_bounds"),
+        (
+            "chat-turn/src/prompt_prefix.rs",
+            "request_within_bounds_refs",
+        ),
+        ("chat-turn/src/prompt_prefix.rs", "round_tool_fields"),
+        ("chat-turn/src/prompt_prefix.rs", "sort_tasks_deterministic"),
+        ("chat-turn/src/prompt_prefix.rs", "stabilize_tools"),
+        ("chat-turn/src/prompt_prefix.rs", "stable_sort_skills"),
+        ("chat-turn/src/prompt_prefix.rs", "strip_dynamic_part"),
+        (
+            "chat-turn/src/prompt_prefix.rs",
+            "try_canonical_json_string",
+        ),
+        ("chat-turn/src/prompt_prefix.rs", "try_canonicalize_value"),
+        (
+            "chat-turn/src/prompt_prefix.rs",
+            "try_canonicalize_value_with_limit",
+        ),
+        ("chat-turn/src/prompt_prefix.rs", "try_stabilize_tools"),
+    ];
+    let self_src = std::fs::read_to_string(file!()).unwrap_or_else(|_| {
+        std::fs::read_to_string(
+            manifest_dir
+                .join("tests")
+                .join("suite")
+                .join("jvalue_pub_fn_inventory.rs"),
+        )
+        .unwrap()
+    });
+    let enum_body = self_src
+        .split("\nfn run_enumerator_for_shape_depth(")
+        .nth(1)
+        .and_then(|s| {
+            s.split("\n#[test]\nfn exhaustive_jvalue_crash_enumerator_64k_and_256k")
+                .next()
+        })
+        .expect("run_enumerator_for_shape_depth body");
+
+    let mut inv_enumerated: Vec<(&str, &str)> = INVENTORY
+        .iter()
+        .filter(|(_, _, cls)| {
+            matches!(
+                cls,
+                EntryClass::FlagOnEnumerated | EntryClass::FlagOnReturnNeedsDropJValue
+            )
+        })
+        .map(|(p, n, _)| (*p, *n))
+        .collect();
+    inv_enumerated.sort();
+
+    let mut expected_enum: Vec<(&str, &str)> = ENUMERATED_FNS.to_vec();
+    expected_enum.sort();
+    assert_eq!(
+        inv_enumerated, expected_enum,
+        "EntryClass mismatch: FlagOnEnumerated/FlagOnReturnNeedsDropJValue set diverged from ENUMERATED_FNS"
+    );
+    for (rel, name) in ENUMERATED_FNS {
+        let needle = format!("{name}(");
+        assert!(
+            enum_body.contains(&needle),
+            "enumerated entry ({rel}, {name}) is not actually called in run_enumerator_for_shape_depth"
+        );
+    }
 }
 
 fn build_shape(shape: &str, depth: usize) -> JValue {

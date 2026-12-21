@@ -604,4 +604,22 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn stable_prefix_gated_off_is_absent_or_exact_true() {
+        assert!(
+            !Prepared::read(&frame("", false))
+                .unwrap()
+                .stable_prefix_gated_off
+        );
+        assert!(
+            Prepared::read(&frame(r#","stablePrefixGatedOff":true"#, false))
+                .unwrap()
+                .stable_prefix_gated_off
+        );
+        for bad in ["false", "null", "0", "1", r#""true""#, r#""1""#, "[]", "{}"] {
+            let f = frame(&format!(r#","stablePrefixGatedOff":{bad}"#), false);
+            assert!(Prepared::read(&f).is_err(), "expected Err for {bad}");
+        }
+    }
 }
