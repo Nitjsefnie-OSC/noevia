@@ -17,8 +17,8 @@
 //!   envelope delimiter breakouts (H3).
 
 use crate::auth::AuthToken;
-use crate::renderer::OfflineRenderer;
 use crate::pacer::HostPacer;
+use crate::renderer::OfflineRenderer;
 use crate::robots::{RobotsCache, RobotsPolicy, MAX_ROBOTS_BYTES, OUR_AGENT_TOKEN};
 use crate::scrub::url_contains_secret;
 use crate::ssrf::{resolve_and_pin, DnsResolver, PinnedTarget, SsrfError};
@@ -186,6 +186,10 @@ impl SafeFetcher {
         self
     }
 
+    pub(crate) fn render_enabled(&self) -> bool {
+        self.renderer.is_some()
+    }
+
     pub fn tracked_hosts(&self) -> usize {
         self.host_pacer.tracked_hosts()
     }
@@ -225,7 +229,10 @@ impl SafeFetcher {
                 return Err(FetchError::Timeout);
             }
             if url_contains_secret(&current_url, &self.settings.own_secret)
-                || self.renderer.as_ref().is_some_and(|renderer| renderer.url_contains_token(&current_url))
+                || self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|renderer| renderer.url_contains_token(&current_url))
             {
                 return Err(FetchError::SecretInUrl);
             }

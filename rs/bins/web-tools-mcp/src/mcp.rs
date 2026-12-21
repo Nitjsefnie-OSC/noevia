@@ -728,13 +728,21 @@ async fn handle_mcp(State(state): State<Arc<AppState>>, req: Request) -> Respons
             ),
         ),
         "ping" => json_response(StatusCode::OK, rpc_ok(id, json!({}))),
-        "tools/list" => json_response(StatusCode::OK, rpc_ok(id, tool_definitions())),
+        "tools/list" => json_response(
+            StatusCode::OK,
+            rpc_ok(id, tool_definitions(state.fetcher.render_enabled())),
+        ),
         "tools/call" => dispatch_tool_call(&state, token_digest, id, params).await,
         _ => json_response(StatusCode::OK, rpc_error(id, -32601, "method_not_found")),
     }
 }
 
-fn tool_definitions() -> Value {
+fn tool_definitions(render_enabled: bool) -> Value {
+    let read_description = if render_enabled {
+        "Read a public HTTP(S) page through the SSRF-pinned HTTP fetcher with robots.txt, pacing, size and time limits. Eligible HTML may run inline JavaScript in an offline renderer. Returns an UNTRUSTED taint envelope."
+    } else {
+        "Read a public http(s) web page via dial-time SSRF-pinned HTTP with robots.txt respect, per-host pacing, size/time/content-type caps, HTML5/markup text extraction, and an UNTRUSTED taint envelope. No JS execution, no cookies, no stealth."
+    };
     json!({
         "tools": [
             {
@@ -767,7 +775,7 @@ fn tool_definitions() -> Value {
             },
             {
                 "name": "web_read",
-                "description": "Read a public http(s) web page via dial-time SSRF-pinned HTTP with robots.txt respect, per-host pacing, size/time/content-type caps, HTML5/markup text extraction, and an UNTRUSTED taint envelope. No JS execution, no cookies, no stealth.",
+                "description": read_description,
                 "annotations": {
                     "readOnlyHint": true,
                     "destructiveHint": false,
@@ -920,7 +928,7 @@ async fn dispatch_tool_call(
             let snap = state.searxng.pacer_snapshot();
             let res = tool_ok_json(&json!({
                 "status": "ok",
-                "js_execution": false,
+                "js_execution": state.fetcher.render_enabled(),
                 "cookies": false,
                 "stealth": false,
                 "tor": false,

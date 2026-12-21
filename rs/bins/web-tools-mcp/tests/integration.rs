@@ -172,6 +172,21 @@ fn auth_rejects_missing_wrong_short_duplicate_and_redacts_debug() {
 }
 
 #[test]
+fn render_is_opt_in_and_enabled_renderer_requires_its_own_token_file() {
+    let mut env = pairs(&[
+        ("WEB_TOOLS_ENABLED", "1"),
+        ("WEB_TOOLS_MCP_TOKEN", TEST_TOKEN),
+    ]);
+    assert!(from_pairs(&env).is_ok_and(|cfg| cfg.render_token.is_none()));
+
+    env.push(("WEB_TOOLS_RENDER_ENABLED".into(), "1".into()));
+    let error = from_pairs(&env).err();
+    assert!(error.is_some_and(|err| {
+        err.flag == "WEB_TOOLS_RENDER_TOKEN_FILE" && err.reason == RejectReason::MissingToken
+    }));
+}
+
+#[test]
 fn config_strictness_fails_closed_on_disabled_typos_and_weak_flags() {
     // Default OFF
     let err = from_pairs(&pairs(&[("WEB_TOOLS_MCP_TOKEN", TEST_TOKEN)])).err();

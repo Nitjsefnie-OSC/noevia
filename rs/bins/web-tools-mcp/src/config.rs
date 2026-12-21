@@ -535,13 +535,8 @@ fn map_token_err(flag: &str, err: TokenError) -> ConfigError {
 /// world/group-writable token, or exhaust memory.
 fn read_token_file_bounded(flag: &str, path: &Path) -> Result<Vec<u8>, ConfigError> {
     let path_len = path.as_os_str().as_encoded_bytes().len();
-    let pre_meta = std::fs::symlink_metadata(path).map_err(|_| {
-        ConfigError::new(
-            flag,
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
+    let pre_meta = std::fs::symlink_metadata(path)
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
     if pre_meta.file_type().is_symlink() || !pre_meta.is_file() {
         return Err(ConfigError::new(
             flag,
@@ -549,20 +544,11 @@ fn read_token_file_bounded(flag: &str, path: &Path) -> Result<Vec<u8>, ConfigErr
             path_len,
         ));
     }
-    let file = std::fs::File::open(path).map_err(|_| {
-        ConfigError::new(
-            flag,
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
-    let meta = file.metadata().map_err(|_| {
-        ConfigError::new(
-            flag,
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
+    let file = std::fs::File::open(path)
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
     if !meta.is_file() {
         return Err(ConfigError::new(
             flag,
@@ -591,13 +577,9 @@ fn read_token_file_bounded(flag: &str, path: &Path) -> Result<Vec<u8>, ConfigErr
     }
     let max_read = (MAX_TOKEN_LEN + 16) as u64;
     let mut bytes = Vec::with_capacity(MAX_TOKEN_LEN + 16);
-    file.take(max_read).read_to_end(&mut bytes).map_err(|_| {
-        ConfigError::new(
-            flag,
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
+    file.take(max_read)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
     if bytes.len() as u64 >= max_read {
         return Err(ConfigError::new(
             flag,
@@ -615,7 +597,10 @@ fn load_token_file(flag: &str, raw_path: Option<&OsStr>) -> Result<AuthToken, Co
     let raw = std::str::from_utf8(&bytes)
         .map_err(|_| ConfigError::new(flag, RejectReason::NonUtf8, bytes.len()))?;
     // Allow one trailing newline from secret-file writers.
-    let token = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(raw);
+    let token = raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw);
     AuthToken::parse(token).map_err(|err| map_token_err(flag, err))
 }
 
