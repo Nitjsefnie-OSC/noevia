@@ -1,8 +1,12 @@
 //! RFC 9309 `robots.txt` parser and bounded per-origin cache.
 //!
-//! Respects `User-agent` groups matching our token (`noevia-web-tools`) or `*`, with
-//! longest-match precedence (`Allow` beats `Disallow` on tie), `*` and `$` pattern wildcards,
-//! and `Crawl-delay` (capped at 60 s).
+//! Security & RFC 9309 compliance (M2):
+//! - Strips a leading UTF-8 BOM (`\u{FEFF}`) before parsing.
+//! - Uses **exact** case-insensitive `User-agent` product-token matching (never substring match,
+//!   so `User-agent: web` cannot match `noevia-web-tools` and override `User-agent: *`).
+//! - Normalizes unreserved percent-encoded path/pattern octets per RFC 9309 §2.2.2 before matching.
+//! - Longest-match precedence (`Allow` beats `Disallow` on tie), `*` and `$` pattern wildcards,
+//!   and `Crawl-delay` (capped at 60 s).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -25,6 +29,68 @@ pub struct RobotsPolicy {
     crawl_delay: Option<Duration>,
 }
 
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn is_rfc3986_unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+}
+
+/// Normalizes percent-encoding per RFC 9309 §2.2.2: unreserved `%XX` octets are decoded to their
+/// literal ASCII byte, while reserved/other `%XX` escapes are uppercased.
+pub fn normalize_robots_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(b) = bytes.get(i).copied() else {
+            break;
+        };
+        if b == b'%' {
+            if let (Some(h1), Some(h2)) = (
+                bytes.get(i + 1).copied().and_then(hex_digit),
+                bytes.get(i + 2).copied().and_then(hex_digit),
+            ) {
+                let decoded = (h1 << 4) | h2;
+                if is_rfc3986_unreserved(decoded) {
+                    out.push(decoded as char);
+                } else {
+                    out.push('%');
+                    out.push(
+                        bytes
+                            .get(i + 1)
+                            .copied()
+                            .unwrap_or(b'0')
+                            .to_ascii_uppercase() as char,
+                    );
+                    out.push(
+                        bytes
+                            .get(i + 2)
+                            .copied()
+                            .unwrap_or(b'0')
+                            .to_ascii_uppercase() as char,
+                    );
+                }
+                i += 3;
+                continue;
+            }
+        }
+        if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 impl RobotsPolicy {
     /// Allows all paths (used when `robots.txt` returns 404/410).
     pub fn allow_all() -> Self {
@@ -32,9 +98,11 @@ impl RobotsPolicy {
     }
 
     /// Parses a `robots.txt` document for `agent_token` (falling back to `*` if no specific
-    /// group matches).
+    /// group matches). Strips a leading UTF-8 BOM and uses exact case-insensitive product-token
+    /// matching.
     pub fn parse(body: &str, agent_token: &str) -> Self {
-        let target = agent_token.to_ascii_lowercase();
+        let body = body.strip_prefix('\u{feff}').unwrap_or(body);
+        let target = agent_token.trim().to_ascii_lowercase();
         let mut specific_rules: Vec<Rule> = Vec::new();
         let mut specific_delay: Option<Duration> = None;
         let mut specific_seen = false;
@@ -66,7 +134,7 @@ impl RobotsPolicy {
                 let ua = val.to_ascii_lowercase();
                 if ua == "*" {
                     in_wildcard = true;
-                } else if !ua.is_empty() && target.contains(&ua) {
+                } else if !ua.is_empty() && ua == target {
                     in_specific = true;
                     specific_seen = true;
                 }
@@ -86,7 +154,7 @@ impl RobotsPolicy {
                     }
                     let rule = Rule {
                         allow: field == "allow",
-                        pattern: val.to_owned(),
+                        pattern: normalize_robots_path(val),
                     };
                     if in_specific {
                         specific_rules.push(rule.clone());
@@ -128,11 +196,12 @@ impl RobotsPolicy {
 
     /// Returns `true` if `path_and_query` is allowed by this policy.
     pub fn is_allowed(&self, path_and_query: &str) -> bool {
+        let norm = normalize_robots_path(path_and_query);
         let mut best_len: usize = 0;
         let mut best_allow = true;
         let mut matched = false;
         for rule in &self.rules {
-            if pattern_matches(&rule.pattern, path_and_query) {
+            if pattern_matches(&rule.pattern, &norm) {
                 let len = rule.pattern.len();
                 if !matched || len > best_len || (len == best_len && rule.allow) {
                     matched = true;

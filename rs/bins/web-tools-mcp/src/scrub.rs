@@ -3,9 +3,17 @@
 //! Ensures anything resembling a secret, credential, API key, bearer token, JWT, cookie,
 //! PEM block, or the service's own `WEB_TOOLS_MCP_TOKEN` is never transmitted in outgoing
 //! search queries or URL fetches.
+//!
+//! URL policy (M6 + L4):
+//! - Checks raw, single percent-decoded, and double percent-decoded URL representations so
+//!   encoded secrets (e.g. `sk%2Dproj%2D...` or `sk%252Dproj%252D...`) cannot bypass detection.
+//! - Standalone 40+ hex strings in URL **path** segments (such as Git commit SHAs like
+//!   `/commit/<40-hex>`) are permitted, while recognized secret shapes anywhere in the URL
+//!   and standalone 40+ hex strings in query/fragment segments remain blocked.
 
 use regex::Regex;
 use std::sync::OnceLock;
+use url::Url;
 
 const REDACTED: &str = "[REDACTED]";
 
@@ -13,7 +21,7 @@ struct ScrubPattern {
     regex: Option<Regex>,
 }
 
-fn patterns() -> &'static [ScrubPattern] {
+fn secret_shape_patterns() -> &'static [ScrubPattern] {
     static PATS: OnceLock<Vec<ScrubPattern>> = OnceLock::new();
     PATS.get_or_init(|| {
         [
@@ -42,8 +50,6 @@ fn patterns() -> &'static [ScrubPattern] {
             r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
             // Explicit key=value secret assignments
             r"(?i)\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|secret[_-]?key|session(?:[_-]?id)?|x-amz-signature|x-goog-signature|web_tools_mcp_token|crawl4ai_api_token|diary_auth_token|token|sig|signature)\s*[:=]\s*[^\s&;]+",
-            // Standalone long hex secrets (40+ hex chars, e.g. tokens / private keys / hashes)
-            r"\b[0-9a-fA-F]{40,}\b",
         ]
         .into_iter()
         .map(|p| ScrubPattern {
@@ -53,6 +59,45 @@ fn patterns() -> &'static [ScrubPattern] {
     })
 }
 
+fn long_hex_pattern() -> Option<&'static Regex> {
+    static HEX: OnceLock<Option<Regex>> = OnceLock::new();
+    HEX.get_or_init(|| Regex::new(r"\b[0-9a-fA-F]{40,}\b").ok())
+        .as_ref()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes `%XX` sequences once (lossy UTF-8), leaving malformed `%` sequences literal.
+pub fn percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i).copied() == Some(b'%') {
+            if let (Some(h1), Some(h2)) = (
+                bytes.get(i + 1).copied().and_then(hex_nibble),
+                bytes.get(i + 2).copied().and_then(hex_nibble),
+            ) {
+                out.push((h1 << 4) | h2);
+                i += 3;
+                continue;
+            }
+        }
+        if let Some(b) = bytes.get(i).copied() {
+            out.push(b);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Result of scrubbing an outgoing search query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScrubResult {
@@ -60,7 +105,8 @@ pub struct ScrubResult {
     pub scrubbed: bool,
 }
 
-/// Scrubs secret-like substrings (and `own_token` if present) from an outgoing search query.
+/// Scrubs secret-like substrings (including standalone 40+ hex strings and `own_token`) from an
+/// outgoing search query.
 pub fn scrub_query(input: &str, own_token: &str) -> ScrubResult {
     let mut text = input.to_owned();
     let mut scrubbed = false;
@@ -70,7 +116,7 @@ pub fn scrub_query(input: &str, own_token: &str) -> ScrubResult {
         scrubbed = true;
     }
 
-    for pat in patterns() {
+    for pat in secret_shape_patterns() {
         if let Some(re) = &pat.regex {
             if re.is_match(&text) {
                 text = re.replace_all(&text, REDACTED).into_owned();
@@ -79,16 +125,62 @@ pub fn scrub_query(input: &str, own_token: &str) -> ScrubResult {
         }
     }
 
+    if let Some(hex_re) = long_hex_pattern() {
+        if hex_re.is_match(&text) {
+            text = hex_re.replace_all(&text, REDACTED).into_owned();
+            scrubbed = true;
+        }
+    }
+
     ScrubResult { text, scrubbed }
 }
 
-/// Returns `true` if `raw_url` contains any secret-like substring or `own_token`.
-/// Outgoing URL fetches fail closed when this returns `true` rather than mutating URLs silently.
-pub fn url_contains_secret(raw_url: &str, own_token: &str) -> bool {
-    if !own_token.is_empty() && raw_url.contains(own_token) {
+fn matches_secret_shape(text: &str, own_token: &str) -> bool {
+    if !own_token.is_empty() && text.contains(own_token) {
         return true;
     }
-    patterns()
+    secret_shape_patterns()
         .iter()
-        .any(|p| p.regex.as_ref().is_some_and(|re| re.is_match(raw_url)))
+        .any(|p| p.regex.as_ref().is_some_and(|re| re.is_match(text)))
+}
+
+fn matches_query_or_fragment_hex(url_str: &str) -> bool {
+    let Some(hex_re) = long_hex_pattern() else {
+        return false;
+    };
+    if let Ok(parsed) = Url::parse(url_str) {
+        let q_hit = parsed.query().is_some_and(|q| hex_re.is_match(q));
+        let f_hit = parsed.fragment().is_some_and(|f| hex_re.is_match(f));
+        return q_hit || f_hit;
+    }
+    if let Some((_, rest)) = url_str.split_once('?') {
+        if hex_re.is_match(rest) {
+            return true;
+        }
+    }
+    if let Some((_, frag)) = url_str.split_once('#') {
+        if hex_re.is_match(frag) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` if `raw_url` (or its single/double percent-decoded form) contains any
+/// recognized secret shape, `own_token`, or a 40+ hex value inside query/fragment segments.
+///
+/// Standalone 40-hex commit SHAs in URL path segments (e.g. `/commit/<sha>`) are allowed (L4).
+pub fn url_contains_secret(raw_url: &str, own_token: &str) -> bool {
+    let decoded_once = percent_decode_once(raw_url);
+    let decoded_twice = percent_decode_once(&decoded_once);
+
+    for candidate in [raw_url, decoded_once.as_str(), decoded_twice.as_str()] {
+        if matches_secret_shape(candidate, own_token) {
+            return true;
+        }
+        if matches_query_or_fragment_hex(candidate) {
+            return true;
+        }
+    }
+    false
 }

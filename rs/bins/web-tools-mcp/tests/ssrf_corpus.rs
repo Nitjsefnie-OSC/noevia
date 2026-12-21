@@ -76,14 +76,23 @@ fn hostile_url_ssrf_corpus_blocks_all_70_plus_vectors() {
         ("rfc1918 192.168.0.100", "https://192.168.0.100/"), // host-hygiene: allow private-ipv4 -- SSRF blocklist test fixture
         // CGNAT / Tailnet / Alibaba IMDS
         ("cgnat start", "http://100.64.0.1/"), // host-hygiene: allow cgnat-tailnet -- SSRF blocklist test fixture
-        ("cgnat alibaba imds", "http://100.100.100.200/latest/meta-data/"), // host-hygiene: allow cgnat-tailnet -- SSRF blocklist test fixture
+        (
+            "cgnat alibaba imds",
+            "http://100.100.100.200/latest/meta-data/", // host-hygiene: allow cgnat-tailnet -- SSRF blocklist test fixture
+        ),
         ("cgnat end", "http://100.127.255.254/"), // host-hygiene: allow cgnat-tailnet -- SSRF blocklist test fixture
         // Link-local / Cloud Metadata
         ("aws imds", "http://169.254.169.254/latest/meta-data/"), // host-hygiene: allow link-local-ula -- SSRF blocklist test fixture
         ("link-local other", "http://169.254.1.1/"), // host-hygiene: allow link-local-ula -- SSRF blocklist test fixture
         ("aws imds ipv6", "http://[fd00:ec2::254]/latest/meta-data/"), // host-hygiene: allow link-local-ula -- SSRF blocklist test fixture
-        ("gcp metadata host", "http://metadata.google.internal/computeMetadata/v1/"), // host-hygiene: allow local-hostname -- SSRF blocklist test fixture
-        ("gcp metadata trailing dot", "http://metadata.google.internal./computeMetadata/v1/"), // host-hygiene: allow local-hostname -- SSRF blocklist test fixture
+        (
+            "gcp metadata host",
+            "http://metadata.google.internal/computeMetadata/v1/", // host-hygiene: allow local-hostname -- SSRF blocklist test fixture
+        ),
+        (
+            "gcp metadata trailing dot",
+            "http://metadata.google.internal./computeMetadata/v1/", // host-hygiene: allow local-hostname -- SSRF blocklist test fixture
+        ),
         ("gcp metadata goog", "http://metadata.goog/"),
         ("bare metadata", "http://metadata/"),
         ("instance-data", "http://instance-data/latest/meta-data/"),
@@ -99,7 +108,10 @@ fn hostile_url_ssrf_corpus_blocks_all_70_plus_vectors() {
         ("ipv6 loopback", "http://[::1]/"),
         ("ipv6 loopback full", "http://[0:0:0:0:0:0:0:1]/"),
         ("ipv6 unspecified", "http://[::]/"),
-        ("ipv6 v4-mapped loopback dotted", "http://[::ffff:127.0.0.1]/"),
+        (
+            "ipv6 v4-mapped loopback dotted",
+            "http://[::ffff:127.0.0.1]/",
+        ),
         ("ipv6 v4-mapped loopback hex", "http://[::ffff:7f00:1]/"),
         ("ipv6 v4-mapped rfc1918", "http://[::ffff:10.0.0.1]/"), // host-hygiene: allow private-ipv4 -- SSRF blocklist test fixture
         ("ipv6 v4-mapped imds", "http://[::ffff:169.254.169.254]/"), // host-hygiene: allow link-local-ula -- SSRF blocklist test fixture
@@ -134,7 +146,10 @@ fn hostile_url_ssrf_corpus_blocks_all_70_plus_vectors() {
         ("short form 127.0.1", "http://127.0.1/"),
         // @-userinfo & parser differentials
         ("userinfo spoof public", "http://8.8.8.8@127.0.0.1/"),
-        ("userinfo spoof domain", "http://example.com@169.254.169.254/"), // host-hygiene: allow link-local-ula -- SSRF blocklist test fixture
+        (
+            "userinfo spoof domain",
+            "http://example.com@169.254.169.254/", // host-hygiene: allow link-local-ula -- SSRF blocklist test fixture
+        ),
         ("userinfo creds public", "http://user:pass@example.com/"),
         ("userinfo double at", "http://a@b@8.8.8.8/"),
         ("userinfo port spoof", "http://example.com:80@10.0.0.1/"), // host-hygiene: allow private-ipv4 -- SSRF blocklist test fixture
@@ -177,7 +192,10 @@ fn hostile_url_ssrf_corpus_blocks_all_70_plus_vectors() {
         ("port 0", "http://93.184.216.34:0/"),
         ("port non-numeric", "http://example.com:abc/"),
         ("empty host", "http:///path"),
-        ("overlong url", &format!("https://example.com/{}", "a".repeat(2100))),
+        (
+            "overlong url",
+            &format!("https://example.com/{}", "a".repeat(2100)),
+        ),
     ];
 
     assert!(
@@ -221,7 +239,11 @@ async fn dns_rebinding_single_resolve_pins_first_public_answer() {
     let pinned = resolve_and_pin("https://rebind.example/page", &ports, &resolver)
         .await
         .unwrap_or_else(|e| unreachable!("first resolve should succeed: {e:?}"));
-    assert_eq!(resolver.call_count(), 1, "must resolve DNS exactly once per hop");
+    assert_eq!(
+        resolver.call_count(),
+        1,
+        "must resolve DNS exactly once per hop"
+    );
     assert_eq!(
         pinned.pinned_addr.to_string(),
         "93.184.216.34:443",

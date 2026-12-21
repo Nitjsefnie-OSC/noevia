@@ -218,7 +218,10 @@ fn is_blocked_hostname(host: &str) -> bool {
 
 /// Checks raw URL syntax, scheme, port allowlist, parser differentials, blocked names, and
 /// literal IP privacy rules WITHOUT performing DNS.
-pub fn validate_url_syntax(raw: &str, allowed_ports: &BTreeSet<u16>) -> Result<ValidatedUrl, SsrfError> {
+pub fn validate_url_syntax(
+    raw: &str,
+    allowed_ports: &BTreeSet<u16>,
+) -> Result<ValidatedUrl, SsrfError> {
     if raw.is_empty() {
         return Err(SsrfError::InvalidUrl);
     }
@@ -230,6 +233,9 @@ pub fn validate_url_syntax(raw: &str, allowed_ports: &BTreeSet<u16>) -> Result<V
     }
     if !raw.is_ascii() {
         return Err(SsrfError::NonAscii);
+    }
+    if raw.contains('\\') {
+        return Err(SsrfError::BackslashInAuthority);
     }
     // Check scheme prefix strictly before parsing (rejects `http:example.com`, `javascript:`, etc.).
     let Some((raw_scheme, _)) = raw.split_once("://") else {
@@ -281,6 +287,9 @@ pub fn validate_url_syntax(raw: &str, allowed_ports: &BTreeSet<u16>) -> Result<V
         .port_or_known_default()
         .ok_or(SsrfError::PortForbidden)?;
     if !allowed_ports.contains(&port) {
+        return Err(SsrfError::PortForbidden);
+    }
+    if (is_tls && port == 80) || (!is_tls && port == 443) {
         return Err(SsrfError::PortForbidden);
     }
 

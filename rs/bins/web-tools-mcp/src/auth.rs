@@ -57,6 +57,12 @@ impl AuthToken {
         &self.raw
     }
 
+    /// SHA-256 digest of the token, safe for keying per-token concurrency limits without
+    /// retaining or logging raw secret bytes.
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+
     /// Constant-time check against a presented bearer secret string.
     /// Returns `false` if length is outside `[MIN_TOKEN_LEN, MAX_TOKEN_LEN]`.
     pub fn verify_secret(&self, presented: &str) -> bool {

@@ -4,7 +4,8 @@
 //!   production config) and refuses excess callers immediately when `max_queue` is full,
 //!   returning a structured `Retry-After` duration.
 //! - [`HostPacer`] enforces per-host minimum intervals, honors `robots.txt` `Crawl-delay` (when
-//!   larger), and applies HTTP `429` backoff. The map is bounded to prevent unbounded memory
+//!   larger), respects the caller's request deadline (M4: fails fast without sleeping past
+//!   deadline), and applies HTTP `429` backoff. The map is bounded to prevent unbounded memory
 //!   growth from hostile callers.
 
 use std::collections::HashMap;
@@ -146,9 +147,12 @@ impl HostPacer {
         }
     }
 
-    /// Reserves the next allowed request time for `host`, returning the wait duration.
-    /// Honors `crawl_delay` when greater than `default_interval`.
-    pub fn reserve(&self, host: &str, crawl_delay: Option<Duration>) -> Duration {
+    fn reserve_inner(
+        &self,
+        host: &str,
+        crawl_delay: Option<Duration>,
+        max_wait: Option<Duration>,
+    ) -> Result<Duration, Duration> {
         let now = Instant::now();
         let key = host.to_ascii_lowercase();
         let interval = crawl_delay
@@ -179,8 +183,36 @@ impl HostPacer {
             now
         };
         let wait = scheduled.saturating_duration_since(now);
+        if let Some(limit) = max_wait {
+            if wait > limit {
+                // Fail fast without advancing next_allowed or sleeping past the caller deadline.
+                return Err(wait);
+            }
+        }
         entry.next_allowed = scheduled + interval;
-        wait
+        Ok(wait)
+    }
+
+    /// Reserves the next allowed request time for `host`, returning the wait duration.
+    /// Honors `crawl_delay` when greater than `default_interval`.
+    pub fn reserve(&self, host: &str, crawl_delay: Option<Duration>) -> Duration {
+        self.reserve_inner(host, crawl_delay, None)
+            .unwrap_or(Duration::ZERO)
+    }
+
+    /// Sleeps until `host` may be requested next, failing fast if the required wait exceeds
+    /// `max_wait` (respects caller request deadline).
+    pub async fn wait_turn_within(
+        &self,
+        host: &str,
+        crawl_delay: Option<Duration>,
+        max_wait: Duration,
+    ) -> Result<(), Duration> {
+        let wait = self.reserve_inner(host, crawl_delay, Some(max_wait))?;
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        Ok(())
     }
 
     /// Sleeps until `host` may be requested next.

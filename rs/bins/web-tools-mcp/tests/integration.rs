@@ -15,13 +15,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use web_tools_mcp::auth::AuthToken;
 use web_tools_mcp::config::{from_pairs, RejectReason};
-use web_tools_mcp::mcp::router;
+use web_tools_mcp::mcp::serve_with_limits;
 use web_tools_mcp::pacer::{HostPacer, SearchPacer};
 use web_tools_mcp::robots::{RobotsCache, RobotsPolicy, OUR_AGENT_TOKEN};
 use web_tools_mcp::scrub::{scrub_query, url_contains_secret};
 use web_tools_mcp::taint::{wrap_read, wrap_search, TaintedSearchResultItem};
 
 const TEST_TOKEN: &str = "synth-test-token-0123456789abcdef-XYZ";
+const MCP_ACCEPT: &str = "application/json, text/event-stream";
 
 fn pairs(items: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
     items
@@ -31,18 +32,29 @@ fn pairs(items: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
 }
 
 async fn spawn_app(searxng_url: Option<String>, search_interval: Duration) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| unreachable!("bind failed: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| unreachable!("local_addr failed: {e}"));
+    let allowed_hosts = [addr.to_string()].into_iter().collect::<BTreeSet<_>>();
     let cfg = web_tools_mcp::config::Config {
-        listen: "127.0.0.1:0"
-            .parse()
-            .unwrap_or_else(|e| unreachable!("socketaddr: {e}")),
-        auth_token: AuthToken::parse(TEST_TOKEN)
-            .unwrap_or_else(|e| unreachable!("token: {e:?}")),
+        listen: addr,
+        auth_token: AuthToken::parse(TEST_TOKEN).unwrap_or_else(|e| unreachable!("token: {e:?}")),
         searxng_url,
+        allowed_hosts,
+        allowed_origins: BTreeSet::new(),
         allowed_ports: [80u16, 443u16].into_iter().collect::<BTreeSet<_>>(),
         max_response_bytes: 1024 * 1024,
         max_output_chars: 15_000,
         request_timeout: Duration::from_secs(5),
         search_timeout: Duration::from_secs(5),
+        header_timeout: Duration::from_secs(2),
+        body_timeout: Duration::from_secs(2),
+        max_connections: 32,
+        max_concurrent_reads: 4,
+        max_concurrent_searches: 2,
         max_redirects: 5,
         search_min_interval: search_interval,
         search_max_queue: 2,
@@ -52,17 +64,10 @@ async fn spawn_app(searxng_url: Option<String>, search_interval: Duration) -> So
         robots_timeout: Duration::from_secs(2),
         user_agent: "noevia-web-tools/0.1".to_owned(),
     };
-    let state = web_tools_mcp::build_state(cfg)
-        .unwrap_or_else(|e| unreachable!("build_state failed: {e}"));
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|e| unreachable!("bind failed: {e}"));
-    let addr = listener
-        .local_addr()
-        .unwrap_or_else(|e| unreachable!("local_addr failed: {e}"));
-    let app = router(state);
+    let state =
+        web_tools_mcp::build_state(cfg).unwrap_or_else(|e| unreachable!("build_state failed: {e}"));
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = serve_with_limits(listener, state, std::future::pending()).await;
     });
     addr
 }
@@ -93,12 +98,13 @@ async fn send_req(addr: SocketAddr, req: Request<Full<Bytes>>) -> (u16, String) 
     (status, String::from_utf8_lossy(&collected).into_owned())
 }
 
-fn mcp_post(token: Option<&str>, body: Value) -> Request<Full<Bytes>> {
+fn mcp_post(addr: SocketAddr, token: Option<&str>, body: Value) -> Request<Full<Bytes>> {
     let mut builder = Request::builder()
         .method("POST")
         .uri("/mcp")
-        .header(header::HOST, "127.0.0.1")
-        .header(header::CONTENT_TYPE, "application/json");
+        .header(header::HOST, addr.to_string())
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, MCP_ACCEPT);
     if let Some(tok) = token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
     }
@@ -177,7 +183,10 @@ fn config_strictness_fails_closed_on_disabled_typos_and_weak_flags() {
             ("WEB_TOOLS_MCP_TOKEN", TEST_TOKEN),
         ]))
         .err();
-        assert!(err.is_some(), "expected reject for WEB_TOOLS_ENABLED={bad:?}");
+        assert!(
+            err.is_some(),
+            "expected reject for WEB_TOOLS_ENABLED={bad:?}"
+        );
     }
 
     // Typo flags fail closed
@@ -187,7 +196,10 @@ fn config_strictness_fails_closed_on_disabled_typos_and_weak_flags() {
         ("WEB_TOOLS_SEARXNG_ULR", "http://127.0.0.1:8080"),
     ]))
     .err();
-    assert_eq!(err.as_ref().map(|e| e.reason), Some(RejectReason::UnknownFlag));
+    assert_eq!(
+        err.as_ref().map(|e| e.reason),
+        Some(RejectReason::UnknownFlag)
+    );
     assert!(err.is_some_and(|e| e.message().contains("WEB_TOOLS_SEARXNG_ULR")));
 
     // Secret value never appears in error message
@@ -196,7 +208,10 @@ fn config_strictness_fails_closed_on_disabled_typos_and_weak_flags() {
         ("WEB_TOOLS_MCP_TOKEN", "too-short-secret"),
     ]))
     .err();
-    assert_eq!(err.as_ref().map(|e| e.reason), Some(RejectReason::TokenTooShort));
+    assert_eq!(
+        err.as_ref().map(|e| e.reason),
+        Some(RejectReason::TokenTooShort)
+    );
     assert!(!err.is_some_and(|e| e.message().contains("too-short-secret")));
 
     // Search interval below 5000ms floor rejected
@@ -298,13 +313,16 @@ fn taint_envelope_marks_untrusted_and_escapes_closing_tags() {
     );
     assert!(read_env.untrusted_web_content);
     assert_eq!(read_env.trust_level, "UNTRUSTED_EXTERNAL_DATA");
-    assert!(read_env.framed_text.starts_with("<untrusted kind=\"web_read\""));
+    assert!(read_env
+        .framed_text
+        .starts_with("<untrusted kind=\"web_read\""));
     assert!(read_env.framed_text.ends_with("</untrusted>"));
     let inner = read_env
         .framed_text
         .strip_suffix("</untrusted>")
         .unwrap_or(&read_env.framed_text);
     assert!(!inner.contains("</untrusted>"));
+    assert!(!read_env.framed_text.contains('\u{200b}'));
 
     let search_env = wrap_search(
         vec![TaintedSearchResultItem {
@@ -317,12 +335,15 @@ fn taint_envelope_marks_untrusted_and_escapes_closing_tags() {
     );
     assert!(search_env.untrusted_web_content);
     assert_eq!(search_env.result_count, 1);
-    assert!(search_env.framed_text.starts_with("<untrusted kind=\"web_search\""));
+    assert!(search_env
+        .framed_text
+        .starts_with("<untrusted kind=\"web_search\""));
     let s_inner = search_env
         .framed_text
         .strip_suffix("</untrusted>")
         .unwrap_or(&search_env.framed_text);
     assert!(!s_inner.contains("</untrusted>"));
+    assert!(!search_env.framed_text.contains('\u{200b}'));
 }
 
 #[test]
@@ -367,7 +388,10 @@ async fn pacers_enforce_intervals_queue_cap_and_backoff() {
     let w3 = sp.reserve();
     assert!(w1.is_ok());
     assert!(w2.is_ok_and(|d| d >= Duration::from_millis(60)));
-    assert!(w3.is_err(), "3rd concurrent caller must be rejected when max_queue=2");
+    assert!(
+        w3.is_err(),
+        "3rd concurrent caller must be rejected when max_queue=2"
+    );
     sp.release();
     sp.release();
 
@@ -439,7 +463,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
         Request::builder()
             .method("GET")
             .uri("/healthz")
-            .header(header::HOST, "127.0.0.1")
+            .header(header::HOST, app_addr.to_string())
             .body(Full::new(Bytes::new()))
             .unwrap_or_else(|e| unreachable!("{e}")),
     )
@@ -453,7 +477,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
         Request::builder()
             .method("GET")
             .uri("/mcp")
-            .header(header::HOST, "127.0.0.1")
+            .header(header::HOST, app_addr.to_string())
             .body(Full::new(Bytes::new()))
             .unwrap_or_else(|e| unreachable!("{e}")),
     )
@@ -463,13 +487,18 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     // Missing/wrong auth -> 401
     let (st, _) = send_req(
         app_addr,
-        mcp_post(None, json!({"jsonrpc":"2.0","id":1,"method":"ping"})),
+        mcp_post(
+            app_addr,
+            None,
+            json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
+        ),
     )
     .await;
     assert_eq!(st, 401);
     let (st, _) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some("wrong-token-0123456789abcdef-XYZ"),
             json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
         ),
@@ -481,6 +510,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (st, body) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
         ),
@@ -493,6 +523,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (st, _) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         ),
@@ -504,6 +535,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (st, body) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
         ),
@@ -527,6 +559,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (st, body) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"web_status","arguments":{}}}),
         ),
@@ -544,6 +577,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (_, body) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"web_read","arguments":{"url":"https://example.com","extra":1}}}),
         ),
@@ -555,6 +589,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (_, body) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"web_read","arguments":{"url":"http://127.0.0.1/"}}}),
         ),
@@ -568,6 +603,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (_, b1) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"web_search","arguments":{"query":format!("rust docs {TEST_TOKEN}")}}}),
         ),
@@ -576,6 +612,7 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     let (_, b2) = send_req(
         app_addr,
         mcp_post(
+            app_addr,
             Some(TEST_TOKEN),
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"web_search","arguments":{"query":"second search"}}}),
         ),
@@ -597,6 +634,9 @@ async fn mcp_router_enforces_auth_methods_tools_and_mock_searxng() {
     assert_eq!(received.len(), 2);
     let first_req = received.first().cloned().unwrap_or_default();
     assert!(first_req.starts_with("POST /search HTTP/1.1"));
-    assert!(!first_req.contains(TEST_TOKEN), "secret token must never leave process!");
+    assert!(
+        !first_req.contains(TEST_TOKEN),
+        "secret token must never leave process!"
+    );
     assert!(first_req.contains("%5BREDACTED%5D"));
 }

@@ -15,8 +15,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 bytes = "1"
 egress = { path = "../../crates/egress" }
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "client"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper = { version = "1", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio", "http1", "server", "service"] }
 local-search = { path = "../../crates/local-search" }
 prompt-framing = { path = "../../crates/prompt-framing" }
 regex = "1"

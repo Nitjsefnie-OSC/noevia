@@ -2,12 +2,15 @@
 //!
 //! PR 1 invariants:
 //! - Bearer auth (`WEB_TOOLS_MCP_TOKEN` / `WEB_TOOLS_MCP_TOKEN_FILE`), constant-time SHA-256 compare.
+//! - Pre-body `Host`, `Origin`, bearer auth, `Content-Type`, and `Accept` validation.
+//! - Bounded pre-auth body cap (1 KiB), post-auth cap (64 KiB), header/body timeouts, and
+//!   global + per-token concurrency semaphores (`<= 4`) with fast `429`.
 //! - Dial-time SSRF protection (resolve once, verify all answers public, connect to pinned IP).
-//! - Hop-by-hop redirect validation, scheme/port allowlist, parser-differential checks.
-//! - `robots.txt` respect (fail closed on fetch errors / 401 / 403 / 5xx).
-//! - Search pacing (`>= 1 req / 5 s`) and per-host pacing with `429` backoff.
-//! - Egress scrubbing on outgoing queries and secret rejection on outgoing URLs.
-//! - UNTRUSTED taint envelope on every search and read result.
+//! - Hop-by-hop redirect validation (no `https -> http` downgrade, no backslash), scheme/port allowlist.
+//! - `robots.txt` respect (fail closed on fetch errors / invalid UTF-8 / 401 / 403 / 5xx; BOM stripped).
+//! - Search pacing (`>= 1 req / 5 s`) and deadline-aware per-host pacing with `429` backoff.
+//! - Egress scrubbing on outgoing queries and percent-decoded secret rejection on outgoing URLs.
+//! - Full non-HTML/HTML sanitization + delimiter-neutralized UNTRUSTED taint envelope (single emit).
 //! - Zero JS execution, zero cookies, zero stealth/CAPTCHA bypass, zero Tor.
 #![forbid(unsafe_code)]
 
@@ -24,7 +27,7 @@ pub mod taint;
 
 use config::Config;
 use fetcher::{FetcherSettings, SafeFetcher};
-use mcp::AppState;
+use mcp::{AppState, ConcurrencyLimiter};
 use pacer::{HostPacer, SearchPacer};
 use robots::RobotsCache;
 use searxng::SearxngClient;
@@ -75,10 +78,21 @@ pub fn build_state_with_resolver(
         robots_cache,
     )?);
 
+    let limiter = Arc::new(ConcurrencyLimiter::new(
+        config.max_concurrent_reads,
+        config.max_concurrent_searches,
+    ));
+
     Ok(Arc::new(AppState {
         auth: config.auth_token,
         searxng,
         fetcher,
+        allowed_hosts: config.allowed_hosts,
+        allowed_origins: config.allowed_origins,
+        body_timeout: config.body_timeout,
+        header_timeout: config.header_timeout,
+        max_connections: config.max_connections,
+        limiter,
         max_response_bytes: config.max_response_bytes,
         max_output_chars: config.max_output_chars,
         max_redirects: config.max_redirects,

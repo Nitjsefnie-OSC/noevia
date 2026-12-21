@@ -9,9 +9,10 @@
 //! `""`, or `"0"` disables; every other value (including `"true"`, `"yes"`, `"on"`, `"false"`,
 //! whitespace, or non-UTF-8 bytes) is rejected.
 
-use crate::auth::{AuthToken, TokenError};
+use crate::auth::{AuthToken, TokenError, MAX_TOKEN_LEN};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -25,6 +26,13 @@ pub const HARD_MAX_OUTPUT_CHARS: usize = 15_000;
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 15_000;
 pub const HARD_MAX_REQUEST_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_SEARCH_TIMEOUT_MS: u64 = 10_000;
+pub const DEFAULT_HEADER_TIMEOUT_MS: u64 = 5_000;
+pub const DEFAULT_BODY_TIMEOUT_MS: u64 = 5_000;
+pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
+pub const HARD_MAX_CONNECTIONS: usize = 256;
+pub const DEFAULT_MAX_CONCURRENT_READS: usize = 4;
+pub const DEFAULT_MAX_CONCURRENT_SEARCHES: usize = 2;
+pub const HARD_MAX_CONCURRENCY: usize = 4;
 pub const DEFAULT_MAX_REDIRECTS: usize = 5;
 pub const HARD_MAX_REDIRECTS: usize = 10;
 pub const DEFAULT_SEARCH_MIN_INTERVAL_MS: u64 = 5_000;
@@ -49,11 +57,18 @@ pub const KNOWN_ENV_KEYS: &[&str] = &[
     "WEB_TOOLS_MCP_TOKEN",
     "WEB_TOOLS_MCP_TOKEN_FILE",
     "WEB_TOOLS_SEARXNG_URL",
+    "WEB_TOOLS_ALLOWED_HOSTS",
+    "WEB_TOOLS_ALLOWED_ORIGINS",
     "WEB_TOOLS_ALLOWED_PORTS",
     "WEB_TOOLS_MAX_RESPONSE_BYTES",
     "WEB_TOOLS_MAX_OUTPUT_CHARS",
     "WEB_TOOLS_REQUEST_TIMEOUT_MS",
     "WEB_TOOLS_SEARCH_TIMEOUT_MS",
+    "WEB_TOOLS_HEADER_TIMEOUT_MS",
+    "WEB_TOOLS_BODY_TIMEOUT_MS",
+    "WEB_TOOLS_MAX_CONNECTIONS",
+    "WEB_TOOLS_MAX_CONCURRENT_READS",
+    "WEB_TOOLS_MAX_CONCURRENT_SEARCHES",
     "WEB_TOOLS_MAX_REDIRECTS",
     "WEB_TOOLS_SEARCH_MIN_INTERVAL_MS",
     "WEB_TOOLS_SEARCH_MAX_QUEUE",
@@ -78,8 +93,11 @@ pub enum RejectReason {
     TokenTooShort,
     TokenInvalidChar,
     TokenFileUnreadable,
+    TokenFileTooLarge,
     InvalidUrl,
     InvalidSocketAddr,
+    InvalidHost,
+    InvalidOrigin,
 }
 
 impl RejectReason {
@@ -98,8 +116,11 @@ impl RejectReason {
             Self::TokenTooShort => "token_too_short",
             Self::TokenInvalidChar => "token_invalid_char",
             Self::TokenFileUnreadable => "token_file_unreadable",
+            Self::TokenFileTooLarge => "token_file_too_large",
             Self::InvalidUrl => "invalid_url",
             Self::InvalidSocketAddr => "invalid_socket_addr",
+            Self::InvalidHost => "invalid_host",
+            Self::InvalidOrigin => "invalid_origin",
         }
     }
 }
@@ -145,11 +166,18 @@ pub struct Config {
     pub listen: SocketAddr,
     pub auth_token: AuthToken,
     pub searxng_url: Option<String>,
+    pub allowed_hosts: BTreeSet<String>,
+    pub allowed_origins: BTreeSet<String>,
     pub allowed_ports: BTreeSet<u16>,
     pub max_response_bytes: usize,
     pub max_output_chars: usize,
     pub request_timeout: Duration,
     pub search_timeout: Duration,
+    pub header_timeout: Duration,
+    pub body_timeout: Duration,
+    pub max_connections: usize,
+    pub max_concurrent_reads: usize,
+    pub max_concurrent_searches: usize,
     pub max_redirects: usize,
     pub search_min_interval: Duration,
     pub search_max_queue: usize,
@@ -167,11 +195,18 @@ impl std::fmt::Debug for Config {
             .field("listen", &self.listen)
             .field("auth_token", &"<redacted>")
             .field("searxng_configured", &self.searxng_url.is_some())
+            .field("allowed_hosts", &self.allowed_hosts)
+            .field("allowed_origins_count", &self.allowed_origins.len())
             .field("allowed_ports", &self.allowed_ports)
             .field("max_response_bytes", &self.max_response_bytes)
             .field("max_output_chars", &self.max_output_chars)
             .field("request_timeout", &self.request_timeout)
             .field("search_timeout", &self.search_timeout)
+            .field("header_timeout", &self.header_timeout)
+            .field("body_timeout", &self.body_timeout)
+            .field("max_connections", &self.max_connections)
+            .field("max_concurrent_reads", &self.max_concurrent_reads)
+            .field("max_concurrent_searches", &self.max_concurrent_searches)
             .field("max_redirects", &self.max_redirects)
             .field("search_min_interval", &self.search_min_interval)
             .field("search_max_queue", &self.search_max_queue)
@@ -296,13 +331,170 @@ fn parse_ports_strict(raw: Option<&OsStr>) -> Result<BTreeSet<u16>, ConfigError>
     Ok(ports)
 }
 
+/// Validates and normalizes an allowed `Host` header value (`host:port` or `host`).
+/// Rejects wildcards, whitespace, control chars, non-ASCII, slashes, `@`, and invalid ports.
+pub fn normalize_allowed_host(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.len() > 255
+        || !raw.is_ascii()
+        || raw.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || raw.contains(['/', '\\', '@', '?', '#', '*'])
+    {
+        return None;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('[') {
+        let (addr, after) = rest.split_once(']')?;
+        if addr.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
+        if let Some(port_s) = after.strip_prefix(':') {
+            if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let p = port_s.parse::<u16>().ok()?;
+            if p == 0 {
+                return None;
+            }
+            return Some(format!("[{addr}]:{p}"));
+        }
+        if !after.is_empty() {
+            return None;
+        }
+        return Some(format!("[{addr}]"));
+    }
+    let mut parts = lower.split(':');
+    let host = parts.next()?;
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return None;
+    }
+    if let Some(port_s) = parts.next() {
+        if parts.next().is_some()
+            || port_s.is_empty()
+            || !port_s.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let p = port_s.parse::<u16>().ok()?;
+        if p == 0 {
+            return None;
+        }
+        return Some(format!("{host}:{p}"));
+    }
+    Some(host.to_owned())
+}
+
+fn default_allowed_hosts(listen: SocketAddr) -> BTreeSet<String> {
+    let port = listen.port();
+    let mut hosts = BTreeSet::new();
+    if listen.ip().is_unspecified() {
+        if port > 0 {
+            hosts.insert(format!("127.0.0.1:{port}"));
+            hosts.insert(format!("localhost:{port}"));
+            hosts.insert(format!("[::1]:{port}"));
+            hosts.insert(format!("web-tools-mcp:{port}"));
+        }
+    } else {
+        hosts.insert(listen.to_string().to_ascii_lowercase());
+        if listen.ip().is_loopback() && port > 0 {
+            hosts.insert(format!("localhost:{port}"));
+        }
+    }
+    hosts
+}
+
+fn parse_allowed_hosts(
+    raw: Option<&OsStr>,
+    listen: SocketAddr,
+) -> Result<BTreeSet<String>, ConfigError> {
+    let name = "WEB_TOOLS_ALLOWED_HOSTS";
+    let Some(text) = require_utf8(name, raw)? else {
+        return Ok(default_allowed_hosts(listen));
+    };
+    let mut hosts = BTreeSet::new();
+    for part in text.split(',') {
+        let Some(norm) = normalize_allowed_host(part) else {
+            return Err(ConfigError::new(
+                name,
+                RejectReason::InvalidHost,
+                text.len(),
+            ));
+        };
+        hosts.insert(norm);
+    }
+    if hosts.is_empty() {
+        return Err(ConfigError::new(
+            name,
+            RejectReason::InvalidHost,
+            text.len(),
+        ));
+    }
+    Ok(hosts)
+}
+
+/// Validates and normalizes an explicit browser `Origin` allowlist entry (`http(s)://host[:port]`).
+/// Wildcards, credentials, paths, queries, fragments, and trailing slashes are rejected.
+pub fn normalize_allowed_origin(raw: &str) -> Option<String> {
+    if raw.is_empty()
+        || raw.len() > 255
+        || !raw.is_ascii()
+        || raw.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || raw.contains(['\\', '*', '@', '?', '#'])
+    {
+        return None;
+    }
+    let parsed = Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.host().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+    {
+        return None;
+    }
+    // Reject explicit trailing slash in input so entries stay canonical origin strings.
+    if raw.ends_with('/') {
+        return None;
+    }
+    Some(parsed.origin().ascii_serialization().to_ascii_lowercase())
+}
+
+fn parse_allowed_origins(raw: Option<&OsStr>) -> Result<BTreeSet<String>, ConfigError> {
+    let name = "WEB_TOOLS_ALLOWED_ORIGINS";
+    let Some(text) = require_utf8(name, raw)? else {
+        return Ok(BTreeSet::new());
+    };
+    let mut origins = BTreeSet::new();
+    for part in text.split(',') {
+        let Some(norm) = normalize_allowed_origin(part) else {
+            return Err(ConfigError::new(
+                name,
+                RejectReason::InvalidOrigin,
+                text.len(),
+            ));
+        };
+        origins.insert(norm);
+    }
+    Ok(origins)
+}
+
 fn parse_searxng_url(raw: Option<&OsStr>) -> Result<Option<String>, ConfigError> {
     let name = "WEB_TOOLS_SEARXNG_URL";
     let Some(text) = require_utf8(name, raw)? else {
         return Ok(None);
     };
-    let parsed =
-        Url::parse(text).map_err(|_| ConfigError::new(name, RejectReason::InvalidUrl, text.len()))?;
+    let parsed = Url::parse(text)
+        .map_err(|_| ConfigError::new(name, RejectReason::InvalidUrl, text.len()))?;
     let valid = parsed.scheme() == "http"
         && parsed.host().is_some()
         && parsed.username().is_empty()
@@ -324,6 +516,36 @@ fn map_token_err(flag: &str, err: TokenError) -> ConfigError {
         TokenError::InvalidChar(n) => (RejectReason::TokenInvalidChar, n),
     };
     ConfigError::new(flag, reason, len)
+}
+
+/// Reads a token file with a hard upper bound (`MAX_TOKEN_LEN + 16` bytes) so pointing
+/// `WEB_TOOLS_MCP_TOKEN_FILE` at a large file or device cannot exhaust memory.
+fn read_token_file_bounded(path: &Path) -> Result<Vec<u8>, ConfigError> {
+    let path_len = path.as_os_str().as_encoded_bytes().len();
+    let file = std::fs::File::open(path).map_err(|_| {
+        ConfigError::new(
+            "WEB_TOOLS_MCP_TOKEN_FILE",
+            RejectReason::TokenFileUnreadable,
+            path_len,
+        )
+    })?;
+    let max_read = (MAX_TOKEN_LEN + 16) as u64;
+    let mut bytes = Vec::with_capacity(MAX_TOKEN_LEN + 16);
+    file.take(max_read).read_to_end(&mut bytes).map_err(|_| {
+        ConfigError::new(
+            "WEB_TOOLS_MCP_TOKEN_FILE",
+            RejectReason::TokenFileUnreadable,
+            path_len,
+        )
+    })?;
+    if bytes.len() as u64 >= max_read {
+        return Err(ConfigError::new(
+            "WEB_TOOLS_MCP_TOKEN_FILE",
+            RejectReason::TokenFileTooLarge,
+            bytes.len(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn load_token_from_env(
@@ -357,13 +579,7 @@ fn load_token_from_env(
                 0,
             ));
         };
-        let bytes = std::fs::read(Path::new(path_str)).map_err(|_| {
-            ConfigError::new(
-                "WEB_TOOLS_MCP_TOKEN_FILE",
-                RejectReason::TokenFileUnreadable,
-                path_str.len(),
-            )
-        })?;
+        let bytes = read_token_file_bounded(Path::new(path_str))?;
         let raw_str = std::str::from_utf8(&bytes).map_err(|_| {
             ConfigError::new(
                 "WEB_TOOLS_MCP_TOKEN_FILE",
@@ -376,8 +592,7 @@ fn load_token_from_env(
             .strip_suffix("\r\n")
             .or_else(|| raw_str.strip_suffix('\n'))
             .unwrap_or(raw_str);
-        return AuthToken::parse(trimmed)
-            .map_err(|e| map_token_err("WEB_TOOLS_MCP_TOKEN_FILE", e));
+        return AuthToken::parse(trimmed).map_err(|e| map_token_err("WEB_TOOLS_MCP_TOKEN_FILE", e));
     }
     Err(ConfigError::new(
         "WEB_TOOLS_MCP_TOKEN",
@@ -433,6 +648,8 @@ pub fn from_pairs(pairs: &[(OsString, OsString)]) -> Result<Config, ConfigError>
     )?;
 
     let searxng_url = parse_searxng_url(map.get("WEB_TOOLS_SEARXNG_URL").copied())?;
+    let allowed_hosts = parse_allowed_hosts(map.get("WEB_TOOLS_ALLOWED_HOSTS").copied(), listen)?;
+    let allowed_origins = parse_allowed_origins(map.get("WEB_TOOLS_ALLOWED_ORIGINS").copied())?;
     let allowed_ports = parse_ports_strict(map.get("WEB_TOOLS_ALLOWED_PORTS").copied())?;
 
     let max_response_bytes = parse_usize_strict(
@@ -462,6 +679,41 @@ pub fn from_pairs(pairs: &[(OsString, OsString)]) -> Result<Config, ConfigError>
         DEFAULT_SEARCH_TIMEOUT_MS,
         500,
         HARD_MAX_REQUEST_TIMEOUT_MS,
+    )?;
+    let header_timeout_ms = parse_u64_strict(
+        "WEB_TOOLS_HEADER_TIMEOUT_MS",
+        map.get("WEB_TOOLS_HEADER_TIMEOUT_MS").copied(),
+        DEFAULT_HEADER_TIMEOUT_MS,
+        500,
+        HARD_MAX_REQUEST_TIMEOUT_MS,
+    )?;
+    let body_timeout_ms = parse_u64_strict(
+        "WEB_TOOLS_BODY_TIMEOUT_MS",
+        map.get("WEB_TOOLS_BODY_TIMEOUT_MS").copied(),
+        DEFAULT_BODY_TIMEOUT_MS,
+        500,
+        HARD_MAX_REQUEST_TIMEOUT_MS,
+    )?;
+    let max_connections = parse_usize_strict(
+        "WEB_TOOLS_MAX_CONNECTIONS",
+        map.get("WEB_TOOLS_MAX_CONNECTIONS").copied(),
+        DEFAULT_MAX_CONNECTIONS,
+        1,
+        HARD_MAX_CONNECTIONS,
+    )?;
+    let max_concurrent_reads = parse_usize_strict(
+        "WEB_TOOLS_MAX_CONCURRENT_READS",
+        map.get("WEB_TOOLS_MAX_CONCURRENT_READS").copied(),
+        DEFAULT_MAX_CONCURRENT_READS,
+        1,
+        HARD_MAX_CONCURRENCY,
+    )?;
+    let max_concurrent_searches = parse_usize_strict(
+        "WEB_TOOLS_MAX_CONCURRENT_SEARCHES",
+        map.get("WEB_TOOLS_MAX_CONCURRENT_SEARCHES").copied(),
+        DEFAULT_MAX_CONCURRENT_SEARCHES,
+        1,
+        HARD_MAX_CONCURRENCY,
     )?;
     let max_redirects = parse_usize_strict(
         "WEB_TOOLS_MAX_REDIRECTS",
@@ -517,11 +769,18 @@ pub fn from_pairs(pairs: &[(OsString, OsString)]) -> Result<Config, ConfigError>
         listen,
         auth_token,
         searxng_url,
+        allowed_hosts,
+        allowed_origins,
         allowed_ports,
         max_response_bytes,
         max_output_chars,
         request_timeout: Duration::from_millis(request_timeout_ms),
         search_timeout: Duration::from_millis(search_timeout_ms),
+        header_timeout: Duration::from_millis(header_timeout_ms),
+        body_timeout: Duration::from_millis(body_timeout_ms),
+        max_connections,
+        max_concurrent_reads,
+        max_concurrent_searches,
         max_redirects,
         search_min_interval: Duration::from_millis(search_min_interval_ms),
         search_max_queue,

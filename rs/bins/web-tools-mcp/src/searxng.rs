@@ -1,27 +1,33 @@
 //! Paced SearXNG JSON client (`POST /search`, privacy default).
 //!
 //! Enforces:
+//! - Rejects NUL and ASCII control chars in outgoing search queries (M5).
 //! - Egress scrubbing on every outgoing search query (redacts secret-like patterns and the
 //!   service's own `WEB_TOOLS_MCP_TOKEN`).
 //! - Search pacing (`>= 1 req / 5 s` in production, bounded queue with retry-after).
 //! - `POST` form-encoded body so queries never appear in URL request lines.
 //! - Response body size cap (2 MiB) and timeout cap.
-//! - HTML5 sanitization of every title/snippet via `local-search::sanitize::strip_html_async`.
-//! - Filtering out any returned result URL that fails syntax-level SSRF checks.
-//! - Wrapping results in [`TaintedSearchEnvelope`].
+//! - Full sanitization & delimiter neutralization on every title, URL, and snippet (H3).
+//! - Normalizes result URLs via `validate_url_syntax`, re-serializes WHATWG `Url::to_string()`,
+//!   rejects non-http(s), and escapes/neutralizes any residual markup or delimiters (H3).
+//! - Wraps results ONCE in [`TaintedSearchEnvelope`].
 
 use crate::pacer::{PacerSnapshot, SearchPacer};
 use crate::scrub::scrub_query;
 use crate::ssrf::validate_url_syntax;
-use crate::taint::{wrap_search, TaintedSearchEnvelope, TaintedSearchResultItem};
+use crate::taint::{
+    neutralize_delimiters, sanitize_untrusted_async, wrap_search, TaintedSearchEnvelope,
+    TaintedSearchResultItem,
+};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::header::{HeaderValue, ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, HOST, USER_AGENT};
 use hyper::Request;
 use hyper_util::rt::TokioIo;
-use local_search::sanitize::{strip_html_async, truncate_chars};
+use local_search::sanitize::truncate_chars;
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -37,6 +43,7 @@ pub enum SearchError {
     Unconfigured,
     EmptyQuery,
     QueryTooLong,
+    InvalidQuery,
     RateLimited { retry_after_ms: u64 },
     UpstreamStatus(u16),
     BodyTooLarge,
@@ -51,6 +58,7 @@ impl SearchError {
             Self::Unconfigured => "searxng_unconfigured",
             Self::EmptyQuery => "empty_query",
             Self::QueryTooLong => "query_too_long",
+            Self::InvalidQuery => "invalid_query",
             Self::RateLimited { .. } => "rate_limited",
             Self::UpstreamStatus(_) => "upstream_status",
             Self::BodyTooLarge => "body_too_large",
@@ -101,6 +109,36 @@ pub struct SearxngClient {
     own_secret: String,
 }
 
+impl fmt::Debug for SearxngClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SearxngClient")
+            .field("configured", &self.base_url.is_some())
+            .field("timeout", &self.timeout)
+            .field("max_results", &self.max_results)
+            .field("allowed_ports", &self.allowed_ports)
+            .field("own_secret", &"<redacted>")
+            .finish()
+    }
+}
+
+fn normalize_result_url(raw_url: &str, allowed_ports: &BTreeSet<u16>) -> Option<String> {
+    let trimmed = raw_url.trim();
+    let validated = validate_url_syntax(trimmed, allowed_ports).ok()?;
+    if !matches!(validated.url.scheme(), "http" | "https") {
+        return None;
+    }
+    let serialized = validated.url.to_string();
+    // Double-check normalized URL carries no raw angle brackets, backslashes, or delimiter tokens.
+    if serialized.contains(['<', '>', '\\']) {
+        return None;
+    }
+    let safe = neutralize_delimiters(&serialized);
+    if safe != serialized {
+        return None;
+    }
+    Some(safe)
+}
+
 impl SearxngClient {
     pub fn new(
         base_url: Option<String>,
@@ -138,6 +176,9 @@ impl SearxngClient {
         let Some(base_url) = self.base_url.as_deref() else {
             return Err(SearchError::Unconfigured);
         };
+        if raw_query.chars().any(char::is_control) {
+            return Err(SearchError::InvalidQuery);
+        }
         let trimmed = raw_query.trim();
         if trimmed.is_empty() {
             return Err(SearchError::EmptyQuery);
@@ -179,22 +220,26 @@ impl SearxngClient {
             if items.len() >= limit {
                 break;
             }
-            let item_url = raw_item.url.trim();
-            if validate_url_syntax(item_url, &self.allowed_ports).is_err() {
+            let Some(normalized_url) = normalize_result_url(&raw_item.url, &self.allowed_ports)
+            else {
                 continue;
-            }
-            let clean_title =
-                truncate_chars(&strip_html_async(raw_item.title).await, MAX_TITLE_CHARS);
-            let clean_snippet =
-                truncate_chars(&strip_html_async(raw_item.content).await, MAX_SNIPPET_CHARS);
+            };
+            let clean_title = truncate_chars(
+                &sanitize_untrusted_async(raw_item.title).await,
+                MAX_TITLE_CHARS,
+            );
+            let clean_snippet = truncate_chars(
+                &sanitize_untrusted_async(raw_item.content).await,
+                MAX_SNIPPET_CHARS,
+            );
             let score = raw_item.score.filter(|s| s.is_finite()).unwrap_or(0.0);
             items.push(TaintedSearchResultItem {
                 title: if clean_title.is_empty() {
-                    truncate_chars(item_url, MAX_TITLE_CHARS)
+                    truncate_chars(&normalized_url, MAX_TITLE_CHARS)
                 } else {
                     clean_title
                 },
-                url: item_url.to_owned(),
+                url: normalized_url,
                 snippet: clean_snippet,
                 score,
             });
