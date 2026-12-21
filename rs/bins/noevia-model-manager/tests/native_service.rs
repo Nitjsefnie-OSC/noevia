@@ -174,23 +174,87 @@ fn start_config(
     child
 }
 
-fn assert_no_children(pid: u32) {
-    let mut observed = 0;
-    for task in fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
-        let task = task.unwrap();
-        match fs::read_to_string(task.path().join("children")) {
-            Ok(children) => {
-                observed += 1;
-                assert!(
-                    children.trim().is_empty(),
-                    "native service spawned a subprocess: {children}"
-                );
+fn parse_ppid_from_stat(stat: &str) -> Option<u32> {
+    let after_comm = stat.rsplit_once(") ")?.1;
+    after_comm.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn find_children_in_proc(proc_root: &std::path::Path, pid: u32) -> Result<Vec<u32>, String> {
+    let mut observed_threads = 0usize;
+    let mut children = Vec::new();
+    let task_dir = proc_root.join(pid.to_string()).join("task");
+    if let Ok(entries) = fs::read_dir(&task_dir) {
+        for task in entries {
+            let task = task.map_err(|error| format!("cannot read task entry: {error}"))?;
+            match fs::read_to_string(task.path().join("children")) {
+                Ok(text) => {
+                    observed_threads += 1;
+                    for token in text.split_whitespace() {
+                        let child_pid = token
+                            .parse::<u32>()
+                            .map_err(|error| format!("invalid child pid {token:?}: {error}"))?;
+                        children.push(child_pid);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(format!("cannot inspect process children: {error}")),
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => panic!("cannot inspect process children: {error}"),
         }
     }
-    assert!(observed > 0, "no service thread was inspected");
+    if observed_threads > 0 {
+        children.sort_unstable();
+        children.dedup();
+        return Ok(children);
+    }
+
+    // Fallback for kernels built without CONFIG_PROC_CHILDREN: scan /proc/<entry>/stat
+    // for direct children whose ppid equals `pid`.
+    let target_dir = proc_root.join(pid.to_string());
+    if !target_dir.exists() {
+        return Err(format!(
+            "service process {pid} not found under {}",
+            proc_root.display()
+        ));
+    }
+    let mut inspected = 0usize;
+    for entry in fs::read_dir(proc_root)
+        .map_err(|error| format!("cannot scan {}: {error}", proc_root.display()))?
+    {
+        let entry = entry.map_err(|error| format!("cannot read proc entry: {error}"))?;
+        let Some(entry_pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let stat = match fs::read_to_string(entry.path().join("stat")) {
+            Ok(stat) => stat,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot read stat for {entry_pid}: {error}")),
+        };
+        if let Some(ppid) = parse_ppid_from_stat(&stat) {
+            inspected += 1;
+            if ppid == pid {
+                children.push(entry_pid);
+            }
+        }
+    }
+    if inspected == 0 {
+        return Err("no service thread or process stat was inspected".to_owned());
+    }
+    children.sort_unstable();
+    children.dedup();
+    Ok(children)
+}
+
+fn assert_no_children(pid: u32) {
+    let children = find_children_in_proc(std::path::Path::new("/proc"), pid)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        children.is_empty(),
+        "native service spawned a subprocess: {children:?}"
+    );
 }
 
 fn assert_lock_held(root: &std::path::Path) {
@@ -471,4 +535,53 @@ Content-Length: 1000
     );
     done.store(true, Ordering::Relaxed);
     daemon.join().unwrap();
+}
+
+#[test]
+fn parse_ppid_handles_spaces_and_parens_in_comm() {
+    assert_eq!(parse_ppid_from_stat("42 (simple) S 7 42 7 0 -1"), Some(7));
+    assert_eq!(
+        parse_ppid_from_stat("99 (my (weird) proc) R 123 99 123 0 -1"),
+        Some(123)
+    );
+    assert_eq!(parse_ppid_from_stat("bad-stat"), None);
+}
+
+#[test]
+fn child_check_falls_back_to_proc_stat_without_children_file() {
+    let root = tempfile::Builder::new()
+        .prefix("noevia-proc-fallback-")
+        .tempdir()
+        .unwrap();
+    let proc_root = root.path();
+
+    // Service pid 100 with a task dir lacking `children`.
+    fs::create_dir_all(proc_root.join("100/task/100")).unwrap();
+    fs::write(proc_root.join("100/stat"), "100 (noevia-mm) S 1 100 1 0 -1").unwrap();
+    // Unrelated process.
+    fs::create_dir_all(proc_root.join("200")).unwrap();
+    fs::write(proc_root.join("200/stat"), "200 (other) S 1 200 1 0 -1").unwrap();
+    assert_eq!(
+        find_children_in_proc(proc_root, 100).unwrap(),
+        Vec::<u32>::new()
+    );
+
+    // Direct child whose comm contains parentheses and spaces.
+    fs::create_dir_all(proc_root.join("300")).unwrap();
+    fs::write(
+        proc_root.join("300/stat"),
+        "300 (child (1) worker) S 100 300 100 0 -1",
+    )
+    .unwrap();
+    assert_eq!(find_children_in_proc(proc_root, 100).unwrap(), vec![300]);
+
+    // Missing service process fails closed.
+    assert!(find_children_in_proc(proc_root, 999).is_err());
+
+    // When `children` file exists, it is still used directly.
+    fs::write(proc_root.join("100/task/100/children"), "400 401\n").unwrap();
+    assert_eq!(
+        find_children_in_proc(proc_root, 100).unwrap(),
+        vec![400, 401]
+    );
 }
