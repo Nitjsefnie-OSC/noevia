@@ -60,34 +60,38 @@ CIDRS4=(
   240.0.0.0/4 # includes 255.255.255.255
 )
 
-# --- IPv4: forwarded traffic (DOCKER-USER -> WEB-TOOLS-EGRESS at position 1) ---
-sudo iptables -N WEB-TOOLS-EGRESS 2>/dev/null || true
-sudo iptables -F WEB-TOOLS-EGRESS
-sudo iptables -A WEB-TOOLS-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-for CIDR in "${CIDRS4[@]}"; do
-  sudo iptables -A WEB-TOOLS-EGRESS -d "$CIDR" -j REJECT
-done
+# --- IPv4: atomic sub-chain reload (no empty-chain window on live reloads) ---
+{
+  printf '%s\n' "*filter"
+  printf '%s\n' ":WEB-TOOLS-EGRESS - [0:0]"
+  printf '%s\n' "-F WEB-TOOLS-EGRESS"
+  printf '%s\n' "-A WEB-TOOLS-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
+  for CIDR in "${CIDRS4[@]}"; do
+    printf -- '-A WEB-TOOLS-EGRESS -d %s -j REJECT\n' "$CIDR"
+  done
+  printf '%s\n' ":WEB-TOOLS-INPUT - [0:0]"
+  printf '%s\n' "-F WEB-TOOLS-INPUT"
+  printf '%s\n' "-A WEB-TOOLS-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+  for CIDR in "${CIDRS4[@]}"; do
+    printf -- '-A WEB-TOOLS-INPUT -d %s -j REJECT\n' "$CIDR"
+  done
+  # Default-deny any remaining container -> host traffic (gateway, LAN IPs, DNS forwarder, etc.).
+  printf '%s\n' "-A WEB-TOOLS-INPUT -j REJECT"
+  printf '%s\n' "COMMIT"
+} | sudo iptables-restore --noflush
+
 while sudo iptables -C DOCKER-USER -i "$BR" -j WEB-TOOLS-EGRESS 2>/dev/null; do
   sudo iptables -D DOCKER-USER -i "$BR" -j WEB-TOOLS-EGRESS
 done
 sudo iptables -I DOCKER-USER 1 -i "$BR" -j WEB-TOOLS-EGRESS
 
-# --- IPv4: container -> host traffic (INPUT -> WEB-TOOLS-INPUT at position 1) ---
-sudo iptables -N WEB-TOOLS-INPUT 2>/dev/null || true
-sudo iptables -F WEB-TOOLS-INPUT
-sudo iptables -A WEB-TOOLS-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-for CIDR in "${CIDRS4[@]}"; do
-  sudo iptables -A WEB-TOOLS-INPUT -d "$CIDR" -j REJECT
-done
-# Default-deny any remaining container -> host traffic (gateway, LAN IPs, DNS forwarder, etc.).
-sudo iptables -A WEB-TOOLS-INPUT -j REJECT
 while sudo iptables -C INPUT -i "$BR" -j WEB-TOOLS-INPUT 2>/dev/null; do
   sudo iptables -D INPUT -i "$BR" -j WEB-TOOLS-INPUT
 done
 sudo iptables -I INPUT 1 -i "$BR" -j WEB-TOOLS-INPUT
 
 # --- IPv6: complete special / private / mapped / tunnel / doc / multicast set ---
-if command -v ip6tables >/dev/null 2>&1; then
+if command -v ip6tables >/dev/null 2>&1 && command -v ip6tables-restore >/dev/null 2>&1; then
   # host-hygiene: allow-next-line link-local-ula -- IPv6 firewall blocklist CIDRs
   CIDRS6=(
     ::/128
@@ -112,26 +116,31 @@ if command -v ip6tables >/dev/null 2>&1; then
     ff00::/8
   )
 
-  # Ensure DOCKER-USER exists if Docker IPv6 is not active yet.
+  # Ensure DOCKER-USER exists if Docker IPv6 is not active yet, then load sub-chains atomically.
   sudo ip6tables -N DOCKER-USER 2>/dev/null || true
-  sudo ip6tables -N WEB-TOOLS-EGRESS 2>/dev/null || true
-  sudo ip6tables -F WEB-TOOLS-EGRESS
-  sudo ip6tables -A WEB-TOOLS-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-  for CIDR6 in "${CIDRS6[@]}"; do
-    sudo ip6tables -A WEB-TOOLS-EGRESS -d "$CIDR6" -j REJECT
-  done
+  {
+    printf '%s\n' "*filter"
+    printf '%s\n' ":WEB-TOOLS-EGRESS - [0:0]"
+    printf '%s\n' "-F WEB-TOOLS-EGRESS"
+    printf '%s\n' "-A WEB-TOOLS-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
+    for CIDR6 in "${CIDRS6[@]}"; do
+      printf -- '-A WEB-TOOLS-EGRESS -d %s -j REJECT\n' "$CIDR6"
+    done
+    printf '%s\n' ":WEB-TOOLS-INPUT - [0:0]"
+    printf '%s\n' "-F WEB-TOOLS-INPUT"
+    printf '%s\n' "-A WEB-TOOLS-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+    for CIDR6 in "${CIDRS6[@]}"; do
+      printf -- '-A WEB-TOOLS-INPUT -d %s -j REJECT\n' "$CIDR6"
+    done
+    printf '%s\n' "-A WEB-TOOLS-INPUT -j REJECT"
+    printf '%s\n' "COMMIT"
+  } | sudo ip6tables-restore --noflush
+
   while sudo ip6tables -C DOCKER-USER -i "$BR" -j WEB-TOOLS-EGRESS 2>/dev/null; do
     sudo ip6tables -D DOCKER-USER -i "$BR" -j WEB-TOOLS-EGRESS
   done
   sudo ip6tables -I DOCKER-USER 1 -i "$BR" -j WEB-TOOLS-EGRESS
 
-  sudo ip6tables -N WEB-TOOLS-INPUT 2>/dev/null || true
-  sudo ip6tables -F WEB-TOOLS-INPUT
-  sudo ip6tables -A WEB-TOOLS-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-  for CIDR6 in "${CIDRS6[@]}"; do
-    sudo ip6tables -A WEB-TOOLS-INPUT -d "$CIDR6" -j REJECT
-  done
-  sudo ip6tables -A WEB-TOOLS-INPUT -j REJECT
   while sudo ip6tables -C INPUT -i "$BR" -j WEB-TOOLS-INPUT 2>/dev/null; do
     sudo ip6tables -D INPUT -i "$BR" -j WEB-TOOLS-INPUT
   done
@@ -139,11 +148,16 @@ if command -v ip6tables >/dev/null 2>&1; then
 fi
 ```
 
+Notes:
+- Using `iptables-restore --noflush` / `ip6tables-restore --noflush` replaces `WEB-TOOLS-EGRESS` and `WEB-TOOLS-INPUT` in a single atomic kernel commit (avoiding the brief empty-chain window of sequential `-F`/`-A` commands on live reloads). Still prefer applying before `up -d`; if you ever delete and re-insert the parent jump on a live host, there is a sub-millisecond window while `DOCKER-USER`/`INPUT` lack the jump rule (skip the `-D`/`-I` block when the jump is already at rule 1).
+- On Linux `ip6tables`, glibc canonicalizes `::ffff:0:0/96` to `::ffff:0.0.0.0/96` in `ip6tables -S`; `verify-egress.sh` compares IPv6 CIDRs canonically so both forms match.
+- Defense-in-depth note: `egress::is_private_ipv6` rejects all IPv6 space outside `2000::/3` (e.g. `5f00::/16` SRv6, `100:0:0:1::/64` Dummy). Because `web-tools-out` sets `enable_ipv6: false`, the 20-CIDR `ip6tables` list is defense-in-depth; operators wanting strict firewall parity with `is_private_ipv6` can additionally add `! -d 2000::/3 -j REJECT` in `WEB-TOOLS-EGRESS`.
+
 ### Persistence Across Reboots and Docker Restarts
 Docker recreates or reorders `DOCKER-USER` on daemon startup, so one-off shell invocations do **not** survive a reboot or `systemctl restart docker`. Save the script above to a root-owned script (e.g. `/usr/local/sbin/web-tools-egress-firewall.sh`, mode `0750`) and invoke it from a systemd `oneshot` unit ordered after `docker.service` (e.g. `After=docker.service network-online.target`, `Requires=docker.service`, `RemainAfterExit=yes`, `PartOf=docker.service`), plus reload it whenever `docker.service` restarts. If you also use `iptables-persistent` / `netfilter-persistent`, still re-run the script after Docker starts so the jump rules stay at position 1 before Docker's unconditional `-j RETURN`.
 
 ### Verification Script (Read-Only)
-Run the read-only verifier with a digest-pinned probe image and an explicit host LAN probe IP (the script never prints `HOST_LAN_PROBE_IP` and refuses to print `PASS` if any check is skipped):
+Run the read-only verifier with a digest-pinned Alpine probe image (uses stock BusyBox `wget -T 2 -t 1 --spider` for active-`REJECT` IPv4/IPv6 probes, `getent`/`nslookup` for DNS, and `nc -z -w 5` for public HTTPS reachability) and an explicit host LAN probe IP (the script never prints `HOST_LAN_PROBE_IP` and refuses to print `PASS` if any check is skipped):
 
 ```sh
 sudo \
