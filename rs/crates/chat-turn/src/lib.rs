@@ -42,6 +42,7 @@ pub mod js;
 pub mod native;
 pub mod parallel;
 pub mod prepared;
+pub mod prompt_prefix;
 pub mod record;
 pub mod reduce;
 pub mod repetition;

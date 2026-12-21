@@ -247,6 +247,32 @@ fn drop_reader(text: &mut String) {
     }
 }
 
+/// Apply `drop_reader` to a message's content whether it is a string or a multimodal array of
+/// `{ type: "text", text }` parts (fixes #4425 Low d when dynamic blocks sit on multimodal user turns).
+fn drop_reader_in_message(m: &mut JValue) {
+    let JValue::Obj(items) = m else { return };
+    match items.iter_mut().find(|(k, _)| k == "content") {
+        Some((_, JValue::Str(s))) => drop_reader(s),
+        Some((_, JValue::Arr(parts))) => {
+            for part in parts {
+                if let JValue::Obj(pitems) = part {
+                    let is_text = pitems
+                        .iter()
+                        .any(|(k, v)| k == "type" && v.as_str() == Some("text"));
+                    if is_text {
+                        if let Some((_, JValue::Str(t))) =
+                            pitems.iter_mut().find(|(k, _)| k == "text")
+                        {
+                            drop_reader(t);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl<'a> OffBox<'a> {
     pub fn new(
         t: OffBoxTurn<'a>,
@@ -457,9 +483,7 @@ impl<'a> OffBox<'a> {
                 }
             }
             for m in &mut p.messages {
-                if let Some(c) = content_mut(m) {
-                    drop_reader(c);
-                }
+                drop_reader_in_message(m);
             }
         }
     }
@@ -481,5 +505,49 @@ pub fn settle(
                 step = machine.step(reply);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod drop_reader_multimodal_tests {
+    use super::*;
+
+    #[test]
+    fn drop_reader_rewrites_hints_inside_multimodal_array_content() {
+        let mut msg = JValue::obj([
+            ("role", JValue::from("user")),
+            (
+                "content",
+                JValue::Arr(vec![
+                    JValue::obj([
+                        ("type", JValue::from("text")),
+                        (
+                            "text",
+                            JValue::from(format!(
+                                "{SKILL_INDEX_LEAD}\n{RAG_READ_FILE_HINT}{}",
+                                crate::sources::READ_FILE_HINT
+                            )),
+                        ),
+                    ]),
+                    JValue::obj([
+                        ("type", JValue::from("image_url")),
+                        (
+                            "image_url",
+                            JValue::obj([("url", JValue::from("data:image/png;base64,AA=="))]),
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        drop_reader_in_message(&mut msg);
+        let JValue::Arr(parts) = msg.get("content") else {
+            panic!("expected array");
+        };
+        let t = parts[0].get("text").as_str().unwrap();
+        assert!(t.contains(SKILL_INDEX_LEAD_NO_READER), "{t:?}");
+        assert!(!t.contains(RAG_READ_FILE_HINT), "{t:?}");
+        assert!(!t.contains(crate::sources::READ_FILE_HINT), "{t:?}");
+        assert_eq!(parts[1].get("type").as_str(), Some("image_url"));
     }
 }

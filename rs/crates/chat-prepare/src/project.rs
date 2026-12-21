@@ -70,6 +70,17 @@ pub fn parts(
     memory: Option<String>,
     compact: bool,
 ) -> Result<Vec<(PartKind, String)>, Thrown> {
+    parts_with_options(turn, memory, compact, false)
+}
+
+/// Like [`parts`], sorting Code tasks deterministically by `(updatedAt desc, id, branch, task, status)`
+/// when `stable_system_prefix` is `true`.
+pub fn parts_with_options(
+    turn: &ProjectTurn<'_>,
+    memory: Option<String>,
+    compact: bool,
+    stable_system_prefix: bool,
+) -> Result<Vec<(PartKind, String)>, Thrown> {
     let project = turn.project;
     let attachments = is_chat_attachments(project)?;
     let mut out = Vec::new();
@@ -104,7 +115,14 @@ pub fn parts(
         out.push((PartKind::Memory, m));
     }
     if shared::read(project).0 {
-        if let Some(p) = shared::for_chat(project, turn.code_tasks)? {
+        let sorted_tasks;
+        let tasks = if stable_system_prefix {
+            sorted_tasks = crate::prompt_prefix::sort_tasks_deterministic(turn.code_tasks);
+            sorted_tasks.as_slice()
+        } else {
+            turn.code_tasks
+        };
+        if let Some(p) = shared::for_chat(project, tasks)? {
             out.push((PartKind::SharedCode, p));
         }
     }

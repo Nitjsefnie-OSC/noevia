@@ -42,9 +42,7 @@ use chat_prepare::roles::{
 use chat_prepare::shadow::{ShadowRetrieval, CODE_ROUTE_NOTE};
 use chat_prepare::toolboxes::{Toolbox, Writes};
 use chat_prepare::tools_mode::{is_public_tool_name, PRIVATE_CORE_TOOLS};
-use chat_prepare::{
-    account, effort, frame, history, memory, prepare, router, sampling, sources, web_need,
-};
+use chat_prepare::{account, effort, frame, history, memory, router, sampling, sources, web_need};
 use chat_prepare::{PartKind, ProjectTurn, Turn};
 use js_json::{wtf16, JValue};
 use project_retrieval::context::{self as ret_ctx, FileIn};
@@ -2087,17 +2085,17 @@ pub async fn try_serve(
     // Verify the pinned Tier 1 Core Constitution before any defer path (including NEW_PROJECT_CHAT)
     // so HASH_MISMATCH or a corrupt index always fails closed.
     let verified_constitution = match app.config.data_dir.as_ref() {
-        Some(dir) => match crate::constitution_routes::load_active_verified_async(
-            dir.join("constitution"),
-        )
-        .await
-        {
-            Ok(c) => c.map(Arc::new),
-            Err(e) => {
-                eprintln!("[constitution] refusing chat turn: {}", e.code());
-                return Outcome::Response(crate::constitution_routes::load_error_response(e));
+        Some(dir) => {
+            match crate::constitution_routes::load_active_verified_async(dir.join("constitution"))
+                .await
+            {
+                Ok(c) => c.map(Arc::new),
+                Err(e) => {
+                    eprintln!("[constitution] refusing chat turn: {}", e.code());
+                    return Outcome::Response(crate::constitution_routes::load_error_response(e));
+                }
             }
-        },
+        }
         None => None,
     };
     try_serve_with_constitution(app, authn, bytes, detach, verified_constitution).await
@@ -2120,7 +2118,16 @@ pub async fn try_serve_with_constitution(
     // (a refusal: core may make the chat before refusing), it goes to core instead, which then makes
     // the chat (or not) itself: the entry is made once, by one of the two, and only core refuses.
     let mut new_chat = false;
-    match Box::pin(serve(app, authn, bytes, &mut new_chat, detach, verified_constitution)).await {
+    match Box::pin(serve(
+        app,
+        authn,
+        bytes,
+        &mut new_chat,
+        detach,
+        verified_constitution,
+    ))
+    .await
+    {
         Outcome::Response(res) if new_chat && res.status() != StatusCode::OK => {
             Outcome::Defer(NEW_PROJECT_CHAT)
         }
@@ -3393,7 +3400,9 @@ async fn serve(
         }
     }
 
-    // 5. Build system message and wire messages via `chat_prepare::prepare`.
+    // 5. Build system message and wire messages via `chat_prepare::prepare_with_options`.
+    let stable_system_prefix = chat_prepare::prompt_prefix::stable_system_prefix_enabled();
+    let stable_tool_schema = chat_prepare::prompt_prefix::stable_tool_schema_enabled();
     let zone = crate::chat_prepare_shadow::server_time_zone();
     // #3867: the user's zone when the client names a valid one, else the server's; earlier turns carry a stamp in it.
     let (client_sent, user_zone) = chat_prepare::turn_times::client_time(&body, &zone);
@@ -3411,7 +3420,12 @@ async fn serve(
             HashMap::new(),
         );
         let machine = crate::inference_machines::engine_label(&machines_state, &host);
-        let bound_tools = chat_prepare::identity::bound_tools_from_schemas(&offered.resolved.tools);
+        let bound_source = if stable_tool_schema {
+            chat_prepare::prompt_prefix::stabilize_tools(&offered.resolved.tools)
+        } else {
+            offered.resolved.tools.clone()
+        };
+        let bound_tools = chat_prepare::identity::bound_tools_from_schemas(&bound_source);
         trailing.push((
             PartKind::Other("runtimeIdentity"),
             chat_prepare::identity::part(&chat_prepare::identity::Runtime {
@@ -3441,28 +3455,31 @@ async fn serve(
     if routed_role == Some(Role::Code) && !compact && asset_images.is_none() {
         trailing.push((PartKind::Other("codeRoute"), CODE_ROUTE_NOTE.to_string()));
     }
-    let prepared_msgs = match prepare(&Turn {
-        instructions: &instructions,
-        memory: &mem,
-        now_ms: started_at,
-        // #3867: the date line states the user's day, so it cannot disagree with the turn's time line near midnight.
-        time_zone: &user_zone,
-        history: &stamped_history,
-        history_cap: HISTORY_CAP,
-        // A compaction's replay gets no new user turn.
-        message: (!compact).then_some(message),
-        carry_orphan_tool: &carry_orphan,
-        known_tool: &known_tool,
-        project: project_for_prep.map(|p| ProjectTurn {
-            project: p,
-            code_tasks: &code_tasks,
-            files_block: ret_opt.as_ref().and_then(|r| r.files_block.as_deref()),
-            not_ready: ret_opt.as_ref().map_or(&[], |r| r.not_ready.as_slice()),
-            partial_reads: ret_opt.as_ref().map_or(&[], |r| r.partial_reads.as_slice()),
-            skills: &[],
-        }),
-        trailing: &trailing,
-    }) {
+    let prepared_msgs = match chat_prepare::prepare_with_options(
+        &Turn {
+            instructions: &instructions,
+            memory: &mem,
+            now_ms: started_at,
+            // #3867: the date line states the user's day, so it cannot disagree with the turn's time line near midnight.
+            time_zone: &user_zone,
+            history: &stamped_history,
+            history_cap: HISTORY_CAP,
+            // A compaction's replay gets no new user turn.
+            message: (!compact).then_some(message),
+            carry_orphan_tool: &carry_orphan,
+            known_tool: &known_tool,
+            project: project_for_prep.map(|p| ProjectTurn {
+                project: p,
+                code_tasks: &code_tasks,
+                files_block: ret_opt.as_ref().and_then(|r| r.files_block.as_deref()),
+                not_ready: ret_opt.as_ref().map_or(&[], |r| r.not_ready.as_slice()),
+                partial_reads: ret_opt.as_ref().map_or(&[], |r| r.partial_reads.as_slice()),
+                skills: &[],
+            }),
+            trailing: &trailing,
+        },
+        stable_system_prefix,
+    ) {
         Ok(p) => p,
         Err(_) => return Outcome::Defer("prepare-error"),
     };
@@ -3823,7 +3840,12 @@ async fn serve(
         ("limitScope".to_string(), JValue::Str(limit_scope)),
         ("messages".to_string(), JValue::Arr(wire_messages)),
     ];
-    for (k, v) in offered.frame_fields(route_note) {
+    for (k, mut v) in offered.frame_fields(route_note) {
+        if k == "tools" && stable_tool_schema {
+            if let JValue::Arr(tools) = v {
+                v = JValue::Arr(chat_prepare::prompt_prefix::stabilize_tools(&tools));
+            }
+        }
         if k == "onceTools" && matches!(&v, JValue::Arr(a) if a.is_empty()) {
             continue;
         }

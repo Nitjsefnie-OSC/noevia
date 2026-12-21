@@ -1120,9 +1120,25 @@ pub fn parts(
     picked: &[Skill],
     pinned: Option<&Pinned>,
 ) -> Result<Vec<(PartKind, String)>, TypeError> {
+    parts_with_options(index, picked, pinned, false)
+}
+
+/// Like [`parts`], sorting the L0 skill index deterministically by `(file, name)` in UTF-16
+/// code-unit order when `stable_system_prefix` is `true`.
+pub fn parts_with_options(
+    index: &Index,
+    picked: &[Skill],
+    pinned: Option<&Pinned>,
+    stable_system_prefix: bool,
+) -> Result<Vec<(PartKind, String)>, TypeError> {
     let mut out = Vec::new();
     if !index.enabled.is_empty() {
-        let rows: Vec<JValue> = index.enabled.iter().map(Skill::to_json).collect();
+        let raw_rows: Vec<JValue> = index.enabled.iter().map(Skill::to_json).collect();
+        let rows = if stable_system_prefix {
+            crate::prompt_prefix::stable_sort_skills(&raw_rows)
+        } else {
+            raw_rows
+        };
         let text = format!("{SKILL_INDEX_LEAD}\n{}", format_skill_index(&rows)?);
         out.push((PartKind::Other("skill index"), text));
         // Only candidates are loaded, as the router returns some of them, and never beside a pin.

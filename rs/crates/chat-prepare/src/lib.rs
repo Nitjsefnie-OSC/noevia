@@ -160,6 +160,7 @@ pub mod offbox;
 pub mod offer;
 pub mod pre_rules;
 pub mod project;
+pub mod prompt_prefix;
 pub mod reroute;
 pub mod retrieval;
 pub mod roles;
@@ -175,8 +176,8 @@ pub mod sources;
 pub mod system_one;
 pub mod time;
 pub mod toolboxes;
-pub mod turn_times;
 pub mod tools_mode;
+pub mod turn_times;
 pub mod vision;
 pub mod web_need;
 
@@ -218,6 +219,24 @@ pub enum PartKind {
     /// A part a later slice adds, named by the chat.cjs block it ports (a frame block, the brain
     /// block, ...).
     Other(&'static str),
+}
+
+impl PartKind {
+    /// Whether this part holds per-turn dynamic context that moves before the latest user message
+    /// when `NOEVIA_STABLE_SYSTEM_PREFIX=1` (matching `core/server/chat.cjs`).
+    pub fn is_dynamic(self) -> bool {
+        matches!(
+            self,
+            PartKind::SharedCode
+                | PartKind::Knowledge
+                | PartKind::NotReady
+                | PartKind::Waiting
+                | PartKind::Coverage
+                | PartKind::StoredOnly
+                | PartKind::Other("skill block")
+                | PartKind::Other("pinned skill block")
+        )
+    }
 }
 
 /// chat.cjs's `sysParts`: the system message's parts in the order they were pushed. Empty parts
@@ -318,8 +337,21 @@ pub struct Prepared {
 }
 
 /// The system parts in chat.cjs's order (see the crate doc), the system message and the wire of a
-/// turn that meets [`Turn`]'s preconditions.
+/// turn that meets [`Turn`]'s preconditions (flags-OFF behaviour).
 pub fn prepare(turn: &Turn<'_>) -> Result<Prepared, PrepareError> {
+    prepare_with_options(turn, false)
+}
+
+/// Like [`prepare`], optionally enabling `NOEVIA_STABLE_SYSTEM_PREFIX` behaviour when
+/// `stable_system_prefix` is `true`.
+///
+/// Keeps [`Prepared::parts`] and [`Prepared::system`] intact so sensitivity checks still inspect
+/// every block, and falls back to keeping dynamic blocks in the leading system message when there
+/// is no trailing `role: "user"` message (e.g. compaction-only turns).
+pub fn prepare_with_options(
+    turn: &Turn<'_>,
+    stable_system_prefix: bool,
+) -> Result<Prepared, PrepareError> {
     let opts = ReplayOptions {
         carry_orphan_tool: turn.carry_orphan_tool,
         off_box: false,
@@ -348,7 +380,8 @@ pub fn prepare(turn: &Turn<'_>) -> Result<Prepared, PrepareError> {
         Some(p) => {
             let compact = turn.message.is_none();
             for (kind, text) in
-                project::parts(p, memory_part, compact).map_err(|_| PrepareError::Thrown)?
+                project::parts_with_options(p, memory_part, compact, stable_system_prefix)
+                    .map_err(|_| PrepareError::Thrown)?
             {
                 parts.push(kind, text);
             }
@@ -376,10 +409,50 @@ pub fn prepare(turn: &Turn<'_>) -> Result<Prepared, PrepareError> {
         parts.push(*kind, text.clone());
     }
     let system = parts.text();
-    // `sys ? [system, ...msgs] : msgs`: the time part is never empty, so there is always one.
-    let mut messages = Vec::with_capacity(history.len() + 1);
-    messages.push(js::message("system", system.clone()));
-    messages.extend(history.iter().cloned());
+    let messages = if stable_system_prefix && turn.message.is_some() {
+        let mut stable_texts: Vec<&str> = Vec::new();
+        let mut dynamic_texts: Vec<String> = Vec::new();
+        for (kind, text) in parts.parts() {
+            if kind.is_dynamic() {
+                dynamic_texts.push(text.clone());
+            } else {
+                stable_texts.push(text.as_str());
+            }
+        }
+        if dynamic_texts.is_empty() {
+            let mut m = Vec::with_capacity(history.len() + 1);
+            m.push(js::message("system", system.clone()));
+            m.extend(history.iter().cloned());
+            m
+        } else {
+            let mut candidate = Vec::with_capacity(history.len() + 1);
+            let stable_sys = stable_texts.join(
+                "
+
+",
+            );
+            if !stable_sys.is_empty() {
+                candidate.push(js::message("system", stable_sys));
+            }
+            candidate.extend(history.iter().cloned());
+            let (placed, attached) =
+                prompt_prefix::attach_dynamic_context(&candidate, &dynamic_texts, turn.message);
+            if attached {
+                placed
+            } else {
+                let mut fallback = Vec::with_capacity(history.len() + 1);
+                fallback.push(js::message("system", system.clone()));
+                fallback.extend(history.iter().cloned());
+                fallback
+            }
+        }
+    } else {
+        // `sys ? [system, ...msgs] : msgs`: the time part is never empty, so there is always one.
+        let mut m = Vec::with_capacity(history.len() + 1);
+        m.push(js::message("system", system.clone()));
+        m.extend(history.iter().cloned());
+        m
+    };
     Ok(Prepared {
         parts,
         time_part,

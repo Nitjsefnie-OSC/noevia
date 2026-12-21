@@ -2378,6 +2378,16 @@ impl Host for FrontHost {
         })
     }
 
+    fn stable_system_prefix(&self) -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(chat_turn::prompt_prefix::stable_system_prefix_enabled)
+    }
+
+    fn stable_tool_schema(&self) -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(chat_turn::prompt_prefix::stable_tool_schema_enabled)
+    }
+
     fn left(&self) -> bool {
         // A held call (a card answered after the client left) keeps the turn only while it is still the
         // chat's newest: a newer turn started since makes it left at once, at every check the gate makes.

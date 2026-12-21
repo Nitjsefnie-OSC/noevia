@@ -45,7 +45,7 @@ Both flags are read per request in `core/server/prompt-prefix.cjs` and are stric
 | `core/server/chat.cjs` | Primary Node `/api/chat` loop — covered by both flags above. |
 | `core/server/toolboxes.cjs` (`resolveTools`) | Preserves toolbox selection order deliberately for token-budget truncation; `stabilizeTools` sorts only the final outgoing array after budget filtering. |
 | `core/server/reasoning-effort.cjs` | `requestBody` passes `tools` through without reordering. `forcedAnswerBody` (thinking-budget cut emergency retry only) still strips `tools` and `tool_choice` — intentionally left unchanged here. |
-| `rs/crates/chat-turn/src/native/mod.rs` | Native Rust chat loop mirrors the legacy `finalPass` behaviour (`!s.final_pass && self.offers_tools(&s)` drops tools on `final_pass`, line ~892) and `chat-prepare` builds `sysParts` with the same legacy order. Both need matching default-OFF ports before flipping the flags for Rust-native turns. |
+| `rs/crates/chat-turn/src/native/mod.rs` + `rs/crates/chat-prepare` + `rs/bins/noevia-server` | Ported default-OFF behind the same two env flags (strict `== "1"` match, no `.trim()`). See **Rust-Native Path** below. |
 | `rs/crates/hermes-gateway` | Pure auth/forwarding proxy; does not construct `tools` arrays or system prompts. |
 
 ## Gated Enable Plan (A/B Method)
@@ -59,6 +59,33 @@ Not enabled in this change. Before flipping either flag to `1` on a live host:
    - Zero spurious tool calls on `finalPass` with `tool_choice: "none"`.
 3. Verify **quality parity on the `eval20` set** (plus `temperature=0` sanity check on canonical prompts).
 4. Enable `NOEVIA_STABLE_SYSTEM_PREFIX=1` first, confirm numbers, then enable `NOEVIA_STABLE_TOOL_SCHEMA=1`.
+
+## Rust-Native Path
+
+Both flags are ported default-OFF to the Rust-native chat path (`NOEVIA_FRONT=rust`, `NOEVIA_CHAT_EXECUTOR=native`, `NOEVIA_RUST_CHAT_PREPARE=1`).
+
+- **Single shared implementation:** `rs/crates/chat-turn/src/prompt_prefix.rs`, re-exported as `chat_prepare::prompt_prefix`.
+- **Where the flags are read (process environment only, never request headers or body):**
+  - `rs/bins/noevia-server/src/chat_native.rs` (`FrontHost::stable_system_prefix`, `FrontHost::stable_tool_schema`, cached once via `OnceLock`).
+  - `rs/bins/noevia-server/src/chat_prepare_native.rs` (`prompt_prefix::stable_system_prefix_enabled()`, `prompt_prefix::stable_tool_schema_enabled()`).
+  - `rs/crates/chat-turn/src/host.rs` defines defaulted `Host::stable_system_prefix()` and `Host::stable_tool_schema()` returning `false`.
+- **Strict parsing (closes #4425 Low a):** enabled only on exact `"1"` (`raw == Some("1")`, no whitespace trimming). Unset, `""`, `"0"`, `" 1"`, `"1 "`, and `"true"` are all OFF.
+- **Additional #4425 fixes included in the Rust port:**
+  - Bounded iterative canonicalization (`MAX_CANONICAL_DEPTH = 128`, explicit heap stack — no recursion/stack overflow on depth bombs; `"__proto__"`, `"constructor"`, and `"prototype"` are ordinary data entries; ECMA-262 `OrdinaryOwnPropertyKeys` key ordering and UTF-16 code-unit comparison).
+  - `strip_dynamic_part` handles `attach_dynamic_context`'s trimmed-`user_message` fallback without leaving `DYNAMIC_CONTEXT_LEAD` dangling, keeps the lead line when another dynamic block remains, and drops only emptied multimodal text parts.
+  - `rs/crates/chat-prepare/src/offbox.rs` (`drop_reader_in_message`) rewrites `SKILL_INDEX_LEAD`, `RAG_READ_FILE_HINT`, and `READ_FILE_HINT` inside multimodal array `{ type: "text", text }` parts as well as string content.
+- **When `NOEVIA_STABLE_SYSTEM_PREFIX=1`:**
+  - `chat_prepare::prepare_with_options(..., true)` moves dynamic parts (`SharedCode`, `Knowledge`, `NotReady`, `Waiting`, `Coverage`, `StoredOnly`, `skill block`, `pinned skill block`) to immediately before the latest user message, while keeping `Prepared::parts` and `Prepared::system` intact for sensitivity checks. Falls back to keeping them in the leading system message when there is no trailing `role: "user"` message (e.g. compaction-only turns).
+  - Code tasks are sorted deterministically by `(updatedAt desc, id, branch, task, status)` and L0 skill index entries by `(file, name)` in UTF-16 code-unit order.
+  - `chat_turn::native` moves the ungranted-cloud private-tools note and `route_note` together in one `attach_dynamic_context` call (falling back to system on `compact_only` or missing trailing user message), and strips moved `route_note` with `strip_dynamic_part` on template rejection.
+- **When `NOEVIA_STABLE_TOOL_SCHEMA=1`:**
+  - `chat_prepare_native.rs` stabilizes `tools` before `bound_tools_from_schemas` (for `runtimeIdentity`) and in the prepared frame.
+  - `chat_turn::native` stabilizes initial tools, keeps search/extract tool schemas in the prefix after prefetch (suppressing calls via `suppressed_search_tools` with unique IDs across suppressed + allowed calls, monotonic `tool_offset`, solo-suppressed continuation to the next round, and one bounded `final_pass` with `tool_choice: "none"`), inherits `suppressed_search_tools` on `more_tools` widening, keeps stabilized `tools` with `tool_choice: "none"` on `final_pass` for both streaming and non-streaming fallback, and keeps the tool-call markup guard armed on `final_pass`.
+- **Enabling (later release, after A/B and #4425 gates):**
+  1. Ship a new web release containing this `rs/` change (the two env keys are already declared in `deploy/preflight/web-env-keys.txt` and `compose.yaml`).
+  2. Set `NOEVIA_STABLE_SYSTEM_PREFIX=1` in the web service environment and restart; confirm cache metrics and zero regressions.
+  3. Set `NOEVIA_STABLE_TOOL_SCHEMA=1` and restart; confirm `final_pass` `tool_choice: "none"` adherence and cache metrics.
+- **Rollback:** unset `NOEVIA_STABLE_SYSTEM_PREFIX` and/or `NOEVIA_STABLE_TOOL_SCHEMA` (or set to `0`) and restart the web service.
 
 ## Rollback
 

@@ -310,6 +310,14 @@ pub trait Host: Sync {
     fn answer_from_prefetch(&self) -> bool {
         true
     }
+    /// Opt-in `NOEVIA_STABLE_SYSTEM_PREFIX=1` (strictly `"1"`, default OFF).
+    fn stable_system_prefix(&self) -> bool {
+        false
+    }
+    /// Opt-in `NOEVIA_STABLE_TOOL_SCHEMA=1` (strictly `"1"`, default OFF).
+    fn stable_tool_schema(&self) -> bool {
+        false
+    }
     /// #3570: the turn's one timing line (`[stages] ...`, stage names and milliseconds only), when it ends.
     /// The default writes it to stderr with the server's other `[...]` lines.
     fn stage_log(&self, line: &str) {
