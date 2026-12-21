@@ -616,9 +616,18 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
         Err(why) => return denied_response(why),
     };
 
-    // R3-1: Refuse external web search/fetch while this tenant is Diary-tainted (or corrupt store).
+    // Option B per-token Diary taint check (in `account` mode, widens to whole-account).
     crate::egress::set_current_tenant(&info.user_id);
-    if crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await {
+    crate::egress::set_current_credential_scope(crate::egress::CredentialScope::ServiceToken {
+        token_id: info.token_id.clone(),
+    });
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_token(
+        app,
+        &info.user_id,
+        &info.token_id,
+    )
+    .await
+    {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }
 

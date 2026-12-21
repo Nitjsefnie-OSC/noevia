@@ -1862,7 +1862,7 @@ pub async fn serve(
     }
     // R3-1: Refuse external web research runs while this tenant is Diary-tainted.
     if method == Method::POST
-        && crate::hermes_diary_bridge::diary_egress_tainted(app, &authn.user.id).await
+        && crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &authn.user.id).await
     {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }
