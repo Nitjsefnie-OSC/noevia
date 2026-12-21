@@ -152,8 +152,25 @@ impl Store {
         }
     }
 
-    fn write_index(&self, space: &str, index: &PageIndex) -> Result<(), Error> {
-        self.write(&self.space_dir(space), INDEX, index)
+    pub(crate) fn write_index(&self, space: &str, index: &PageIndex) -> Result<(), Error> {
+        self.write_index_checked(space, index, || true)
+    }
+
+    fn write_index_checked(
+        &self,
+        space: &str,
+        index: &PageIndex,
+        may_write: impl FnOnce() -> bool,
+    ) -> Result<(), Error> {
+        let text =
+            serde_json::to_string_pretty(index).map_err(|_| Error::Corrupt(INDEX.to_owned()))?;
+        server_store::json::write_owned_space_index_checked(
+            &self.space_dir(space),
+            &text,
+            RustAuth::owned(),
+            may_write,
+        )?;
+        Ok(())
     }
 
     /// Pages of a Space, newest first. `q` is a case-folded substring of title or content.
@@ -376,7 +393,7 @@ impl Store {
                     if let Some(slot) = index.pages.get_mut(at) {
                         *slot = row.clone();
                     }
-                    self.write_checked(&dir, INDEX, &index, may_write)?;
+                    self.write_index_checked(space, &index, may_write)?;
                 }
                 return Ok(PageWrite {
                     page: row,

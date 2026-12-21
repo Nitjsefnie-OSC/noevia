@@ -293,7 +293,7 @@ fn page_count_limit() {
             saved_by: SAVED_BY_YOU.into(),
         });
     }
-    s.write(&s.space_dir(&sp), "index.json", &index).unwrap();
+    s.write_index(&sp, &index).unwrap();
     let e = s
         .create_page(&sp, "one more", "x", SAVED_BY_YOU)
         .unwrap_err();
@@ -376,7 +376,7 @@ fn search_stops_at_the_read_budget() {
             saved_by: SAVED_BY_YOU.into(),
         });
     }
-    s.write(&s.space_dir(&sp), "index.json", &index).unwrap();
+    s.write_index(&sp, &index).unwrap();
     let r = s.list_pages(&sp, Some("zzz"), None, 0, None).unwrap();
     assert!(r.truncated && r.pages.is_empty());
 }
@@ -403,7 +403,7 @@ fn a_search_past_its_read_budget_goes_on_from_its_cursor() {
         row.bytes = 20 * 1024 * 1024;
         row.updated_at = 10 - i64::try_from(age).unwrap();
     }
-    s.write(&s.space_dir(&sp), "index.json", &index).unwrap();
+    s.write_index(&sp, &index).unwrap();
     let first = s.list_pages(&sp, Some("needle"), None, 0, None).unwrap();
     assert!(first.truncated && first.pages.is_empty());
     let second = s

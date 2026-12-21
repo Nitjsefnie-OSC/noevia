@@ -467,16 +467,63 @@ pub fn remove_root_default_roles(data_dir: &Path) -> Result<(), JsonError> {
     }
 }
 
-/// Whether `name` is `<uuid>.md` with a lowercase hyphenated UUID: the only page file name.
-fn page_file_name(name: &str) -> bool {
-    let Some(id) = name.strip_suffix(".md") else {
-        return false;
-    };
+/// Whether `id` is a lowercase hyphenated UUID.
+fn is_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
             _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
         })
+}
+
+/// Whether `name` is `<uuid>.md` with a lowercase hyphenated UUID: the only page file name.
+fn page_file_name(name: &str) -> bool {
+    name.strip_suffix(".md").is_some_and(is_uuid)
+}
+
+/// Whether `dir` is a Space's directory (`.../spaces/<uuid>`) with no parent-dir segments.
+fn is_space_dir(dir: &Path) -> bool {
+    if dir
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let Some(id) = dir.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let Some(parent) = dir
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+    else {
+        return false;
+    };
+    parent == "spaces" && is_uuid(id)
+}
+
+/// Writes a Space's page index (`.../spaces/<uuid>/index.json`, sbstndalton/noevia#2455)
+/// atomically with the same temp file, fsync and rename as the other owned JSON files.
+pub fn write_owned_space_index(
+    dir: &Path,
+    text: &str,
+    switch: crate::RustAuth,
+) -> Result<(), JsonError> {
+    write_owned_space_index_checked(dir, text, switch, || true)
+}
+
+/// [`write_owned_space_index`] that asks `check` holding the file's writer lock, right before
+/// writing: `false` is [`JsonError::Refused`], nothing written.
+pub fn write_owned_space_index_checked(
+    dir: &Path,
+    text: &str,
+    _switch: crate::RustAuth,
+    check: impl FnOnce() -> bool,
+) -> Result<(), JsonError> {
+    if !is_space_dir(dir) {
+        return Err(JsonError::NotOwned("index.json".into()));
+    }
+    write_text_atomic(&dir.join("index.json"), text, Parent::Create, check)
 }
 
 /// Writes a Space's page (`dir/<uuid>.md`, sbstndalton/noevia#2446) atomically with the same temp
@@ -740,5 +787,36 @@ mod tests {
             std::fs::read_to_string(dir.path().join("mine.json")).unwrap(),
             "1"
         );
+        // sbstndalton/noevia#2455: index.json is no longer globally owned; only the dedicated
+        // per-Space writer may write `.../spaces/<uuid>/index.json`.
+        assert!(write_owned(dir.path(), "index.json", &json!({}), Format::Compact, on).is_err());
+        assert!(remove_owned(dir.path(), "index.json", on).is_err());
+        let space_dir = dir
+            .path()
+            .join("spaces")
+            .join("11111111-2222-3333-4444-555555555555");
+        write_owned_space_index(&space_dir, "{\"pages\":[]}", on).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(space_dir.join("index.json")).unwrap(),
+            "{\"pages\":[]}"
+        );
+        for bad in [
+            dir.path().to_path_buf(),
+            dir.path().join("spaces").join("not-a-uuid"),
+            dir.path()
+                .join("other")
+                .join("11111111-2222-3333-4444-555555555555"),
+            dir.path()
+                .join("spaces")
+                .join("11111111-2222-3333-4444-555555555555")
+                .join("..")
+                .join("11111111-2222-3333-4444-555555555555"),
+        ] {
+            assert!(
+                write_owned_space_index(&bad, "{}", on).is_err(),
+                "{}",
+                bad.display()
+            );
+        }
     }
 }
