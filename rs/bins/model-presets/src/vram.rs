@@ -6,6 +6,8 @@ use serde::Serialize;
 
 pub const B50_PHYSICAL_VRAM_CEILING_MIB: f64 = 16_303.0;
 pub const MIN_VRAM_HEADROOM_MIB: f64 = 1_536.0;
+/// Sane upper bound per GPU (64 GiB) preventing bogus ceilings or peak overrides.
+pub const MAX_PHYSICAL_VRAM_CEILING_MIB: f64 = 65_536.0;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VramVerdict {
@@ -38,18 +40,80 @@ fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-fn pad_to(vals: &[f64], target_len: usize, fallback: f64) -> Vec<f64> {
-    let mut out = vals.to_vec();
-    let pad = out.last().copied().unwrap_or(fallback);
-    while out.len() < target_len {
-        out.push(pad);
+fn is_valid_vram_mib(v: f64) -> bool {
+    v.is_finite() && v > 0.0 && v <= MAX_PHYSICAL_VRAM_CEILING_MIB
+}
+
+/// Compute `min(a, b)` only when both operands are finite; never silently discard `NaN`.
+fn checked_min(a: f64, b: f64) -> Option<f64> {
+    if a.is_finite() && b.is_finite() {
+        Some(if a <= b { a } else { b })
+    } else {
+        None
     }
-    out.truncate(target_len);
-    out
+}
+
+/// Scale measured peak VRAM upward when `target_ubatch > measured_ubatch`.
+/// Uses the same compute-buffer step as `vram_preflight.py`:
+/// `+1024 MiB` on GPU 0 and `+512 MiB` on peer GPUs per 256-token step.
+pub fn scale_measured_peaks(
+    measured_peaks_mib: &[f64],
+    measured_ubatch: u32,
+    target_ubatch: u32,
+) -> Vec<f64> {
+    if target_ubatch <= measured_ubatch {
+        return measured_peaks_mib.to_vec();
+    }
+    let ub_steps = (f64::from(target_ubatch) - f64::from(measured_ubatch)) / 256.0;
+    measured_peaks_mib
+        .iter()
+        .enumerate()
+        .map(|(idx, v)| {
+            if !v.is_finite() {
+                return *v;
+            }
+            let extra = ub_steps * if idx == 0 { 1024.0 } else { 512.0 };
+            v + extra
+        })
+        .collect()
+}
+
+fn fail_verdict(
+    ubatch_size: u32,
+    basis: &str,
+    sf: Option<Vec<f64>>,
+    ceilings: Vec<f64>,
+    req: f64,
+    reason: String,
+) -> VramVerdict {
+    let eff = sf.clone().unwrap_or_else(|| ceilings.clone());
+    VramVerdict {
+        ok: false,
+        ubatch_size,
+        vram_basis: basis.into(),
+        startup_free_vram_mib: sf,
+        physical_ceiling_mib: ceilings,
+        effective_limit_mib: eff,
+        projected_peak_vram_mib: Vec::new(),
+        free_vram_mib: Vec::new(),
+        min_free_vram_mib: None,
+        required_headroom_mib: req,
+        reason: Some(reason),
+    }
 }
 
 /// Check per-GPU peak VRAM against `min(startup_free_mib, physical_ceiling_mib)` with strict
-/// `>= required_headroom_mib` floor (fail-closed when peaks are empty or non-finite).
+/// unrounded `>= required_headroom_mib` floor (hard minimum `1,536 MiB`).
+///
+/// Fails closed when:
+/// - `peaks_mib` is empty, contains non-finite / non-positive / out-of-range values, or its
+///   length does not match `physical_ceiling_mib.len()`.
+/// - `physical_ceiling_mib` is empty or contains non-finite / non-positive / out-of-range values.
+/// - `startup_free_mib` is absent, empty, contains non-finite / non-positive / out-of-range
+///   values, or its length does not match `physical_ceiling_mib.len()`.
+///
+/// `required_headroom_mib` can only raise the floor above `MIN_VRAM_HEADROOM_MIB`; lower or
+/// non-finite values are clamped up to `MIN_VRAM_HEADROOM_MIB`.
 ///
 /// When `is_observed_peak` is false (estimate at `ubatch=256`), scales compute-buffer overhead
 /// identically to `check_vram_headroom` in `vram_preflight.py` / `auto_optimize.py`:
@@ -62,47 +126,108 @@ pub fn check_vram_headroom(
     physical_ceiling_mib: &[f64],
     required_headroom_mib: f64,
 ) -> VramVerdict {
-    let req = if required_headroom_mib.is_finite() && required_headroom_mib > 0.0 {
-        round1(required_headroom_mib)
+    let req = if required_headroom_mib.is_finite() {
+        required_headroom_mib.max(MIN_VRAM_HEADROOM_MIB)
     } else {
         MIN_VRAM_HEADROOM_MIB
     };
 
-    if peaks_mib.is_empty() || peaks_mib.iter().any(|v| !v.is_finite() || *v < 0.0) {
-        let ceilings = if physical_ceiling_mib.is_empty() {
-            vec![B50_PHYSICAL_VRAM_CEILING_MIB]
-        } else {
-            physical_ceiling_mib.to_vec()
-        };
-        let sf = startup_free_mib
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_vec());
-        let eff = sf.clone().unwrap_or_else(|| ceilings.clone());
-        return VramVerdict {
-            ok: false,
+    if physical_ceiling_mib.is_empty()
+        || physical_ceiling_mib.iter().any(|v| !is_valid_vram_mib(*v))
+    {
+        return fail_verdict(
             ubatch_size,
-            vram_basis: if sf.is_some() {
-                "startup_free".into()
-            } else {
-                "physical_ceiling".into()
-            },
-            startup_free_vram_mib: sf,
-            physical_ceiling_mib: ceilings,
-            effective_limit_mib: eff,
-            projected_peak_vram_mib: Vec::new(),
-            free_vram_mib: Vec::new(),
-            min_free_vram_mib: None,
-            required_headroom_mib: req,
-            reason: Some(
-                "VRAM_HEADROOM_MISSING: no peak or estimated per-GPU VRAM provided (fail-closed)"
-                    .into(),
+            "physical_ceiling",
+            startup_free_mib.map(<[f64]>::to_vec),
+            Vec::new(),
+            req,
+            format!(
+                "VRAM_CEILING_INVALID: physical_ceiling_mib must contain finite values in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
             ),
-        };
+        );
     }
 
-    let n_gpu = peaks_mib.len();
-    let projected: Vec<f64> = if is_observed_peak {
-        peaks_mib.iter().copied().map(round1).collect()
+    let expected_gpus = physical_ceiling_mib.len();
+
+    let Some(sf) = startup_free_mib.filter(|s| !s.is_empty()) else {
+        return fail_verdict(
+            ubatch_size,
+            "startup_free_missing",
+            None,
+            physical_ceiling_mib.iter().copied().map(round1).collect(),
+            req,
+            "VRAM_STARTUP_FREE_MISSING: startup_free_mib is required (fail-closed; refusing to assume full physical ceiling)".into(),
+        );
+    };
+
+    if sf.iter().any(|v| !is_valid_vram_mib(*v)) {
+        return fail_verdict(
+            ubatch_size,
+            "startup_free",
+            None,
+            physical_ceiling_mib.iter().copied().map(round1).collect(),
+            req,
+            format!(
+                "VRAM_STARTUP_FREE_INVALID: startup_free_mib must contain finite values in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+            ),
+        );
+    }
+
+    if sf.len() != expected_gpus {
+        return fail_verdict(
+            ubatch_size,
+            "startup_free",
+            None,
+            physical_ceiling_mib.iter().copied().map(round1).collect(),
+            req,
+            format!(
+                "VRAM_GPU_COUNT_MISMATCH: startup_free_mib has {} entries but physical_ceiling_mib has {expected_gpus}",
+                sf.len()
+            ),
+        );
+    }
+
+    if peaks_mib.is_empty() {
+        return fail_verdict(
+            ubatch_size,
+            "startup_free",
+            Some(sf.iter().copied().map(round1).collect()),
+            physical_ceiling_mib.iter().copied().map(round1).collect(),
+            req,
+            "VRAM_HEADROOM_MISSING: no peak or estimated per-GPU VRAM provided (fail-closed)"
+                .into(),
+        );
+    }
+
+    if peaks_mib.iter().any(|v| !is_valid_vram_mib(*v)) {
+        return fail_verdict(
+            ubatch_size,
+            "startup_free",
+            Some(sf.iter().copied().map(round1).collect()),
+            physical_ceiling_mib.iter().copied().map(round1).collect(),
+            req,
+            format!(
+                "VRAM_PEAK_INVALID: peak VRAM must contain finite values in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+            ),
+        );
+    }
+
+    if peaks_mib.len() != expected_gpus {
+        return fail_verdict(
+            ubatch_size,
+            "startup_free",
+            Some(sf.iter().copied().map(round1).collect()),
+            physical_ceiling_mib.iter().copied().map(round1).collect(),
+            req,
+            format!(
+                "VRAM_GPU_COUNT_MISMATCH: peak_vram_mib has {} entries but physical_ceiling_mib has {expected_gpus}",
+                peaks_mib.len()
+            ),
+        );
+    }
+
+    let projected_raw: Vec<f64> = if is_observed_peak {
+        peaks_mib.to_vec()
     } else {
         let ub_steps = ((f64::from(ubatch_size) - 256.0) / 256.0).max(0.0);
         peaks_mib
@@ -110,42 +235,62 @@ pub fn check_vram_headroom(
             .enumerate()
             .map(|(idx, v)| {
                 let extra = ub_steps * if idx == 0 { 1024.0 } else { 512.0 };
-                round1(v + extra)
+                v + extra
             })
             .collect()
     };
 
-    let ceilings = pad_to(physical_ceiling_mib, n_gpu, B50_PHYSICAL_VRAM_CEILING_MIB);
-    let (sf_padded, limits, basis) = match startup_free_mib.filter(|s| !s.is_empty()) {
-        Some(sf) => {
-            let sfp = pad_to(sf, n_gpu, B50_PHYSICAL_VRAM_CEILING_MIB);
-            let lim: Vec<f64> = sfp
-                .iter()
-                .zip(ceilings.iter())
-                .map(|(a, b)| round1(a.min(*b)))
-                .collect();
-            (Some(sfp), lim, "startup_free")
-        }
-        None => (
-            None,
-            ceilings.iter().copied().map(round1).collect(),
-            "physical_ceiling",
-        ),
-    };
+    let mut limits_raw = Vec::with_capacity(expected_gpus);
+    for (a, b) in sf.iter().zip(physical_ceiling_mib.iter()) {
+        let Some(m) = checked_min(*a, *b) else {
+            return fail_verdict(
+                ubatch_size,
+                "startup_free",
+                None,
+                physical_ceiling_mib.iter().copied().map(round1).collect(),
+                req,
+                "VRAM_NON_FINITE_LIMIT: non-finite VRAM limit encountered (fail-closed)".into(),
+            );
+        };
+        limits_raw.push(m);
+    }
 
-    let free_per_gpu: Vec<f64> = limits
+    let free_raw: Vec<f64> = limits_raw
         .iter()
-        .zip(projected.iter())
-        .map(|(l, p)| round1(l - p))
+        .zip(projected_raw.iter())
+        .map(|(l, p)| l - p)
         .collect();
 
-    let min_free = free_per_gpu.iter().copied().fold(f64::INFINITY, f64::min);
-    let ok = min_free.is_finite() && free_per_gpu.iter().all(|f| *f >= req);
+    if free_raw.iter().any(|f| !f.is_finite()) {
+        return fail_verdict(
+            ubatch_size,
+            "startup_free",
+            Some(sf.iter().copied().map(round1).collect()),
+            physical_ceiling_mib.iter().copied().map(round1).collect(),
+            req,
+            "VRAM_NON_FINITE_FREE: non-finite free VRAM computed (fail-closed)".into(),
+        );
+    }
+
+    let min_free_raw = free_raw
+        .iter()
+        .copied()
+        .reduce(|a, b| if a <= b { a } else { b });
+    // Compare unrounded values against the unrounded floor so 1535.96 MiB never rounds up to PASS.
+    let ok = min_free_raw.is_some_and(|m| m.is_finite() && m >= req)
+        && free_raw.iter().all(|f| f.is_finite() && *f >= req);
+
+    let limits_disp: Vec<f64> = limits_raw.iter().copied().map(round1).collect();
+    let projected_disp: Vec<f64> = projected_raw.iter().copied().map(round1).collect();
+    let free_disp: Vec<f64> = free_raw.iter().copied().map(round1).collect();
+    let min_disp = min_free_raw.map(round1);
+
     let reason = if ok {
         None
     } else {
+        let min_val = min_free_raw.unwrap_or(f64::NAN);
         Some(format!(
-            "VRAM_HEADROOM_VIOLATION: min free {min_free:.1} MiB < {req:.1} MiB ({:.1} GiB) under {basis} {limits:?} MiB at ubatch={ubatch_size}",
+            "VRAM_HEADROOM_VIOLATION: min free {min_val:.2} MiB < {req:.2} MiB ({:.2} GiB) under startup_free {limits_disp:?} MiB at ubatch={ubatch_size}",
             req / 1024.0
         ))
     };
@@ -153,17 +298,13 @@ pub fn check_vram_headroom(
     VramVerdict {
         ok,
         ubatch_size,
-        vram_basis: basis.into(),
-        startup_free_vram_mib: sf_padded,
-        physical_ceiling_mib: ceilings.into_iter().map(round1).collect(),
-        effective_limit_mib: limits,
-        projected_peak_vram_mib: projected,
-        free_vram_mib: free_per_gpu,
-        min_free_vram_mib: if min_free.is_finite() {
-            Some(round1(min_free))
-        } else {
-            None
-        },
+        vram_basis: "startup_free".into(),
+        startup_free_vram_mib: Some(sf.iter().copied().map(round1).collect()),
+        physical_ceiling_mib: physical_ceiling_mib.iter().copied().map(round1).collect(),
+        effective_limit_mib: limits_disp,
+        projected_peak_vram_mib: projected_disp,
+        free_vram_mib: free_disp,
+        min_free_vram_mib: min_disp,
         required_headroom_mib: req,
         reason,
     }
@@ -217,8 +358,11 @@ pub fn per_layer_kv_heads(profile: &GgufProfile) -> Vec<u32> {
 
 /// Estimate KV cache MiB per GPU (main + indexer + built-in MTP layer).
 ///
+/// Informational only: does not model external draft model KV/weights (`draft-dflash2`,
+/// external `draft-mtp`) or `mmproj` offload.
 /// Honors `head_count_kv` arrays, `full_attention_interval` for hybrid architectures,
-/// `key_length` / `value_length`, and `tiered_kv.hot_cells` only when validated.
+/// `key_length` / `value_length`, `split_mode` (`layer`, `tensor`, `none`), and
+/// `tiered_kv.hot_cells` only when validated.
 pub fn estimate_kv_mib_per_gpu(
     profile: &GgufProfile,
     preset: &ModelPreset,
@@ -285,8 +429,9 @@ pub fn estimate_kv_mib_per_gpu(
         }
         v
     };
+    let split_mode = preset.engine.split_mode.trim().to_ascii_lowercase();
     let layer_dev = |il: usize| -> usize {
-        if trunk_layers == 0 {
+        if split_mode == "none" || trunk_layers == 0 {
             return 0;
         }
         let frac = (il as f64) / (trunk_layers as f64);
@@ -306,18 +451,35 @@ pub fn estimate_kv_mib_per_gpu(
             continue;
         }
         let is_mtp = il >= trunk_layers;
-        let d = if is_mtp {
+        let (bk, bv) = if is_mtp {
+            (bpe_kd, bpe_vd)
+        } else {
+            (bpe_k, bpe_v)
+        };
+        if split_mode == "tensor" {
+            for (d, w) in ts_norm.iter().enumerate() {
+                let eff_cells = effective_hot_cells(d, kv_cells, hot_cells, tiered_ok) as f64;
+                let full_cells = kv_cells as f64;
+                let mut layer_mib =
+                    (eff_cells * f64::from(n_hk) * (key_dim * bk + val_dim * bv)) / mib;
+                if profile.has_indexer {
+                    layer_mib += (full_cells * idx_dim * bk) / mib;
+                }
+                if let Some(slot) = kv_mib.get_mut(d) {
+                    *slot += layer_mib * w;
+                }
+            }
+            continue;
+        }
+        let d = if split_mode == "none" {
+            0
+        } else if is_mtp {
             n_gpu.saturating_sub(1)
         } else {
             layer_dev(il)
         };
         let eff_cells = effective_hot_cells(d, kv_cells, hot_cells, tiered_ok) as f64;
         let full_cells = kv_cells as f64;
-        let (bk, bv) = if is_mtp {
-            (bpe_kd, bpe_vd)
-        } else {
-            (bpe_k, bpe_v)
-        };
         let mut layer_mib = (eff_cells * f64::from(n_hk) * (key_dim * bk + val_dim * bv)) / mib;
         if profile.has_indexer {
             layer_mib += (full_cells * idx_dim * bk) / mib;

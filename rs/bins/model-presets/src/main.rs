@@ -1,6 +1,6 @@
 //! `model-presets`: autodetect GGUF header metadata, match the versioned preset registry,
 //! enforce VRAM-floor and architecture safety rules, and print (or safely `--apply` with
-//! backup + validation) the derived `models.ini` section and Hermes config values.
+//! backup + validation + rollback) the derived `models.ini` section and Hermes config values.
 //!
 //! Exit codes:
 //! - 0: OK (registry valid, or active preset matched and all safety checks passed)
@@ -13,10 +13,14 @@
 use model_presets_cli::gguf_header::read_gguf_profile;
 use model_presets_cli::registry::{load_registry, match_preset, MatchOutcome};
 use model_presets_cli::render::{
-    apply_with_backup, derive_hermes_values, render_models_ini_section, simple_diff,
-    update_hermes_yaml, update_models_ini, validate_models_ini,
+    apply_files_with_backup, derive_hermes_values, format_threshold, render_models_ini_section,
+    simple_diff, update_hermes_yaml, update_models_ini, validate_hermes_yaml, validate_models_ini,
+    ApplyItem,
 };
-use model_presets_cli::vram::{check_vram_headroom, estimate_kv_mib_per_gpu};
+use model_presets_cli::vram::{
+    check_vram_headroom, estimate_kv_mib_per_gpu, scale_measured_peaks,
+    MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_VRAM_HEADROOM_MIB,
+};
 use serde::Serialize;
 use std::fs;
 use std::io::Write;
@@ -25,7 +29,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
-  model-presets check --registry <path>
+  model-presets check --registry <path> [--json]
   model-presets inspect --registry <path> --gguf <path> [--name <alias>]
       [--startup-free-mib a,b] [--physical-ceiling-mib a,b] [--min-headroom-mib N]
       [--peak-vram-mib a,b] [--models-ini <path>] [--hermes-config <path>]
@@ -48,28 +52,50 @@ struct InspectReport {
     backups: Vec<String>,
 }
 
-fn fail(msg: &str, code: u8) -> ExitCode {
+#[derive(Serialize)]
+struct ErrorReport<'a> {
+    ok: bool,
+    status: &'a str,
+    reason: &'a str,
+}
+
+fn fail(msg: &str, code: u8, emit_json: bool) -> ExitCode {
+    if emit_json {
+        let rep = ErrorReport {
+            ok: false,
+            status: "error",
+            reason: msg,
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&rep) {
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{json}");
+            let _ = out.flush();
+            return ExitCode::from(code);
+        }
+    }
     let _ = writeln!(std::io::stderr().lock(), "model-presets: {msg}");
     ExitCode::from(code)
 }
 
-fn parse_f64_csv(raw: &str) -> Result<Vec<f64>, String> {
+fn parse_vram_csv(raw: &str, flag: &str) -> Result<Vec<f64>, String> {
     let mut out = Vec::new();
     for part in raw.split(',') {
         let s = part.trim();
         if s.is_empty() {
-            continue;
+            return Err(format!("{flag} contains empty numeric entry"));
         }
         let v: f64 = s
             .parse()
-            .map_err(|_| format!("invalid float value '{s}'"))?;
-        if !v.is_finite() || v < 0.0 {
-            return Err(format!("float value '{s}' must be finite and >= 0"));
+            .map_err(|_| format!("{flag}: invalid float value '{s}'"))?;
+        if !v.is_finite() || v <= 0.0 || v > MAX_PHYSICAL_VRAM_CEILING_MIB {
+            return Err(format!(
+                "{flag}: value '{s}' must be finite and in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+            ));
         }
         out.push(v);
     }
     if out.is_empty() {
-        return Err("empty numeric list".into());
+        return Err(format!("{flag}: empty numeric list"));
     }
     Ok(out)
 }
@@ -85,10 +111,15 @@ fn model_stem(path: &Path) -> Option<String> {
     path.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
 }
 
+fn has_json_flag(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--json")
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let emit_json = has_json_flag(&args);
     let Some(cmd) = args.first().map(String::as_str) else {
-        return fail(USAGE, 2);
+        return fail(USAGE, 2, emit_json);
     };
 
     match cmd {
@@ -98,42 +129,58 @@ fn main() -> ExitCode {
             let _ = writeln!(std::io::stdout().lock(), "{USAGE}");
             ExitCode::SUCCESS
         }
-        _ => fail(USAGE, 2),
+        _ => fail(USAGE, 2, emit_json),
     }
 }
 
 fn run_check(args: &[String]) -> ExitCode {
+    let emit_json = has_json_flag(args);
     let mut registry: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args.get(i).map(String::as_str) {
             Some("--registry") => match take_val(args, &mut i, "--registry") {
                 Ok(v) => registry = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2),
+                Err(e) => return fail(&e, 2, emit_json),
             },
-            _ => return fail(USAGE, 2),
+            Some("--json") => {}
+            _ => return fail(USAGE, 2, emit_json),
         }
         i += 1;
     }
     let Some(reg_path) = registry else {
-        return fail("--registry is required", 2);
+        return fail("--registry is required", 2, emit_json);
     };
     match load_registry(&reg_path) {
         Ok(reg) => {
-            let _ = writeln!(
-                std::io::stdout().lock(),
-                "OK: schema_version={} models={} tiered_kv_arches={:?}",
-                reg.schema_version,
-                reg.models.len(),
-                reg.capabilities.tiered_kv_validated_arches
-            );
+            if emit_json {
+                let rep = serde_json::json!({
+                    "ok": true,
+                    "status": "ok",
+                    "schema_version": reg.schema_version,
+                    "models": reg.models.len(),
+                    "tiered_kv_arches": reg.capabilities.tiered_kv_validated_arches,
+                });
+                if let Ok(json) = serde_json::to_string_pretty(&rep) {
+                    let _ = writeln!(std::io::stdout().lock(), "{json}");
+                }
+            } else {
+                let _ = writeln!(
+                    std::io::stdout().lock(),
+                    "OK: schema_version={} models={} tiered_kv_arches={:?}",
+                    reg.schema_version,
+                    reg.models.len(),
+                    reg.capabilities.tiered_kv_validated_arches
+                );
+            }
             ExitCode::SUCCESS
         }
-        Err(e) => fail(&e.to_string(), 2),
+        Err(e) => fail(&e.to_string(), 2, emit_json),
     }
 }
 
 fn run_inspect(args: &[String]) -> ExitCode {
+    let emit_json = has_json_flag(args);
     let mut registry: Option<PathBuf> = None;
     let mut gguf_path: Option<PathBuf> = None;
     let mut name_hint: Option<String> = None;
@@ -144,7 +191,6 @@ fn run_inspect(args: &[String]) -> ExitCode {
     let mut models_ini_path: Option<PathBuf> = None;
     let mut hermes_path: Option<PathBuf> = None;
     let mut do_apply = false;
-    let mut emit_json = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -152,66 +198,81 @@ fn run_inspect(args: &[String]) -> ExitCode {
         match flag {
             "--registry" => match take_val(args, &mut i, flag) {
                 Ok(v) => registry = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2),
+                Err(e) => return fail(&e, 2, emit_json),
             },
             "--gguf" => match take_val(args, &mut i, flag) {
                 Ok(v) => gguf_path = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2),
+                Err(e) => return fail(&e, 2, emit_json),
             },
             "--name" => match take_val(args, &mut i, flag) {
                 Ok(v) => name_hint = Some(v),
-                Err(e) => return fail(&e, 2),
+                Err(e) => return fail(&e, 2, emit_json),
             },
             "--startup-free-mib" => {
-                match take_val(args, &mut i, flag).and_then(|s| parse_f64_csv(&s)) {
+                match take_val(args, &mut i, flag).and_then(|s| parse_vram_csv(&s, flag)) {
                     Ok(v) => startup_free = Some(v),
-                    Err(e) => return fail(&e, 2),
+                    Err(e) => return fail(&e, 2, emit_json),
                 }
             }
             "--physical-ceiling-mib" => {
-                match take_val(args, &mut i, flag).and_then(|s| parse_f64_csv(&s)) {
+                match take_val(args, &mut i, flag).and_then(|s| parse_vram_csv(&s, flag)) {
                     Ok(v) => phys_ceiling = Some(v),
-                    Err(e) => return fail(&e, 2),
+                    Err(e) => return fail(&e, 2, emit_json),
                 }
             }
-            "--peak-vram-mib" => match take_val(args, &mut i, flag).and_then(|s| parse_f64_csv(&s))
-            {
-                Ok(v) => peak_override = Some(v),
-                Err(e) => return fail(&e, 2),
-            },
+            "--peak-vram-mib" => {
+                match take_val(args, &mut i, flag).and_then(|s| parse_vram_csv(&s, flag)) {
+                    Ok(v) => peak_override = Some(v),
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
             "--min-headroom-mib" => match take_val(args, &mut i, flag) {
                 Ok(s) => match s.parse::<f64>() {
-                    Ok(v) if v.is_finite() && v > 0.0 => min_headroom = Some(v),
-                    _ => return fail("invalid --min-headroom-mib", 2),
+                    Ok(v)
+                        if v.is_finite()
+                            && (MIN_VRAM_HEADROOM_MIB..=MAX_PHYSICAL_VRAM_CEILING_MIB)
+                                .contains(&v) =>
+                    {
+                        min_headroom = Some(v);
+                    }
+                    _ => {
+                        return fail(
+                            &format!(
+                                "invalid --min-headroom-mib '{s}': must be finite and in [{MIN_VRAM_HEADROOM_MIB}, {MAX_PHYSICAL_VRAM_CEILING_MIB}] (floor may only be raised, never lowered)"
+                            ),
+                            2,
+                            emit_json,
+                        );
+                    }
                 },
-                Err(e) => return fail(&e, 2),
+                Err(e) => return fail(&e, 2, emit_json),
             },
             "--models-ini" => match take_val(args, &mut i, flag) {
                 Ok(v) => models_ini_path = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2),
+                Err(e) => return fail(&e, 2, emit_json),
             },
             "--hermes-config" => match take_val(args, &mut i, flag) {
                 Ok(v) => hermes_path = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2),
+                Err(e) => return fail(&e, 2, emit_json),
             },
             "--apply" => do_apply = true,
-            "--json" => emit_json = true,
-            _ => return fail(&format!("unknown option '{flag}'\n{USAGE}"), 2),
+            "--json" => {}
+            _ => return fail(&format!("unknown option '{flag}'\n{USAGE}"), 2, emit_json),
         }
         i += 1;
     }
 
     let (Some(reg_path), Some(model_path)) = (registry, gguf_path) else {
-        return fail("--registry and --gguf are required", 2);
+        return fail("--registry and --gguf are required", 2, emit_json);
     };
 
     let reg = match load_registry(&reg_path) {
         Ok(r) => r,
-        Err(e) => return fail(&e.to_string(), 2),
+        Err(e) => return fail(&e.to_string(), 2, emit_json),
     };
     let profile = match read_gguf_profile(&model_path) {
         Ok(p) => p,
-        Err(e) => return fail(&e.to_string(), 2),
+        Err(e) => return fail(&e.to_string(), 2, emit_json),
     };
 
     let effective_hint = name_hint.or_else(|| model_stem(&model_path));
@@ -304,25 +365,34 @@ fn run_inspect(args: &[String]) -> ExitCode {
     let ceiling = phys_ceiling
         .as_deref()
         .unwrap_or(&reg.defaults.physical_vram_ceiling_mib);
-    let floor = min_headroom.unwrap_or(reg.defaults.vram_floor_mib);
+    let floor = min_headroom
+        .unwrap_or(reg.defaults.vram_floor_mib)
+        .max(MIN_VRAM_HEADROOM_MIB);
 
-    let (peaks, is_observed, sf_ref, ubatch_for_check): (&[f64], bool, Option<&[f64]>, u32) =
+    // Retain preset.measured_vram.startup_free_mib whenever --startup-free-mib is omitted,
+    // including when --peak-vram-mib is provided. If both are absent, check_vram_headroom
+    // fails closed instead of falling back to physical_ceiling_mib.
+    let sf_ref: Option<&[f64]> = startup_free.as_deref().or_else(|| {
+        preset
+            .measured_vram
+            .as_ref()
+            .map(|mv| mv.startup_free_mib.as_slice())
+    });
+
+    let scaled_mv_peaks: Vec<f64>;
+    let (peaks, is_observed, ubatch_for_check): (&[f64], bool, u32) =
         if let Some(p) = peak_override.as_deref() {
-            (p, true, startup_free.as_deref(), preset.engine.ubatch_size)
+            (p, true, preset.engine.ubatch_size)
         } else if let Some(mv) = &preset.measured_vram {
+            scaled_mv_peaks =
+                scale_measured_peaks(&mv.peak_vram_mib, mv.ubatch_size, preset.engine.ubatch_size);
             (
-                &mv.peak_vram_mib,
+                &scaled_mv_peaks,
                 true,
-                startup_free.as_deref().or(Some(&mv.startup_free_mib)),
-                mv.ubatch_size,
+                preset.engine.ubatch_size.max(mv.ubatch_size),
             )
         } else {
-            (
-                &[],
-                false,
-                startup_free.as_deref(),
-                preset.engine.ubatch_size,
-            )
+            (&[], false, preset.engine.ubatch_size)
         };
 
     let verdict = check_vram_headroom(peaks, is_observed, ubatch_for_check, sf_ref, ceiling, floor);
@@ -356,7 +426,13 @@ fn run_inspect(args: &[String]) -> ExitCode {
     if let Some(ini_path) = &models_ini_path {
         let existing = match fs::read_to_string(ini_path) {
             Ok(s) => s,
-            Err(e) => return fail(&format!("cannot read {}: {e}", ini_path.display()), 1),
+            Err(e) => {
+                return fail(
+                    &format!("cannot read {}: {e}", ini_path.display()),
+                    1,
+                    emit_json,
+                );
+            }
         };
         let updated = match update_models_ini(&existing, &preset.id, &section) {
             Ok(u) => u,
@@ -364,6 +440,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 return fail(
                     &format!("models.ini validation failed: {}", errs.join("; ")),
                     2,
+                    emit_json,
                 );
             }
         };
@@ -378,9 +455,22 @@ fn run_inspect(args: &[String]) -> ExitCode {
     if let Some(h_path) = &hermes_path {
         let existing = match fs::read_to_string(h_path) {
             Ok(s) => s,
-            Err(e) => return fail(&format!("cannot read {}: {e}", h_path.display()), 1),
+            Err(e) => {
+                return fail(
+                    &format!("cannot read {}: {e}", h_path.display()),
+                    1,
+                    emit_json,
+                );
+            }
         };
         let updated = update_hermes_yaml(&existing, &hermes);
+        if let Err(e) = validate_hermes_yaml(&updated, &hermes) {
+            return fail(
+                &format!("Hermes config validation failed: {e}"),
+                2,
+                emit_json,
+            );
+        }
         diff_text.push_str(&simple_diff(
             &h_path.display().to_string(),
             &existing,
@@ -392,34 +482,37 @@ fn run_inspect(args: &[String]) -> ExitCode {
     let mut applied = false;
     if do_apply {
         if pending_ini.is_none() && pending_hermes.is_none() {
-            return fail("--apply requires --models-ini and/or --hermes-config", 2);
-        }
-        if let Some((path, content)) = pending_ini {
-            match apply_with_backup(&path, &content, |s| {
-                validate_models_ini(s).map_err(|e| e.join("; "))
-            }) {
-                Ok(bak) => backups.push(bak.display().to_string()),
-                Err(e) => return fail(&e, 1),
-            }
-        }
-        if let Some((path, content)) = pending_hermes {
-            let expected_ctx = format!("context_length: {}", hermes.context_length);
-            let expected_thr = format!(
-                "{}: {:.2}",
-                hermes.threshold_key, hermes.compression_threshold
+            return fail(
+                "--apply requires --models-ini and/or --hermes-config",
+                2,
+                emit_json,
             );
-            match apply_with_backup(&path, &content, |s| {
-                if s.contains(&expected_ctx) && s.contains(&expected_thr) {
-                    Ok(())
-                } else {
-                    Err("updated Hermes config missing derived context_length or threshold".into())
-                }
-            }) {
-                Ok(bak) => backups.push(bak.display().to_string()),
-                Err(e) => return fail(&e, 1),
-            }
         }
-        applied = true;
+        let ini_validator = |s: &str| validate_models_ini(s).map_err(|e| e.join("; "));
+        let hermes_validator = |s: &str| validate_hermes_yaml(s, &hermes);
+
+        let mut items: Vec<ApplyItem<'_>> = Vec::new();
+        if let Some((path, content)) = &pending_ini {
+            items.push(ApplyItem {
+                target: path,
+                content,
+                validator: &ini_validator,
+            });
+        }
+        if let Some((path, content)) = &pending_hermes {
+            items.push(ApplyItem {
+                target: path,
+                content,
+                validator: &hermes_validator,
+            });
+        }
+        match apply_files_with_backup(&items) {
+            Ok(baks) => {
+                backups = baks.into_iter().map(|b| b.display().to_string()).collect();
+                applied = true;
+            }
+            Err(e) => return fail(&e, 1, emit_json),
+        }
     }
 
     let report = InspectReport {
@@ -456,7 +549,7 @@ fn emit_report(report: &InspectReport, emit_json: bool, diff: Option<&str>, code
             Ok(json) => {
                 let _ = writeln!(out, "{json}");
             }
-            Err(e) => return fail(&format!("json serialize failed: {e}"), 1),
+            Err(e) => return fail(&format!("json serialize failed: {e}"), 1, false),
         }
     } else if report.ok {
         let _ = writeln!(
@@ -482,8 +575,11 @@ fn emit_report(report: &InspectReport, emit_json: bool, diff: Option<&str>, code
         if let Some(h) = &report.hermes {
             let _ = writeln!(
                 out,
-                "HERMES: model.context_length={} compression.model_thresholds.{}={:.2} slot_pin={:?}",
-                h.context_length, h.threshold_key, h.compression_threshold, h.slot_pin
+                "HERMES: model.context_length={} compression.model_thresholds.{}={} slot_pin={:?}",
+                h.context_length,
+                h.threshold_key,
+                format_threshold(h.compression_threshold),
+                h.slot_pin
             );
         }
         if let Some(sec) = &report.models_ini_section {

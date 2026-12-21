@@ -1,6 +1,7 @@
 //! Registry schema, TOML loading, strict validation, and model matching.
 
 use crate::gguf_header::GgufProfile;
+use crate::vram::{MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_VRAM_HEADROOM_MIB};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -198,6 +199,49 @@ impl std::fmt::Display for RegistryError {
     }
 }
 
+pub fn has_control_or_bom(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control() || c == '\0' || ('\u{007f}'..='\u{009f}').contains(&c) || c == '\u{feff}'
+    })
+}
+
+/// Strict INI section identifier matching `check-models-ini.py` (`^[A-Za-z0-9_./:*-]{1,200}$`).
+pub fn is_valid_section_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && id.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'*' | b'-')
+        })
+}
+
+/// Strict environment variable key charset (`^[A-Za-z_][A-Za-z0-9_]{0,119}$`).
+pub fn is_valid_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if key.len() > 120 || !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Strict Hermes YAML `threshold_key` charset (`^[A-Za-z0-9_.-]{1,120}$`).
+pub fn is_valid_threshold_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 120
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Case-insensitive check against reserved tiered-KV environment keys.
+pub fn is_tiered_kv_env_key(key: &str) -> bool {
+    TIERED_KV_ENV_KEYS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(key))
+}
+
 pub fn load_registry(path: &Path) -> Result<Registry, RegistryError> {
     let text = std::fs::read_to_string(path).map_err(|e| RegistryError::Io(e.to_string()))?;
     parse_and_validate_registry(&text)
@@ -240,6 +284,51 @@ fn check_kv_type(errs: &mut Vec<String>, id: &str, field: &str, value: &str) {
     }
 }
 
+fn check_no_ctrl(errs: &mut Vec<String>, ctx: &str, field: &str, value: &str) {
+    if has_control_or_bom(value) {
+        errs.push(format!(
+            "{ctx}: {field} contains forbidden control character or BOM"
+        ));
+    }
+}
+
+fn check_opt_no_ctrl(errs: &mut Vec<String>, ctx: &str, field: &str, value: Option<&str>) {
+    if let Some(v) = value {
+        if v.trim().is_empty() {
+            errs.push(format!("{ctx}: {field} must not be empty when set"));
+        } else {
+            check_no_ctrl(errs, ctx, field, v);
+        }
+    }
+}
+
+fn check_opt_f64_range(
+    errs: &mut Vec<String>,
+    ctx: &str,
+    field: &str,
+    value: Option<f64>,
+    min_val: f64,
+    min_inclusive: bool,
+    max_val: Option<f64>,
+) {
+    if let Some(v) = value {
+        let below_min = if min_inclusive {
+            v < min_val
+        } else {
+            v <= min_val
+        };
+        let above_max = max_val.is_some_and(|mx| v > mx);
+        if !v.is_finite() || below_min || above_max {
+            let max_desc = max_val.map_or_else(|| "inf".into(), |m| m.to_string());
+            errs.push(format!(
+                "{ctx}: {field} ({v}) must be finite and in {}{min_val}, {max_desc}{}",
+                if min_inclusive { "[" } else { "(" },
+                if max_val.is_some() { "]" } else { ")" }
+            ));
+        }
+    }
+}
+
 pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
     let mut errs = Vec::new();
     if reg.schema_version != 1 {
@@ -248,9 +337,12 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
             reg.schema_version
         ));
     }
-    if !reg.defaults.vram_floor_mib.is_finite() || reg.defaults.vram_floor_mib < 1536.0 {
+    if !reg.defaults.vram_floor_mib.is_finite()
+        || reg.defaults.vram_floor_mib < MIN_VRAM_HEADROOM_MIB
+        || reg.defaults.vram_floor_mib > MAX_PHYSICAL_VRAM_CEILING_MIB
+    {
         errs.push(format!(
-            "defaults.vram_floor_mib must be finite and >= 1536.0 (got {})",
+            "defaults.vram_floor_mib must be finite and in [{MIN_VRAM_HEADROOM_MIB}, {MAX_PHYSICAL_VRAM_CEILING_MIB}] (got {})",
             reg.defaults.vram_floor_mib
         ));
     }
@@ -259,97 +351,275 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
             .defaults
             .physical_vram_ceiling_mib
             .iter()
-            .any(|v| !v.is_finite() || *v <= 0.0)
+            .any(|v| !v.is_finite() || *v <= 0.0 || *v > MAX_PHYSICAL_VRAM_CEILING_MIB)
     {
-        errs.push("defaults.physical_vram_ceiling_mib must contain positive finite values".into());
+        errs.push(format!(
+            "defaults.physical_vram_ceiling_mib must contain finite values in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+        ));
     }
     if reg.defaults.conservative_note.trim().is_empty() {
         errs.push("defaults.conservative_note must be non-empty".into());
+    } else {
+        check_no_ctrl(
+            &mut errs,
+            "defaults",
+            "conservative_note",
+            &reg.defaults.conservative_note,
+        );
     }
     if reg.capabilities.tiered_kv_required_head_count_kv == 0 {
         errs.push("capabilities.tiered_kv_required_head_count_kv must be >= 1".into());
+    }
+    for arch in &reg.capabilities.tiered_kv_validated_arches {
+        if arch.trim().is_empty() {
+            errs.push("capabilities.tiered_kv_validated_arches contains empty entry".into());
+        }
+        check_no_ctrl(
+            &mut errs,
+            "capabilities",
+            "tiered_kv_validated_arches",
+            arch,
+        );
     }
     if reg.models.is_empty() {
         errs.push("registry must contain at least one [[models]] entry".into());
     }
 
     let mut seen_ids = BTreeSet::new();
-    let mut seen_active_aliases = BTreeSet::new();
+    let mut seen_aliases: BTreeMap<String, String> = BTreeMap::new();
 
     for m in &reg.models {
         if m.id.trim().is_empty() {
             errs.push("model entry has empty id".into());
             continue;
         }
-        if !seen_ids.insert(m.id.to_ascii_lowercase()) {
+        let ctx = format!("model '{}'", m.id);
+        check_no_ctrl(&mut errs, &ctx, "id", &m.id);
+        if !is_valid_section_id(&m.id) {
+            errs.push(format!(
+                "{ctx}: id contains invalid characters (allowed: [A-Za-z0-9_./:*-]{{1,200}})"
+            ));
+        }
+        let id_lc = m.id.to_ascii_lowercase();
+        if !seen_ids.insert(id_lc.clone()) {
             errs.push(format!("duplicate model id '{}'", m.id));
         }
         if m.aliases.is_empty() {
-            errs.push(format!("model '{}': aliases must not be empty", m.id));
+            errs.push(format!("{ctx}: aliases must not be empty"));
         }
         for alias in &m.aliases {
             if alias.trim().is_empty() {
-                errs.push(format!("model '{}': alias must not be empty", m.id));
-            } else if m.status == PresetStatus::Active
-                && !seen_active_aliases.insert(alias.to_ascii_lowercase())
-            {
+                errs.push(format!("{ctx}: alias must not be empty"));
+                continue;
+            }
+            check_no_ctrl(&mut errs, &ctx, "alias", alias);
+            let alias_lc = alias.to_ascii_lowercase();
+            // Enforce alias uniqueness across ALL statuses (active, pending_qualification, retired).
+            if let Some(prev_id) = seen_aliases.insert(alias_lc, m.id.clone()) {
                 errs.push(format!(
-                    "model '{}': duplicate active alias '{alias}'",
-                    m.id
+                    "{ctx}: duplicate alias '{alias}' (already claimed by '{prev_id}')"
                 ));
             }
         }
         if m.match_spec.arch.trim().is_empty() {
-            errs.push(format!("model '{}': match.arch must not be empty", m.id));
+            errs.push(format!("{ctx}: match.arch must not be empty"));
+        } else {
+            check_no_ctrl(&mut errs, &ctx, "match.arch", &m.match_spec.arch);
         }
         if m.match_spec.block_count == 0 {
-            errs.push(format!("model '{}': match.block_count must be > 0", m.id));
+            errs.push(format!("{ctx}: match.block_count must be > 0"));
         }
         if m.match_spec.context_length == 0 {
-            errs.push(format!(
-                "model '{}': match.context_length must be > 0",
-                m.id
-            ));
+            errs.push(format!("{ctx}: match.context_length must be > 0"));
         }
         if m.match_spec.head_count_kv.is_empty() {
-            errs.push(format!(
-                "model '{}': match.head_count_kv must not be empty",
-                m.id
-            ));
+            errs.push(format!("{ctx}: match.head_count_kv must not be empty"));
         }
         if m.engine.model.trim().is_empty() {
-            errs.push(format!("model '{}': engine.model must not be empty", m.id));
+            errs.push(format!("{ctx}: engine.model must not be empty"));
+        } else {
+            check_no_ctrl(&mut errs, &ctx, "engine.model", &m.engine.model);
         }
+        check_opt_no_ctrl(&mut errs, &ctx, "engine.mmproj", m.engine.mmproj.as_deref());
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.reasoning",
+            m.engine.reasoning.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.reasoning_format",
+            m.engine.reasoning_format.as_deref(),
+        );
+        check_opt_no_ctrl(&mut errs, &ctx, "engine.fit", m.engine.fit.as_deref());
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.load_mode",
+            m.engine.load_mode.as_deref(),
+        );
+        check_no_ctrl(&mut errs, &ctx, "engine.split_mode", &m.engine.split_mode);
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.flash_attn",
+            m.engine.flash_attn.as_deref(),
+        );
+        check_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.cache_type_k",
+            &m.engine.cache_type_k,
+        );
+        check_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.cache_type_v",
+            &m.engine.cache_type_v,
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.cache_type_k_draft",
+            m.engine.cache_type_k_draft.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.cache_type_v_draft",
+            m.engine.cache_type_v_draft.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.moe_cache_seed",
+            m.engine.moe_cache_seed.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.override_tensor",
+            m.engine.override_tensor.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.spec_type",
+            m.engine.spec_type.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.spec_draft_device",
+            m.engine.spec_draft_device.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.spec_draft_sampling",
+            m.engine.spec_draft_sampling.as_deref(),
+        );
+        check_opt_no_ctrl(
+            &mut errs,
+            &ctx,
+            "engine.model_draft",
+            m.engine.model_draft.as_deref(),
+        );
+
+        check_opt_f64_range(
+            &mut errs,
+            &ctx,
+            "engine.moe_cache_cpu_share",
+            m.engine.moe_cache_cpu_share,
+            0.0,
+            true,
+            Some(1.0),
+        );
+        check_opt_f64_range(
+            &mut errs,
+            &ctx,
+            "engine.spec_draft_p_min",
+            m.engine.spec_draft_p_min,
+            0.0,
+            true,
+            Some(1.0),
+        );
+        check_opt_f64_range(
+            &mut errs,
+            &ctx,
+            "engine.temp",
+            m.engine.temp,
+            0.0,
+            true,
+            None,
+        );
+        check_opt_f64_range(
+            &mut errs,
+            &ctx,
+            "engine.top_p",
+            m.engine.top_p,
+            0.0,
+            false,
+            Some(1.0),
+        );
+        check_opt_f64_range(
+            &mut errs,
+            &ctx,
+            "engine.min_p",
+            m.engine.min_p,
+            0.0,
+            true,
+            Some(1.0),
+        );
+        check_opt_f64_range(
+            &mut errs,
+            &ctx,
+            "engine.presence_penalty",
+            m.engine.presence_penalty,
+            0.0,
+            true,
+            None,
+        );
+        check_opt_f64_range(
+            &mut errs,
+            &ctx,
+            "engine.repeat_penalty",
+            m.engine.repeat_penalty,
+            0.0,
+            false,
+            None,
+        );
+
         if m.engine.ctx_size == 0 || m.engine.ctx_size > m.match_spec.context_length {
             errs.push(format!(
-                "model '{}': engine.ctx_size ({}) must be in 1..={} (no silent YaRN)",
-                m.id, m.engine.ctx_size, m.match_spec.context_length
+                "{ctx}: engine.ctx_size ({}) must be in 1..={} (no silent YaRN)",
+                m.engine.ctx_size, m.match_spec.context_length
             ));
         }
         if m.engine.ubatch_size == 0 {
-            errs.push(format!("model '{}': engine.ubatch_size must be > 0", m.id));
+            errs.push(format!("{ctx}: engine.ubatch_size must be > 0"));
         }
         if m.engine.parallel == 0 {
-            errs.push(format!("model '{}': engine.parallel must be >= 1", m.id));
+            errs.push(format!("{ctx}: engine.parallel must be >= 1"));
         }
         if let Some(pin) = m.engine.slot_pin {
             if m.engine.parallel == 1 {
                 errs.push(format!(
-                    "model '{}': engine.slot_pin ({pin}) is forbidden when parallel == 1",
-                    m.id
+                    "{ctx}: engine.slot_pin ({pin}) is forbidden when parallel == 1"
                 ));
             } else if pin >= m.engine.parallel {
                 errs.push(format!(
-                    "model '{}': engine.slot_pin ({pin}) must be < parallel ({})",
-                    m.id, m.engine.parallel
+                    "{ctx}: engine.slot_pin ({pin}) must be < parallel ({})",
+                    m.engine.parallel
                 ));
             }
         }
         if let Some(ts) = &m.engine.tensor_split {
             if ts.is_empty() || ts.contains(&0) {
                 errs.push(format!(
-                    "model '{}': engine.tensor_split entries must be positive",
-                    m.id
+                    "{ctx}: engine.tensor_split entries must be positive"
                 ));
             }
         }
@@ -371,19 +641,27 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
         if let Some(v) = &m.engine.cache_type_v_draft {
             check_kv_type(&mut errs, &m.id, "engine.cache_type_v_draft", v);
         }
-        for key in m.engine.env.keys() {
-            if TIERED_KV_ENV_KEYS.contains(&key.as_str()) {
+        for (key, val) in &m.engine.env {
+            if has_control_or_bom(key) || !is_valid_env_key(key) {
                 errs.push(format!(
-                    "model '{}': tiered KV env key '{key}' must be declared in [models.engine.tiered_kv], not raw env",
-                    m.id
+                    "{ctx}: invalid env key '{key}' (allowed: [A-Za-z_][A-Za-z0-9_]{{0,119}})"
+                ));
+            }
+            if val.is_empty() || has_control_or_bom(val) {
+                errs.push(format!(
+                    "{ctx}: env value for '{key}' must be non-empty and free of control characters/BOM"
+                ));
+            }
+            if is_tiered_kv_env_key(key) {
+                errs.push(format!(
+                    "{ctx}: tiered KV env key '{key}' must be declared in [models.engine.tiered_kv], not raw env"
                 ));
             }
         }
         if let Some(tkv) = &m.engine.tiered_kv {
             if tkv.hot_cells.is_empty() || tkv.hot_cells.contains(&0) {
                 errs.push(format!(
-                    "model '{}': engine.tiered_kv.hot_cells must contain positive integers",
-                    m.id
+                    "{ctx}: engine.tiered_kv.hot_cells must contain positive integers"
                 ));
             }
             if !is_tiered_kv_allowed(
@@ -392,8 +670,7 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
                 &m.match_spec.head_count_kv,
             ) {
                 errs.push(format!(
-                    "model '{}': tiered_kv refused for arch '{}' with head_count_kv={:?} (only {:?} with head_count_kv=={} validated)",
-                    m.id,
+                    "{ctx}: tiered_kv refused for arch '{}' with head_count_kv={:?} (only {:?} with head_count_kv=={} validated)",
                     m.match_spec.arch,
                     m.match_spec.head_count_kv,
                     reg.capabilities.tiered_kv_validated_arches,
@@ -403,14 +680,16 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
         }
         if m.hermes.context_length != m.engine.ctx_size {
             errs.push(format!(
-                "model '{}': hermes.context_length ({}) must match engine.ctx_size ({})",
-                m.id, m.hermes.context_length, m.engine.ctx_size
+                "{ctx}: hermes.context_length ({}) must match engine.ctx_size ({})",
+                m.hermes.context_length, m.engine.ctx_size
             ));
         }
-        if m.hermes.threshold_key.trim().is_empty() {
+        if !is_valid_threshold_key(&m.hermes.threshold_key)
+            || has_control_or_bom(&m.hermes.threshold_key)
+        {
             errs.push(format!(
-                "model '{}': hermes.threshold_key must not be empty",
-                m.id
+                "{ctx}: hermes.threshold_key '{}' is invalid (allowed: [A-Za-z0-9_.-]{{1,120}})",
+                m.hermes.threshold_key
             ));
         }
         if !m.hermes.compression_threshold.is_finite()
@@ -418,37 +697,70 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
             || m.hermes.compression_threshold >= 1.0
         {
             errs.push(format!(
-                "model '{}': hermes.compression_threshold ({}) must be in (0.0, 1.0)",
-                m.id, m.hermes.compression_threshold
+                "{ctx}: hermes.compression_threshold ({}) must be in (0.0, 1.0)",
+                m.hermes.compression_threshold
             ));
         }
         if m.provenance.validated_image.trim().is_empty() {
             errs.push(format!(
-                "model '{}': provenance.validated_image must not be empty",
-                m.id
+                "{ctx}: provenance.validated_image must not be empty"
             ));
+        } else {
+            check_no_ctrl(
+                &mut errs,
+                &ctx,
+                "provenance.validated_image",
+                &m.provenance.validated_image,
+            );
         }
         if m.provenance.evidence_ref.trim().is_empty() {
-            errs.push(format!(
-                "model '{}': provenance.evidence_ref must not be empty",
-                m.id
-            ));
+            errs.push(format!("{ctx}: provenance.evidence_ref must not be empty"));
+        } else {
+            check_no_ctrl(
+                &mut errs,
+                &ctx,
+                "provenance.evidence_ref",
+                &m.provenance.evidence_ref,
+            );
         }
+        check_no_ctrl(&mut errs, &ctx, "provenance.notes", &m.provenance.notes);
+
         if let Some(mv) = &m.measured_vram {
             if mv.startup_free_mib.is_empty()
                 || mv.peak_vram_mib.is_empty()
                 || mv.startup_free_mib.len() != mv.peak_vram_mib.len()
             {
                 errs.push(format!(
-                    "model '{}': measured_vram startup_free_mib and peak_vram_mib must be non-empty and equal length",
-                    m.id
+                    "{ctx}: measured_vram startup_free_mib and peak_vram_mib must be non-empty and equal length"
+                ));
+            }
+            if mv.startup_free_mib.len() != reg.defaults.physical_vram_ceiling_mib.len() {
+                errs.push(format!(
+                    "{ctx}: measured_vram.startup_free_mib length ({}) must match defaults.physical_vram_ceiling_mib length ({})",
+                    mv.startup_free_mib.len(),
+                    reg.defaults.physical_vram_ceiling_mib.len()
+                ));
+            }
+            if mv
+                .startup_free_mib
+                .iter()
+                .any(|v| !v.is_finite() || *v <= 0.0 || *v > MAX_PHYSICAL_VRAM_CEILING_MIB)
+            {
+                errs.push(format!(
+                    "{ctx}: measured_vram.startup_free_mib entries must be finite and in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+                ));
+            }
+            if mv
+                .peak_vram_mib
+                .iter()
+                .any(|v| !v.is_finite() || *v <= 0.0 || *v > MAX_PHYSICAL_VRAM_CEILING_MIB)
+            {
+                errs.push(format!(
+                    "{ctx}: measured_vram.peak_vram_mib entries must be finite and in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
                 ));
             }
             if mv.ubatch_size == 0 {
-                errs.push(format!(
-                    "model '{}': measured_vram.ubatch_size must be > 0",
-                    m.id
-                ));
+                errs.push(format!("{ctx}: measured_vram.ubatch_size must be > 0"));
             }
         }
     }

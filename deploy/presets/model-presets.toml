@@ -218,7 +218,7 @@ compression_threshold = 0.50
 [models.provenance]
 validated_image = "autoengine-llama:strata-75342c44-bcff1e6678e3"
 evidence_ref = "live models.ini (2026-12-18 tuned) + novie-slice1-speed (slot_pin=1) + 2026-12-16-phase1-qwen4-parallel2-qual.md"
-notes = "131K f16 kv-unified parallel=2 live; no tiered KV (qwen4exp unvalidated, head_count_kv=2). Threshold 0.50 per owner, to be tuned after the 262K speed check. Static peak VRAM from live boot log was not captured in vram_preflight_qwen4.json (NO_GPU_BUFFERS_PARSED); supply --peak-vram-mib or capture a fresh boot log before automated apply."
+notes = "131K f16 kv-unified parallel=2 live; no tiered KV (qwen4exp unvalidated, head_count_kv=2). Threshold 0.50 per owner, to be tuned after the 262K speed check. Static peak VRAM from live boot log was not captured in vram_preflight_qwen4.json (NO_GPU_BUFFERS_PARSED); supply --peak-vram-mib and --startup-free-mib or capture a fresh boot log before automated apply. Note: deploy/models.d/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini is a different quant/layout (parallel=1), not this Unbound-v1.4-Q4_K_M preset."
 
 [[models]]
 id = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8"
@@ -343,8 +343,43 @@ ubatch_size = 1024
 threads = 8
 threads_batch = 16
 cache_ram = 12288
+temp = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+presence_penalty = 0.0
 
 [models.engine.env]
+OMP_WAIT_POLICY = "active"
+GGML_SYCL_FA_DPAS_F16 = "1"
+GGML_SYCL_FA_SHRINK_SCRATCH = "1"
+GGML_SYCL_SPARSE_FA_FAST = "1"
+GGML_SYCL_SPARSE_FA_MAX_ROWS = "16"
+GGML_SYCL_TOP_K_MASK = "1"
+GGML_SYCL_INDEXER_TILED = "0"
+GGML_SYCL_GDN_COLS = "0"
+GGML_SYCL_BF16_NCOLS = "3"
+GGML_SYCL_IQ4_REORDER = "1"
+GGML_SYCL_QUANT_REUSE = "7"
+GGML_SYCL_QUANT_REUSE_V2 = "4"
+GGML_SYCL_MMID_Q2_0 = "1"
+GGML_SYCL_MMID_MMVQ_MAX_TOKENS = "16"
+GGML_SYCL_MOE_IQ_SLM = "1"
+GGML_SYCL_MOE_IQ3_SLM = "1"
+GGML_SYCL_MOE_MMV_Y = "32"
+GGML_SYCL_MOE_FAST_V2 = "7"
+GGML_SYCL_MOE_IQ_SIMD16 = "2"
+GGML_SCHED_ASYNC_INPUT_H2D = "1"
+GGML_CPU_MMID_MULTIROW = "1"
+GGML_CPU_MMID_MAYA = "1"
+GGML_CPU_MMID_GLU_FUSED = "1"
+LLAMA_MOE_CACHE_PIN_FRAC = "0.60"
+LLAMA_MOE_CACHE_NEG_SLOT = "1"
+LLAMA_MOE_CACHE_SORT_SEED = "1"
+LLAMA_MOE_CACHE_ADAPT_EVERY = "8"
+LLAMA_MOE_CACHE_ADAPT_SWAPS = "0"
+LLAMA_MOE_CACHE_ADAPT_GAIN = "1.25"
+LLAMA_MOE_CACHE_PREFETCH = "1"
 GGML_SYCL_FASTPATH_AUTO = "1"
 GGML_SYCL_FASTPATH_REPORT = "1"
 

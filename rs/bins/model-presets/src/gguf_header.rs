@@ -111,6 +111,21 @@ pub fn profile_from_raw(raw: &Raw) -> Result<GgufProfile, HeaderError> {
     if let Some(Value::Str(err)) = raw.get("_error") {
         return Err(HeaderError::Parse(err.clone()));
     }
+    if let Some(Value::Str(err)) = raw.get("_tensor_params_error") {
+        return Err(HeaderError::Parse(err.clone()));
+    }
+    match get_u32(raw, "_gguf_version") {
+        Some(2 | 3) => {}
+        Some(v) => {
+            return Err(HeaderError::Parse(format!(
+                "unsupported GGUF version {v} (expected 2 or 3)"
+            )));
+        }
+        None => {
+            return Err(HeaderError::MissingField("_gguf_version".into()));
+        }
+    }
+
     let arch = get_str(raw, "general.architecture")
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| HeaderError::MissingField("general.architecture".into()))?
@@ -155,6 +170,13 @@ pub fn read_gguf_profile_stream<R: Read + Seek>(reader: R) -> Result<GgufProfile
 }
 
 pub fn read_gguf_profile(path: &Path) -> Result<GgufProfile, HeaderError> {
+    let meta = std::fs::metadata(path).map_err(|e| HeaderError::Io(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(HeaderError::Io(format!(
+            "'{}' is not a regular file",
+            path.display()
+        )));
+    }
     let file = File::open(path).map_err(|e| HeaderError::Io(e.to_string()))?;
     read_gguf_profile_stream(file)
 }
