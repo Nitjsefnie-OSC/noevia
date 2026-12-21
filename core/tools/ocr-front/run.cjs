@@ -10,6 +10,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const { SERVER, GUARD, startMocks, serverEnv } = require('../contract-corpus/mocks.cjs');
 const { bindProjectStore } = require('./boot.cjs');
+const { withPortRetry } = require('./port-retry.cjs');
 const { requireScan, requireReducedPdf, sourceWorkDenials, REDUCED_CAP } = require('./contracts.cjs');
 const { seedAccount } = require('../../tests/server/seed-account.cjs');
 const { startProjectStore } = require('../../tests/server/project-store-server.cjs');
@@ -111,6 +112,13 @@ class Client {
 
 }
 async function scenario(front, mode, workerBase, fixtures, root, calls, { docling = true, only = null } = {}) {
+  const beforeCalls = calls.length;
+  return withPortRetry(`scenario(${mode}${only ? ":" + only : ""})`, async () => {
+    calls.length = beforeCalls;
+    return scenarioOnce(front, mode, workerBase, fixtures, root, calls, { docling, only });
+  });
+}
+async function scenarioOnce(front, mode, workerBase, fixtures, root, calls, { docling = true, only = null } = {}) {
   const dataDir = fs.mkdtempSync(path.join(root, 'data-'));
   const mocks = await startMocks();
   // Relay records real worker calls. Controls alter only OCR; all authentication,
@@ -294,9 +302,12 @@ async function main() {
     const textLayer = spawnSync('pdftotext', [path.join(fixtures, 'scan.pdf'), '-'], { encoding: 'utf8' });
     assert.equal(textLayer.status, 0, 'Poppler is required');
     assert.equal(textLayer.stdout.trim(), '', 'synthetic scan must have no native text layer');
-    const workerPort = await port(); const workerBase = `http://127.0.0.1:${workerPort}`;
-    native = child(worker, [], { PATH: process.env.PATH, NOEVIA_OCR_LISTEN: `127.0.0.1:${workerPort}` });
-    await ready(workerBase, '/health', native);
+    const workerBase = await withPortRetry("ocr-worker", async () => {
+      const workerPort = await port(); const candidate = `http://127.0.0.1:${workerPort}`;
+      const proc = child(worker, [], { PATH: process.env.PATH, NOEVIA_OCR_LISTEN: `127.0.0.1:${workerPort}` });
+      try { await ready(candidate, '/health', proc); native = proc; return candidate; }
+      catch (error) { await stop(proc); throw error; }
+    });
     // Run controls first so a later front forwarding gap still records proof
     // that failures are detected; any failed positive keeps the job red.
     for (const mode of ['unavailable', 'incorrect']) {
