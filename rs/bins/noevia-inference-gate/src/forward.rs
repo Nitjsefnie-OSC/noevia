@@ -44,6 +44,7 @@ const GATE_HEADERS: &[&str] = &[
     "x-noevia-class",
     "x-noevia-class-token",
     "x-noevia-ticket",
+    "x-noevia-no-persist",
 ];
 
 enum Outgoing {
@@ -526,7 +527,10 @@ async fn buffer_response(upstream: axum::http::Response<Incoming>, limit: Durati
     *response.status_mut() = up_parts.status;
     let listed = connection_listed(&up_parts.headers);
     for (name, value) in &up_parts.headers {
-        if forwardable(name, &listed) && name != "content-length" {
+        if forwardable(name, &listed)
+            && name != "content-length"
+            && name != crate::prefill_policy::NO_PERSIST_HEADER
+        {
             response.headers_mut().append(name.clone(), value.clone());
         }
     }
@@ -699,6 +703,12 @@ async fn send_model_request(
         MAX_ERROR_SNIFF,
     };
 
+    let client = crate::client_label(&parts.headers);
+    let class = crate::queue::meta_for(gate, &parts.headers, lane).class;
+    let affinity_lane = crate::prefill_policy::AffinityLane::from_request(lane, class, &client);
+    if let Some(g) = guard.as_mut() {
+        g.set_affinity_lane(affinity_lane);
+    }
     if !path.ends_with("/chat/completions") {
         let mut resp = send(gate, parts, outgoing, guard, permit).await;
         attach_reroute_headers(&mut resp, rerouted.as_ref());
@@ -757,6 +767,43 @@ async fn send_model_request(
                     body_mutated = true;
                 }
             }
+        }
+    }
+
+    if gate.cfg.lane_slot_affinity {
+        if gate.is_model_loaded(&canon) {
+            let _ = gate.ensure_runtime_props(&canon).await;
+        }
+        let decision = gate.reserve_slot(&canon, affinity_lane);
+        if let Some(slot) = decision.assigned {
+            if let Some(g) = guard.as_mut() {
+                g.set_reserved_slot(canon.clone(), slot);
+            }
+        }
+        let prev_slot = body_val.get("id_slot").cloned();
+        let prev_cache = body_val.get("cache_prompt").cloned();
+        let requested_slot = crate::prefill_policy::apply_slot_to_body(
+            &mut body_val,
+            gate.cfg.lane_slot_affinity,
+            decision,
+            affinity_lane,
+        );
+        if body_val.get("id_slot") != prev_slot.as_ref()
+            || body_val.get("cache_prompt") != prev_cache.as_ref()
+        {
+            body_mutated = true;
+        }
+        if let Some(g) = guard.as_mut() {
+            g.set_slot_requested(requested_slot);
+        }
+    } else if gate.cfg.log_cache_stats {
+        let requested_slot = body_val
+            .get("id_slot")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n < crate::prefill_policy::MAX_SLOT_ID);
+        if let Some(g) = guard.as_mut() {
+            g.set_slot_requested(requested_slot);
         }
     }
 
@@ -955,7 +1002,10 @@ async fn send_model_request(
             *resp.status_mut() = up_parts.status;
             let listed = connection_listed(&up_parts.headers);
             for (name, value) in &up_parts.headers {
-                if forwardable(name, &listed) && name != "content-length" {
+                if forwardable(name, &listed)
+                    && name != "content-length"
+                    && name != crate::prefill_policy::NO_PERSIST_HEADER
+                {
                     resp.headers_mut().append(name.clone(), value.clone());
                 }
             }
@@ -1025,6 +1075,17 @@ async fn forward(
                 headers.append(name.clone(), value.clone());
             }
         }
+        // Fail-closed persistence opt-out inserted AFTER copying/filtering so neither
+        // caller-supplied `X-Noevia-No-Persist: 0`, duplicate headers, nor
+        // `Connection: x-noevia-no-persist` can strip or override it.
+        let lane = crate::queue::lane_of_request(gate, &parts.headers);
+        let taint = crate::prefill_policy::classify_taint(lane, &parts.headers);
+        if crate::prefill_policy::should_emit_no_persist(gate.cfg.emit_no_persist, taint) {
+            headers.insert(
+                HeaderName::from_static(crate::prefill_policy::NO_PERSIST_HEADER),
+                axum::http::HeaderValue::from_static("1"),
+            );
+        }
     }
     let body = match outgoing {
         Outgoing::Buffered(bytes) => Body::from(bytes),
@@ -1089,23 +1150,32 @@ fn respond_with(
     });
     let has_decode_budget = decode_budget.is_some();
     let body = match guard {
-        Some(guard) => Body::new(GuardedBody {
-            inner: Some(up_body),
-            scanner: event_stream.then(crate::queue::TokenScanner::default),
-            first_token_seen: false,
-            decode_budget,
-            tail: None,
-            tail_sent: false,
-            trailing_newlines: 2,
-            guard: Some(guard),
-        }),
+        Some(guard) => {
+            let stats_scanner = guard
+                .log_cache_stats()
+                .then(|| crate::prefill_policy::CacheStatsScanner::new(event_stream));
+            Body::new(GuardedBody {
+                inner: Some(up_body),
+                scanner: event_stream.then(crate::queue::TokenScanner::default),
+                stats_scanner,
+                first_token_seen: false,
+                decode_budget,
+                tail: None,
+                tail_sent: false,
+                trailing_newlines: 2,
+                guard: Some(guard),
+            })
+        }
         None => Body::new(up_body),
     };
     let mut response = Response::new(body);
     *response.status_mut() = up_parts.status;
     let listed = connection_listed(&up_parts.headers);
     for (name, value) in &up_parts.headers {
-        if forwardable(name, &listed) && !(has_decode_budget && name == "content-length") {
+        if forwardable(name, &listed)
+            && !(has_decode_budget && name == "content-length")
+            && name != crate::prefill_policy::NO_PERSIST_HEADER
+        {
             response.headers_mut().append(name.clone(), value.clone());
         }
     }
@@ -1351,6 +1421,7 @@ struct GuardedBody {
     /// Reads the event stream for answer tokens and (when decode budgeting is enabled) ongoing
     /// token counts and `tool_calls` state.
     scanner: Option<crate::queue::TokenScanner>,
+    stats_scanner: Option<crate::prefill_policy::CacheStatsScanner>,
     first_token_seen: bool,
     decode_budget: Option<DecodeBudget>,
     tail: Option<Bytes>,
@@ -1417,6 +1488,9 @@ impl HttpBody for GuardedBody {
         let is_end = self.inner.as_ref().is_some_and(HttpBody::is_end_stream);
         if let Poll::Ready(Some(Ok(ref frame))) = poll {
             if let Some(data) = frame.data_ref() {
+                if let Some(stats) = self.stats_scanner.as_mut() {
+                    stats.feed(data);
+                }
                 if self.decode_budget.is_some() {
                     update_trailing_newlines(&mut self.trailing_newlines, data);
                 }
@@ -1453,18 +1527,27 @@ impl HttpBody for GuardedBody {
             Poll::Ready(None) => {
                 self.inner = None;
                 if let Some(mut guard) = self.guard.take() {
+                    if let Some(mut stats) = self.stats_scanner.take() {
+                        guard.set_cache_stats(stats.finish());
+                    }
                     guard.complete();
                 }
             }
             Poll::Ready(Some(Ok(_))) if is_end => {
                 self.inner = None;
                 if let Some(mut guard) = self.guard.take() {
+                    if let Some(mut stats) = self.stats_scanner.take() {
+                        guard.set_cache_stats(stats.finish());
+                    }
                     guard.complete();
                 }
             }
             Poll::Ready(Some(Err(_))) => {
                 self.inner = None;
                 if let Some(mut guard) = self.guard.take() {
+                    if let Some(mut stats) = self.stats_scanner.take() {
+                        guard.set_cache_stats(stats.finish());
+                    }
                     guard.mark_upstream_ended();
                 }
             }
@@ -1499,6 +1582,9 @@ impl HttpBody for GuardedBody {
 impl Drop for GuardedBody {
     fn drop(&mut self) {
         if let Some(mut guard) = self.guard.take() {
+            if let Some(mut stats) = self.stats_scanner.take() {
+                guard.set_cache_stats(stats.finish());
+            }
             if self.inner.as_ref().is_some_and(HttpBody::is_end_stream) {
                 guard.complete();
             } else if self.tail_sent || self.tail.is_some() {

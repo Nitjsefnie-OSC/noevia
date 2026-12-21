@@ -1,0 +1,844 @@
+//! Prefill-speed opt-in policies (all default-OFF behind environment flags):
+//!
+//! 1. **Lane slot affinity** (`INFERENCE_GATE_LANE_SLOT_AFFINITY`, `INFERENCE_GATE_LANE_SLOT_MAP`):
+//!    pins authenticated lanes to preferred `llama-server` slot ids (`id_slot`) so conversations
+//!    keep hitting their warm KV cache instead of colliding on the LRU slot. Respects
+//!    `INFERENCE_GATE_RESERVE_USER_SLOT`, degrades to current behavior (omits `id_slot`) when the
+//!    target model has `< 2` slots, unknown slot count, or when the preferred slot is busy, and
+//!    never lets a non-user lane claim the user's reserved slot (neither via config nor via a
+//!    client-supplied `id_slot`).
+//!
+//! 2. **Cache-stat structured logging** (`INFERENCE_GATE_LOG_CACHE_STATS`):
+//!    extracts numeric-only fields (`lane`, `slot_requested`, `slot_served`, `prompt_tokens`,
+//!    `cache_n`, `prefill_ms`, `decode_ms`, `cache_hit_ratio`) from upstream JSON or SSE responses
+//!    into `gate.done`. Zero strings from request/response bodies or headers are ever logged.
+//!
+//! 3. **Fail-closed Diary/sealed-session persistence opt-out** (`INFERENCE_GATE_EMIT_NO_PERSIST`):
+//!    emits canonical `X-Noevia-No-Persist: 1` upstream whenever a request may carry Diary or
+//!    sealed-session context so `MFlashKV` (`--ssd-kv-dir`) never persists those slots. Because no
+//!    authenticated positive "non-Diary AND non-sealed" attestation exists in the gate today,
+//!    every request resolves to `TaintStatus::Unknown` (or `TaintStatus::Tainted`) and receives
+//!    `X-Noevia-No-Persist: 1` when the flag is enabled. Client-supplied `X-Noevia-No-Persist`
+//!    values can never remove, override, or spoof the header, and upstream echoes are stripped.
+
+use crate::queue::Lane;
+use axum::http::HeaderMap;
+use inference_admission::Priority;
+use std::collections::BTreeMap;
+
+/// Upstream HTTP header checked by `llama-server` MFlashKV (`server-ssd-kv.h`).
+pub(crate) const NO_PERSIST_HEADER: &str = "x-noevia-no-persist";
+
+/// Maximum bounded size of a non-streaming JSON response buffered for numeric cache-stat parsing.
+const MAX_STATS_JSON_BYTES: usize = 512 * 1024;
+/// Maximum bounded size of a single SSE `data:` line parsed for numeric cache-stat fields.
+const MAX_STATS_SSE_LINE: usize = 256 * 1024;
+/// Maximum plausible slot id accepted from upstream responses or config.
+pub(crate) const MAX_SLOT_ID: usize = crate::MAX_MODEL_TOTAL_SLOTS;
+
+/// Canonical lane identifiers accepted by `INFERENCE_GATE_LANE_SLOT_MAP` and emitted in logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AffinityLane {
+    /// Authenticated web/interactive user turns (`Lane::User` with `Priority::User`).
+    User,
+    /// Authenticated Hermes/Novie agent turns (`Lane::HermesAgent`, non-background).
+    HermesAgent,
+    /// Authenticated general agent turns (`Lane::Agent`, non-background).
+    Agent,
+    /// Automation client labeled `n8n` (unprivileged; never overrides authenticated lanes).
+    N8n,
+    /// Unproven callers, explicit `background` priority, or default fallback.
+    Background,
+}
+
+impl AffinityLane {
+    /// Stable log label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            AffinityLane::User => "user",
+            AffinityLane::HermesAgent => "hermes-agent",
+            AffinityLane::Agent => "agent",
+            AffinityLane::N8n => "n8n",
+            AffinityLane::Background => "background",
+        }
+    }
+
+    /// Strict parse for known lane names in `INFERENCE_GATE_LANE_SLOT_MAP`.
+    pub fn parse_known(raw: &str) -> Option<Self> {
+        match raw {
+            "user" => Some(AffinityLane::User),
+            "hermes-agent" => Some(AffinityLane::HermesAgent),
+            "agent" => Some(AffinityLane::Agent),
+            "n8n" => Some(AffinityLane::N8n),
+            "background" => Some(AffinityLane::Background),
+            _ => None,
+        }
+    }
+
+    /// Derives the affinity lane from the gate's authenticated `Lane`, effective `Priority`, and
+    /// sanitised client label. Unauthenticated `x-noevia-client` headers can NEVER escalate into
+    /// `User`, `HermesAgent`, or `Agent`.
+    pub(crate) fn from_request(lane: Lane, class: Priority, client: &str) -> Self {
+        match lane {
+            Lane::User if class == Priority::User => AffinityLane::User,
+            Lane::HermesAgent if class != Priority::Background => AffinityLane::HermesAgent,
+            Lane::Agent if class != Priority::Background => AffinityLane::Agent,
+            Lane::Unproven if client == "n8n" => AffinityLane::N8n,
+            _ => AffinityLane::Background,
+        }
+    }
+}
+
+/// Validated `<lane>=<slot>` slot-affinity map.
+///
+/// Uses `INFERENCE_GATE_LANE_SLOT_MAP` (distinct from `lane_proxy.py`'s `<model>=<slot>`
+/// `NV_LANE_SLOT_MAP`). When `INFERENCE_GATE_LANE_SLOT_AFFINITY=1` and no map env var is set,
+/// [`LaneSlotMap::default_map`] pins `user=0` and `hermes-agent=1` (matching the preset
+/// registry's `slot_pin = 1` for parallel-2 models).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaneSlotMap {
+    entries: BTreeMap<AffinityLane, usize>,
+    /// True when parsed from an explicit `INFERENCE_GATE_LANE_SLOT_MAP` value.
+    explicit: bool,
+}
+
+impl LaneSlotMap {
+    /// Empty map (no explicit entries).
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Default mapping used when `INFERENCE_GATE_LANE_SLOT_AFFINITY=1` and
+    /// `INFERENCE_GATE_LANE_SLOT_MAP` is unset: `user=0, hermes-agent=1`.
+    pub fn default_map() -> Self {
+        let mut entries = BTreeMap::new();
+        entries.insert(AffinityLane::User, 0);
+        entries.insert(AffinityLane::HermesAgent, 1);
+        Self {
+            entries,
+            explicit: false,
+        }
+    }
+
+    /// Parses a strict comma-separated list of `<lane>=<slot>` pairs.
+    ///
+    /// - Rejects empty items (leading/trailing/consecutive commas).
+    /// - Rejects items without exactly one `=`.
+    /// - Rejects lane names outside `[a-z0-9_-]{1,32}`.
+    /// - Rejects non-digit, negative, signed, overflowing, or out-of-range slot ids
+    ///   (`slot >= max_slots`, where `max_slots` is `INFERENCE_GATE_SLOTS` if `> 0`, else
+    ///   `MAX_SLOT_ID`).
+    /// - Rejects duplicate known lanes.
+    /// - Valid-syntax unknown lanes are ignored (their slot range is still validated).
+    pub fn parse(raw: &str, configured_slots: usize) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(Self {
+                entries: BTreeMap::new(),
+                explicit: true,
+            });
+        }
+        let upper = if configured_slots > 0 {
+            configured_slots.min(MAX_SLOT_ID)
+        } else {
+            MAX_SLOT_ID
+        };
+        let mut entries = BTreeMap::new();
+        for pair in trimmed.split(',') {
+            let pair = pair.trim();
+            if pair.is_empty() {
+                return Err(
+                    "INFERENCE_GATE_LANE_SLOT_MAP must not contain empty entries".to_owned(),
+                );
+            }
+            let Some((lane_raw, slot_raw)) = pair.split_once('=') else {
+                return Err(
+                    "INFERENCE_GATE_LANE_SLOT_MAP entries must have the form <lane>=<slot>"
+                        .to_owned(),
+                );
+            };
+            if slot_raw.contains('=') {
+                return Err(
+                    "INFERENCE_GATE_LANE_SLOT_MAP entries must contain exactly one '='".to_owned(),
+                );
+            }
+            let lane_name = lane_raw.trim();
+            let slot_str = slot_raw.trim();
+            if lane_name.is_empty()
+                || lane_name.len() > 32
+                || !lane_name
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+            {
+                return Err(
+                    "INFERENCE_GATE_LANE_SLOT_MAP lane names must be 1 to 32 chars of [a-z0-9_-]"
+                        .to_owned(),
+                );
+            }
+            if slot_str.is_empty() || !slot_str.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!(
+                    "INFERENCE_GATE_LANE_SLOT_MAP slot must be a whole number from 0 to {}",
+                    upper.saturating_sub(1)
+                ));
+            }
+            let slot: usize = slot_str.parse().map_err(|_| {
+                format!(
+                    "INFERENCE_GATE_LANE_SLOT_MAP slot must be a whole number from 0 to {}",
+                    upper.saturating_sub(1)
+                )
+            })?;
+            if slot >= upper {
+                return Err(format!(
+                    "INFERENCE_GATE_LANE_SLOT_MAP slot is out of range (must be < {upper})"
+                ));
+            }
+            if let Some(known) = AffinityLane::parse_known(lane_name) {
+                if entries.insert(known, slot).is_some() {
+                    return Err(format!(
+                        "INFERENCE_GATE_LANE_SLOT_MAP has duplicate entry for lane {lane_name}"
+                    ));
+                }
+            }
+            // Valid-syntax unknown lanes are intentionally ignored after slot validation.
+        }
+        Ok(Self {
+            entries,
+            explicit: true,
+        })
+    }
+
+    /// Returns the mapped slot for `lane`, if configured.
+    pub fn effective_slot(&self, lane: AffinityLane) -> Option<usize> {
+        self.entries.get(&lane).copied()
+    }
+
+    /// Returns true if the map was explicitly configured via env var.
+    pub fn is_explicit(&self) -> bool {
+        self.explicit
+    }
+
+    /// Checks whether a non-user lane collides with the user's reserved slot when both
+    /// `INFERENCE_GATE_RESERVE_USER_SLOT` and `INFERENCE_GATE_LANE_SLOT_AFFINITY` are enabled.
+    pub fn validate_no_reserved_collision(&self) -> Result<(), String> {
+        let user_slot = self.entries.get(&AffinityLane::User).copied().unwrap_or(0);
+        for (&lane, &slot) in &self.entries {
+            if lane != AffinityLane::User && slot == user_slot {
+                return Err(format!(
+                    "INFERENCE_GATE_LANE_SLOT_MAP assigns non-user lane {} to the user's reserved slot {user_slot}",
+                    lane.label()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Number of active known-lane entries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the map has no known-lane entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Build a map directly (for tests).
+    pub fn from_pairs(pairs: &[(AffinityLane, usize)]) -> Self {
+        Self {
+            entries: pairs.iter().copied().collect(),
+            explicit: true,
+        }
+    }
+}
+
+/// Outcome of slot selection for a single request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotDecision {
+    /// Slot id to pin via `id_slot`, or `None` to degrade to upstream LRU/default behavior.
+    pub assigned: Option<usize>,
+    /// User's reserved slot (when `reserve_user_slot` is enabled and `total_slots >= 2`).
+    pub reserved_user_slot: Option<usize>,
+}
+
+/// Chooses a slot id for `lane` without violating Hybrid A invariants:
+///
+/// - When `!affinity_enabled` or `total_slots < 2`, never pins (returns `assigned: None`).
+/// - When `reserve_user_slot` is true and `total_slots >= 2`, reserves the user lane's slot
+///   (if mapped and `< total_slots`, else slot `0`). Non-user lanes can NEVER receive it.
+/// - If the preferred slot is out of range for `total_slots` or currently occupied in `busy_slots`,
+///   degrades to `assigned: None` (current LRU behavior) instead of blocking or starving.
+pub fn choose_slot(
+    affinity_enabled: bool,
+    map: &LaneSlotMap,
+    reserve_user_slot: bool,
+    total_slots: Option<usize>,
+    lane: AffinityLane,
+    busy_slots: &BTreeMap<usize, usize>,
+) -> SlotDecision {
+    let Some(total) = total_slots.filter(|&n| n >= 2) else {
+        return SlotDecision {
+            assigned: None,
+            reserved_user_slot: None,
+        };
+    };
+    let reserved_user_slot = reserve_user_slot.then(|| {
+        map.effective_slot(AffinityLane::User)
+            .filter(|&s| s < total)
+            .unwrap_or(0)
+    });
+    if !affinity_enabled {
+        return SlotDecision {
+            assigned: None,
+            reserved_user_slot,
+        };
+    }
+    let Some(preferred) = map.effective_slot(lane) else {
+        return SlotDecision {
+            assigned: None,
+            reserved_user_slot,
+        };
+    };
+    if preferred >= total {
+        return SlotDecision {
+            assigned: None,
+            reserved_user_slot,
+        };
+    }
+    if lane != AffinityLane::User && reserved_user_slot == Some(preferred) {
+        return SlotDecision {
+            assigned: None,
+            reserved_user_slot,
+        };
+    }
+    if busy_slots.get(&preferred).is_some_and(|&count| count > 0) {
+        return SlotDecision {
+            assigned: None,
+            reserved_user_slot,
+        };
+    }
+    SlotDecision {
+        assigned: Some(preferred),
+        reserved_user_slot,
+    }
+}
+
+/// Applies a [`SlotDecision`] to a mutable JSON chat-completion body.
+///
+/// - When `decision.assigned == Some(slot)`: writes `id_slot = slot` and sets `cache_prompt = true`
+///   ONLY if `cache_prompt` is absent (never overrides an explicit `cache_prompt: false`, e.g. from
+///   calibration/autotune).
+/// - When `decision.assigned == None` and the caller is non-user: strips a caller-supplied
+///   `id_slot` if it targets `decision.reserved_user_slot`, so a background/agent request can
+///   never hijack the user's reserved slot via request JSON.
+/// - Returns the `id_slot` requested upstream (if any numeric `id_slot` ends up in the body).
+pub fn apply_slot_to_body(
+    body_val: &mut serde_json::Value,
+    affinity_enabled: bool,
+    decision: SlotDecision,
+    lane: AffinityLane,
+) -> Option<usize> {
+    let obj = body_val.as_object_mut()?;
+    if let Some(slot) = decision.assigned {
+        obj.insert("id_slot".to_owned(), serde_json::Value::from(slot as u64));
+        if !obj.contains_key("cache_prompt") {
+            obj.insert("cache_prompt".to_owned(), serde_json::Value::Bool(true));
+        }
+        return Some(slot);
+    }
+    if affinity_enabled && lane != AffinityLane::User {
+        if let Some(reserved) = decision.reserved_user_slot {
+            let targets_reserved = obj
+                .get("id_slot")
+                .and_then(|v| {
+                    v.as_u64()
+                        .map(|n| n == reserved as u64)
+                        .or_else(|| v.as_i64().map(|n| n == reserved as i64))
+                })
+                .unwrap_or(false);
+            if targets_reserved {
+                obj.remove("id_slot");
+            }
+        }
+    }
+    obj.get("id_slot")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n < MAX_SLOT_ID)
+}
+
+/// Diary / sealed-session persistence taint status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaintStatus {
+    /// Request explicitly carries a Diary / no-persist marker.
+    Tainted,
+    /// Taint status cannot be positively proven clean (fail closed).
+    Unknown,
+    /// Positively authenticated as non-Diary AND non-sealed by a trusted internal verifier.
+    /// No such verifier exists in `noevia-inference-gate` today, so `classify_taint` never
+    /// produces this variant from incoming HTTP requests.
+    VerifiedClean,
+}
+
+fn is_truthy_marker(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
+/// Classifies a request's persistence taint status.
+///
+/// Today, neither `core/server/chat.cjs` nor `lane_proxy.py` sends a signed/token-authenticated
+/// positive "non-Diary AND non-sealed" attestation to `noevia-inference-gate`. Therefore:
+/// - Any `X-Noevia-No-Persist` header value matching `1|true|yes` (even if paired with a spoofed
+///   `0` value) yields [`TaintStatus::Tainted`].
+/// - Every other request yields [`TaintStatus::Unknown`] (fail closed). Client headers such as
+///   `X-Noevia-No-Persist: 0`, `X-Noevia-Clean: 1`, or `X-Noevia-Diary: 0` are NEVER trusted.
+pub(crate) fn classify_taint(_lane: Lane, headers: &HeaderMap) -> TaintStatus {
+    let any_truthy = headers
+        .get_all(NO_PERSIST_HEADER)
+        .iter()
+        .any(|v| v.to_str().ok().is_some_and(is_truthy_marker));
+    if any_truthy {
+        TaintStatus::Tainted
+    } else {
+        TaintStatus::Unknown
+    }
+}
+
+/// Pure fail-closed decision for emitting `X-Noevia-No-Persist: 1` upstream.
+///
+/// - When `flag_on == true`: emit for `Tainted` and `Unknown`; omit ONLY for `VerifiedClean`.
+/// - When `flag_on == false`: keep default-OFF behavior unless the request itself explicitly asked
+///   to tighten privacy (`Tainted` -> `X-Noevia-No-Persist: 1`).
+pub const fn should_emit_no_persist(flag_on: bool, status: TaintStatus) -> bool {
+    match (flag_on, status) {
+        (true, TaintStatus::VerifiedClean) => false,
+        (true, TaintStatus::Tainted | TaintStatus::Unknown) => true,
+        (false, TaintStatus::Tainted) => true,
+        (false, TaintStatus::Unknown | TaintStatus::VerifiedClean) => false,
+    }
+}
+
+/// Numeric-only prompt-cache statistics extracted from an upstream engine response.
+/// Never stores or logs any text, prompt, completion, or header string.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CacheStats {
+    pub slot_served: Option<usize>,
+    pub prompt_tokens: Option<u64>,
+    pub cache_n: Option<u64>,
+    pub prefill_ms: Option<f64>,
+    pub decode_ms: Option<f64>,
+}
+
+impl CacheStats {
+    /// Returns `cache_n / prompt_tokens` clamped to `[0.0, 1.0]` when both are known and
+    /// `prompt_tokens > 0`.
+    pub fn cache_hit_ratio(&self) -> Option<f64> {
+        let prompt = self.prompt_tokens?;
+        let cached = self.cache_n?;
+        if prompt == 0 {
+            return None;
+        }
+        Some(((cached as f64) / (prompt as f64)).clamp(0.0, 1.0))
+    }
+
+    fn merge_json(&mut self, v: &serde_json::Value) {
+        if let Some(slot) = v
+            .get("id_slot")
+            .or_else(|| v.get("slot_id"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n < MAX_SLOT_ID)
+        {
+            self.slot_served = Some(slot);
+        }
+        let mut prompt_n_from_timings: Option<u64> = None;
+        if let Some(timings) = v.get("timings").and_then(serde_json::Value::as_object) {
+            if let Some(c) = timings.get("cache_n").and_then(serde_json::Value::as_u64) {
+                self.cache_n = Some(c);
+            }
+            if let Some(p) = timings.get("prompt_n").and_then(serde_json::Value::as_u64) {
+                prompt_n_from_timings = Some(p);
+            }
+            if let Some(ms) = timings
+                .get("prompt_ms")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|x| x.is_finite() && *x >= 0.0)
+            {
+                self.prefill_ms = Some(ms);
+            }
+            if let Some(ms) = timings
+                .get("predicted_ms")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|x| x.is_finite() && *x >= 0.0)
+            {
+                self.decode_ms = Some(ms);
+            }
+        }
+        if let Some(usage) = v.get("usage").and_then(serde_json::Value::as_object) {
+            if let Some(pt) = usage
+                .get("prompt_tokens")
+                .and_then(serde_json::Value::as_u64)
+            {
+                self.prompt_tokens = Some(pt);
+            }
+            if self.cache_n.is_none() {
+                if let Some(cached) = usage
+                    .get("prompt_tokens_details")
+                    .and_then(|d| d.get("cached_tokens"))
+                    .and_then(serde_json::Value::as_u64)
+                {
+                    self.cache_n = Some(cached);
+                }
+            }
+        }
+        if self.prompt_tokens.is_none() {
+            if let Some(pn) = prompt_n_from_timings {
+                self.prompt_tokens = Some(pn.saturating_add(self.cache_n.unwrap_or(0)));
+            }
+        }
+    }
+}
+
+/// Bounded streaming scanner that collects numeric-only [`CacheStats`] from either SSE
+/// (`text/event-stream`) or JSON responses without buffering past fixed caps or delaying frames.
+pub struct CacheStatsScanner {
+    sse: bool,
+    buf: Vec<u8>,
+    overflow: bool,
+    stats: CacheStats,
+}
+
+impl CacheStatsScanner {
+    /// Creates a scanner for an SSE stream (`sse = true`) or a single JSON body (`sse = false`).
+    pub fn new(sse: bool) -> Self {
+        Self {
+            sse,
+            buf: Vec::new(),
+            overflow: false,
+            stats: CacheStats::default(),
+        }
+    }
+
+    /// Feeds the next response body frame into the scanner.
+    pub fn feed(&mut self, chunk: &[u8]) {
+        if self.sse {
+            for piece in chunk.split_inclusive(|b| *b == b'\n') {
+                let ends = piece.last() == Some(&b'\n');
+                if !self.overflow {
+                    if self.buf.len().saturating_add(piece.len()) > MAX_STATS_SSE_LINE {
+                        self.overflow = true;
+                        self.buf.clear();
+                    } else {
+                        self.buf.extend_from_slice(piece);
+                    }
+                }
+                if !ends {
+                    continue;
+                }
+                let line = std::mem::take(&mut self.buf);
+                let overflowed = std::mem::replace(&mut self.overflow, false);
+                if overflowed {
+                    continue;
+                }
+                self.parse_sse_line(&line);
+            }
+        } else if !self.overflow {
+            if self.buf.len().saturating_add(chunk.len()) > MAX_STATS_JSON_BYTES {
+                self.overflow = true;
+                self.buf.clear();
+            } else {
+                self.buf.extend_from_slice(chunk);
+            }
+        }
+    }
+
+    /// Finalises parsing (for trailing SSE line without newline or non-SSE JSON body) and returns
+    /// the extracted numeric stats.
+    pub fn finish(&mut self) -> CacheStats {
+        if self.sse {
+            if !self.overflow && !self.buf.is_empty() {
+                let line = std::mem::take(&mut self.buf);
+                self.parse_sse_line(&line);
+            }
+        } else if !self.overflow && !self.buf.is_empty() {
+            let body = std::mem::take(&mut self.buf);
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) {
+                self.stats.merge_json(&v);
+            }
+        }
+        self.stats
+    }
+
+    fn parse_sse_line(&mut self, raw: &[u8]) {
+        let line = raw.strip_suffix(b"\n").unwrap_or(raw);
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(rest) = line.strip_prefix(b"data:") else {
+            return;
+        };
+        let payload = rest.strip_prefix(b" ").unwrap_or(rest);
+        if payload.trim_ascii() == b"[DONE]" {
+            return;
+        }
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+            self.stats.merge_json(&v);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn parse_valid_lane_slot_map_and_ignore_unknown_lanes() {
+        let map =
+            LaneSlotMap::parse("user=0, hermes-agent=1, custom-lane=2, background=3", 0).unwrap();
+        assert_eq!(map.effective_slot(AffinityLane::User), Some(0));
+        assert_eq!(map.effective_slot(AffinityLane::HermesAgent), Some(1));
+        assert_eq!(map.effective_slot(AffinityLane::Background), Some(3));
+        assert_eq!(map.len(), 3, "unknown lane must be ignored");
+
+        let empty = LaneSlotMap::parse("   ", 0).unwrap();
+        assert!(empty.is_empty());
+        assert!(empty.is_explicit());
+    }
+
+    #[test]
+    fn parse_rejects_malformed_and_out_of_range_inputs() {
+        let long_lane = format!("{}=0", "a".repeat(33));
+        let bad: Vec<&str> = vec![
+            "user=0,",
+            ",user=0",
+            "user=0,,agent=1",
+            "user",
+            "user=",
+            "=0",
+            "user=0=1",
+            "USER=0",
+            "bad lane=0",
+            "bad.lane=0",
+            "user=-1",
+            "user=+0",
+            "user=0x1",
+            "user=abc",
+            "user=64",
+            "user=999999999999999999999999999",
+            "unknown-lane=64",
+            "unknown-lane=abc",
+            "user=0,user=1",
+            &long_lane,
+        ];
+        for raw in bad {
+            assert!(
+                LaneSlotMap::parse(raw, 0).is_err(),
+                "expected parse error for {raw:?}"
+            );
+        }
+        assert!(LaneSlotMap::parse("user=0,hermes-agent=1", 2).is_ok());
+        assert!(LaneSlotMap::parse("user=0,hermes-agent=2", 2).is_err());
+        assert!(LaneSlotMap::parse("unknown=2", 2).is_err());
+    }
+
+    #[test]
+    fn parse_property_check_generated_malformed_inputs() {
+        let long = "x".repeat(33);
+        for lane in [
+            "",
+            " ",
+            "user",
+            "hermes-agent",
+            "USER",
+            "a/b",
+            long.as_str(),
+        ] {
+            for sep in ["", ":", "==", " = ", "="] {
+                for slot in ["", "-1", "+1", "1 ", "1.0", "64", "100", "99999"] {
+                    let s = format!("{lane}{sep}{slot}");
+                    let lt = lane.trim();
+                    let st = slot.trim();
+                    let valid = (lt.is_empty() && sep.is_empty() && st.is_empty())
+                        || (!lt.is_empty()
+                            && lt.len() <= 32
+                            && lt
+                                .bytes()
+                                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+                            && (sep == "=" || sep == " = ")
+                            && !st.is_empty()
+                            && st.bytes().all(|b| b.is_ascii_digit())
+                            && st.parse::<usize>().is_ok_and(|n| n < MAX_SLOT_ID));
+                    let got = LaneSlotMap::parse(&s, 0).is_ok();
+                    assert_eq!(got, valid, "input={s:?} got={got} expected={valid}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn effective_lane_never_lets_unauthenticated_client_escalate() {
+        assert_eq!(
+            AffinityLane::from_request(Lane::Unproven, Priority::Background, "user"),
+            AffinityLane::Background
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::Unproven, Priority::Background, "hermes-agent"),
+            AffinityLane::Background
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::Unproven, Priority::Background, "agent"),
+            AffinityLane::Background
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::Unproven, Priority::Background, "n8n"),
+            AffinityLane::N8n
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::User, Priority::Background, "relay"),
+            AffinityLane::Background
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::User, Priority::User, "relay"),
+            AffinityLane::User
+        );
+        assert_eq!(
+            AffinityLane::from_request(Lane::HermesAgent, Priority::Agent, "hermes-agent"),
+            AffinityLane::HermesAgent
+        );
+    }
+
+    #[test]
+    fn choose_slot_enforces_reserved_slot_and_busy_fallback() {
+        let map = LaneSlotMap::default_map();
+        let empty = BTreeMap::new();
+
+        assert_eq!(
+            choose_slot(false, &map, true, Some(2), AffinityLane::User, &empty).assigned,
+            None
+        );
+        assert_eq!(
+            choose_slot(true, &map, true, Some(1), AffinityLane::User, &empty).assigned,
+            None
+        );
+        assert_eq!(
+            choose_slot(true, &map, true, None, AffinityLane::HermesAgent, &empty).assigned,
+            None
+        );
+        assert_eq!(
+            choose_slot(true, &map, true, Some(2), AffinityLane::User, &empty).assigned,
+            Some(0)
+        );
+        assert_eq!(
+            choose_slot(true, &map, true, Some(2), AffinityLane::HermesAgent, &empty).assigned,
+            Some(1)
+        );
+        let mut busy = BTreeMap::new();
+        busy.insert(1, 1);
+        assert_eq!(
+            choose_slot(true, &map, true, Some(2), AffinityLane::HermesAgent, &busy).assigned,
+            None
+        );
+        busy.insert(0, 1);
+        assert_eq!(
+            choose_slot(true, &map, true, Some(2), AffinityLane::User, &busy).assigned,
+            None
+        );
+        let bad_map = LaneSlotMap::from_pairs(&[
+            (AffinityLane::User, 0),
+            (AffinityLane::Background, 0),
+            (AffinityLane::Agent, 0),
+        ]);
+        assert!(bad_map.validate_no_reserved_collision().is_err());
+        assert_eq!(
+            choose_slot(
+                true,
+                &bad_map,
+                true,
+                Some(2),
+                AffinityLane::Background,
+                &empty
+            )
+            .assigned,
+            None
+        );
+        assert_eq!(
+            choose_slot(true, &bad_map, true, Some(2), AffinityLane::Agent, &empty).assigned,
+            None
+        );
+    }
+
+    #[test]
+    fn apply_slot_preserves_explicit_cache_prompt_false_and_strips_reserved_spoof() {
+        let mut body = serde_json::json!({ "model": "m", "messages": [], "cache_prompt": false });
+        let slot = apply_slot_to_body(
+            &mut body,
+            true,
+            SlotDecision {
+                assigned: Some(1),
+                reserved_user_slot: Some(0),
+            },
+            AffinityLane::HermesAgent,
+        );
+        assert_eq!(slot, Some(1));
+        assert_eq!(body.get("id_slot"), Some(&serde_json::json!(1)));
+        assert_eq!(body.get("cache_prompt"), Some(&serde_json::json!(false)));
+
+        let mut spoof = serde_json::json!({ "model": "m", "messages": [], "id_slot": 0 });
+        let slot = apply_slot_to_body(
+            &mut spoof,
+            true,
+            SlotDecision {
+                assigned: None,
+                reserved_user_slot: Some(0),
+            },
+            AffinityLane::Background,
+        );
+        assert_eq!(slot, None);
+        assert!(spoof.get("id_slot").is_none());
+    }
+
+    #[test]
+    fn no_persist_decision_fails_closed() {
+        assert!(should_emit_no_persist(true, TaintStatus::Tainted));
+        assert!(should_emit_no_persist(true, TaintStatus::Unknown));
+        assert!(!should_emit_no_persist(true, TaintStatus::VerifiedClean));
+        assert!(should_emit_no_persist(false, TaintStatus::Tainted));
+        assert!(!should_emit_no_persist(false, TaintStatus::Unknown));
+        assert!(!should_emit_no_persist(false, TaintStatus::VerifiedClean));
+
+        let mut h = HeaderMap::new();
+        assert_eq!(classify_taint(Lane::User, &h), TaintStatus::Unknown);
+        h.insert(NO_PERSIST_HEADER, HeaderValue::from_static("0"));
+        assert_eq!(classify_taint(Lane::User, &h), TaintStatus::Unknown);
+        h.append(NO_PERSIST_HEADER, HeaderValue::from_static("true"));
+        assert_eq!(classify_taint(Lane::User, &h), TaintStatus::Tainted);
+        assert!(should_emit_no_persist(
+            false,
+            classify_taint(Lane::User, &h)
+        ));
+    }
+
+    #[test]
+    fn cache_stats_scanner_parses_sse_and_json_numbers_only() {
+        let mut s = CacheStatsScanner::new(false);
+        s.feed(br#"{"id_slot":1,"choices":[{"message":{"content":"CANARY_SECRET"}}],"timings":{"cache_n":75,"prompt_n":25,"prompt_ms":12.5,"predicted_ms":40.0},"usage":{"prompt_tokens":100}}"#);
+        let st = s.finish();
+        assert_eq!(st.slot_served, Some(1));
+        assert_eq!(st.prompt_tokens, Some(100));
+        assert_eq!(st.cache_n, Some(75));
+        assert_eq!(st.prefill_ms, Some(12.5));
+        assert_eq!(st.decode_ms, Some(40.0));
+        assert!((st.cache_hit_ratio().unwrap() - 0.75).abs() < 1e-9);
+
+        let mut sse = CacheStatsScanner::new(true);
+        sse.feed(b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n");
+        sse.feed(b"data: {\"slot_id\":0,\"timings\":{\"cache_n\":80,\"prompt_n\":20,\"prompt_ms\":5.0,\"predicted_ms\":10.0}}\n\ndata: [DONE]\n\n");
+        let st2 = sse.finish();
+        assert_eq!(st2.slot_served, Some(0));
+        assert_eq!(st2.prompt_tokens, Some(100));
+        assert_eq!(st2.cache_n, Some(80));
+        assert!((st2.cache_hit_ratio().unwrap() - 0.80).abs() < 1e-9);
+    }
+}
