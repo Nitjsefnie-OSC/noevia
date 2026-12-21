@@ -144,12 +144,11 @@ pub const OWNED_JSON_FILES: &[&str] = &[
     "memory-settings.json",
     // core chat-vault-mirror.cjs `writePreferences` (sbstndalton/noevia#2190 round 3).
     "chat-vault-mirror.json",
-    // sbstndalton/noevia#2446 (Coworkers and Spaces): the account's specialists and Spaces lists, and
-    // each Space's page index (`spaces/<spaceId>/index.json`). The page files are
-    // [`json::write_owned_page`]'s.
+    // sbstndalton/noevia#2446 (Coworkers and Spaces): the account's specialists and Spaces lists.
+    // Each Space's page index (`spaces/<spaceId>/index.json`) is [`json::write_owned_space_index`]'s,
+    // and its page files are [`json::write_owned_page`]'s (sbstndalton/noevia#2455).
     "specialists.json",
     "spaces.json",
-    "index.json",
     // Slice 4b: the drafts a coworker's `space_page_save` has made pages of (same draft, same page).
     "page-saves.json",
 ];
