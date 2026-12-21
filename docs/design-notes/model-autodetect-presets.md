@@ -69,13 +69,31 @@ Source of truth: `deploy/presets/model-presets.toml` (strict TOML, `deny_unknown
 | Preset ID | Status | Arch / Layers | `ctx-size` / KV | `parallel` / `slot_pin` | Hermes threshold | Tiered KV |
 |---|---|---|---|---|---|---|
 | `NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE` | `active` | `nemochonk` / 41 | `1048576` / `q8_0` | `1` / none | `NemoChonk: 0.38` | `hot_cells=[131072,524288]` |
-| `Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M` | `active` | `qwen4exp` / 41 | `131072` / `f16` | `2` (`kv-unified`) / `1` | `Qwen4-35B: 0.50` | off (refused) |
-| `Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8` | `pending_qualification` | `qwen4exp` / 41 | `262144` / `q8_0` | `2` (`kv-unified`) / `1` | `Qwen4-35B: 0.50` | off (refused) |
+| `Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M` | `superseded` (by `...-262k-q8`) | `qwen4exp` / 41 | `131072` / `f16` | `2` (`kv-unified`) / `1` | `Qwen4-35B: 0.50` | off (refused) |
+| `Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8` | `active` | `qwen4exp` / 41 | `262144` / `q8_0` | `2` (`kv-unified`) / `1` | `Qwen4-35B: 0.50` | off (refused) |
 | `Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS` | `active` | `qwen4exp` / 48 | `262144` / `f16` | `1` / none | `Flash-Next: 0.57` | off (refused) |
 
 NemoChonk's measured live headroom on `autoengine-llama:strata-75342c44-bcff1e6678e3` is
 `1,783.5 MiB` (GPU 0) and `2,043.3 MiB` (GPU 1) free against startup-free VRAM
 `[16179.0, 16224.0]` MiB at `ubatch=256`.
+
+Qwen4-35B-A3B `262k-q8` is **LIVE and `active`** on `autoengine-llama:strata-75342c44-bcff1e6678e3`
+(`ctx-size = 262144`, `cache-type-k/v = q8_0`, `cache-type-k/v-draft = f16`, `parallel = 2`,
+`kv-unified = true`, `tensor-split = 46,54`, `ubatch-size = 512`, `no-mmproj-offload = true`,
+`slot_pin = 1`, no tiered KV). Measured headroom:
+
+- Live boot (`live_vram_preflight.json`): startup-free `[16179.0, 16224.0]` MiB, peak
+  `[14129.52, 14022.38]` MiB, free **`[2049.5, 2201.6]` MiB**.
+- Saturated qualification run (`sat245k_summary.json`, `251,601` tokens): DRM free before
+  `[2035.9, 1975.4]` MiB, after saturation **`[1946.7, 1824.5]` MiB** (min `1824.5 >= 1536.0`);
+  `vram_preflight --strict` **`[2091.5, 2220.6]` MiB** (`graph_reallocs = 0`).
+- When no CLI VRAM override is passed, `model-presets inspect` enforces the `>= 1,536 MiB` floor
+  on both `startup_free_mib - peak_vram_mib` and `measured_vram.saturated_free_drm_mib`.
+
+The previous `131K f16` Qwen4 entry (`Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M`) is marked
+`status = "superseded"` with `superseded_by = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8"`.
+It is retained for rollback reference only and refused by default unless `--allow-superseded`
+is passed explicitly (`pending_qualification` and `retired` remain unconditionally refused).
 
 Note: `Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS` mirrors all 32 `env.*` keys and 5
 sampling keys from `deploy/models.d/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.256k.ini`.
@@ -156,9 +174,34 @@ flowchart TD
    digest.
 10. **Hybrid KV estimator note.** `estimate_kv_mib_per_gpu` is informational only: it honors
     `full_attention_interval = 4` (`10` trunk + `1` MTP = `11` layers, `3,168.0 MiB` at
-    `131K f16`) and `split_mode` (`layer`, `tensor`, `none`), and matches NemoChonk's exact
-    `[816.0, 2040.0]` MiB, but does not yet model external draft model KV/weights
-    (`draft-dflash2`, external `draft-mtp`) or `mmproj` offload.
+    `131K f16`, `3,636.0 MiB` at `262K q8_0` with `cache_type_*_draft = f16`) and `split_mode`
+    (`layer`, `tensor`, `none`), and matches NemoChonk's exact `[816.0, 2040.0]` MiB, but does
+    not yet model external draft model KV/weights (`draft-dflash2`, external `draft-mtp`) or
+    `mmproj` offload. On Qwen4 `262K q8_0` live boot, measured KV buffers are:
+    `SYCL0`: `1360.0` MiB main + `340.0` MiB indexer = `1700.0` MiB;
+    `SYCL1`: `1360.0` MiB main + `340.0` MiB indexer + `21.25` MiB DFlash2 draft = `1721.25` MiB;
+    total **`3,421.25 MiB`**. The Rust estimator's total (**`3,636.0 MiB`**) is `+214.75 MiB`
+    more conservative (not more optimistic than the live measurement). Per-GPU allocation differs
+    because the estimator places layer 19 on GPU 1 (`19/40 >= 0.46`, giving `[1224.0, 2412.0]`
+    MiB) while `llama.cpp` splits the 10 full-attention layers 5/5 across both cards; always gate
+    decisions on `measured_vram`, not the informational estimator.
+    **Known `vram_preflight.py` gap (follow-up `sbstndalton/noevia#4420`):**
+    `tools/auto-optimize/vram_preflight.py` still over-estimates hybrid-KV layers (does not yet
+    account for `full_attention_interval = 4`). It is intentionally **not** modified in this PR;
+    aligning it remains a separate follow-up PR.
+11. **Hermes `< 512K` compression-floor caveat.** Unpatched Hermes applies a raise-only `0.75`
+    floor to models with `context_length < 524,288` (`~196,608` tokens for `262K` models), so
+    the owner's `Qwen4-35B: 0.50` (`~131,072` tokens) and `Flash-Next: 0.57` (`~149,422` tokens)
+    are **not yet honoured** at runtime. Until the per-model `model_threshold_tokens` patch
+    exists, `model-presets` emits `hermes_threshold_honoured: false` warnings in both dry-run
+    text and JSON output for any model below `512K` whose configured threshold is below `0.75`.
+12. **Render-only `NV_LANE_SLOT_MAP` & read-only Hermes check mode.**
+    - `derive_nv_lane_slot_map` emits `<preset_id>=<slot_pin>` (default-OFF, render only) for
+      multi-slot presets with `slot_pin` set (e.g. `Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8=1`).
+    - `model-presets check-hermes --registry <path> --hermes-config <path> [--model <id>] [--json]`
+      performs a read-only comparison of a Hermes `config.yaml` against active registry entries
+      to flag stale mirrors (e.g. Flash-Next `context_length: 131072` vs registry `262144` or
+      missing/drifted `compression.model_thresholds.*` keys) without writing anything.
 
 ## Review Round 1 Remediation (Finding ID → Fix → Test)
 
@@ -200,25 +243,30 @@ flowchart TD
 - Automatic promotion of `pending_qualification` presets (such as `Qwen4 262K q8_0`) is
   intentionally blocked until live boot VRAM and speed checks pass.
 
-## Next Phase (Phase 2) & Open-Question Addendum
+## Phase 2a Status & Remaining Follow-ups (`sbstndalton/noevia#4420`)
 
-Answers to Round 1 author-phase open questions:
+Completed in Phase 2a (this PR):
 
-- **(a) Qwen4 peak VRAM:** Capture `Qwen4-35B-A3B` live static peak VRAM and startup-free VRAM
-  from the 262K qualification lane boot log (separate from this PR; no live boot or GPU touch
-  here). Until recorded in `measured_vram`, `model-presets` fails closed unless both
-  `--peak-vram-mib` and `--startup-free-mib` are supplied.
-- **(b) `vram_preflight.py` hybrid-KV alignment:** Align `vram_preflight.py`'s hybrid-KV
-  estimate with the Rust estimator (`full_attention_interval = 4`, yielding 10 trunk + 1 MTP
-  layers rather than 40) in a **separate follow-up PR**, not this one.
+- **(a) Qwen4 `262K q8_0` promoted to `active`:** live parameters, `measured_vram`
+  (startup-free + saturated 251,601-token DRM free `[1946.7, 1824.5]` MiB and
+  `vram_preflight --strict` `[2091.5, 2220.6]` MiB), and `superseded` rollback entry with
+  `--allow-superseded` refusal guard.
+- **(b) Hybrid `qwen4exp` KV fixture (Rust side):** verified 10 trunk + 1 MTP = 11 active layers
+  and total `3,636.0 MiB >= 3,421.25 MiB` live measured. Aligning
+  `tools/auto-optimize/vram_preflight.py` remains a separate PR under `#4420`.
+- **(c) Render-only `NV_LANE_SLOT_MAP` derivation:** emitted from `slot_pin` for multi-slot
+  presets (default-OFF).
+- **Hermes threshold warning & stale-mirror check mode:** `hermes_threshold_honoured: false`
+  warning below `512K` until the per-model `model_threshold_tokens` patch lands, plus read-only
+  `model-presets check-hermes`.
 
-Additional Phase 2 steps:
+Remaining Phase 2 steps:
 
-1. Qualify `Qwen4-35B-A3B` at `262K q8_0` (VRAM headroom `>= 1.5 GiB`/GPU, speed check,
-   tune `compression.model_thresholds.Qwen4-35B` if needed) before flipping its status from
-   `pending_qualification` to `active`.
-2. Wire `model-presets inspect --json` (read-only first) into model-switch preflight and
+1. Align `tools/auto-optimize/vram_preflight.py` hybrid-KV estimate with
+   `full_attention_interval = 4` (separate follow-up PR under `#4420`).
+2. Add the per-model `model_threshold_tokens` patch in Hermes so `< 512K` thresholds (`0.50`
+   Qwen4, `0.57` Flash-Next) are honoured instead of raised to `0.75`.
+3. Wire `model-presets inspect --json` (read-only first) into model-switch preflight and
    autotune calibration (`rs/bins/noevia-model-manager` / `deploy/tools/models-ini-apply.py`),
    keeping live apply and restart behind the existing gated release flow.
-3. Derive proxy-side `NV_LANE_SLOT_MAP` entries directly from `hermes.slot_pin` when
-   generating Hermes lane overrides.
+4. Expose `/brain` front end and wire `NV_LANE_SLOT_MAP` once lane identifiers are finalized.

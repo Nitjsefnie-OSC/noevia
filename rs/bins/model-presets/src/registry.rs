@@ -85,6 +85,7 @@ pub struct Capabilities {
 #[serde(rename_all = "snake_case")]
 pub enum PresetStatus {
     Active,
+    Superseded,
     PendingQualification,
     Retired,
 }
@@ -93,6 +94,7 @@ impl PresetStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
+            Self::Superseded => "superseded",
             Self::PendingQualification => "pending_qualification",
             Self::Retired => "retired",
         }
@@ -104,6 +106,7 @@ impl PresetStatus {
 pub struct ModelPreset {
     pub id: String,
     pub status: PresetStatus,
+    pub superseded_by: Option<String>,
     pub aliases: Vec<String>,
     #[serde(rename = "match")]
     pub match_spec: MatchSpec,
@@ -208,6 +211,10 @@ pub struct MeasuredVram {
     pub startup_free_mib: Vec<f64>,
     pub peak_vram_mib: Vec<f64>,
     pub ubatch_size: u32,
+    pub startup_free_drm_mib: Option<Vec<f64>>,
+    pub saturated_free_drm_mib: Option<Vec<f64>>,
+    pub preflight_sat_free_mib: Option<Vec<f64>>,
+    pub saturated_prompt_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -863,6 +870,27 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
         }
         check_no_ctrl(&mut errs, &ctx, "provenance.notes", &m.provenance.notes);
 
+        if let Some(sup_by) = &m.superseded_by {
+            if m.status != PresetStatus::Superseded {
+                errs.push(format!(
+                    "{ctx}: superseded_by is only allowed when status = \"superseded\""
+                ));
+            }
+            check_no_ctrl(&mut errs, &ctx, "superseded_by", sup_by);
+            if !is_valid_section_id(sup_by) {
+                errs.push(format!(
+                    "{ctx}: superseded_by '{}' contains invalid characters",
+                    escape_control_chars(sup_by)
+                ));
+            } else if !reg.models.iter().any(|other| {
+                other.id.eq_ignore_ascii_case(sup_by) && other.status == PresetStatus::Active
+            }) {
+                errs.push(format!(
+                    "{ctx}: superseded_by '{sup_by}' does not reference an active preset"
+                ));
+            }
+        }
+
         if let Some(mv) = &m.measured_vram {
             if mv.startup_free_mib.is_empty()
                 || mv.peak_vram_mib.is_empty()
@@ -872,11 +900,11 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
                     "{ctx}: measured_vram startup_free_mib and peak_vram_mib must be non-empty and equal length"
                 ));
             }
-            if mv.startup_free_mib.len() != reg.defaults.physical_vram_ceiling_mib.len() {
+            let expected_gpus = reg.defaults.physical_vram_ceiling_mib.len();
+            if mv.startup_free_mib.len() != expected_gpus {
                 errs.push(format!(
-                    "{ctx}: measured_vram.startup_free_mib length ({}) must match defaults.physical_vram_ceiling_mib length ({})",
-                    mv.startup_free_mib.len(),
-                    reg.defaults.physical_vram_ceiling_mib.len()
+                    "{ctx}: measured_vram.startup_free_mib length ({}) must match defaults.physical_vram_ceiling_mib length ({expected_gpus})",
+                    mv.startup_free_mib.len()
                 ));
             }
             if mv
@@ -896,6 +924,42 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
             if mv.ubatch_size == 0 {
                 errs.push(format!("{ctx}: measured_vram.ubatch_size must be > 0"));
             }
+            for (field, opt_vec) in [
+                (
+                    "measured_vram.startup_free_drm_mib",
+                    &mv.startup_free_drm_mib,
+                ),
+                (
+                    "measured_vram.saturated_free_drm_mib",
+                    &mv.saturated_free_drm_mib,
+                ),
+                (
+                    "measured_vram.preflight_sat_free_mib",
+                    &mv.preflight_sat_free_mib,
+                ),
+            ] {
+                if let Some(vec) = opt_vec {
+                    if vec.len() != expected_gpus {
+                        errs.push(format!(
+                            "{ctx}: {field} length ({}) must match defaults.physical_vram_ceiling_mib length ({expected_gpus})",
+                            vec.len()
+                        ));
+                    }
+                    if vec
+                        .iter()
+                        .any(|v| !v.is_finite() || *v <= 0.0 || *v > MAX_PHYSICAL_VRAM_CEILING_MIB)
+                    {
+                        errs.push(format!(
+                            "{ctx}: {field} entries must be finite and in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+                        ));
+                    }
+                }
+            }
+            if mv.saturated_prompt_tokens == Some(0) {
+                errs.push(format!(
+                    "{ctx}: measured_vram.saturated_prompt_tokens must be > 0 when set"
+                ));
+            }
         }
     }
 
@@ -909,6 +973,10 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
 #[derive(Debug, Clone)]
 pub enum MatchOutcome<'a> {
     Matched(&'a ModelPreset),
+    Superseded {
+        preset: &'a ModelPreset,
+        reason: String,
+    },
     UnknownModel {
         reason: String,
     },
@@ -1044,6 +1112,18 @@ pub fn match_preset<'a>(
     profile: &GgufProfile,
     name_hint: Option<&str>,
 ) -> MatchOutcome<'a> {
+    match_preset_with_options(reg, profile, name_hint, false)
+}
+
+/// Same as `match_preset`, optionally allowing a `status = "superseded"` entry to be proposed
+/// when the caller explicitly opts in (for rollback reference). `pending_qualification` and
+/// `retired` entries remain unconditionally refused.
+pub fn match_preset_with_options<'a>(
+    reg: &'a Registry,
+    profile: &GgufProfile,
+    name_hint: Option<&str>,
+    allow_superseded: bool,
+) -> MatchOutcome<'a> {
     let hint = name_hint.map(str::trim).filter(|s| !s.is_empty());
     let Some(name) = hint else {
         return MatchOutcome::UnknownModel {
@@ -1074,6 +1154,21 @@ pub fn match_preset<'a>(
 
     match preset.status {
         PresetStatus::Active => MatchOutcome::Matched(preset),
+        PresetStatus::Superseded if allow_superseded => MatchOutcome::Matched(preset),
+        PresetStatus::Superseded => {
+            let by_note = preset
+                .superseded_by
+                .as_deref()
+                .map(|s| format!(" by '{s}'"))
+                .unwrap_or_default();
+            MatchOutcome::Superseded {
+                preset,
+                reason: format!(
+                    "preset '{}' is superseded{by_note} (retained for rollback reference only); pass --allow-superseded to propose it explicitly",
+                    preset.id
+                ),
+            }
+        }
         PresetStatus::PendingQualification => MatchOutcome::PendingQualification {
             preset,
             reason: format!(

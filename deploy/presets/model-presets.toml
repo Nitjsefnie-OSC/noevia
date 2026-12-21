@@ -3,7 +3,8 @@
 # Safety invariants enforced by `model-presets`:
 # - Every entry requires non-empty provenance (`validated_image`, `evidence_ref`).
 # - Only `status = "active"` entries may be applied; `pending_qualification` entries
-#   are validated for schema hygiene and refused for application.
+#   are validated for schema hygiene and refused for application. `superseded` entries
+#   are retained for rollback reference and refused unless `--allow-superseded` is passed.
 # - KV cache types below Q5 (`q4_0`, `q4_1`, etc.) are refused.
 # - Tiered hot-VRAM / cold-RAM KV flags (`LLAMA_KV_TIERED_HOT_CELLS`,
 #   `GGML_SYCL_PAGED_SPARSE_FA`, `LLAMA_INDEXER_CHUNK_Q`, `GGML_SYCL_INDEXER_Q8_F32`)
@@ -129,10 +130,10 @@ notes = "128K/512K/1M temp=0 exact parity; SYCL0 free 1783.5 MiB, SYCL1 free 204
 
 [[models]]
 id = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M"
-status = "active"
+status = "superseded"
+superseded_by = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8"
 aliases = [
   "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M",
-  "Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002",
 ]
 
 [models.match]
@@ -218,13 +219,14 @@ compression_threshold = 0.50
 [models.provenance]
 validated_image = "autoengine-llama:strata-75342c44-bcff1e6678e3"
 evidence_ref = "live models.ini (2026-12-18 tuned) + novie-slice1-speed (slot_pin=1) + 2026-12-16-phase1-qwen4-parallel2-qual.md"
-notes = "131K f16 kv-unified parallel=2 live; no tiered KV (qwen4exp unvalidated, head_count_kv=2). Threshold 0.50 per owner, to be tuned after the 262K speed check. Static peak VRAM from live boot log was not captured in vram_preflight_qwen4.json (NO_GPU_BUFFERS_PARSED); supply --peak-vram-mib and --startup-free-mib or capture a fresh boot log before automated apply. Note: deploy/models.d/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini is a different quant/layout (parallel=1), not this Unbound-v1.4-Q4_K_M preset."
+notes = "Superseded by Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8 (live 2026-12-21); retained for rollback reference only. 131K f16 kv-unified parallel=2; no tiered KV (qwen4exp unvalidated, head_count_kv=2). Threshold 0.50 per owner. Static peak VRAM from live boot log was not captured in vram_preflight_qwen4.json (NO_GPU_BUFFERS_PARSED); supply --peak-vram-mib and --startup-free-mib if using --allow-superseded. Note: deploy/models.d/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.131k.ini is a different quant/layout (parallel=1), not this Unbound-v1.4-Q4_K_M preset."
 
 [[models]]
 id = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8"
-status = "pending_qualification"
+status = "active"
 aliases = [
   "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+  "Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002",
 ]
 
 [models.match]
@@ -246,6 +248,7 @@ indexer_key_length = 128
 [models.engine]
 model = "/models/uncensored/Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-Paired/Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf"
 mmproj = "/models/uncensored/Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M/mmproj-BF16.gguf"
+no_mmproj_offload = true
 jinja = true
 reasoning = "on"
 reasoning_format = "deepseek"
@@ -256,12 +259,12 @@ fit = "off"
 n_gpu_layers = 999
 override_tensor = "(per_layer_token_embd|blk\\.1\\.ple_conv1d)\\.weight=CPU"
 split_mode = "layer"
-tensor_split = [45, 55]
+tensor_split = [46, 54]
 flash_attn = "on"
 cache_type_k = "q8_0"
 cache_type_v = "q8_0"
-cache_type_k_draft = "q8_0"
-cache_type_v_draft = "q8_0"
+cache_type_k_draft = "f16"
+cache_type_v_draft = "f16"
 spec_type = "draft-dflash2"
 spec_draft_n_max = 7
 model_draft = "/models/qwen4-35b-a3b/Qwen4-35B-A3B-DFlash2-RadixArk-tap1-Q8_0.gguf"
@@ -270,21 +273,56 @@ spec_draft_device = "SYCL1"
 spec_draft_sampling = "probabilistic"
 mtp_draft_vocab = 0
 batch_size = 2048
-ubatch_size = 1024
+ubatch_size = 512
 threads = 8
 threads_batch = 16
 cache_ram = 8192
+temp = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+presence_penalty = 0.0
+repeat_penalty = 1.05
 slot_pin = 1
+
+[models.engine.env]
+OMP_WAIT_POLICY = "active"
+GGML_SYCL_FA_DPAS_F16 = "1"
+GGML_SYCL_FA_SHRINK_SCRATCH = "1"
+GGML_SYCL_SPARSE_FA = "1"
+GGML_SYCL_SPARSE_FA_FAST = "1"
+GGML_SYCL_SPARSE_FA_MAX_ROWS = "16"
+GGML_SYCL_TOP_K_MASK = "1"
+GGML_SYCL_INDEXER_DPAS = "1"
+GGML_SYCL_HC_FUSED = "1"
+GGML_SCHED_ASYNC_INPUT_H2D = "1"
+GGML_SYCL_MMID_MMVQ_MAX_TOKENS = "16"
+GGML_SYCL_PLE_FUSED = "3"
+UNSLOTH_DRAFT_UBATCH_AUTO = "1"
+UNSLOTH_DRAFT_THREADS_AUTO = "1"
+AE_DFLASH_DRAFT_VOCAB = "98304"
+GGML_SYCL_FASTPATH_AUTO = "1"
+GGML_SYCL_FASTPATH_REPORT = "1"
+GGML_SYCL_OP_DISABLE = "q8_0_wide_ncols"
 
 [models.hermes]
 context_length = 262144
 threshold_key = "Qwen4-35B"
 compression_threshold = 0.50
 
+[models.measured_vram]
+startup_free_mib = [16179.0, 16224.0]
+peak_vram_mib = [14129.52, 14022.38]
+ubatch_size = 512
+startup_free_drm_mib = [2035.9, 1975.4]
+saturated_free_drm_mib = [1946.7, 1824.5]
+preflight_sat_free_mib = [2091.5, 2220.6]
+saturated_prompt_tokens = 251601
+
 [models.provenance]
-validated_image = "pending"
-evidence_ref = "owner GO 2026-12-20; candidate pending qualification (requires live boot VRAM check and 262K speed check)"
-notes = "Marked pending_qualification so model-presets refuses to apply it. No tiered KV flags (qwen4exp unvalidated)."
+validated_image = "autoengine-llama:strata-75342c44-bcff1e6678e3"
+evidence_ref = "qwen4-262k-q8 qual (2026-12-21): sat245k_summary.json, parity_and_gates.json, needle200k.json, ab_speed.json, live_vram_preflight.json, models.ini.diff"
+notes = "LIVE replacing section [Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M] (live models.ini also sets log-verbosity = 4). No tiered KV (qwen4exp unvalidated, head_count_kv=2). Saturated 251,601-tok prompt: prefill 535.01 tok/s, decode 33.6 tok/s, needle PASS, graph_reallocs=0, DRM free [1946.7, 1824.5] MiB (before [2035.9, 1975.4] MiB), vram_preflight --strict qual [2091.5, 2220.6] MiB (live boot startup-free [16179.0, 16224.0], peak [14129.52, 14022.38], free [2049.5, 2201.6] MiB). Measured KV buffers: SYCL0 1360.0 + 340.0 = 1700.0 MiB, SYCL1 1360.0 + 340.0 + 21.25 draft = 1721.25 MiB (total 3421.25 MiB). 200K needle 3/3 PASS (10%/50%/90%, ~204,356 tok, pp 583.23-585.12, dec 35.82-52.63 tok/s). Parity 5/5 exact vs 131K q8_0; 2/5 exact vs 131K f16 (json, long_100k). A/B median vs 131K f16: short prose 45.81 vs 51.69 (-11.38%), short code 109.04 vs 108.97 (+0.06%), deep 32K 50.07 vs 47.52 (+5.37%) / pp 894.95 vs 1002.22 (-10.7%). Hermes threshold 0.50 (below 512K unpatched Hermes floors at 0.75 = ~196,608 tokens)."
 
 [[models]]
 id = "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS"

@@ -7,6 +7,7 @@ use crate::registry::{
     escape_control_chars, has_control_or_bom, has_ini_control_or_bom, is_safe_ini_token,
     is_safe_ini_value_field, is_tiered_kv_allowed, is_tiered_kv_env_key, is_valid_env_key,
     is_valid_section_id, is_valid_threshold_key, parse_split_mode, Capabilities, ModelPreset,
+    PresetStatus, Registry,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +36,11 @@ pub const MAX_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Context windows strictly below 512K trigger unpatched Hermes' raise-only 0.75 compression floor.
+pub const HERMES_SMALL_CTX_THRESHOLD_LIMIT: u64 = 512 * 1024;
+/// Unpatched Hermes raise-only compression floor for context windows below 512K.
+pub const HERMES_SMALL_CTX_FLOOR: f64 = 0.75;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct HermesValues {
     pub model_default: String,
@@ -42,16 +48,364 @@ pub struct HermesValues {
     pub threshold_key: String,
     pub compression_threshold: f64,
     pub slot_pin: Option<u32>,
+    pub nv_lane_slot_map: Option<String>,
+    pub hermes_threshold_honoured: bool,
+    pub hermes_threshold_warning: Option<String>,
+}
+
+/// Derive a render-only `NV_LANE_SLOT_MAP` entry from `engine.slot_pin` and `parallel`.
+/// Returns `None` for single-slot presets or when `slot_pin` is omitted / out of range.
+pub fn derive_nv_lane_slot_map(preset: &ModelPreset) -> Option<String> {
+    if preset.engine.parallel <= 1 {
+        return None;
+    }
+    let pin = preset.engine.slot_pin?;
+    if pin >= preset.engine.parallel {
+        return None;
+    }
+    Some(format!("{}={pin}", preset.id))
 }
 
 pub fn derive_hermes_values(preset: &ModelPreset) -> HermesValues {
+    let ctx = preset.hermes.context_length;
+    let thr = preset.hermes.compression_threshold;
+    let honoured = ctx >= HERMES_SMALL_CTX_THRESHOLD_LIMIT || thr >= HERMES_SMALL_CTX_FLOOR;
+    let warning = if honoured {
+        None
+    } else {
+        let floor_tok = ((ctx as f64) * HERMES_SMALL_CTX_FLOOR).round() as u64;
+        let req_tok = ((ctx as f64) * thr).round() as u64;
+        Some(format!(
+            "hermes_threshold_honoured: false (context_length={ctx} < {HERMES_SMALL_CTX_THRESHOLD_LIMIT}; unpatched Hermes applies raise-only {HERMES_SMALL_CTX_FLOOR:.2} floor (~{floor_tok} tokens), so requested {} (~{req_tok} tokens) is not yet honoured until the per-model model_threshold_tokens patch exists)",
+            format_threshold(thr)
+        ))
+    };
     HermesValues {
         model_default: preset.id.clone(),
-        context_length: preset.hermes.context_length,
+        context_length: ctx,
         threshold_key: preset.hermes.threshold_key.clone(),
-        compression_threshold: preset.hermes.compression_threshold,
+        compression_threshold: thr,
         slot_pin: preset.engine.slot_pin,
+        nv_lane_slot_map: derive_nv_lane_slot_map(preset),
+        hermes_threshold_honoured: honoured,
+        hermes_threshold_warning: warning,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HermesMismatch {
+    pub kind: String,
+    pub field: String,
+    pub preset_id: Option<String>,
+    pub expected: String,
+    pub actual: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HermesCheckReport {
+    pub ok: bool,
+    pub model_default: Option<String>,
+    pub model_context_length: Option<u64>,
+    pub checked_thresholds: usize,
+    pub mismatches: Vec<HermesMismatch>,
+    pub warnings: Vec<String>,
+}
+
+/// Read-only comparison of a Hermes `config.yaml` against the preset registry.
+/// Flags stale/mismatched `model.context_length` and `compression.model_thresholds.<key>`
+/// entries (plus `hermes_threshold_honoured: false` warnings for active models below 512K).
+/// Never writes any file.
+pub fn compare_hermes_config(
+    yaml_text: &str,
+    reg: &Registry,
+    model_hint: Option<&str>,
+    allow_superseded: bool,
+) -> Result<HermesCheckReport, String> {
+    for (idx, raw_line) in yaml_text.split('\n').enumerate() {
+        if has_control_or_bom(raw_line) {
+            return Err(format!(
+                "Hermes YAML line {}: contains forbidden control, line-separator, bidi, or format character",
+                idx + 1
+            ));
+        }
+        if has_yaml_tab_indent(raw_line) {
+            return Err(format!(
+                "Hermes YAML line {}: tab indentation is forbidden in YAML",
+                idx + 1
+            ));
+        }
+    }
+
+    let mut model_sections = 0usize;
+    let mut comp_sections = 0usize;
+    let mut in_model = false;
+    let mut model_child_indent: Option<usize> = None;
+    let mut in_comp = false;
+    let mut mt_indent: Option<usize> = None;
+    let mut mt_child_indent: Option<usize> = None;
+
+    let mut found_default: Option<String> = None;
+    let mut found_ctx: Option<u64> = None;
+    let mut found_thresholds: BTreeMap<String, f64> = BTreeMap::new();
+
+    for (idx, raw_line) in yaml_text.split('\n').enumerate() {
+        let stripped = strip_yaml_inline_comment(raw_line);
+        let trimmed = stripped.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = stripped.bytes().take_while(|b| *b == b' ').count();
+        if let Some((raw_key, val)) = split_yaml_key_val(trimmed) {
+            let unquoted = unquote_yaml_key(raw_key);
+            if in_comp && mt_indent.is_some_and(|mti| indent > mti) && unquoted.is_none() {
+                return Err(format!(
+                    "Hermes YAML line {}: unsupported quoted/escaped key '{}' inside compression.model_thresholds",
+                    idx + 1,
+                    escape_control_chars(raw_key)
+                ));
+            }
+            let Some(key) = unquoted else {
+                continue;
+            };
+            if indent == 0 {
+                in_model = false;
+                model_child_indent = None;
+                in_comp = false;
+                mt_indent = None;
+                mt_child_indent = None;
+                if key == "model" {
+                    model_sections += 1;
+                    in_model = true;
+                } else if key == "compression" {
+                    comp_sections += 1;
+                    in_comp = true;
+                }
+                continue;
+            }
+            if in_model {
+                let child_ind = *model_child_indent.get_or_insert(indent);
+                if indent == child_ind && key == "default" {
+                    let clean_val = unquote_yaml_key(val).unwrap_or(val).trim();
+                    if !clean_val.is_empty()
+                        && found_default.replace(clean_val.to_owned()).is_some()
+                    {
+                        return Err("Hermes YAML contains duplicate model.default".into());
+                    }
+                } else if indent == child_ind && key == "context_length" {
+                    let parsed = val.parse::<u64>().map_err(|_| {
+                        format!("Hermes YAML model.context_length '{val}' is not a valid integer")
+                    })?;
+                    if found_ctx.replace(parsed).is_some() {
+                        return Err("Hermes YAML contains duplicate model.context_length".into());
+                    }
+                }
+            } else if in_comp {
+                if let Some(mti) = mt_indent {
+                    if indent <= mti {
+                        mt_indent = None;
+                        mt_child_indent = None;
+                    } else {
+                        let child_ind = *mt_child_indent.get_or_insert(indent);
+                        if indent == child_ind {
+                            let parsed = val.parse::<f64>().map_err(|_| {
+                                format!(
+                                    "Hermes YAML compression.model_thresholds.{key} '{val}' is not a valid float"
+                                )
+                            })?;
+                            if !parsed.is_finite() {
+                                return Err(format!(
+                                    "Hermes YAML compression.model_thresholds.{key} is non-finite"
+                                ));
+                            }
+                            if found_thresholds.insert(key.to_owned(), parsed).is_some() {
+                                return Err(format!(
+                                    "Hermes YAML contains duplicate compression.model_thresholds.{key}"
+                                ));
+                            }
+                        }
+                    }
+                }
+                if mt_indent.is_none() && key == "model_thresholds" && val.is_empty() {
+                    mt_indent = Some(indent);
+                    mt_child_indent = None;
+                }
+            }
+        }
+    }
+
+    if model_sections > 1 {
+        return Err(format!(
+            "Hermes YAML contains duplicate top-level 'model:' blocks ({model_sections})"
+        ));
+    }
+    if comp_sections > 1 {
+        return Err(format!(
+            "Hermes YAML contains duplicate top-level 'compression:' blocks ({comp_sections})"
+        ));
+    }
+
+    let mut mismatches = Vec::new();
+    let mut warnings = Vec::new();
+
+    // Compare model.context_length against selected --model, model.default, or active registry values.
+    let lookup_name = model_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(found_default.as_deref());
+    if let Some(name) = lookup_name {
+        if let Some(preset) = reg.models.iter().find(|m| {
+            m.id.eq_ignore_ascii_case(name)
+                || m.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
+        }) {
+            if preset.status == PresetStatus::Superseded && !allow_superseded {
+                let by = preset
+                    .superseded_by
+                    .as_deref()
+                    .map(|s| format!(" by '{s}'"))
+                    .unwrap_or_default();
+                mismatches.push(HermesMismatch {
+                    kind: "superseded_model".into(),
+                    field: "model.default".into(),
+                    preset_id: Some(preset.id.clone()),
+                    expected: preset
+                        .superseded_by
+                        .clone()
+                        .unwrap_or_else(|| "active preset".into()),
+                    actual: Some(name.to_owned()),
+                    message: format!(
+                        "model '{name}' matches superseded preset '{}' (superseded{by})",
+                        preset.id
+                    ),
+                });
+            }
+            let expected_ctx = if preset.status == PresetStatus::Superseded && !allow_superseded {
+                preset
+                    .superseded_by
+                    .as_deref()
+                    .and_then(|sid| reg.models.iter().find(|m| m.id.eq_ignore_ascii_case(sid)))
+                    .map(|p| (p.id.clone(), p.hermes.context_length))
+                    .unwrap_or_else(|| (preset.id.clone(), preset.hermes.context_length))
+            } else {
+                (preset.id.clone(), preset.hermes.context_length)
+            };
+            match found_ctx {
+                Some(actual_ctx) if actual_ctx == expected_ctx.1 => {}
+                Some(actual_ctx) => {
+                    mismatches.push(HermesMismatch {
+                        kind: "context_length_mismatch".into(),
+                        field: "model.context_length".into(),
+                        preset_id: Some(expected_ctx.0.clone()),
+                        expected: expected_ctx.1.to_string(),
+                        actual: Some(actual_ctx.to_string()),
+                        message: format!(
+                            "model.context_length mismatch for '{}': config={actual_ctx} vs registry={}",
+                            expected_ctx.0, expected_ctx.1
+                        ),
+                    });
+                }
+                None => {
+                    mismatches.push(HermesMismatch {
+                        kind: "missing_context_length".into(),
+                        field: "model.context_length".into(),
+                        preset_id: Some(expected_ctx.0.clone()),
+                        expected: expected_ctx.1.to_string(),
+                        actual: None,
+                        message: format!(
+                            "model.context_length missing for '{}': registry expects {}",
+                            expected_ctx.0, expected_ctx.1
+                        ),
+                    });
+                }
+            }
+        } else {
+            warnings.push(format!(
+                "model '{name}' is not in the preset registry; skipping model-specific context_length comparison"
+            ));
+        }
+    } else if let Some(actual_ctx) = found_ctx {
+        let active_ctxs: BTreeSet<u64> = reg
+            .models
+            .iter()
+            .filter(|m| m.status == PresetStatus::Active)
+            .map(|m| m.hermes.context_length)
+            .collect();
+        if !active_ctxs.contains(&actual_ctx) {
+            let expected = active_ctxs
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            mismatches.push(HermesMismatch {
+                kind: "context_length_mismatch".into(),
+                field: "model.context_length".into(),
+                preset_id: None,
+                expected: expected.clone(),
+                actual: Some(actual_ctx.to_string()),
+                message: format!(
+                    "model.context_length={actual_ctx} does not match any active registry preset ({expected})"
+                ),
+            });
+        }
+    }
+
+    // Compare compression.model_thresholds.<key> for every active preset.
+    let mut seen_threshold_keys: BTreeSet<String> = BTreeSet::new();
+    for preset in reg
+        .models
+        .iter()
+        .filter(|m| m.status == PresetStatus::Active)
+    {
+        let h = derive_hermes_values(preset);
+        if let Some(w) = h.hermes_threshold_warning {
+            warnings.push(format!("[{}] {w}", preset.id));
+        }
+        if !seen_threshold_keys.insert(h.threshold_key.clone()) {
+            continue;
+        }
+        let field = format!("compression.model_thresholds.{}", h.threshold_key);
+        match found_thresholds.get(&h.threshold_key) {
+            Some(&actual_thr) if (actual_thr - h.compression_threshold).abs() <= 1e-12 => {}
+            Some(&actual_thr) => {
+                mismatches.push(HermesMismatch {
+                    kind: "threshold_mismatch".into(),
+                    field,
+                    preset_id: Some(preset.id.clone()),
+                    expected: format_threshold(h.compression_threshold),
+                    actual: Some(format_threshold(actual_thr)),
+                    message: format!(
+                        "compression.model_thresholds.{} mismatch: config={} vs registry={}",
+                        h.threshold_key,
+                        format_threshold(actual_thr),
+                        format_threshold(h.compression_threshold)
+                    ),
+                });
+            }
+            None => {
+                mismatches.push(HermesMismatch {
+                    kind: "missing_threshold".into(),
+                    field,
+                    preset_id: Some(preset.id.clone()),
+                    expected: format_threshold(h.compression_threshold),
+                    actual: None,
+                    message: format!(
+                        "compression.model_thresholds.{} missing: registry expects {}",
+                        h.threshold_key,
+                        format_threshold(h.compression_threshold)
+                    ),
+                });
+            }
+        }
+    }
+
+    Ok(HermesCheckReport {
+        ok: mismatches.is_empty(),
+        model_default: found_default,
+        model_context_length: found_ctx,
+        checked_thresholds: seen_threshold_keys.len(),
+        mismatches,
+        warnings,
+    })
 }
 
 /// Format a compression threshold without truncating precision (e.g. `0.5` -> `"0.50"`,
