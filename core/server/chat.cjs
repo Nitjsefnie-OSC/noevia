@@ -745,14 +745,16 @@ function createChatHandler({
     const pushStableSys = (part) => { sysParts.push(part); stableSysParts.push(part); };
     const pushDynamicSys = (part) => { sysParts.push(part); dynamicSysParts.push(part); };
     if (verifiedConstitution) {
-      pushStableSys(require('./constitution.cjs').formatSystemBlock(verifiedConstitution));
+      sysParts.push(require('./constitution.cjs').formatSystemBlock(verifiedConstitution));
+      stableSysParts.push(sysParts[sysParts.length - 1]);
     }
     let excerptPart = null; // #3547: the knowledge-file excerpts in sysParts are the user's file text, not app text
     let autoSkillBlock = '';
     const accountSettings = require('./account-instructions.cjs').read(currentWorkspace().dir);
     const accountPart = require('./account-instructions.cjs').systemPart(accountSettings); // style, advanced controls and response language
     const accountStyleText = require('./account-instructions.cjs').styleLines(accountSettings).join('\n'); // app-written (fixed phrasing, a validated language name)
-    if (accountPart) pushStableSys(accountPart);
+    if (accountPart) sysParts.push(accountPart);
+    if (accountPart) stableSysParts.push(accountPart);
     // #1573: today's date and the rule for time-sensitive answers, so a "latest" question is answered from the
     // tool results, not from the model's training data. The day, not the time: see current-time-part.cjs.
     const currentTimeLib = require('./current-time-part.cjs');
@@ -1946,7 +1948,7 @@ function createChatHandler({
     }
     if (autoSkills.some((s) => instructionSkills.unmetRequirements(s.requires, selectedBoxes).length)) {
       wire = stableSystemPrefix
-        ? promptPrefix.stripDynamicPart(wire, autoSkillBlock)
+        ? promptPrefix.stripDynamicPart(wire, autoSkillBlock, { userMessage: message })
         : wire.map((m) => (m.role === 'system' && typeof m.content === 'string' ? { ...m, content: m.content.replace(`\n\n${autoSkillBlock}`, '').replace(autoSkillBlock, '') } : m));
       for (const s of autoSkills) loadedSkills.delete(s.file);
       autoSkills = [];
@@ -2662,7 +2664,7 @@ function createChatHandler({
             discardBody(upstream);
             templateToolsOff = true;
             send({ type: 'warning', text: templateCaps.TOOLS_RETRY_NOTICE });
-            const strippedRoute = stableSystemPrefix ? promptPrefix.stripDynamicPart(roundMessages, routeNoteText) : withoutSystemNote(roundMessages, routeNoteText);
+            const strippedRoute = stableSystemPrefix ? promptPrefix.stripDynamicPart(roundMessages, routeNoteText, { userMessage: message }) : withoutSystemNote(roundMessages, routeNoteText);
             roundMessages = runtimeIdentity.syncCapabilityInMessages(withToolsOffNote(strippedRoute), []);
             upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
               method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
@@ -2908,16 +2910,55 @@ function createChatHandler({
         toolCalls.clear();
       }
       // NOEVIA_STABLE_TOOL_SCHEMA: keep search/extract schemas in the prefix after prefetch, but refuse calls to them.
+      const assignUniqueToolIds = (calls) => {
+        const used = new Set([...calls.values()].filter((c) => !c.idMade).map((c) => c.id));
+        const seen = new Set();
+        for (const [i, c] of calls) {
+          if (!c.idMade && !seen.has(c.id)) { seen.add(c.id); continue; }
+          let id = `call-${i}`;
+          for (let k = 2; used.has(id); k++) id = `call-${i}-${k}`;
+          used.add(id);
+          c.id = id;
+        }
+      };
+      let suppressedEntries = [];
+      let roundMaxToolIndex = -1;
+      let toolIdsAssigned = false;
       if (!finalPass && suppressedSearchTools.size > 0 && toolCalls.size > 0) {
-        let maxSuppressed = -1;
+        roundMaxToolIndex = Math.max(...toolCalls.keys());
+        assignUniqueToolIds(toolCalls);
+        toolIdsAssigned = true;
         for (const [toolIndex, tc] of [...toolCalls.entries()]) {
           if (suppressedSearchTools.has(tc.name)) {
             send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: 'Not run: search already ran for this turn.', notRun: true });
-            if (toolIndex > maxSuppressed) maxSuppressed = toolIndex;
+            suppressedEntries.push([toolIndex, tc]);
             toolCalls.delete(toolIndex);
           }
         }
-        if (toolCalls.size === 0 && maxSuppressed >= 0) toolOffset += maxSuppressed + 1;
+        if (toolCalls.size === 0 && suppressedEntries.length > 0) {
+          toolOffset += roundMaxToolIndex + 1;
+          if (chatSignal.signal.aborted) break;
+          if (roundFirstTokenMs !== null) stages.add(`round${round}.first`, roundFirstTokenMs);
+          stages.add(`round${round}`, Date.now() - roundStartedAt);
+          if (roundContent.trim()) send({ type: 'preamble', text: roundContent });
+          const refusalNote = 'Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.';
+          const assistantMsg = {
+            role: 'assistant',
+            content: null,
+            tool_calls: suppressedEntries.map(([, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.tooLarge ? '{}' : (tc.args || '{}') } })),
+          };
+          roundMessages = [
+            ...roundMessages,
+            assistantMsg,
+            ...suppressedEntries.map(([, tc]) => ({ role: 'tool', tool_call_id: tc.id, content: refusalNote })),
+          ];
+          roundHasContent = false; roundContent = ''; roundReasoning = '';
+          if (round >= toolRounds - 1) {
+            finalPass = true;
+            roundMessages = [...roundMessages, { role: 'user', content: finalAnswer.FINAL_ANSWER_NOTE }];
+          }
+          continue;
+        }
       }
 
       // #3567: never deliver a reply that repeats the user's message word for word (seen on Auto
@@ -2952,20 +2993,17 @@ function createChatHandler({
         for (const tc of toolCalls.values()) tc.args = tc.tooLarge ? '{}' : require('./mcp-internal-tools.cjs').cleanScheduleArgs(tc.name, require('./search-query.cjs').cleanSearchArgs(tc.name, tc.args));
         // Every call in a message needs a unique id: preserve the first real occurrence,
         // and substitute missing, oversized or repeated ids without taking any real id.
-        {
-          const used = new Set([...toolCalls.values()].filter((c) => !c.idMade).map((c) => c.id));
-          const seen = new Set();
-          for (const [i, c] of toolCalls) {
-            if (!c.idMade && !seen.has(c.id)) { seen.add(c.id); continue; }
-            let id = `call-${i}`;
-            for (let k = 2; used.has(id); k++) id = `call-${i}-${k}`;
-            used.add(id);
-            c.id = id;
-          }
-        }
+        if (!toolIdsAssigned) assignUniqueToolIds(toolCalls);
         if (roundContent.trim()) { send({ type: 'preamble', text: roundContent }); roundHasContent = false; }
-        const assistantMsg = { role: 'assistant', content: null, tool_calls: [...toolCalls.entries()].map(([i, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.args } })) };
+        const allRoundCalls = suppressedEntries.length
+          ? [...toolCalls.entries(), ...suppressedEntries].sort((a, b) => a[0] - b[0])
+          : [...toolCalls.entries()];
+        const assistantMsg = { role: 'assistant', content: null, tool_calls: allRoundCalls.map(([, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.tooLarge ? '{}' : (tc.args || '{}') } })) };
         roundMessages = [...roundMessages, assistantMsg];
+        if (suppressedEntries.length) {
+          const refusalNote = 'Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.';
+          for (const [, tc] of suppressedEntries) roundMessages.push({ role: 'tool', tool_call_id: tc.id, content: refusalNote });
+        }
         for (const [toolIndex, tc] of toolCalls) {
           if (chatSignal.signal.aborted) break;
           if (tc.name === 'more_tools' && routing.narrowed && !tc.tooLarge) {
@@ -2976,6 +3014,11 @@ function createChatHandler({
               const full = stableToolSchema ? promptPrefix.stabilizeTools(fullResolved.tools) : fullResolved.tools;
               activeTools = full;
               for (const t of full) allowedToolNames.add(t.function.name);
+              if (suppressedSearchTools.size > 0) {
+                for (const t of full) {
+                  if (answerFromPrefetch.searchesOrExtracts(t.function?.name)) suppressedSearchTools.add(t.function.name);
+                }
+              }
               // The rest of THIS round's calls were made against the narrowed list, so they keep its
               // routes (a widened name only fills a gap). From the next round the model is shown
               // the widened list, and its routes win (applied at the top of the round loop).
@@ -3305,7 +3348,10 @@ function createChatHandler({
         }
       }
 
-      if (toolCalls.size) toolOffset += Math.max(...toolCalls.keys()) + 1;
+      if (toolCalls.size || roundMaxToolIndex >= 0) {
+        const nextMax = toolCalls.size ? Math.max(roundMaxToolIndex, ...toolCalls.keys()) : roundMaxToolIndex;
+        toolOffset += nextMax + 1;
+      }
       if (declineEndsReply && declinedWrites.length && !skillRevocation) {
         // #666: the person declined a write. Small models ignore the declined result and still
         // say the change was made, so the model is not asked for more text: the reply ends here

@@ -140,7 +140,6 @@ function buildSyntheticChatRequest({
   forcedTool = null,
   routeNote = '',
   templateToolsOff = false,
-  canonicalToolKeyOrder = true,
 }) {
   const orderedSkills = stableSystemPrefix ? prefix.stableSortSkills(skills) : skills;
   const skillIndex = orderedSkills.length
@@ -191,7 +190,7 @@ function buildSyntheticChatRequest({
     model: 'synthetic-qwen-35b',
     max_tokens: 1024,
     stream: true,
-    ...(canonicalToolKeyOrder ? roundTools.fields : roundTools.fields),
+    ...roundTools.fields,
     messages,
   };
   return { body, serialized: JSON.stringify(body), renderedPrompt: renderPromptOrder(body) };
@@ -296,6 +295,100 @@ test('stripDynamicPart removes solo or grouped dynamic blocks from user and syst
 
   const sysMsg = [{ role: 'system', content: 'SYS\n\nSKILL_BODY' }, { role: 'user', content: 'Ask' }];
   assert.equal(prefix.stripDynamicPart(sysMsg, 'SKILL_BODY')[0].content, 'SYS');
+});
+
+test('stripDynamicPart keeps DYNAMIC_CONTEXT_LEAD when removing first of multiple dynamic blocks and drops empty multimodal text parts', () => {
+  // First of two dynamic blocks in string content (with and without explicit userMessage).
+  const two = prefix.attachDynamicContext([{ role: 'system', content: 'SYS' }, { role: 'user', content: 'Run skill task' }], ['AUTO_SKILL', 'STORED_ONLY'], 'Run skill task').messages;
+  assert.equal(
+    prefix.stripDynamicPart(two, 'AUTO_SKILL', { userMessage: 'Run skill task' })[1].content,
+    `${prefix.DYNAMIC_CONTEXT_LEAD}\n\nSTORED_ONLY\n\nRun skill task`,
+  );
+  assert.equal(
+    prefix.stripDynamicPart(two, 'AUTO_SKILL')[1].content,
+    `${prefix.DYNAMIC_CONTEXT_LEAD}\n\nSTORED_ONLY\n\nRun skill task`,
+  );
+
+  // Middle and last of three dynamic blocks.
+  const three = prefix.attachDynamicContext([{ role: 'user', content: 'Ask' }], ['D1', 'D2', 'D3'], 'Ask').messages;
+  assert.equal(
+    prefix.stripDynamicPart(three, 'D2', { userMessage: 'Ask' })[0].content,
+    `${prefix.DYNAMIC_CONTEXT_LEAD}\n\nD1\n\nD3\n\nAsk`,
+  );
+  assert.equal(
+    prefix.stripDynamicPart(three, 'D3', { userMessage: 'Ask' })[0].content,
+    `${prefix.DYNAMIC_CONTEXT_LEAD}\n\nD1\n\nD2\n\nAsk`,
+  );
+
+  // Solo block before multi-paragraph userMessage removes lead when userMessage is supplied.
+  const multiPara = 'First paragraph\n\nSecond paragraph';
+  const soloMultiPara = prefix.attachDynamicContext([{ role: 'user', content: multiPara }], ['AUTO_SKILL'], multiPara).messages;
+  assert.equal(prefix.stripDynamicPart(soloMultiPara, 'AUTO_SKILL', { userMessage: multiPara })[0].content, multiPara);
+
+  // Double attachDynamicContext sections (e.g. turnNotes attached before dynamicSysParts).
+  const afterSys = prefix.attachDynamicContext([{ role: 'user', content: 'Ask' }], ['EXCERPT'], 'Ask').messages;
+  const afterTurn = prefix.attachDynamicContext(afterSys, ['ROUTE_NOTE'], 'Ask').messages;
+  assert.equal(
+    prefix.stripDynamicPart(afterTurn, 'ROUTE_NOTE', { userMessage: 'Ask' })[0].content,
+    `${prefix.DYNAMIC_CONTEXT_LEAD}\n\nEXCERPT\n\nAsk`,
+  );
+
+  // Multimodal array: solo block dropped completely instead of leaving { type: 'text', text: '' }.
+  const arrSolo = prefix.attachDynamicContext([{ role: 'user', content: [{ type: 'text', text: 'look' }] }], ['AUTO_SKILL'], 'look').messages;
+  assert.deepEqual(prefix.stripDynamicPart(arrSolo, 'AUTO_SKILL')[0].content, [{ type: 'text', text: 'look' }]);
+
+  // Multimodal array: first of two blocks keeps DYNAMIC_CONTEXT_LEAD.
+  const arrTwo = prefix.attachDynamicContext([{ role: 'user', content: [{ type: 'text', text: 'look' }] }], ['AUTO_SKILL', 'STORED_ONLY'], 'look').messages;
+  assert.deepEqual(prefix.stripDynamicPart(arrTwo, 'AUTO_SKILL')[0].content, [
+    { type: 'text', text: `${prefix.DYNAMIC_CONTEXT_LEAD}\n\nSTORED_ONLY` },
+    { type: 'text', text: 'look' },
+  ]);
+
+  // Multimodal array: unrelated pre-existing empty text part is preserved.
+  const arrUnrelated = [{ role: 'user', content: [{ type: 'text', text: '' }, { type: 'text', text: `${prefix.DYNAMIC_CONTEXT_LEAD}\n\nAUTO_SKILL` }, { type: 'text', text: 'look' }] }];
+  assert.deepEqual(prefix.stripDynamicPart(arrUnrelated, 'AUTO_SKILL')[0].content, [
+    { type: 'text', text: '' },
+    { type: 'text', text: 'look' },
+  ]);
+});
+
+test('attachDynamicContext handles trimmed trailing userMessage before falling back to index 0', () => {
+  const res = prefix.attachDynamicContext(
+    [{ role: 'user', content: 'attached context\n\nhello world  ' }],
+    ['D1'],
+    '  hello world',
+  );
+  assert.equal(res.attached, true);
+  assert.equal(res.messages[0].content, `attached context\n\n${prefix.DYNAMIC_CONTEXT_LEAD}\n\nD1\n\nhello world  `);
+});
+
+test('canonicalizeValue preserves __proto__, constructor, and prototype as own keys without pollution', () => {
+  const parsed = JSON.parse('{"__proto__":{"polluted":true,"z":2,"a":1},"constructor":{"name":"x"},"prototype":{"p":1},"a":{"type":"number"}}');
+  const out = prefix.canonicalizeValue(parsed);
+  assert.equal(Object.getPrototypeOf(out), Object.prototype);
+  assert.equal(Object.prototype.hasOwnProperty.call(out, '__proto__'), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(out, 'constructor'), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(out, 'prototype'), true);
+  assert.equal(out.polluted, undefined);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.prototype.polluted, undefined);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(out, '__proto__').value, { a: 1, polluted: true, z: 2 });
+  assert.equal(
+    JSON.stringify(out),
+    '{"__proto__":{"a":1,"polluted":true,"z":2},"a":{"type":"number"},"constructor":{"name":"x"},"prototype":{"p":1}}',
+  );
+
+  // Also works through stabilizeTools on MCP-like tool schemas.
+  const tool = JSON.parse('{"type":"function","function":{"name":"mcp_tool","parameters":{"type":"object","properties":{"__proto__":{"type":"string"},"a":{"type":"number"}}}}}');
+  const stabilized = prefix.stabilizeTools([tool]);
+  const props = stabilized[0].function.parameters.properties;
+  assert.equal(Object.prototype.hasOwnProperty.call(props, '__proto__'), true);
+  assert.equal(Object.getPrototypeOf(props), Object.prototype);
+  assert.equal(JSON.stringify(stabilized[0]).includes('"__proto__"'), true);
+
+  // Numeric-string key order is deterministic (ECMA-262 array indices first in numeric order).
+  const numKeys = prefix.canonicalJsonString({ a: 1, '10': 2, '2': 3, '01': 4, '0': 5 });
+  assert.equal(numKeys, '{"0":5,"2":3,"10":2,"01":4,"a":1}');
 });
 
 test('stabilizeTools sorts deterministically, canonicalizes nested keys, tie-breaks duplicates, and does not mutate input', () => {

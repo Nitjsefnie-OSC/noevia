@@ -30,7 +30,13 @@ function isPlainObject(value) {
   return proto === Object.prototype || proto === null;
 }
 
-/** Recursively clone plain objects with UTF-16 code-unit sorted keys. */
+/**
+ * Recursively clone plain objects with deterministic key order (ECMA-262
+ * OrdinaryOwnPropertyKeys: canonical uint32 array-index keys first in numeric
+ * order, then remaining keys sorted by UTF-16 code units).
+ * Preserves `"__proto__"`, `"constructor"`, and `"prototype"` as own
+ * enumerable data properties without mutating prototypes.
+ */
 function canonicalizeValue(value, seen = new WeakSet()) {
   if (Array.isArray(value)) {
     return value.map((item) => (item === undefined ? null : canonicalizeValue(item, seen)));
@@ -43,7 +49,12 @@ function canonicalizeValue(value, seen = new WeakSet()) {
   for (const key of keys) {
     const v = value[key];
     if (v === undefined) continue;
-    out[key] = canonicalizeValue(v, seen);
+    Object.defineProperty(out, key, {
+      value: canonicalizeValue(v, seen),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   seen.delete(value);
   return out;
@@ -125,9 +136,18 @@ function attachDynamicContext(messages, parts, userMessage = '') {
 
   const block = `${DYNAMIC_CONTEXT_LEAD}\n\n${clean.join('\n\n')}`;
   if (typeof last.content === 'string') {
-    const at = typeof userMessage === 'string' && userMessage && last.content.endsWith(userMessage)
-      ? last.content.length - userMessage.length
-      : 0;
+    let at = 0;
+    if (typeof userMessage === 'string' && userMessage) {
+      if (last.content.endsWith(userMessage)) {
+        at = last.content.length - userMessage.length;
+      } else {
+        const trimmed = userMessage.trim();
+        const trimmedContent = last.content.trimEnd();
+        if (trimmed && trimmedContent.endsWith(trimmed)) {
+          at = trimmedContent.length - trimmed.length;
+        }
+      }
+    }
     const content = `${last.content.slice(0, at)}${block}\n\n${last.content.slice(at)}`;
     return {
       messages: [...messages.slice(0, -1), { ...last, content }],
@@ -146,35 +166,55 @@ function attachDynamicContext(messages, parts, userMessage = '') {
 /**
  * Remove a previously injected dynamic block from system or user messages
  * (used when an auto-loaded skill or route note is rescinded before sending).
+ *
+ * Keeps `DYNAMIC_CONTEXT_LEAD` intact whenever another dynamic block remains
+ * in that section, and drops multimodal text parts that become empty after
+ * stripping. Passing `opts.userMessage` lets solo-vs-grouped detection remain
+ * exact even for multi-paragraph user messages.
  */
-function stripDynamicPart(messages, block) {
+function stripDynamicPart(messages, block, { userMessage } = {}) {
   if (!block || !Array.isArray(messages)) return messages;
-  const removeFromString = (text) => {
-    const soloWithFollowing = `${DYNAMIC_CONTEXT_LEAD}\n\n${block}\n\n`;
-    if (text.includes(soloWithFollowing)) return text.replace(soloWithFollowing, '');
-    const soloAtEnd = `${DYNAMIC_CONTEXT_LEAD}\n\n${block}`;
+  const leadPrefix = `${DYNAMIC_CONTEXT_LEAD}\n\n`;
+  const hasUserMessage = typeof userMessage === 'string' && userMessage.length > 0;
+  const removeFromString = (text, isArrayPart = false) => {
+    const targetWithLead = `${leadPrefix}${block}\n\n`;
+    const idx = text.indexOf(targetWithLead);
+    if (idx !== -1) {
+      const after = text.slice(idx + targetWithLead.length);
+      const isSolo = isArrayPart
+        ? after === '' || after.startsWith(leadPrefix)
+        : hasUserMessage
+          ? after === userMessage || after === '' || after.startsWith(leadPrefix)
+          : !after.includes('\n\n') || after.startsWith(leadPrefix);
+      return isSolo
+        ? text.slice(0, idx) + after
+        : text.slice(0, idx + leadPrefix.length) + after;
+    }
+    const soloAtEnd = `${leadPrefix}${block}`;
     if (text.endsWith(soloAtEnd)) return text.slice(0, -soloAtEnd.length);
-    return text
-      .replace(`\n\n${block}`, '')
-      .replace(`${block}\n\n`, '')
-      .replace(block, '');
+    if (text.includes(`\n\n${block}`)) return text.replace(`\n\n${block}`, '');
+    if (text.includes(`${block}\n\n`)) return text.replace(`${block}\n\n`, '');
+    return text.replace(block, '');
   };
   let changed = false;
   const out = messages.map((m) => {
     if (!m || (m.role !== 'system' && m.role !== 'user')) return m;
     if (typeof m.content === 'string' && m.content.includes(block)) {
       changed = true;
-      return { ...m, content: removeFromString(m.content) };
+      return { ...m, content: removeFromString(m.content, false) };
     }
     if (Array.isArray(m.content)) {
       let partChanged = false;
-      const parts = m.content.map((p) => {
+      const parts = [];
+      for (const p of m.content) {
         if (p && p.type === 'text' && typeof p.text === 'string' && p.text.includes(block)) {
           partChanged = true;
-          return { ...p, text: removeFromString(p.text) };
+          const nextText = removeFromString(p.text, true);
+          if (nextText !== '') parts.push({ ...p, text: nextText });
+        } else {
+          parts.push(p);
         }
-        return p;
-      });
+      }
       if (partChanged) {
         changed = true;
         return { ...m, content: parts };
