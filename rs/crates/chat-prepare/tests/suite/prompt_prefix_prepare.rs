@@ -841,3 +841,257 @@ fn skills_parts_with_options_deep_file_fails_closed_safely() {
     assert!(on_text.find("a/SKILL.md").unwrap() < on_text.find("z/SKILL.md").unwrap());
     assert!(off_text.find("z/SKILL.md").unwrap() < off_text.find("a/SKILL.md").unwrap());
 }
+
+fn wrap_arr(leaf: &str, depth: usize) -> String {
+    let mut s = String::with_capacity(depth * 2 + leaf.len());
+    for _ in 0..depth {
+        s.push('[');
+    }
+    s.push_str(leaf);
+    for _ in 0..depth {
+        s.push(']');
+    }
+    s
+}
+
+#[test]
+fn account_and_memory_read_depth_limits_and_nested_node_counts() {
+    use chat_prepare::prompt_prefix::{check_value_bounds, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES};
+    use chat_prepare::{account, memory};
+
+    // Deeply nested JSON files at/past depth 128 are rejected by wtf16::parse (serde_json limit
+    // 128) and return empty() cleanly without recursing or aborting.
+    let empty_acct = account::empty();
+    let empty_mem = memory::empty();
+    for depth in [128usize, 129, 200, 1_000, 10_000] {
+        let acct_json = format!(r#"{{"style":{}}}"#, wrap_arr(r#""concise""#, depth));
+        let mem_json = format!(r#"{{"memories":[{}]}}"#, wrap_arr(r#""m""#, depth));
+        assert_eq!(
+            account::read(Some(acct_json.as_bytes())),
+            empty_acct,
+            "account::read at depth {depth} should return empty()"
+        );
+        assert_eq!(
+            memory::read(Some(mem_json.as_bytes())),
+            empty_mem,
+            "memory::read at depth {depth} should return empty()"
+        );
+    }
+
+    // Depths below serde_json's limit ARE accepted by account::read and cloned into the returned
+    // JValue, so account::read can return far more than 10 nodes (up to ~610+ nodes across style
+    // + 4 advanced controls).
+    let d125 = wrap_arr(r#""concise""#, 125);
+    let d125_short = wrap_arr(r#""short""#, 125);
+    let d125_casual = wrap_arr(r#""casual""#, 125);
+    let d125_min = wrap_arr(r#""minimal""#, 125);
+    let d125_none = wrap_arr(r#""none""#, 125);
+    let wide_nested_acct = format!(
+        r#"{{"text":"hi","style":{d125},"advanced":{{"length":{d125_short},"tone":{d125_casual},"formatting":{d125_min},"emoji":{d125_none}}},"language":"English","updatedAt":42}}"#
+    );
+    let parsed_acct = account::read(Some(wide_nested_acct.as_bytes()));
+    let acct_nodes =
+        check_value_bounds(&parsed_acct, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    assert!(
+        acct_nodes > 500,
+        "expected nested single-element array account::read to exceed 500 nodes, got {acct_nodes}"
+    );
+
+    // Depth 126 nested inside {"style": ...} is depth 127 total; depth 127 inside {"style": ...}
+    // is depth 128 total (exact serde_json/MAX_CANONICAL_DEPTH boundary).
+    let d126 = format!(r#"{{"style":{}}}"#, wrap_arr(r#""concise""#, 126));
+    let parsed_126 = account::read(Some(d126.as_bytes()));
+    assert!(check_value_bounds(&parsed_126, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).is_ok());
+    let d127 = format!(r#"{{"style":{}}}"#, wrap_arr(r#""concise""#, 127));
+    let parsed_127 = account::read(Some(d127.as_bytes()));
+    assert!(
+        check_value_bounds(&parsed_127, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).is_ok(),
+        "parsed depth <= 128 must pass MAX_CANONICAL_DEPTH"
+    );
+
+    // memory::read caps at MAX_ITEMS (50) => at most 54 nodes, depth 2.
+    let mem_items: Vec<String> = (0..100).map(|i| format!(r#""item {i}""#)).collect();
+    let mem_raw = format!(
+        r#"{{"memories":[{}],"useProjectMemories":true,"updatedAt":7}}"#,
+        mem_items.join(",")
+    );
+    let parsed_mem = memory::read(Some(mem_raw.as_bytes()));
+    let mem_nodes =
+        check_value_bounds(&parsed_mem, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    assert_eq!(mem_nodes, 54);
+}
+
+#[test]
+fn request_within_bounds_exact_depth_and_node_caps_with_account_and_memory() {
+    use chat_prepare::prompt_prefix::{
+        request_within_bounds, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES,
+    };
+    use chat_prepare::{account, memory};
+
+    // Exact MAX_CANONICAL_DEPTH (128 passes, 129 fails) in an account-like slot.
+    let build_depth = |d: usize| {
+        let mut v = JValue::Str("concise".into());
+        for _ in 0..d {
+            v = JValue::Arr(vec![v]);
+        }
+        v
+    };
+    let ok_128 = build_depth(MAX_CANONICAL_DEPTH);
+    let bad_129 = build_depth(MAX_CANONICAL_DEPTH + 1);
+    assert!(request_within_bounds(&[std::slice::from_ref(&ok_128)]));
+    assert!(!request_within_bounds(&[std::slice::from_ref(&bad_129)]));
+
+    // Exact MAX_REQUEST_NODES (1_000_000 passes, 1_000_001 fails) shared with account & memory.
+    let instr = account::read(Some(
+        br#"{"text":"t","style":"concise","language":"English"}"#,
+    ));
+    let mem = memory::read(Some(br#"{"memories":["m1","m2","m3"]}"#));
+    // instr = 10 nodes, mem = 7 nodes (root + memories arr + 3 strs + useProjectMemories + updatedAt).
+    let exact_pad_len = MAX_REQUEST_NODES - 10 - 7 - 1;
+    let pad_ok = JValue::Arr(vec![JValue::Num(0.0); exact_pad_len]);
+    let pad_over = JValue::Arr(vec![JValue::Num(0.0); exact_pad_len + 1]);
+    assert!(request_within_bounds(&[
+        std::slice::from_ref(&pad_ok),
+        std::slice::from_ref(&instr),
+        std::slice::from_ref(&mem),
+    ]));
+    assert!(!request_within_bounds(&[
+        std::slice::from_ref(&pad_over),
+        std::slice::from_ref(&instr),
+        std::slice::from_ref(&mem),
+    ]));
+    // Without instr + mem, pad_over fits (proves shared budget accounts for both).
+    assert!(request_within_bounds(&[std::slice::from_ref(&pad_over)]));
+}
+
+#[test]
+fn differential_320_valid_account_memory_frames_flags_off_and_tripped_gate_identical() {
+    use chat_prepare::prompt_prefix::{request_within_bounds, MAX_REQUEST_NODES};
+    use chat_prepare::{account, memory};
+
+    let styles = ["default", "concise", "detailed", "unknown"];
+    let lengths = ["auto", "short", "long", "bad"];
+    let tones = ["auto", "casual", "formal", "bad"];
+    let formattings = ["auto", "minimal", "structured", "bad"];
+    let emojis = ["auto", "none", "some", "bad"];
+    let langs = ["", "English", "French", "German", "Japanese"];
+    let proj = sample_project();
+    let history = JValue::Arr(vec![JValue::obj([
+        ("role", JValue::Str("user".into())),
+        ("content", JValue::Str("prior".into())),
+    ])]);
+
+    // 320 deterministic synthetic account/memory pairs.
+    let mut verified = 0usize;
+    for i in 0..320usize {
+        let style = styles[i % styles.len()];
+        let style_json = if i % 7 == 0 && style != "unknown" {
+            wrap_arr(&format!(r#""{style}""#), (i % 6) + 1)
+        } else {
+            format!(r#""{style}""#)
+        };
+        let len_s = lengths[(i / 4) % lengths.len()];
+        let tone_s = tones[(i / 16) % tones.len()];
+        let fmt_s = formattings[(i / 64) % formattings.len()];
+        let emoji_s = emojis[(i / 3) % emojis.len()];
+        let lang = langs[(i / 5) % langs.len()];
+        let text = if i % 2 == 0 {
+            format!("Custom instruction #{i}")
+        } else {
+            String::new()
+        };
+        let acct_raw = format!(
+            r#"{{"text":"{text}","style":{style_json},"advanced":{{"length":"{len_s}","tone":"{tone_s}","formatting":"{fmt_s}","emoji":"{emoji_s}"}},"language":"{lang}","updatedAt":{}}}"#,
+            if i % 3 == 0 {
+                "null".to_owned()
+            } else {
+                (1000 + i).to_string()
+            }
+        );
+        let mem_count = i % 51; // 0..=50
+        let mem_items: Vec<String> = (0..mem_count)
+            .map(|m| format!(r#""fact {i}-{m}""#))
+            .collect();
+        let use_proj = if i % 4 == 0 { "false" } else { "true" };
+        let mem_raw = format!(
+            r#"{{"memories":[{}],"useProjectMemories":{use_proj},"updatedAt":{i}}}"#,
+            mem_items.join(",")
+        );
+
+        let instr = account::read(Some(acct_raw.as_bytes()));
+        let mem = memory::read(Some(mem_raw.as_bytes()));
+
+        fn make_turn<'a>(
+            instr: &'a JValue,
+            mem: &'a JValue,
+            history: &'a JValue,
+            p: &'a JValue,
+        ) -> Turn<'a> {
+            Turn {
+                instructions: instr,
+                memory: mem,
+                now_ms: 1_700_000_000_000,
+                time_zone: "UTC",
+                history,
+                history_cap: 1000,
+                message: Some("Hello"),
+                carry_orphan_tool: &no_carry,
+                known_tool: &no_tool,
+                project: Some(ProjectTurn {
+                    project: p,
+                    code_tasks: &[],
+                    files_block: None,
+                    not_ready: &[],
+                    partial_reads: &[],
+                    skills: &[],
+                }),
+                trailing: &[],
+            }
+        }
+
+        // 1. Flags-OFF byte identity between `prepare` and `prepare_with_options(..., false)`.
+        let off_a = prepare(&make_turn(&instr, &mem, &history, &proj)).unwrap();
+        let off_b = prepare_with_options(&make_turn(&instr, &mem, &history, &proj), false).unwrap();
+        assert_eq!(
+            js_json::wtf16::stringify(&JValue::Arr(off_a.messages.clone())).unwrap(),
+            js_json::wtf16::stringify(&JValue::Arr(off_b.messages.clone())).unwrap(),
+            "flags-OFF mismatch on frame {i}"
+        );
+
+        // 2. Both prefix flags ON on normal-sized valid frame passes joint gate.
+        assert!(request_within_bounds(&[
+            std::slice::from_ref(&proj),
+            std::slice::from_ref(&history),
+            std::slice::from_ref(&instr),
+            std::slice::from_ref(&mem),
+        ]));
+        let on = prepare_with_options(&make_turn(&instr, &mem, &history, &proj), true).unwrap();
+        assert_eq!(
+            off_a.system, on.system,
+            "system must stay intact on frame {i}"
+        );
+
+        // 3. When gate trips via a wide payload, flags-ON matches flags-OFF byte-for-byte.
+        if i < 20 {
+            let mut wide_proj = proj.clone();
+            if let JValue::Obj(entries) = &mut wide_proj {
+                entries.push((
+                    "pad".into(),
+                    JValue::Arr(vec![JValue::Num(0.0); MAX_REQUEST_NODES]),
+                ));
+            }
+            let wide_off =
+                prepare_with_options(&make_turn(&instr, &mem, &history, &wide_proj), false)
+                    .unwrap();
+            let wide_on =
+                prepare_with_options(&make_turn(&instr, &mem, &history, &wide_proj), true).unwrap();
+            assert_eq!(
+                js_json::wtf16::stringify(&JValue::Arr(wide_off.messages)).unwrap(),
+                js_json::wtf16::stringify(&JValue::Arr(wide_on.messages)).unwrap(),
+                "tripped-gate mismatch on frame {i}"
+            );
+        }
+        verified += 1;
+    }
+    assert_eq!(verified, 320);
+}

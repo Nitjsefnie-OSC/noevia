@@ -6622,3 +6622,519 @@ async fn stable_prefix_flags_wide_gate_inner() {
         );
     }
 }
+
+fn wrap_single_array(leaf: &str, depth: usize) -> String {
+    let mut s = String::with_capacity(depth * 2 + leaf.len());
+    for _ in 0..depth {
+        s.push('[');
+    }
+    s.push_str(leaf);
+    for _ in 0..depth {
+        s.push(']');
+    }
+    s
+}
+
+#[test]
+fn stable_prefix_flags_account_memory_boundary_no_split_brain() {
+    // Issue #4434 (PR #4427 L3-r4): account::read and memory::read must participate in the
+    // single joint request_within_bounds gate in chat_prepare_native so they cannot trigger
+    // a split-brain where prepare_with_options trips stable_system_prefix OFF while
+    // chat_prepare_native keeps stable_tool_schema ON (and omits stablePrefixGatedOff).
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_account_memory_boundary_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .env("KIWIX_URL", "http://127.0.0.1:9999")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_account_memory_boundary_no_split_brain"]
+async fn stable_prefix_flags_account_memory_boundary_inner() {
+    use chat_prepare::prompt_prefix::{
+        check_value_bounds, request_within_bounds, request_within_bounds_refs, MAX_CANONICAL_DEPTH,
+        MAX_REQUEST_NODES,
+    };
+
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("NOEVIA_FRONT_ONLY", "1"), ("NOEVIA_FEATURE_KIWIX", "1")],
+    )
+    .await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+
+    // Build account-instructions.json using nested single-element arrays accepted by wtf16::parse
+    // (account::read clones them verbatim via has_own/to_js_string), plus 50 memories in
+    // account-memory.json (54 nodes). Together they exceed ~600 nodes — far larger than the
+    // body wrapper + offline-wikipedia tool schemas.
+    let style_nested = wrap_single_array(r#""concise""#, 120);
+    let len_nested = wrap_single_array(r#""short""#, 120);
+    let tone_nested = wrap_single_array(r#""casual""#, 120);
+    let fmt_nested = wrap_single_array(r#""minimal""#, 120);
+    let emoji_nested = wrap_single_array(r#""none""#, 120);
+    let instr_raw = format!(
+        r#"{{"text":"be helpful","style":{style_nested},"advanced":{{"length":{len_nested},"tone":{tone_nested},"formatting":{fmt_nested},"emoji":{emoji_nested}}},"language":"English","updatedAt":1}}"#
+    );
+    let mem_items: Vec<String> = (0..50).map(|i| format!(r#""memory {i}""#)).collect();
+    let mem_raw = format!(
+        r#"{{"memories":[{}],"useProjectMemories":true,"updatedAt":1}}"#,
+        mem_items.join(",")
+    );
+    let parsed_instr = chat_prepare::account::read(Some(instr_raw.as_bytes()));
+    let parsed_mem = chat_prepare::memory::read(Some(mem_raw.as_bytes()));
+    let instr_nodes =
+        check_value_bounds(&parsed_instr, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let mem_nodes =
+        check_value_bounds(&parsed_mem, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    eprintln!("PROBE instr_nodes={instr_nodes} mem_nodes={mem_nodes}");
+
+    // First send a tiny probe request on proj-probe to measure exact wire tools node count.
+    let probe_proj = serde_json::json!({
+        "projects": [{
+            "id": "proj-probe",
+            "name": "QA Probe",
+            "routing": "manual",
+            "model": "good",
+            "toolsMode": "manual",
+            "toolboxes": ["core", "offline-wikipedia"],
+            "files": [{
+                "id": "f1",
+                "name": "notes.txt",
+                "attachment": { "state": "stored" }
+            }]
+        }]
+    });
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        serde_json::to_string(&probe_proj).unwrap(),
+    )
+    .unwrap();
+    let req_body_str = r#"{"projectId":"proj-sp-acct-mem","chatId":"qa-acct-mem","message":"QA hello","history":[]}"#;
+    let body_jv = js_json::wtf16::parse(req_body_str).unwrap();
+    let body_nodes = check_value_bounds(&body_jv, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let history_jv = js_json::wtf16::parse("[]").unwrap();
+
+    let (st_probe, sse_probe) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-probe","chatId":"qa-probe","message":"QA hello","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st_probe, 200, "probe failed: {sse_probe}");
+    let tools_jv: Vec<js_json::JValue> = {
+        let reqs = f.engine.chat_requests.lock().unwrap();
+        let tools_json = serde_json::to_string(&reqs[0]["tools"]).unwrap();
+        match js_json::wtf16::parse(&tools_json).unwrap() {
+            js_json::JValue::Arr(a) => a,
+            other => panic!("expected tools array, got {other:?}"),
+        }
+    };
+    let tools_nodes: usize = tools_jv
+        .iter()
+        .map(|t| check_value_bounds(t, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap())
+        .sum();
+    eprintln!("PROBE body_nodes={body_nodes} tools_nodes={tools_nodes}");
+
+    // Now construct proj-sp-acct-mem with pad sized so:
+    //   body + tools + project <= MAX_REQUEST_NODES (passes old gate)
+    //   instr + mem + history + project > MAX_REQUEST_NODES (trips prepare_with_options)
+    let base_proj_json = serde_json::json!({
+        "id": "proj-sp-acct-mem",
+        "name": "QA Acct Mem",
+        "routing": "manual",
+        "model": "good",
+        "toolsMode": "manual",
+        "toolboxes": ["core", "offline-wikipedia"],
+        "pad": [],
+        "files": [{
+            "id": "f1",
+            "name": "notes.txt",
+            "attachment": { "state": "stored" }
+        }]
+    });
+    let base_proj_jv =
+        js_json::wtf16::parse(&serde_json::to_string(&base_proj_json).unwrap()).unwrap();
+    let base_proj_nodes =
+        check_value_bounds(&base_proj_jv, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let pre_total = body_nodes + tools_nodes + base_proj_nodes;
+    let margin = 10usize;
+    assert!(
+        instr_nodes + mem_nodes > body_nodes + tools_nodes + margin,
+        "test setup invalid: instr+mem ({}) must exceed body+tools+margin ({})",
+        instr_nodes + mem_nodes,
+        body_nodes + tools_nodes + margin
+    );
+    let pad_len = MAX_REQUEST_NODES - pre_total - margin;
+    eprintln!("PROBE base_proj_nodes={base_proj_nodes} pre_total={pre_total} pad_len={pad_len}");
+
+    let target_proj_json = serde_json::json!({
+        "projects": [{
+            "id": "proj-sp-acct-mem",
+            "name": "QA Acct Mem",
+            "routing": "manual",
+            "model": "good",
+            "toolsMode": "manual",
+            "toolboxes": ["core", "offline-wikipedia"],
+            "pad": vec![0u8; pad_len],
+            "files": [{
+                "id": "f1",
+                "name": "notes.txt",
+                "attachment": { "state": "stored" }
+            }]
+        }]
+    });
+    let target_proj_jv =
+        js_json::wtf16::parse(&serde_json::to_string(&target_proj_json["projects"][0]).unwrap())
+            .unwrap();
+    assert!(
+        request_within_bounds(&[
+            std::slice::from_ref(&body_jv),
+            tools_jv.as_slice(),
+            std::slice::from_ref(&target_proj_jv),
+            &[],
+        ]),
+        "without instructions+mem, old gate should pass"
+    );
+    assert!(
+        !request_within_bounds(&[
+            std::slice::from_ref(&body_jv),
+            tools_jv.as_slice(),
+            std::slice::from_ref(&target_proj_jv),
+            &[],
+            std::slice::from_ref(&parsed_instr),
+            std::slice::from_ref(&parsed_mem),
+        ]),
+        "with instructions+mem, joint gate must trip"
+    );
+    assert!(
+        !request_within_bounds_refs(&[&parsed_instr, &parsed_mem, &history_jv, &target_proj_jv]),
+        "prepare_with_options must trip"
+    );
+
+    std::fs::write(f.user_dir.join("account-instructions.json"), instr_raw).unwrap();
+    std::fs::write(f.user_dir.join("account-memory.json"), mem_raw).unwrap();
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        serde_json::to_string(&target_proj_json).unwrap(),
+    )
+    .unwrap();
+
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), req_body_str).await;
+    assert_eq!(st, 200, "boundary turn should succeed cleanly: {sse}");
+    let reqs = f.engine.chat_requests.lock().unwrap();
+    assert!(!reqs.is_empty(), "expected engine request");
+    let sys_text = all_system_text(std::slice::from_ref(&reqs[0]));
+    let user_text = last_user_text(std::slice::from_ref(&reqs[0]));
+    let tool_names: Vec<&str> = reqs[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    let ws = tool_names
+        .iter()
+        .position(|n| *n == "wikipedia_search")
+        .unwrap();
+    let wr = tool_names
+        .iter()
+        .position(|n| *n == "wikipedia_read")
+        .unwrap();
+    eprintln!(
+        "RESULT stored_in_sys={} dyn_in_user={} ws={} wr={}",
+        sys_text.contains("stored only"),
+        user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+        ws,
+        wr
+    );
+    assert!(
+        sys_text.contains("stored only"),
+        "expected stored-only in system (flags-OFF)"
+    );
+    assert!(
+        !user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+        "expected no dynamic context in user (flags-OFF)"
+    );
+    assert!(
+        ws < wr,
+        "split-brain detected! prepare_with_options tripped stable_system_prefix OFF          but chat_prepare_native kept stable_tool_schema ON (sorted tools: {tool_names:?})"
+    );
+}
+
+#[test]
+fn stable_prefix_flags_account_only_and_memory_only_boundaries() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_account_only_and_memory_only_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .env("KIWIX_URL", "http://127.0.0.1:9999")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_account_only_and_memory_only_boundaries"]
+async fn stable_prefix_flags_account_only_and_memory_only_inner() {
+    use chat_prepare::prompt_prefix::{
+        check_value_bounds, request_within_bounds, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES,
+    };
+
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("NOEVIA_FRONT_ONLY", "1"), ("NOEVIA_FEATURE_KIWIX", "1")],
+    )
+    .await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+
+    let probe_proj = serde_json::json!({
+        "projects": [{
+            "id": "proj-probe",
+            "name": "QA Probe",
+            "routing": "manual",
+            "model": "good",
+            "toolsMode": "manual",
+            "toolboxes": ["core", "offline-wikipedia"],
+            "files": [{
+                "id": "f1",
+                "name": "notes.txt",
+                "attachment": { "state": "stored" }
+            }]
+        }]
+    });
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        serde_json::to_string(&probe_proj).unwrap(),
+    )
+    .unwrap();
+    let (st_probe, sse_probe) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-probe","chatId":"qa-probe","message":"QA hello","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st_probe, 200, "probe failed: {sse_probe}");
+    let tools_jv: Vec<js_json::JValue> = {
+        let reqs = f.engine.chat_requests.lock().unwrap();
+        let tools_json = serde_json::to_string(&reqs[0]["tools"]).unwrap();
+        match js_json::wtf16::parse(&tools_json).unwrap() {
+            js_json::JValue::Arr(a) => a,
+            other => panic!("expected tools array, got {other:?}"),
+        }
+    };
+    let tools_nodes: usize = tools_jv
+        .iter()
+        .map(|t| check_value_bounds(t, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap())
+        .sum();
+
+    let run_case = |chat_id: &str, pad_len: usize, instr_raw: &str, mem_raw: &str| {
+        let body_str = format!(
+            r#"{{"projectId":"proj-b","chatId":"{chat_id}","message":"QA hello","history":[]}}"#
+        );
+        let proj_json = serde_json::json!({
+            "projects": [{
+                "id": "proj-b",
+                "name": "QA B",
+                "routing": "manual",
+                "model": "good",
+                "toolsMode": "manual",
+                "toolboxes": ["core", "offline-wikipedia"],
+                "pad": vec![0u8; pad_len],
+                "files": [{
+                    "id": "f1",
+                    "name": "notes.txt",
+                    "attachment": { "state": "stored" }
+                }]
+            }]
+        });
+        std::fs::write(f.user_dir.join("account-instructions.json"), instr_raw).unwrap();
+        std::fs::write(f.user_dir.join("account-memory.json"), mem_raw).unwrap();
+        std::fs::write(
+            f.user_dir.join("projects.json"),
+            serde_json::to_string(&proj_json).unwrap(),
+        )
+        .unwrap();
+        (body_str, proj_json)
+    };
+
+    let base_body =
+        r#"{"projectId":"proj-b","chatId":"qa-b-01","message":"QA hello","history":[]}"#;
+    let body_jv = js_json::wtf16::parse(base_body).unwrap();
+    let body_nodes = check_value_bounds(&body_jv, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let base_proj_json = serde_json::json!({
+        "id": "proj-b",
+        "name": "QA B",
+        "routing": "manual",
+        "model": "good",
+        "toolsMode": "manual",
+        "toolboxes": ["core", "offline-wikipedia"],
+        "pad": [],
+        "files": [{
+            "id": "f1",
+            "name": "notes.txt",
+            "attachment": { "state": "stored" }
+        }]
+    });
+    let base_proj_jv =
+        js_json::wtf16::parse(&serde_json::to_string(&base_proj_json).unwrap()).unwrap();
+    let base_proj_nodes =
+        check_value_bounds(&base_proj_jv, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+
+    // Helper: inspect whether the engine request saw flags-ON (sorted tools, dynamic in user)
+    // or flags-OFF (unsorted tools, stored-only in system).
+    let tool_order = |req: &serde_json::Value| -> (usize, usize, bool, bool) {
+        let sys_text = all_system_text(std::slice::from_ref(req));
+        let user_text = last_user_text(std::slice::from_ref(req));
+        let names: Vec<&str> = req["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        let ws = names.iter().position(|n| *n == "wikipedia_search").unwrap();
+        let wr = names.iter().position(|n| *n == "wikipedia_read").unwrap();
+        (
+            ws,
+            wr,
+            sys_text.contains("stored only"),
+            user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+        )
+    };
+
+    // Case A (memory-only boundary): flat 54-node account-memory.json + empty account (10 nodes).
+    // At total == MAX_REQUEST_NODES + 1, MUST trip both flags OFF.
+    // At total == MAX_REQUEST_NODES, MUST pass (exact node-cap boundary; kills +1/-1 off-by-one).
+    let empty_instr_raw = r#"{}"#;
+    let mem_items: Vec<String> = (0..50).map(|i| format!(r#""mem {i}""#)).collect();
+    let full_mem_raw = format!(
+        r#"{{"memories":[{}],"useProjectMemories":true,"updatedAt":1}}"#,
+        mem_items.join(",")
+    );
+    let empty_instr = chat_prepare::account::read(Some(empty_instr_raw.as_bytes()));
+    let full_mem = chat_prepare::memory::read(Some(full_mem_raw.as_bytes()));
+    let empty_instr_nodes =
+        check_value_bounds(&empty_instr, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let full_mem_nodes =
+        check_value_bounds(&full_mem, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let exact_pad_mem = MAX_REQUEST_NODES
+        - (body_nodes + tools_nodes + base_proj_nodes + empty_instr_nodes + full_mem_nodes);
+
+    // Exact MAX_REQUEST_NODES: passes!
+    let (b_ok, p_ok) = run_case("qa-b-01", exact_pad_mem, empty_instr_raw, &full_mem_raw);
+    let p_ok_jv =
+        js_json::wtf16::parse(&serde_json::to_string(&p_ok["projects"][0]).unwrap()).unwrap();
+    assert!(request_within_bounds(&[
+        std::slice::from_ref(&body_jv),
+        tools_jv.as_slice(),
+        std::slice::from_ref(&p_ok_jv),
+        &[],
+        std::slice::from_ref(&empty_instr),
+        std::slice::from_ref(&full_mem),
+    ]));
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &b_ok).await;
+    assert_eq!(st, 200, "exact MAX_REQUEST_NODES failed: {sse}");
+    let (ws, wr, stored_in_sys, dyn_in_user) =
+        tool_order(&f.engine.chat_requests.lock().unwrap()[0]);
+    assert!(wr < ws && !stored_in_sys && dyn_in_user, "exact MAX_REQUEST_NODES must stay ON: ws={ws} wr={wr} stored={stored_in_sys} dyn={dyn_in_user}");
+
+    // Exact MAX_REQUEST_NODES + 1 (pushed over by memory::read): trips!
+    let (b_over, p_over) = run_case("qa-b-02", exact_pad_mem + 1, empty_instr_raw, &full_mem_raw);
+    let p_over_jv =
+        js_json::wtf16::parse(&serde_json::to_string(&p_over["projects"][0]).unwrap()).unwrap();
+    assert!(request_within_bounds(&[
+        std::slice::from_ref(&body_jv),
+        tools_jv.as_slice(),
+        std::slice::from_ref(&p_over_jv),
+        &[],
+        std::slice::from_ref(&empty_instr),
+    ]));
+    assert!(!request_within_bounds(&[
+        std::slice::from_ref(&body_jv),
+        tools_jv.as_slice(),
+        std::slice::from_ref(&p_over_jv),
+        &[],
+        std::slice::from_ref(&empty_instr),
+        std::slice::from_ref(&full_mem),
+    ]));
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &b_over).await;
+    assert_eq!(st, 200, "memory-only overflow failed: {sse}");
+    let (ws, wr, stored_in_sys, dyn_in_user) =
+        tool_order(&f.engine.chat_requests.lock().unwrap()[0]);
+    assert!(ws < wr && stored_in_sys && !dyn_in_user, "memory-only MAX_REQUEST_NODES+1 must trip OFF: ws={ws} wr={wr} stored={stored_in_sys} dyn={dyn_in_user}");
+
+    // Case B (account-only boundary): empty memory (4 nodes) + nested-array account (~610 nodes).
+    // At exact MAX_REQUEST_NODES + 1 pushed over solely by account::read, MUST trip both flags OFF!
+    let empty_mem_raw = r#"{}"#;
+    let empty_mem = chat_prepare::memory::read(Some(empty_mem_raw.as_bytes()));
+    let empty_mem_nodes =
+        check_value_bounds(&empty_mem, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let nested_instr_raw = format!(r#"{{"style":{}}}"#, wrap_single_array(r#""concise""#, 120));
+    let nested_instr = chat_prepare::account::read(Some(nested_instr_raw.as_bytes()));
+    let nested_instr_nodes =
+        check_value_bounds(&nested_instr, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap();
+    let exact_pad_acct = MAX_REQUEST_NODES
+        - (body_nodes + tools_nodes + base_proj_nodes + nested_instr_nodes + empty_mem_nodes);
+
+    let (b_acct, p_acct) = run_case(
+        "qa-b-03",
+        exact_pad_acct + 1,
+        &nested_instr_raw,
+        empty_mem_raw,
+    );
+    let p_acct_jv =
+        js_json::wtf16::parse(&serde_json::to_string(&p_acct["projects"][0]).unwrap()).unwrap();
+    assert!(request_within_bounds(&[
+        std::slice::from_ref(&body_jv),
+        tools_jv.as_slice(),
+        std::slice::from_ref(&p_acct_jv),
+        &[],
+        std::slice::from_ref(&empty_mem),
+    ]));
+    assert!(!request_within_bounds(&[
+        std::slice::from_ref(&body_jv),
+        tools_jv.as_slice(),
+        std::slice::from_ref(&p_acct_jv),
+        &[],
+        std::slice::from_ref(&nested_instr),
+        std::slice::from_ref(&empty_mem),
+    ]));
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st, sse) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &b_acct).await;
+    assert_eq!(st, 200, "account-only overflow failed: {sse}");
+    let (ws, wr, stored_in_sys, dyn_in_user) =
+        tool_order(&f.engine.chat_requests.lock().unwrap()[0]);
+    assert!(ws < wr && stored_in_sys && !dyn_in_user, "account-only MAX_REQUEST_NODES+1 must trip OFF: ws={ws} wr={wr} stored={stored_in_sys} dyn={dyn_in_user}");
+}

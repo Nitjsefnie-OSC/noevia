@@ -3401,9 +3401,13 @@ async fn serve(
     }
 
     // 5. Build system message and wire messages via `chat_prepare::prepare_with_options`.
-    // Single fail-closed entry gate: if any part of `body`, `offered.resolved.tools`,
-    // `project_for_prep`, or `code_tasks` exceeds `MAX_CANONICAL_DEPTH` or the shared
-    // `MAX_REQUEST_NODES` budget, both flags fall back to OFF for this request.
+    // Single fail-closed entry gate: read account/memory first so every JSON input entering
+    // `prepare_with_options` and `stabilize_tools` (`body`, `offered.resolved.tools`,
+    // `project_for_prep`, `code_tasks`, `instructions`, and `mem`) shares one
+    // `MAX_CANONICAL_DEPTH` and `MAX_REQUEST_NODES` check. If any input exceeds the bounds,
+    // both flags fall back to OFF together for this request (#4434 / L3-r4).
+    let instructions = account::read(instructions_bytes.as_deref());
+    let mem = memory::read(memory_bytes.as_deref());
     let raw_stable_system_prefix = crate::chat_native::stable_system_prefix_cached();
     let raw_stable_tool_schema = crate::chat_native::stable_tool_schema_cached();
     let prefix_within_bounds = (!raw_stable_system_prefix && !raw_stable_tool_schema)
@@ -3412,6 +3416,8 @@ async fn serve(
             offered.resolved.tools.as_slice(),
             project_for_prep.map_or(&[], std::slice::from_ref),
             code_tasks.as_slice(),
+            std::slice::from_ref(&instructions),
+            std::slice::from_ref(&mem),
         ]);
     let stable_system_prefix = raw_stable_system_prefix && prefix_within_bounds;
     let stable_tool_schema = raw_stable_tool_schema && prefix_within_bounds;
@@ -3419,8 +3425,6 @@ async fn serve(
     // #3867: the user's zone when the client names a valid one, else the server's; earlier turns carry a stamp in it.
     let (client_sent, user_zone) = chat_prepare::turn_times::client_time(&body, &zone);
     let stamped_history = chat_prepare::turn_times::stamp_history(body.get("history"), &user_zone);
-    let instructions = account::read(instructions_bytes.as_deref());
-    let mem = memory::read(memory_bytes.as_deref());
     let mut trailing: Vec<(PartKind, String)> = Vec::new();
     // noevia-rs#994: the runtime identity block, from this turn's data once the model is final (after
     // the #1550 move). A turn prepared here is always answered by the local engine (a remote machine
