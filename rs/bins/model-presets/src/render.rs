@@ -149,6 +149,32 @@ pub fn model_threshold_key_rank(key: &str, model: &str, provider: &str) -> Optio
     }
 }
 
+/// Strip a trailing `.gguf` extension (case-insensitive) without panicking on non-ASCII inputs.
+fn strip_gguf_ext(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 5
+        && bytes
+            .get(bytes.len() - 5..)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(b".gguf"))
+    {
+        s.get(..bytes.len() - 5).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
+/// Find a preset matching `name` (or its `.gguf`-stripped stem) case-insensitively by id or alias.
+fn find_preset_by_name<'a>(reg: &'a Registry, name: &str) -> Option<&'a ModelPreset> {
+    let stem = strip_gguf_ext(name);
+    reg.models.iter().find(|m| {
+        m.id.eq_ignore_ascii_case(name)
+            || m.id.eq_ignore_ascii_case(stem)
+            || m.aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(stem))
+    })
+}
+
 /// Exact equivalent of Hermes `agent/context_compressor.py`, function `resolve_model_threshold`
 /// winner selection: picks `max(((rank, key) for rank, key in ranked if rank is not None))`,
 /// breaking `(substr_char_len, scoped)` ties by lexicographically largest key.
@@ -568,10 +594,23 @@ struct YamlFrame {
 ///
 /// Also validates `model.provider`, `compression.threshold`, and
 /// `compression.model_threshold_tokens` if present.
-/// Evaluates Hermes' exact `_model_threshold_key_rank` / `resolve_model_threshold` ranking
-/// across every active preset's id, aliases, and matching `model.default` so bare or
-/// provider-scoped override keys that outrank or tie the registry key are flagged as
-/// `threshold_override_mismatch` (`ok: false`, CLI exit code 1).
+///
+/// Rules enforced (exit code 1 mismatch, never OK):
+/// - **Case-sensitive registry key check:** evaluates Hermes' exact `_model_threshold_key_rank`
+///   / `resolve_model_threshold` ranking across every active preset's id, aliases, and matching
+///   `model.default` (case-insensitive, with optional `.gguf` suffix). If `reg_rank` is `None`
+///   for any of those names, emits `threshold_key_unmatched`; any bare or provider-scoped key
+///   that outranks or ties the registry key emits `threshold_override_mismatch`.
+/// - **`--model` vs `model.default` rule:** when `--model` is supplied, `config.yaml`'s
+///   `model.default` is still verified — if `model.default` resolves to a superseded preset
+///   (without `--allow-superseded`) emits `superseded_model`, and if `model.default` resolves
+///   to a different preset (or non-matching unknown name) than `--model` emits
+///   `model_default_mismatch` (`rc=1`, not `rc=2`, because the YAML is valid and readable).
+/// - **`model.provider: auto`:** matches Hermes (`hermes_cli/runtime_provider.py`,
+///   `hermes_cli/main.py`), where `"auto"` is the unresolved sentinel rather than a concrete
+///   provider slug — treated identically to absent/empty so `""` and every scope in
+///   `compression.model_thresholds` are evaluated.
+///
 /// Never writes any file.
 pub fn compare_hermes_config(
     yaml_text: &str,
@@ -1022,6 +1061,9 @@ pub fn compare_hermes_config(
                     ));
                 }
                 mt_sections += 1;
+                // Deliberate defense-in-depth (R3_REV_M10): the `YamlFrame` duplicate-key stack
+                // check above already rejects repeated `model_thresholds` keys at the same indent;
+                // this counter independently enforces at most one section block.
                 if mt_sections > 1 {
                     return Err(
                         "Hermes YAML contains duplicate 'compression.model_thresholds' blocks"
@@ -1104,16 +1146,10 @@ pub fn compare_hermes_config(
     }
 
     // Compare model.context_length against selected --model or model.default.
-    let lookup_name = model_hint
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(actual_default.as_str());
-    if let Some(preset) = reg.models.iter().find(|m| {
-        m.id.eq_ignore_ascii_case(lookup_name)
-            || m.aliases
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(lookup_name))
-    }) {
+    let trimmed_hint = model_hint.map(str::trim).filter(|s| !s.is_empty());
+    let lookup_name = trimmed_hint.unwrap_or(actual_default.as_str());
+    let lookup_preset = find_preset_by_name(reg, lookup_name);
+    if let Some(preset) = lookup_preset {
         if preset.status == PresetStatus::Superseded && !allow_superseded {
             let by = preset
                 .superseded_by
@@ -1187,14 +1223,68 @@ pub fn compare_hermes_config(
         }
     }
 
+    // M1: When --model is supplied, still verify config.yaml's actual model.default so a
+    // superseded or different preset in model.default is never silently masked as OK.
+    if let Some(req_model) = trimmed_hint {
+        let default_preset = find_preset_by_name(reg, &actual_default);
+        let same_model = match (lookup_preset, default_preset) {
+            (Some(lp), Some(dp)) => lp.id == dp.id,
+            (None, None) => {
+                actual_default.eq_ignore_ascii_case(req_model)
+                    || strip_gguf_ext(&actual_default)
+                        .eq_ignore_ascii_case(strip_gguf_ext(req_model))
+            }
+            _ => false,
+        };
+        if let Some(dp) = default_preset {
+            if dp.status == PresetStatus::Superseded && !allow_superseded && !same_model {
+                let by = dp
+                    .superseded_by
+                    .as_deref()
+                    .map(|s| format!(" by '{s}'"))
+                    .unwrap_or_default();
+                mismatches.push(HermesMismatch {
+                    kind: "superseded_model".into(),
+                    field: "model.default".into(),
+                    preset_id: Some(dp.id.clone()),
+                    expected: dp
+                        .superseded_by
+                        .clone()
+                        .unwrap_or_else(|| "active preset".into()),
+                    actual: Some(actual_default.clone()),
+                    message: format!(
+                        "model.default '{actual_default}' matches superseded preset '{}' (superseded{by})",
+                        dp.id
+                    ),
+                });
+            }
+        }
+        if !same_model {
+            let expected_label = lookup_preset.map(|p| p.id.as_str()).unwrap_or(req_model);
+            mismatches.push(HermesMismatch {
+                kind: "model_default_mismatch".into(),
+                field: "model.default".into(),
+                preset_id: lookup_preset.map(|p| p.id.clone()),
+                expected: expected_label.to_owned(),
+                actual: Some(actual_default.clone()),
+                message: format!(
+                    "model.default '{actual_default}' does not match requested --model '{req_model}'"
+                ),
+            });
+        }
+    }
+
     // Build candidate providers for Hermes `_model_threshold_key_rank`:
-    // - When `model.provider` is explicitly configured and non-empty, evaluate that exact provider
-    //   (and warn about scoped keys targeting other providers).
-    // - When `model.provider` is absent or empty, `HERMES_INFERENCE_PROVIDER` or runtime routing
-    //   may supply any provider, so evaluate `""` plus every scope appearing in `model_thresholds`.
+    // - When `model.provider` is explicitly configured to a concrete provider (non-empty and not
+    //   `"auto"`), evaluate that exact provider (and warn about scoped keys targeting other
+    //   providers).
+    // - When `model.provider` is absent, empty, or `"auto"` (Hermes' unresolved sentinel in
+    //   `hermes_cli/runtime_provider.py` and `hermes_cli/main.py`), runtime routing or
+    //   `HERMES_INFERENCE_PROVIDER` may supply any provider, so evaluate `""` plus every scope
+    //   appearing in `model_thresholds`.
     let mut candidate_providers: BTreeSet<String> = BTreeSet::new();
     match found_provider.as_deref() {
-        Some(p) if !p.is_empty() => {
+        Some(p) if !p.is_empty() && p != "auto" => {
             candidate_providers.insert(p.to_owned());
             for k in found_thresholds.keys() {
                 if let Some((scope, _)) = k.split_once(':') {
@@ -1221,6 +1311,7 @@ pub fn compare_hermes_config(
     // exact `_model_threshold_key_rank` across each preset's id, aliases, and matching
     // `model.default` so bare or provider-scoped override keys (including rank ties) are caught.
     let mut seen_threshold_keys: BTreeSet<String> = BTreeSet::new();
+    let mut seen_unmatched: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen_overrides: BTreeSet<(String, String)> = BTreeSet::new();
     for preset in reg
         .models
@@ -1273,11 +1364,12 @@ pub fn compare_hermes_config(
                 names_to_check.push(alias.as_str());
             }
         }
+        let default_stem = strip_gguf_ext(&actual_default);
         let default_matches_preset = actual_default.eq_ignore_ascii_case(&preset.id)
-            || preset
-                .aliases
-                .iter()
-                .any(|a| a.eq_ignore_ascii_case(&actual_default));
+            || default_stem.eq_ignore_ascii_case(&preset.id)
+            || preset.aliases.iter().any(|a| {
+                a.eq_ignore_ascii_case(&actual_default) || a.eq_ignore_ascii_case(default_stem)
+            });
         if default_matches_preset && !names_to_check.contains(&actual_default.as_str()) {
             names_to_check.push(actual_default.as_str());
         }
@@ -1285,6 +1377,25 @@ pub fn compare_hermes_config(
         for target_name in names_to_check {
             for prov in &candidate_providers {
                 let reg_rank = model_threshold_key_rank(&h.threshold_key, target_name, prov);
+                if reg_rank.is_none()
+                    && seen_unmatched.insert((preset.id.clone(), target_name.to_owned()))
+                {
+                    mismatches.push(HermesMismatch {
+                        kind: "threshold_key_unmatched".into(),
+                        field: format!("compression.model_thresholds.{}", h.threshold_key),
+                        preset_id: Some(preset.id.clone()),
+                        expected: format!(
+                            "{}={}",
+                            h.threshold_key,
+                            format_threshold(h.compression_threshold)
+                        ),
+                        actual: Some(target_name.to_owned()),
+                        message: format!(
+                            "registry threshold_key '{}' does not match '{target_name}' (Hermes matching is case-sensitive; falls back to compression.threshold)",
+                            h.threshold_key
+                        ),
+                    });
+                }
                 for (cand_key, &cand_val) in &found_thresholds {
                     if cand_key == &h.threshold_key {
                         continue;
@@ -3202,4 +3313,134 @@ where
     backups
         .pop()
         .ok_or_else(|| "internal error: missing backup path".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        is_non_string_yaml_scalar, parse_canonical_threshold_key, parse_simple_quoted_scalar,
+        strip_gguf_ext,
+    };
+
+    /// Direct unit test for `parse_canonical_threshold_key` (layered-defense survivor P2A_M7).
+    #[test]
+    fn canonical_threshold_key_rejects_escapes_and_hash_in_isolation() {
+        assert_eq!(
+            parse_canonical_threshold_key("Qwen4-35B"),
+            Some(("Qwen4-35B", false))
+        );
+        assert_eq!(
+            parse_canonical_threshold_key("\"local:Qwen4-35B\""),
+            Some(("local:Qwen4-35B", true))
+        );
+        assert_eq!(
+            parse_canonical_threshold_key("'local:Qwen4-35B'"),
+            Some(("local:Qwen4-35B", true))
+        );
+        for bad in [
+            "\"Qwen4\\u002d35B\"",
+            "\"Qwen4#35B\"",
+            "'Qwen4\\u002d35B'",
+            "'Qwen4#35B'",
+            "\"Qwen4\"35B\"",
+            "'Qwen4'35B'",
+            "\"\"",
+            "''",
+            "Qwen4#35B",
+            "Qwen4:",
+            "yes",
+            "123",
+            "1:30",
+        ] {
+            assert_eq!(
+                parse_canonical_threshold_key(bad),
+                None,
+                "expected None for '{bad}'"
+            );
+        }
+    }
+
+    /// Direct unit test for `is_non_string_yaml_scalar` (layered-defense survivor R2_NEW_M1).
+    #[test]
+    fn non_string_yaml_scalar_detects_all_yaml_core_classes_in_isolation() {
+        for non_str in [
+            "",
+            "~",
+            "=",
+            "null",
+            "NULL",
+            "true",
+            "False",
+            "yes",
+            "NO",
+            "on",
+            "off",
+            "y",
+            "n",
+            "nan",
+            ".nan",
+            "inf",
+            ".inf",
+            "+.inf",
+            "-.inf",
+            "---",
+            "...",
+            "123",
+            "0x10",
+            "0o77",
+            "0b101",
+            "1.5",
+            "1e5",
+            "1:30",
+            "12:00:00",
+            "2026-12-21",
+        ] {
+            assert!(
+                is_non_string_yaml_scalar(non_str),
+                "expected non-string for '{non_str}'"
+            );
+        }
+        for valid_str in ["Qwen4-35B", "NemoChonk", "Flash-Next", "auto", "local"] {
+            assert!(
+                !is_non_string_yaml_scalar(valid_str),
+                "expected string for '{valid_str}'"
+            );
+        }
+    }
+
+    /// Direct unit test for `parse_simple_quoted_scalar` (layered-defense survivor R2_M2).
+    #[test]
+    fn simple_quoted_scalar_rejects_escapes_hash_and_interior_quotes_in_isolation() {
+        assert_eq!(parse_simple_quoted_scalar("\"hello\""), Some("hello"));
+        assert_eq!(parse_simple_quoted_scalar("'hello'"), Some("hello"));
+        assert_eq!(parse_simple_quoted_scalar("\"\""), Some(""));
+        assert_eq!(parse_simple_quoted_scalar("''"), Some(""));
+        for bad in [
+            "\"a\\nb\"",
+            "\"a\"b\"",
+            "\"a#b\"",
+            "'a\\nb'",
+            "'a'b'",
+            "'a#b'",
+            "unquoted",
+            "\"mismatched'",
+            "'mismatched\"",
+        ] {
+            assert_eq!(
+                parse_simple_quoted_scalar(bad),
+                None,
+                "expected None for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_gguf_ext_handles_case_and_multibyte() {
+        assert_eq!(strip_gguf_ext("model.gguf"), "model");
+        assert_eq!(strip_gguf_ext("model.GGUF"), "model");
+        assert_eq!(strip_gguf_ext("model"), "model");
+        assert_eq!(strip_gguf_ext("a"), "a");
+        assert_eq!(strip_gguf_ext("モデル"), "モデル");
+        assert_eq!(strip_gguf_ext("éé.gguf"), "éé");
+    }
 }

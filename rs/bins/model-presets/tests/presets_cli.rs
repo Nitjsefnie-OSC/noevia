@@ -4038,3 +4038,284 @@ fn r3_l1_l2_l4_vram_text_gpu_mismatch_and_q4_0_error() -> Result<(), Box<dyn std
 
     Ok(())
 }
+
+#[test]
+fn r4_h1_m1_m2_case_mismatch_model_override_and_auto_provider(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("r4-h1-m1-m2")?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let reg = load_registry(&reg_path).map_err(|e| e.to_string())?;
+
+    let mk_yaml = |provider_line: &str, default: &str, ctx: u64, extra_thr: &str| {
+        format!(
+            "model:\n{provider_line}  default: {default}\n  context_length: {ctx}\ncompression:\n  threshold: 0.90\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n{extra_thr}"
+        )
+    };
+
+    // H1: Canonical IDs and aliases (including `.gguf` suffix) pass rc=0.
+    for preset in reg
+        .models
+        .iter()
+        .filter(|m| m.status == PresetStatus::Active)
+    {
+        let ok_doc = mk_yaml("", &preset.id, preset.hermes.context_length, "");
+        let rep = compare_hermes_config(&ok_doc, &reg, None, false)?;
+        assert!(
+            rep.ok,
+            "expected OK for canonical id {}: {:?}",
+            preset.id, rep.mismatches
+        );
+
+        for alias in &preset.aliases {
+            for candidate in [alias.clone(), format!("{alias}.gguf")] {
+                let doc = mk_yaml("", &candidate, preset.hermes.context_length, "");
+                let rep = compare_hermes_config(&doc, &reg, None, false)?;
+                assert!(
+                    rep.ok,
+                    "expected OK for canonical alias '{candidate}': {:?}",
+                    rep.mismatches
+                );
+            }
+        }
+
+        // H1: All 6 lower/upper active preset ID variants MUST fail with threshold_key_unmatched (rc=1).
+        for (tag, variant) in [
+            ("lower", preset.id.to_ascii_lowercase()),
+            ("upper", preset.id.to_ascii_uppercase()),
+        ] {
+            if variant == preset.id {
+                continue;
+            }
+            let doc = mk_yaml("", &variant, preset.hermes.context_length, "");
+            let rep = compare_hermes_config(&doc, &reg, None, false)?;
+            assert!(
+                !rep.ok
+                    && rep
+                        .mismatches
+                        .iter()
+                        .any(|m| m.kind == "threshold_key_unmatched"),
+                "expected threshold_key_unmatched for {tag} id '{variant}', got: {:?}",
+                rep.mismatches
+            );
+            let p = dir
+                .path()
+                .join(format!("h1-{}-{tag}.yaml", preset.hermes.threshold_key));
+            std::fs::write(&p, &doc)?;
+            let out = Command::new(bin)
+                .args([
+                    "check-hermes",
+                    "--registry",
+                    path_str(&reg_path)?,
+                    "--hermes-config",
+                    path_str(&p)?,
+                ])
+                .output()?;
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "expected CLI rc=1 for {tag} id '{variant}', got {:?}",
+                out.status.code()
+            );
+        }
+
+        // H1: Lowercase and uppercase alias variants (bare and `.gguf`) MUST also fail (rc=1).
+        for alias in &preset.aliases {
+            for (tag, variant) in [
+                ("alias_lower", alias.to_ascii_lowercase()),
+                ("alias_upper", alias.to_ascii_uppercase()),
+                (
+                    "alias_lower_gguf",
+                    format!("{}.gguf", alias.to_ascii_lowercase()),
+                ),
+                (
+                    "alias_upper_gguf",
+                    format!("{}.gguf", alias.to_ascii_uppercase()),
+                ),
+            ] {
+                let doc = mk_yaml("", &variant, preset.hermes.context_length, "");
+                let rep = compare_hermes_config(&doc, &reg, None, false)?;
+                assert!(
+                    !rep.ok
+                        && rep
+                            .mismatches
+                            .iter()
+                            .any(|m| m.kind == "threshold_key_unmatched"),
+                    "expected threshold_key_unmatched for {tag} '{variant}', got: {:?}",
+                    rep.mismatches
+                );
+            }
+        }
+    }
+
+    // H1 + --model: lowercase model.default with canonical --model MUST still fail (rc=1).
+    let qwen_id = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8";
+    let qwen_sup = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M";
+    let nemo_id = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE";
+    let lc_doc = mk_yaml("", &qwen_id.to_ascii_lowercase(), 262144, "");
+    let lc_rep = compare_hermes_config(&lc_doc, &reg, Some(qwen_id), false)?;
+    assert!(
+        !lc_rep.ok
+            && lc_rep
+                .mismatches
+                .iter()
+                .any(|m| m.kind == "threshold_key_unmatched"),
+        "expected threshold_key_unmatched even with --model, got: {:?}",
+        lc_rep.mismatches
+    );
+
+    // M1: --model <active> must NOT return OK when model.default is superseded or a different model.
+    let sup_doc = mk_yaml("", qwen_sup, 262144, "");
+    let sup_rep = compare_hermes_config(&sup_doc, &reg, Some(qwen_id), false)?;
+    assert!(
+        !sup_rep.ok
+            && sup_rep
+                .mismatches
+                .iter()
+                .any(|m| m.kind == "superseded_model")
+            && sup_rep
+                .mismatches
+                .iter()
+                .any(|m| m.kind == "model_default_mismatch"),
+        "expected superseded_model + model_default_mismatch, got: {:?}",
+        sup_rep.mismatches
+    );
+    let sup_path = dir.path().join("m1-superseded-default.yaml");
+    std::fs::write(&sup_path, &sup_doc)?;
+    let out_m1 = Command::new(bin)
+        .args([
+            "check-hermes",
+            "--registry",
+            path_str(&reg_path)?,
+            "--hermes-config",
+            path_str(&sup_path)?,
+            "--model",
+            qwen_id,
+        ])
+        .output()?;
+    assert_eq!(
+        out_m1.status.code(),
+        Some(1),
+        "expected CLI rc=1 for M1 repro"
+    );
+
+    // Even with --allow-superseded, a different model.default still fails model_default_mismatch.
+    let sup_allow = compare_hermes_config(&sup_doc, &reg, Some(qwen_id), true)?;
+    assert!(
+        !sup_allow.ok
+            && sup_allow
+                .mismatches
+                .iter()
+                .any(|m| m.kind == "model_default_mismatch"),
+        "expected model_default_mismatch with --allow-superseded, got: {:?}",
+        sup_allow.mismatches
+    );
+
+    // Different active model in model.default vs --model fails model_default_mismatch.
+    let diff_active = mk_yaml("", nemo_id, 262144, "");
+    let diff_rep = compare_hermes_config(&diff_active, &reg, Some(qwen_id), false)?;
+    assert!(
+        !diff_rep.ok
+            && diff_rep
+                .mismatches
+                .iter()
+                .any(|m| m.kind == "model_default_mismatch"),
+        "expected model_default_mismatch for different active preset, got: {:?}",
+        diff_rep.mismatches
+    );
+
+    // Unknown model.default vs --model <active> fails model_default_mismatch.
+    let unk_doc = mk_yaml("", "some-other-model", 262144, "");
+    let unk_rep = compare_hermes_config(&unk_doc, &reg, Some(qwen_id), false)?;
+    assert!(
+        !unk_rep.ok
+            && unk_rep
+                .mismatches
+                .iter()
+                .any(|m| m.kind == "model_default_mismatch"),
+        "expected model_default_mismatch for unknown default vs --model, got: {:?}",
+        unk_rep.mismatches
+    );
+
+    // Matching --model (canonical id or canonical alias of same preset) passes rc=0.
+    let alias_doc = mk_yaml(
+        "",
+        "Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf",
+        262144,
+        "",
+    );
+    assert!(compare_hermes_config(&alias_doc, &reg, Some(qwen_id), false)?.ok);
+
+    // M2: model.provider: auto (any case, quoted or unquoted) is treated like absent/empty.
+    for prov_val in ["auto", "AUTO", "Auto", "\"auto\"", "'auto'"] {
+        for override_line in [
+            "    \"local:Qwen4-35B\": 0.90\n",
+            "    \"openrouter:Qwen4-35B\": 0.90\n",
+            "    \"auto:Qwen4-35B\": 0.90\n",
+        ] {
+            let doc = mk_yaml(
+                &format!("  provider: {prov_val}\n"),
+                qwen_id,
+                262144,
+                override_line,
+            );
+            let rep = compare_hermes_config(&doc, &reg, None, false)?;
+            assert!(
+                !rep.ok
+                    && rep
+                        .mismatches
+                        .iter()
+                        .any(|m| m.kind == "threshold_override_mismatch"),
+                "expected rc=1 override mismatch for provider={prov_val} key={override_line:?}, got: {:?}",
+                rep.mismatches
+            );
+        }
+    }
+    let auto_path = dir.path().join("m2-auto.yaml");
+    std::fs::write(
+        &auto_path,
+        mk_yaml(
+            "  provider: auto\n",
+            qwen_id,
+            262144,
+            "    local:Qwen4-35B: 0.90\n",
+        ),
+    )?;
+    let out_m2 = Command::new(bin)
+        .args([
+            "check-hermes",
+            "--registry",
+            path_str(&reg_path)?,
+            "--hermes-config",
+            path_str(&auto_path)?,
+        ])
+        .output()?;
+    assert_eq!(
+        out_m2.status.code(),
+        Some(1),
+        "expected CLI rc=1 for M2 repro"
+    );
+
+    // Concrete provider still scopes overrides: local catches local, warns only on openrouter.
+    let concrete_other = mk_yaml(
+        "  provider: local\n",
+        qwen_id,
+        262144,
+        "    \"openrouter:Qwen4-35B\": 0.90\n",
+    );
+    let rep_concrete_other = compare_hermes_config(&concrete_other, &reg, None, false)?;
+    assert!(rep_concrete_other.ok);
+    assert!(rep_concrete_other
+        .warnings
+        .iter()
+        .any(|w| w.contains("openrouter:Qwen4-35B")));
+    let concrete_same = mk_yaml(
+        "  provider: local\n",
+        qwen_id,
+        262144,
+        "    \"local:Qwen4-35B\": 0.90\n",
+    );
+    assert!(!compare_hermes_config(&concrete_same, &reg, None, false)?.ok);
+
+    Ok(())
+}
