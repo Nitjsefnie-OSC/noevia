@@ -1,6 +1,6 @@
 # Design Note: Lane Slot Affinity, Cache-Stat Logging, and Fail-Closed `X-Noevia-No-Persist`
 
-- **Status:** Default-OFF behind flags — strictly byte-identical to `origin/main` when all flags are unset/`0`, even when `X-Noevia-No-Persist` is present on the wire.
+- **Status:** Default-OFF behind flags — strictly byte-identical to `origin/main` in request/response handling when all flags are unset/`0`, even when `X-Noevia-No-Persist` is present on the wire (`gate.start` always emits every strict flag's resolved state so silent downgrades are impossible to miss).
 - **Related:** Prefill-speed step-1 investigation (plan items 3 and 4).
 - **Components:** `rs/bins/noevia-inference-gate` (`src/prefill_policy.rs`, `src/env.rs`, `src/lib.rs`, `src/forward.rs`) and `hermes-ui/lane_proxy.py` (in the separate private Hermes autonomy-loop repository, rebased onto the deployed live baseline carrying `NV_LANE_CACHE_PROMPT` and `NV_LANE_SLOT_MAP`).
 
@@ -15,14 +15,40 @@
 | `INFERENCE_GATE_LOG_CACHE_STATS` | `0` | Adds numeric-only cache fields to `gate.done`: `lane`, `slot_requested`, `slot_served`, `prompt_tokens`, `cache_n`, `prefill_ms`, `decode_ms`, `cache_hit_ratio`. |
 | `INFERENCE_GATE_EMIT_NO_PERSIST` | `0` | Fail-closed emission of canonical `X-Noevia-No-Persist: 1` on every upstream request (proxied and internal control probes) not positively verified non-Diary and non-sealed (used by engine `MFlashKV` / `--ssd-kv-dir`). |
 
+### Strict `"1"`-Only Flag Parsing (No Trimming, Fail-Closed Exit 2)
+
+The four flags `INFERENCE_GATE_EMIT_NO_PERSIST`, `INFERENCE_GATE_LANE_SLOT_AFFINITY`,
+`INFERENCE_GATE_RESERVE_USER_SLOT`, and `INFERENCE_GATE_LOG_CACHE_STATS` are parsed strictly
+without trimming:
+
+- Exact `"1"` enables (`true`).
+- Unset, `""`, and `"0"` disable silently (`false`).
+- **Any other value** — including `"1 "`, `" 1"`, `"1\r"`, `"true"`, `"yes"`, `"on"`, `"false"`,
+  `"no"`, `"off"`, `"2"`, `"maybe"`, Unicode digits/whitespace, or non-UTF-8 bytes — is a
+  **startup error (exit code `2`)** before the gate binds its listen socket.
+- The error line on `stderr` is content-free (never prints the raw value):
+  `noevia-inference-gate: flag_invalid flag=<FLAG> reason=<whitespace|legacy_truthy|legacy_falsy|invalid|non_utf8> len=<BYTE_LEN>`.
+- `gate.start` on `stdout` always includes `reserve_user_slot`, `lane_slot_affinity`,
+  `lane_slot_map_entries`, `log_cache_stats`, and `emit_no_persist` (never omitted when OFF).
+- If `INFERENCE_GATE_LANE_SLOT_AFFINITY` is OFF and `INFERENCE_GATE_LANE_SLOT_MAP` is configured
+  (non-empty), the map is still not parsed eagerly, and startup emits one content-free line on
+  `stderr`: `noevia-inference-gate: lane_slot_map_ignored_affinity_off`.
+- **Operator note — how to recover:** if the gate exits with code `2` and `flag_invalid`, inspect
+  the named variable in your gate environment file/override (watch for trailing spaces, quotes,
+  CRLF, or legacy `true`/`false`), set it to exactly `1` (enabled) or `0` (disabled), and restart
+  the gate.
+
 ### Strict Flags-OFF Byte-Identity
 
-When all three flags are unset or `0`:
+When all flags are unset or `0`:
 
-- `INFERENCE_GATE_LANE_SLOT_MAP` is not parsed or validated eagerly at startup.
+- `INFERENCE_GATE_LANE_SLOT_MAP` is not parsed or validated eagerly at startup (if set, emits only
+  the content-free `lane_slot_map_ignored_affinity_off` line).
 - Client `X-Noevia-No-Persist` request headers pass through untouched (neither stripped nor rewritten).
 - Upstream `X-Noevia-No-Persist` response headers and HTTP/1.1 chunked trailers pass through untouched.
-- `gate.start` and `gate.done` logs emit the exact `origin/main` field set (no extra keys).
+- `gate.done` logs emit the exact `origin/main` field set (no extra cache-stat keys).
+- `gate.start` always includes the resolved boolean state for all four strict flags (`reserve_user_slot`,
+  `lane_slot_affinity`, `log_cache_stats`, `emit_no_persist`) plus `lane_slot_map_entries`.
 - Request bodies are never modified for slot selection.
 
 ### Why `INFERENCE_GATE_LANE_SLOT_MAP` is distinct from `NV_LANE_SLOT_MAP`

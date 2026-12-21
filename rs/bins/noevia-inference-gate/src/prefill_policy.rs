@@ -1226,4 +1226,28 @@ mod tests {
             Some(&serde_json::json!(9223372036854775807i64))
         );
     }
+
+    #[test]
+    fn json_nesting_guard_escape_then_deep_and_flat_siblings() {
+        // LOW-1 (kills R3M05 and R3M07): a string ending with an escaped backslash must clear
+        // `escaped` so the following depth-130 array triggers DepthLimitExceeded (not InvalidJson).
+        let escaped_then_deep =
+            format!(r#"{{"a":"\\","x":{}{}}}"#, "[".repeat(130), "]".repeat(130));
+        assert!(!json_nesting_within_limit(
+            escaped_then_deep.as_bytes(),
+            MAX_JSON_NESTING_DEPTH
+        ));
+        assert_eq!(
+            parse_json_for_slot_sanitization(escaped_then_deep.as_bytes()),
+            Err(SlotSanitizeError::DepthLimitExceeded)
+        );
+
+        // LOW-1 (kills R3M06): a flat array of 200 sibling objects has max depth 2 and must pass.
+        let flat_siblings = format!("[{}]", vec![r#"{"a":1}"#; 200].join(","));
+        assert!(json_nesting_within_limit(
+            flat_siblings.as_bytes(),
+            MAX_JSON_NESTING_DEPTH
+        ));
+        assert!(parse_json_for_slot_sanitization(flat_siblings.as_bytes()).is_ok());
+    }
 }

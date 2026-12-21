@@ -2546,12 +2546,10 @@ fn gate_start_fields(cfg: &GateConfig) -> Vec<(&'static str, serde_json::Value)>
             cfg.user_queued_tool_grace_secs.into(),
         ),
     ];
-    if cfg.lane_slot_affinity || cfg.log_cache_stats || cfg.emit_no_persist {
-        start_fields.push(("lane_slot_affinity", cfg.lane_slot_affinity.into()));
-        start_fields.push(("lane_slot_map_entries", cfg.lane_slot_map.len().into()));
-        start_fields.push(("log_cache_stats", cfg.log_cache_stats.into()));
-        start_fields.push(("emit_no_persist", cfg.emit_no_persist.into()));
-    }
+    start_fields.push(("lane_slot_affinity", cfg.lane_slot_affinity.into()));
+    start_fields.push(("lane_slot_map_entries", cfg.lane_slot_map.len().into()));
+    start_fields.push(("log_cache_stats", cfg.log_cache_stats.into()));
+    start_fields.push(("emit_no_persist", cfg.emit_no_persist.into()));
     start_fields
 }
 
@@ -2559,30 +2557,45 @@ fn gate_start_fields(cfg: &GateConfig) -> Vec<(&'static str, serde_json::Value)>
 #[allow(clippy::unwrap_used)]
 mod slot_lease_tests {
     #[test]
-    fn gate_start_fields_omits_prefill_keys_when_all_flags_off() {
+    fn gate_start_fields_always_includes_strict_flag_states() {
         let mut cfg = GateConfig::defaults(
             "127.0.0.1:0".parse().unwrap(),
             "http://127.0.0.1:1".to_owned(),
         );
-        let keys_off: Vec<&str> = gate_start_fields(&cfg)
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
-        for k in [
-            "lane_slot_affinity",
-            "lane_slot_map_entries",
-            "log_cache_stats",
-            "emit_no_persist",
+        let fields_off: std::collections::HashMap<&str, serde_json::Value> =
+            gate_start_fields(&cfg).into_iter().collect();
+        for (k, want) in [
+            ("reserve_user_slot", serde_json::json!(false)),
+            ("lane_slot_affinity", serde_json::json!(false)),
+            ("lane_slot_map_entries", serde_json::json!(2)),
+            ("log_cache_stats", serde_json::json!(false)),
+            ("emit_no_persist", serde_json::json!(false)),
         ] {
-            assert!(!keys_off.contains(&k), "OFF gate.start must omit {k}");
+            assert_eq!(
+                fields_off.get(k),
+                Some(&want),
+                "OFF gate.start must always include {k}={want}"
+            );
         }
         cfg.emit_no_persist = true;
-        let keys_on: Vec<&str> = gate_start_fields(&cfg)
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect();
-        assert!(keys_on.contains(&"emit_no_persist"));
-        assert!(keys_on.contains(&"lane_slot_affinity"));
+        cfg.lane_slot_affinity = true;
+        cfg.log_cache_stats = true;
+        cfg.policy.reserve_user_slot = true;
+        let fields_on: std::collections::HashMap<&str, serde_json::Value> =
+            gate_start_fields(&cfg).into_iter().collect();
+        for (k, want) in [
+            ("reserve_user_slot", serde_json::json!(true)),
+            ("lane_slot_affinity", serde_json::json!(true)),
+            ("lane_slot_map_entries", serde_json::json!(2)),
+            ("log_cache_stats", serde_json::json!(true)),
+            ("emit_no_persist", serde_json::json!(true)),
+        ] {
+            assert_eq!(
+                fields_on.get(k),
+                Some(&want),
+                "ON gate.start must include {k}={want}"
+            );
+        }
     }
     use super::*;
 

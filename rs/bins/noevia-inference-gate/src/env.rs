@@ -1,17 +1,165 @@
-//! The gate's configuration from `GATE_*` environment variables. Every value is bounded; an
-//! invalid one is an error naming the variable (never its value, which may be a secret).
+//! The gate's configuration from `GATE_*` / `INFERENCE_GATE_*` environment variables. Every value
+//! is bounded; an invalid one is an error naming the variable (never its value, which may be a
+//! secret).
+//!
+//! The four strict persistence/prefix boolean flags (`INFERENCE_GATE_EMIT_NO_PERSIST`,
+//! `INFERENCE_GATE_LANE_SLOT_AFFINITY`, `INFERENCE_GATE_RESERVE_USER_SLOT`,
+//! `INFERENCE_GATE_LOG_CACHE_STATS`) accept only exact `"1"` (ON), or unset/`""`/`"0"` (OFF).
+//! Any other value — including whitespace, legacy truthy/falsy words, or non-UTF-8 bytes — is a
+//! startup error naming the flag, fixed reason enum, and byte length (exit code 2 before
+//! listening).
 
 use crate::GateConfig;
 use inference_admission::{Config, Priority, QueuePolicy};
+use std::ffi::{OsStr, OsString};
 use std::net::SocketAddr;
 use std::time::Duration;
 
 const MIB: u64 = 1024 * 1024;
 
-/// Reads the configuration through `get` (the process environment in production).
+/// Content-free startup notice written when `INFERENCE_GATE_LANE_SLOT_MAP` is configured while
+/// `INFERENCE_GATE_LANE_SLOT_AFFINITY` is OFF.
+pub const LANE_SLOT_MAP_IGNORED_LINE: &str =
+    "noevia-inference-gate: lane_slot_map_ignored_affinity_off";
+
+/// Fixed reason enum emitted when a strict persistence/prefix boolean env flag is rejected.
+/// Only this enum and the byte length are emitted — never the raw env value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StrictBoolRejectReason {
+    /// Value has leading or trailing whitespace (including whitespace-only strings).
+    Whitespace,
+    /// Legacy truthy word (`true`, `yes`, `on`, ASCII case-insensitive).
+    LegacyTruthy,
+    /// Legacy falsy word (`false`, `no`, `off`, ASCII case-insensitive).
+    LegacyFalsy,
+    /// Any other non-empty unrecognized UTF-8 value.
+    Invalid,
+    /// Value contains non-UTF-8 bytes.
+    NonUtf8,
+}
+
+impl StrictBoolRejectReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Whitespace => "whitespace",
+            Self::LegacyTruthy => "legacy_truthy",
+            Self::LegacyFalsy => "legacy_falsy",
+            Self::Invalid => "invalid",
+            Self::NonUtf8 => "non_utf8",
+        }
+    }
+}
+
+/// Content-free startup error returned when a strict boolean env flag has an invalid value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrictBoolRejection {
+    pub flag: &'static str,
+    pub reason: StrictBoolRejectReason,
+    pub value_len: usize,
+}
+
+impl StrictBoolRejection {
+    /// Formats a content-free error message containing only the flag name, fixed reason enum, and
+    /// byte length (never the raw env value).
+    pub fn error_message(&self) -> String {
+        format!(
+            "flag_invalid flag={} reason={} len={}",
+            self.flag,
+            self.reason.as_str(),
+            self.value_len
+        )
+    }
+}
+
+impl std::fmt::Display for StrictBoolRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error_message())
+    }
+}
+
+impl std::error::Error for StrictBoolRejection {}
+
+/// Parses a strict persistence/prefix boolean environment variable without trimming.
+///
+/// Exactly `"1"` enables (`Ok(true)`). Unset, `""`, and `"0"` disable silently (`Ok(false)`).
+/// Every other value (including `"true"`, `"yes"`, `"on"`, `" 1"`, `"1 "`) returns a content-free
+/// [`StrictBoolRejection`] error so a typo can never silently downgrade a safety flag.
+pub fn parse_strict_bool_env(
+    name: &'static str,
+    raw: Option<&str>,
+) -> Result<bool, StrictBoolRejection> {
+    match raw {
+        None | Some("") | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(other) => {
+            let reason = if other.trim() != other {
+                StrictBoolRejectReason::Whitespace
+            } else if other.eq_ignore_ascii_case("true")
+                || other.eq_ignore_ascii_case("yes")
+                || other.eq_ignore_ascii_case("on")
+            {
+                StrictBoolRejectReason::LegacyTruthy
+            } else if other.eq_ignore_ascii_case("false")
+                || other.eq_ignore_ascii_case("no")
+                || other.eq_ignore_ascii_case("off")
+            {
+                StrictBoolRejectReason::LegacyFalsy
+            } else {
+                StrictBoolRejectReason::Invalid
+            };
+            Err(StrictBoolRejection {
+                flag: name,
+                reason,
+                value_len: other.len(),
+            })
+        }
+    }
+}
+
+/// Parses a strict persistence/prefix boolean environment variable from an [`OsStr`] without
+/// trimming. Non-UTF-8 byte sequences return [`StrictBoolRejectReason::NonUtf8`] with the raw
+/// encoded byte length and never expose the bytes.
+pub fn parse_strict_bool_env_os(
+    name: &'static str,
+    raw: Option<&OsStr>,
+) -> Result<bool, StrictBoolRejection> {
+    match raw {
+        None => Ok(false),
+        Some(os) => match os.to_str() {
+            Some(s) => parse_strict_bool_env(name, Some(s)),
+            None => Err(StrictBoolRejection {
+                flag: name,
+                reason: StrictBoolRejectReason::NonUtf8,
+                value_len: os.as_encoded_bytes().len(),
+            }),
+        },
+    }
+}
+
+/// Reads the configuration through `get` (UTF-8 convenience wrapper over [`from_env_os`]).
 pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, String> {
+    from_env_os(|key| get(key).map(OsString::from))
+}
+
+/// Reads the configuration through `get` (the process environment via [`std::env::var_os`] in
+/// production), writing any content-free startup notice to `stderr`.
+pub fn from_env_os(get: impl Fn(&str) -> Option<OsString>) -> Result<GateConfig, String> {
+    from_env_os_with_writer(get, &mut std::io::stderr())
+}
+
+/// Reads the configuration through `get`, writing any content-free startup notice (such as
+/// [`LANE_SLOT_MAP_IGNORED_LINE`]) to `err_out`.
+pub fn from_env_os_with_writer(
+    get: impl Fn(&str) -> Option<OsString>,
+    err_out: &mut impl std::io::Write,
+) -> Result<GateConfig, String> {
+    let strict_bool = |name: &'static str| -> Result<bool, String> {
+        let raw = get(name);
+        parse_strict_bool_env_os(name, raw.as_deref()).map_err(|rej| rej.error_message())
+    };
     let read = |key: &str| {
         get(key)
+            .and_then(|v| v.into_string().ok())
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
     };
@@ -224,7 +372,7 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         }
     };
     // Opt-in (default false): reserve 1 slot for `Priority::User` when active model total_slots >= 2.
-    let reserve_user_slot = parse_bool_env("INFERENCE_GATE_RESERVE_USER_SLOT", false)?;
+    let reserve_user_slot = strict_bool("INFERENCE_GATE_RESERVE_USER_SLOT")?;
     let policy = QueuePolicy {
         slots,
         max_background_wait_ms,
@@ -282,7 +430,8 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     )?;
     let user_queued_tool_grace_secs =
         bounded_u64("INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS", 3, 0, 60)?;
-    let lane_slot_affinity = parse_bool_env("INFERENCE_GATE_LANE_SLOT_AFFINITY", false)?;
+    let lane_slot_affinity = strict_bool("INFERENCE_GATE_LANE_SLOT_AFFINITY")?;
+    let mut lane_slot_map_ignored = false;
     let lane_slot_map = if lane_slot_affinity {
         let map = match read("INFERENCE_GATE_LANE_SLOT_MAP") {
             None => crate::prefill_policy::LaneSlotMap::default_map(),
@@ -293,11 +442,20 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         }
         map
     } else {
+        if let Some(raw_map) = get("INFERENCE_GATE_LANE_SLOT_MAP") {
+            let configured = match raw_map.to_str() {
+                Some(s) => !s.trim().is_empty(),
+                None => !raw_map.as_encoded_bytes().is_empty(),
+            };
+            if configured {
+                lane_slot_map_ignored = true;
+            }
+        }
         crate::prefill_policy::LaneSlotMap::default_map()
     };
-    let log_cache_stats = parse_bool_env("INFERENCE_GATE_LOG_CACHE_STATS", false)?;
-    let emit_no_persist = parse_bool_env("INFERENCE_GATE_EMIT_NO_PERSIST", false)?;
-    Ok(GateConfig {
+    let log_cache_stats = strict_bool("INFERENCE_GATE_LOG_CACHE_STATS")?;
+    let emit_no_persist = strict_bool("INFERENCE_GATE_EMIT_NO_PERSIST")?;
+    let cfg = GateConfig {
         listen,
         upstream,
         admin_token,
@@ -339,7 +497,11 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
         emit_no_persist,
         policy,
         ..GateConfig::defaults(listen, String::new())
-    })
+    };
+    if lane_slot_map_ignored {
+        let _ = writeln!(err_out, "{LANE_SLOT_MAP_IGNORED_LINE}");
+    }
+    Ok(cfg)
 }
 
 #[cfg(test)]
@@ -861,20 +1023,35 @@ mod tests {
     #[test]
     fn reserve_user_slot_env_flag() {
         let base = ("GATE_UPSTREAM", "http://router:8080");
-        assert!(!from_env(env(&[base])).unwrap().policy.reserve_user_slot);
-        assert!(
-            !from_env(env(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "0")]))
-                .unwrap()
-                .policy
-                .reserve_user_slot
+        let mut out = Vec::new();
+        let d = from_env_os_with_writer(env_os(&[base]), &mut out).unwrap();
+        assert!(!d.policy.reserve_user_slot);
+        assert!(out.is_empty());
+        let off = from_env_os_with_writer(
+            env_os(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "0")]),
+            &mut out,
+        )
+        .unwrap();
+        assert!(!off.policy.reserve_user_slot);
+        assert!(out.is_empty());
+        let on = from_env_os_with_writer(
+            env_os(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "1")]),
+            &mut out,
+        )
+        .unwrap();
+        assert!(on.policy.reserve_user_slot);
+        assert!(out.is_empty());
+        let err = from_env_os_with_writer(
+            env_os(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "maybe")]),
+            &mut out,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "flag_invalid flag=INFERENCE_GATE_RESERVE_USER_SLOT reason=invalid len=5"
         );
-        assert!(
-            from_env(env(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "1")]))
-                .unwrap()
-                .policy
-                .reserve_user_slot
-        );
-        assert!(from_env(env(&[base, ("INFERENCE_GATE_RESERVE_USER_SLOT", "maybe")])).is_err());
+        assert!(!err.contains("maybe"));
+        assert!(out.is_empty());
     }
 
     #[test]
@@ -955,19 +1132,69 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("reserved slot"), "{err}");
 
-        // When affinity is OFF, INFERENCE_GATE_LANE_SLOT_MAP is not parsed eagerly.
-        let off = from_env(env(&[base, ("INFERENCE_GATE_LANE_SLOT_MAP", "not-valid")])).unwrap();
+        // When affinity is OFF, INFERENCE_GATE_LANE_SLOT_MAP is not parsed eagerly, and emits one
+        // content-free notice line (never echoing the raw map value).
+        let mut out = Vec::new();
+        let off = from_env_os_with_writer(
+            env_os(&[base, ("INFERENCE_GATE_LANE_SLOT_MAP", "not-valid-canary")]),
+            &mut out,
+        )
+        .unwrap();
         assert!(!off.lane_slot_affinity);
+        let notice = String::from_utf8(out).unwrap();
+        assert_eq!(notice, format!("{LANE_SLOT_MAP_IGNORED_LINE}\n"));
+        assert!(!notice.contains("not-valid-canary"));
 
-        // Out-of-range slot (with affinity ON) and bad booleans must fail startup.
-        for (k, bad) in [
-            ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "maybe"),
-            ("INFERENCE_GATE_LOG_CACHE_STATS", "2"),
-            ("INFERENCE_GATE_EMIT_NO_PERSIST", "nope"),
-        ] {
-            let err = from_env(env(&[base, (k, bad)])).unwrap_err();
-            assert!(err.contains(k), "{k}={bad}: {err}");
+        // If a later strict flag fails validation, startup returns Err without emitting the
+        // ignored-map notice beforehand.
+        let mut out = Vec::new();
+        let err = from_env_os_with_writer(
+            env_os(&[
+                base,
+                ("INFERENCE_GATE_LANE_SLOT_MAP", "not-valid-canary"),
+                ("INFERENCE_GATE_EMIT_NO_PERSIST", "maybe"),
+            ]),
+            &mut out,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "flag_invalid flag=INFERENCE_GATE_EMIT_NO_PERSIST reason=invalid len=5"
+        );
+        assert!(
+            out.is_empty(),
+            "failing startup must not emit ignored-map notice: {out:?}"
+        );
+
+        // When affinity is OFF and map is empty or whitespace-only, no notice is emitted.
+        for empty_map in ["", "   "] {
+            let mut out = Vec::new();
+            let off = from_env_os_with_writer(
+                env_os(&[base, ("INFERENCE_GATE_LANE_SLOT_MAP", empty_map)]),
+                &mut out,
+            )
+            .unwrap();
+            assert!(!off.lane_slot_affinity);
+            assert!(out.is_empty(), "empty map={empty_map:?} must be silent");
         }
+
+        // Rejected strict booleans fail startup with content-free Err (never echoing raw value).
+        for (k, bad, reason) in [
+            ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "maybe", "invalid"),
+            ("INFERENCE_GATE_LOG_CACHE_STATS", "2", "invalid"),
+            ("INFERENCE_GATE_EMIT_NO_PERSIST", "nope", "invalid"),
+        ] {
+            let mut out = Vec::new();
+            let err = from_env_os_with_writer(env_os(&[base, (k, bad)]), &mut out).unwrap_err();
+            assert_eq!(
+                err,
+                format!("flag_invalid flag={k} reason={reason} len={}", bad.len()),
+                "{k}={bad}"
+            );
+            assert!(!err.contains(bad), "{k}={bad}");
+            assert!(out.is_empty(), "{k}={bad}");
+        }
+        // Out-of-range slot (with affinity ON) fails startup.
         for bad in ["user=64", "user=-1", "unknown=99"] {
             let err = from_env(env(&[
                 base,
@@ -980,5 +1207,271 @@ mod tests {
                 "map={bad}: {err}"
             );
         }
+    }
+
+    fn env_os(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let map: HashMap<String, OsString> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), OsString::from(*v)))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn strict_bool_env_full_value_matrix() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let big_spaces = format!("{}1", " ".repeat(100 * 1024));
+        let one_mib_a = "A".repeat(1024 * 1024);
+        let ansi_newline_canary = "\x1b[31m1\nnoevia-inference-gate: injected\r\n";
+
+        let matrix: Vec<(Option<&str>, Result<bool, StrictBoolRejectReason>)> = vec![
+            (None, Ok(false)),
+            (Some(""), Ok(false)),
+            (Some("0"), Ok(false)),
+            (Some("1"), Ok(true)),
+            // Whitespace variants (trimmed by str::trim).
+            (Some(" 1"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("1 "), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("\t1"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("1\n"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("1\r"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("1\r\n"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("\u{00a0}1"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("1\u{00a0}"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some(" 0"), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("0 "), Err(StrictBoolRejectReason::Whitespace)),
+            (Some("   "), Err(StrictBoolRejectReason::Whitespace)),
+            (
+                Some(big_spaces.as_str()),
+                Err(StrictBoolRejectReason::Whitespace),
+            ),
+            // Legacy truthy words.
+            (Some("true"), Err(StrictBoolRejectReason::LegacyTruthy)),
+            (Some("TRUE"), Err(StrictBoolRejectReason::LegacyTruthy)),
+            (Some("True"), Err(StrictBoolRejectReason::LegacyTruthy)),
+            (Some("yes"), Err(StrictBoolRejectReason::LegacyTruthy)),
+            (Some("YES"), Err(StrictBoolRejectReason::LegacyTruthy)),
+            (Some("on"), Err(StrictBoolRejectReason::LegacyTruthy)),
+            (Some("ON"), Err(StrictBoolRejectReason::LegacyTruthy)),
+            // Legacy falsy words.
+            (Some("false"), Err(StrictBoolRejectReason::LegacyFalsy)),
+            (Some("FALSE"), Err(StrictBoolRejectReason::LegacyFalsy)),
+            (Some("False"), Err(StrictBoolRejectReason::LegacyFalsy)),
+            (Some("no"), Err(StrictBoolRejectReason::LegacyFalsy)),
+            (Some("NO"), Err(StrictBoolRejectReason::LegacyFalsy)),
+            (Some("off"), Err(StrictBoolRejectReason::LegacyFalsy)),
+            (Some("OFF"), Err(StrictBoolRejectReason::LegacyFalsy)),
+            // Unicode digits, signs, leading zeroes, floats, ZWSP/BOM, NUL, large/injection inputs.
+            (Some("１"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("١"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("¹"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("+1"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("-1"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("01"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("00"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("1.0"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("\u{200b}1"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("\u{feff}1"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("1\0"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("\x001"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("\0"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("2"), Err(StrictBoolRejectReason::Invalid)),
+            (Some("maybe"), Err(StrictBoolRejectReason::Invalid)),
+            (
+                Some("secret-canary-xyz"),
+                Err(StrictBoolRejectReason::Invalid),
+            ),
+            (
+                Some(one_mib_a.as_str()),
+                Err(StrictBoolRejectReason::Invalid),
+            ),
+            // Note: trailing \n means str::trim() != other -> Whitespace (still Err, no control chars).
+            (
+                Some(ansi_newline_canary),
+                Err(StrictBoolRejectReason::Whitespace),
+            ),
+            (
+                Some("\x1b[31msecret-canary\x07!"),
+                Err(StrictBoolRejectReason::Invalid),
+            ),
+        ];
+
+        for flag in [
+            "INFERENCE_GATE_EMIT_NO_PERSIST",
+            "INFERENCE_GATE_LANE_SLOT_AFFINITY",
+            "INFERENCE_GATE_RESERVE_USER_SLOT",
+            "INFERENCE_GATE_LOG_CACHE_STATS",
+        ] {
+            for &(raw, want) in &matrix {
+                let got = parse_strict_bool_env(flag, raw);
+                match want {
+                    Ok(want_on) => assert_eq!(got, Ok(want_on), "{flag}={raw:?}"),
+                    Err(reason) => {
+                        let raw_s = raw.unwrap();
+                        let rej = got.unwrap_err();
+                        assert_eq!(rej.flag, flag);
+                        assert_eq!(rej.reason, reason, "{flag}={raw:?}");
+                        assert_eq!(rej.value_len, raw_s.len(), "{flag}={raw:?}");
+                        let msg = rej.error_message();
+                        let expected = format!(
+                            "flag_invalid flag={flag} reason={} len={}",
+                            reason.as_str(),
+                            raw_s.len()
+                        );
+                        assert_eq!(msg, expected, "{flag}={raw:?}");
+                        assert_eq!(rej.to_string(), expected);
+                        assert!(
+                            !msg.chars().any(char::is_control),
+                            "control char leaked for {flag}={raw:?}: {msg:?}"
+                        );
+                        assert!(
+                            !msg.contains("secret-canary") && !msg.contains("injected"),
+                            "canary leaked for {flag}: {msg:?}"
+                        );
+                    }
+                }
+
+                let mut pairs = vec![base];
+                if let Some(val) = raw {
+                    pairs.push((flag, val));
+                }
+                if flag == "INFERENCE_GATE_LANE_SLOT_AFFINITY" && want != Ok(true) {
+                    pairs.push(("INFERENCE_GATE_LANE_SLOT_MAP", "not-valid"));
+                }
+                let mut err_out = Vec::new();
+                let res = from_env_os_with_writer(env_os(&pairs), &mut err_out);
+                match want {
+                    Ok(want_on) => {
+                        let cfg = res.unwrap();
+                        let field = match flag {
+                            "INFERENCE_GATE_EMIT_NO_PERSIST" => cfg.emit_no_persist,
+                            "INFERENCE_GATE_LANE_SLOT_AFFINITY" => cfg.lane_slot_affinity,
+                            "INFERENCE_GATE_RESERVE_USER_SLOT" => cfg.policy.reserve_user_slot,
+                            "INFERENCE_GATE_LOG_CACHE_STATS" => cfg.log_cache_stats,
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(field, want_on, "from_env {flag}={raw:?}");
+                        if flag == "INFERENCE_GATE_LANE_SLOT_AFFINITY" && !want_on {
+                            assert_eq!(
+                                String::from_utf8(err_out).unwrap(),
+                                format!("{LANE_SLOT_MAP_IGNORED_LINE}\n")
+                            );
+                        } else {
+                            assert!(err_out.is_empty(), "{flag}={raw:?}: {err_out:?}");
+                        }
+                    }
+                    Err(reason) => {
+                        let raw_s = raw.unwrap();
+                        let err = res.unwrap_err();
+                        assert_eq!(
+                            err,
+                            format!(
+                                "flag_invalid flag={flag} reason={} len={}",
+                                reason.as_str(),
+                                raw_s.len()
+                            ),
+                            "from_env {flag}={raw:?}"
+                        );
+                        assert!(
+                            !err.chars().any(char::is_control),
+                            "control char leaked from_env {flag}: {err:?}"
+                        );
+                        assert!(
+                            err_out.is_empty(),
+                            "failing startup must not emit ignored-map notice for {flag}: {err_out:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Non-UTF-8 OsString bytes fail closed with reason=non_utf8 and encoded byte length.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            for flag in [
+                "INFERENCE_GATE_EMIT_NO_PERSIST",
+                "INFERENCE_GATE_LANE_SLOT_AFFINITY",
+                "INFERENCE_GATE_RESERVE_USER_SLOT",
+                "INFERENCE_GATE_LOG_CACHE_STATS",
+            ] {
+                for raw_bytes in [b"\xff1".as_slice(), b"1\xff".as_slice(), b"\x80".as_slice()] {
+                    let os = OsStr::from_bytes(raw_bytes);
+                    let rej = parse_strict_bool_env_os(flag, Some(os)).unwrap_err();
+                    assert_eq!(rej.flag, flag);
+                    assert_eq!(rej.reason, StrictBoolRejectReason::NonUtf8);
+                    assert_eq!(rej.value_len, raw_bytes.len());
+                    assert_eq!(
+                        rej.error_message(),
+                        format!(
+                            "flag_invalid flag={flag} reason=non_utf8 len={}",
+                            raw_bytes.len()
+                        )
+                    );
+
+                    let os_owned = os.to_os_string();
+                    let flag_owned = flag.to_owned();
+                    let mut err_out = Vec::new();
+                    let err = from_env_os_with_writer(
+                        move |k| {
+                            if k == "GATE_UPSTREAM" {
+                                Some(OsString::from("http://router:8080"))
+                            } else if k == flag_owned {
+                                Some(os_owned.clone())
+                            } else {
+                                None
+                            }
+                        },
+                        &mut err_out,
+                    )
+                    .unwrap_err();
+                    assert_eq!(
+                        err,
+                        format!(
+                            "flag_invalid flag={flag} reason=non_utf8 len={}",
+                            raw_bytes.len()
+                        )
+                    );
+                    assert!(err_out.is_empty());
+                }
+            }
+
+            // Non-UTF-8 INFERENCE_GATE_LANE_SLOT_MAP while affinity is OFF still emits the
+            // content-free ignored notice and never leaks raw bytes.
+            let mut err_out = Vec::new();
+            let cfg = from_env_os_with_writer(
+                |k| match k {
+                    "GATE_UPSTREAM" => Some(OsString::from("http://router:8080")),
+                    "INFERENCE_GATE_LANE_SLOT_MAP" => {
+                        Some(OsStr::from_bytes(b"\xffsecret").to_os_string())
+                    }
+                    _ => None,
+                },
+                &mut err_out,
+            )
+            .unwrap();
+            assert!(!cfg.lane_slot_affinity);
+            assert_eq!(
+                err_out,
+                format!("{LANE_SLOT_MAP_IGNORED_LINE}\n").as_bytes()
+            );
+        }
+
+        // Non-strict flags keep lenient parsing unchanged.
+        let mut err_out = Vec::new();
+        let lenient = from_env_os_with_writer(
+            env_os(&[
+                base,
+                ("INFERENCE_GATE_AUTOMATED_NO_LOAD", " true "),
+                ("GATE_HERMES_PRESERVE_REASONING", " off "),
+                ("INFERENCE_GATE_REQUIRE_TOKEN", " YES "),
+            ]),
+            &mut err_out,
+        )
+        .unwrap();
+        assert!(lenient.automated_no_load);
+        assert!(!lenient.hermes_preserve_reasoning);
+        assert!(lenient.require_token);
+        assert!(err_out.is_empty());
     }
 }
