@@ -431,7 +431,7 @@ async fn issuing_checks_label_scopes_days_the_limit_and_duplicates() {
         (r.status, r.json()["scopes"].clone()),
         (201, json!(["agent", "chat", "inference"]))
     );
-    // A label is used once; five tokens at most.
+    // A label is used once; six tokens at most.
     assert_eq!(
         create(json!({"label": "gw", "scopes": ["agent"]}))
             .await
@@ -442,9 +442,16 @@ async fn issuing_checks_label_scopes_days_the_limit_and_duplicates() {
     assert_eq!(r.status, 201);
     assert_eq!(count(), 5);
     let sixth = create(json!({"label": "sixth", "scopes": ["chat"]})).await;
-    assert_eq!(sixth.status, 409, "{}", sixth.body);
-    assert_eq!(count(), 5);
-    let id = r.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(sixth.status, 201, "{}", sixth.body);
+    assert_eq!(count(), 6);
+    let seventh = create(json!({"label": "seventh", "scopes": ["chat"]})).await;
+    assert_eq!(seventh.status, 409, "{}", seventh.body);
+    assert_eq!(
+        seventh.json()["error"],
+        "at most 6 service tokens: revoke one first"
+    );
+    assert_eq!(count(), 6);
+    let id = sixth.json()["id"].as_str().unwrap().to_string();
     let del = send(
         addr,
         "DELETE",
@@ -455,11 +462,12 @@ async fn issuing_checks_label_scopes_days_the_limit_and_duplicates() {
     .await;
     assert_eq!(del.status, 200);
     assert_eq!(
-        create(json!({"label": "sixth", "scopes": ["chat"]}))
+        create(json!({"label": "seventh", "scopes": ["chat"]}))
             .await
             .status,
         201
     );
+    assert_eq!(count(), 6);
 }
 
 #[tokio::test]
@@ -1054,8 +1062,8 @@ async fn a_device_flow_grant_named_service_is_no_service_token_to_the_limit_the_
 ) {
     let d = tempfile::tempdir().unwrap();
     let db = seed(d.path());
-    // Six native sign-ins that named themselves like service tokens (one with the label we will ask for), idle for ages.
-    for i in 0..5 {
+    // Seven native sign-ins that named themselves like service tokens (one with the label we will ask for), idle for ages.
+    for i in 0..6 {
         device_flow_grant(
             &db,
             &format!("fake{i}"),
@@ -1065,7 +1073,7 @@ async fn a_device_flow_grant_named_service_is_no_service_token_to_the_limit_the_
     }
     device_flow_grant(&db, "samelabel", "service:n8n:chat", 1);
     let (addr, _stop) = start(d.path(), false).await;
-    // They do not count toward the 5-token cap or the label check: a real token is still issued.
+    // They do not count toward the 6-token cap or the label check: a real token is still issued.
     let v = issue(addr, "n8n", &["chat", "agent", "brain_read"]).await;
     let real = v["id"].as_str().unwrap().to_string();
     // They are not listed as service tokens.
