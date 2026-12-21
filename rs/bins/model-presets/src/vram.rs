@@ -24,24 +24,66 @@ pub struct VramVerdict {
     pub projected_peak_vram_mib: Vec<f64>,
     pub free_vram_mib: Vec<f64>,
     pub min_free_vram_mib: Option<f64>,
+    pub min_free_source: Option<String>,
+    /// Exact floor (MiB) applied to `min_free_source` (may differ from `required_headroom_mib`
+    /// when `--peak-vram-mib` raises the CLI override floor while registry DRM checks stay at
+    /// `max(registry default, 1536.0)`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_free_required_mib: Option<f64>,
     pub required_headroom_mib: f64,
     pub reason: Option<String>,
 }
 
+/// Hardcoded external RadixArk DFlash2 draft model KV geometry (observed across live Qwen4
+/// boot logs): 5 layers, `head_count_kv=2`, `key/value dim=128`, `2176` cells/seq.
+/// A future model paired with a different DFlash2 draft geometry will require updating these
+/// constants (or reading them from the draft GGUF header).
+pub const DFLASH2_DRAFT_LAYERS: f64 = 5.0;
+pub const DFLASH2_DRAFT_HEAD_COUNT_KV: f64 = 2.0;
+pub const DFLASH2_DRAFT_HEAD_DIM: f64 = 128.0;
+pub const DFLASH2_DRAFT_CELLS_PER_SEQ: u64 = 2176;
+
 /// Bytes per element for a KV cache quantization type (matches `auto_optimize.KV_BPE`).
 pub fn kv_bytes_per_elem(kv_type: &str) -> Option<f64> {
+    kv_bytes_per_elem_checked(kv_type).ok()
+}
+
+/// Checked variant returning an explicit error for unsupported KV types (such as `q4_0`).
+pub fn kv_bytes_per_elem_checked(kv_type: &str) -> Result<f64, String> {
     match kv_type.trim().to_ascii_lowercase().as_str() {
-        "f32" => Some(4.0),
-        "f16" | "bf16" => Some(2.0),
-        "q8_0" => Some(34.0 / 32.0),
-        "q5_1" => Some(24.0 / 32.0),
-        "q5_0" => Some(22.0 / 32.0),
-        _ => None,
+        "f32" => Ok(4.0),
+        "f16" | "bf16" => Ok(2.0),
+        "q8_0" => Ok(34.0 / 32.0),
+        "q5_1" => Ok(24.0 / 32.0),
+        "q5_0" => Ok(22.0 / 32.0),
+        other => Err(format!(
+            "unsupported KV type '{other}' (supported: f32, f16, bf16, q8_0, q5_1, q5_0)"
+        )),
     }
 }
 
 fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
+}
+
+fn round2_ceil(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    ((x * 100.0) - 1e-9).ceil() / 100.0
+}
+
+fn parse_sycl_device_index(dev: &str) -> Option<usize> {
+    let trimmed = dev.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("SYCL")
+        .or_else(|| trimmed.strip_prefix("sycl"))
+    {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return rest.parse::<usize>().ok();
+        }
+    }
+    None
 }
 
 fn is_valid_vram_mib(v: f64) -> bool {
@@ -105,6 +147,8 @@ fn fail_verdict(
         projected_peak_vram_mib: Vec::new(),
         free_vram_mib: Vec::new(),
         min_free_vram_mib: None,
+        min_free_source: None,
+        min_free_required_mib: None,
         required_headroom_mib: req,
         reason: Some(reason),
     }
@@ -313,6 +357,8 @@ pub fn check_vram_headroom(
         projected_peak_vram_mib: projected_disp,
         free_vram_mib: free_disp,
         min_free_vram_mib: min_disp,
+        min_free_source: min_disp.map(|_| "startup_free_minus_peak".to_owned()),
+        min_free_required_mib: min_disp.map(|_| req),
         required_headroom_mib: req,
         reason,
     }
@@ -364,36 +410,47 @@ pub fn per_layer_kv_heads(profile: &GgufProfile) -> Vec<u32> {
     out
 }
 
-/// Estimate KV cache MiB per GPU (main + indexer + built-in MTP layer).
+/// Estimate KV cache MiB per GPU (main + indexer + built-in MTP or DFlash2 draft).
 ///
-/// Informational only: does not model external draft model KV/weights (`draft-dflash2`,
-/// external `draft-mtp`) or `mmproj` offload.
-/// Honors `head_count_kv` arrays, `full_attention_interval` for hybrid architectures,
-/// `key_length` / `value_length`, `split_mode` (`layer`, `tensor`, `none`), and
-/// `tiered_kv.hot_cells` only when validated.
+/// Informational only: does not replace measured `[models.measured_vram]` gating numbers,
+/// and does not model model weights, compute scratch buffers, recurrent-state (`RS`) buffers,
+/// rotation buffers, or `mmproj` offload.
+/// Note: `draft-dflash2` draft KV uses hardcoded constants for the Qwen4 RadixArk draft model
+/// (`DFLASH2_DRAFT_LAYERS=5`, `hkv=2`, `dim=128`, `2176` cells/seq).
+///
+/// Returns `Option` for backward compatibility; use `estimate_kv_mib_per_gpu_checked` for
+/// explicit error reporting (e.g. unsupported KV type `q4_0`).
 pub fn estimate_kv_mib_per_gpu(
     profile: &GgufProfile,
     preset: &ModelPreset,
     caps: &Capabilities,
     n_gpu: usize,
 ) -> Option<Vec<f64>> {
+    estimate_kv_mib_per_gpu_checked(profile, preset, caps, n_gpu).ok()
+}
+
+/// Checked KV cache estimator returning an explicit error for unsupported KV types (such as
+/// `q4_0`), unknown `split_mode`, zero `n_gpu`, or invalid `tensor_split`.
+/// Informational only: `[models.measured_vram]` gates VRAM headroom.
+pub fn estimate_kv_mib_per_gpu_checked(
+    profile: &GgufProfile,
+    preset: &ModelPreset,
+    caps: &Capabilities,
+    n_gpu: usize,
+) -> Result<Vec<f64>, String> {
     if n_gpu == 0 {
-        return None;
+        return Err("n_gpu must be >= 1".into());
     }
-    let bpe_k = kv_bytes_per_elem(&preset.engine.cache_type_k)?;
-    let bpe_v = kv_bytes_per_elem(&preset.engine.cache_type_v)?;
-    let bpe_kd = preset
-        .engine
-        .cache_type_k_draft
-        .as_deref()
-        .and_then(kv_bytes_per_elem)
-        .unwrap_or(bpe_k);
-    let bpe_vd = preset
-        .engine
-        .cache_type_v_draft
-        .as_deref()
-        .and_then(kv_bytes_per_elem)
-        .unwrap_or(bpe_v);
+    let bpe_k = kv_bytes_per_elem_checked(&preset.engine.cache_type_k)?;
+    let bpe_v = kv_bytes_per_elem_checked(&preset.engine.cache_type_v)?;
+    let bpe_kd = match preset.engine.cache_type_k_draft.as_deref() {
+        Some(t) => kv_bytes_per_elem_checked(t)?,
+        None => bpe_k,
+    };
+    let bpe_vd = match preset.engine.cache_type_v_draft.as_deref() {
+        Some(t) => kv_bytes_per_elem_checked(t)?,
+        None => bpe_v,
+    };
 
     let key_dim = profile.key_length.unwrap_or(128) as f64;
     let val_dim = profile.value_length.unwrap_or(key_dim as u32) as f64;
@@ -411,6 +468,11 @@ pub fn estimate_kv_mib_per_gpu(
     let total_layers = kv_heads.len();
     let mtp_layers = usize::try_from(profile.nextn_predict_layers.unwrap_or(0)).unwrap_or(0);
     let trunk_layers = total_layers.saturating_sub(mtp_layers);
+    let is_dflash2 = preset
+        .engine
+        .spec_type
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("draft-dflash2"));
 
     let tiered_ok = preset.engine.tiered_kv.is_some()
         && is_tiered_kv_allowed(caps, &profile.arch, &profile.head_count_kv);
@@ -421,16 +483,19 @@ pub fn estimate_kv_mib_per_gpu(
         .map(|t| t.hot_cells.as_slice())
         .unwrap_or(&[]);
 
-    let split_mode = parse_split_mode(&preset.engine.split_mode)?;
+    let split_mode = parse_split_mode(&preset.engine.split_mode)
+        .ok_or_else(|| format!("unknown split_mode '{}'", preset.engine.split_mode))?;
 
     let ts_norm: Vec<f64> = match &preset.engine.tensor_split {
         Some(ts) => {
             if ts.len() != n_gpu || ts.contains(&0) {
-                return None;
+                return Err(format!(
+                    "invalid tensor_split {ts:?} for n_gpu={n_gpu} (must match length and be non-zero)"
+                ));
             }
             let sum: f64 = ts.iter().map(|v| f64::from(*v)).sum();
             if !sum.is_finite() || sum <= 0.0 {
-                return None;
+                return Err("tensor_split sum must be finite and > 0".into());
             }
             ts.iter().map(|v| f64::from(*v) / sum).collect()
         }
@@ -445,13 +510,17 @@ pub fn estimate_kv_mib_per_gpu(
         }
         v
     };
+    // Match llama.cpp layer-split assignment over `total_layers + 1` (trunk + nextn + output):
+    // e.g. 42 layers at 46/54 -> end=ceil(19.32)=20 (0..=19 on GPU 0 -> Qwen4 5/5, NemoChonk 4/5);
+    // 42 layers at 45/55 -> end=ceil(18.90)=19 (0..=18 on GPU 0 -> Qwen4 4/6).
+    let split_layers = total_layers + 1;
     let layer_dev = |il: usize| -> usize {
-        if split_mode == SplitMode::None || trunk_layers == 0 {
+        if split_mode == SplitMode::None || split_layers == 0 {
             return 0;
         }
-        let frac = (il as f64) / (trunk_layers as f64);
         for (idx, bound) in cum_bounds.iter().enumerate() {
-            if frac < *bound {
+            let end_layer = ((*bound * (split_layers as f64)) - 1e-9).ceil() as usize;
+            if il < end_layer {
                 return idx;
             }
         }
@@ -466,6 +535,10 @@ pub fn estimate_kv_mib_per_gpu(
             continue;
         }
         let is_mtp = il >= trunk_layers;
+        // Under external `draft-dflash2`, llama.cpp allocates 0 built-in MTP KV layers.
+        if is_mtp && is_dflash2 {
+            continue;
+        }
         let (bk, bv) = if is_mtp {
             (bpe_kd, bpe_vd)
         } else {
@@ -478,7 +551,7 @@ pub fn estimate_kv_mib_per_gpu(
                 let mut layer_mib =
                     (eff_cells * f64::from(n_hk) * (key_dim * bk + val_dim * bv)) / mib;
                 if profile.has_indexer {
-                    layer_mib += (full_cells * idx_dim * bk) / mib;
+                    layer_mib += (full_cells * f64::from(n_hk) * idx_dim * bk) / mib;
                 }
                 if let Some(slot) = kv_mib.get_mut(d) {
                     *slot += layer_mib * w;
@@ -497,12 +570,43 @@ pub fn estimate_kv_mib_per_gpu(
         let full_cells = kv_cells as f64;
         let mut layer_mib = (eff_cells * f64::from(n_hk) * (key_dim * bk + val_dim * bv)) / mib;
         if profile.has_indexer {
-            layer_mib += (full_cells * idx_dim * bk) / mib;
+            layer_mib += (full_cells * f64::from(n_hk) * idx_dim * bk) / mib;
         }
         if let Some(slot) = kv_mib.get_mut(d) {
             *slot += layer_mib;
         }
     }
 
-    Some(kv_mib.into_iter().map(round1).collect())
+    if is_dflash2 {
+        // Hardcoded Qwen4 RadixArk DFlash2 draft model KV geometry (observed across live boot
+        // logs): 5 layers, hkv=2, key/value dim=128, 2176 cells/seq (4352 cells at parallel=2),
+        // floor at f16 bytes/elem (2.0) so it is never optimistic even if draft cache is quantized.
+        let draft_dev = preset
+            .engine
+            .spec_draft_device
+            .as_deref()
+            .and_then(parse_sycl_device_index)
+            .filter(|&d| d < n_gpu)
+            .unwrap_or_else(|| {
+                if split_mode == SplitMode::None {
+                    0
+                } else {
+                    n_gpu.saturating_sub(1)
+                }
+            });
+        let draft_cells = DFLASH2_DRAFT_CELLS_PER_SEQ.saturating_mul(parallel) as f64;
+        let d_bpe_k = bpe_kd.max(2.0);
+        let d_bpe_v = bpe_vd.max(2.0);
+        let draft_mib = (DFLASH2_DRAFT_LAYERS
+            * draft_cells
+            * DFLASH2_DRAFT_HEAD_COUNT_KV
+            * (DFLASH2_DRAFT_HEAD_DIM * d_bpe_k + DFLASH2_DRAFT_HEAD_DIM * d_bpe_v))
+            / mib;
+        if let Some(slot) = kv_mib.get_mut(draft_dev) {
+            *slot += draft_mib;
+        }
+    }
+
+    // Round UP to 2 decimals so rounding never drops the estimate below exact/measured bytes.
+    Ok(kv_mib.into_iter().map(round2_ceil).collect())
 }

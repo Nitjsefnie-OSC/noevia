@@ -3,23 +3,27 @@
 //! backup + validation + rollback) the derived `models.ini` section and Hermes config values.
 //!
 //! Exit codes:
-//! - 0: OK (registry valid, or active preset matched and all safety checks passed)
-//! - 1: I/O error
+//! - 0: OK (registry valid, `check-hermes` positively verified, or active preset matched and all safety checks passed)
+//! - 1: mismatch (`check-hermes`) or I/O error (`inspect --apply`)
 //! - 2: refused (usage error, invalid registry, unknown model, pending qualification,
-//!   structural mismatch, unvalidated tiered KV, or VRAM floor violation)
+//!   structural mismatch, unvalidated tiered KV, VRAM floor violation, or `check-hermes`
+//!   unsafe/unparseable/unreadable/invalid-UTF-8 input)
 
 #![forbid(unsafe_code)]
 
 use model_presets_cli::gguf_header::read_gguf_profile;
-use model_presets_cli::registry::{load_registry, match_preset, MatchOutcome};
+use model_presets_cli::registry::{
+    load_registry, match_preset_with_options, MatchOutcome, PresetStatus,
+};
 use model_presets_cli::render::{
-    apply_files_with_backup_pinned, derive_hermes_values, format_threshold, read_regular_file_utf8,
-    render_models_ini_section, simple_diff, update_hermes_yaml, update_models_ini,
-    validate_hermes_yaml, validate_models_ini, ApplyItem, FileIdentity, ReadTargetError,
+    apply_files_with_backup_pinned, compare_hermes_config, derive_hermes_values, format_threshold,
+    read_regular_file_utf8, render_models_ini_section, simple_diff, update_hermes_yaml,
+    update_models_ini, validate_hermes_yaml, validate_models_ini, ApplyItem, FileIdentity,
+    ReadTargetError,
 };
 use model_presets_cli::vram::{
-    check_vram_headroom, estimate_kv_mib_per_gpu, is_valid_peak_vram_mib, scale_measured_peaks,
-    MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_PEAK_VRAM_MIB, MIN_VRAM_HEADROOM_MIB,
+    check_vram_headroom, estimate_kv_mib_per_gpu_checked, is_valid_peak_vram_mib,
+    scale_measured_peaks, MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_PEAK_VRAM_MIB, MIN_VRAM_HEADROOM_MIB,
 };
 use serde::Serialize;
 use std::io::Write;
@@ -29,7 +33,10 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage:
   model-presets check --registry <path> [--json]
+  model-presets check-hermes --registry <path> --hermes-config <path> [--model <id_or_alias>]
+      [--allow-superseded] [--json]
   model-presets inspect --registry <path> --gguf <path> [--name <alias>]
+      [--allow-superseded]
       [--startup-free-mib a,b] [--physical-ceiling-mib a,b] [--min-headroom-mib N]
       [--peak-vram-mib a,b] [--models-ini <path>] [--hermes-config <path>]
       [--apply] [--json]";
@@ -42,11 +49,15 @@ struct InspectReport {
     preset_id: Option<String>,
     validated_image: Option<String>,
     evidence_ref: Option<String>,
+    superseded_override: bool,
     profile: model_presets_cli::gguf_header::GgufProfile,
     vram_verdict: Option<model_presets_cli::vram::VramVerdict>,
+    saturated_free_drm_mib: Option<Vec<f64>>,
     estimated_kv_mib: Option<Vec<f64>>,
     hermes: Option<model_presets_cli::render::HermesValues>,
+    nv_lane_slot_map: Option<String>,
     models_ini_section: Option<String>,
+    warnings: Vec<String>,
     applied: bool,
     backups: Vec<String>,
 }
@@ -129,6 +140,7 @@ fn main() -> ExitCode {
 
     match cmd {
         "check" => run_check(args.get(1..).unwrap_or(&[])),
+        "check-hermes" => run_check_hermes(args.get(1..).unwrap_or(&[])),
         "inspect" => run_inspect(args.get(1..).unwrap_or(&[])),
         "-h" | "--help" => {
             let _ = writeln!(std::io::stdout().lock(), "{USAGE}");
@@ -196,6 +208,99 @@ fn run_check(args: &[String]) -> ExitCode {
     }
 }
 
+fn run_check_hermes(args: &[String]) -> ExitCode {
+    let emit_json = has_json_flag(args);
+    let mut registry: Option<PathBuf> = None;
+    let mut hermes_path: Option<PathBuf> = None;
+    let mut model_hint: Option<String> = None;
+    let mut allow_superseded = false;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args.get(i).map(String::as_str).unwrap_or("");
+        match flag {
+            "--registry" => {
+                match take_val(args, &mut i, flag)
+                    .and_then(|v| set_once(&mut registry, PathBuf::from(v), flag))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
+            "--hermes-config" => {
+                match take_val(args, &mut i, flag)
+                    .and_then(|v| set_once(&mut hermes_path, PathBuf::from(v), flag))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
+            "--model" => {
+                match take_val(args, &mut i, flag).and_then(|v| set_once(&mut model_hint, v, flag))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
+            "--allow-superseded" => allow_superseded = true,
+            "--json" => {}
+            _ => return fail(&format!("unknown option '{flag}'\n{USAGE}"), 2, emit_json),
+        }
+        i += 1;
+    }
+
+    let (Some(reg_path), Some(h_path)) = (registry, hermes_path) else {
+        return fail("--registry and --hermes-config are required", 2, emit_json);
+    };
+    let reg = match load_registry(&reg_path) {
+        Ok(r) => r,
+        Err(e) => return fail(&e.to_string(), 2, emit_json),
+    };
+    let (yaml_text, _id) = match read_regular_file_utf8(&h_path) {
+        Ok(pair) => pair,
+        Err(ReadTargetError::Refused(msg)) | Err(ReadTargetError::Io(msg)) => {
+            return fail(&msg, 2, emit_json);
+        }
+    };
+    let report =
+        match compare_hermes_config(&yaml_text, &reg, model_hint.as_deref(), allow_superseded) {
+            Ok(r) => r,
+            Err(e) => return fail(&e, 2, emit_json),
+        };
+
+    let mut out = std::io::stdout().lock();
+    if emit_json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => {
+                let _ = writeln!(out, "{json}");
+            }
+            Err(e) => return fail(&format!("json serialize failed: {e}"), 1, false),
+        }
+    } else {
+        let status = if report.ok { "OK" } else { "MISMATCH" };
+        let _ = writeln!(
+            out,
+            "HERMES_CHECK: {status} checked_thresholds={} mismatches={} model.default={:?} model.context_length={:?}",
+            report.checked_thresholds,
+            report.mismatches.len(),
+            report.model_default,
+            report.model_context_length
+        );
+        for m in &report.mismatches {
+            let _ = writeln!(out, "MISMATCH: [{}] {}", m.kind, m.message);
+        }
+        for w in &report.warnings {
+            let _ = writeln!(out, "WARNING: {w}");
+        }
+    }
+    let _ = out.flush();
+    if report.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
 fn run_inspect(args: &[String]) -> ExitCode {
     let emit_json = has_json_flag(args);
     let mut registry: Option<PathBuf> = None;
@@ -207,6 +312,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
     let mut min_headroom: Option<f64> = None;
     let mut models_ini_path: Option<PathBuf> = None;
     let mut hermes_path: Option<PathBuf> = None;
+    let mut allow_superseded = false;
     let mut do_apply = false;
 
     let mut i = 0;
@@ -301,6 +407,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
                     Err(e) => return fail(&e, 2, emit_json),
                 }
             }
+            "--allow-superseded" => allow_superseded = true,
             "--apply" => do_apply = true,
             "--json" => {}
             _ => return fail(&format!("unknown option '{flag}'\n{USAGE}"), 2, emit_json),
@@ -322,8 +429,35 @@ fn run_inspect(args: &[String]) -> ExitCode {
     };
 
     let effective_hint = name_hint.or_else(|| model_stem(&model_path));
-    let preset = match match_preset(&reg, &profile, effective_hint.as_deref()) {
+    let preset = match match_preset_with_options(
+        &reg,
+        &profile,
+        effective_hint.as_deref(),
+        allow_superseded,
+    ) {
         MatchOutcome::Matched(p) => p,
+        MatchOutcome::Superseded { preset, reason } => {
+            let report = InspectReport {
+                ok: false,
+                status: "superseded".into(),
+                reason: Some(reason),
+                preset_id: Some(preset.id.clone()),
+                validated_image: Some(preset.provenance.validated_image.clone()),
+                evidence_ref: Some(preset.provenance.evidence_ref.clone()),
+                superseded_override: false,
+                profile,
+                vram_verdict: None,
+                saturated_free_drm_mib: None,
+                estimated_kv_mib: None,
+                hermes: None,
+                nv_lane_slot_map: None,
+                models_ini_section: None,
+                warnings: Vec::new(),
+                applied: false,
+                backups: Vec::new(),
+            };
+            return emit_report(&report, emit_json, None, 2);
+        }
         MatchOutcome::UnknownModel { reason } => {
             let report = InspectReport {
                 ok: false,
@@ -332,11 +466,15 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 preset_id: None,
                 validated_image: None,
                 evidence_ref: None,
+                superseded_override: false,
                 profile,
                 vram_verdict: None,
+                saturated_free_drm_mib: None,
                 estimated_kv_mib: None,
                 hermes: None,
+                nv_lane_slot_map: None,
                 models_ini_section: None,
+                warnings: Vec::new(),
                 applied: false,
                 backups: Vec::new(),
             };
@@ -350,11 +488,15 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 preset_id: Some(preset.id.clone()),
                 validated_image: Some(preset.provenance.validated_image.clone()),
                 evidence_ref: Some(preset.provenance.evidence_ref.clone()),
+                superseded_override: false,
                 profile,
                 vram_verdict: None,
+                saturated_free_drm_mib: None,
                 estimated_kv_mib: None,
                 hermes: None,
+                nv_lane_slot_map: None,
                 models_ini_section: None,
+                warnings: Vec::new(),
                 applied: false,
                 backups: Vec::new(),
             };
@@ -374,17 +516,35 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 preset_id: Some(preset_id),
                 validated_image: None,
                 evidence_ref: None,
+                superseded_override: false,
                 profile,
                 vram_verdict: None,
+                saturated_free_drm_mib: None,
                 estimated_kv_mib: None,
                 hermes: None,
+                nv_lane_slot_map: None,
                 models_ini_section: None,
+                warnings: Vec::new(),
                 applied: false,
                 backups: Vec::new(),
             };
             return emit_report(&report, emit_json, None, 2);
         }
     };
+
+    let superseded_override = preset.status == PresetStatus::Superseded;
+    let mut warnings = Vec::new();
+    if superseded_override {
+        let by = preset
+            .superseded_by
+            .as_deref()
+            .map(|s| format!(" (superseded by '{s}')"))
+            .unwrap_or_default();
+        warnings.push(format!(
+            "superseded preset '{}' proposed explicitly via --allow-superseded{by}",
+            preset.id
+        ));
+    }
 
     let section = match render_models_ini_section(preset, &reg.capabilities) {
         Ok(s) => s,
@@ -396,11 +556,15 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 preset_id: Some(preset.id.clone()),
                 validated_image: Some(preset.provenance.validated_image.clone()),
                 evidence_ref: Some(preset.provenance.evidence_ref.clone()),
+                superseded_override,
                 profile,
                 vram_verdict: None,
+                saturated_free_drm_mib: None,
                 estimated_kv_mib: None,
                 hermes: None,
+                nv_lane_slot_map: None,
                 models_ini_section: None,
+                warnings,
                 applied: false,
                 backups: Vec::new(),
             };
@@ -441,9 +605,176 @@ fn run_inspect(args: &[String]) -> ExitCode {
             (&[], false, preset.engine.ubatch_size)
         };
 
-    let verdict = check_vram_headroom(peaks, is_observed, ubatch_for_check, sf_ref, ceiling, floor);
-    let est_kv = estimate_kv_mib_per_gpu(&profile, preset, &reg.capabilities, ceiling.len().max(1));
+    let mut verdict =
+        check_vram_headroom(peaks, is_observed, ubatch_for_check, sf_ref, ceiling, floor);
+    let sat_drm = preset
+        .measured_vram
+        .as_ref()
+        .and_then(|mv| mv.saturated_free_drm_mib.clone());
+    let is_gpu_count_mismatch = verdict
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with("VRAM_GPU_COUNT_MISMATCH"));
+    // Always enforce the floor across EVERY available registry measurement (strict saturated,
+    // DRM cold, DRM saturated) even when CLI flags (--startup-free-mib / --peak-vram-mib)
+    // are supplied, and report the true overall minimum, which check produced it, and the exact
+    // floor applied to that check. Preserve VRAM_GPU_COUNT_MISMATCH state untouched when a
+    // wrong-length CLI override was supplied.
+    if let Some(mv) = &preset.measured_vram {
+        let mut effective_min: Option<(f64, String, f64)> = verdict
+            .min_free_vram_mib
+            .filter(|v| v.is_finite())
+            .map(|v| {
+                (
+                    v,
+                    verdict
+                        .min_free_source
+                        .clone()
+                        .unwrap_or_else(|| "startup_free_minus_peak".to_owned()),
+                    floor,
+                )
+            });
+        // Use unrounded minimum from startup_free_minus_peak when available for exact comparison.
+        if let (Some(sf_vals), Some(pk_vals)) = (sf_ref, (!peaks.is_empty()).then_some(peaks)) {
+            if sf_vals.len() == pk_vals.len() && sf_vals.len() == ceiling.len() {
+                let mut raw_min = f64::INFINITY;
+                let mut all_finite = true;
+                for ((&s, &p), &c) in sf_vals.iter().zip(pk_vals.iter()).zip(ceiling.iter()) {
+                    let lim = if s <= c { s } else { c };
+                    let free = lim - p;
+                    if !free.is_finite() {
+                        all_finite = false;
+                        break;
+                    }
+                    if free < raw_min {
+                        raw_min = free;
+                    }
+                }
+                if all_finite && raw_min.is_finite() {
+                    effective_min = Some((raw_min, "startup_free_minus_peak".to_owned(), floor));
+                }
+            }
+        }
+        let mut saw_invalid_extra = false;
+        let mut extra_failed = false;
+        let extra_checks: [(&str, Option<&[f64]>); 3] = [
+            (
+                "preflight_sat_free_mib",
+                mv.preflight_sat_free_mib.as_deref(),
+            ),
+            ("startup_free_drm_mib", mv.startup_free_drm_mib.as_deref()),
+            (
+                "saturated_free_drm_mib",
+                mv.saturated_free_drm_mib.as_deref(),
+            ),
+        ];
+        for (name, maybe_vals) in extra_checks {
+            let Some(vals) = maybe_vals else {
+                continue;
+            };
+            if vals.is_empty() || vals.len() != ceiling.len() {
+                extra_failed = true;
+                verdict.ok = false;
+                if verdict.reason.is_none() {
+                    verdict.reason = Some(format!(
+                        "VRAM_HEADROOM_VIOLATION: measured {name} length {} does not match ceiling length {}",
+                        vals.len(),
+                        ceiling.len()
+                    ));
+                }
+                continue;
+            }
+            let min_val = vals.iter().copied().reduce(|a, b| {
+                if a.is_finite() && b.is_finite() {
+                    if a <= b {
+                        a
+                    } else {
+                        b
+                    }
+                } else {
+                    f64::NAN
+                }
+            });
+            let Some(mv_min) = min_val else {
+                continue;
+            };
+            if !mv_min.is_finite() || mv_min < 0.0 {
+                saw_invalid_extra = true;
+                extra_failed = true;
+                verdict.ok = false;
+                if !is_gpu_count_mismatch {
+                    verdict.min_free_vram_mib = None;
+                    verdict.min_free_source = Some(name.to_owned());
+                    verdict.min_free_required_mib = None;
+                    verdict.reason = Some(format!(
+                        "VRAM_HEADROOM_VIOLATION: measured {name} contains invalid value (min={mv_min})"
+                    ));
+                }
+                continue;
+            }
+            // Hard safety floor (max(registry default, 1536 MiB)) is ALWAYS enforced on every
+            // recorded registry measurement even when CLI --startup-free-mib/--peak-vram-mib are
+            // passed. A caller-raised --min-headroom-mib applies to registry DRM/preflight fields
+            // when evaluating the registry run itself (no --peak-vram-mib override).
+            let hard_floor = reg.defaults.vram_floor_mib.max(MIN_VRAM_HEADROOM_MIB);
+            let extra_floor = if peak_override.is_some() {
+                hard_floor
+            } else {
+                floor
+            };
+            let replace_min = match effective_min {
+                Some((cur, _, _)) => mv_min < cur,
+                None => true,
+            };
+            if replace_min {
+                effective_min = Some((mv_min, name.to_owned(), extra_floor));
+            }
+            if mv_min < extra_floor {
+                extra_failed = true;
+                let should_override_reason = !is_gpu_count_mismatch
+                    && (verdict.reason.is_none()
+                        || effective_min.as_ref().is_some_and(|(cur, src, _)| {
+                            src == name && (mv_min - cur).abs() == 0.0
+                        }));
+                verdict.ok = false;
+                if should_override_reason {
+                    verdict.reason = Some(format!(
+                        "VRAM_HEADROOM_VIOLATION: measured {name} min {mv_min:.2} MiB < {extra_floor:.2} MiB ({:.2} GiB)",
+                        extra_floor / 1024.0
+                    ));
+                }
+            }
+        }
+        if !is_gpu_count_mismatch && !saw_invalid_extra {
+            if let Some((min_v, src, applied_floor)) = effective_min {
+                if verdict.min_free_vram_mib.is_some() || extra_failed {
+                    verdict.min_free_vram_mib = Some((min_v * 10.0).round() / 10.0);
+                    verdict.min_free_source = Some(src);
+                    verdict.min_free_required_mib = Some(applied_floor);
+                }
+            }
+        }
+    }
+
+    let est_kv = match estimate_kv_mib_per_gpu_checked(
+        &profile,
+        preset,
+        &reg.capabilities,
+        ceiling.len().max(1),
+    ) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            warnings.push(format!(
+                "KV estimator unavailable (informational only): {e}"
+            ));
+            None
+        }
+    };
     let hermes = derive_hermes_values(preset);
+    if let Some(w) = &hermes.hermes_threshold_warning {
+        warnings.push(w.clone());
+    }
+    let nv_lane_slot_map = hermes.nv_lane_slot_map.clone();
 
     if !verdict.ok {
         let report = InspectReport {
@@ -453,11 +784,15 @@ fn run_inspect(args: &[String]) -> ExitCode {
             preset_id: Some(preset.id.clone()),
             validated_image: Some(preset.provenance.validated_image.clone()),
             evidence_ref: Some(preset.provenance.evidence_ref.clone()),
+            superseded_override,
             profile,
             vram_verdict: Some(verdict),
+            saturated_free_drm_mib: sat_drm,
             estimated_kv_mib: est_kv,
             hermes: Some(hermes),
+            nv_lane_slot_map,
             models_ini_section: Some(section),
+            warnings,
             applied: false,
             backups: Vec::new(),
         };
@@ -561,11 +896,15 @@ fn run_inspect(args: &[String]) -> ExitCode {
         preset_id: Some(preset.id.clone()),
         validated_image: Some(preset.provenance.validated_image.clone()),
         evidence_ref: Some(preset.provenance.evidence_ref.clone()),
+        superseded_override,
         profile,
         vram_verdict: Some(verdict),
+        saturated_free_drm_mib: sat_drm,
         estimated_kv_mib: est_kv,
         hermes: Some(hermes),
+        nv_lane_slot_map,
         models_ini_section: Some(section),
+        warnings,
         applied,
         backups,
     };
@@ -602,14 +941,36 @@ fn emit_report(report: &InspectReport, emit_json: bool, diff: Option<&str>, code
             let _ = writeln!(out, "EVIDENCE: {ev}");
         }
         if let Some(v) = &report.vram_verdict {
+            let applied_floor = v.min_free_required_mib.unwrap_or(v.required_headroom_mib);
+            let floor_ok = v.ok && v.min_free_vram_mib.is_none_or(|m| m >= applied_floor);
+            let status_word = if floor_ok { "PASS" } else { "FAIL" };
+            let op = if floor_ok { ">=" } else { "<" };
+            let extra = if (applied_floor - v.required_headroom_mib).abs() > 1e-9 {
+                format!(
+                    "; {} floor={:.1} MiB",
+                    v.vram_basis, v.required_headroom_mib
+                )
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "VRAM: PASS basis={} free_mib={:?} (min={:?} >= {:.1} MiB)",
-                v.vram_basis, v.free_vram_mib, v.min_free_vram_mib, v.required_headroom_mib
+                "VRAM: {status_word} basis={} free_mib={:?} (min={:?} [{}] {op} {:.1} MiB{extra})",
+                v.vram_basis,
+                v.free_vram_mib,
+                v.min_free_vram_mib,
+                v.min_free_source.as_deref().unwrap_or("unknown"),
+                applied_floor,
             );
         }
+        if let Some(drm) = &report.saturated_free_drm_mib {
+            let _ = writeln!(out, "SATURATED_DRM_FREE_MIB: {drm:?}");
+        }
         if let Some(kv) = &report.estimated_kv_mib {
-            let _ = writeln!(out, "EST_KV_MIB: {kv:?}");
+            let _ = writeln!(
+                out,
+                "EST_KV_MIB: {kv:?} (informational only; measured_vram gates VRAM)"
+            );
         }
         if let Some(h) = &report.hermes {
             let _ = writeln!(
@@ -620,6 +981,15 @@ fn emit_report(report: &InspectReport, emit_json: bool, diff: Option<&str>, code
                 format_threshold(h.compression_threshold),
                 h.slot_pin
             );
+        }
+        if let Some(slot_map) = &report.nv_lane_slot_map {
+            let _ = writeln!(
+                out,
+                "NV_LANE_SLOT_MAP: {slot_map} (render-only; default-OFF)"
+            );
+        }
+        for w in &report.warnings {
+            let _ = writeln!(out, "WARNING: {w}");
         }
         if let Some(sec) = &report.models_ini_section {
             let _ = writeln!(out, "\n{sec}");
