@@ -257,7 +257,7 @@ pub fn is_never_expiring(expires_at: i64) -> bool {
 
 /// SQL (over the unaliased `device_grants` table) true for a REAL service grant: its name starts `service:` AND it
 /// holds no refresh token. A grant made by the admin routes never has a refresh token; a device-flow grant always
-/// does, so a native client that names itself `service:…` is no service grant to the 5-token limit, the listing,
+/// does, so a native client that names itself `service:…` is no service grant to the 6-token limit, the listing,
 /// the switch's revoke-all and the idle purge (it is purged and revoked like any other native sign-in).
 pub const REAL_GRANT_SQL: &str = "(substr(device_grants.client_name,1,8)='service:' AND NOT EXISTS (SELECT 1 FROM device_tokens rt WHERE rt.grant_id=device_grants.id AND rt.kind='refresh'))";
 

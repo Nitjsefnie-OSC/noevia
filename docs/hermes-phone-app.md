@@ -34,7 +34,7 @@ though Hermes would allow them for the credential Noevia adds. Your signed-in br
 access. And it opens `/app/hermes/` and nothing else in Noevia: no chat, no Diary, no settings, no
 model gateway, no n8n.
 
-It lasts 30 days. It counts toward the five service tokens an account may hold.
+It lasts 30 days. It counts toward the six service tokens an account may hold.
 
 ## Revoke
 

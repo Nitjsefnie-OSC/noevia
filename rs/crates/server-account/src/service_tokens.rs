@@ -26,7 +26,7 @@ use server_auth::{Credential, Identity, Role};
 
 pub const PATH: &str = "/api/admin/service-tokens";
 /// Most service grants one account holds.
-pub const MAX_PER_ACCOUNT: i64 = 5;
+pub const MAX_PER_ACCOUNT: i64 = 6;
 /// Longest a service token lives, and the default.
 pub const MAX_DAYS: i64 = 90;
 /// The same for a `workspace:hermes` token: shorter, because it reaches whatever Hermes may run.
@@ -301,7 +301,7 @@ fn create(
         if held >= MAX_PER_ACCOUNT {
             return Ok(Err((
                 409,
-                "at most 5 service tokens: revoke one first",
+                "at most 6 service tokens: revoke one first",
             )));
         }
         let same: i64 = r
@@ -564,8 +564,8 @@ mod tests {
         assert!(!audit_detail.contains("nvs_"));
 
         // Never-expire tokens still count toward MAX_PER_ACCOUNT (including workspace:hermes).
-        for i in 1..5 {
-            let body = if i == 4 {
+        for i in 1..6 {
+            let body = if i == 5 {
                 format!(r#"{{"label":"hermes-{i}","scopes":["workspace:hermes"],"days":"never"}}"#)
             } else {
                 format!(r#"{{"label":"tok-{i}","scopes":["chat"],"days":"never"}}"#)
@@ -580,17 +580,18 @@ mod tests {
             assert_eq!(v["expiresAt"], serde_json::Value::Null);
             assert_eq!(v["never"], serde_json::json!(true));
         }
-        let (st, _) = reply_of(handle(
+        let (st, err) = reply_of(handle(
             &f.acct,
             &req(
                 "POST",
                 PATH,
-                r#"{"label":"sixth","scopes":["chat"],"days":"never"}"#,
+                r#"{"label":"seventh","scopes":["chat"],"days":"never"}"#,
             ),
             &admin,
             far_future,
         ));
         assert_eq!(st, 409);
+        assert_eq!(err["error"], "at most 6 service tokens: revoke one first");
 
         // Revoking removes the never-expire grant and its token immediately and frees a slot.
         let (st, _) = reply_of(handle(
@@ -613,11 +614,103 @@ mod tests {
             &req(
                 "POST",
                 PATH,
-                r#"{"label":"sixth","scopes":["chat"],"days":"never"}"#,
+                r#"{"label":"seventh","scopes":["chat"],"days":"never"}"#,
             ),
             &admin,
             far_future,
         ));
         assert_eq!(st, 201);
+    }
+
+    #[test]
+    fn cap_is_per_account() {
+        let f = fx();
+        let other_id = "admin-2";
+        f.db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'QA2','admin','x',?1,1,1)",
+            [other_id],
+        )
+        .unwrap();
+        let admin1 = session_id(ADMIN_ID, Role::Admin);
+        let admin2 = session_id(other_id, Role::Admin);
+
+        for i in 1..=6 {
+            let body = format!(r#"{{"label":"a1-{i}","scopes":["chat"]}}"#);
+            let (st, v) = reply_of(handle(&f.acct, &req("POST", PATH, &body), &admin1, T0));
+            assert_eq!(st, 201, "admin1 token {i}: {v}");
+        }
+        let (st, err) = reply_of(handle(
+            &f.acct,
+            &req("POST", PATH, r#"{"label":"a1-7","scopes":["chat"]}"#),
+            &admin1,
+            T0,
+        ));
+        assert_eq!(st, 409);
+        assert_eq!(err["error"], "at most 6 service tokens: revoke one first");
+
+        for i in 1..=6 {
+            let body = format!(r#"{{"label":"a2-{i}","scopes":["chat"]}}"#);
+            let (st, v) = reply_of(handle(&f.acct, &req("POST", PATH, &body), &admin2, T0));
+            assert_eq!(st, 201, "admin2 token {i}: {v}");
+        }
+        let (st, err) = reply_of(handle(
+            &f.acct,
+            &req("POST", PATH, r#"{"label":"a2-7","scopes":["chat"]}"#),
+            &admin2,
+            T0,
+        ));
+        assert_eq!(st, 409);
+        assert_eq!(err["error"], "at most 6 service tokens: revoke one first");
+    }
+
+    #[test]
+    fn concurrent_creates_at_boundary_cannot_exceed_cap() {
+        let f = fx();
+        let admin = session_id(ADMIN_ID, Role::Admin);
+        for i in 1..=5 {
+            let body = format!(r#"{{"label":"pre-{i}","scopes":["chat"]}}"#);
+            let (st, v) = reply_of(handle(&f.acct, &req("POST", PATH, &body), &admin, T0));
+            assert_eq!(st, 201, "pre token {i}: {v}");
+        }
+
+        let waiters = 4usize;
+        let barrier = Arc::new(std::sync::Barrier::new(waiters));
+        let results: Vec<(u16, serde_json::Value)> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..waiters)
+                .map(|i| {
+                    let acct = &f.acct;
+                    let admin = &admin;
+                    let barrier = Arc::clone(&barrier);
+                    s.spawn(move || {
+                        let body = format!(r#"{{"label":"race-{i}","scopes":["chat"]}}"#);
+                        let r = req("POST", PATH, &body);
+                        barrier.wait();
+                        reply_of(handle(acct, &r, admin, T0))
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        let created = results.iter().filter(|(st, _)| *st == 201).count();
+        let refused: Vec<_> = results.iter().filter(|(st, _)| *st != 201).collect();
+        assert_eq!(created, 1, "expected exactly 1 create: {results:?}");
+        assert_eq!(refused.len(), waiters - 1, "{results:?}");
+        for (st, body) in refused {
+            assert_eq!(*st, 409, "{body}");
+            assert_eq!(body["error"], "at most 6 service tokens: revoke one first");
+        }
+        let held: i64 = f
+            .db
+            .query_row(
+                &format!(
+                    "SELECT count(*) FROM device_grants WHERE user_id=?1 AND {}",
+                    server_auth::service::REAL_GRANT_SQL
+                ),
+                [ADMIN_ID],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, MAX_PER_ACCOUNT);
     }
 }
