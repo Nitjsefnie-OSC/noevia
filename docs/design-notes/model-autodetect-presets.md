@@ -274,6 +274,12 @@ flowchart TD
 | **L3 / layered-defense survivors** (`P2A_M7`, `R2_NEW_M1`, `R2_M2`, `R3_REV_M10`) | Added direct isolated `#[cfg(test)]` unit tests inside `render.rs` for `parse_canonical_threshold_key` (`P2A_M7`), `is_non_string_yaml_scalar` (`R2_NEW_M1`), and `parse_simple_quoted_scalar` (`R2_M2`) plus `strip_gguf_ext`; documented `if mt_sections > 1` (`R3_REV_M10`) as deliberate defense-in-depth behind the `YamlFrame` duplicate-key stack check. | `render::tests::*` |
 | **L1 / L2 / L4** (tracked in `#4420`) | Cosmetic `temp = 1` vs `1.0` left unchanged (56/56 keys match numerically); `compression.model_threshold_tokens` remains syntax-only pending Hermes' patch; `compression.model_thresholds` comparison uses `<= 1e-12` tolerance. | — |
 
+### Phase 2a r5 Review Fixes (PR #4421)
+
+| Finding | Fix | Test(s) |
+|---|---|---|
+| **H1** (literal `model.provider` matching missed Hermes provider aliases, `custom:*`, and unconfigured fallback — 28 false OKs) | Removed the literal-provider suppression branch in `compare_hermes_config`: `check-hermes` now fails closed by construction, always evaluating `""` (bare keys only) plus every scope present in `compression.model_thresholds` regardless of `model.provider` (explicit, alias, `custom:*`, unknown, `"auto"`, empty, or absent). Emits an informational warning (not a verdict input) when `model.provider` is non-empty, without duplicating Hermes' provider-alias/fallback table. | `r5_h1_fail_closed_all_scopes_regardless_of_provider`, updated `r3_h1_provider_scoped_override_ranking_and_positive_whitelist`, `r4_h1_m1_m2_case_mismatch_model_override_and_auto_provider` |
+
 ## What Is NOT Automated Yet
 
 - Live edits to the serving `models.ini`, Hermes `config.yaml`, or proxy `NV_LANE_SLOT_MAP`

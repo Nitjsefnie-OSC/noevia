@@ -3599,16 +3599,27 @@ compression: # compression settings
         );
     }
 
-    // Explicit matching model.provider catches its scoped key; non-matching provider warns only.
+    // Fail-closed provider evaluation: regardless of model.provider, EVERY scope in
+    // compression.model_thresholds is evaluated (naming the offending scope in the mismatch).
     let prov_local_match = "model:\n  provider: local\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n    \"local:Qwen4-35B\": 0.90\n";
-    assert!(!compare_hermes_config(prov_local_match, &reg, None, false)?.ok);
+    let rep_local = compare_hermes_config(prov_local_match, &reg, None, false)?;
+    assert!(!rep_local.ok);
+    assert!(
+        rep_local
+            .mismatches
+            .iter()
+            .any(|m| m.kind == "threshold_override_mismatch"
+                && m.message.contains("provider='local'"))
+    );
     let prov_local_other = "model:\n  provider: local\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n    \"openai-codex:Qwen4-35B\": 0.90\n";
     let rep_other = compare_hermes_config(prov_local_other, &reg, None, false)?;
-    assert!(rep_other.ok);
-    assert!(rep_other
-        .warnings
-        .iter()
-        .any(|w| w.contains("openai-codex:Qwen4-35B")));
+    assert!(
+        !rep_other.ok,
+        "fail-closed check-hermes must reject scoped override even when model.provider differs"
+    );
+    assert!(rep_other.mismatches.iter().any(|m| {
+        m.kind == "threshold_override_mismatch" && m.message.contains("provider='openai-codex'")
+    }));
 
     // CLI rc=1 on quoted provider-scoped override.
     let prov_file = dir.path().join("local_override.yaml");
@@ -4296,26 +4307,243 @@ fn r4_h1_m1_m2_case_mismatch_model_override_and_auto_provider(
         "expected CLI rc=1 for M2 repro"
     );
 
-    // Concrete provider still scopes overrides: local catches local, warns only on openrouter.
-    let concrete_other = mk_yaml(
+    // R5 fail-closed: provider: local must NOT downgrade other-scope overrides to warnings.
+    let local_other = mk_yaml(
         "  provider: local\n",
         qwen_id,
         262144,
         "    \"openrouter:Qwen4-35B\": 0.90\n",
     );
-    let rep_concrete_other = compare_hermes_config(&concrete_other, &reg, None, false)?;
-    assert!(rep_concrete_other.ok);
-    assert!(rep_concrete_other
-        .warnings
-        .iter()
-        .any(|w| w.contains("openrouter:Qwen4-35B")));
-    let concrete_same = mk_yaml(
+    let rep_local_other = compare_hermes_config(&local_other, &reg, None, false)?;
+    assert!(!rep_local_other.ok);
+    assert!(rep_local_other.mismatches.iter().any(|m| {
+        m.kind == "threshold_override_mismatch" && m.message.contains("provider='openrouter'")
+    }));
+    let local_same = mk_yaml(
         "  provider: local\n",
         qwen_id,
         262144,
         "    \"local:Qwen4-35B\": 0.90\n",
     );
-    assert!(!compare_hermes_config(&concrete_same, &reg, None, false)?.ok);
+    assert!(!compare_hermes_config(&local_same, &reg, None, false)?.ok);
+
+    Ok(())
+}
+
+#[test]
+fn r5_h1_fail_closed_all_scopes_regardless_of_provider() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("r5-h1-fail-closed")?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let reg = load_registry(&reg_path).map_err(|e| e.to_string())?;
+    let qwen_id = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8";
+
+    let mk_yaml = |provider_line: &str, default: &str, ctx: u64, extra_thr: &str| {
+        format!(
+            "model:\n{provider_line}  default: {default}\n  context_length: {ctx}\ncompression:\n  threshold: 0.90\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n{extra_thr}"
+        )
+    };
+
+    // Every Hermes alias class, custom:*, fallback/unknown, auto, empty, and absent provider
+    // MUST evaluate bare plus EVERY scope present in compression.model_thresholds (fail closed).
+    let providers = [
+        "",
+        "  provider: \"\"\n",
+        "  provider: ''\n",
+        "  provider: auto\n",
+        "  provider: AUTO\n",
+        "  provider: local\n",
+        "  provider: LOCAL\n",
+        "  provider: ollama\n",
+        "  provider: vllm\n",
+        "  provider: llamacpp\n",
+        "  provider: llama.cpp\n",
+        "  provider: llama-cpp\n",
+        "  provider: openai\n",
+        "  provider: custom\n",
+        "  provider: custom:my-local\n",
+        "  provider: custom:alt\n",
+        "  provider: or\n",
+        "  provider: open-router\n",
+        "  provider: openrouter\n",
+        "  provider: claude\n",
+        "  provider: claude-code\n",
+        "  provider: anthropic\n",
+        "  provider: google\n",
+        "  provider: aws\n",
+        "  provider: glm\n",
+        "  provider: kimi\n",
+        "  provider: none\n",
+        "  provider: default\n",
+        "  provider: unset\n",
+        "  provider: unknown-vendor\n",
+    ];
+    let scopes = ["local", "custom", "openrouter", "anthropic"];
+    for prov_line in providers {
+        for scope in scopes {
+            let extra = format!("    \"{scope}:Qwen4-35B\": 0.90\n");
+            let doc = mk_yaml(prov_line, qwen_id, 262144, &extra);
+            let rep = compare_hermes_config(&doc, &reg, None, false)?;
+            assert!(
+                !rep.ok
+                    && rep.mismatches.iter().any(|m| {
+                        m.kind == "threshold_override_mismatch"
+                            && m.message.contains(&format!("provider='{scope}'"))
+                    }),
+                "expected rc=1 naming provider='{scope}' for provider_line={prov_line:?}, got: {:?}",
+                rep.mismatches
+            );
+        }
+
+        // Unrelated scoped keys (do not match any active preset) keep rc=0.
+        let unrelated = "    \"local:SomeOtherModel\": 0.90\n    \"custom:Other-7B\": 0.12\n    \"openrouter:DeepSeek-V3\": 0.80\n    \"anthropic:claude-sonnet\": 0.70\n";
+        let doc_ok = mk_yaml(prov_line, qwen_id, 262144, unrelated);
+        let rep_ok = compare_hermes_config(&doc_ok, &reg, None, false)?;
+        assert!(
+            rep_ok.ok,
+            "expected rc=0 for unrelated scoped keys with provider_line={prov_line:?}, got: {:?}",
+            rep_ok.mismatches
+        );
+
+        // Case-mismatched scoped key that does not substring-match active presets keeps rc=0.
+        let non_matching_case =
+            "    \"local:qwen4-35b\": 0.90\n    \"openrouter:nemochonk\": 0.20\n";
+        let doc_case = mk_yaml(prov_line, qwen_id, 262144, non_matching_case);
+        let rep_case = compare_hermes_config(&doc_case, &reg, None, false)?;
+        assert!(
+            rep_case.ok,
+            "expected rc=0 for non-matching case scoped keys with provider_line={prov_line:?}, got: {:?}",
+            rep_case.mismatches
+        );
+
+        // Shorter scoped keys that lose in length ranking to the bare registry key keep rc=0.
+        let shorter = "    \"local:Qwen4\": 0.90\n    \"openrouter:Nemo\": 0.20\n    \"custom:Flash\": 0.10\n";
+        let doc_short = mk_yaml(prov_line, qwen_id, 262144, shorter);
+        let rep_short = compare_hermes_config(&doc_short, &reg, None, false)?;
+        assert!(
+            rep_short.ok,
+            "expected rc=0 for losing shorter scoped keys with provider_line={prov_line:?}, got: {:?}",
+            rep_short.mismatches
+        );
+    }
+
+    // Same-value scoped tie, longer scoped override, same-length bare tie, longer bare override,
+    // and scoped overrides targeting other active presets all fail rc=1.
+    let winning_overrides = [
+        ("same_val_scoped_tie", "    \"local:Qwen4-35B\": 0.50\n"),
+        ("upper_scope_tie", "    \"OPENROUTER:Qwen4-35B\": 0.90\n"),
+        (
+            "longer_scoped_same_val",
+            "    \"custom:Qwen4-35B-A3B\": 0.50\n",
+        ),
+        ("bare_len9_tie", "    \"4-35B-A3B\": 0.90\n"),
+        ("bare_longer", "    \"Qwen4-35B-A3B\": 0.90\n"),
+        ("other_active_nemo", "    \"local:NemoChonk\": 0.90\n"),
+        ("other_active_flash", "    \"anthropic:Flash-Next\": 0.90\n"),
+    ];
+    for (tag, extra) in winning_overrides {
+        let doc = mk_yaml("  provider: unknown-vendor\n", qwen_id, 262144, extra);
+        let rep = compare_hermes_config(&doc, &reg, None, false)?;
+        assert!(
+            !rep.ok
+                && rep
+                    .mismatches
+                    .iter()
+                    .any(|m| m.kind == "threshold_override_mismatch"),
+            "expected threshold_override_mismatch for '{tag}', got: {:?}",
+            rep.mismatches
+        );
+    }
+
+    // CLI rc=1 verification for representative alias classes (including custom:my-local repro).
+    let cli_cases = [
+        (
+            "custom-my-local",
+            "  provider: custom:my-local\n",
+            "    \"custom:Qwen4-35B\": 0.90\n",
+            "provider='custom'",
+        ),
+        (
+            "or-openrouter",
+            "  provider: or\n",
+            "    \"openrouter:Qwen4-35B\": 0.90\n",
+            "provider='openrouter'",
+        ),
+        (
+            "claude-anthropic",
+            "  provider: claude\n",
+            "    \"anthropic:Qwen4-35B\": 0.90\n",
+            "provider='anthropic'",
+        ),
+        (
+            "local-openrouter",
+            "  provider: local\n",
+            "    \"openrouter:Qwen4-35B\": 0.90\n",
+            "provider='openrouter'",
+        ),
+        (
+            "none-local",
+            "  provider: none\n",
+            "    \"local:Qwen4-35B\": 0.90\n",
+            "provider='local'",
+        ),
+    ];
+    for (tag, prov_line, extra, expected_scope) in cli_cases {
+        let p = dir.path().join(format!("{tag}.yaml"));
+        std::fs::write(&p, mk_yaml(prov_line, qwen_id, 262144, extra))?;
+        let out = Command::new(bin)
+            .args([
+                "check-hermes",
+                "--registry",
+                path_str(&reg_path)?,
+                "--hermes-config",
+                path_str(&p)?,
+            ])
+            .output()?;
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected CLI rc=1 for {tag}, got {:?}",
+            out.status.code()
+        );
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            combined.contains(expected_scope),
+            "expected CLI output for {tag} to mention {expected_scope}, got: {combined}"
+        );
+    }
+
+    // CLI rc=0 verification with unrelated scoped keys and explicit provider alias.
+    let ok_path = dir.path().join("alias-unrelated-ok.yaml");
+    std::fs::write(
+        &ok_path,
+        mk_yaml(
+            "  provider: custom:my-local\n",
+            qwen_id,
+            262144,
+            "    \"openrouter:OtherModel\": 0.90\n",
+        ),
+    )?;
+    let out_ok = Command::new(bin)
+        .args([
+            "check-hermes",
+            "--registry",
+            path_str(&reg_path)?,
+            "--hermes-config",
+            path_str(&ok_path)?,
+        ])
+        .output()?;
+    assert_eq!(
+        out_ok.status.code(),
+        Some(0),
+        "expected CLI rc=0 for unrelated scoped key, got {:?}: {}",
+        out_ok.status.code(),
+        String::from_utf8_lossy(&out_ok.stderr)
+    );
 
     Ok(())
 }

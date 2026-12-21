@@ -606,10 +606,12 @@ struct YamlFrame {
 ///   (without `--allow-superseded`) emits `superseded_model`, and if `model.default` resolves
 ///   to a different preset (or non-matching unknown name) than `--model` emits
 ///   `model_default_mismatch` (`rc=1`, not `rc=2`, because the YAML is valid and readable).
-/// - **`model.provider: auto`:** matches Hermes (`hermes_cli/runtime_provider.py`,
-///   `hermes_cli/main.py`), where `"auto"` is the unresolved sentinel rather than a concrete
-///   provider slug — treated identically to absent/empty so `""` and every scope in
-///   `compression.model_thresholds` are evaluated.
+/// - **Fail-closed provider-scope evaluation:** regardless of `model.provider` (explicit,
+///   alias, `custom:*`, unknown, `"auto"`, empty, or absent), always evaluates `""` (bare keys
+///   only) plus every scope appearing in `compression.model_thresholds`. This avoids
+///   re-implementing Hermes' provider-alias / plugin / runtime-fallback ladder and is a strict
+///   superset of Hermes' real evaluation: it can only add mismatches, never produce a false OK.
+///   When `model.provider` is non-empty, emits an informational warning (not a verdict input).
 ///
 /// Never writes any file.
 pub fn compare_hermes_config(
@@ -1274,36 +1276,22 @@ pub fn compare_hermes_config(
         }
     }
 
-    // Build candidate providers for Hermes `_model_threshold_key_rank`:
-    // - When `model.provider` is explicitly configured to a concrete provider (non-empty and not
-    //   `"auto"`), evaluate that exact provider (and warn about scoped keys targeting other
-    //   providers).
-    // - When `model.provider` is absent, empty, or `"auto"` (Hermes' unresolved sentinel in
-    //   `hermes_cli/runtime_provider.py` and `hermes_cli/main.py`), runtime routing or
-    //   `HERMES_INFERENCE_PROVIDER` may supply any provider, so evaluate `""` plus every scope
-    //   appearing in `model_thresholds`.
+    // Fail closed by construction (without duplicating Hermes' provider-alias / custom:* /
+    // runtime-fallback ladder): ALWAYS evaluate `""` (bare keys only, matching any runtime
+    // provider with no scoped key) plus every scope appearing in `compression.model_thresholds`,
+    // regardless of `model.provider` (explicit, alias, unknown, `"auto"`, empty, or absent).
+    // This partitions all possible runtime providers, so it can only add mismatches, never a
+    // false OK.
+    if let Some(p) = found_provider.as_deref().filter(|p| !p.is_empty()) {
+        warnings.push(format!(
+            "model.provider is '{p}'; evaluating bare and all scoped keys in compression.model_thresholds (fail-closed — Hermes may resolve provider aliases, custom:*, or fallbacks at runtime)"
+        ));
+    }
     let mut candidate_providers: BTreeSet<String> = BTreeSet::new();
-    match found_provider.as_deref() {
-        Some(p) if !p.is_empty() && p != "auto" => {
-            candidate_providers.insert(p.to_owned());
-            for k in found_thresholds.keys() {
-                if let Some((scope, _)) = k.split_once(':') {
-                    let s_norm = scope.trim().to_ascii_lowercase();
-                    if s_norm != p {
-                        warnings.push(format!(
-                            "scoped threshold key '{k}' targets provider '{s_norm}' (active model.provider is '{p}'); ignored unless runtime provider changes"
-                        ));
-                    }
-                }
-            }
-        }
-        _ => {
-            candidate_providers.insert(String::new());
-            for k in found_thresholds.keys() {
-                if let Some((scope, _)) = k.split_once(':') {
-                    candidate_providers.insert(scope.trim().to_ascii_lowercase());
-                }
-            }
+    candidate_providers.insert(String::new());
+    for k in found_thresholds.keys() {
+        if let Some((scope, _)) = k.split_once(':') {
+            candidate_providers.insert(scope.trim().to_ascii_lowercase());
         }
     }
 
