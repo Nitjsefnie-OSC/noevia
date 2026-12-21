@@ -130,39 +130,56 @@ fn nonce() -> Result<String> {
 }
 // Capture to private files rather than pipes: a verbose or stalled child cannot
 // block the parent, and both output size and elapsed time are bounded.
-fn capture(program: &str, args: &[&str], deadline: Duration) -> Result<(Option<i32>, String)> {
+fn read_bounded(path: &std::path::Path) -> Result<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(65_537).read_to_end(&mut bytes)?;
+    require(bytes.len() <= 65_536, "command output cap")?;
+    Ok(String::from_utf8(bytes)?)
+}
+fn capture_split(
+    program: &str,
+    args: &[&str],
+    deadline: Duration,
+) -> Result<(Option<i32>, String, String)> {
     let dir = std::env::temp_dir().join(format!("sections-command-{}", nonce()?));
     fs::create_dir(&dir)?;
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     let result = (|| {
-        let output = dir.join("output");
-        let file = fs::File::create(&output)?;
+        let stdout_path = dir.join("stdout");
+        let stderr_path = dir.join("stderr");
+        let stdout_file = fs::File::create(&stdout_path)?;
+        let stderr_file = fs::File::create(&stderr_path)?;
         let mut child = OwnedProcess(
             Command::new(program)
                 .args(args)
                 .stdin(Stdio::null())
-                .stdout(file.try_clone()?)
-                .stderr(file)
+                .stdout(stdout_file)
+                .stderr(stderr_file)
                 .spawn()?,
         );
         let until = Instant::now() + deadline;
         loop {
-            require(fs::metadata(&output)?.len() <= 65_536, "command output cap")?;
+            let total = fs::metadata(&stdout_path)?
+                .len()
+                .saturating_add(fs::metadata(&stderr_path)?.len());
+            require(total <= 65_536, "command output cap")?;
             require(Instant::now() < until, "command deadline")?;
             if let Some(status) = child.0.try_wait()? {
-                let mut bytes = Vec::new();
-                fs::File::open(&output)?
-                    .take(65_537)
-                    .read_to_end(&mut bytes)?;
-                require(bytes.len() <= 65_536, "command output cap")?;
-                return Ok((status.code(), String::from_utf8(bytes)?));
+                let stdout = read_bounded(&stdout_path)?;
+                let stderr = read_bounded(&stderr_path)?;
+                require(stdout.len() + stderr.len() <= 65_536, "command output cap")?;
+                return Ok((status.code(), stdout, stderr));
             }
             thread::sleep(Duration::from_millis(20));
         }
     })();
     let _ = fs::remove_dir_all(dir);
     result
+}
+fn capture(program: &str, args: &[&str], deadline: Duration) -> Result<(Option<i32>, String)> {
+    let (status, stdout, stderr) = capture_split(program, args, deadline)?;
+    Ok((status, format!("{stdout}{stderr}")))
 }
 struct Container {
     id: String,
@@ -178,9 +195,9 @@ impl Container {
         let label = format!("{OWNER_LABEL}={token}");
         let mut create = vec!["create", "--label", &label];
         create.extend_from_slice(args);
-        let (status, output) = capture(program, &create, deadline)?;
+        let (status, stdout, _stderr) = capture_split(program, &create, deadline)?;
         require(status == Some(0), "owned container acquisition failed")?;
-        let id = output.trim();
+        let id = stdout.trim();
         require(
             id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "immutable container ID",
@@ -195,12 +212,12 @@ impl Container {
     }
     fn verified(&self) -> Result<bool> {
         let format = format!("{{{{.Id}}}} {{{{index .Config.Labels \"{OWNER_LABEL}\"}}}}");
-        let (status, output) = capture(
+        let (status, stdout, _stderr) = capture_split(
             &self.program,
             &["inspect", "--format", &format, &self.id],
             Duration::from_secs(30),
         )?;
-        Ok(status == Some(0) && output.trim() == format!("{} {}", self.id, self.token))
+        Ok(status == Some(0) && stdout.trim() == format!("{} {}", self.id, self.token))
     }
 }
 impl Drop for Container {
@@ -807,7 +824,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sections-controls-{}", nonce().unwrap()));
         fs::create_dir(&dir).unwrap();
         let source = dir.join("fake.rs");
-        fs::write(&source, r#"
+        fs::write(
+            &source,
+            r#"
 use std::{env,fs,io::Write};
 fn main() {
  let args:Vec<String>=env::args().skip(1).collect();
@@ -831,7 +850,9 @@ fn main() {
   _ => std::process::exit(127)
  }
 }
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         let program = dir.join("fake-docker");
         assert!(Command::new("rustc")
             .arg(&source)
@@ -962,5 +983,97 @@ fn main() {
             .to_string()
             .contains("HTTP response cap"));
         peer.join().unwrap();
+    }
+    #[test]
+    fn acquire_separates_stderr_warning_from_stdout_container_id() {
+        let dir = std::env::temp_dir().join(format!("sections-stderr-{}", nonce().unwrap()));
+        fs::create_dir(&dir).unwrap();
+        let source = dir.join("fake.rs");
+        fs::write(
+            &source,
+            r#"
+use std::fs;
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+    let id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let mode = fs::read_to_string(dir.join("mode")).unwrap();
+    match args[1].as_str() {
+        "create" => {
+            let label = args[3].split_once("=").unwrap().1.to_owned();
+            fs::write(dir.join("label"), label).unwrap();
+            match mode.trim() {
+                "warn-stderr" => {
+                    eprintln!("WARNING: Your kernel does not support swap limit capabilities.");
+                    println!("{id}");
+                }
+                "bad-stdout" => {
+                    eprintln!("WARNING: Your kernel does not support swap limit capabilities.");
+                    println!("not-a-hex-id");
+                }
+                "overflow-stderr" => {
+                    eprintln!("{}", "x".repeat(70_000));
+                    println!("{id}");
+                }
+                _ => std::process::exit(2),
+            }
+        }
+        "inspect" => {
+            let label = fs::read_to_string(dir.join("label")).unwrap();
+            println!("{id} {label}");
+        }
+        "rm" => {
+            fs::write(dir.join("removed"), &args[3]).unwrap();
+        }
+        _ => std::process::exit(127),
+    }
+}
+"#,
+        )
+        .unwrap();
+        let program = dir.join("fake-docker");
+        assert!(Command::new("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&program)
+            .status()
+            .unwrap()
+            .success());
+
+        // Benign stderr warning + valid 64-hex stdout ID succeeds and cleans up.
+        fs::write(dir.join("mode"), "warn-stderr").unwrap();
+        let owned = Container::acquire_with(
+            program.to_str().unwrap(),
+            &["--memory", "128m", "synthetic"],
+            Duration::from_secs(5),
+        )
+        .expect("valid stdout id with stderr warning should succeed");
+        let id = owned.id.clone();
+        drop(owned);
+        assert_eq!(fs::read_to_string(dir.join("removed")).unwrap(), id);
+
+        // Non-hex stdout is still rejected.
+        fs::write(dir.join("mode"), "bad-stdout").unwrap();
+        let err = Container::acquire_with(
+            program.to_str().unwrap(),
+            &["--memory", "128m", "synthetic"],
+            Duration::from_secs(5),
+        )
+        .err()
+        .expect("bad stdout id must fail");
+        assert!(err.to_string().contains("immutable container ID"));
+
+        // Oversized stderr still hits the output cap.
+        fs::write(dir.join("mode"), "overflow-stderr").unwrap();
+        let err = Container::acquire_with(
+            program.to_str().unwrap(),
+            &["--memory", "128m", "synthetic"],
+            Duration::from_secs(5),
+        )
+        .err()
+        .expect("oversized stderr must hit cap");
+        assert!(err.to_string().contains("command output cap"));
+
+        fs::remove_dir_all(dir).unwrap();
     }
 }
