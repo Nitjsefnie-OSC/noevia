@@ -59,6 +59,7 @@
 
 mod agent_status;
 pub mod env;
+pub(crate) mod eof_watch;
 mod forward;
 pub mod identity;
 mod leases;
@@ -210,6 +211,9 @@ pub struct GateConfig {
     /// Opt-in fail-closed `X-Noevia-No-Persist: 1` emission upstream
     /// (`INFERENCE_GATE_EMIT_NO_PERSIST`, default `false`).
     pub emit_no_persist: bool,
+    /// Opt-in peer EOF/RST watcher poll interval in milliseconds (`INFERENCE_GATE_EOF_WATCH_MS`,
+    /// default `0` = disabled; enabled range `50..=500`).
+    pub eof_watch_ms: u64,
     /// Slots per model and the starvation limit (`INFERENCE_GATE_SLOTS`,
     /// `INFERENCE_GATE_MAX_BACKGROUND_WAIT_S`).
     pub policy: QueuePolicy,
@@ -277,6 +281,7 @@ impl GateConfig {
             lane_slot_map: prefill_policy::LaneSlotMap::default_map(),
             log_cache_stats: false,
             emit_no_persist: false,
+            eof_watch_ms: 0,
             policy: QueuePolicy::default(),
             log_sink: None,
         }
@@ -1537,6 +1542,8 @@ pub(crate) struct InflightGuard {
     cache_stats: prefill_policy::CacheStats,
     phase: ClientGonePhase,
     finish: FinishKind,
+    /// Keeps the per-connection EOF/RST watcher active until this guarded request ends or drops.
+    eof_watch: Option<eof_watch::EofWatchGuard>,
 }
 
 impl InflightGuard {
@@ -1559,6 +1566,7 @@ impl InflightGuard {
             cache_stats: prefill_policy::CacheStats::default(),
             phase: ClientGonePhase::AwaitHeaders,
             finish: FinishKind::ClientGone,
+            eof_watch: None,
         }
     }
 
@@ -1643,6 +1651,12 @@ impl InflightGuard {
     }
 
     /// Upstream response headers arrived; any subsequent client drop occurs in `streaming`.
+    /// Attaches the per-connection EOF/RST watcher guard so it stays active through retries and
+    /// response streaming until this `InflightGuard` completes or drops.
+    pub(crate) fn attach_eof_watch(&mut self, guard: eof_watch::EofWatchGuard) {
+        self.eof_watch = Some(guard);
+    }
+
     pub(crate) fn mark_headers_received(&mut self) {
         self.phase = ClientGonePhase::Streaming;
     }
@@ -1956,18 +1970,53 @@ pub async fn run(
                     continue;
                 };
                 let _ = stream.set_nodelay(true);
-                let service = hyper_util::service::TowerToHyperService::new(app.clone());
-                let mut builder = hyper::server::conn::http1::Builder::new();
-                builder
-                    .timer(hyper_util::rt::TokioTimer::new())
-                    .header_read_timeout(gate.cfg.header_read_timeout);
-                let connection =
-                    builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service);
-                let watched = graceful.watch(connection);
-                tokio::spawn(async move {
-                    let _ = watched.await;
-                    drop(permit);
-                });
+                let eof_watch_ms = gate.cfg.eof_watch_ms;
+                if eof_watch_ms == 0 {
+                    let service = hyper_util::service::TowerToHyperService::new(app.clone());
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(gate.cfg.header_read_timeout);
+                    let connection =
+                        builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service);
+                    let watched = graceful.watch(connection);
+                    tokio::spawn(async move {
+                        let _ = watched.await;
+                        drop(permit);
+                    });
+                } else {
+                    let (stream, probe) = match eof_watch::split_peer_probe(stream) {
+                        Ok(pair) => pair,
+                        Err(_) => {
+                            *gate
+                                .lock()
+                                .gate_refusals
+                                .entry("eof_watch_dup_failed")
+                                .or_insert(0) += 1;
+                            continue;
+                        }
+                    };
+                    let handle = eof_watch::EofWatchHandle::new();
+                    let service = InjectEofWatch {
+                        inner: hyper_util::service::TowerToHyperService::new(app.clone()),
+                        handle: handle.clone(),
+                    };
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(gate.cfg.header_read_timeout);
+                    let connection =
+                        builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service);
+                    let watched = graceful.watch(connection);
+                    let poll_interval = Duration::from_millis(eof_watch_ms);
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            _ = watched => {}
+                            () = eof_watch::watch_peer_eof(probe, handle, poll_interval) => {}
+                        }
+                        drop(permit);
+                    });
+                }
             }
             () = &mut shutdown => break,
         }
@@ -1979,6 +2028,25 @@ pub async fn run(
     poller.abort();
     session_checker.abort();
     Ok(())
+}
+
+struct InjectEofWatch<S> {
+    inner: S,
+    handle: eof_watch::EofWatchHandle,
+}
+
+impl<S, B> hyper::service::Service<hyper::Request<B>> for InjectEofWatch<S>
+where
+    S: hyper::service::Service<hyper::Request<B>>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+
+    fn call(&self, mut req: hyper::Request<B>) -> Self::Future {
+        req.extensions_mut().insert(self.handle.clone());
+        self.inner.call(req)
+    }
 }
 
 async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
@@ -2674,6 +2742,7 @@ fn gate_start_fields(cfg: &GateConfig) -> Vec<(&'static str, serde_json::Value)>
     start_fields.push(("lane_slot_map_entries", cfg.lane_slot_map.len().into()));
     start_fields.push(("log_cache_stats", cfg.log_cache_stats.into()));
     start_fields.push(("emit_no_persist", cfg.emit_no_persist.into()));
+    start_fields.push(("eof_watch_ms", cfg.eof_watch_ms.into()));
     start_fields
 }
 
@@ -2694,6 +2763,7 @@ mod slot_lease_tests {
             ("lane_slot_map_entries", serde_json::json!(2)),
             ("log_cache_stats", serde_json::json!(false)),
             ("emit_no_persist", serde_json::json!(false)),
+            ("eof_watch_ms", serde_json::json!(0)),
         ] {
             assert_eq!(
                 fields_off.get(k),
@@ -2705,6 +2775,7 @@ mod slot_lease_tests {
         cfg.lane_slot_affinity = true;
         cfg.log_cache_stats = true;
         cfg.policy.reserve_user_slot = true;
+        cfg.eof_watch_ms = 100;
         let fields_on: std::collections::HashMap<&str, serde_json::Value> =
             gate_start_fields(&cfg).into_iter().collect();
         for (k, want) in [
@@ -2713,6 +2784,7 @@ mod slot_lease_tests {
             ("lane_slot_map_entries", serde_json::json!(2)),
             ("log_cache_stats", serde_json::json!(true)),
             ("emit_no_persist", serde_json::json!(true)),
+            ("eof_watch_ms", serde_json::json!(100)),
         ] {
             assert_eq!(
                 fields_on.get(k),
