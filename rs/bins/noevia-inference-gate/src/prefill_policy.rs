@@ -342,6 +342,96 @@ fn is_slot_selecting_key(key: &str) -> bool {
         .any(|s| key.eq_ignore_ascii_case(s))
 }
 
+/// Maximum JSON container nesting depth permitted by the slot-key sanitizer when
+/// `INFERENCE_GATE_LANE_SLOT_AFFINITY` is enabled.
+///
+/// Checked iteratively before `serde_json::from_slice::<Value>` so deep bombs (e.g. 10,000
+/// nested containers) are rejected cleanly with `400 invalid_json` in O(n) time and O(1) stack.
+/// Matches `serde_json`'s default recursion limit (128).
+pub const MAX_JSON_NESTING_DEPTH: usize = 128;
+
+/// Checks JSON container nesting depth iteratively (O(n) time, O(1) stack/heap).
+///
+/// Returns `true` iff nested `{`/`[` depth never exceeds `max_depth`. Braces and brackets
+/// inside JSON string literals are ignored (handling `\"` and `\\` escapes).
+pub fn json_nesting_within_limit(bytes: &[u8], max_depth: usize) -> bool {
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth = depth.saturating_add(1);
+                if depth > max_depth {
+                    return false;
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Error returned when fail-closed JSON sanitization cannot safely rewrite a buffered body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotSanitizeError {
+    /// Container nesting depth exceeded [`MAX_JSON_NESTING_DEPTH`].
+    DepthLimitExceeded,
+    /// Body could not be parsed as valid JSON by `serde_json`.
+    InvalidJson,
+    /// Sanitized JSON could not be serialized back to bytes.
+    SerializeFailed,
+}
+
+/// Parses a buffered JSON request body fail-closed for gate-owned slot selection.
+///
+/// Rejects (`Err`) any body whose container nesting exceeds [`MAX_JSON_NESTING_DEPTH`] or
+/// that `serde_json` cannot parse into a `Value`. Because the gate never forwards unparsed bytes
+/// when `lane_slot_affinity` is enabled, parser differentials (such as `IgnoredAny` vs `Value`
+/// recursion limits) cannot bypass slot-key stripping.
+pub fn parse_json_for_slot_sanitization(
+    bytes: &[u8],
+) -> Result<serde_json::Value, SlotSanitizeError> {
+    if !json_nesting_within_limit(bytes, MAX_JSON_NESTING_DEPTH) {
+        return Err(SlotSanitizeError::DepthLimitExceeded);
+    }
+    serde_json::from_slice::<serde_json::Value>(bytes).map_err(|_| SlotSanitizeError::InvalidJson)
+}
+
+/// Strips all slot-selecting keys from a non-empty buffered JSON body, failing closed on any
+/// depth-limit violation, parse error, or serialization error.
+///
+/// Whitespace-only (empty) bodies carry no JSON object or slot keys and pass through unchanged.
+pub fn sanitize_buffered_json_slot_keys(
+    raw_bytes: bytes::Bytes,
+) -> Result<bytes::Bytes, SlotSanitizeError> {
+    if raw_bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(raw_bytes);
+    }
+    let mut val = parse_json_for_slot_sanitization(&raw_bytes)?;
+    if strip_slot_keys_recursive(&mut val) {
+        serde_json::to_vec(&val)
+            .map(bytes::Bytes::from)
+            .map_err(|_| SlotSanitizeError::SerializeFailed)
+    } else {
+        Ok(raw_bytes)
+    }
+}
+
 /// Recursively removes every slot-selecting key from all JSON objects at any nesting depth
 /// (including objects inside arrays). Returns `true` if at least one key was removed.
 pub fn strip_slot_keys_recursive(val: &mut serde_json::Value) -> bool {
@@ -979,5 +1069,161 @@ mod tests {
         assert!(has_cache_stats_hint(br#"{"usage":{"prompt_tokens":10}}"#));
         assert!(has_cache_stats_hint(br#"{"id_slot":0}"#));
         assert!(has_cache_stats_hint(br#"{"slot_id":1}"#));
+    }
+
+    fn nested_array(inner: &str, total_depth: usize) -> String {
+        // Outer `{` is depth 1; `total_depth - 1` array levels around `inner`.
+        assert!(total_depth >= 2);
+        let k = total_depth - 1;
+        format!(
+            r#"{{"model":"m","id_slot":0,"x":{}{inner}{}}}"#,
+            "[".repeat(k),
+            "]".repeat(k)
+        )
+    }
+
+    fn nested_object(inner: &str, total_depth: usize) -> String {
+        // Outer `{` is depth 1; `total_depth - 1` nested objects around `inner`.
+        assert!(total_depth >= 2);
+        let k = total_depth - 1;
+        let mut s = String::from(r#"{"model":"m","id_slot":0,"x":"#);
+        for _ in 0..k - 1 {
+            s.push_str(r#"{"a":"#);
+        }
+        s.push_str(&format!(r#"{{"a":{inner}}}"#));
+        for _ in 0..k - 1 {
+            s.push('}');
+        }
+        s.push('}');
+        s
+    }
+
+    fn nested_mixed(inner: &str, total_depth: usize) -> String {
+        assert!(total_depth >= 2);
+        let k = total_depth - 1;
+        let mut s = String::from(r#"{"model":"m","id_slot":0,"x":"#);
+        let mut closers = Vec::with_capacity(k);
+        for i in 0..k {
+            if i % 2 == 0 {
+                s.push('[');
+                closers.push(']');
+            } else {
+                s.push_str(r#"{"a":"#);
+                closers.push('}');
+            }
+        }
+        s.push_str(inner);
+        for c in closers.into_iter().rev() {
+            s.push(c);
+        }
+        s.push('}');
+        s
+    }
+
+    #[test]
+    fn json_nesting_guard_enforces_exact_boundary_and_ignores_strings() {
+        for maker in [nested_array, nested_object, nested_mixed] {
+            let d127 = maker("1", 127);
+            let d128 = maker("1", 128);
+            let d129 = maker("1", 129);
+            let d130 = maker("1", 130);
+            let d10000 = maker("1", 10_000);
+            assert!(json_nesting_within_limit(
+                d127.as_bytes(),
+                MAX_JSON_NESTING_DEPTH
+            ));
+            assert!(json_nesting_within_limit(
+                d128.as_bytes(),
+                MAX_JSON_NESTING_DEPTH
+            ));
+            assert!(!json_nesting_within_limit(
+                d129.as_bytes(),
+                MAX_JSON_NESTING_DEPTH
+            ));
+            assert!(!json_nesting_within_limit(
+                d130.as_bytes(),
+                MAX_JSON_NESTING_DEPTH
+            ));
+            assert!(!json_nesting_within_limit(
+                d10000.as_bytes(),
+                MAX_JSON_NESTING_DEPTH
+            ));
+
+            assert!(parse_json_for_slot_sanitization(d127.as_bytes()).is_ok());
+            assert!(parse_json_for_slot_sanitization(d129.as_bytes()).is_err());
+            assert!(parse_json_for_slot_sanitization(d130.as_bytes()).is_err());
+            assert!(parse_json_for_slot_sanitization(d10000.as_bytes()).is_err());
+        }
+
+        // Braces/brackets inside JSON strings (including escaped quotes and backslashes) do not count.
+        let string_with_brackets = format!(
+            r#"{{"model":"m","text":"{}\\\"\\\\{}"}}"#,
+            "[".repeat(300),
+            "{".repeat(300)
+        );
+        assert!(json_nesting_within_limit(
+            string_with_brackets.as_bytes(),
+            MAX_JSON_NESTING_DEPTH
+        ));
+        assert!(parse_json_for_slot_sanitization(string_with_brackets.as_bytes()).is_ok());
+
+        // Truncated JSON, UTF-8 BOM, huge out-of-range numbers fail closed.
+        let bom = format!("\u{feff}{}", r#"{"model":"m","id_slot":0}"#);
+        let bad_cases: Vec<Vec<u8>> = vec![
+            br#"{"model":"m","id_slot":0"#.to_vec(),
+            bom.into_bytes(),
+            br#"{"model":"m","x":1e400}"#.to_vec(),
+        ];
+        for raw in bad_cases {
+            assert!(
+                sanitize_buffered_json_slot_keys(bytes::Bytes::from(raw.clone())).is_err(),
+                "expected fail-closed rejection for {:?}",
+                String::from_utf8_lossy(&raw)
+            );
+        }
+
+        // Huge integer larger than u64::MAX is parsed as f64 by serde_json and still stripped.
+        let huge_int = bytes::Bytes::from_static(
+            br#"{"model":"m","id_slot":99999999999999999999999999999999}"#,
+        );
+        let huge_sanitized = sanitize_buffered_json_slot_keys(huge_int).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&huge_sanitized)
+                .to_ascii_lowercase()
+                .contains("id_slot"),
+            "huge_int id_slot must be stripped"
+        );
+
+        // Whitespace-only passes through unchanged.
+        let ws = bytes::Bytes::from_static(b"  \n\t ");
+        assert_eq!(sanitize_buffered_json_slot_keys(ws.clone()).unwrap(), ws);
+
+        // Duplicates, case variants, unicode-escaped keys, floats, huge valid ints, string values.
+        let tricky = bytes::Bytes::from_static(
+            br#"{"id_slot":0,"id_slot":1,"ID_SLOT":2,"id\u005fslot":3,"\u0069d_slot":4,"slot_id":0,"Slot\u005fId":1,"n_slot":2,"N_SLOTS":3,"f":0.0,"big_u":18446744073709551615,"big_i":9223372036854775807,"msg":"keep \"id_slot\":0"}"#,
+        );
+        let sanitized = sanitize_buffered_json_slot_keys(tricky).unwrap();
+        let text = String::from_utf8(sanitized.to_vec()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let obj = parsed.as_object().unwrap();
+        for key in ["id_slot", "slot_id", "n_slot", "n_slots"] {
+            assert!(
+                !obj.keys().any(|k| k.eq_ignore_ascii_case(key)),
+                "key {key} survived in {text}"
+            );
+        }
+        assert_eq!(
+            parsed.get("msg"),
+            Some(&serde_json::json!(r#"keep "id_slot":0"#))
+        );
+        assert_eq!(parsed.get("f"), Some(&serde_json::json!(0.0)));
+        assert_eq!(
+            parsed.get("big_u"),
+            Some(&serde_json::json!(18446744073709551615u64))
+        );
+        assert_eq!(
+            parsed.get("big_i"),
+            Some(&serde_json::json!(9223372036854775807i64))
+        );
     }
 }

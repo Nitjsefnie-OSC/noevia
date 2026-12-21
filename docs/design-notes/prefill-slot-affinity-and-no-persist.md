@@ -49,7 +49,8 @@ When `INFERENCE_GATE_LANE_SLOT_AFFINITY=1`, the gate **owns** slot selection by 
 
 - Every client-supplied slot-selecting key (`id_slot`, `slot_id`, `n_slot`, `n_slots`, ASCII case-insensitive, including unicode-escaped and duplicate keys) is stripped recursively across all JSON nesting levels (objects and arrays) regardless of value type (wrap-around ints, negative ints, floats, `i64::MAX`, `u64::MAX`, booleans, strings, `null`) and regardless of lane.
 - Only when `choose_slot` assigns a slot strictly `< total_slots` does the gate emit a single top-level integer `id_slot` and set `cache_prompt: true` if absent (never overriding an explicit `cache_prompt: false`).
-- On any buffered JSON non-chat request that passes route admission, slot-selecting keys are likewise stripped recursively when affinity is ON (`/v1/completions` itself is already blocked `403` by `inference-admission/src/classify.rs`).
+- Every non-empty buffered `POST` JSON body — regardless of classification (`Class::Model` chat and non-chat routes such as `/v1/embeddings` and `/tokenize`, `Class::Passthrough` requests omitting `"model"` or carrying top-level arrays/primitives, and `Class::Unload`) — is sanitized when affinity is ON.
+- **Fail-closed JSON depth/parse enforcement:** an iterative nesting-depth guard (`MAX_JSON_NESTING_DEPTH = 128`) runs before `serde_json::from_slice::<Value>`, and any nesting-limit violation, parse error (e.g. BOM, truncated JSON, invalid UTF-8, out-of-range numbers), or re-serialization error returns `400 invalid_json` with zero upstream requests and zero slot leases acquired. This closes parser differentials between `classify_body` (`IgnoredAny`, iterative) and `Value` / engine `nlohmann::json::parse` (which has no 128-level limit). (`/v1/completions` itself is already blocked `403` by `inference-admission/src/classify.rs`.)
 
 ### RAII Slot Reservation Lifecycle
 
@@ -63,10 +64,12 @@ Every `Gate::reserve_slot` call that assigns a slot returns a standalone RAII `S
   - Runtime guard in `choose_slot` never assigns the user's reserved slot to a non-user lane.
 - **No starvation / busy fallback:** if a lane's preferred slot is currently occupied by another in-flight request on that model, the gate omits `id_slot` and degrades to upstream LRU selection.
 - **No privilege escalation:** `user`, `hermes-agent`, and `agent` are derived strictly from authenticated `Lane` + effective `Priority`, never from unauthenticated `x-noevia-client`. `n8n` applies only when `Lane::Unproven` and `x-noevia-client: n8n`.
-- **Exact residual on `parallel = 2`:**
-  - Unmapped lanes (`agent`, `n8n`, `background`) and busy-fallback requests omit `id_slot` (`-1`). `llama-server`'s LRU selector (`server-slot-sched.cpp:1006-1060`) can place them on slot `0` whenever slot `0` is idle and slot `1` is busier/newer.
+- **Exact residuals:**
+  - Unmapped lanes (`agent`, `n8n`, `background`) and busy-fallback requests omit `id_slot` (`-1`). `llama-server`'s LRU selector (`server-slot-sched.cpp:1006-1060`) may place them on slot `0` whenever slot `0` is idle and slot `1` is busier/newer.
   - `llama-server`'s `prompt_cache` (`--cache-ram`) is process-global across all slots (not lane-partitioned). `/slots` remains blocked (`403 path_not_allowed`).
   - A `Priority::User`-leased turn that omits `x-noevia-class-token` resolves to `AffinityLane::Background` (fail-safe downward, no privilege escalation).
+  - Detached session holds (`X-Conversation-Id`) release their `SlotLease` immediately on client disconnect (`InflightGuard::drop`), which is fail-safe against `slot_busy` leaks though the upstream slot may remain occupied briefly until background generation completes.
+  - With `INFERENCE_GATE_EMIT_NO_PERSIST=1`, every request carries `x-noevia-no-persist: 1`, so NVMe persistence remains impossible until a trusted `VerifiedClean` attestation exists.
 - **409 `engine_busy` and decode budget unchanged:** slot affinity runs after admission and does not alter queueing or preemption logic.
 
 ### Privacy-Safe Structured Logging

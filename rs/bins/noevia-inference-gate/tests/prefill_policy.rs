@@ -1375,3 +1375,506 @@ async fn leased_user_turn_without_class_token_fails_safe_to_background() {
     let done = wait_done_count(&logs, 1).await;
     assert_eq!(done[0]["lane"], "background");
 }
+
+fn build_nested_json_payload(model: Option<&str>, kind: &str, total_depth: usize) -> String {
+    assert!(total_depth >= 2);
+    let k = total_depth - 1;
+    let model_part = match model {
+        Some(m) => format!(r#""model":"{m}","#),
+        None => String::new(),
+    };
+    let mut s = format!(r#"{{{model_part}"id_slot":0,"x":"#);
+    let mut closers = Vec::with_capacity(k);
+    match kind {
+        "array" => {
+            s.push_str(&"[".repeat(k));
+            closers.extend(std::iter::repeat_n(']', k));
+        }
+        "object" => {
+            s.push_str(&r#"{"a":"#.repeat(k));
+            closers.extend(std::iter::repeat_n('}', k));
+        }
+        "mixed" => {
+            for i in 0..k {
+                if i % 2 == 0 {
+                    s.push('[');
+                    closers.push(']');
+                } else {
+                    s.push_str(r#"{"a":"#);
+                    closers.push('}');
+                }
+            }
+        }
+        other => panic!("unknown kind {other}"),
+    }
+    s.push('1');
+    for c in closers.into_iter().rev() {
+        s.push(c);
+    }
+    s.push('}');
+    s
+}
+
+#[tokio::test]
+async fn depth_bombs_and_unparseable_json_fail_closed_on_chat_and_non_chat() {
+    let engine = MockEngine::start(Some(2), 0, false).await;
+    let (gate, _logs) = start_with(&engine, |cfg| {
+        cfg.lane_slot_affinity = true;
+        cfg.policy.reserve_user_slot = true;
+        cfg.lane_slot_map = LaneSlotMap::default_map();
+    })
+    .await;
+
+    let client = reqwest::Client::new();
+    let routes = ["/v1/chat/completions", "/v1/embeddings", "/tokenize"];
+    let kinds = ["array", "object", "mixed"];
+
+    for route in routes {
+        for kind in kinds {
+            // Depth 127 is within serde_json's limit: must succeed and strip id_slot.
+            let before = engine.reqs.lock().unwrap().len();
+            let d127 = build_nested_json_payload(Some(MODEL), kind, 127);
+            let r127 = client
+                .post(gate.url(route))
+                .header("content-type", "application/json")
+                .body(d127)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r127.status(), 200, "route={route} kind={kind} depth=127");
+            let _ = r127.text().await.unwrap();
+            let after_reqs = engine.reqs.lock().unwrap().clone();
+            assert_eq!(after_reqs.len(), before + 1);
+            assert!(
+                !after_reqs
+                    .last()
+                    .unwrap()
+                    .raw_body
+                    .to_ascii_lowercase()
+                    .contains("id_slot"),
+                "route={route} kind={kind} depth=127 leaked id_slot"
+            );
+
+            // Depths 128, 129, 130, 10_000 must fail closed with 400 invalid_json (zero upstream).
+            // (If serde_json accepts depth 128 on a given container kind, depth 128 is handled
+            // safely with id_slot stripped; 129, 130, and 10_000 MUST always return 400.)
+            for depth in [128usize, 129, 130, 10_000] {
+                let before = engine.reqs.lock().unwrap().len();
+                let payload = build_nested_json_payload(Some(MODEL), kind, depth);
+                let r = client
+                    .post(gate.url(route))
+                    .header("content-type", "application/json")
+                    .header("x-noevia-class", "user")
+                    .header("x-noevia-class-token", USER_SECRET)
+                    .body(payload)
+                    .send()
+                    .await
+                    .unwrap();
+                let status = r.status();
+                let body_text = r.text().await.unwrap();
+                let after = engine.reqs.lock().unwrap().len();
+                if depth == 128 && status == 200 {
+                    // Only acceptable if serde_json parsed it AND stripped/owned id_slot.
+                    assert_eq!(after, before + 1);
+                    let req = engine.reqs.lock().unwrap().last().unwrap().clone();
+                    if route != "/v1/chat/completions" {
+                        assert!(!req.raw_body.to_ascii_lowercase().contains("id_slot"));
+                    } else {
+                        assert_eq!(req.body.get("id_slot"), Some(&serde_json::json!(0)));
+                    }
+                    continue;
+                }
+                assert_eq!(
+                    status, 400,
+                    "route={route} kind={kind} depth={depth} body={body_text}"
+                );
+                let err_json: serde_json::Value = serde_json::from_str(&body_text).unwrap();
+                let code = err_json
+                    .get("error")
+                    .and_then(|e| e.get("code"))
+                    .and_then(|v| v.as_str())
+                    .or_else(|| err_json.get("code").and_then(|v| v.as_str()));
+                assert_eq!(
+                    code,
+                    Some("invalid_json"),
+                    "route={route} kind={kind} depth={depth} body={body_text}"
+                );
+                assert_eq!(
+                    after, before,
+                    "route={route} kind={kind} depth={depth} forwarded upstream!"
+                );
+            }
+        }
+
+        // Truncated JSON, UTF-8 BOM, and overflowing float must fail closed 400.
+        let bom_body = format!("\u{feff}{{\"model\":\"{MODEL}\",\"id_slot\":0}}");
+        let malformed_cases: Vec<(&str, String)> = vec![
+            ("truncated", format!(r#"{{"model":"{MODEL}","id_slot":0"#)),
+            ("bom", bom_body),
+            (
+                "huge_float",
+                format!(r#"{{"model":"{MODEL}","id_slot":0,"x":1e400}}"#),
+            ),
+        ];
+        for (label, payload) in malformed_cases {
+            let before = engine.reqs.lock().unwrap().len();
+            let r = client
+                .post(gate.url(route))
+                .header("content-type", "application/json")
+                .body(payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 400, "route={route} case={label}");
+            assert_eq!(
+                engine.reqs.lock().unwrap().len(),
+                before,
+                "route={route} case={label} forwarded upstream!"
+            );
+        }
+
+        // Integer larger than u64::MAX (parsed as f64 by serde_json) must still have id_slot stripped.
+        let huge_int_payload =
+            format!(r#"{{"model":"{MODEL}","id_slot":99999999999999999999999999999999}}"#);
+        let r_huge = client
+            .post(gate.url(route))
+            .header("content-type", "application/json")
+            .body(huge_int_payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_huge.status(), 200, "route={route} case=huge_int");
+        let _ = r_huge.text().await.unwrap();
+        assert!(
+            !engine
+                .reqs
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .raw_body
+                .to_ascii_lowercase()
+                .contains("id_slot"),
+            "route={route} case=huge_int leaked id_slot"
+        );
+
+        // Unicode escapes, duplicate keys, case variants, floats, strings, valid huge ints.
+        let tricky = format!(
+            r#"{{"model":"{MODEL}","id_slot":0,"id_slot":1,"ID_SLOT":2,"id\u005fslot":3,"\u0069d_slot":4,"slot_id":0,"Slot\u005fId":1,"n_slot":2,"N_SLOTS":3,"f":0.0,"big_u":18446744073709551615,"big_i":9223372036854775807,"messages":[{{"role":"user","content":"brackets {} \"id_slot\":0"}}]}}"#,
+            "[".repeat(200)
+        );
+        let r = client
+            .post(gate.url(route))
+            .header("content-type", "application/json")
+            .body(tricky)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "route={route} tricky valid JSON");
+        let _ = r.text().await.unwrap();
+        let last = engine.reqs.lock().unwrap().last().unwrap().clone();
+        let parsed: serde_json::Value = serde_json::from_str(&last.raw_body).unwrap();
+        let obj = parsed.as_object().unwrap();
+        for k in ["id_slot", "slot_id", "n_slot", "n_slots"] {
+            assert!(
+                !obj.keys().any(|key| key.eq_ignore_ascii_case(k)),
+                "route={route} leaked {k}: {}",
+                last.raw_body
+            );
+        }
+        assert_eq!(parsed["big_u"], 18446744073709551615u64);
+        assert_eq!(parsed["big_i"], 9223372036854775807i64);
+    }
+
+    // Confirm no slot lease was held or leaked after all those 400 rejections.
+    let ok = client
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(
+            serde_json::json!({
+                "model": MODEL,
+                "messages": [{ "role": "user", "content": "after-bombs" }]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok.status(), 200);
+    let _ = ok.text().await.unwrap();
+    assert_eq!(
+        engine.chat_reqs().last().unwrap().body.get("id_slot"),
+        Some(&serde_json::json!(0)),
+        "depth-bomb rejections must never leak or hold a slot lease"
+    );
+}
+
+#[tokio::test]
+async fn passthrough_strips_slot_keys_and_fails_closed_without_model() {
+    let engine = MockEngine::start(Some(2), 0, false).await;
+    let (gate, _logs) = start_with(&engine, |cfg| {
+        cfg.lane_slot_affinity = true;
+        cfg.policy.reserve_user_slot = true;
+        cfg.lane_slot_map = LaneSlotMap::default_map();
+    })
+    .await;
+
+    let client = reqwest::Client::new();
+
+    // Missing `model` on chat, embeddings, tokenize: must strip all slot keys.
+    for route in ["/v1/chat/completions", "/v1/embeddings", "/tokenize"] {
+        let body = r#"{"messages":[{"role":"user","content":"synthetic"}],"id_slot":0,"ID_SLOT":1,"id\u005fslot":2,"slot_id":0,"n_slot":1,"extra":{"id_slot":0}}"#;
+        let r = client
+            .post(gate.url(route))
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "route={route}");
+        let _ = r.text().await.unwrap();
+        let raw_lower = engine
+            .reqs
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .raw_body
+            .to_ascii_lowercase();
+        for forbidden in ["id_slot", "slot_id", "n_slot"] {
+            assert!(
+                !raw_lower.contains(forbidden),
+                "passthrough route={route} leaked {forbidden}: {raw_lower}"
+            );
+        }
+    }
+
+    // Top-level JSON array containing slot key.
+    let r_arr = client
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(r#"[{"id_slot":0,"slot_id":1}]"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_arr.status(), 200);
+    let _ = r_arr.text().await.unwrap();
+    assert_eq!(
+        engine.chat_reqs().last().unwrap().raw_body,
+        "[{}]",
+        "top-level array passthrough must strip slot keys"
+    );
+
+    // Depth-130 without `model` must fail closed 400 with zero upstream requests.
+    for kind in ["array", "object", "mixed"] {
+        let before = engine.reqs.lock().unwrap().len();
+        let payload = build_nested_json_payload(None, kind, 130);
+        let r = client
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .body(payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400, "no-model kind={kind} depth=130");
+        assert_eq!(engine.reqs.lock().unwrap().len(), before);
+    }
+
+    // POST /models/unload with depth-130 must also fail closed 400 with zero upstream requests.
+    let before_ctrl = engine.control_reqs.lock().unwrap().len();
+    let unload_bomb = build_nested_json_payload(Some(MODEL), "array", 130);
+    let r_unload = client
+        .post(gate.url("/models/unload"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(unload_bomb)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_unload.status(), 400);
+    assert_eq!(engine.control_reqs.lock().unwrap().len(), before_ctrl);
+}
+
+#[tokio::test]
+async fn non_chat_routes_strip_slot_keys_when_affinity_on() {
+    let engine = MockEngine::start(Some(2), 0, false).await;
+    let (gate, _logs) = start_with(&engine, |cfg| {
+        cfg.lane_slot_affinity = true;
+        cfg.policy.reserve_user_slot = true;
+    })
+    .await;
+
+    let client = reqwest::Client::new();
+    for (route, extra_field) in [
+        ("/v1/embeddings", r#""input":"synthetic""#),
+        ("/tokenize", r#""content":"synthetic""#),
+    ] {
+        let body = format!(
+            r#"{{"model":"{MODEL}",{extra_field},"id_slot":0,"slot_id":1,"n_slot":2,"n_slots":3,"ID_SLOT":0,"nested":{{"id_slot":1}}}}"#
+        );
+        let r = client
+            .post(gate.url(route))
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "route={route}");
+        let _ = r.text().await.unwrap();
+        let raw_lower = engine
+            .reqs
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .raw_body
+            .to_ascii_lowercase();
+        for forbidden in ["id_slot", "slot_id", "n_slot"] {
+            assert!(
+                !raw_lower.contains(forbidden),
+                "non-chat route={route} leaked {forbidden}: {raw_lower}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn flags_off_preserves_depth130_passthrough_and_non_chat_byte_identity() {
+    let engine = MockEngine::start(Some(2), 0, false).await;
+    let (gate, _logs) = start_with(&engine, |cfg| {
+        cfg.lane_slot_affinity = false;
+        cfg.emit_no_persist = false;
+        cfg.log_cache_stats = false;
+    })
+    .await;
+
+    let client = reqwest::Client::new();
+
+    // 1. Depth-130 chat body passes through unchanged when flags OFF.
+    let d130 = build_nested_json_payload(Some(MODEL), "array", 130);
+    let r1 = client
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(d130.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), 200);
+    let _ = r1.text().await.unwrap();
+    assert_eq!(engine.chat_reqs().last().unwrap().raw_body, d130);
+
+    // 2. Missing-model passthrough body passes through unchanged when flags OFF.
+    let no_model = r#"{"messages":[{"role":"user","content":"synthetic"}],"id_slot":0}"#;
+    let r2 = client
+        .post(gate.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .body(no_model)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), 200);
+    let _ = r2.text().await.unwrap();
+    assert_eq!(engine.chat_reqs().last().unwrap().raw_body, no_model);
+
+    // 3. Non-chat /v1/embeddings body passes through unchanged when flags OFF.
+    let emb = format!(r#"{{"model":"{MODEL}","input":"hi","id_slot":2}}"#);
+    let r3 = client
+        .post(gate.url("/v1/embeddings"))
+        .header("content-type", "application/json")
+        .body(emb.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), 200);
+    let _ = r3.text().await.unwrap();
+    assert_eq!(engine.reqs.lock().unwrap().last().unwrap().raw_body, emb);
+}
+
+#[tokio::test]
+async fn internal_control_probes_respect_emit_no_persist_independently() {
+    // Case 1: emit_no_persist=true, lane_slot_affinity=false -> MUST send header.
+    let engine_on = MockEngine::start(Some(2), 0, false).await;
+    let (gate_on, _logs_on) = start_with(&engine_on, |cfg| {
+        cfg.emit_no_persist = true;
+        cfg.lane_slot_affinity = false;
+        cfg.policy.reserve_user_slot = false;
+    })
+    .await;
+    let r_on = reqwest::Client::new()
+        .post(gate_on.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(
+            serde_json::json!({
+                "model": MODEL,
+                "reasoning_effort": "medium",
+                "messages": [{ "role": "user", "content": "emit-only" }]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_on.status(), 200);
+    let _ = r_on.text().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let probes_on = engine_on.control_reqs.lock().unwrap().clone();
+    assert!(probes_on.iter().any(|p| p.path == "/models"));
+    assert!(probes_on.iter().any(|p| p.path == "/props"));
+    for p in &probes_on {
+        let vals: Vec<&str> = p
+            .headers
+            .get_all("x-noevia-no-persist")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            vals,
+            vec!["1"],
+            "emit_no_persist=true,affinity=false probe {} must emit header",
+            p.path
+        );
+    }
+
+    // Case 2: emit_no_persist=false, lane_slot_affinity=true -> MUST NOT send header.
+    let engine_off = MockEngine::start(Some(2), 0, false).await;
+    let (gate_off, _logs_off) = start_with(&engine_off, |cfg| {
+        cfg.emit_no_persist = false;
+        cfg.lane_slot_affinity = true;
+        cfg.policy.reserve_user_slot = true;
+    })
+    .await;
+    let r_off = reqwest::Client::new()
+        .post(gate_off.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET)
+        .body(
+            serde_json::json!({
+                "model": MODEL,
+                "reasoning_effort": "medium",
+                "messages": [{ "role": "user", "content": "affinity-only" }]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_off.status(), 200);
+    let _ = r_off.text().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let probes_off = engine_off.control_reqs.lock().unwrap().clone();
+    assert!(probes_off.iter().any(|p| p.path == "/models"));
+    assert!(probes_off.iter().any(|p| p.path == "/props"));
+    for p in &probes_off {
+        assert!(
+            p.headers.get("x-noevia-no-persist").is_none(),
+            "emit_no_persist=false,affinity=true probe {} must NOT emit header",
+            p.path
+        );
+    }
+}

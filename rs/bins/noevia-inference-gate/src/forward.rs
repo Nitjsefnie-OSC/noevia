@@ -125,7 +125,17 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     };
     match class {
         Class::Invalid(refusal) => refuse(&gate, refusal),
-        Class::Passthrough => send(&gate, &parts, outgoing, None, None, permit).await,
+        Class::Passthrough => {
+            let outgoing = if gate.cfg.lane_slot_affinity {
+                match sanitize_outgoing_json(outgoing) {
+                    Ok(o) => o,
+                    Err(_) => return refuse(&gate, Refusal::InvalidJson),
+                }
+            } else {
+                outgoing
+            };
+            send(&gate, &parts, outgoing, None, None, permit).await
+        }
         Class::Download { model } => {
             // Rebuild a canonical `{"model":...}` body so no extra fields can ever reach the router.
             let Ok(canonical) = serde_json::to_vec(&serde_json::json!({ "model": model })) else {
@@ -403,6 +413,14 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 );
                 return refuse(&gate, Refusal::AdminRequired);
             }
+            let outgoing = if gate.cfg.lane_slot_affinity {
+                match sanitize_outgoing_json(outgoing) {
+                    Ok(o) => o,
+                    Err(_) => return refuse(&gate, Refusal::InvalidJson),
+                }
+            } else {
+                outgoing
+            };
             let canonical = gate.lock().sched.canon(&model);
             let allowed =
                 gate.with(|inner, now| inner.sched.admin_unload_by(now, &model, force, by_hold));
@@ -688,6 +706,18 @@ fn apply_scoped_low_budget(
     }
 }
 
+fn sanitize_outgoing_json(
+    outgoing: Outgoing,
+) -> Result<Outgoing, crate::prefill_policy::SlotSanitizeError> {
+    match outgoing {
+        Outgoing::Buffered(raw_bytes) => {
+            crate::prefill_policy::sanitize_buffered_json_slot_keys(raw_bytes)
+                .map(Outgoing::Buffered)
+        }
+        other => Ok(other),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_model_request(
     gate: &Arc<Gate>,
@@ -719,22 +749,14 @@ async fn send_model_request(
     }
     if !path.ends_with("/chat/completions") {
         let outgoing = if gate.cfg.lane_slot_affinity {
-            match outgoing {
-                Outgoing::Buffered(raw_bytes) => {
-                    if let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&raw_bytes) {
-                        if crate::prefill_policy::strip_slot_keys_recursive(&mut val) {
-                            let bytes = serde_json::to_vec(&val)
-                                .map(Bytes::from)
-                                .unwrap_or(raw_bytes);
-                            Outgoing::Buffered(bytes)
-                        } else {
-                            Outgoing::Buffered(raw_bytes)
-                        }
-                    } else {
-                        Outgoing::Buffered(raw_bytes)
+            match sanitize_outgoing_json(outgoing) {
+                Ok(o) => o,
+                Err(_) => {
+                    if let Some(mut g) = guard {
+                        g.mark_upstream_ended();
                     }
+                    return refuse(gate, Refusal::InvalidJson);
                 }
-                other => other,
             }
         } else {
             outgoing
@@ -744,22 +766,41 @@ async fn send_model_request(
         return resp;
     }
     let Outgoing::Buffered(raw_bytes) = outgoing else {
+        if gate.cfg.lane_slot_affinity {
+            if let Some(mut g) = guard {
+                g.mark_upstream_ended();
+            }
+            return refuse(gate, Refusal::InvalidJson);
+        }
         let mut resp = send(gate, parts, outgoing, guard, None, permit).await;
         attach_reroute_headers(&mut resp, rerouted.as_ref());
         return resp;
     };
-    let Ok(mut body_val) = serde_json::from_slice::<serde_json::Value>(&raw_bytes) else {
-        let mut resp = send(
-            gate,
-            parts,
-            Outgoing::Buffered(raw_bytes),
-            guard,
-            None,
-            permit,
-        )
-        .await;
-        attach_reroute_headers(&mut resp, rerouted.as_ref());
-        return resp;
+    let mut body_val = if gate.cfg.lane_slot_affinity {
+        match crate::prefill_policy::parse_json_for_slot_sanitization(&raw_bytes) {
+            Ok(val) => val,
+            Err(_) => {
+                if let Some(mut g) = guard {
+                    g.mark_upstream_ended();
+                }
+                return refuse(gate, Refusal::InvalidJson);
+            }
+        }
+    } else {
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw_bytes) else {
+            let mut resp = send(
+                gate,
+                parts,
+                Outgoing::Buffered(raw_bytes),
+                guard,
+                None,
+                permit,
+            )
+            .await;
+            attach_reroute_headers(&mut resp, rerouted.as_ref());
+            return resp;
+        };
+        val
     };
     // M2: Normalize OpenRouter/Hermes `reasoning: {enabled, effort}` into top-level
     // `reasoning_effort`, respecting null/empty `reasoning_effort` and stripping stale `reasoning`.
@@ -843,9 +884,16 @@ async fn send_model_request(
 
     let Some(requested_effort) = requested_effort else {
         let out_bytes = if body_mutated {
-            serde_json::to_vec(&body_val)
-                .map(Bytes::from)
-                .unwrap_or(raw_bytes)
+            match serde_json::to_vec(&body_val) {
+                Ok(v) => Bytes::from(v),
+                Err(_) if gate.cfg.lane_slot_affinity => {
+                    if let Some(mut g) = guard {
+                        g.mark_upstream_ended();
+                    }
+                    return refuse(gate, Refusal::InvalidJson);
+                }
+                Err(_) => raw_bytes,
+            }
         } else {
             raw_bytes
         };
@@ -937,6 +985,12 @@ async fn send_model_request(
 
     let send_bytes = match serde_json::to_vec(&body_val) {
         Ok(v) => Bytes::from(v),
+        Err(_) if gate.cfg.lane_slot_affinity => {
+            if let Some(mut g) = guard {
+                g.mark_upstream_ended();
+            }
+            return refuse(gate, Refusal::InvalidJson);
+        }
         Err(_) => raw_bytes.clone(),
     };
 
@@ -1017,6 +1071,12 @@ async fn send_model_request(
             );
             let retry_bytes = match serde_json::to_vec(&body_val) {
                 Ok(v) => Bytes::from(v),
+                Err(_) if gate.cfg.lane_slot_affinity => {
+                    if let Some(mut g) = guard {
+                        g.mark_upstream_ended();
+                    }
+                    return refuse(gate, Refusal::InvalidJson);
+                }
                 Err(_) => raw_bytes,
             };
             match forward(
@@ -2039,4 +2099,243 @@ mod trailer_tests {
         }
         assert!(saw_np_g_off);
     }
+
+    async fn fetch_gated_sse_incoming(release: std::sync::Arc<tokio::sync::Notify>) -> Incoming {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let svc = hyper::service::service_fn(move |_req: hyper::Request<Incoming>| {
+                let release = std::sync::Arc::clone(&release);
+                async move {
+                    let (tx, rx) =
+                        tokio::sync::mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(4);
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(Ok(Frame::data(Bytes::from_static(
+                                b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
+                            ))))
+                            .await;
+                        release.notified().await;
+                        let _ = tx
+                            .send(Ok(Frame::data(Bytes::from_static(b"data: [DONE]\n\n"))))
+                            .await;
+                    });
+                    let st = futures_util::stream::unfold(rx, |mut rx| async move {
+                        rx.recv().await.map(|item| (item, rx))
+                    });
+                    Ok::<_, std::convert::Infallible>(
+                        axum::http::Response::builder()
+                            .status(200)
+                            .header("content-type", "text/event-stream")
+                            .body(StreamBody::new(st))
+                            .unwrap(),
+                    )
+                }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                .await;
+        });
+        let client =
+            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+                .build_http::<Body>();
+        let req = axum::http::Request::builder()
+            .uri(format!("http://{addr}/v1/chat/completions"))
+            .body(Body::empty())
+            .unwrap();
+        client.request(req).await.unwrap().into_body()
+    }
+
+    fn test_gate_with_slots(upstream: String) -> Arc<Gate> {
+        let mut cfg = crate::GateConfig::defaults("127.0.0.1:0".parse().unwrap(), upstream);
+        cfg.lane_slot_affinity = true;
+        cfg.policy.reserve_user_slot = true;
+        cfg.lane_slot_map = crate::prefill_policy::LaneSlotMap::default_map();
+        cfg.user_token = Some("synthetic-user-secret".into());
+        let gate = Gate::new(cfg);
+        {
+            let mut inner = gate.lock();
+            inner
+                .model_caps
+                .entry("route-chat".to_owned())
+                .or_default()
+                .props_total_slots = Some(2);
+        }
+        gate
+    }
+
+    #[tokio::test]
+    async fn proxy_body_holds_slot_lease_until_stream_completes_or_drops() {
+        let gate = test_gate_with_slots("http://127.0.0.1:1".to_owned());
+
+        for strip in [false, true] {
+            let release = Arc::new(tokio::sync::Notify::new());
+            let incoming = fetch_gated_sse_incoming(Arc::clone(&release)).await;
+            let (dec, lease) =
+                gate.reserve_slot("route-chat", crate::prefill_policy::AffinityLane::User);
+            assert_eq!(dec.assigned, Some(0));
+            assert_eq!(gate.slot_busy_count("route-chat", 0), 1);
+
+            let upstream = axum::http::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(incoming)
+                .unwrap();
+            let mut resp = respond_with(upstream, None, strip, lease);
+            // Lease must STILL be held after headers arrive (body not yet polled).
+            assert_eq!(
+                gate.slot_busy_count("route-chat", 0),
+                1,
+                "strip={strip}: lease dropped at headers"
+            );
+            // Read first chunk while stream remains open.
+            let first = resp.body_mut().frame().await.unwrap().unwrap();
+            assert!(first.data_ref().is_some());
+            assert_eq!(
+                gate.slot_busy_count("route-chat", 0),
+                1,
+                "strip={strip}: lease dropped before EOF"
+            );
+            // Second user request must observe slot 0 as busy.
+            let (dec_busy, lease_busy) =
+                gate.reserve_slot("route-chat", crate::prefill_policy::AffinityLane::User);
+            assert_eq!(dec_busy.assigned, None);
+            assert!(lease_busy.is_none());
+
+            // Release stream and drain to EOF; lease must now release cleanly.
+            release.notify_one();
+            while let Some(Ok(_)) = resp.body_mut().frame().await {}
+            drop(resp);
+            assert_eq!(
+                gate.slot_busy_count("route-chat", 0),
+                0,
+                "strip={strip}: lease leaked after EOF"
+            );
+        }
+
+        // Mid-stream drop must also release the lease immediately.
+        let release = Arc::new(tokio::sync::Notify::new());
+        let incoming = fetch_gated_sse_incoming(Arc::clone(&release)).await;
+        let (_dec, lease) =
+            gate.reserve_slot("route-chat", crate::prefill_policy::AffinityLane::User);
+        let upstream = axum::http::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(incoming)
+            .unwrap();
+        let resp = respond_with(upstream, None, false, lease);
+        assert_eq!(gate.slot_busy_count("route-chat", 0), 1);
+        drop(resp);
+        assert_eq!(gate.slot_busy_count("route-chat", 0), 0);
+    }
+
+    #[tokio::test]
+    async fn send_model_request_arrival_pass_holds_slot_lease_across_stream() {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let release_srv = Arc::clone(&release);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let release_conn = Arc::clone(&release_srv);
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(move |req: hyper::Request<Incoming>| {
+                        let release_req = Arc::clone(&release_conn);
+                        async move {
+                            if req.uri().path() == "/props" {
+                                return Ok::<_, std::convert::Infallible>(
+                                    axum::http::Response::builder()
+                                        .status(200)
+                                        .header("content-type", "application/json")
+                                        .body(BoxBody::new(
+                                            http_body_util::Full::new(Bytes::from_static(
+                                                br#"{"total_slots":2,"default_generation_settings":{"n_ctx":4096}}"#,
+                                            ))
+                                            .map_err(|_| unreachable!()),
+                                        ))
+                                        .unwrap(),
+                                );
+                            }
+                            let (tx, rx) = tokio::sync::mpsc::channel::<
+                                Result<Frame<Bytes>, std::io::Error>,
+                            >(4);
+                            tokio::spawn(async move {
+                                let _ = tx
+                                    .send(Ok(Frame::data(Bytes::from_static(
+                                        b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n",
+                                    ))))
+                                    .await;
+                                release_req.notified().await;
+                                let _ = tx
+                                    .send(Ok(Frame::data(Bytes::from_static(b"data: [DONE]\n\n"))))
+                                    .await;
+                            });
+                            let st = futures_util::stream::unfold(rx, |mut rx| async move {
+                                rx.recv().await.map(|item| (item, rx))
+                            });
+                            Ok(axum::http::Response::builder()
+                                .status(200)
+                                .header("content-type", "text/event-stream")
+                                .body(BoxBody::new(StreamBody::new(st)))
+                                .unwrap())
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+
+        let gate = test_gate_with_slots(format!("http://{addr}"));
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions?autoload=false")
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "user")
+            .header("x-noevia-class-token", "synthetic-user-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (parts, _) = req.into_parts();
+        let body = Bytes::from_static(
+            br#"{"model":"route-chat","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        );
+        let mut resp = send_model_request(
+            &gate,
+            &parts,
+            "/v1/chat/completions",
+            "route-chat",
+            crate::queue::Lane::User,
+            None,
+            Outgoing::Buffered(body),
+            None, // Arrival::Pass
+            None,
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        // First SSE chunk arrived, stream still open: slot 0 must be held busy.
+        let _ = resp.body_mut().frame().await.unwrap().unwrap();
+        assert_eq!(gate.slot_busy_count("route-chat", 0), 1);
+        let (dec_busy, _) =
+            gate.reserve_slot("route-chat", crate::prefill_policy::AffinityLane::User);
+        assert_eq!(dec_busy.assigned, None);
+
+        // Complete stream; slot 0 must be free again.
+        release.notify_one();
+        while let Some(Ok(_)) = resp.body_mut().frame().await {}
+        drop(resp);
+        assert_eq!(gate.slot_busy_count("route-chat", 0), 0);
+        let (dec_free, lease_free) =
+            gate.reserve_slot("route-chat", crate::prefill_policy::AffinityLane::User);
+        assert_eq!(dec_free.assigned, Some(0));
+        drop(lease_free);
+    }
+
+    type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 }
