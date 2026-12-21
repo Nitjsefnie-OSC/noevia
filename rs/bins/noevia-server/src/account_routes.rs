@@ -310,6 +310,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "workspaceN8n",
                 r,
             );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_open_workspaces && app.config.workspace_novies_place.is_some(),
+                &request.method,
+                &request.path,
+                "workspaceNoviesPlace",
+                r,
+            );
             // Noevia's own workflows are admin only, so the page is offered to the same viewers.
             let r = crate::chat_model::with_flag_named(
                 viewer_may_open_workspaces && app.config.native_workflows,

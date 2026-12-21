@@ -12,13 +12,23 @@ test.after(async () => { await server.close(); });
 
 const load = () => server.ssrLoadModule('/src/v2/data/workspaces.ts');
 const res = (status, extra = {}) => ({ ok: status >= 200 && status < 300, status, redirected: false, url: '', ...extra });
-const ALL_UP = { noevia: true, hermes: true, n8n: true };
+const ALL_UP = { noevia: true, hermes: true, 'novies-place': true, n8n: false };
+const ALL_UP_LEGACY = { noevia: true, hermes: true, 'novies-place': false, n8n: true };
 
-test('the three workspaces are same-origin subpaths: no scheme, no host, no port', async () => {
+test('the workspaces are same-origin subpaths: no scheme, no host, no port, and Novie\'s Place owns slot 3 ahead of n8n', async () => {
   const W = await load();
-  assert.deepEqual(W.WORKSPACES.map((w) => [w.id, w.path]), [['noevia', '/'], ['hermes', '/app/hermes/'], ['n8n', '/app/n8n/']]);
-  for (const w of W.WORKSPACES) assert.match(w.path, /^\/[a-z0-9/]*$/, `${w.id} must be a plain absolute path`);
-  assert.deepEqual(W.WORKSPACES.map((w) => w.key), ['1', '2', '3']);
+  assert.deepEqual(
+    W.WORKSPACES.map((w) => [w.id, w.path, w.key]),
+    [
+      ['noevia', '/', '1'],
+      ['hermes', '/app/hermes/', '2'],
+      ['novies-place', '/app/novies-place/', '3'],
+      ['n8n', '/app/n8n/', '3'],
+    ],
+  );
+  for (const w of W.WORKSPACES) assert.match(w.path, /^\/[a-z0-9/-]*$/, `${w.id} must be a plain absolute path`);
+  assert.equal(W.WORKSPACES.find((w) => w.id === 'novies-place').sandboxed, true);
+  assert.equal(W.WORKSPACES.find((w) => w.id === 'hermes').sandboxed, undefined);
 });
 
 test('a health check is up only on a 2xx answer that stays on the app\'s own subpath', async () => {
@@ -63,8 +73,8 @@ test('probeAll asks each app once and never asks about Noevia', async () => {
   const W = await load();
   const asked = [];
   const health = await W.probeAll(async (url) => { asked.push(url); return url === '/app/n8n/' ? res(200) : res(404); }, 500);
-  assert.deepEqual(asked.sort(), ['/app/hermes/', '/app/n8n/']);
-  assert.deepEqual(health, { noevia: true, hermes: false, n8n: true });
+  assert.deepEqual(asked.sort(), ['/app/hermes/', '/app/n8n/', '/app/novies-place/']);
+  assert.deepEqual(health, { noevia: true, hermes: false, 'novies-place': false, n8n: true });
 });
 
 test('#3777 probeAll asks only the apps it is told are offered; none offered means no request at all', async () => {
@@ -73,7 +83,7 @@ test('#3777 probeAll asks only the apps it is told are offered; none offered mea
   const fetcher = async (url) => { asked.push(url); return res(200); };
   const onlyN8n = await W.probeAll(fetcher, 500, ['n8n']);
   assert.deepEqual(asked, ['/app/n8n/']);
-  assert.deepEqual(onlyN8n, { noevia: true, hermes: false, n8n: true });
+  assert.deepEqual(onlyN8n, { noevia: true, hermes: false, 'novies-place': false, n8n: true });
   asked.length = 0;
   const none = await W.probeAll(fetcher, 500, []);
   assert.deepEqual(asked, [], 'nothing offered, nothing asked');
@@ -84,6 +94,8 @@ test('#3777 an app is offered only when the server flag for it is on', async () 
   const W = await load();
   assert.deepEqual(W.offeredWorkspaces({}), []);
   assert.deepEqual(W.offeredWorkspaces({ workspaceN8n: true }), ['n8n']);
+  assert.deepEqual(W.offeredWorkspaces({ workspaceNoviesPlace: true }), ['novies-place']);
+  assert.deepEqual(W.offeredWorkspaces({ workspaceNoviesPlace: true, workspaceN8n: true }), ['novies-place'], 'novies-place wins slot 3 over n8n');
   assert.deepEqual(W.offeredWorkspaces({ workspaceHermes: true, workspaceN8n: false }), ['hermes']);
   assert.deepEqual(W.offeredWorkspaces({ workspaceHermes: 'yes' }), [], 'only a real true counts');
 });
@@ -111,7 +123,9 @@ test('tabs: none with no app up; Noevia plus only the apps that answered otherwi
   assert.deepEqual(W.visibleWorkspaces(W.NO_APPS_UP), []);
   assert.deepEqual(W.visibleWorkspaces({ noevia: true, hermes: true, n8n: false }).map((w) => w.id), ['noevia', 'hermes']);
   assert.deepEqual(W.visibleWorkspaces({ noevia: true, hermes: false, n8n: true }).map((w) => w.id), ['noevia', 'n8n']);
-  assert.deepEqual(W.visibleWorkspaces(ALL_UP).map((w) => w.id), ['noevia', 'hermes', 'n8n']);
+  assert.deepEqual(W.visibleWorkspaces(ALL_UP).map((w) => w.id), ['noevia', 'hermes', 'novies-place']);
+  assert.deepEqual(W.visibleWorkspaces(ALL_UP_LEGACY).map((w) => w.id), ['noevia', 'hermes', 'n8n']);
+  assert.deepEqual(W.visibleWorkspaces({ noevia: true, hermes: true, 'novies-place': true, n8n: true }).map((w) => w.id), ['noevia', 'hermes', 'novies-place'], 'both never appear together in slot 3');
 });
 
 test('addresses: #/workspace/<app> names an app; anything else, and an unknown name, names none', async () => {
@@ -132,7 +146,8 @@ test('keyboard: Alt + 1/2/3 only; Ctrl, Cmd and Shift combinations are left to t
   const key = (o) => W.workspaceForKey({ altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...o });
   assert.equal(key({ altKey: true, code: 'Digit1', key: '¡' }), 'noevia', 'Option+1 on a Mac types another character; the code is what counts');
   assert.equal(key({ altKey: true, code: 'Digit2' }), 'hermes');
-  assert.equal(key({ altKey: true, key: '3' }), 'n8n');
+  assert.equal(key({ altKey: true, key: '3' }), 'novies-place');
+  assert.equal(W.workspaceForKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: '3' }, ALL_UP_LEGACY), 'n8n', 'fallback slot 3 still responds to Alt+3 when novies-place is off');
   assert.equal(key({ altKey: true, code: 'Digit4' }), null);
   assert.equal(key({ code: 'Digit2' }), null, 'a plain digit is typing');
   assert.equal(key({ ctrlKey: true, code: 'Digit2' }), null);
@@ -178,9 +193,9 @@ test('"Open in a new tab" is only on an open app, points at its own subpath, and
     assert.equal(d.q('[data-workspace-new-tab]'), null, 'Noevia itself has no second tab to open');
   });
   await withDom(server, {}, async (d) => {
-    await bar(d, { health: ALL_UP, active: 'n8n' });
+    await bar(d, { health: ALL_UP, active: 'novies-place' });
     const a = d.q('[data-workspace-new-tab]');
-    assert.equal(a.getAttribute('href'), '/app/n8n/');
+    assert.equal(a.getAttribute('href'), '/app/novies-place/');
     assert.equal(a.getAttribute('target'), '_blank');
     assert.match(a.getAttribute('rel'), /noopener/);
     assert.doesNotMatch(d.w.document.body.innerHTML, /:(18000|11434|18001|5678)\b/);
@@ -258,4 +273,90 @@ test('a key pressed inside the app frame reaches the shell\'s handler', async ()
     inner.dispatchEvent(Object.assign(new d.w.Event('keydown'), { code: 'Digit1' }));
     assert.deepEqual(seen, ['Digit1']);
   });
+});
+
+test("Novie's Place frame is strictly sandboxed, no-referrer, skips key hook, and renders caption as plain text", async () => {
+  await withDom(server, {}, async (d) => {
+    const origFetch = d.w.fetch;
+    global.fetch = d.w.fetch = async (url) => {
+      if (url === '/app/novies-place/meta') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            state: 'ok',
+            caption: '<img src=x onerror=alert(1)> Quiet morning',
+            generatedAt: new Date().toISOString(),
+            objectCount: 5,
+            cap: 60,
+            ageSeconds: 120,
+          }),
+        };
+      }
+      throw new Error('unexpected fetch: ' + url);
+    };
+    try {
+      const { WorkspaceFrame } = await d.ssr('/src/v2/shell/WorkspaceBar.tsx');
+      const W = await load();
+      const seen = [];
+      await d.mount(d.React.createElement(WorkspaceFrame, { workspace: W.WORKSPACES.find((w) => w.id === 'novies-place'), onKey: (e) => seen.push(e.code) }));
+      await d.waitFor(() => d.q('iframe'), { what: 'sandboxed iframe mounts' });
+      const f = d.q('iframe');
+      assert.equal(f.getAttribute('sandbox'), '', 'empty sandbox attribute only');
+      assert.equal(f.getAttribute('referrerpolicy'), 'no-referrer');
+      assert.equal(f.getAttribute('src'), '/app/novies-place/');
+      assert.equal(d.q('[data-novies-place-caption] img'), null, 'caption HTML must not be parsed');
+      assert.ok(d.q('[data-novies-place-caption]').textContent.includes('<img src=x onerror=alert(1)> Quiet morning'));
+      assert.equal(d.q('[data-novies-place-stale]'), null, 'fresh snapshot has no stale badge');
+    } finally {
+      d.w.fetch = origFetch;
+      global.fetch = origFetch;
+    }
+  });
+});
+
+test("Novie's Place handles stale (>7d), missing, and invalid states calmly", async () => {
+  const cases = [
+    {
+      name: 'stale',
+      body: { state: 'stale', caption: 'Older walk', generatedAt: '2026-01-01T00:00:00Z', objectCount: 2, cap: 60, ageSeconds: 9 * 86400 },
+      assertFn: (d) => {
+        assert.ok(d.q('iframe'), 'stale snapshot stays visible');
+        assert.equal(d.q('iframe').getAttribute('sandbox'), '');
+        assert.ok(d.q('[data-novies-place-stale]').textContent.includes('9 days'));
+      },
+    },
+    {
+      name: 'missing',
+      body: { state: 'missing', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null },
+      assertFn: (d) => {
+        assert.equal(d.q('iframe'), null, 'missing state shows calm card instead of iframe');
+        assert.ok(d.text().includes('No snapshot yet'));
+      },
+    },
+    {
+      name: 'invalid',
+      body: { state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null },
+      assertFn: (d) => {
+        assert.equal(d.q('iframe'), null, 'invalid state fails closed');
+        assert.ok(d.text().includes('could not be shown safely'));
+      },
+    },
+  ];
+  for (const c of cases) {
+    await withDom(server, {}, async (d) => {
+      const origFetch = d.w.fetch;
+      global.fetch = d.w.fetch = async () => ({ ok: true, status: 200, json: async () => c.body });
+      try {
+        const { WorkspaceFrame } = await d.ssr('/src/v2/shell/WorkspaceBar.tsx');
+        const W = await load();
+        await d.mount(d.React.createElement(WorkspaceFrame, { workspace: W.WORKSPACES.find((w) => w.id === 'novies-place') }));
+        await d.waitFor(() => d.q(`[data-snapshot-state="${c.name}"]`), { what: c.name });
+        c.assertFn(d);
+      } finally {
+        d.w.fetch = origFetch;
+        global.fetch = origFetch;
+      }
+    });
+  }
 });

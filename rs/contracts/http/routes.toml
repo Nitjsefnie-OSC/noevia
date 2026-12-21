@@ -1685,3 +1685,15 @@ owner = "rust"
 path = "/api/admin/constitution/rollback"
 methods = ["POST"]
 owner = "rust"
+
+[[route]]
+path = "/app/novies-place/"
+owner = "rust"
+methods = ["GET", "HEAD"]
+client = false
+
+[[route]]
+path = "/app/novies-place/meta"
+owner = "rust"
+methods = ["GET", "HEAD"]
+client = false

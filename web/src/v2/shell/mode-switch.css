@@ -90,8 +90,8 @@
 @media (forced-colors: active) {
   .mode-switch button[aria-current], .mode-header [data-workspace][aria-current] { text-decoration: underline; }
 }
-/* Hide the "Open in a new tab" text label below 64rem so [data-workspace-right] never collides with the centred 4-segment mode switch in English, German, French, Dutch, or Spanish. */
-@container (max-width: 64rem) {
+/* Hide the "Open in a new tab" text label below 68rem so [data-workspace-right] never collides with the centred 4-segment mode switch in English, German, French, Dutch, or Spanish. */
+@container (max-width: 68rem) {
   .mode-header .workspace-new-tab-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
 @container (max-width: 48rem) {
@@ -100,8 +100,8 @@
   .mode-header .workspace-mark { display: block; width: 20px; height: 20px; }
   .mode-header .workspace-name { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 }
-/* Three workspace tabs plus the 4-segment switch need about 44rem on one row across locales; below that the switch takes its own centred row and the tabs sit under it. */
-@container (max-width: 44rem) {
+/* Three workspace tabs (including 13-char "Novie's Place") plus the 4-segment switch need about 56rem on one row across locales; below that the switch takes its own centred row and the tabs sit under it. */
+@container (max-width: 56rem) {
   .mode-header, .mode-header[data-workspace-bar] { grid-template-columns: 1fr auto; }
   .mode-switch { grid-area: 1 / 1 / 2 / -1; justify-self: center; width: min(100%, calc(var(--mode-count) * 5.5rem)); }
   .mode-header nav:not(.mode-switch) { grid-area: 2 / 1; }

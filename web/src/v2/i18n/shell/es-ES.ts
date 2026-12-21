@@ -230,4 +230,10 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.make.saveToSpace": "Guardar en Espacio",
   "shell.make.savedToSpace": "Guardado en Espacio",
   "settingsPage.constitution": "Constitución",
+  "shell.workspaces.noviesPlace.captionLabel": "Latest visit",
+  "shell.workspaces.noviesPlace.captionFallback": "Quiet shore",
+  "shell.workspaces.noviesPlace.loading": "Loading snapshot…",
+  "shell.workspaces.noviesPlace.empty": "No snapshot yet. The next visit will appear here.",
+  "shell.workspaces.noviesPlace.invalid": "The latest snapshot could not be shown safely.",
+  "shell.workspaces.noviesPlace.stale": "Snapshot is {age} old",
 };

@@ -1,8 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, ShieldAlert, Waves } from 'lucide-react';
+import { Badge } from '../components/ui/badge';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
-import { WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { EMBEDDED, WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
 import { useT } from '../i18n';
 import '../i18n/shell';
 
@@ -25,7 +26,7 @@ export function useWorkspaceHealth(
   const offeredKey = offered === undefined ? '*' : offered === null ? '?' : offered.join(',');
   useEffect(() => {
     if (offeredKey === '?') return undefined;
-    if (offeredKey === '') { setHealth((was) => (was.hermes || was.n8n ? NO_APPS_UP : was)); setSettled(true); return undefined; }
+    if (offeredKey === '') { setHealth((was) => (EMBEDDED.some((w) => was[w.id]) ? NO_APPS_UP : was)); setSettled(true); return undefined; }
     let alive = true;
     let running = false;
     let timer: number | undefined;
@@ -38,7 +39,7 @@ export function useWorkspaceHealth(
       try {
         const next = await probeRef.current(offeredRef.current ?? undefined);
         if (!alive) return;
-        setHealth((was) => (was.hermes === next.hermes && was.n8n === next.n8n ? was : next));
+        setHealth((was) => (EMBEDDED.every((w) => Boolean(was[w.id]) === Boolean(next[w.id])) ? was : next));
         setSettled(true);
       } finally {
         running = false;
@@ -146,11 +147,179 @@ export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, rig
  *  The frame is deliberately NOT sandboxed: the apps need their own scripts, storage and cookies, and a sandbox that allows them is no sandbox. They run with
  *  Noevia's origin, so the gateway must serve only apps the owner trusts, with their own cookie path and a strict CSP (deployment contract, rs#1040 R1-R3).
  *  A key pressed inside the app never reaches the shell's window, so the shell's shortcut handler is attached to the frame's window as well (same origin). */
+type SnapshotState = 'ok' | 'stale' | 'missing' | 'invalid';
+
+interface SnapshotMeta {
+  state: SnapshotState;
+  caption: string | null;
+  generatedAt: string | null;
+  objectCount: number | null;
+  cap: number | null;
+  ageSeconds: number | null;
+}
+
+function formatAgeShort(ageSeconds: number): string {
+  const secs = Math.max(0, Math.floor(ageSeconds));
+  if (secs < 60) return 'just now';
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
+  return `${Math.floor(secs / 86400)}d ago`;
+}
+
+function formatAgeWords(ageSeconds: number): string {
+  const days = Math.max(1, Math.floor(Math.max(0, ageSeconds) / 86400));
+  return days === 1 ? '1 day' : `${days} days`;
+}
+
+function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
+  const t = useT();
+  const [meta, setMeta] = useState<SnapshotMeta | null>(null);
+  const [loading, setLoading] = useState(true);
+  const metaPath = `${workspace.path}meta`;
+
+  useEffect(() => {
+    let alive = true;
+    let timer: number | undefined;
+    const load = async () => {
+      if (document.visibilityState === 'hidden') {
+        timer = window.setTimeout(load, RECHECK_MS);
+        return;
+      }
+      const ctl = new AbortController();
+      const timeout = window.setTimeout(() => ctl.abort(), 4000);
+      try {
+        const res = await fetch(metaPath, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: ctl.signal,
+        });
+        if (!alive) return;
+        if (!res.ok) {
+          setMeta({ state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null });
+          return;
+        }
+        const data = (await res.json()) as Partial<SnapshotMeta>;
+        const state: SnapshotState = data.state === 'ok' || data.state === 'stale' || data.state === 'missing' ? data.state : 'invalid';
+        setMeta({
+          state,
+          caption: typeof data.caption === 'string' ? data.caption : null,
+          generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : null,
+          objectCount: typeof data.objectCount === 'number' ? data.objectCount : null,
+          cap: typeof data.cap === 'number' ? data.cap : null,
+          ageSeconds: typeof data.ageSeconds === 'number' ? data.ageSeconds : null,
+        });
+      } catch {
+        if (!alive) return;
+        setMeta({ state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null });
+      } finally {
+        window.clearTimeout(timeout);
+        if (alive) {
+          setLoading(false);
+          window.clearTimeout(timer);
+          timer = window.setTimeout(load, RECHECK_MS);
+        }
+      }
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    void load();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [metaPath]);
+
+  if (loading && !meta) {
+    return (
+      <div data-workspace-sandbox={workspace.id} data-snapshot-state="loading" className="flex min-h-0 flex-1 flex-col bg-bg">
+        <div className="flex h-10 shrink-0 items-center border-b border-border bg-surface px-4">
+          <span className="h-3 w-48 rounded bg-hover" aria-hidden="true" />
+        </div>
+        <div className="flex flex-1 items-center justify-center p-6 text-sm text-fg-muted">
+          {t('shell.workspaces.noviesPlace.loading')}
+        </div>
+      </div>
+    );
+  }
+
+  const state = meta?.state ?? 'invalid';
+  if (state === 'missing' || state === 'invalid') {
+    return (
+      <div
+        data-workspace-sandbox={workspace.id}
+        data-snapshot-state={state}
+        className="flex min-h-0 flex-1 items-center justify-center bg-bg p-6"
+      >
+        <div className="max-w-sm rounded-lg border border-border bg-surface p-6 text-center">
+          {state === 'missing'
+            ? <Waves className="mx-auto mb-2.5 size-5 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />
+            : <ShieldAlert className="mx-auto mb-2.5 size-5 text-warning" strokeWidth={1.75} aria-hidden="true" />}
+          <p className="text-sm font-medium text-fg">{workspace.name}</p>
+          <p className="mt-1.5 text-sm leading-relaxed text-fg-muted">
+            {t(state === 'missing' ? 'shell.workspaces.noviesPlace.empty' : 'shell.workspaces.noviesPlace.invalid')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const captionText = meta?.caption?.trim() || t('shell.workspaces.noviesPlace.captionFallback');
+  const ageShort = meta?.ageSeconds != null ? formatAgeShort(meta.ageSeconds) : null;
+  const staleLabel = state === 'stale' && meta?.ageSeconds != null
+    ? t('shell.workspaces.noviesPlace.stale', { age: formatAgeWords(meta.ageSeconds) })
+    : null;
+
+  return (
+    <div
+      data-workspace-sandbox={workspace.id}
+      data-snapshot-state={state}
+      className="flex min-h-0 flex-1 flex-col bg-bg"
+    >
+      <header
+        data-novies-place-caption=""
+        className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-surface px-4 py-2 text-xs text-fg-muted sm:flex-nowrap sm:gap-x-3"
+      >
+        <span className="order-1 shrink-0 font-medium text-fg">
+          {t('shell.workspaces.noviesPlace.captionLabel')}<span className="hidden sm:inline">:</span>
+        </span>
+        <div className="order-2 ml-auto flex shrink-0 items-center gap-2 sm:order-3">
+          {ageShort && <span className="whitespace-nowrap tabular-nums">{ageShort}</span>}
+          {staleLabel && (
+            <Badge variant="warning" data-novies-place-stale="">
+              {staleLabel}
+            </Badge>
+          )}
+        </div>
+        <span
+          className="order-3 basis-full line-clamp-2 text-fg/90 sm:order-2 sm:min-w-0 sm:flex-1 sm:basis-auto sm:truncate"
+          title={captionText}
+        >
+          {captionText}
+        </span>
+      </header>
+      <iframe
+        key={workspace.id}
+        data-workspace-frame={workspace.id}
+        title={t('shell.workspaces.frameTitle', { name: workspace.name })}
+        src={workspace.path}
+        sandbox=""
+        referrerPolicy="no-referrer"
+        className="min-h-0 w-full flex-1 border-0 bg-bg"
+      />
+    </div>
+  );
+}
+
 export function WorkspaceFrame({ workspace, onKey }: { workspace: Workspace; onKey?: (e: KeyboardEvent) => void }) {
   const t = useT();
   const frame = useRef<HTMLIFrameElement>(null);
   const keyRef = useRef(onKey);
   keyRef.current = onKey;
+  if (workspace.sandboxed) {
+    return <SandboxedWorkspaceFrame workspace={workspace} />;
+  }
   return (
     <iframe
       key={workspace.id}

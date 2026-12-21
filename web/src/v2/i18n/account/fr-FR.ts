@@ -709,4 +709,7 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.hermesApp.tokens": "Jetons d’application",
   "account.hermesApp.create": "Créer un jeton",
   "account.hermesApp.validity": "Valable {days} jours. Révocable ici à tout moment.",
+  "account.serviceTokens.diaryLock.title": "Diary-read lock (24 hours)",
+  "account.serviceTokens.diaryLock.body": "Reading your Diary places a 24-hour lock on your account's server traffic: all nvs_* service tokens and cloud or external requests through the server are refused until you clear the lock after 24 hours.",
+  "account.serviceTokens.diaryLock.followup": "A per-token fix is queued so unrelated tokens will not be paused.",
 };
