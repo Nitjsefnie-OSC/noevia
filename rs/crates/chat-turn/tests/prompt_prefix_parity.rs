@@ -1802,3 +1802,174 @@ fn differential_parity_r2_with_explicit_allowlist() {
         "expected allowlisted #4425 cases, got {allowed}"
     );
 }
+
+#[test]
+fn native_non_widening_round1_growth_trips_enforce_prefix_bounds_and_latches_both_flags() {
+    // Kills R4M14-R4M18 without `more_tools` / `p.widen`:
+    // At round 0 entry, `p.messages + p.tools + p.sampling` fits strictly inside
+    // `MAX_REQUEST_NODES` (1,000,000), with the bulk of the budget in `p.sampling`.
+    // Round 0 emits 25 `a_tool` calls (~150+ nodes added to `s.messages`), pushing the combined
+    // budget above 1,000,000 on round 1 with NO widening path involved.
+    // `enforce_prefix_bounds` MUST trip and latch BOTH flags OFF for the remainder of the turn.
+    let mut p = base_prepared();
+    p.runtime_limit = Some((2_000_000, "test".to_owned()));
+    p.route_note = "ROUTE_NOTE_ENFORCE_R1".to_owned();
+    p.tools = vec![mk_tool("z_tool", &[]), mk_tool("a_tool", &[])];
+    p.sampling = js::obj([("pad", flat_pad_array(999_900))]);
+
+    let mut r0_calls: Vec<(usize, String, &'static str, &'static str)> = Vec::new();
+    for i in 0..25 {
+        r0_calls.push((i, format!("c{i}"), "a_tool", "{}"));
+    }
+    let r0_refs: Vec<(usize, &str, &str, &str)> = r0_calls
+        .iter()
+        .map(|(idx, id, name, args)| (*idx, id.as_str(), *name, *args))
+        .collect();
+
+    // A. Both flags ON, no template_gate: round 0 passes gate; round 1 trips
+    //    `enforce_prefix_bounds` (kills R4M16 omitting s.messages, R4M17 omitting p.sampling);
+    //    final_pass omits tools and tool_choice (kills R4M15 latching only stable_system_prefix).
+    let host_both = TurnHost::new(
+        true,
+        true,
+        vec![
+            sse_tool_calls(&r0_refs),
+            sse_tool_calls(&[(0, "r1a", "a_tool", "{}")]),
+            sse_tool_calls(&[(0, "r2a", "a_tool", "{}")]),
+            sse_text("ENFORCED_OK"),
+        ],
+    );
+    assert_eq!(
+        block_on(native::run(&host_both, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    let reqs_both = host_both.requests();
+    assert!(reqs_both.len() >= 2, "expected multi-round turn");
+    let r0_user = jval_to_arr(reqs_both[0].get("messages"))
+        .last()
+        .unwrap()
+        .get("content")
+        .as_str()
+        .unwrap();
+    assert!(
+        r0_user.contains(DYNAMIC_CONTEXT_LEAD),
+        "round 0 should have passed entry gate and moved route_note"
+    );
+    let last_both = reqs_both.last().unwrap();
+    assert!(
+        matches!(last_both.get("tools"), JValue::Undefined),
+        "final_pass must drop tools after round-1 enforce_prefix_bounds trip"
+    );
+    assert!(
+        matches!(last_both.get("tool_choice"), JValue::Undefined),
+        "final_pass must omit tool_choice after round-1 enforce_prefix_bounds trip"
+    );
+
+    // B. Both flags ON with template_gate 400 on round 1: retry takes `without_system_note`
+    //    (leaves moved ROUTE_NOTE_ENFORCE_R1 in user), killing R4M14 (latching only tools flag).
+    let mut p_gate = base_prepared();
+    p_gate.runtime_limit = Some((2_000_000, "test".to_owned()));
+    p_gate.route_note = "ROUTE_NOTE_ENFORCE_R1".to_owned();
+    p_gate.tools = vec![mk_tool("z_tool", &[]), mk_tool("a_tool", &[])];
+    p_gate.sampling = js::obj([("pad", flat_pad_array(999_900))]);
+    p_gate.template_gate = true;
+
+    let host_sys = TurnHost::new(true, true, vec![]);
+    {
+        let mut r = host_sys.replies.lock().unwrap();
+        r.push_back((200, sse_tool_calls(&r0_refs), String::new()));
+        r.push_back((
+            400,
+            vec![],
+            r#"{"error":{"message":"model does not support tools"}}"#.to_owned(),
+        ));
+        r.push_back((200, sse_text("RETRIED_OK"), String::new()));
+    }
+    assert_eq!(
+        block_on(native::run(
+            &host_sys,
+            &Process::default(),
+            &helpers(),
+            &p_gate
+        )),
+        Ended::Done
+    );
+    let reqs_sys = host_sys.requests();
+    assert_eq!(reqs_sys.len(), 3, "expected r0, r1 400, r1 retry");
+    let retry_user = jval_to_arr(reqs_sys[2].get("messages"))
+        .iter()
+        .find(|m| m.get("role").as_str() == Some("user"))
+        .unwrap()
+        .get("content")
+        .as_str()
+        .unwrap();
+    assert!(
+        retry_user.contains("ROUTE_NOTE_ENFORCE_R1"),
+        "expected stable_system_prefix latched OFF on round-1 enforce_prefix_bounds trip"
+    );
+
+    // C. Only `stable_system_prefix` ON (tools flag OFF): kills R4M18 (`||` instead of `&&`).
+    let host_only_sys = TurnHost::new(true, false, vec![]);
+    {
+        let mut r = host_only_sys.replies.lock().unwrap();
+        r.push_back((200, sse_tool_calls(&r0_refs), String::new()));
+        r.push_back((
+            400,
+            vec![],
+            r#"{"error":{"message":"model does not support tools"}}"#.to_owned(),
+        ));
+        r.push_back((200, sse_text("RETRIED_ONLY_SYS"), String::new()));
+    }
+    assert_eq!(
+        block_on(native::run(
+            &host_only_sys,
+            &Process::default(),
+            &helpers(),
+            &p_gate
+        )),
+        Ended::Done
+    );
+    let reqs_only_sys = host_only_sys.requests();
+    assert_eq!(reqs_only_sys.len(), 3);
+    let retry_user_only = jval_to_arr(reqs_only_sys[2].get("messages"))
+        .iter()
+        .find(|m| m.get("role").as_str() == Some("user"))
+        .unwrap()
+        .get("content")
+        .as_str()
+        .unwrap();
+    assert!(
+        retry_user_only.contains("ROUTE_NOTE_ENFORCE_R1"),
+        "single-flag (system ON, tools OFF) must still trip enforce_prefix_bounds"
+    );
+
+    // D. Only `stable_tool_schema` ON (system flag OFF): kills R4M18 on the other branch.
+    let host_only_tools = TurnHost::new(
+        false,
+        true,
+        vec![
+            sse_tool_calls(&r0_refs),
+            sse_tool_calls(&[(0, "r1a", "a_tool", "{}")]),
+            sse_tool_calls(&[(0, "r2a", "a_tool", "{}")]),
+            sse_text("ENFORCED_ONLY_TOOLS"),
+        ],
+    );
+    assert_eq!(
+        block_on(native::run(
+            &host_only_tools,
+            &Process::default(),
+            &helpers(),
+            &p
+        )),
+        Ended::Done
+    );
+    let last_only_tools = host_only_tools.requests().pop().unwrap();
+    assert!(
+        matches!(last_only_tools.get("tools"), JValue::Undefined),
+        "single-flag (system OFF, tools ON) must still trip enforce_prefix_bounds"
+    );
+    assert!(
+        matches!(last_only_tools.get("tool_choice"), JValue::Undefined),
+        "single-flag (system OFF, tools ON) must omit tool_choice on final_pass"
+    );
+}

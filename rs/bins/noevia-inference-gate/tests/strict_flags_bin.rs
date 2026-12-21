@@ -215,3 +215,52 @@ fn real_binary_logs_all_strict_flags_on_gate_start_and_warns_ignored_map() {
         "{start_on}"
     );
 }
+
+#[test]
+fn real_binary_exits_2_before_binding_when_port_already_occupied() {
+    // Kills R2M13: even when GATE_LISTEN is already occupied, an invalid strict flag must fail
+    // closed with exit code 2 (and content-free flag_invalid stderr) BEFORE attempting to bind.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = occupied.local_addr().unwrap();
+    for flag in STRICT_FLAGS {
+        for &(raw, reason) in &[("true", "legacy_truthy"), ("1 ", "whitespace")] {
+            let mut cmd = base_cmd();
+            cmd.env("GATE_LISTEN", addr.to_string());
+            cmd.env(flag, raw);
+            let (code, stdout, stderr_bytes) = run_with_timeout(cmd, Duration::from_secs(5));
+            assert_eq!(code, Some(2), "{flag}={raw:?} on occupied port {addr}");
+            assert!(stdout.is_empty(), "{flag}={raw:?} stdout={stdout:?}");
+            let stderr = String::from_utf8(stderr_bytes).unwrap();
+            let want = format!(
+                "noevia-inference-gate: flag_invalid flag={flag} reason={reason} len={}\n",
+                raw.len()
+            );
+            assert_eq!(stderr, want, "{flag}={raw:?}");
+        }
+    }
+    drop(occupied);
+}
+
+#[test]
+fn real_binary_suppresses_ignored_map_notice_when_later_strict_flag_invalid() {
+    // Affinity is OFF and a lane slot map is set, which normally emits
+    // `lane_slot_map_ignored_affinity_off`. When a later strict flag is invalid, exit 2 must emit
+    // only the `flag_invalid` line and suppress the ignored-map notice.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = occupied.local_addr().unwrap();
+    let mut cmd = base_cmd();
+    cmd.env("GATE_LISTEN", addr.to_string());
+    cmd.env("INFERENCE_GATE_LANE_SLOT_MAP", "secret-map-canary=0");
+    cmd.env("INFERENCE_GATE_EMIT_NO_PERSIST", "true");
+    let (code, stdout, stderr_bytes) = run_with_timeout(cmd, Duration::from_secs(5));
+    drop(occupied);
+    assert_eq!(code, Some(2));
+    assert!(stdout.is_empty());
+    let stderr = String::from_utf8(stderr_bytes).unwrap();
+    assert_eq!(
+        stderr,
+        "noevia-inference-gate: flag_invalid flag=INFERENCE_GATE_EMIT_NO_PERSIST reason=legacy_truthy len=4\n"
+    );
+    assert!(!stderr.contains("lane_slot_map_ignored_affinity_off"));
+    assert!(!stderr.contains("secret-map-canary"));
+}

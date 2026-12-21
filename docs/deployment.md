@@ -430,7 +430,9 @@ The model manager image can stay, since its default command is unchanged.
   `INFERENCE_GATE_LANE_SLOT_MAP` while affinity is OFF logs
   `noevia-inference-gate: lane_slot_map_ignored_affinity_off`.
   **Operator note — how to recover:** set the named flag to exactly `1` or `0` (with no trailing
-  spaces, quotes, or CRLF) and restart the gate.
+  spaces, quotes, or CRLF) and restart the gate. After restarting, verify `GET /gate/v1/health`
+  returns `200`, and retain the previous gate image tag/digest during rolls for rollback (see
+  `docs/design-notes/prefill-slot-affinity-and-no-persist.md` §5).
 - As part of this release, add port 18000 to the host's model-port firewall script, beside the
   other model ports it already restricts. The rule is a `DOCKER-USER` rule that rejects new
   connections to that published address and port from any source but the web host. For example,
