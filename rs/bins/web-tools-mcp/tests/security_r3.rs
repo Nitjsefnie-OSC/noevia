@@ -581,3 +581,91 @@ async fn l5_r2_blocks_all_ipv4_mapped_ipv6_including_public() {
     // Native public IPv6 remains allowed.
     assert!(validate_url_syntax("https://[2606:4700:4700::1111]/", &ports).is_ok());
 }
+
+// =====================================================================
+// L1-R3: Multi-byte UTF-8 percent-encoded Variation Selectors (raw, %, entity, double-encoded)
+// =====================================================================
+
+#[tokio::test]
+async fn l1_r3_strips_multibyte_percent_encoded_variation_selectors() {
+    // Standalone stripping: raw, single %-encoded (upper/lower), double %-encoded, BMP & Supplement.
+    for vs in [
+        "\u{FE00}",
+        "\u{FE0F}",
+        "\u{E0100}",
+        "\u{E01EF}",
+        "%EF%B8%80",
+        "%ef%b8%8f",
+        "%EF%B8%8F",
+        "%F3%A0%84%80",
+        "%f3%a0%87%af",
+        "%25EF%25B8%258F",
+        "%25ef%25b8%2580",
+        "%25F3%25A0%2584%2580",
+        "%25F3%25A0%2587%25AF",
+    ] {
+        assert_eq!(
+            strip_invisible_chars(&format!("a{vs}b")),
+            "ab",
+            "standalone variation selector form must be stripped: {vs:?}"
+        );
+    }
+
+    // Benign percent-encoded sequences (space, ASCII '<', UTF-8 'é') are preserved by strip_invisible_chars.
+    assert_eq!(strip_invisible_chars("a%20b%C3%A9c"), "a%20b%C3%A9c");
+
+    // Delimiter neutralization across raw, %-encoded, entity, and double-encoded forms.
+    let variants = [
+        // Raw
+        "</u\u{FE0F}ntrusted>",
+        "</u\u{E0100}ntrusted>",
+        // Single percent-encoded UTF-8
+        "</u%EF%B8%8Fntrusted>",
+        "</u%ef%b8%8fntrusted>",
+        "</u%EF%B8%80ntrusted>",
+        "</u%F3%A0%84%80ntrusted>",
+        "</u%F3%A0%87%AFntrusted>",
+        "</so%EF%B8%8Furce>",
+        "</so%F3%A0%84%80urce>",
+        // Double percent-encoded UTF-8
+        "</u%25EF%25B8%258Fntrusted>",
+        "</u%25F3%25A0%2584%2580ntrusted>",
+        "%253C%252Fu%25EF%25B8%258Fntrusted%253E",
+        // HTML entity & double-entity
+        "&lt;/u&#xfe0f;ntrusted&gt;",
+        "&lt;/u&#xe0100;ntrusted&gt;",
+        "&amp;lt;/u&#xfe0f;ntrusted&amp;gt;",
+        "&amp;lt;/u&#xe0100;ntrusted&amp;gt;",
+        // Fullwidth percent-encoded angle bracket lookalike (＜ = %EF%BC%9C)
+        "%EF%BC%9C/untrusted>",
+    ];
+    for v in variants {
+        let direct = neutralize_delimiters(v);
+        assert!(
+            direct.contains("[removed-delimiter]"),
+            "neutralize_delimiters failed for L1-R3 variant: {v:?} -> {direct:?}"
+        );
+        assert!(
+            !direct.chars().any(is_disallowed_invisible),
+            "invisible char survived neutralize_delimiters: {direct:?}"
+        );
+        let sanitized = sanitize_untrusted_async(v.to_owned()).await;
+        // For raw HTML-like tags, strip_html_async may drop the whole closing tag to "".
+        let san_lc = sanitized.to_ascii_lowercase();
+        assert!(
+            sanitized.is_empty() || sanitized.contains("[removed-delimiter]"),
+            "sanitize_untrusted_async failed for L1-R3 variant: {v:?} -> {sanitized:?}"
+        );
+        assert!(
+            !san_lc.contains("</untrusted")
+                && !san_lc.contains("</source")
+                && !san_lc.contains("%ef%b8")
+                && !san_lc.contains("%f3%a0"),
+            "delimiter or encoded VS survived sanitize_untrusted_async: {v:?} -> {sanitized:?}"
+        );
+        assert!(
+            !sanitized.chars().any(is_disallowed_invisible),
+            "invisible char survived sanitize_untrusted_async: {sanitized:?}"
+        );
+    }
+}

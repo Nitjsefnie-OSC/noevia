@@ -75,13 +75,79 @@ pub fn is_disallowed_invisible(ch: char) -> bool {
     )
 }
 
-/// Strips disallowed control, bidi, zero-width, invisible, and Unicode Tag characters.
+fn is_variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// Decodes a single percent-encoded byte (`%XX`) or double-encoded byte (`%25XX`) at `bytes[idx]`,
+/// returning `(decoded_byte, consumed_bytes)`.
+fn decode_percent_byte(bytes: &[u8], idx: usize) -> Option<(u8, usize)> {
+    if bytes.get(idx).copied()? != b'%' {
+        return None;
+    }
+    let h1 = bytes.get(idx + 1).copied().and_then(hex_val)?;
+    let h2 = bytes.get(idx + 2).copied().and_then(hex_val)?;
+    let decoded = (h1 << 4) | h2;
+    if decoded == b'%' {
+        if let (Some(d1), Some(d2)) = (
+            bytes.get(idx + 3).copied().and_then(hex_val),
+            bytes.get(idx + 4).copied().and_then(hex_val),
+        ) {
+            return Some(((d1 << 4) | d2, 5));
+        }
+    }
+    Some((decoded, 3))
+}
+
+/// Attempts to decode a multi-byte UTF-8 percent-encoded character starting at `bytes[idx]`
+/// (supports both single `%XX` and double `%25XX` per byte).
+fn decode_percent_utf8_char(bytes: &[u8], idx: usize) -> Option<(char, usize)> {
+    let (b0, c0) = decode_percent_byte(bytes, idx)?;
+    let width = match b0 {
+        0x00..=0x7F => return Some((b0 as char, c0)),
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return None,
+    };
+    let mut buf = [0u8; 4];
+    *buf.get_mut(0)? = b0;
+    let mut consumed = c0;
+    for slot in 1..width {
+        let (bi, ci) = decode_percent_byte(bytes, idx + consumed)?;
+        if (bi & 0xC0) != 0x80 {
+            return None;
+        }
+        *buf.get_mut(slot)? = bi;
+        consumed += ci;
+    }
+    let s = std::str::from_utf8(buf.get(..width)?).ok()?;
+    let ch = s.chars().next()?;
+    Some((ch, consumed))
+}
+
+/// Strips disallowed control, bidi, zero-width, invisible, Unicode Tag characters, and
+/// single/double percent-encoded UTF-8 Variation Selectors (`U+FE00..=U+FE0F`, `U+E0100..=U+E01EF`).
 pub fn strip_invisible_chars(input: &str) -> String {
+    let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
+    let mut i = 0usize;
+    while i < input.len() {
+        if bytes.get(i).copied() == Some(b'%') {
+            if let Some((decoded, consumed)) = decode_percent_utf8_char(bytes, i) {
+                if is_variation_selector(decoded) {
+                    i += consumed;
+                    continue;
+                }
+            }
+        }
+        let Some(ch) = input.get(i..).and_then(|sub| sub.chars().next()) else {
+            break;
+        };
         if !is_disallowed_invisible(ch) {
             out.push(ch);
         }
+        i += ch.len_utf8();
     }
     out
 }
@@ -136,36 +202,14 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Attempts to decode an HTML entity or percent-encoded ASCII byte at `bytes[idx]`,
+/// Attempts to decode an HTML entity or percent-encoded UTF-8 character at `bytes[idx]`,
 /// returning `(decoded_char, total_consumed_bytes)` (supports double-encoded `%25XX` and `&amp;lt;`).
 fn decode_encoded_token(s: &str, idx: usize) -> Option<(char, usize)> {
     let bytes = s.as_bytes();
     let first = *bytes.get(idx)?;
 
     if first == b'%' {
-        // %XX
-        if let (Some(h1), Some(h2)) = (
-            bytes.get(idx + 1).copied().and_then(hex_val),
-            bytes.get(idx + 2).copied().and_then(hex_val),
-        ) {
-            let decoded = (h1 << 4) | h2;
-            // Double-encoded %25XX
-            if decoded == b'%' {
-                if let (Some(d1), Some(d2)) = (
-                    bytes.get(idx + 3).copied().and_then(hex_val),
-                    bytes.get(idx + 4).copied().and_then(hex_val),
-                ) {
-                    let inner = (d1 << 4) | d2;
-                    if inner.is_ascii() {
-                        return Some((inner as char, 5));
-                    }
-                }
-            }
-            if decoded.is_ascii() {
-                return Some((decoded as char, 3));
-            }
-        }
-        return None;
+        return decode_percent_utf8_char(bytes, idx);
     }
 
     if first == b'&' {
