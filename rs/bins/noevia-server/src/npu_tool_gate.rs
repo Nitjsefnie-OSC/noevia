@@ -924,6 +924,7 @@ mod tests {
             reasoner: None,
             route_note: String::new(),
             template_gate: false,
+            stable_prefix_gated_off: false,
             manager_enabled: false,
             model_lease: false,
             runtime_limit: None,

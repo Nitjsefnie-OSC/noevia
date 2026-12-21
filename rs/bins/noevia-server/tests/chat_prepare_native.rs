@@ -6294,3 +6294,331 @@ async fn served_catalogue_and_loaded_never_picks_or_adopts_a_system_role_row() {
         .expect("laya_unassigned");
     assert!(plain.chat_capable);
 }
+
+#[test]
+fn stable_prefix_flags_drive_chat_prepare_native() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_prepare_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .env("KIWIX_URL", "http://127.0.0.1:9999")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_drive_chat_prepare_native with env flags enabled"]
+async fn stable_prefix_flags_prepare_inner() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("NOEVIA_FRONT_ONLY", "1"), ("NOEVIA_FEATURE_KIWIX", "1")],
+    )
+    .await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+    let projects = serde_json::json!({
+        "projects": [{
+            "id": "proj-sp",
+            "name": "QA Stable Prefix",
+            "routing": "manual",
+            "model": "good",
+            "toolsMode": "manual",
+            "toolboxes": ["core", "offline-wikipedia"],
+            "files": [{
+                "id": "f1",
+                "name": "notes.txt",
+                "attachment": { "state": "stored" }
+            }]
+        }]
+    });
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        serde_json::to_string(&projects).unwrap(),
+    )
+    .unwrap();
+
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-sp","chatId":"qa-sp-1","message":"QA hello","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let reqs = f.engine.chat_requests.lock().unwrap();
+    assert!(!reqs.is_empty(), "expected engine request");
+    let sys_text = all_system_text(&reqs);
+    let user_text = last_user_text(&reqs);
+    assert!(
+        !sys_text.contains("stored only"),
+        "stored-only dynamic block leaked into system: {sys_text:?}"
+    );
+    assert!(
+        user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+        "missing dynamic context lead in user message: {user_text:?}"
+    );
+    assert!(
+        user_text.contains("stored only"),
+        "missing stored-only block in user message: {user_text:?}"
+    );
+    // `offline-wikipedia` defines wikipedia_search before wikipedia_read in builtin-toolboxes.json,
+    // so only chat_prepare_native's stabilize_tools puts wikipedia_read first in runtimeIdentity.
+    assert!(
+        sys_text.contains(
+            "Tools bound for this turn: get_current_time, read_project_file, wikipedia_read, wikipedia_search."
+        ),
+        "runtimeIdentity bound tools not stabilized: {sys_text:?}"
+    );
+    let tools = reqs[0]["tools"].as_array().unwrap();
+    let tool_names: Vec<&str> = tools
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec![
+            "get_current_time",
+            "read_project_file",
+            "wikipedia_read",
+            "wikipedia_search"
+        ]
+    );
+}
+
+#[test]
+fn stable_prefix_flags_deep_multimodal_and_deep_tools_never_abort() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_deep_payloads_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_deep_multimodal_and_deep_tools_never_abort"]
+async fn stable_prefix_flags_deep_payloads_inner() {
+    let f = spawn_front(true, true, true, &[("NOEVIA_FRONT_ONLY", "1")]).await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+
+    let make_nested_json = |depth: usize| -> String {
+        let mut s = String::with_capacity(depth * 7 + 4);
+        for _ in 0..depth {
+            s.push_str(r#"{"x":"#);
+        }
+        s.push('1');
+        for _ in 0..depth {
+            s.push('}');
+        }
+        s
+    };
+
+    for depth in [120usize, 150] {
+        let nested = make_nested_json(depth);
+        let body = format!(
+            r#"{{"chatId":"qa-deep-{depth}","message":"hello","history":[{{"role":"user","content":[{{"type":"text","text":"prior"}},{{"type":"meta","data":{nested}}}]}}],"tools":[{{"type":"function","function":{{"name":"t","parameters":{nested}}}}}]}}"#
+        );
+        let (st, resp) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body).await;
+        if depth <= 120 {
+            assert_eq!(st, 200, "depth {depth} should succeed cleanly: {resp}");
+        } else {
+            // `wtf16::parse` rejects nesting > 128 (`deferred reason=body-json`); with no live
+            // Node front behind the stub, the server replies 502 (or 200/400/413) — never aborts.
+            assert!(
+                matches!(st, 200 | 400 | 413 | 502),
+                "unexpected status {st} for depth {depth}: {resp}"
+            );
+        }
+    }
+}
+
+#[test]
+fn stable_prefix_flags_wide_body_and_project_trip_gate() {
+    // Kills G24 and tests L3-r3 joint gating of `body`, `tools`, `project_for_prep`, `code_tasks`.
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_wide_gate_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .env("KIWIX_URL", "http://127.0.0.1:9999")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_wide_body_and_project_trip_gate"]
+async fn stable_prefix_flags_wide_gate_inner() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("NOEVIA_FRONT_ONLY", "1"), ("NOEVIA_FEATURE_KIWIX", "1")],
+    )
+    .await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+    let projects = serde_json::json!({
+        "projects": [
+            {
+                "id": "proj-sp-normal",
+                "name": "QA Normal",
+                "routing": "manual",
+                "model": "good",
+                "toolsMode": "manual",
+                "toolboxes": ["core", "offline-wikipedia"],
+                "files": [{
+                    "id": "f1",
+                    "name": "notes.txt",
+                    "attachment": { "state": "stored" }
+                }]
+            },
+            {
+                "id": "proj-sp-wide",
+                "name": "QA Wide",
+                "routing": "manual",
+                "model": "good",
+                "toolsMode": "manual",
+                "toolboxes": ["core", "offline-wikipedia"],
+                "pad": vec![0u8; 1_000_005],
+                "files": [{
+                    "id": "f1",
+                    "name": "notes.txt",
+                    "attachment": { "state": "stored" }
+                }]
+            }
+        ]
+    });
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        serde_json::to_string(&projects).unwrap(),
+    )
+    .unwrap();
+
+    // Case 1 (G24): shallow >1,000,000-node HTTP body must trip `chat_prepare_native`'s gate
+    // so BOTH flags fall back to OFF (stored-only stays in system, tools remain unsorted).
+    let mut pad = String::with_capacity(2_000_020);
+    pad.push('0');
+    for _ in 0..1_000_004 {
+        pad.push_str(",0");
+    }
+    let wide_body = format!(
+        r#"{{"projectId":"proj-sp-normal","chatId":"qa-wide-body","message":"QA hello","history":[],"pad":[{pad}]}}"#
+    );
+    let (st1, sse1) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &wide_body).await;
+    assert_eq!(st1, 200, "wide body should succeed with flags-OFF: {sse1}");
+    {
+        let reqs = f.engine.chat_requests.lock().unwrap();
+        assert!(!reqs.is_empty(), "expected engine request for wide body");
+        let sys_text = all_system_text(std::slice::from_ref(&reqs[0]));
+        let user_text = last_user_text(std::slice::from_ref(&reqs[0]));
+        assert!(
+            sys_text.contains("stored only"),
+            "G24: wide body must keep stored-only in system: {sys_text:?}"
+        );
+        assert!(
+            !user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+            "G24: wide body must not move dynamic context to user: {user_text:?}"
+        );
+        let tool_names: Vec<&str> = reqs[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        let ws = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_search")
+            .unwrap();
+        let wr = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_read")
+            .unwrap();
+        assert!(
+            ws < wr,
+            "G24: wide body must not sort tools (expected wikipedia_search before wikipedia_read): {tool_names:?}"
+        );
+    }
+
+    // Case 2 (L3-r3): shallow >1,000,000-node stored project must trip the joint gate so BOTH
+    // `stable_system_prefix` AND `stable_tool_schema` fall back to OFF together.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st2, sse2) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-sp-wide","chatId":"qa-wide-proj","message":"QA hello","history":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        st2, 200,
+        "wide project should succeed with flags-OFF: {sse2}"
+    );
+    {
+        let reqs = f.engine.chat_requests.lock().unwrap();
+        assert!(!reqs.is_empty(), "expected engine request for wide project");
+        let req2 = std::slice::from_ref(&reqs[0]);
+        let sys_text = all_system_text(req2);
+        let user_text = last_user_text(req2);
+        assert!(
+            sys_text.contains("stored only"),
+            "L3-r3: wide stored project must keep stored-only in system"
+        );
+        assert!(
+            !user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+            "L3-r3: wide stored project must not move dynamic context to user"
+        );
+        let tool_names: Vec<&str> = reqs[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        let ws = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_search")
+            .unwrap();
+        let wr = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_read")
+            .unwrap();
+        assert!(
+            ws < wr,
+            "L3-r3: wide stored project must not sort tools: {tool_names:?}"
+        );
+    }
+}

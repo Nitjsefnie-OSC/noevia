@@ -4072,3 +4072,160 @@ async fn chat_graph_whole_turn_inner() {
     let note = system.find("QA-USER-NOTE").unwrap();
     assert!(begin < note && note < end, "{system}");
 }
+
+#[test]
+fn stable_prefix_flags_drive_front_host_whole_turn() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_front_host_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by stable_prefix_flags_drive_front_host_whole_turn with env flags enabled"]
+async fn stable_prefix_flags_front_host_inner() {
+    let _deadline = deadline("stable_prefix_flags_front_host_inner", 100);
+    engine_admission::authority::global()
+        .node_session("qa-stable-prefix-boot", 1)
+        .unwrap();
+    noevia_server::chat_native::install_approvals(None);
+    let fixture = wtf16::parse(FIXTURE).unwrap();
+    let mut case = arr(fixture.get("cases"))
+        .into_iter()
+        .find(|c| c.get("name").as_str() == Some("plain"))
+        .unwrap();
+    // Mutate handoff prepared frame to include a routeNote and unsorted tools with unsorted keys.
+    let mut raw_items = arr(case.get("handoff").get("raw"));
+    if let Some(last) = raw_items.last_mut() {
+        let sse = last.as_str().unwrap().to_owned();
+        let json = sse
+            .strip_prefix("data: ")
+            .and_then(|t| t.strip_suffix("\n\n"))
+            .unwrap();
+        let mut frame = wtf16::parse(json).unwrap();
+        js::set(&mut frame, "routeNote", js::s("Use Files tools for files."));
+        let z_tool = js::obj([
+            ("type", js::s("function")),
+            (
+                "function",
+                js::obj([
+                    (
+                        "parameters",
+                        js::obj([("z", js::n(1.0)), ("a", js::n(2.0))]),
+                    ),
+                    ("name", js::s("z_tool")),
+                ]),
+            ),
+        ]);
+        let a_tool = js::obj([
+            ("type", js::s("function")),
+            (
+                "function",
+                js::obj([
+                    ("name", js::s("a_tool")),
+                    ("parameters", js::obj([("type", js::s("object"))])),
+                ]),
+            ),
+        ]);
+        js::set(&mut frame, "tools", JValue::Arr(vec![z_tool, a_tool]));
+        *last = JValue::Str(format!("data: {}\n\n", js::stringify(&frame)));
+    }
+    if let JValue::Obj(entries) = &mut case {
+        if let Some((_, JValue::Obj(handoff_entries))) =
+            entries.iter_mut().find(|(k, _)| k == "handoff")
+        {
+            if let Some((_, v)) = handoff_entries.iter_mut().find(|(k, _)| k == "raw") {
+                *v = JValue::Arr(raw_items);
+            }
+        }
+    }
+
+    let script: Shared = Arc::default();
+    let s1 = Arc::clone(&script);
+    let core = listen(move |r| core_service(Arc::clone(&s1), r)).await;
+    let s2 = Arc::clone(&script);
+    let engine = listen(move |r| engine_service(Arc::clone(&s2), r)).await;
+    let engine_url = format!("http://{engine}/v1/chat/completions");
+    let f = front(core).await;
+    let user_dir = server_projects::store::user_dir(&f.data, &f.user).unwrap();
+    let _ = std::fs::create_dir_all(&user_dir);
+    let stubs = arr(case.get("stubs"))
+        .into_iter()
+        .filter(|s| ANSWERED.contains(&s.get("op").as_str().unwrap_or("")))
+        .collect();
+    *script.lock().unwrap() = Script {
+        case: case.clone(),
+        loaded: true,
+        bridge: arr(case.get("bridge")),
+        stubs,
+        round: pre_cut_requests(&case),
+        turn_fence: Some(TURN_FENCE.to_string()),
+        engine: engine_url,
+        started: now_ms(),
+        user: f.user.clone(),
+        data: f.data.clone(),
+        ..Script::default()
+    };
+    let leaving = Arc::clone(&script.lock().unwrap().leaving);
+    let body = case.get("input").get("body").clone();
+    let (status, sse, _, _) = chat(
+        &f,
+        &js::stringify(&body),
+        &leaving,
+        None,
+        false,
+        None,
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(status, 200, "{sse}");
+    let sc = script.lock().unwrap();
+    let raw_body = sc.engine_bodies.first().map_or("", String::as_str);
+    assert!(
+        !raw_body.is_empty(),
+        "engine never called; sse={sse:?}; errors={:?}",
+        sc.errors
+    );
+    let sent: serde_json::Value = serde_json::from_str(raw_body).unwrap();
+    let msgs = sent["messages"].as_array().unwrap();
+    let sys_text = msgs[0]["content"].as_str().unwrap();
+    let user_text = msgs.last().unwrap()["content"].as_str().unwrap();
+    assert!(
+        !sys_text.contains("Use Files tools for files."),
+        "routeNote leaked into system message: {sys_text:?}"
+    );
+    assert!(
+        user_text.contains(chat_turn::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+        "missing dynamic context lead in user message: {user_text:?}"
+    );
+    assert!(
+        user_text.contains("Use Files tools for files."),
+        "missing routeNote in user message: {user_text:?}"
+    );
+    let tool_names: Vec<&str> = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tool_names, vec!["a_tool", "z_tool"]);
+    assert!(
+        raw_body.contains(r#""a":2,"z":1"#),
+        "expected canonicalized parameter key order in raw body: {raw_body}"
+    );
+}

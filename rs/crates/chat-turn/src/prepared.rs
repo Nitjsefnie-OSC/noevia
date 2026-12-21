@@ -80,6 +80,10 @@ pub struct Prepared {
     pub reasoner: Option<String>,
     pub route_note: String,
     pub template_gate: bool,
+    /// Set by `chat_prepare_native` when the prepare-time combined gate (`body`, `tools`,
+    /// `project`, `code_tasks`) tripped while a stability flag was ON, so `native::run` keeps
+    /// both stability flags latched OFF for the whole turn even if the handoff slice alone fits.
+    pub stable_prefix_gated_off: bool,
     /// The local model manager answers health and load; else the runtime limit is the fallback.
     pub manager_enabled: bool,
     /// The local model manager grants the model's lease.
@@ -433,6 +437,15 @@ impl Prepared {
                 _ => return Err(Unreadable("prepared.supervise is not true".into())),
             },
             template_gate: flag(frame, "templateGate"),
+            stable_prefix_gated_off: match frame.get("stablePrefixGatedOff") {
+                JValue::Undefined => false,
+                JValue::Bool(true) => true,
+                _ => {
+                    return Err(Unreadable(
+                        "prepared.stablePrefixGatedOff is not true".into(),
+                    ))
+                }
+            },
             manager_enabled: flag(frame, "managerEnabled"),
             model_lease: flag(frame, "modelLease"),
             runtime_limit: runtime_limit(frame.get("runtimeLimit"), flag(frame, "managerEnabled"))?,
