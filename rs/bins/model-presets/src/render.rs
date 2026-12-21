@@ -37,7 +37,7 @@ pub const MAX_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
 static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Context windows strictly below 512_000 trigger unpatched Hermes' raise-only 0.75 compression floor
-/// (matches `agent/context_compressor.py:1078` `_SMALL_CTX_WINDOW_LIMIT = 512_000`).
+/// (matches Hermes `agent/context_compressor.py`, constant `_SMALL_CTX_WINDOW_LIMIT = 512_000`).
 pub const HERMES_SMALL_CTX_THRESHOLD_LIMIT: u64 = 512_000;
 /// Unpatched Hermes raise-only compression floor for context windows below 512K.
 pub const HERMES_SMALL_CTX_FLOOR: f64 = 0.75;
@@ -119,17 +119,103 @@ pub struct HermesCheckReport {
 /// Maximum nesting depth allowed by the strict Hermes YAML parser.
 pub const MAX_HERMES_YAML_DEPTH: usize = 32;
 
-fn is_quoted_yaml_token(raw: &str) -> bool {
-    let t = raw.trim();
-    (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
-        || (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
+/// Exact equivalent of Hermes `agent/context_compressor.py`, function `_model_threshold_key_rank`.
+///
+/// Returns `Some((substr_char_len, scoped))` where `scoped` is `0` for bare keys and `1` for
+/// `"<provider>:<substr>"` keys, or `None` when the key does not match.
+///
+/// Matches Python semantics exactly:
+/// - `key.partition(":")` splits on the first `:` (`split_once(':')`).
+/// - Substring matching on `model` is case-sensitive (`model.contains(substr)`).
+/// - Provider/scope comparison trims whitespace and lowercases (`scope.trim().to_ascii_lowercase() == provider`).
+/// - Length uses Unicode scalar value count (`.chars().count()`, matching Python `len()`).
+pub fn model_threshold_key_rank(key: &str, model: &str, provider: &str) -> Option<(usize, u8)> {
+    let prov_norm = provider.trim().to_ascii_lowercase();
+    match key.split_once(':') {
+        None => {
+            if model.contains(key) {
+                Some((key.chars().count(), 0))
+            } else {
+                None
+            }
+        }
+        Some((scope, substr)) => {
+            if scope.trim().to_ascii_lowercase() == prov_norm && model.contains(substr) {
+                Some((substr.chars().count(), 1))
+            } else {
+                None
+            }
+        }
+    }
 }
 
-/// Return true if an unquoted YAML token is a non-string scalar (null, bool, or numeric/date-like)
-/// per YAML 1.1/1.2 core schema.
+/// Exact equivalent of Hermes `agent/context_compressor.py`, function `resolve_model_threshold`
+/// winner selection: picks `max(((rank, key) for rank, key in ranked if rank is not None))`,
+/// breaking `(substr_char_len, scoped)` ties by lexicographically largest key.
+pub fn resolve_model_threshold_winner<'a>(
+    model: &str,
+    model_thresholds: &'a BTreeMap<String, f64>,
+    provider: &str,
+) -> Option<(&'a String, f64, (usize, u8))> {
+    if model_thresholds.is_empty() || model.is_empty() {
+        return None;
+    }
+    let prov_norm = provider.trim().to_ascii_lowercase();
+    model_thresholds
+        .iter()
+        .filter_map(|(k, &v)| {
+            let rank = model_threshold_key_rank(k, model, &prov_norm)?;
+            Some((k, v, rank))
+        })
+        .max_by(|(ka, _, ra), (kb, _, rb)| (ra, ka).cmp(&(rb, kb)))
+}
+
+fn is_canonical_id_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-')
+}
+
+/// Detect YAML 1.1 sexagesimal scalars (e.g. `1:30`, `12:00:00`, `01:30.5`) that PyYAML
+/// `safe_load` converts to ints/floats while YAML 1.2 (`ruamel.yaml`) keeps as strings.
+fn is_yaml_sexagesimal(s: &str) -> bool {
+    if !s.contains(':') {
+        return false;
+    }
+    let stripped = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .unwrap_or(s);
+    if stripped.is_empty() {
+        return false;
+    }
+    let mut parts = stripped.split(':');
+    let mut count = 0usize;
+    let mut saw_digit = false;
+    for part in &mut parts {
+        if part.is_empty() {
+            return false;
+        }
+        if !part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'_' || b == b'.')
+        {
+            return false;
+        }
+        if part.bytes().any(|b| b.is_ascii_digit()) {
+            saw_digit = true;
+        }
+        count += 1;
+    }
+    count >= 2 && saw_digit
+}
+
+/// Return true if an unquoted YAML token is a non-string scalar (null, bool, `=`,
+/// numeric, sexagesimal, or ISO date-like) per YAML 1.1/1.2 core schema.
 fn is_non_string_yaml_scalar(unquoted: &str) -> bool {
     let s = unquoted.trim();
-    if s.is_empty() || s == "~" {
+    if s.is_empty() || s == "~" || s == "=" {
+        return true;
+    }
+    if is_yaml_sexagesimal(s) {
         return true;
     }
     let lc = s.to_ascii_lowercase();
@@ -152,6 +238,8 @@ fn is_non_string_yaml_scalar(unquoted: &str) -> bool {
             | "-inf"
             | "+.inf"
             | "-.inf"
+            | "---"
+            | "..."
     ) {
         return true;
     }
@@ -191,26 +279,97 @@ fn is_non_string_yaml_scalar(unquoted: &str) -> bool {
     false
 }
 
-/// Strictly parse an unquoted YAML non-negative decimal float (rejects quotes, signs,
-/// scientific notation, underscores, `inf`, and `nan`).
-fn parse_strict_yaml_float(raw: &str) -> Option<f64> {
-    let s = raw.trim();
-    if s.is_empty() || is_quoted_yaml_token(s) {
-        return None;
-    }
-    let mut dot_count = 0usize;
-    let mut digit_count = 0usize;
-    for b in s.bytes() {
-        match b {
-            b'0'..=b'9' => digit_count += 1,
-            b'.' => dot_count += 1,
-            _ => return None,
+/// Parse a simple quoted YAML scalar (`"..."` or `'...'`) with NO escape sequences,
+/// NO `#` characters, NO interior quote chars, and NO control/format chars.
+fn parse_simple_quoted_scalar(raw: &str) -> Option<&str> {
+    if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        if inner.contains('\\') || inner.contains('"') || inner.contains('#') {
+            return None;
         }
+        return Some(inner);
     }
-    if digit_count == 0 || dot_count > 1 {
+    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        if inner.contains('\\') || inner.contains('\'') || inner.contains('#') {
+            return None;
+        }
+        return Some(inner);
+    }
+    None
+}
+
+/// Positive whitelist for canonical model identifiers (`model.default`).
+/// Accepts either plain scalars matching `^[A-Za-z0-9][A-Za-z0-9._:/+-]*$` (not YAML 1.1/1.2
+/// reserved/non-string/sexagesimal scalars and not ending in `:`), or simple quoted scalars
+/// `"..."`/`'...'` with no escapes, no `#`, and non-empty body matching `^[A-Za-z0-9._:/+-]+$`.
+fn parse_canonical_id(raw: &str) -> Option<&str> {
+    if raw.is_empty() {
         return None;
     }
-    let v = s.parse::<f64>().ok()?;
+    if raw.starts_with('"') || raw.starts_with('\'') {
+        let inner = parse_simple_quoted_scalar(raw)?;
+        if inner.is_empty() || !inner.bytes().all(is_canonical_id_byte) {
+            return None;
+        }
+        return Some(inner);
+    }
+    if raw.ends_with('"') || raw.ends_with('\'') {
+        return None;
+    }
+    let first = *raw.as_bytes().first()?;
+    if !first.is_ascii_alphanumeric()
+        || raw.ends_with(':')
+        || !raw.bytes().all(is_canonical_id_byte)
+        || is_non_string_yaml_scalar(raw)
+    {
+        return None;
+    }
+    Some(raw)
+}
+
+/// Positive whitelist for `model.provider` (same as `parse_canonical_id`, plus allows empty
+/// quoted `""` / `''` to indicate unset provider).
+fn parse_canonical_provider(raw: &str) -> Option<&str> {
+    if raw == "\"\"" || raw == "''" {
+        return Some("");
+    }
+    parse_canonical_id(raw)
+}
+
+/// Positive whitelist for canonical positive base-10 integers (`^[1-9][0-9]*$`).
+/// Rejects quotes, `0`, leading zeros (`0262144`), `_`, `0x`/`0o`/`0b`, signs, exponents,
+/// floats, `.inf`/`.nan`, sexagesimal `1:30`, booleans/nulls, and inline `#`.
+fn parse_canonical_pos_int(raw: &str) -> Option<u64> {
+    let first = *raw.as_bytes().first()?;
+    if !matches!(first, b'1'..=b'9') || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u64>().ok()
+}
+
+/// Positive whitelist for canonical decimal thresholds (`^(0|[1-9][0-9]*)\.[0-9]+$|^[01]$`).
+/// Rejects quotes, leading zeros (`00.50`, `01`), `.5`, `0.`, `_`, signs, exponents,
+/// `.inf`/`.nan`, sexagesimal `1:30`, booleans/nulls, and inline `#`.
+fn parse_canonical_threshold(raw: &str) -> Option<f64> {
+    if raw == "0" {
+        return Some(0.0);
+    }
+    if raw == "1" {
+        return Some(1.0);
+    }
+    let (int_part, frac_part) = raw.split_once('.')?;
+    if frac_part.is_empty() || !frac_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let valid_int = int_part == "0"
+        || (int_part
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b'1'..=b'9'))
+            && int_part.bytes().all(|b| b.is_ascii_digit()));
+    if !valid_int {
+        return None;
+    }
+    let v = raw.parse::<f64>().ok()?;
     if v.is_finite() {
         Some(v)
     } else {
@@ -218,55 +377,165 @@ fn parse_strict_yaml_float(raw: &str) -> Option<f64> {
     }
 }
 
-/// Strictly parse an unquoted YAML non-negative base-10 integer.
-fn parse_strict_yaml_u64(raw: &str) -> Option<u64> {
-    let s = raw.trim();
-    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+/// Positive whitelist for keys inside `compression.model_thresholds` and
+/// `compression.model_threshold_tokens`. Returns `(unquoted_key, was_quoted)`.
+fn parse_canonical_threshold_key(raw_key: &str) -> Option<(&str, bool)> {
+    if raw_key.is_empty() {
         return None;
     }
-    s.parse::<u64>().ok()
+    if raw_key.starts_with('"') || raw_key.starts_with('\'') {
+        let inner = parse_simple_quoted_scalar(raw_key)?;
+        if inner.is_empty() || !inner.bytes().all(is_canonical_id_byte) {
+            return None;
+        }
+        return Some((inner, true));
+    }
+    if raw_key.ends_with('"') || raw_key.ends_with('\'') {
+        return None;
+    }
+    let first = *raw_key.as_bytes().first()?;
+    if !first.is_ascii_alphanumeric()
+        || raw_key.ends_with(':')
+        || !raw_key.bytes().all(is_canonical_id_byte)
+        || is_non_string_yaml_scalar(raw_key)
+    {
+        return None;
+    }
+    Some((raw_key, false))
 }
 
-/// Reject YAML anchors (`&`), aliases (`*`), tags (`!`), block scalars (`|`, `>`),
-/// and flow mappings/indicators (`{`, `}`, `?`) in an unquoted YAML token prefix.
-fn has_forbidden_yaml_value_prefix(raw: &str, allow_flow_seq: bool) -> bool {
-    let s = raw.trim();
-    if s.is_empty() {
-        return false;
+/// Positive whitelist for unrelated YAML mapping keys.
+fn parse_canonical_unrelated_key(raw_key: &str) -> Option<&str> {
+    if raw_key.is_empty() {
+        return None;
     }
-    if is_quoted_yaml_token(s) {
-        return false;
+    if raw_key.starts_with('"') || raw_key.starts_with('\'') {
+        let inner = parse_simple_quoted_scalar(raw_key)?;
+        if inner.is_empty() || !inner.bytes().all(is_canonical_id_byte) {
+            return None;
+        }
+        return Some(inner);
     }
-    let Some(&first) = s.as_bytes().first() else {
-        return false;
-    };
-    if matches!(
-        first,
-        b'&' | b'*' | b'!' | b'|' | b'>' | b'{' | b'}' | b'?' | b'@'
-    ) {
+    if raw_key.ends_with('"') || raw_key.ends_with('\'') {
+        return None;
+    }
+    let first = *raw_key.as_bytes().first()?;
+    if !(first.is_ascii_alphanumeric() || first == b'_')
+        || raw_key.ends_with(':')
+        || !raw_key.bytes().all(is_canonical_id_byte)
+        || is_non_string_yaml_scalar(raw_key)
+    {
+        return None;
+    }
+    Some(raw_key)
+}
+
+/// Positive whitelist for unrelated YAML scalar or flat flow-sequence values.
+/// Block scalars (`|`, `>`), flow mappings (`{...}`), anchors/aliases/tags, escapes,
+/// unspaced `#`, and multi-word plain scalars are rejected.
+fn is_canonical_unrelated_val(val: &str) -> bool {
+    if val.is_empty() {
         return true;
     }
-    if !allow_flow_seq && matches!(first, b'[' | b']') {
+    if val.starts_with('"') || val.starts_with('\'') {
+        return parse_simple_quoted_scalar(val).is_some();
+    }
+    if val.starts_with('[') {
+        let Some(rest) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return false;
+        };
+        let inner = rest.trim();
+        if inner.is_empty() {
+            return true;
+        }
+        for raw_item in inner.split(',') {
+            let item = raw_item.trim();
+            if item.is_empty() {
+                return false;
+            }
+            if item.starts_with('"') || item.starts_with('\'') {
+                if parse_simple_quoted_scalar(item).is_none() {
+                    return false;
+                }
+            } else if !is_canonical_plain_scalar_val(item) {
+                return false;
+            }
+        }
         return true;
     }
-    if allow_flow_seq && first == b'[' {
-        if !s.ends_with(']') {
-            return true;
+    is_canonical_plain_scalar_val(val)
+}
+
+fn is_canonical_plain_scalar_val(val: &str) -> bool {
+    if val.is_empty()
+        || !val.bytes().all(is_canonical_id_byte)
+        || val.ends_with(':')
+        || val.starts_with(':')
+        || val.starts_with("---")
+        || val.starts_with("...")
+        || matches!(val, "-" | "+" | "." | "=" | ":")
+        || is_yaml_sexagesimal(val)
+    {
+        return false;
+    }
+    true
+}
+
+/// Strict canonical `key: value` splitter matching YAML block mapping syntax:
+/// - Quoted keys (`"..."` / `'...'`) allow no escapes, no `#`, no interior quote, and must be
+///   followed immediately by `:` and then either end-of-line or an ASCII space (`' '`).
+/// - Unquoted keys split on the first `:` followed by end-of-line or an ASCII space (`' '`),
+///   allowing internal `:` inside provider-scoped keys like `local:Qwen4-35B: 0.90`.
+fn split_yaml_key_val_strict(trimmed: &str) -> Option<(&str, &str)> {
+    if trimmed.is_empty() || trimmed.starts_with('?') || trimmed.starts_with(':') {
+        return None;
+    }
+    if trimmed.starts_with('"') || trimmed.starts_with('\'') {
+        let quote = trimmed.chars().next()?;
+        let mut close_idx: Option<usize> = None;
+        for (idx, ch) in trimmed.char_indices().skip(1) {
+            if ch == '\\' || ch == '#' {
+                return None;
+            }
+            if ch == quote {
+                close_idx = Some(idx);
+                break;
+            }
         }
-        let inner = s.get(1..s.len() - 1).unwrap_or("");
-        if inner.contains('{')
-            || inner.contains('}')
-            || inner.contains('&')
-            || inner.contains('*')
-            || inner.contains('!')
-            || inner.contains('|')
-            || inner.contains('>')
-            || inner.contains('\\')
-        {
-            return true;
+        let end_q = close_idx?;
+        let after_q = trimmed.get(end_q + 1..)?;
+        let rest = after_q.strip_prefix(':')?;
+        let val = if rest.is_empty() {
+            ""
+        } else {
+            let v = rest.strip_prefix(' ')?;
+            v.trim_start()
+        };
+        if val.contains('\t') {
+            return None;
+        }
+        let raw_key = trimmed.get(..=end_q)?;
+        return Some((raw_key, val));
+    }
+
+    let bytes = trimmed.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b':' {
+            let next = bytes.get(idx + 1).copied();
+            if next.is_none() || next == Some(b' ') {
+                let raw_key = trimmed.get(..idx)?;
+                if raw_key.is_empty() || raw_key.bytes().any(|c| c.is_ascii_whitespace()) {
+                    return None;
+                }
+                let val = trimmed.get(idx + 1..).unwrap_or("").trim_start();
+                if val.contains('\t') {
+                    return None;
+                }
+                return Some((raw_key, val));
+            }
         }
     }
-    false
+    None
 }
 
 /// Strict YAML key/value parser frame for tracking duplicate keys at every nesting level.
@@ -278,21 +547,31 @@ struct YamlFrame {
 
 /// Read-only strict comparison of a Hermes `config.yaml` against the preset registry.
 ///
-/// Fails closed (returns `Err`, CLI exit code 2) on any ambiguous or unsafe YAML construct:
-/// - control/format/bidi/line-separator/BOM characters or tab indentation
+/// Uses **positive whitelisting of canonical line shapes** and fails closed (returns `Err`,
+/// CLI exit code 2) on ANY line that does not match:
+/// - control/format/bidi/line-separator/NBSP/VS/Hangul-filler/PUA/BOM chars or tab indentation
 /// - multi-document markers (`---`, `...`) or directives (`%YAML`, `%TAG`)
+/// - inline `#` comments unless preceded by at least one ASCII space (`' '`) or at column 0
+///   (YAML §6.6: an unspaced `#` stays part of the scalar and fails the whitelist)
+/// - quoted scalars containing escapes (`\`), `#`, or interior quotes
 /// - nesting depth exceeding `MAX_HERMES_YAML_DEPTH`
-/// - duplicate keys at ANY nesting level
+/// - duplicate keys at ANY nesting level (including quoted vs unquoted spellings)
 /// - anchors (`&`), aliases (`*`), merge keys (`<<`), tags (`!`), or complex keys (`?`)
-/// - flow-style mappings (`{...}`), block scalars (`|`, `>`), or sequences on checked keys
-/// - escape sequences in keys or matched values (never falls back to raw text)
-/// - non-string keys (null, bool, numbers, dates) or non-string `model.default`
+/// - block scalars (`|`, `>`) and flow mappings (`{...}`), including on unrelated keys
+/// - non-canonical integers (rejects leading zeros like `0262144`, `0`, `_`, `0x`/`0o`/`0b`,
+///   signs, exponents, `.inf`/`.nan`, sexagesimal `1:30`, booleans/nulls, quotes)
+/// - non-canonical thresholds (accepts only `^(0|[1-9][0-9]*)\.[0-9]+$|^[01]$`)
+/// - degenerate provider-scoped threshold keys with empty scope or empty substring
+///   (`"Qwen4-35B:"`, `":Qwen4-35B"`, `":"`)
 /// - missing required sections (`model`, `compression`, `compression.model_thresholds`) or
 ///   missing required keys (`model.default`, `model.context_length`)
 ///
-/// Evaluates Hermes' longest-match substring rule (`resolve_model_threshold`) across every
-/// active preset's id and aliases so an extra more-specific override key is flagged as a
-/// mismatch (`ok: false`, CLI exit code 1).
+/// Also validates `model.provider`, `compression.threshold`, and
+/// `compression.model_threshold_tokens` if present.
+/// Evaluates Hermes' exact `_model_threshold_key_rank` / `resolve_model_threshold` ranking
+/// across every active preset's id, aliases, and matching `model.default` so bare or
+/// provider-scoped override keys that outrank or tie the registry key are flagged as
+/// `threshold_override_mismatch` (`ok: false`, CLI exit code 1).
 /// Never writes any file.
 pub fn compare_hermes_config(
     yaml_text: &str,
@@ -312,6 +591,7 @@ pub fn compare_hermes_config(
     let mut model_sections = 0usize;
     let mut comp_sections = 0usize;
     let mut mt_sections = 0usize;
+    let mut mtt_sections = 0usize;
 
     let mut in_model = false;
     let mut model_child_indent: Option<usize> = None;
@@ -319,13 +599,18 @@ pub fn compare_hermes_config(
     let mut comp_child_indent: Option<usize> = None;
     let mut mt_indent: Option<usize> = None;
     let mut mt_child_indent: Option<usize> = None;
+    let mut mtt_indent: Option<usize> = None;
+    let mut mtt_child_indent: Option<usize> = None;
 
     let mut expect_mapping_for: Option<(String, usize)> = None;
     let mut forbid_children_under: Option<(String, usize)> = None;
 
     let mut found_default: Option<String> = None;
+    let mut found_provider: Option<String> = None;
     let mut found_ctx: Option<u64> = None;
+    let mut found_global_threshold: Option<f64> = None;
     let mut found_thresholds: BTreeMap<String, f64> = BTreeMap::new();
+    let mut found_threshold_tokens: BTreeMap<String, u64> = BTreeMap::new();
 
     for (idx, raw_line) in yaml_text.split('\n').enumerate() {
         let line_no = idx + 1;
@@ -334,7 +619,7 @@ pub fn compare_hermes_config(
                 "Hermes YAML line {line_no}: contains forbidden control, line-separator, bidi, or format character"
             ));
         }
-        if has_yaml_tab_indent(raw_line) {
+        if has_yaml_tab_indent(raw_line) || raw_line.starts_with('\t') {
             return Err(format!(
                 "Hermes YAML line {line_no}: tab indentation is forbidden in YAML"
             ));
@@ -401,12 +686,12 @@ pub fn compare_hermes_config(
                     "Hermes YAML line {line_no}: 'compression.model_thresholds' must be a mapping, not a sequence"
                 ));
             }
-            let item_rest = trimmed.strip_prefix('-').unwrap_or("").trim();
-            if has_forbidden_yaml_value_prefix(item_rest, true) {
+            if mtt_indent.is_some_and(|mtti| indent > mtti) {
                 return Err(format!(
-                    "Hermes YAML line {line_no}: forbidden YAML construct in sequence item"
+                    "Hermes YAML line {line_no}: 'compression.model_threshold_tokens' must be a mapping, not a sequence"
                 ));
             }
+            let item_rest = trimmed.strip_prefix('-').unwrap_or("").trim();
             while stack.last().is_some_and(|f| f.indent > indent) {
                 stack.pop();
             }
@@ -437,28 +722,21 @@ pub fn compare_hermes_config(
                     ));
                 }
             }
-            if let Some((ik, iv)) = split_yaml_key_val(item_rest) {
-                let Some(unq) = unquote_yaml_key(ik) else {
+            if let Some((ik, iv)) = split_yaml_key_val_strict(item_rest) {
+                let Some(unq) = parse_canonical_unrelated_key(ik) else {
                     return Err(format!(
-                        "Hermes YAML line {line_no}: unsupported quoted/escaped key '{}'",
+                        "Hermes YAML line {line_no}: non-canonical key '{}'",
                         escape_control_chars(ik)
                     ));
                 };
-                if unq.is_empty() || unq == "<<" {
+                if unq == "<<" {
                     return Err(format!(
-                        "Hermes YAML line {line_no}: forbidden key '{}'",
-                        escape_control_chars(unq)
+                        "Hermes YAML line {line_no}: YAML merge key '<<' is forbidden"
                     ));
                 }
-                if !is_quoted_yaml_token(ik) && is_non_string_yaml_scalar(unq) {
+                if !is_canonical_unrelated_val(iv) {
                     return Err(format!(
-                        "Hermes YAML line {line_no}: non-string key '{}' is forbidden",
-                        escape_control_chars(unq)
-                    ));
-                }
-                if has_forbidden_yaml_value_prefix(iv, true) {
-                    return Err(format!(
-                        "Hermes YAML line {line_no}: forbidden YAML construct in value for '{}'",
+                        "Hermes YAML line {line_no}: non-canonical value for '{}'",
                         escape_control_chars(unq)
                     ));
                 }
@@ -469,46 +747,54 @@ pub fn compare_hermes_config(
                     is_seq: false,
                     keys,
                 });
+            } else if !is_canonical_unrelated_val(item_rest) {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: non-canonical sequence item '{}'",
+                    escape_control_chars(item_rest)
+                ));
             }
             continue;
         }
 
-        if trimmed.starts_with('?') || trimmed.starts_with(':') {
+        let Some((raw_key, val)) = split_yaml_key_val_strict(trimmed) else {
             return Err(format!(
-                "Hermes YAML line {line_no}: complex or empty YAML keys are forbidden"
-            ));
-        }
-        let Some((raw_key, val)) = split_yaml_key_val(trimmed) else {
-            return Err(format!(
-                "Hermes YAML line {line_no}: unsupported or malformed YAML line (expected mapping entry)"
+                "Hermes YAML line {line_no}: unsupported or non-canonical YAML line (expected 'key: value')"
             ));
         };
-        if has_forbidden_yaml_value_prefix(raw_key, false) {
-            return Err(format!(
-                "Hermes YAML line {line_no}: forbidden YAML construct in key '{}'",
-                escape_control_chars(raw_key)
-            ));
-        }
-        let Some(key) = unquote_yaml_key(raw_key) else {
-            return Err(format!(
-                "Hermes YAML line {line_no}: unsupported quoted/escaped key '{}'",
-                escape_control_chars(raw_key)
-            ));
+
+        // Determine active section context before validating the key so threshold/token keys
+        // use their dedicated positive whitelist (which permits `scope:substr`).
+        let in_mt_entry = in_comp && mt_indent.is_some_and(|mti| indent > mti);
+        let in_mtt_entry = in_comp && mtt_indent.is_some_and(|mtti| indent > mtti);
+
+        let key_str: &str = if in_mt_entry || in_mtt_entry {
+            let Some((k, _was_quoted)) = parse_canonical_threshold_key(raw_key) else {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: non-canonical threshold key '{}'",
+                    escape_control_chars(raw_key)
+                ));
+            };
+            if let Some((scope, substr)) = k.split_once(':') {
+                if scope.is_empty() || substr.is_empty() || substr == ":" {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: degenerate provider-scoped threshold key '{}'",
+                        escape_control_chars(k)
+                    ));
+                }
+            }
+            k
+        } else {
+            let Some(k) = parse_canonical_unrelated_key(raw_key) else {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: non-canonical YAML key '{}'",
+                    escape_control_chars(raw_key)
+                ));
+            };
+            k
         };
-        if key.is_empty() {
-            return Err(format!(
-                "Hermes YAML line {line_no}: empty YAML key is forbidden"
-            ));
-        }
-        if key == "<<" {
+        if key_str == "<<" {
             return Err(format!(
                 "Hermes YAML line {line_no}: YAML merge key '<<' is forbidden"
-            ));
-        }
-        if !is_quoted_yaml_token(raw_key) && is_non_string_yaml_scalar(key) {
-            return Err(format!(
-                "Hermes YAML line {line_no}: non-string YAML key '{}' is forbidden",
-                escape_control_chars(key)
             ));
         }
 
@@ -517,10 +803,10 @@ pub fn compare_hermes_config(
         }
         match stack.last_mut() {
             Some(f) if f.indent == indent && !f.is_seq => {
-                if !f.keys.insert(key.to_owned()) {
+                if !f.keys.insert(key_str.to_owned()) {
                     return Err(format!(
                         "Hermes YAML line {line_no}: duplicate key '{}'",
-                        escape_control_chars(key)
+                        escape_control_chars(key_str)
                     ));
                 }
             }
@@ -531,7 +817,7 @@ pub fn compare_hermes_config(
                     ));
                 }
                 let mut keys = BTreeSet::new();
-                keys.insert(key.to_owned());
+                keys.insert(key_str.to_owned());
                 stack.push(YamlFrame {
                     indent,
                     is_seq: false,
@@ -545,7 +831,7 @@ pub fn compare_hermes_config(
                     ));
                 }
                 let mut keys = BTreeSet::new();
-                keys.insert(key.to_owned());
+                keys.insert(key_str.to_owned());
                 stack.push(YamlFrame {
                     indent: 0,
                     is_seq: false,
@@ -566,7 +852,9 @@ pub fn compare_hermes_config(
             comp_child_indent = None;
             mt_indent = None;
             mt_child_indent = None;
-            if key == "model" {
+            mtt_indent = None;
+            mtt_child_indent = None;
+            if key_str == "model" {
                 if !val.is_empty() {
                     return Err(format!(
                         "Hermes YAML line {line_no}: 'model' must be a block mapping, not '{}'",
@@ -579,7 +867,7 @@ pub fn compare_hermes_config(
                 }
                 in_model = true;
                 expect_mapping_for = Some(("model".into(), 0));
-            } else if key == "compression" {
+            } else if key_str == "compression" {
                 if !val.is_empty() {
                     return Err(format!(
                         "Hermes YAML line {line_no}: 'compression' must be a block mapping, not '{}'",
@@ -594,10 +882,10 @@ pub fn compare_hermes_config(
                 }
                 in_comp = true;
                 expect_mapping_for = Some(("compression".into(), 0));
-            } else if has_forbidden_yaml_value_prefix(val, true) {
+            } else if !is_canonical_unrelated_val(val) {
                 return Err(format!(
-                    "Hermes YAML line {line_no}: forbidden YAML construct in value for '{}'",
-                    escape_control_chars(key)
+                    "Hermes YAML line {line_no}: non-canonical value for '{}'",
+                    escape_control_chars(key_str)
                 ));
             }
             continue;
@@ -605,49 +893,35 @@ pub fn compare_hermes_config(
 
         if in_model {
             let child_ind = *model_child_indent.get_or_insert(indent);
-            if indent == child_ind && key == "default" {
-                if val.is_empty() {
+            if indent == child_ind && key_str == "default" {
+                let Some(clean_val) = parse_canonical_id(val) else {
                     return Err(format!(
-                        "Hermes YAML line {line_no}: 'model.default' must be a non-empty scalar string"
-                    ));
-                }
-                if has_forbidden_yaml_value_prefix(val, false) {
-                    return Err(format!(
-                        "Hermes YAML line {line_no}: 'model.default' uses forbidden flow/block/anchor/tag syntax"
-                    ));
-                }
-                let Some(clean_val) = unquote_yaml_key(val) else {
-                    return Err(format!(
-                        "Hermes YAML line {line_no}: unsupported quoted/escaped 'model.default' value '{}'",
+                        "Hermes YAML line {line_no}: 'model.default' value '{}' fails canonical id whitelist",
                         escape_control_chars(val)
                     ));
                 };
-                if !is_quoted_yaml_token(val) && is_non_string_yaml_scalar(clean_val) {
-                    return Err(format!(
-                        "Hermes YAML line {line_no}: 'model.default' must be a string, got non-string scalar '{}'",
-                        escape_control_chars(val)
-                    ));
-                }
-                if clean_val.is_empty() || clean_val.contains('\\') || has_control_or_bom(clean_val)
-                {
-                    return Err(format!(
-                        "Hermes YAML line {line_no}: invalid 'model.default' value '{}'",
-                        escape_control_chars(val)
-                    ));
-                }
                 if found_default.replace(clean_val.to_owned()).is_some() {
                     return Err("Hermes YAML contains duplicate model.default".into());
                 }
                 forbid_children_under = Some(("model.default".into(), indent));
-            } else if indent == child_ind && key == "context_length" {
-                if has_forbidden_yaml_value_prefix(val, false) {
+            } else if indent == child_ind && key_str == "provider" {
+                let Some(clean_prov) = parse_canonical_provider(val) else {
                     return Err(format!(
-                        "Hermes YAML line {line_no}: 'model.context_length' uses forbidden flow/block/anchor/tag syntax"
+                        "Hermes YAML line {line_no}: 'model.provider' value '{}' fails canonical id whitelist",
+                        escape_control_chars(val)
                     ));
+                };
+                if found_provider
+                    .replace(clean_prov.to_ascii_lowercase())
+                    .is_some()
+                {
+                    return Err("Hermes YAML contains duplicate model.provider".into());
                 }
-                let Some(parsed) = parse_strict_yaml_u64(val) else {
+                forbid_children_under = Some(("model.provider".into(), indent));
+            } else if indent == child_ind && key_str == "context_length" {
+                let Some(parsed) = parse_canonical_pos_int(val) else {
                     return Err(format!(
-                        "Hermes YAML line {line_no}: model.context_length '{}' is not a plain base-10 integer",
+                        "Hermes YAML line {line_no}: model.context_length '{}' fails canonical integer whitelist (^[1-9][0-9]*$)",
                         escape_control_chars(val)
                     ));
                 };
@@ -655,10 +929,10 @@ pub fn compare_hermes_config(
                     return Err("Hermes YAML contains duplicate model.context_length".into());
                 }
                 forbid_children_under = Some(("model.context_length".into(), indent));
-            } else if has_forbidden_yaml_value_prefix(val, true) {
+            } else if !is_canonical_unrelated_val(val) {
                 return Err(format!(
-                    "Hermes YAML line {line_no}: forbidden YAML construct in value for 'model.{}'",
-                    escape_control_chars(key)
+                    "Hermes YAML line {line_no}: non-canonical value for 'model.{}'",
+                    escape_control_chars(key_str)
                 ));
             }
         } else if in_comp {
@@ -673,32 +947,74 @@ pub fn compare_hermes_config(
                             "Hermes YAML line {line_no}: unexpected indentation inside compression.model_thresholds"
                         ));
                     }
-                    if has_forbidden_yaml_value_prefix(val, false) {
+                    let Some(parsed) = parse_canonical_threshold(val) else {
                         return Err(format!(
-                            "Hermes YAML line {line_no}: compression.model_thresholds.{} uses forbidden flow/block/anchor/tag syntax",
-                            escape_control_chars(key)
-                        ));
-                    }
-                    let Some(parsed) = parse_strict_yaml_float(val) else {
-                        return Err(format!(
-                            "Hermes YAML line {line_no}: compression.model_thresholds.{} '{}' is not a plain finite decimal number",
-                            escape_control_chars(key),
+                            "Hermes YAML line {line_no}: compression.model_thresholds.{} '{}' fails canonical threshold whitelist (^(0|[1-9][0-9]*)\\.[0-9]+$|^[01]$)",
+                            escape_control_chars(key_str),
                             escape_control_chars(val)
                         ));
                     };
-                    if found_thresholds.insert(key.to_owned(), parsed).is_some() {
+                    if found_thresholds
+                        .insert(key_str.to_owned(), parsed)
+                        .is_some()
+                    {
                         return Err(format!(
                             "Hermes YAML contains duplicate compression.model_thresholds.{}",
-                            escape_control_chars(key)
+                            escape_control_chars(key_str)
                         ));
                     }
                     forbid_children_under =
-                        Some((format!("compression.model_thresholds.{key}"), indent));
+                        Some((format!("compression.model_thresholds.{key_str}"), indent));
+                    continue;
+                }
+            }
+            if let Some(mtti) = mtt_indent {
+                if indent <= mtti {
+                    mtt_indent = None;
+                    mtt_child_indent = None;
+                } else {
+                    let child_ind = *mtt_child_indent.get_or_insert(indent);
+                    if indent != child_ind {
+                        return Err(format!(
+                            "Hermes YAML line {line_no}: unexpected indentation inside compression.model_threshold_tokens"
+                        ));
+                    }
+                    let Some(parsed) = parse_canonical_pos_int(val) else {
+                        return Err(format!(
+                            "Hermes YAML line {line_no}: compression.model_threshold_tokens.{} '{}' fails canonical integer whitelist (^[1-9][0-9]*$)",
+                            escape_control_chars(key_str),
+                            escape_control_chars(val)
+                        ));
+                    };
+                    if found_threshold_tokens
+                        .insert(key_str.to_owned(), parsed)
+                        .is_some()
+                    {
+                        return Err(format!(
+                            "Hermes YAML contains duplicate compression.model_threshold_tokens.{}",
+                            escape_control_chars(key_str)
+                        ));
+                    }
+                    forbid_children_under = Some((
+                        format!("compression.model_threshold_tokens.{key_str}"),
+                        indent,
+                    ));
                     continue;
                 }
             }
             let comp_ind = *comp_child_indent.get_or_insert(indent);
-            if indent == comp_ind && key == "model_thresholds" {
+            if indent == comp_ind && key_str == "threshold" {
+                let Some(parsed) = parse_canonical_threshold(val) else {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: compression.threshold '{}' fails canonical threshold whitelist (^(0|[1-9][0-9]*)\\.[0-9]+$|^[01]$)",
+                        escape_control_chars(val)
+                    ));
+                };
+                if found_global_threshold.replace(parsed).is_some() {
+                    return Err("Hermes YAML contains duplicate compression.threshold".into());
+                }
+                forbid_children_under = Some(("compression.threshold".into(), indent));
+            } else if indent == comp_ind && key_str == "model_thresholds" {
                 if !val.is_empty() {
                     return Err(format!(
                         "Hermes YAML line {line_no}: 'compression.model_thresholds' must be a block mapping, not '{}'",
@@ -715,16 +1031,33 @@ pub fn compare_hermes_config(
                 mt_indent = Some(indent);
                 mt_child_indent = None;
                 expect_mapping_for = Some(("compression.model_thresholds".into(), indent));
-            } else if has_forbidden_yaml_value_prefix(val, true) {
+            } else if indent == comp_ind && key_str == "model_threshold_tokens" {
+                if !val.is_empty() {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'compression.model_threshold_tokens' must be a block mapping, not '{}'",
+                        escape_control_chars(val)
+                    ));
+                }
+                mtt_sections += 1;
+                if mtt_sections > 1 {
+                    return Err(
+                        "Hermes YAML contains duplicate 'compression.model_threshold_tokens' blocks"
+                            .into(),
+                    );
+                }
+                mtt_indent = Some(indent);
+                mtt_child_indent = None;
+                expect_mapping_for = Some(("compression.model_threshold_tokens".into(), indent));
+            } else if !is_canonical_unrelated_val(val) {
                 return Err(format!(
-                    "Hermes YAML line {line_no}: forbidden YAML construct in value for 'compression.{}'",
-                    escape_control_chars(key)
+                    "Hermes YAML line {line_no}: non-canonical value for 'compression.{}'",
+                    escape_control_chars(key_str)
                 ));
             }
-        } else if has_forbidden_yaml_value_prefix(val, true) {
+        } else if !is_canonical_unrelated_val(val) {
             return Err(format!(
-                "Hermes YAML line {line_no}: forbidden YAML construct in value for '{}'",
-                escape_control_chars(key)
+                "Hermes YAML line {line_no}: non-canonical value for '{}'",
+                escape_control_chars(key_str)
             ));
         }
     }
@@ -758,6 +1091,17 @@ pub fn compare_hermes_config(
 
     let mut mismatches = Vec::new();
     let mut warnings = Vec::new();
+    if let Some(gt) = found_global_threshold {
+        if !(0.0..=1.0).contains(&gt) {
+            warnings.push(format!("compression.threshold={gt} is outside [0.0, 1.0]"));
+        }
+    }
+    if !found_threshold_tokens.is_empty() {
+        warnings.push(format!(
+            "compression.model_threshold_tokens present ({} entries); validated syntactically",
+            found_threshold_tokens.len()
+        ));
+    }
 
     // Compare model.context_length against selected --model or model.default.
     let lookup_name = model_hint
@@ -843,9 +1187,39 @@ pub fn compare_hermes_config(
         }
     }
 
+    // Build candidate providers for Hermes `_model_threshold_key_rank`:
+    // - When `model.provider` is explicitly configured and non-empty, evaluate that exact provider
+    //   (and warn about scoped keys targeting other providers).
+    // - When `model.provider` is absent or empty, `HERMES_INFERENCE_PROVIDER` or runtime routing
+    //   may supply any provider, so evaluate `""` plus every scope appearing in `model_thresholds`.
+    let mut candidate_providers: BTreeSet<String> = BTreeSet::new();
+    match found_provider.as_deref() {
+        Some(p) if !p.is_empty() => {
+            candidate_providers.insert(p.to_owned());
+            for k in found_thresholds.keys() {
+                if let Some((scope, _)) = k.split_once(':') {
+                    let s_norm = scope.trim().to_ascii_lowercase();
+                    if s_norm != p {
+                        warnings.push(format!(
+                            "scoped threshold key '{k}' targets provider '{s_norm}' (active model.provider is '{p}'); ignored unless runtime provider changes"
+                        ));
+                    }
+                }
+            }
+        }
+        _ => {
+            candidate_providers.insert(String::new());
+            for k in found_thresholds.keys() {
+                if let Some((scope, _)) = k.split_once(':') {
+                    candidate_providers.insert(scope.trim().to_ascii_lowercase());
+                }
+            }
+        }
+    }
+
     // Compare compression.model_thresholds.<key> for every active preset, and evaluate Hermes'
-    // longest-match substring rule (`resolve_model_threshold`) across each preset's id & aliases
-    // so an extra override key (e.g. `Qwen4-35B-A3B-Unbound: 0.90`) is caught as a mismatch.
+    // exact `_model_threshold_key_rank` across each preset's id, aliases, and matching
+    // `model.default` so bare or provider-scoped override keys (including rank ties) are caught.
     let mut seen_threshold_keys: BTreeSet<String> = BTreeSet::new();
     let mut seen_overrides: BTreeSet<(String, String)> = BTreeSet::new();
     for preset in reg
@@ -895,41 +1269,60 @@ pub fn compare_hermes_config(
 
         let mut names_to_check: Vec<&str> = vec![preset.id.as_str()];
         for alias in &preset.aliases {
-            if !alias.eq_ignore_ascii_case(&preset.id) {
+            if !names_to_check.contains(&alias.as_str()) {
                 names_to_check.push(alias.as_str());
             }
         }
-        for target_name in names_to_check {
-            let target_lc = target_name.to_ascii_lowercase();
-            let matching: Vec<(&String, f64)> = found_thresholds
+        let default_matches_preset = actual_default.eq_ignore_ascii_case(&preset.id)
+            || preset
+                .aliases
                 .iter()
-                .filter(|(k, _)| target_lc.contains(&k.to_ascii_lowercase()))
-                .map(|(k, &v)| (k, v))
-                .collect();
-            let Some(max_len) = matching.iter().map(|(k, _)| k.len()).max() else {
-                continue;
-            };
-            for (win_key, win_val) in matching.into_iter().filter(|(k, _)| k.len() == max_len) {
-                let wrong_key = win_key != &h.threshold_key;
-                if wrong_key && seen_overrides.insert((preset.id.clone(), win_key.clone())) {
-                    mismatches.push(HermesMismatch {
-                        kind: "threshold_override_mismatch".into(),
-                        field: format!("compression.model_thresholds.{win_key}"),
-                        preset_id: Some(preset.id.clone()),
-                        expected: format!(
-                            "{}={}",
-                            h.threshold_key,
-                            format_threshold(h.compression_threshold)
-                        ),
-                        actual: Some(format!("{win_key}={}", format_threshold(win_val))),
-                        message: format!(
-                            "compression.model_thresholds.{win_key}={} overrides registry key '{}' ({}) by longest-match for '{}'",
-                            format_threshold(win_val),
-                            h.threshold_key,
-                            format_threshold(h.compression_threshold),
-                            target_name
-                        ),
-                    });
+                .any(|a| a.eq_ignore_ascii_case(&actual_default));
+        if default_matches_preset && !names_to_check.contains(&actual_default.as_str()) {
+            names_to_check.push(actual_default.as_str());
+        }
+
+        for target_name in names_to_check {
+            for prov in &candidate_providers {
+                let reg_rank = model_threshold_key_rank(&h.threshold_key, target_name, prov);
+                for (cand_key, &cand_val) in &found_thresholds {
+                    if cand_key == &h.threshold_key {
+                        continue;
+                    }
+                    let Some(cand_rank) = model_threshold_key_rank(cand_key, target_name, prov)
+                    else {
+                        continue;
+                    };
+                    let outranks_or_ties = match reg_rank {
+                        Some(rr) => cand_rank >= rr,
+                        None => true,
+                    };
+                    if outranks_or_ties
+                        && seen_overrides.insert((preset.id.clone(), cand_key.clone()))
+                    {
+                        let scope_note = if cand_key.contains(':') {
+                            format!("provider='{prov}' ")
+                        } else {
+                            String::new()
+                        };
+                        mismatches.push(HermesMismatch {
+                            kind: "threshold_override_mismatch".into(),
+                            field: format!("compression.model_thresholds.{cand_key}"),
+                            preset_id: Some(preset.id.clone()),
+                            expected: format!(
+                                "{}={}",
+                                h.threshold_key,
+                                format_threshold(h.compression_threshold)
+                            ),
+                            actual: Some(format!("{cand_key}={}", format_threshold(cand_val))),
+                            message: format!(
+                                "compression.model_thresholds.{cand_key}={} overrides registry key '{}' ({}) ({scope_note}rank={cand_rank:?} vs reg_rank={reg_rank:?}) for '{target_name}'",
+                                format_threshold(cand_val),
+                                h.threshold_key,
+                                format_threshold(h.compression_threshold),
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -1429,15 +1822,20 @@ pub fn update_models_ini(
     Ok(rendered)
 }
 
-/// Strip an unquoted inline `#` comment from a YAML line and trim trailing whitespace.
+/// Strip an inline YAML `#` comment per YAML §6.6: `#` starts a comment ONLY at
+/// start-of-line (column 0) or when immediately preceded by an ASCII space (`' '`),
+/// and only outside single/double quotes. An unspaced `#` remains part of the scalar
+/// so positive whitelists reject it instead of truncating it away.
 fn strip_yaml_inline_comment(line: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
     let mut prev_backslash = false;
+    let mut prev_char: Option<char> = None;
     for (idx, ch) in line.char_indices() {
         match ch {
             '\\' if in_double => {
                 prev_backslash = !prev_backslash;
+                prev_char = Some(ch);
                 continue;
             }
             '"' if !in_single && !prev_backslash => {
@@ -1446,12 +1844,13 @@ fn strip_yaml_inline_comment(line: &str) -> &str {
             '\'' if !in_double => {
                 in_single = !in_single;
             }
-            '#' if !in_single && !in_double => {
+            '#' if !in_single && !in_double && (idx == 0 || prev_char == Some(' ')) => {
                 return line.get(..idx).unwrap_or("").trim_end();
             }
             _ => {}
         }
         prev_backslash = false;
+        prev_char = Some(ch);
     }
     line.trim_end()
 }

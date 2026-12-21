@@ -10,13 +10,14 @@ use model_presets_cli::registry::{
 use model_presets_cli::render::{
     apply_files_with_backup, apply_files_with_backup_pinned, apply_with_backup,
     compare_hermes_config, derive_hermes_values, derive_nv_lane_slot_map, format_ini_env_value,
-    read_regular_file_utf8, render_models_ini_section, update_hermes_yaml, update_models_ini,
-    validate_hermes_yaml, validate_models_ini, ApplyItem, FileIdentity, HermesValues,
-    ReadTargetError, HERMES_SMALL_CTX_THRESHOLD_LIMIT,
+    model_threshold_key_rank, read_regular_file_utf8, render_models_ini_section,
+    resolve_model_threshold_winner, update_hermes_yaml, update_models_ini, validate_hermes_yaml,
+    validate_models_ini, ApplyItem, FileIdentity, HermesValues, ReadTargetError,
+    HERMES_SMALL_CTX_THRESHOLD_LIMIT,
 };
 use model_presets_cli::vram::{
-    check_vram_headroom, checked_min, estimate_kv_mib_per_gpu, per_layer_kv_heads,
-    scale_measured_peaks,
+    check_vram_headroom, checked_min, estimate_kv_mib_per_gpu, estimate_kv_mib_per_gpu_checked,
+    kv_bytes_per_elem_checked, per_layer_kv_heads, scale_measured_peaks,
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -3430,6 +3431,610 @@ fn r2_lows_log_verbosity_512k_boundary_slot_map_and_unicode_cf() -> Result<(), S
             ch as u32
         );
     }
+
+    Ok(())
+}
+
+#[test]
+fn r3_h1_provider_scoped_override_ranking_and_positive_whitelist(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("r3-h1-whitelist")?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let reg = load_registry(&reg_path).map_err(|e| e.to_string())?;
+
+    // 1. Exact Hermes `_model_threshold_key_rank` table (matches agent/context_compressor.py).
+    let rank_table = [
+        (
+            "Qwen4-35B",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "",
+            Some((9, 0)),
+        ),
+        (
+            "qwen4-35b",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "",
+            None, // case-sensitive substring match on model
+        ),
+        (
+            "local:Qwen4-35B",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "local",
+            Some((9, 1)), // scoped beats bare of same substring length
+        ),
+        (
+            " LOCAL :Qwen4-35B",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "local",
+            Some((9, 1)), // scope trimmed and lowercased
+        ),
+        (
+            "local:Qwen4-35B",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "openrouter",
+            None,
+        ),
+        (
+            "custom:Qwen4-35B-A3B",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "custom",
+            Some((13, 1)),
+        ),
+        (
+            "Qwen4-35B:",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "qwen4-35b",
+            Some((0, 1)), // empty substr matches any model on that provider
+        ),
+        (
+            "Qwen4-35B:",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "local",
+            None,
+        ),
+        (
+            ":Qwen4-35B",
+            "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+            "",
+            Some((9, 1)),
+        ),
+        // Unicode code-point length (Python len("café") == 4, UTF-8 bytes == 5).
+        ("café", "model-café-v1", "", Some((4, 0))),
+        ("local:café", "model-café-v1", "local", Some((4, 1))),
+    ];
+    for (key, model, prov, expected) in rank_table {
+        assert_eq!(
+            model_threshold_key_rank(key, model, prov),
+            expected,
+            "rank mismatch for key={key:?} model={model:?} prov={prov:?}"
+        );
+    }
+
+    // Exact Python tie-breaking: max(((rank, key) ...)) picks lexicographically larger key.
+    let mut tie_map = BTreeMap::new();
+    tie_map.insert("Qwen4-35B".to_owned(), 0.50);
+    tie_map.insert("4-35B-A3B".to_owned(), 0.90);
+    let win = resolve_model_threshold_winner(
+        "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+        &tie_map,
+        "local",
+    )
+    .ok_or("expected tie winner")?;
+    assert_eq!(win.0, "Qwen4-35B"); // 'Q' > '4'
+    tie_map.insert("local:Qwen4-35B".to_owned(), 0.85);
+    let win_scoped = resolve_model_threshold_winner(
+        "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+        &tie_map,
+        "local",
+    )
+    .ok_or("expected scoped winner")?;
+    assert_eq!(win_scoped.0, "local:Qwen4-35B"); // (9, 1) > (9, 0)
+    assert!((win_scoped.1 - 0.85).abs() < 1e-12);
+    // Scoped key for another provider does not win.
+    let win_other = resolve_model_threshold_winner(
+        "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+        &tie_map,
+        "openrouter",
+    )
+    .ok_or("expected bare winner on openrouter")?;
+    assert_eq!(win_other.0, "Qwen4-35B");
+
+    let base = "\
+model:
+  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8
+  context_length: 262144
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(base, &reg, None, false)?.ok);
+
+    // 2. Spaced `#` comments and simple quoted ids (no escapes, no `#`) are accepted.
+    let valid_comments = "\
+model: # active model block
+  default: \"Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\" # quoted id ok
+  provider: local # optional provider
+  context_length: 262144 # 256K window
+compression: # compression settings
+  threshold: 0.75 # global threshold
+  model_thresholds: # per-model overrides
+    NemoChonk: 0.38 # 1M ctx
+    Qwen4-35B: 0.50 # 262K q8
+    Flash-Next: 0.57 # 262K f16
+  model_threshold_tokens: # optional token cap map
+    \"local:Qwen4-35B\": 131072 # positive int
+";
+    let rep_valid = compare_hermes_config(valid_comments, &reg, None, false)?;
+    assert!(
+        rep_valid.ok,
+        "unexpected mismatches: {:?}",
+        rep_valid.mismatches
+    );
+
+    // 3. Provider-scoped override bypasses from r2 MUST return ok=false (CLI rc=1).
+    let override_cases: [(&str, &str); 6] = [
+        ("quoted_local_no_prov", "    \"local:Qwen4-35B\": 0.90\n"),
+        (
+            "quoted_custom_no_prov",
+            "    \"custom:Qwen4-35B-A3B\": 0.90\n",
+        ),
+        ("unquoted_local_no_prov", "    local:Qwen4-35B: 0.90\n"),
+        ("quoted_local_same_value", "    \"local:Qwen4-35B\": 0.50\n"),
+        ("exact_len_tie_bare", "    4-35B-A3B: 0.90\n"),
+        ("single_quoted_local", "    'local:Qwen4-35B': 0.90\n"),
+    ];
+    for (label, extra_line) in override_cases {
+        let doc = format!("{base}{extra_line}");
+        let rep = compare_hermes_config(&doc, &reg, None, false)?;
+        assert!(
+            !rep.ok
+                && rep
+                    .mismatches
+                    .iter()
+                    .any(|m| m.kind == "threshold_override_mismatch"),
+            "expected threshold_override_mismatch (rc=1) for '{label}', got {rep:?}"
+        );
+    }
+
+    // Explicit matching model.provider catches its scoped key; non-matching provider warns only.
+    let prov_local_match = "model:\n  provider: local\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n    \"local:Qwen4-35B\": 0.90\n";
+    assert!(!compare_hermes_config(prov_local_match, &reg, None, false)?.ok);
+    let prov_local_other = "model:\n  provider: local\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n    \"openai-codex:Qwen4-35B\": 0.90\n";
+    let rep_other = compare_hermes_config(prov_local_other, &reg, None, false)?;
+    assert!(rep_other.ok);
+    assert!(rep_other
+        .warnings
+        .iter()
+        .any(|w| w.contains("openai-codex:Qwen4-35B")));
+
+    // CLI rc=1 on quoted provider-scoped override.
+    let prov_file = dir.path().join("local_override.yaml");
+    std::fs::write(&prov_file, format!("{base}    \"local:Qwen4-35B\": 0.90\n"))?;
+    let p_out = Command::new(bin)
+        .args([
+            "check-hermes",
+            "--registry",
+            path_str(&reg_path)?,
+            "--hermes-config",
+            path_str(&prov_file)?,
+        ])
+        .output()?;
+    assert_eq!(p_out.status.code(), Some(1));
+
+    // 4. Positive-whitelist rejections (ALL MUST return Err / CLI rc=2).
+    let mut reject_cases: Vec<(&str, String)> = vec![
+        // Degenerate provider-scoped keys
+        (
+            "trailing_colon_quoted",
+            format!("{base}    \"Qwen4-35B:\": 0.90\n"),
+        ),
+        (
+            "leading_colon_quoted",
+            format!("{base}    \":Qwen4-35B\": 0.90\n"),
+        ),
+        ("bare_colon_quoted", format!("{base}    \":\": 0.90\n")),
+        (
+            "trailing_colon_unquoted",
+            format!("{base}    Qwen4-35B:: 0.90\n"),
+        ),
+        (
+            "space_in_scope_quoted",
+            format!("{base}    \"local :Qwen4-35B\": 0.90\n"),
+        ),
+        // Unspaced `#` and `#` in quotes (YAML §6.6)
+        (
+            "unspaced_hash_default",
+            base.replace(
+                "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+                "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8#WRONG",
+            ),
+        ),
+        ("unspaced_hash_ctx", base.replace("262144", "262144#notint")),
+        ("unspaced_hash_thr", base.replace("0.50", "0.50#notfloat")),
+        ("tab_before_hash_thr", base.replace("0.50", "0.50\t#tab")),
+        (
+            "unspaced_hash_after_model_colon",
+            base.replace("model:\n", "model:#comment\n"),
+        ),
+        (
+            "hash_inside_quoted_default",
+            base.replace(
+                "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+                "\"Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8#WRONG\"",
+            ),
+        ),
+        (
+            "hash_inside_quoted_thr_key",
+            format!("{base}    \"Qwen4#35B\": 0.90\n"),
+        ),
+        // Non-canonical integers in model.context_length (octal leading zero, etc.)
+        ("ctx_leading_zero_octal", base.replace("262144", "0262144")),
+        (
+            "ctx_leading_zero_01000000",
+            base.replace("262144", "01000000"),
+        ),
+        ("ctx_zero", base.replace("262144", "0")),
+        ("ctx_underscore", base.replace("262144", "262_144")),
+        ("ctx_hex", base.replace("262144", "0x40000")),
+        ("ctx_oct", base.replace("262144", "0o1000000")),
+        ("ctx_bin", base.replace("262144", "0b10")),
+        ("ctx_plus", base.replace("262144", "+262144")),
+        ("ctx_minus", base.replace("262144", "-262144")),
+        ("ctx_exp", base.replace("262144", "262144e0")),
+        ("ctx_dot_inf", base.replace("262144", ".inf")),
+        ("ctx_dot_nan", base.replace("262144", ".nan")),
+        ("ctx_sexagesimal", base.replace("262144", "1:30")),
+        ("ctx_quoted", base.replace("262144", "\"262144\"")),
+        // Non-canonical thresholds (kills surviving mutant R2_M7_accept_dot_inf!)
+        ("thr_dot_inf", base.replace("0.50", ".inf")),
+        ("thr_plus_dot_inf", base.replace("0.50", "+.inf")),
+        ("thr_minus_dot_inf", base.replace("0.50", "-.inf")),
+        ("thr_dot_nan", base.replace("0.50", ".nan")),
+        ("thr_inf", base.replace("0.50", "inf")),
+        ("thr_nan", base.replace("0.50", "nan")),
+        ("thr_leading_zero_float", base.replace("0.50", "00.50")),
+        ("thr_leading_zero_int", base.replace("0.50", "01")),
+        ("thr_bare_2", base.replace("0.50", "2")),
+        ("thr_leading_dot", base.replace("0.50", ".5")),
+        ("thr_trailing_dot", base.replace("0.50", "0.")),
+        ("thr_underscore", base.replace("0.50", "0.5_0")),
+        ("thr_exp", base.replace("0.50", "5e-1")),
+        ("thr_plus", base.replace("0.50", "+0.50")),
+        ("thr_minus", base.replace("0.50", "-0.50")),
+        ("thr_sexagesimal", base.replace("0.50", "1:30")),
+        // model_threshold_tokens bad values & compression.threshold bad values
+        (
+            "global_thr_dot_inf",
+            base.replace("compression:\n", "compression:\n  threshold: .inf\n"),
+        ),
+        (
+            "global_thr_unspaced_hash",
+            base.replace("compression:\n", "compression:\n  threshold: 0.75#bad\n"),
+        ),
+        (
+            "mtt_leading_zero",
+            format!("{base}  model_threshold_tokens:\n    Qwen4-35B: 0131072\n"),
+        ),
+        (
+            "mtt_unspaced_hash",
+            format!("{base}  model_threshold_tokens:\n    Qwen4-35B: 131072#bad\n"),
+        ),
+        (
+            "mtt_empty_block",
+            format!("{base}  model_threshold_tokens:\n"),
+        ),
+        // Unrelated block scalar and flow dict rejected (rc=2)
+        (
+            "unrelated_block_scalar",
+            format!("{base}prompt: |\n  hello\n"),
+        ),
+        (
+            "unrelated_flow_dict",
+            format!("{base}display: {{compact: true}}\n"),
+        ),
+        // Duplicate across quoted and unquoted provider-scoped key
+        (
+            "dup_scoped_quoted_unquoted",
+            format!("{base}    local:Qwen4-35B: 0.90\n    \"local:Qwen4-35B\": 0.90\n"),
+        ),
+    ];
+    for bool_null in [
+        "yes", "no", "on", "off", "y", "n", "true", "false", "null", "~",
+    ] {
+        reject_cases.push(("ctx_bool_null", base.replace("262144", bool_null)));
+        reject_cases.push(("thr_bool_null", base.replace("0.50", bool_null)));
+    }
+
+    for (label, doc) in &reject_cases {
+        assert!(
+            compare_hermes_config(doc, &reg, None, false).is_err(),
+            "expected Err (rc=2) for '{label}' doc:\n{doc}"
+        );
+    }
+
+    // Spot-check CLI rc=2 on the key r2 repros + .inf.
+    for (name, doc) in [
+        (
+            "bad_hash_default.yaml",
+            base.replace("262k-q8", "262k-q8#WRONG"),
+        ),
+        ("bad_hash_ctx.yaml", base.replace("262144", "262144#notint")),
+        ("bad_hash_thr.yaml", base.replace("0.50", "0.50#notfloat")),
+        ("bad_octal_ctx.yaml", base.replace("262144", "0262144")),
+        ("bad_dot_inf.yaml", base.replace("0.50", ".inf")),
+        (
+            "bad_trailing_colon.yaml",
+            format!("{base}    \"Qwen4-35B:\": 0.90\n"),
+        ),
+    ] {
+        let p = dir.path().join(name);
+        std::fs::write(&p, &doc)?;
+        let out = Command::new(bin)
+            .args([
+                "check-hermes",
+                "--registry",
+                path_str(&reg_path)?,
+                "--hermes-config",
+                path_str(&p)?,
+            ])
+            .output()?;
+        assert_eq!(out.status.code(), Some(2), "expected rc=2 for {name}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn r3_m1_check_hermes_io_and_encoding_errors_return_rc2() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new("r3-m1-rc2")?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+
+    let missing = dir.path().join("does-not-exist.yaml");
+    let invalid_utf8 = dir.path().join("invalid-utf8.yaml");
+    std::fs::write(&invalid_utf8, b"model:\n  default: \xff\xfe\n")?;
+
+    let utf8_bom = dir.path().join("utf8-bom.yaml");
+    std::fs::write(
+        &utf8_bom,
+        b"\xef\xbb\xbfmodel:\n  default: x\n  context_length: 262144\n",
+    )?;
+
+    let utf16le = dir.path().join("utf16le.yaml");
+    let mut le_bytes = vec![0xffu8, 0xfe];
+    for cu in "model:\n  default: x\n".encode_utf16() {
+        le_bytes.extend_from_slice(&cu.to_le_bytes());
+    }
+    std::fs::write(&utf16le, &le_bytes)?;
+
+    let utf16be = dir.path().join("utf16be.yaml");
+    let mut be_bytes = vec![0xfeu8, 0xff];
+    for cu in "model:\n  default: x\n".encode_utf16() {
+        be_bytes.extend_from_slice(&cu.to_be_bytes());
+    }
+    std::fs::write(&utf16be, &be_bytes)?;
+
+    let utf32le = dir.path().join("utf32le.yaml");
+    let mut le32 = vec![0xffu8, 0xfe, 0x00, 0x00];
+    for ch in "model:\n".chars() {
+        le32.extend_from_slice(&(ch as u32).to_le_bytes());
+    }
+    std::fs::write(&utf32le, &le32)?;
+
+    let utf32be = dir.path().join("utf32be.yaml");
+    let mut be32 = vec![0x00u8, 0x00, 0xfe, 0xff];
+    for ch in "model:\n".chars() {
+        be32.extend_from_slice(&(ch as u32).to_be_bytes());
+    }
+    std::fs::write(&utf32be, &be32)?;
+
+    for (label, path) in [
+        ("missing", missing.as_path()),
+        ("invalid_utf8", invalid_utf8.as_path()),
+        ("utf8_bom", utf8_bom.as_path()),
+        ("utf16le", utf16le.as_path()),
+        ("utf16be", utf16be.as_path()),
+        ("utf32le", utf32le.as_path()),
+        ("utf32be", utf32be.as_path()),
+        ("directory", dir.path()),
+    ] {
+        for extra in [vec![], vec!["--json"]] {
+            let mut args = vec![
+                "check-hermes",
+                "--registry",
+                path_str(&reg_path)?,
+                "--hermes-config",
+                path_str(path)?,
+            ];
+            args.extend(extra);
+            let out = Command::new(bin).args(&args).output()?;
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "expected rc=2 for {label} (args={args:?}), got {:?} stderr={}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn r3_l1_l2_l4_vram_text_gpu_mismatch_and_q4_0_error() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("r3-lows")?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let reg = load_registry(&reg_path).map_err(|e| e.to_string())?;
+    let gguf = dir
+        .path()
+        .join("Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf");
+    std::fs::write(&gguf, build_synth_gguf(&qwen4_35b_spec()))?;
+
+    // L1: raised --min-headroom-mib with --peak-vram-mib must NOT print "1824.5 >= 2100.0".
+    let out_l1 = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&reg_path)?,
+            "--gguf",
+            path_str(&gguf)?,
+            "--min-headroom-mib",
+            "2100",
+            "--peak-vram-mib",
+            "14000,14000",
+        ])
+        .output()?;
+    assert_eq!(out_l1.status.code(), Some(0));
+    let txt_l1 = String::from_utf8(out_l1.stdout)?;
+    assert!(txt_l1.contains("VRAM: PASS"), "{txt_l1}");
+    assert!(txt_l1.contains(">= 1536.0 MiB"), "{txt_l1}");
+    assert!(!txt_l1.contains(">= 2100.0 MiB"), "{txt_l1}");
+    assert!(txt_l1.contains("startup_free floor=2100.0 MiB"), "{txt_l1}");
+    assert!(txt_l1.contains("informational only"), "{txt_l1}");
+
+    let out_l1_json = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&reg_path)?,
+            "--gguf",
+            path_str(&gguf)?,
+            "--min-headroom-mib",
+            "2100",
+            "--peak-vram-mib",
+            "14000,14000",
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(out_l1_json.status.code(), Some(0));
+    let j_l1: serde_json::Value = serde_json::from_slice(&out_l1_json.stdout)?;
+    assert_eq!(
+        j_l1.pointer("/vram_verdict/min_free_required_mib"),
+        Some(&serde_json::json!(1536.0))
+    );
+    assert_eq!(
+        j_l1.pointer("/vram_verdict/required_headroom_mib"),
+        Some(&serde_json::json!(2100.0))
+    );
+
+    // L1 fail case: raised floor exceeded by startup_free_minus_peak -> rc=2.
+    let out_l1_fail = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&reg_path)?,
+            "--gguf",
+            path_str(&gguf)?,
+            "--min-headroom-mib",
+            "2200",
+            "--peak-vram-mib",
+            "14000,14000",
+        ])
+        .output()?;
+    assert_eq!(out_l1_fail.status.code(), Some(2));
+    let txt_fail = String::from_utf8(out_l1_fail.stdout)?;
+    assert!(txt_fail.contains("REFUSED: vram_refused"), "{txt_fail}");
+
+    // L2: wrong-length CLI overrides keep VRAM_GPU_COUNT_MISMATCH with None min_free_*.
+    for extra in [
+        ["--startup-free-mib", "16179"],
+        ["--peak-vram-mib", "14000"],
+    ] {
+        let out_l2 = Command::new(bin)
+            .args([
+                "inspect",
+                "--registry",
+                path_str(&reg_path)?,
+                "--gguf",
+                path_str(&gguf)?,
+                extra[0],
+                extra[1],
+                "--json",
+            ])
+            .output()?;
+        assert_eq!(out_l2.status.code(), Some(2));
+        let j_l2: serde_json::Value = serde_json::from_slice(&out_l2.stdout)?;
+        assert!(
+            j_l2.get("reason")
+                .and_then(|v| v.as_str())
+                .is_some_and(|r| r.starts_with("VRAM_GPU_COUNT_MISMATCH")),
+            "unexpected reason: {j_l2}"
+        );
+        assert_eq!(
+            j_l2.pointer("/vram_verdict/min_free_vram_mib"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            j_l2.pointer("/vram_verdict/min_free_source"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
+    // L2 (failing DRM + wrong-length override): still keeps VRAM_GPU_COUNT_MISMATCH intact.
+    let raw_reg = std::fs::read_to_string(&reg_path)?;
+    let bad_drm_reg = dir.path().join("bad-drm.toml");
+    std::fs::write(
+        &bad_drm_reg,
+        raw_reg.replace(
+            "saturated_free_drm_mib = [1946.7, 1824.5]",
+            "saturated_free_drm_mib = [1200.0, 1200.0]",
+        ),
+    )?;
+    let out_l2_bad = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&bad_drm_reg)?,
+            "--gguf",
+            path_str(&gguf)?,
+            "--startup-free-mib",
+            "16179",
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(out_l2_bad.status.code(), Some(2));
+    let j_l2_bad: serde_json::Value = serde_json::from_slice(&out_l2_bad.stdout)?;
+    assert!(
+        j_l2_bad
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .is_some_and(|r| r.starts_with("VRAM_GPU_COUNT_MISMATCH")),
+        "unexpected reason: {j_l2_bad}"
+    );
+    assert_eq!(
+        j_l2_bad.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        j_l2_bad.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::Value::Null)
+    );
+
+    // L4: q4_0 fails loudly with explicit unsupported KV type error.
+    let Err(err_kv) = kv_bytes_per_elem_checked("q4_0") else {
+        return Err("q4_0 must fail loudly".into());
+    };
+    assert!(err_kv.contains("unsupported KV type 'q4_0'"), "{err_kv}");
+    let q4_prof = read_gguf_profile_stream(Cursor::new(build_synth_gguf(&qwen4_35b_spec())))
+        .map_err(|e| e.to_string())?;
+    let mut q4_bad = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8")
+        .ok_or("missing qwen4 262k")?
+        .clone();
+    q4_bad.engine.cache_type_k = "q4_0".into();
+    let Err(err_est) = estimate_kv_mib_per_gpu_checked(&q4_prof, &q4_bad, &reg.capabilities, 2)
+    else {
+        return Err("q4_0 estimate must fail loudly".into());
+    };
+    assert!(err_est.contains("unsupported KV type 'q4_0'"), "{err_est}");
 
     Ok(())
 }

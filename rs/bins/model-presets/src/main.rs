@@ -3,10 +3,11 @@
 //! backup + validation + rollback) the derived `models.ini` section and Hermes config values.
 //!
 //! Exit codes:
-//! - 0: OK (registry valid, or active preset matched and all safety checks passed)
-//! - 1: I/O error
+//! - 0: OK (registry valid, `check-hermes` positively verified, or active preset matched and all safety checks passed)
+//! - 1: mismatch (`check-hermes`) or I/O error (`inspect --apply`)
 //! - 2: refused (usage error, invalid registry, unknown model, pending qualification,
-//!   structural mismatch, unvalidated tiered KV, or VRAM floor violation)
+//!   structural mismatch, unvalidated tiered KV, VRAM floor violation, or `check-hermes`
+//!   unsafe/unparseable/unreadable/invalid-UTF-8 input)
 
 #![forbid(unsafe_code)]
 
@@ -21,8 +22,8 @@ use model_presets_cli::render::{
     ReadTargetError,
 };
 use model_presets_cli::vram::{
-    check_vram_headroom, estimate_kv_mib_per_gpu, is_valid_peak_vram_mib, scale_measured_peaks,
-    MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_PEAK_VRAM_MIB, MIN_VRAM_HEADROOM_MIB,
+    check_vram_headroom, estimate_kv_mib_per_gpu_checked, is_valid_peak_vram_mib,
+    scale_measured_peaks, MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_PEAK_VRAM_MIB, MIN_VRAM_HEADROOM_MIB,
 };
 use serde::Serialize;
 use std::io::Write;
@@ -257,8 +258,9 @@ fn run_check_hermes(args: &[String]) -> ExitCode {
     };
     let (yaml_text, _id) = match read_regular_file_utf8(&h_path) {
         Ok(pair) => pair,
-        Err(ReadTargetError::Refused(msg)) => return fail(&msg, 2, emit_json),
-        Err(ReadTargetError::Io(msg)) => return fail(&msg, 1, emit_json),
+        Err(ReadTargetError::Refused(msg)) | Err(ReadTargetError::Io(msg)) => {
+            return fail(&msg, 2, emit_json);
+        }
     };
     let report =
         match compare_hermes_config(&yaml_text, &reg, model_hint.as_deref(), allow_superseded) {
@@ -609,11 +611,17 @@ fn run_inspect(args: &[String]) -> ExitCode {
         .measured_vram
         .as_ref()
         .and_then(|mv| mv.saturated_free_drm_mib.clone());
+    let is_gpu_count_mismatch = verdict
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.starts_with("VRAM_GPU_COUNT_MISMATCH"));
     // Always enforce the floor across EVERY available registry measurement (strict saturated,
     // DRM cold, DRM saturated) even when CLI flags (--startup-free-mib / --peak-vram-mib)
-    // are supplied, and report the true overall minimum and which check produced it.
+    // are supplied, and report the true overall minimum, which check produced it, and the exact
+    // floor applied to that check. Preserve VRAM_GPU_COUNT_MISMATCH state untouched when a
+    // wrong-length CLI override was supplied.
     if let Some(mv) = &preset.measured_vram {
-        let mut effective_min: Option<(f64, String)> = verdict
+        let mut effective_min: Option<(f64, String, f64)> = verdict
             .min_free_vram_mib
             .filter(|v| v.is_finite())
             .map(|v| {
@@ -623,6 +631,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
                         .min_free_source
                         .clone()
                         .unwrap_or_else(|| "startup_free_minus_peak".to_owned()),
+                    floor,
                 )
             });
         // Use unrounded minimum from startup_free_minus_peak when available for exact comparison.
@@ -642,11 +651,12 @@ fn run_inspect(args: &[String]) -> ExitCode {
                     }
                 }
                 if all_finite && raw_min.is_finite() {
-                    effective_min = Some((raw_min, "startup_free_minus_peak".to_owned()));
+                    effective_min = Some((raw_min, "startup_free_minus_peak".to_owned(), floor));
                 }
             }
         }
         let mut saw_invalid_extra = false;
+        let mut extra_failed = false;
         let extra_checks: [(&str, Option<&[f64]>); 3] = [
             (
                 "preflight_sat_free_mib",
@@ -663,6 +673,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 continue;
             };
             if vals.is_empty() || vals.len() != ceiling.len() {
+                extra_failed = true;
                 verdict.ok = false;
                 if verdict.reason.is_none() {
                     verdict.reason = Some(format!(
@@ -689,20 +700,17 @@ fn run_inspect(args: &[String]) -> ExitCode {
             };
             if !mv_min.is_finite() || mv_min < 0.0 {
                 saw_invalid_extra = true;
+                extra_failed = true;
                 verdict.ok = false;
-                verdict.min_free_vram_mib = None;
-                verdict.min_free_source = Some(name.to_owned());
-                verdict.reason = Some(format!(
-                    "VRAM_HEADROOM_VIOLATION: measured {name} contains invalid value (min={mv_min})"
-                ));
+                if !is_gpu_count_mismatch {
+                    verdict.min_free_vram_mib = None;
+                    verdict.min_free_source = Some(name.to_owned());
+                    verdict.min_free_required_mib = None;
+                    verdict.reason = Some(format!(
+                        "VRAM_HEADROOM_VIOLATION: measured {name} contains invalid value (min={mv_min})"
+                    ));
+                }
                 continue;
-            }
-            let replace_min = match effective_min {
-                Some((cur, _)) => mv_min < cur,
-                None => true,
-            };
-            if replace_min {
-                effective_min = Some((mv_min, name.to_owned()));
             }
             // Hard safety floor (max(registry default, 1536 MiB)) is ALWAYS enforced on every
             // recorded registry measurement even when CLI --startup-free-mib/--peak-vram-mib are
@@ -714,11 +722,20 @@ fn run_inspect(args: &[String]) -> ExitCode {
             } else {
                 floor
             };
+            let replace_min = match effective_min {
+                Some((cur, _, _)) => mv_min < cur,
+                None => true,
+            };
+            if replace_min {
+                effective_min = Some((mv_min, name.to_owned(), extra_floor));
+            }
             if mv_min < extra_floor {
-                let should_override_reason = verdict.reason.is_none()
-                    || effective_min
-                        .as_ref()
-                        .is_some_and(|(cur, src)| src == name && (mv_min - cur).abs() == 0.0);
+                extra_failed = true;
+                let should_override_reason = !is_gpu_count_mismatch
+                    && (verdict.reason.is_none()
+                        || effective_min.as_ref().is_some_and(|(cur, src, _)| {
+                            src == name && (mv_min - cur).abs() == 0.0
+                        }));
                 verdict.ok = false;
                 if should_override_reason {
                     verdict.reason = Some(format!(
@@ -728,17 +745,31 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 }
             }
         }
-        if !saw_invalid_extra {
-            if let Some((min_v, src)) = effective_min {
-                if verdict.min_free_vram_mib.is_some() || !verdict.ok {
+        if !is_gpu_count_mismatch && !saw_invalid_extra {
+            if let Some((min_v, src, applied_floor)) = effective_min {
+                if verdict.min_free_vram_mib.is_some() || extra_failed {
                     verdict.min_free_vram_mib = Some((min_v * 10.0).round() / 10.0);
                     verdict.min_free_source = Some(src);
+                    verdict.min_free_required_mib = Some(applied_floor);
                 }
             }
         }
     }
 
-    let est_kv = estimate_kv_mib_per_gpu(&profile, preset, &reg.capabilities, ceiling.len().max(1));
+    let est_kv = match estimate_kv_mib_per_gpu_checked(
+        &profile,
+        preset,
+        &reg.capabilities,
+        ceiling.len().max(1),
+    ) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            warnings.push(format!(
+                "KV estimator unavailable (informational only): {e}"
+            ));
+            None
+        }
+    };
     let hermes = derive_hermes_values(preset);
     if let Some(w) = &hermes.hermes_threshold_warning {
         warnings.push(w.clone());
@@ -910,21 +941,36 @@ fn emit_report(report: &InspectReport, emit_json: bool, diff: Option<&str>, code
             let _ = writeln!(out, "EVIDENCE: {ev}");
         }
         if let Some(v) = &report.vram_verdict {
+            let applied_floor = v.min_free_required_mib.unwrap_or(v.required_headroom_mib);
+            let floor_ok = v.ok && v.min_free_vram_mib.is_none_or(|m| m >= applied_floor);
+            let status_word = if floor_ok { "PASS" } else { "FAIL" };
+            let op = if floor_ok { ">=" } else { "<" };
+            let extra = if (applied_floor - v.required_headroom_mib).abs() > 1e-9 {
+                format!(
+                    "; {} floor={:.1} MiB",
+                    v.vram_basis, v.required_headroom_mib
+                )
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 out,
-                "VRAM: PASS basis={} free_mib={:?} (min={:?} [{}] >= {:.1} MiB)",
+                "VRAM: {status_word} basis={} free_mib={:?} (min={:?} [{}] {op} {:.1} MiB{extra})",
                 v.vram_basis,
                 v.free_vram_mib,
                 v.min_free_vram_mib,
                 v.min_free_source.as_deref().unwrap_or("unknown"),
-                v.required_headroom_mib
+                applied_floor,
             );
         }
         if let Some(drm) = &report.saturated_free_drm_mib {
             let _ = writeln!(out, "SATURATED_DRM_FREE_MIB: {drm:?}");
         }
         if let Some(kv) = &report.estimated_kv_mib {
-            let _ = writeln!(out, "EST_KV_MIB: {kv:?}");
+            let _ = writeln!(
+                out,
+                "EST_KV_MIB: {kv:?} (informational only; measured_vram gates VRAM)"
+            );
         }
         if let Some(h) = &report.hermes {
             let _ = writeln!(
