@@ -776,7 +776,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
         Target::Turn(cli) => {
             // R3-1: Refuse frontier cloud CLI turns while this tenant is Diary-tainted.
-            if crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await {
+            if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user).await {
                 return crate::hermes_diary_bridge::diary_tainted_refused_response();
             }
             let v = match json_body_within(body, TURN_BODY_LIMIT).await {

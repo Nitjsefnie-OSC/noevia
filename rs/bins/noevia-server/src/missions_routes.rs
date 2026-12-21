@@ -686,7 +686,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
     let user = id.user.id;
     let upstream_body = match &ask {
         Ask::Reply { id } => {
-            if crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await {
+            if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user).await {
                 return crate::hermes_diary_bridge::diary_tainted_refused_response();
             }
             return answer_letter(app, &keeper, &user, id, body).await;

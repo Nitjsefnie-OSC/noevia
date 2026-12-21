@@ -335,7 +335,7 @@ async fn diary_ctx(
     //   1. Refuse `/api/diary/storage-import` unconditionally.
     //   2. Require `storage.kind == Kind::Local` for EVERY Diary op so no remote WebDAV/S3
     //      descriptor is ever signed or forwarded to `noevia-diary`.
-    if crate::hermes_diary_bridge::diary_egress_tainted(app, &id.user.id).await {
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &id.user.id).await {
         if path == "/api/diary/storage-import" {
             return Err(Box::new(
                 crate::hermes_diary_bridge::diary_tainted_refused_response(),

@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use server_auth::{Credential, Role};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,21 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Environment switch (held OFF in release-kit). Exact `^1$` only (no trim).
 pub const SWITCH_ENV: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
+/// Per-token Diary taint scope switch (default `account`, exact `token` enables Option B; held OFF).
+///
+/// Flag behaviour summary:
+/// - Unset / `""` / `"account"` (default): preserves the existing 24 h whole-account lock on v3
+///   (and folds any active v4 token/lineage taint back to whole-account on rollback).
+/// - Exact `"token"` (opt-in): isolates taint per 32-hex `service_token_id` plus additive-only
+///   `sessionLineages` (SHA-256 of `hermes_session_id`), requires single-scope `inference:local`
+///   at unlock, keeps explicit owner clear after `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (1..=168,
+///   default 24, no silent auto-expiry), and leaves unrelated tokens and browser sessions usable.
+/// - Any other value refuses startup.
+pub const TAINT_SCOPE_ENV: &str = "NOEVIA_DIARY_TAINT_SCOPE";
+/// Optional cooldown floor in hours (`1..=168`, default `24`).
+pub const TAINT_MIN_CLEAR_HOURS_ENV: &str = "NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS";
+/// Optional client header carrying the Hermes session identifier for additive lineage matching.
+pub const HERMES_SESSION_ID_HEADER: &str = "x-hermes-session-id";
 /// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
 pub const ALLOWED_IPS_ENV: &str = "NOEVIA_HERMES_DIARY_ALLOWED_IPS";
 /// Dedicated unpublished internal bind address for Surface B (e.g. `<private-ip>:8097`).
@@ -71,11 +86,21 @@ pub const MAX_TTL_MINUTES: u64 = 60;
 pub const IDLE_TIMEOUT_MS: i64 = 5 * 60 * 1000;
 const CLOCK_SKEW_MS: i64 = 15_000;
 /// Hard minimum wait (24 hours) after the last Diary read before the owner may explicitly clear
-/// tenant-wide taint on Surface A (`POST /api/diary/hermes-bridge/taint/clear`). Taint never
+/// Diary taint on Surface A (`POST /api/diary/hermes-bridge/taint/clear`). Taint never
 /// auto-expires before an explicit owner-confirmed reset.
 pub const MIN_TAINT_CLEAR_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
+/// Default minimum clear wait in hours.
+pub const DEFAULT_MIN_CLEAR_HOURS: u64 = 24;
+/// Maximum allowed minimum clear wait in hours (7 days).
+pub const MAX_MIN_CLEAR_HOURS: u64 = 168;
 /// Maximum size of persisted `hermes-diary-tainted.json` (fail closed above this).
-const MAX_TAINT_FILE_BYTES: usize = 64 * 1024;
+pub const MAX_TAINT_FILE_BYTES: usize = 128 * 1024;
+/// Hard cap on `tokens` map entries in v4 taint store (fail closed `507`, never evict active taint).
+pub const MAX_TAINTED_TOKENS: usize = 64;
+/// Hard cap on `sessionLineages` map entries in v4 taint store (fail closed `507`, never evict).
+pub const MAX_SESSION_LINEAGES: usize = 256;
+/// Rate limit for `taint_refused_*` audit records per key per minute.
+const MAX_REFUSAL_AUDIT_PER_MIN: usize = 10;
 
 /// Spec §4.2 hard volume & rate limits.
 pub const MAX_CALLS_PER_GRANT: u32 = 20;
@@ -532,6 +557,149 @@ fn env_is_truthy_block(val: Option<&str>) -> bool {
     }
 }
 
+/// Diary taint scoping mode parsed strictly from `NOEVIA_DIARY_TAINT_SCOPE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaintScopeMode {
+    /// Default whole-account locking (exact legacy v3 semantics; instant fail-closed rollback).
+    #[default]
+    Account,
+    /// Opt-in per-token (`device_grants.id`) + additive `sessionLineages` locking (v4 store).
+    Token,
+}
+
+impl TaintScopeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::Token => "token",
+        }
+    }
+}
+
+/// Strictly parses `NOEVIA_DIARY_TAINT_SCOPE` (no trim, case-sensitive, fail closed).
+/// - Unset, `""`, or `"account"` -> `Ok(TaintScopeMode::Account)`
+/// - Exact `"token"` -> `Ok(TaintScopeMode::Token)`
+/// - Anything else (including `" token "`, `"TOKEN"`, `"1"`, `"true"`, `"off"`) -> `Err(...)`
+pub fn parse_taint_scope_mode(raw: Option<&str>) -> Result<TaintScopeMode, String> {
+    match raw {
+        None | Some("") | Some("account") => Ok(TaintScopeMode::Account),
+        Some("token") => Ok(TaintScopeMode::Token),
+        Some(_) => Err(format!(
+            "{TAINT_SCOPE_ENV} must be unset, empty, exact 'account', or exact 'token' (no whitespace)"
+        )),
+    }
+}
+
+/// Strictly parses `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (`1..=168`, default `24`).
+pub fn parse_min_clear_hours(raw: Option<&str>) -> Result<u64, String> {
+    match raw {
+        None | Some("") => Ok(DEFAULT_MIN_CLEAR_HOURS),
+        Some(v) => {
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!(
+                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from 1 to {MAX_MIN_CLEAR_HOURS}"
+                ));
+            }
+            let hours = v.parse::<u64>().map_err(|_| {
+                format!(
+                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from 1 to {MAX_MIN_CLEAR_HOURS}"
+                )
+            })?;
+            if !(1..=MAX_MIN_CLEAR_HOURS).contains(&hours) {
+                return Err(format!(
+                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from 1 to {MAX_MIN_CLEAR_HOURS}"
+                ));
+            }
+            Ok(hours)
+        }
+    }
+}
+
+/// Parsed state of the optional `X-Hermes-Session-Id` request header.
+/// Used strictly as an *additive* taint selector — omitting or spoofing it never exempts a tainted token.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum LineageHeader {
+    #[default]
+    Absent,
+    /// Validated safe ASCII ID hashed with SHA-256 (64 lowercase hex chars).
+    Valid(String),
+    /// Non-UTF8, conflicting multiple values, or unsafe/oversized ID -> fail closed when any taint exists.
+    Malformed,
+}
+
+/// Returns `true` iff `s` is exact `len` lowercase ASCII hex characters (`[0-9a-f]`).
+pub fn is_lower_hex_len(s: &str, len: usize) -> bool {
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Lowercase hex SHA-256 digest of a validated Hermes session ID.
+pub fn hash_session_lineage(sid: &str) -> String {
+    hex_encode(&sha256_bytes(sid.as_bytes()))
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Sanitizes a service-token label snapshot for display-only metadata (`[a-z0-9-]{1,32}`).
+fn sanitize_label_snapshot(raw: &str) -> String {
+    let filtered: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .take(32)
+        .collect();
+    if filtered.is_empty() {
+        "unknown".to_owned()
+    } else {
+        filtered
+    }
+}
+
+fn is_valid_label_snapshot(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Short display prefix (max 12 chars of `[A-Za-z0-9._:-]`) for `sessionLineages`.
+fn session_id_prefix(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '_' | ':' | '-'))
+        .take(12)
+        .collect()
+}
+
+fn is_valid_session_id_prefix(s: &str) -> bool {
+    s.len() <= 12
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Extracts and validates `X-Hermes-Session-Id` from request headers (never logs the raw value).
+pub fn extract_lineage_header(headers: &HeaderMap) -> LineageHeader {
+    let mut vals = headers.get_all(HERMES_SESSION_ID_HEADER).iter();
+    let Some(first) = vals.next() else {
+        return LineageHeader::Absent;
+    };
+    if vals.next().is_some() {
+        return LineageHeader::Malformed;
+    }
+    let Ok(s) = first.to_str() else {
+        return LineageHeader::Malformed;
+    };
+    if !is_safe_ascii_id(s) {
+        return LineageHeader::Malformed;
+    }
+    LineageHeader::Valid(hash_session_lineage(s))
+}
+
 /// Validated bridge configuration parsed at startup (`Config::from_lookup`).
 #[derive(Debug, Clone)]
 pub struct BridgeConfig {
@@ -985,6 +1153,144 @@ struct PersistedTenantTaintFile {
     taint: TenantTaintRecord,
 }
 
+/// Whole-account taint section inside v4 `hermes-diary-tainted.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountTaintRecord {
+    pub tainted: bool,
+    pub first_tainted_at_ms: i64,
+    pub last_read_at_ms: i64,
+    pub min_clear_at_ms: i64,
+    pub last_grant_id: Option<String>,
+    pub last_token_id: Option<String>,
+    pub cleared_at_ms: Option<i64>,
+    pub migrated_from_v3: bool,
+}
+
+/// Per-service-token taint entry inside v4 `hermes-diary-tainted.json`.
+/// Keyed by immutable 32-lowercase-hex `device_grants.id`, never by label.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenTaintRecord {
+    pub token_id: String,
+    pub label_snapshot: String,
+    pub tainted: bool,
+    pub first_tainted_at_ms: i64,
+    pub last_read_at_ms: i64,
+    pub min_clear_at_ms: i64,
+    pub last_grant_id: Option<String>,
+    pub read_count: u64,
+    pub cleared_at_ms: Option<i64>,
+}
+
+/// Additive session-lineage taint entry inside v4 `hermes-diary-tainted.json`.
+/// Keyed by lowercase hex SHA-256 of `hermes_session_id` (raw session ID is never persisted).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionLineageRecord {
+    pub lineage_hash: String,
+    pub session_id_prefix: String,
+    pub token_ids: Vec<String>,
+    pub tainted: bool,
+    pub first_tainted_at_ms: i64,
+    pub last_read_at_ms: i64,
+    pub min_clear_at_ms: i64,
+    pub cleared_at_ms: Option<i64>,
+}
+
+/// Persisted v4 taint store (`users/<uid>/hermes-diary-tainted.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersistedTaintFileV4 {
+    pub version: u32,
+    pub account_taint: AccountTaintRecord,
+    pub tokens: BTreeMap<String, TokenTaintRecord>,
+    pub session_lineages: BTreeMap<String, SessionLineageRecord>,
+}
+
+/// In-memory representation of a validated v3 or v4 taint store on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoadedTaintStore {
+    account_taint: AccountTaintRecord,
+    tokens: BTreeMap<String, TokenTaintRecord>,
+    session_lineages: BTreeMap<String, SessionLineageRecord>,
+    /// `Some(3)` when loaded from a legacy v3 file (triggers one-way upgrade on next write).
+    source_version: Option<u32>,
+}
+
+impl LoadedTaintStore {
+    fn empty() -> Self {
+        Self {
+            account_taint: AccountTaintRecord::default(),
+            tokens: BTreeMap::new(),
+            session_lineages: BTreeMap::new(),
+            source_version: None,
+        }
+    }
+
+    fn has_any_active_taint(&self) -> bool {
+        self.account_taint.tainted
+            || self.tokens.values().any(|t| t.tainted)
+            || self.session_lineages.values().any(|s| s.tainted)
+    }
+
+    fn summary_record(&self) -> TenantTaintRecord {
+        let mut last_read = self.account_taint.last_read_at_ms;
+        let mut first_taint = self.account_taint.first_tainted_at_ms;
+        let mut min_clear = self.account_taint.min_clear_at_ms;
+        let mut last_grant = self.account_taint.last_grant_id.clone();
+        let mut last_tok = self.account_taint.last_token_id.clone();
+        let mut latest_tok_read = if self.account_taint.tainted {
+            self.account_taint.last_read_at_ms
+        } else {
+            -1
+        };
+        for tok in self.tokens.values() {
+            if tok.tainted {
+                if first_taint == 0 || (tok.first_tainted_at_ms > 0 && tok.first_tainted_at_ms < first_taint) {
+                    first_taint = tok.first_tainted_at_ms;
+                }
+                if tok.last_read_at_ms >= latest_tok_read {
+                    latest_tok_read = tok.last_read_at_ms;
+                    last_grant = tok.last_grant_id.clone();
+                    last_tok = Some(tok.token_id.clone());
+                }
+                last_read = last_read.max(tok.last_read_at_ms);
+                min_clear = min_clear.max(tok.min_clear_at_ms);
+            }
+        }
+        for lin in self.session_lineages.values() {
+            if lin.tainted {
+                last_read = last_read.max(lin.last_read_at_ms);
+                min_clear = min_clear.max(lin.min_clear_at_ms);
+            }
+        }
+        let tainted = self.has_any_active_taint();
+        TenantTaintRecord {
+            tainted,
+            first_tainted_at_ms: first_taint,
+            last_read_at_ms: last_read,
+            min_clear_at_ms: min_clear,
+            last_grant_id: last_grant,
+            last_token_id: last_tok,
+            cleared_at_ms: if tainted {
+                None
+            } else {
+                self.account_taint.cleared_at_ms
+            },
+        }
+    }
+
+    fn to_v4_file(&self) -> PersistedTaintFileV4 {
+        PersistedTaintFileV4 {
+            version: 4,
+            account_taint: self.account_taint.clone(),
+            tokens: self.tokens.clone(),
+            session_lineages: self.session_lineages.clone(),
+        }
+    }
+}
+
 /// Metadata-only audit entry — NEVER contains Diary text, fact text, or grant/lease tokens.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1004,6 +1310,15 @@ pub struct AuditEntry {
     pub decision: String,
     pub deny_reason: Option<String>,
     pub source_ip: String,
+    /// Optional 32-hex service token grant ID (never the `nvs_` secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+    /// Optional 12-hex prefix of SHA-256(`hermes_session_id`) (never raw session ID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lineage_hash_prefix: Option<String>,
+    /// Optional active taint scope mode (`"account"` or `"token"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taint_scope_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1031,9 +1346,11 @@ pub struct FactProposal {
 #[derive(Default)]
 struct InnerState {
     grants: HashMap<String, GrantRecord>,
-    /// Per-tenant persistent taint cache: `user_id -> TenantTaintRecord` (O(1) per tenant,
+    /// Per-tenant persistent taint summary cache: `user_id -> TenantTaintRecord` (O(1) per tenant,
     /// mirrored atomically on disk before RAM commit).
     tainted_tenants: HashMap<String, TenantTaintRecord>,
+    /// Per-tenant full validated v3/v4 store cache for lock-only RAM checks (redirect hops).
+    tainted_stores: HashMap<String, LoadedTaintStore>,
     /// Set to `true` if startup preload or any disk check observes a corrupt/legacy/unreadable
     /// taint file so lock-only RAM checks fail closed.
     corrupt_on_disk: bool,
@@ -1047,6 +1364,7 @@ struct InnerState {
     bad_tokens_by_ip: HashMap<String, VecDeque<Instant>>,
     denials_by_grant: HashMap<String, VecDeque<Instant>>,
     unknown_audit_by_ip: HashMap<String, VecDeque<Instant>>,
+    refusal_audit_hits: HashMap<String, VecDeque<Instant>>,
 }
 
 /// Process-lifetime bridge state (active grants automatically clear on restart per spec §3.1;
@@ -1055,6 +1373,10 @@ pub struct BridgeState {
     inner: Mutex<InnerState>,
     /// Serializes per-user read-modify-write persistence of approved facts & credential taint store.
     io_lock: Mutex<()>,
+    /// Startup-configured taint scope mode (`Account` default; `Token` opt-in).
+    scope_mode: TaintScopeMode,
+    /// Startup-configured minimum clear cooldown in milliseconds (`1h..=168h`, default `24h`).
+    min_clear_wait_ms: i64,
 }
 
 impl Default for BridgeState {
@@ -1065,27 +1387,179 @@ impl Default for BridgeState {
 
 impl BridgeState {
     pub fn new() -> Self {
+        Self::new_with_policy(TaintScopeMode::Account, DEFAULT_MIN_CLEAR_HOURS)
+    }
+
+    pub fn new_with_policy(scope_mode: TaintScopeMode, min_clear_hours: u64) -> Self {
+        let clamped_hours = min_clear_hours.clamp(1, MAX_MIN_CLEAR_HOURS);
+        let min_clear_wait_ms = (clamped_hours as i64).saturating_mul(60 * 60 * 1000);
         Self {
             inner: Mutex::new(InnerState::default()),
             io_lock: Mutex::new(()),
+            scope_mode,
+            min_clear_wait_ms,
         }
     }
 
+    pub fn scope_mode(&self) -> TaintScopeMode {
+        self.scope_mode
+    }
+
+    pub fn min_clear_wait_ms(&self) -> i64 {
+        self.min_clear_wait_ms
+    }
+
+    pub fn min_clear_hours(&self) -> u64 {
+        (self.min_clear_wait_ms / (60 * 60 * 1000)).max(1) as u64
+    }
+
+    fn evaluate_store_for_request(
+        &self,
+        store: &LoadedTaintStore,
+        cred: &crate::egress::CredentialScope,
+        lineage: &LineageHeader,
+    ) -> bool {
+        if store.account_taint.tainted {
+            return true;
+        }
+        if self.scope_mode == TaintScopeMode::Account {
+            // Instant fail-closed rollback: in `account` mode, ANY active v4 token or lineage
+            // taint widens back to whole-account locking.
+            return store.has_any_active_taint();
+        }
+        let any_active = store.has_any_active_taint();
+        match cred {
+            crate::egress::CredentialScope::Unbound | crate::egress::CredentialScope::Legacy => {
+                return any_active;
+            }
+            crate::egress::CredentialScope::ServiceToken { token_id } => {
+                if !is_lower_hex_len(token_id, 32) {
+                    return any_active;
+                }
+                if store.tokens.get(token_id).is_some_and(|t| t.tainted) {
+                    return true;
+                }
+            }
+            crate::egress::CredentialScope::BrowserSession
+            | crate::egress::CredentialScope::DeviceToken { .. } => {}
+        }
+        // Additive session-lineage check: never exempts a tainted token; may only add taint.
+        match lineage {
+            LineageHeader::Absent => false,
+            LineageHeader::Malformed => any_active,
+            LineageHeader::Valid(hash) => store
+                .session_lineages
+                .get(hash)
+                .is_some_and(|s| s.tainted),
+        }
+    }
+
+    /// Context-aware blocking taint check used across all 6 enforcement layers.
+    /// Fails closed on unsafe `user_id`, poisoned lock, corrupt/legacy/symlink/hardlink/bad-mode
+    /// taint file, `accountTaint`, `Unbound`/`Legacy` callers, or malformed lineage header.
+    pub fn is_request_tainted_blocking(
+        &self,
+        data_dir: Option<&Path>,
+        user_id: &str,
+        cred: &crate::egress::CredentialScope,
+        lineage: &LineageHeader,
+    ) -> bool {
+        if !is_safe_ascii_id(user_id) {
+            return true;
+        }
+        let (corrupt_flag, ram_store) = match self.inner.lock() {
+            Ok(guard) => (
+                guard.corrupt_on_disk,
+                guard.tainted_stores.get(user_id).cloned(),
+            ),
+            Err(_) => return true, // Poisoned lock -> fail closed
+        };
+        if corrupt_flag {
+            return true;
+        }
+        if let Some(ref s) = ram_store {
+            if self.evaluate_store_for_request(s, cred, lineage) {
+                return true;
+            }
+        }
+        if let Some(dir) = data_dir {
+            match load_persisted_taint_store(dir, user_id) {
+                Err(()) => return true, // Corrupt/unreadable/bad-mode/symlink/hardlink -> FAIL CLOSED
+                Ok(Some(disk_store)) => {
+                    if self.evaluate_store_for_request(&disk_store, cred, lineage) {
+                        return true;
+                    }
+                }
+                Ok(None) => {}
+            }
+        }
+        false
+    }
+
+    /// Lock-only RAM context-aware taint check (zero disk I/O — safe for redirect hop callbacks).
+    pub fn is_request_tainted_ram_only(
+        &self,
+        user_id: &str,
+        cred: &crate::egress::CredentialScope,
+        lineage: &LineageHeader,
+    ) -> bool {
+        if !is_safe_ascii_id(user_id) {
+            return true;
+        }
+        match self.inner.lock() {
+            Ok(guard) => {
+                if guard.corrupt_on_disk {
+                    return true;
+                }
+                if let Some(store) = guard.tainted_stores.get(user_id) {
+                    return self.evaluate_store_for_request(store, cred, lineage);
+                }
+                guard
+                    .tainted_tenants
+                    .get(user_id)
+                    .is_some_and(|rec| rec.tainted)
+            }
+            Err(_) => true,
+        }
+    }
+
+    /// Async wrapper for [`Self::is_request_tainted_blocking`] via `spawn_blocking`.
+    pub async fn is_request_tainted_async(
+        self: &Arc<Self>,
+        data_dir: Option<PathBuf>,
+        user_id: String,
+        cred: crate::egress::CredentialScope,
+        lineage: LineageHeader,
+    ) -> bool {
+        let state = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            state.is_request_tainted_blocking(data_dir.as_deref(), &user_id, &cred, &lineage)
+        })
+        .await
+        .unwrap_or(true)
+    }
+
     /// Blocking tenant-wide taint check (shared by `identity::service_scope_check` and
-    /// [`diary_egress_tainted`]): returns `true` if `user_id` has active Diary bridge taint in RAM
-    /// or on disk (`users/<uid>/hermes-diary-tainted.json`), OR if the taint file is corrupt /
-    /// unreadable / wrong version, OR if the lock is poisoned (**FAIL CLOSED**).
-    /// Taint NEVER auto-expires — it stays `true` until explicit owner clear after the 24h floor.
+    /// [`diary_egress_tainted`]): returns `true` if `user_id` has ANY active Diary bridge taint
+    /// (account, token, or lineage) in RAM or on disk (`users/<uid>/hermes-diary-tainted.json`),
+    /// OR if the taint file is corrupt / unreadable / wrong version / symlink / hardlink / bad mode,
+    /// OR if the lock is poisoned (**FAIL CLOSED**).
+    /// Taint NEVER auto-expires — it stays `true` until explicit owner clear after the cooldown floor.
     pub fn is_tenant_tainted_blocking(&self, data_dir: Option<&Path>, user_id: &str) -> bool {
         if !is_safe_ascii_id(user_id) {
             return true;
         }
         match self.inner.lock() {
             Ok(guard) => {
-                if guard
-                    .tainted_tenants
-                    .get(user_id)
-                    .is_some_and(|rec| rec.tainted)
+                if guard.corrupt_on_disk
+                    || guard
+                        .tainted_tenants
+                        .get(user_id)
+                        .is_some_and(|rec| rec.tainted)
+                    || guard
+                        .tainted_stores
+                        .get(user_id)
+                        .is_some_and(LoadedTaintStore::has_any_active_taint)
                 {
                     return true;
                 }
@@ -1093,9 +1567,9 @@ impl BridgeState {
             Err(_) => return true, // Poisoned lock -> fail closed
         }
         if let Some(dir) = data_dir {
-            match load_persisted_taint_file(dir, user_id) {
+            match load_persisted_taint_store(dir, user_id) {
                 Err(()) => return true, // Corrupt or unreadable taint file -> FAIL CLOSED
-                Ok(Some(rec)) if rec.tainted => return true,
+                Ok(Some(store)) if store.has_any_active_taint() => return true,
                 Ok(_) => {}
             }
         }
@@ -1108,7 +1582,7 @@ impl BridgeState {
         let Ok(mut guard) = self.inner.lock() else {
             return;
         };
-        if data_dir.join("hermes-diary-tainted.json").exists() {
+        if std::fs::symlink_metadata(data_dir.join("hermes-diary-tainted.json")).is_ok() {
             guard.corrupt_on_disk = true;
         }
         let users_dir = data_dir.join("users");
@@ -1126,16 +1600,19 @@ impl BridgeState {
                 continue;
             };
             let path = entry.path().join("hermes-diary-tainted.json");
-            if !path.exists() {
+            if std::fs::symlink_metadata(&path).is_err() {
                 continue;
             }
             let Some(uid) = entry.file_name().to_str().map(str::to_owned) else {
                 guard.corrupt_on_disk = true;
                 continue;
             };
-            match load_persisted_taint_file(data_dir, &uid) {
-                Ok(Some(rec)) => {
-                    guard.tainted_tenants.insert(uid, rec);
+            match load_persisted_taint_store(data_dir, &uid) {
+                Ok(Some(store)) => {
+                    guard
+                        .tainted_tenants
+                        .insert(uid.clone(), store.summary_record());
+                    guard.tainted_stores.insert(uid, store);
                 }
                 Ok(None) => {}
                 Err(()) => {
@@ -1157,6 +1634,10 @@ impl BridgeState {
                         .tainted_tenants
                         .get(user_id)
                         .is_some_and(|rec| rec.tainted)
+                    || guard
+                        .tainted_stores
+                        .get(user_id)
+                        .is_some_and(LoadedTaintStore::has_any_active_taint)
             }
             Err(_) => true,
         }
@@ -1166,7 +1647,12 @@ impl BridgeState {
     pub fn is_any_tenant_tainted_ram_only(&self) -> bool {
         match self.inner.lock() {
             Ok(guard) => {
-                guard.corrupt_on_disk || guard.tainted_tenants.values().any(|rec| rec.tainted)
+                guard.corrupt_on_disk
+                    || guard.tainted_tenants.values().any(|rec| rec.tainted)
+                    || guard
+                        .tainted_stores
+                        .values()
+                        .any(LoadedTaintStore::has_any_active_taint)
             }
             Err(_) => true,
         }
@@ -1200,10 +1686,17 @@ impl BridgeState {
     /// Blocking fail-closed check used by [`crate::egress`] when an outbound external call has
     /// NO tenant context: returns `true` if ANY tenant in RAM or on disk
     /// (`users/*/hermes-diary-tainted.json`) is Diary-tainted, OR if any taint file is corrupt,
-    /// unreadable, oversized, or legacy.
+    /// unreadable, oversized, symlinked, hardlinked, bad-mode, or legacy.
     pub fn is_any_tenant_tainted_blocking(&self, data_dir: Option<&Path>) -> bool {
         let ram_any = match self.inner.lock() {
-            Ok(guard) => guard.tainted_tenants.values().any(|r| r.tainted),
+            Ok(guard) => {
+                guard.corrupt_on_disk
+                    || guard.tainted_tenants.values().any(|r| r.tainted)
+                    || guard
+                        .tainted_stores
+                        .values()
+                        .any(LoadedTaintStore::has_any_active_taint)
+            }
             Err(_) => return true,
         };
         if ram_any {
@@ -1212,7 +1705,7 @@ impl BridgeState {
         let Some(dir) = data_dir else {
             return false;
         };
-        if dir.join("hermes-diary-tainted.json").exists() {
+        if std::fs::symlink_metadata(dir.join("hermes-diary-tainted.json")).is_ok() {
             return true;
         }
         let users_dir = dir.join("users");
@@ -1226,14 +1719,14 @@ impl BridgeState {
                 return true;
             };
             let path = entry.path().join("hermes-diary-tainted.json");
-            if !path.exists() {
+            if std::fs::symlink_metadata(&path).is_err() {
                 continue;
             }
             let Some(uid) = entry.file_name().to_str().map(str::to_owned) else {
                 return true;
             };
-            match load_persisted_taint_file(dir, &uid) {
-                Ok(Some(rec)) if rec.tainted => return true,
+            match load_persisted_taint_store(dir, &uid) {
+                Ok(Some(store)) if store.has_any_active_taint() => return true,
                 Ok(_) => {}
                 Err(()) => return true,
             }
@@ -1254,32 +1747,118 @@ impl BridgeState {
         let Ok(_io) = self.io_lock.lock() else {
             return;
         };
-        let rec = match load_persisted_taint_file(data_dir, user_id) {
-            Ok(Some(mut existing)) => {
-                existing.last_read_at_ms = last_read_at_ms;
-                existing.min_clear_at_ms = min_clear_at_ms;
-                existing
-            }
-            _ => TenantTaintRecord {
-                tainted: true,
-                first_tainted_at_ms: last_read_at_ms,
-                last_read_at_ms,
-                min_clear_at_ms,
-                last_grant_id: Some("qa-grant".into()),
-                last_token_id: Some("qa-tok".into()),
-                cleared_at_ms: None,
+        let mut store = match load_persisted_taint_store(data_dir, user_id) {
+            Ok(Some(existing)) => existing,
+            _ => LoadedTaintStore {
+                account_taint: AccountTaintRecord {
+                    tainted: true,
+                    first_tainted_at_ms: last_read_at_ms,
+                    last_read_at_ms,
+                    min_clear_at_ms,
+                    last_grant_id: Some("qa-grant".into()),
+                    last_token_id: Some("qa-tok".into()),
+                    cleared_at_ms: None,
+                    migrated_from_v3: false,
+                },
+                tokens: BTreeMap::new(),
+                session_lineages: BTreeMap::new(),
+                source_version: Some(3),
             },
         };
+        if store.account_taint.tainted || store.tokens.is_empty() {
+            store.account_taint.first_tainted_at_ms =
+                store.account_taint.first_tainted_at_ms.min(last_read_at_ms);
+            if store.account_taint.first_tainted_at_ms <= 0 {
+                store.account_taint.first_tainted_at_ms = last_read_at_ms;
+            }
+            store.account_taint.last_read_at_ms = last_read_at_ms;
+            store.account_taint.min_clear_at_ms = min_clear_at_ms;
+        }
+        for tok in store.tokens.values_mut() {
+            if tok.tainted {
+                tok.first_tainted_at_ms = tok.first_tainted_at_ms.min(last_read_at_ms);
+                if tok.first_tainted_at_ms <= 0 {
+                    tok.first_tainted_at_ms = last_read_at_ms;
+                }
+                tok.last_read_at_ms = last_read_at_ms;
+                tok.min_clear_at_ms = min_clear_at_ms;
+            }
+        }
+        for lin in store.session_lineages.values_mut() {
+            if lin.tainted {
+                lin.first_tainted_at_ms = lin.first_tainted_at_ms.min(last_read_at_ms);
+                if lin.first_tainted_at_ms <= 0 {
+                    lin.first_tainted_at_ms = last_read_at_ms;
+                }
+                lin.last_read_at_ms = last_read_at_ms;
+                lin.min_clear_at_ms = min_clear_at_ms;
+            }
+        }
         let dir = data_dir.join("users").join(user_id);
         let _ = std::fs::create_dir_all(&dir);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
-            version: 3,
-            taint: rec.clone(),
-        }) {
+        let summary = store.summary_record();
+        let bytes = if store.source_version == Some(4)
+            || !store.tokens.is_empty()
+            || !store.session_lineages.is_empty()
+        {
+            serde_json::to_vec_pretty(&store.to_v4_file())
+        } else {
+            serde_json::to_vec_pretty(&PersistedTenantTaintFile {
+                version: 3,
+                taint: summary.clone(),
+            })
+        };
+        if let Ok(b) = bytes {
+            let _ = atomic_write_0600(&dir, "hermes-diary-tainted.json", &b);
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.tainted_tenants.insert(user_id.to_owned(), summary);
+            guard.tainted_stores.insert(user_id.to_owned(), store);
+        }
+    }
+
+    /// Test-only helper to adjust one token's timestamps inside a v4 store.
+    #[doc(hidden)]
+    pub fn test_set_token_taint_times_for_verification(
+        &self,
+        data_dir: &Path,
+        user_id: &str,
+        token_id: &str,
+        last_read_at_ms: i64,
+        min_clear_at_ms: i64,
+    ) {
+        let Ok(_io) = self.io_lock.lock() else {
+            return;
+        };
+        let Ok(Some(mut store)) = load_persisted_taint_store(data_dir, user_id) else {
+            return;
+        };
+        if let Some(tok) = store.tokens.get_mut(token_id) {
+            tok.first_tainted_at_ms = tok.first_tainted_at_ms.min(last_read_at_ms);
+            if tok.first_tainted_at_ms <= 0 {
+                tok.first_tainted_at_ms = last_read_at_ms;
+            }
+            tok.last_read_at_ms = last_read_at_ms;
+            tok.min_clear_at_ms = min_clear_at_ms;
+        }
+        for lin in store.session_lineages.values_mut() {
+            if lin.token_ids.iter().any(|t| t == token_id) {
+                lin.first_tainted_at_ms = lin.first_tainted_at_ms.min(last_read_at_ms);
+                if lin.first_tainted_at_ms <= 0 {
+                    lin.first_tainted_at_ms = last_read_at_ms;
+                }
+                lin.last_read_at_ms = last_read_at_ms;
+                lin.min_clear_at_ms = min_clear_at_ms;
+            }
+        }
+        let dir = data_dir.join("users").join(user_id);
+        let summary = store.summary_record();
+        if let Ok(bytes) = serde_json::to_vec_pretty(&store.to_v4_file()) {
             let _ = atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes);
         }
         if let Ok(mut guard) = self.inner.lock() {
-            guard.tainted_tenants.insert(user_id.to_owned(), rec);
+            guard.tainted_tenants.insert(user_id.to_owned(), summary);
+            guard.tainted_stores.insert(user_id.to_owned(), store);
         }
     }
 
@@ -1337,6 +1916,130 @@ pub async fn diary_egress_tainted(app: &Arc<App>, user_id: &str) -> bool {
     app.hermes_diary_bridge
         .diary_egress_tainted(app.config.data_dir.clone(), user_id.to_owned())
         .await
+}
+
+/// Context-aware egress taint check reading [`crate::egress::CredentialScope`] and
+/// [`LineageHeader`] from the active task-local [`crate::egress::EgressContext`].
+/// Defaults to `Unbound` (fail closed whenever ANY taint exists) when called outside a context.
+pub async fn diary_egress_tainted_for_ctx(app: &Arc<App>, user_id: &str) -> bool {
+    let (cred, lineage) = match crate::egress::current_context() {
+        Some(ctx) => (ctx.credential_scope(), ctx.lineage()),
+        None => (crate::egress::CredentialScope::Unbound, LineageHeader::Absent),
+    };
+    let tainted = app
+        .hermes_diary_bridge
+        .is_request_tainted_async(
+            app.config.data_dir.clone(),
+            user_id.to_owned(),
+            cred.clone(),
+            lineage.clone(),
+        )
+        .await;
+    if tainted {
+        record_refusal_audit(app, user_id, &cred, &lineage, "egress_check");
+    }
+    tainted
+}
+
+/// Service-token-specific egress taint check for handlers that already verified `nvs_*` bearer
+/// credentials (`gateway.rs`, `web_search_routes.rs`). Preserves any `X-Hermes-Session-Id` lineage
+/// header present in the task-local context.
+pub async fn diary_egress_tainted_for_token(
+    app: &Arc<App>,
+    user_id: &str,
+    token_id: &str,
+) -> bool {
+    let cred = crate::egress::CredentialScope::ServiceToken {
+        token_id: token_id.to_owned(),
+    };
+    let lineage = crate::egress::current_context()
+        .map(|c| c.lineage())
+        .unwrap_or(LineageHeader::Absent);
+    let tainted = app
+        .hermes_diary_bridge
+        .is_request_tainted_async(
+            app.config.data_dir.clone(),
+            user_id.to_owned(),
+            cred.clone(),
+            lineage.clone(),
+        )
+        .await;
+    if tainted {
+        record_refusal_audit(app, user_id, &cred, &lineage, "token_egress_check");
+    }
+    tainted
+}
+
+/// Rate-limited metadata-only audit event for Diary taint refusals (zero content/secrets/raw SIDs).
+pub fn record_refusal_audit(
+    app: &App,
+    user_id: &str,
+    cred: &crate::egress::CredentialScope,
+    lineage: &LineageHeader,
+    operation: &str,
+) {
+    let mode = app.hermes_diary_bridge.scope_mode();
+    let (event_type, token_id) = match (mode, cred) {
+        (TaintScopeMode::Account, _) => ("taint_refused_account", None),
+        (TaintScopeMode::Token, crate::egress::CredentialScope::ServiceToken { token_id }) => {
+            ("taint_refused_token", Some(token_id.clone()))
+        }
+        (
+            TaintScopeMode::Token,
+            crate::egress::CredentialScope::Unbound | crate::egress::CredentialScope::Legacy,
+        ) => ("taint_refused_unbound", None),
+        (TaintScopeMode::Token, _) => match lineage {
+            LineageHeader::Valid(_) | LineageHeader::Malformed => ("taint_refused_lineage", None),
+            LineageHeader::Absent => ("taint_refused_account", None),
+        },
+    };
+    let lineage_hash_prefix = match lineage {
+        LineageHeader::Valid(h) => Some(h.chars().take(12).collect()),
+        LineageHeader::Absent | LineageHeader::Malformed => None,
+    };
+    let rate_key = format!(
+        "{user_id}:{event_type}:{}",
+        token_id.as_deref().unwrap_or("-")
+    );
+    let allowed = match app.hermes_diary_bridge.inner.lock() {
+        Ok(mut guard) => check_sliding_limit(
+            &mut guard.refusal_audit_hits,
+            &rate_key,
+            MAX_REFUSAL_AUDIT_PER_MIN,
+            Instant::now(),
+        ),
+        Err(_) => false,
+    };
+    if !allowed {
+        return;
+    }
+    record_audit(
+        app,
+        AuditEntry {
+            id: random_uuid_v4(),
+            ts_utc: now_utc_iso(),
+            user_id: if is_safe_ascii_id(user_id) {
+                user_id.to_owned()
+            } else {
+                "unknown".to_owned()
+            },
+            grant_id: None,
+            hermes_session_id: None,
+            event_type: event_type.to_owned(),
+            operation: operation.to_owned(),
+            scope_summary: None,
+            entries_returned: 0,
+            bytes_returned: 0,
+            model_id: None,
+            provider_class: "local".to_owned(),
+            decision: "deny".to_owned(),
+            deny_reason: Some("diary_tainted_external_refused".to_owned()),
+            source_ip: "internal".to_owned(),
+            token_id,
+            lineage_hash_prefix,
+            taint_scope_mode: Some(mode.as_str().to_owned()),
+        },
+    );
 }
 
 /// Standard `403` refusal response for external dispatch blocked by active tenant-wide Diary taint.
@@ -1449,6 +2152,27 @@ fn open_append_0600(path: &Path) -> std::io::Result<std::fs::File> {
     }
 }
 
+fn fsync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use nix::fcntl::{open, OFlag};
+        use nix::sys::stat::Mode;
+        let fd = open(
+            dir,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| std::io::Error::from_raw_os_error(e as i32))?;
+        let file = std::fs::File::from(fd);
+        file.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 fn atomic_write_0600(dir: &Path, dst_name: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{dst_name}.{}.tmp", random_b64url_16()));
@@ -1480,6 +2204,8 @@ fn atomic_write_0600(dir: &Path, dst_name: &str, bytes: &[u8]) -> std::io::Resul
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    // Crash durability: fsync the parent directory after rename so the directory entry survives power loss.
+    fsync_dir(dir)?;
     Ok(())
 }
 
@@ -1548,39 +2274,181 @@ fn load_persisted_approved_facts(data_dir: &Path, user_id: &str) -> Vec<FactProp
         .collect()
 }
 
-/// Loads and strictly validates `users/<uid>/hermes-diary-tainted.json` (schema v3).
-/// - `Ok(None)`: file does not exist yet (never tainted).
-/// - `Ok(Some(rec))`: valid v3 tenant taint record.
-/// - `Err(())`: corrupt JSON, wrong version/schema (including legacy v1/v2), oversized file,
-///   invalid timestamps, or I/O error -> **FAIL CLOSED** (treated as tainted).
-fn load_persisted_taint_file(
-    data_dir: &Path,
-    user_id: &str,
-) -> Result<Option<TenantTaintRecord>, ()> {
+/// Parses JSON while rejecting duplicate object keys at ANY nesting depth and any trailing bytes.
+fn parse_json_no_dup_keys(bytes: &[u8]) -> Result<Value, ()> {
+    struct StrictValue;
+
+    impl<'de> serde::de::DeserializeSeed<'de> for StrictValue {
+        type Value = Value;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+            d.deserialize_any(StrictVisitor)
+        }
+    }
+
+    struct StrictVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("strict JSON value with no duplicate keys")
+        }
+        fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+            Ok(Value::Bool(v))
+        }
+        fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+            Ok(Value::Number(v.into()))
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+            Ok(Value::Number(v.into()))
+        }
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Value, E> {
+            serde_json::Number::from_f64(v)
+                .map(Value::Number)
+                .ok_or_else(|| E::custom("non-finite float"))
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+            Ok(Value::String(v.to_owned()))
+        }
+        fn visit_string<E>(self, v: String) -> Result<Value, E> {
+            Ok(Value::String(v))
+        }
+        fn visit_none<E>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+        fn visit_unit<E>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(elem) = seq.next_element_seed(StrictValue)? {
+                out.push(elem);
+            }
+            Ok(Value::Array(out))
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut out = serde_json::Map::new();
+            let mut seen: HashSet<String> = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key.clone()) {
+                    return Err(serde::de::Error::custom("duplicate JSON key"));
+                }
+                let val = map.next_value_seed(StrictValue)?;
+                out.insert(key, val);
+            }
+            Ok(Value::Object(out))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let value = serde::de::DeserializeSeed::deserialize(StrictValue, &mut de).map_err(|_| ())?;
+    de.end().map_err(|_| ())?;
+    Ok(value)
+}
+
+/// Reads `users/<uid>/hermes-diary-tainted.json` using a single file descriptor opened with
+/// `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, checking `S_IFREG`, `st_nlink == 1`, mode `0o600`,
+/// owner UID match, and size cap on Unix.
+fn read_taint_file_sealed(data_dir: &Path, user_id: &str) -> Result<Option<Vec<u8>>, ()> {
     if !is_safe_ascii_id(user_id) {
         return Err(());
     }
-    let path = data_dir
-        .join("users")
-        .join(user_id)
-        .join("hermes-diary-tainted.json");
-    let meta = match std::fs::metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-    };
-    if !meta.is_file() || meta.len() as usize > MAX_TAINT_FILE_BYTES {
-        return Err(());
+    #[cfg(unix)]
+    {
+        use nix::errno::Errno;
+        use nix::fcntl::{open, openat, OFlag};
+        use nix::sys::stat::{fstat, Mode, SFlag};
+        use std::io::Read as _;
+
+        // Open data_dir without O_NOFOLLOW on its ancestors (e.g. macOS /var -> /private/var),
+        // then step strictly via O_NOFOLLOW | O_DIRECTORY on `users`, `<user_id>`, and the file.
+        let root_fd = match open(
+            data_dir,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT) => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        let users_fd = match openat(
+            &root_fd,
+            "users",
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT) => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        let user_fd = match openat(
+            &users_fd,
+            user_id,
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT) => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        let file_fd = match openat(
+            &user_fd,
+            "hermes-diary-tainted.json",
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::ENOENT) => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        let st = fstat(&file_fd).map_err(|_| ())?;
+        if (SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT) != SFlag::S_IFREG {
+            return Err(());
+        }
+        if st.st_nlink != 1 {
+            return Err(());
+        }
+        if (st.st_mode & 0o777) != 0o600 {
+            return Err(());
+        }
+        let euid = rustix::process::geteuid().as_raw();
+        if st.st_uid != euid {
+            return Err(());
+        }
+        let size = usize::try_from(st.st_size).map_err(|_| ())?;
+        if size > MAX_TAINT_FILE_BYTES {
+            return Err(());
+        }
+        let mut bytes = Vec::with_capacity(size.min(4096));
+        let mut limited = std::fs::File::from(file_fd).take((MAX_TAINT_FILE_BYTES as u64) + 1);
+        limited.read_to_end(&mut bytes).map_err(|_| ())?;
+        if bytes.len() > MAX_TAINT_FILE_BYTES {
+            return Err(());
+        }
+        Ok(Some(bytes))
     }
-    let bytes = std::fs::read(&path).map_err(|_| ())?;
-    if bytes.len() > MAX_TAINT_FILE_BYTES {
-        return Err(());
+    #[cfg(not(unix))]
+    {
+        let path = data_dir
+            .join("users")
+            .join(user_id)
+            .join("hermes-diary-tainted.json");
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(()),
+        };
+        if !meta.is_file() || meta.len() as usize > MAX_TAINT_FILE_BYTES {
+            return Err(());
+        }
+        let bytes = std::fs::read(&path).map_err(|_| ())?;
+        if bytes.len() > MAX_TAINT_FILE_BYTES {
+            return Err(());
+        }
+        Ok(Some(bytes))
     }
-    let parsed: PersistedTenantTaintFile = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    if parsed.version != 3 {
-        return Err(());
-    }
-    let rec = parsed.taint;
+}
+
+fn validate_v3_record(rec: TenantTaintRecord) -> Result<LoadedTaintStore, ()> {
     if rec.first_tainted_at_ms <= 0
         || rec.last_read_at_ms <= 0
         || rec.min_clear_at_ms < rec.last_read_at_ms
@@ -1597,92 +2465,370 @@ fn load_persisted_taint_file(
             return Err(());
         }
     }
-    Ok(Some(rec))
+    // One-way migration mapping: an active v3 lock is ALWAYS mapped to `account_taint.tainted`
+    // (NEVER narrowed to `last_token_id`).
+    let active = rec.tainted;
+    Ok(LoadedTaintStore {
+        account_taint: AccountTaintRecord {
+            tainted: active,
+            first_tainted_at_ms: rec.first_tainted_at_ms,
+            last_read_at_ms: rec.last_read_at_ms,
+            min_clear_at_ms: rec.min_clear_at_ms,
+            last_grant_id: rec.last_grant_id,
+            last_token_id: rec.last_token_id,
+            cleared_at_ms: rec.cleared_at_ms,
+            migrated_from_v3: active,
+        },
+        tokens: BTreeMap::new(),
+        session_lineages: BTreeMap::new(),
+        source_version: Some(3),
+    })
 }
 
-/// Atomically persists tenant-wide Diary taint for `user_id` BEFORE updating RAM or returning
-/// any Diary bytes. Never overwrites a corrupt taint file (`500 taint_store_corrupt`) and sets
-/// `min_clear_at_ms = max(existing, now_ms + MIN_TAINT_CLEAR_WAIT_MS)` (24h hard minimum).
+fn validate_v4_file(file: PersistedTaintFileV4) -> Result<LoadedTaintStore, ()> {
+    if file.version != 4 {
+        return Err(());
+    }
+    if file.tokens.len() > MAX_TAINTED_TOKENS
+        || file.session_lineages.len() > MAX_SESSION_LINEAGES
+    {
+        return Err(());
+    }
+    let acct = &file.account_taint;
+    if acct.tainted {
+        if acct.first_tainted_at_ms <= 0
+            || acct.last_read_at_ms < acct.first_tainted_at_ms
+            || acct.min_clear_at_ms < acct.last_read_at_ms
+            || acct.cleared_at_ms.is_some()
+        {
+            return Err(());
+        }
+    } else if acct.first_tainted_at_ms < 0
+        || acct.last_read_at_ms < acct.first_tainted_at_ms
+        || acct.min_clear_at_ms < acct.last_read_at_ms
+    {
+        return Err(());
+    }
+    if let Some(ref gid) = acct.last_grant_id {
+        if !is_safe_ascii_id(gid) {
+            return Err(());
+        }
+    }
+    if let Some(ref tid) = acct.last_token_id {
+        if !is_safe_ascii_id(tid) {
+            return Err(());
+        }
+    }
+    for (k, tok) in &file.tokens {
+        if k != &tok.token_id || !is_lower_hex_len(k, 32) {
+            return Err(());
+        }
+        if !is_valid_label_snapshot(&tok.label_snapshot) {
+            return Err(());
+        }
+        if let Some(ref gid) = tok.last_grant_id {
+            if !is_safe_ascii_id(gid) {
+                return Err(());
+            }
+        }
+        if tok.tainted {
+            if tok.first_tainted_at_ms <= 0
+                || tok.last_read_at_ms < tok.first_tainted_at_ms
+                || tok.min_clear_at_ms < tok.last_read_at_ms
+                || tok.read_count < 1
+                || tok.cleared_at_ms.is_some()
+            {
+                return Err(());
+            }
+        } else if tok.first_tainted_at_ms < 0
+            || tok.last_read_at_ms < tok.first_tainted_at_ms
+            || tok.min_clear_at_ms < tok.last_read_at_ms
+        {
+            return Err(());
+        }
+    }
+    for (k, lin) in &file.session_lineages {
+        if k != &lin.lineage_hash || !is_lower_hex_len(k, 64) {
+            return Err(());
+        }
+        if !is_valid_session_id_prefix(&lin.session_id_prefix) {
+            return Err(());
+        }
+        if lin.token_ids.len() > MAX_TAINTED_TOKENS
+            || lin.token_ids.iter().any(|t| !is_lower_hex_len(t, 32))
+        {
+            return Err(());
+        }
+        if lin.tainted {
+            if lin.first_tainted_at_ms <= 0
+                || lin.last_read_at_ms < lin.first_tainted_at_ms
+                || lin.min_clear_at_ms < lin.last_read_at_ms
+                || lin.cleared_at_ms.is_some()
+            {
+                return Err(());
+            }
+        } else if lin.first_tainted_at_ms < 0
+            || lin.last_read_at_ms < lin.first_tainted_at_ms
+            || lin.min_clear_at_ms < lin.last_read_at_ms
+        {
+            return Err(());
+        }
+    }
+    Ok(LoadedTaintStore {
+        account_taint: file.account_taint,
+        tokens: file.tokens,
+        session_lineages: file.session_lineages,
+        source_version: Some(4),
+    })
+}
+
+/// Loads and strictly validates `users/<uid>/hermes-diary-tainted.json` (schema v3 or v4).
+/// Rejects symlinks (`O_NOFOLLOW`), hardlinks (`st_nlink != 1`), non-`0600` modes, wrong UID,
+/// duplicate JSON keys, unknown fields, trailing bytes, oversized files, and v1/v2/v5+.
+fn load_persisted_taint_store(
+    data_dir: &Path,
+    user_id: &str,
+) -> Result<Option<LoadedTaintStore>, ()> {
+    let Some(bytes) = read_taint_file_sealed(data_dir, user_id)? else {
+        return Ok(None);
+    };
+    let val = parse_json_no_dup_keys(&bytes)?;
+    let version = val.get("version").and_then(Value::as_u64).ok_or(())?;
+    match version {
+        3 => {
+            let parsed: PersistedTenantTaintFile =
+                serde_json::from_value(val).map_err(|_| ())?;
+            validate_v3_record(parsed.taint).map(Some)
+        }
+        4 => {
+            let parsed: PersistedTaintFileV4 = serde_json::from_value(val).map_err(|_| ())?;
+            validate_v4_file(parsed).map(Some)
+        }
+        _ => Err(()),
+    }
+}
+
+/// Atomically persists Diary taint BEFORE updating RAM or returning any Diary bytes.
+/// - In `Account` mode: writes v3 (byte-identical to legacy) unless a v4 file already exists
+///   (in which case stays v4 and sets `accountTaint.tainted = true` so nothing is downgraded).
+/// - In `Token` mode: always writes v4 atomically (one-way migration), keyed by 32-hex `token_id`
+///   plus additive SHA-256 `sessionLineages`, failing closed (`507 taint_store_full`) if full.
+///
+/// Never overwrites a corrupt taint file (`500 taint_store_corrupt`).
+#[allow(clippy::too_many_arguments)]
 async fn record_tenant_taint(
     app: &Arc<App>,
     data_dir: PathBuf,
     user_id: String,
     grant_id: String,
     token_id: String,
+    label_snapshot: String,
+    hermes_session_id: String,
     now_ms: i64,
 ) -> Result<(), (StatusCode, &'static str)> {
     let state = Arc::clone(&app.hermes_diary_bridge);
-    tokio::task::spawn_blocking(move || {
-        if !is_safe_ascii_id(&user_id) || !is_safe_ascii_id(&token_id) {
-            return Err((StatusCode::BAD_REQUEST, "invalid_credential"));
-        }
-        let _io_guard = state
-            .io_lock
-            .lock()
+    let mode = state.scope_mode();
+    let min_wait_ms = state.min_clear_wait_ms();
+    let res: Result<Option<AuditEntry>, (StatusCode, &'static str)> =
+        tokio::task::spawn_blocking(move || {
+            if !is_safe_ascii_id(&user_id) || !is_safe_ascii_id(&token_id) {
+                return Err((StatusCode::BAD_REQUEST, "invalid_credential"));
+            }
+            if mode == TaintScopeMode::Token && !is_lower_hex_len(&token_id, 32) {
+                return Err((StatusCode::BAD_REQUEST, "invalid_credential"));
+            }
+            let _io_guard = state
+                .io_lock
+                .lock()
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
+
+            // 1. Read existing disk store; fail closed on corruption (never silently overwrite).
+            let existing_disk = match load_persisted_taint_store(&data_dir, &user_id) {
+                Ok(opt) => opt,
+                Err(()) => return Err((StatusCode::INTERNAL_SERVER_ERROR, "taint_store_corrupt")),
+            };
+            let migrated_from_v3 = mode == TaintScopeMode::Token
+                && existing_disk
+                    .as_ref()
+                    .is_some_and(|s| s.source_version == Some(3));
+            let existing_ram = {
+                let guard = state
+                    .inner
+                    .lock()
+                    .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
+                guard.tainted_stores.get(&user_id).cloned()
+            };
+            let mut store = existing_disk
+                .or(existing_ram)
+                .unwrap_or_else(LoadedTaintStore::empty);
+            let floor_ms = now_ms.saturating_add(min_wait_ms);
+            let write_v4 = mode == TaintScopeMode::Token || store.source_version == Some(4);
+
+            if mode == TaintScopeMode::Account {
+                let acct = &mut store.account_taint;
+                acct.first_tainted_at_ms = if acct.tainted && acct.first_tainted_at_ms > 0 {
+                    acct.first_tainted_at_ms
+                } else {
+                    now_ms
+                };
+                acct.last_read_at_ms = acct.last_read_at_ms.max(now_ms);
+                acct.min_clear_at_ms = if acct.tainted {
+                    acct.min_clear_at_ms.max(floor_ms)
+                } else {
+                    floor_ms
+                };
+                acct.tainted = true;
+                acct.last_grant_id = Some(grant_id.clone());
+                acct.last_token_id = Some(token_id.clone());
+                acct.cleared_at_ms = None;
+            }
+
+            let lineage_hash = if write_v4 && is_lower_hex_len(&token_id, 32) {
+                if !store.tokens.contains_key(&token_id)
+                    && store.tokens.len() >= MAX_TAINTED_TOKENS
+                {
+                    return Err((StatusCode::INSUFFICIENT_STORAGE, "taint_store_full"));
+                }
+                let lhash = hash_session_lineage(&hermes_session_id);
+                if !store.session_lineages.contains_key(&lhash)
+                    && store.session_lineages.len() >= MAX_SESSION_LINEAGES
+                {
+                    return Err((StatusCode::INSUFFICIENT_STORAGE, "taint_store_full"));
+                }
+                let label_clean = sanitize_label_snapshot(&label_snapshot);
+                let tok_entry = store
+                    .tokens
+                    .entry(token_id.clone())
+                    .or_insert_with(|| TokenTaintRecord {
+                        token_id: token_id.clone(),
+                        label_snapshot: label_clean.clone(),
+                        tainted: false,
+                        first_tainted_at_ms: now_ms,
+                        last_read_at_ms: now_ms,
+                        min_clear_at_ms: floor_ms,
+                        last_grant_id: None,
+                        read_count: 0,
+                        cleared_at_ms: None,
+                    });
+                tok_entry.label_snapshot = label_clean;
+                tok_entry.first_tainted_at_ms =
+                    if tok_entry.tainted && tok_entry.first_tainted_at_ms > 0 {
+                        tok_entry.first_tainted_at_ms
+                    } else {
+                        now_ms
+                    };
+                tok_entry.last_read_at_ms = tok_entry.last_read_at_ms.max(now_ms);
+                tok_entry.min_clear_at_ms = if tok_entry.tainted {
+                    tok_entry.min_clear_at_ms.max(floor_ms)
+                } else {
+                    floor_ms
+                };
+                tok_entry.last_grant_id = Some(grant_id.clone());
+                tok_entry.read_count = tok_entry.read_count.saturating_add(1);
+                tok_entry.tainted = true;
+                tok_entry.cleared_at_ms = None;
+
+                let lin_prefix = session_id_prefix(&hermes_session_id);
+                let lin_entry = store
+                    .session_lineages
+                    .entry(lhash.clone())
+                    .or_insert_with(|| SessionLineageRecord {
+                        lineage_hash: lhash.clone(),
+                        session_id_prefix: lin_prefix.clone(),
+                        token_ids: Vec::new(),
+                        tainted: false,
+                        first_tainted_at_ms: now_ms,
+                        last_read_at_ms: now_ms,
+                        min_clear_at_ms: floor_ms,
+                        cleared_at_ms: None,
+                    });
+                if !lin_entry.token_ids.iter().any(|t| t == &token_id) {
+                    if lin_entry.token_ids.len() >= MAX_TAINTED_TOKENS {
+                        return Err((StatusCode::INSUFFICIENT_STORAGE, "taint_store_full"));
+                    }
+                    lin_entry.token_ids.push(token_id.clone());
+                }
+                lin_entry.session_id_prefix = lin_prefix;
+                lin_entry.first_tainted_at_ms =
+                    if lin_entry.tainted && lin_entry.first_tainted_at_ms > 0 {
+                        lin_entry.first_tainted_at_ms
+                    } else {
+                        now_ms
+                    };
+                lin_entry.last_read_at_ms = lin_entry.last_read_at_ms.max(now_ms);
+                lin_entry.min_clear_at_ms = if lin_entry.tainted {
+                    lin_entry.min_clear_at_ms.max(floor_ms)
+                } else {
+                    floor_ms
+                };
+                lin_entry.tainted = true;
+                lin_entry.cleared_at_ms = None;
+                Some(lhash)
+            } else {
+                None
+            };
+
+            let summary = store.summary_record();
+            let dir = data_dir.join("users").join(&user_id);
+            let bytes = if write_v4 {
+                store.source_version = Some(4);
+                serde_json::to_vec_pretty(&store.to_v4_file())
+            } else {
+                serde_json::to_vec_pretty(&PersistedTenantTaintFile {
+                    version: 3,
+                    taint: summary.clone(),
+                })
+            }
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
 
-        // 1. Read existing disk store; fail closed on corruption (never silently overwrite).
-        let existing_disk = match load_persisted_taint_file(&data_dir, &user_id) {
-            Ok(opt) => opt,
-            Err(()) => return Err((StatusCode::INTERNAL_SERVER_ERROR, "taint_store_corrupt")),
-        };
-        let existing_ram = {
-            let guard = state
+            // 2. Persist atomically (0600 + file fsync + rename + parent-dir fsync) BEFORE RAM update.
+            atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes)
+                .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
+
+            // 3. Commit to RAM only after durable disk write succeeded.
+            let mut guard = state
                 .inner
                 .lock()
                 .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
-            guard.tainted_tenants.get(&user_id).cloned()
-        };
-        let prev = existing_disk.or(existing_ram);
-        let first_tainted_at_ms = prev
-            .as_ref()
-            .filter(|r| r.tainted)
-            .map(|r| r.first_tainted_at_ms)
-            .unwrap_or(now_ms);
-        let last_read_at_ms = prev
-            .as_ref()
-            .map(|r| r.last_read_at_ms.max(now_ms))
-            .unwrap_or(now_ms);
-        let floor_ms = now_ms.saturating_add(MIN_TAINT_CLEAR_WAIT_MS);
-        let min_clear_at_ms = prev
-            .as_ref()
-            .filter(|r| r.tainted)
-            .map(|r| r.min_clear_at_ms.max(floor_ms))
-            .unwrap_or(floor_ms);
+            guard.tainted_tenants.insert(user_id.clone(), summary);
+            guard.tainted_stores.insert(user_id.clone(), store);
 
-        let rec = TenantTaintRecord {
-            tainted: true,
-            first_tainted_at_ms,
-            last_read_at_ms,
-            min_clear_at_ms,
-            last_grant_id: Some(grant_id),
-            last_token_id: Some(token_id),
-            cleared_at_ms: None,
-        };
-        let dir = data_dir.join("users").join(&user_id);
-        let bytes = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
-            version: 3,
-            taint: rec.clone(),
+            let migration_audit = migrated_from_v3.then(|| AuditEntry {
+                id: random_uuid_v4(),
+                ts_utc: now_utc_iso(),
+                user_id,
+                grant_id: Some(grant_id),
+                hermes_session_id: None,
+                event_type: "taint_migrated_v3_to_v4".to_owned(),
+                operation: "taint_migrate".to_owned(),
+                scope_summary: None,
+                entries_returned: 0,
+                bytes_returned: 0,
+                model_id: None,
+                provider_class: "local".to_owned(),
+                decision: "allow".to_owned(),
+                deny_reason: None,
+                source_ip: "internal".to_owned(),
+                token_id: Some(token_id),
+                lineage_hash_prefix: lineage_hash.map(|h| h.chars().take(12).collect()),
+                taint_scope_mode: Some(mode.as_str().to_owned()),
+            });
+            Ok(migration_audit)
         })
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
-
-        // 2. Persist atomically BEFORE updating RAM (fail closed on any I/O error).
-        atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes)
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
-
-        // 3. Commit to RAM only after durable disk write succeeded.
-        let mut guard = state
-            .inner
-            .lock()
-            .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable"))?;
-        guard.tainted_tenants.insert(user_id, rec);
-        Ok(())
-    })
-    .await
-    .unwrap_or(Err((
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "taint_persist_failed",
-    )))
+        .await
+        .unwrap_or(Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "taint_persist_failed",
+        )));
+    match res {
+        Ok(migration_audit) => {
+            if let Some(entry) = migration_audit {
+                record_audit(app, entry);
+            }
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn load_persisted_audit_tail(
@@ -1875,6 +3021,9 @@ struct UnlockReq {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClearTaintReq {
     confirmed: bool,
+    /// Optional in `token` mode: clear only this 32-hex service token (and any lineage whose
+    /// ONLY remaining tainted token is this token). Omit to clear whole-account / all tainted entries.
+    token_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2029,7 +3178,8 @@ async fn owner_unlock(
     let app_for_tok = Arc::clone(app);
     let tok_uid = owner.user.id.clone();
     let tok_id_check = pinned_svc_id.clone();
-    let tok_valid = tokio::task::spawn_blocking(move || -> Result<bool, ()> {
+    let scope_mode = app.hermes_diary_bridge.scope_mode();
+    let tok_valid = tokio::task::spawn_blocking(move || -> Result<Result<(), &'static str>, ()> {
         let store = app_for_tok.identity.store_blocking().map_err(|_| ())?;
         let sql = format!(
             "SELECT device_grants.client_name, device_grants.expires_at              FROM device_grants              WHERE device_grants.id=?1 AND device_grants.user_id=?2 AND {}",
@@ -2043,28 +3193,40 @@ async fn owner_unlock(
             })
             .map_err(|_| ())?;
         let Some((client_name, expires_at)) = row else {
-            return Ok(false);
+            return Ok(Err("invalid_service_token"));
         };
         if expires_at.is_some_and(|e| e <= now_ms as f64) {
-            return Ok(false);
+            return Ok(Err("invalid_service_token"));
         }
         let Some(parsed) = server_auth::service::parse_client_name(&client_name) else {
-            return Ok(false);
+            return Ok(Err("invalid_service_token"));
         };
+        if scope_mode == TaintScopeMode::Token {
+            // Option B owner decision: in `token` mode, hard-refuse any Diary token whose scopes
+            // are not strictly single-scope `inference:local`.
+            if !is_lower_hex_len(&tok_id_check, 32) {
+                return Ok(Err("invalid_service_token"));
+            }
+            if parsed.scopes != [server_auth::service::Scope::InferenceLocal] {
+                return Ok(Err("diary_token_not_single_scope"));
+            }
+            return Ok(Ok(()));
+        }
         let has_inf = parsed.scopes.contains(&server_auth::service::Scope::Inference)
             || parsed
                 .scopes
                 .contains(&server_auth::service::Scope::InferenceLocal);
-        Ok(has_inf)
+        if has_inf {
+            Ok(Ok(()))
+        } else {
+            Ok(Err("invalid_service_token"))
+        }
     })
     .await;
     match tok_valid {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => {
-            return no_store_json(
-                StatusCode::BAD_REQUEST,
-                json!({ "error": "invalid_service_token" }),
-            );
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(code))) => {
+            return no_store_json(StatusCode::BAD_REQUEST, json!({ "error": code }));
         }
         _ => {
             return no_store_json(
@@ -2073,6 +3235,7 @@ async fn owner_unlock(
             );
         }
     }
+    let unlock_token_id_audit = pinned_svc_id.clone();
     let pinned_svc_id = Some(pinned_svc_id);
     let record = GrantRecord {
         gid: gid.clone(),
@@ -2146,6 +3309,9 @@ async fn owner_unlock(
             decision: "allow".to_owned(),
             deny_reason: None,
             source_ip: peer_ip.to_string(),
+            token_id: Some(unlock_token_id_audit),
+            lineage_hash_prefix: Some(hash_session_lineage(sid).chars().take(12).collect()),
+            taint_scope_mode: Some(scope_mode.as_str().to_owned()),
         },
     );
 
@@ -2261,6 +3427,9 @@ async fn owner_revoke(
                 decision: "allow".to_owned(),
                 deny_reason: None,
                 source_ip: peer_ip.to_string(),
+                token_id: None,
+                lineage_hash_prefix: Some(hash_session_lineage(sid).chars().take(12).collect()),
+                taint_scope_mode: None,
             },
         );
     }
@@ -2269,13 +3438,14 @@ async fn owner_revoke(
 
 async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
     let now_ms = identity::now_ms();
-    let (active_grants, mem_taint, pending_facts) = {
+    let (active_grants, active_grant_token_ids, mem_store, mem_taint, pending_facts) = {
         let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
             return no_store_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({ "error": "state_unavailable" }),
             );
         };
+        let mut active_grant_token_ids: HashSet<String> = HashSet::new();
         let active_grants: Vec<Value> = guard
             .grants
             .values()
@@ -2286,6 +3456,9 @@ async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response
                     && now_ms - g.last_used_ms < g.idle_ms
             })
             .map(|g| {
+                if let Some(ref tid) = g.service_token_id {
+                    active_grant_token_ids.insert(tid.clone());
+                }
                 json!({
                     "grantId": g.gid,
                     "hermesSessionId": g.sid,
@@ -2300,25 +3473,123 @@ async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response
                 })
             })
             .collect();
+        let mem_store = guard.tainted_stores.get(&owner.user.id).cloned();
         let mem_taint = guard.tainted_tenants.get(&owner.user.id).cloned();
         let pending_facts = guard
             .proposals
             .values()
             .filter(|p| p.user_id == owner.user.id && p.status == FactStatus::Pending)
             .count();
-        (active_grants, mem_taint, pending_facts)
+        (
+            active_grants,
+            active_grant_token_ids,
+            mem_store,
+            mem_taint,
+            pending_facts,
+        )
     };
 
-    let (taint_rec, taint_store_corrupt) = if let Some(dir) = app.config.data_dir.clone() {
+    let (store_opt, taint_store_corrupt) = if let Some(dir) = app.config.data_dir.clone() {
         let uid = owner.user.id.clone();
-        match tokio::task::spawn_blocking(move || load_persisted_taint_file(&dir, &uid)).await {
-            Ok(Ok(disk_opt)) => (disk_opt.or(mem_taint), false),
-            _ => (mem_taint, true),
+        match tokio::task::spawn_blocking(move || load_persisted_taint_store(&dir, &uid)).await {
+            Ok(Ok(disk_opt)) => (disk_opt.or(mem_store), false),
+            _ => (mem_store, true),
         }
     } else {
-        (mem_taint, false)
+        (mem_store, false)
     };
-    let diary_tainted = taint_store_corrupt || taint_rec.as_ref().is_some_and(|r| r.tainted);
+    let taint_rec = store_opt
+        .as_ref()
+        .map(LoadedTaintStore::summary_record)
+        .or(mem_taint);
+    let mode = app.hermes_diary_bridge.scope_mode();
+    let min_clear_wait_ms = app.hermes_diary_bridge.min_clear_wait_ms();
+    let min_clear_hours = app.hermes_diary_bridge.min_clear_hours();
+    let account_tainted = match store_opt.as_ref() {
+        Some(s) if mode == TaintScopeMode::Account => s.has_any_active_taint(),
+        Some(s) => s.account_taint.tainted,
+        None => taint_rec.as_ref().is_some_and(|r| r.tainted),
+    };
+    let diary_tainted = taint_store_corrupt
+        || store_opt
+            .as_ref()
+            .is_some_and(LoadedTaintStore::has_any_active_taint)
+        || taint_rec.as_ref().is_some_and(|r| r.tainted);
+    let tainted_lineage_count = store_opt
+        .as_ref()
+        .map(|s| s.session_lineages.values().filter(|l| l.tainted).count())
+        .unwrap_or(0);
+
+    // Resolve live service token labels from `device_grants` (metadata only; never returns secrets).
+    let live_labels: HashMap<String, String> = if store_opt
+        .as_ref()
+        .is_some_and(|s| s.tokens.values().any(|t| t.tainted))
+    {
+        let app_clone = Arc::clone(app);
+        let uid = owner.user.id.clone();
+        tokio::task::spawn_blocking(move || {
+            let Ok(store) = app_clone.identity.store_blocking() else {
+                return HashMap::new();
+            };
+            let sql = format!(
+                "SELECT device_grants.id, device_grants.client_name FROM device_grants WHERE device_grants.user_id=?1 AND {}",
+                server_auth::service::REAL_GRANT_SQL
+            );
+            store
+                .read(|r| {
+                    r.rows(&sql, [&uid], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                })
+                .ok()
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter_map(|(id, cname)| {
+                            server_auth::service::parse_client_name(&cname).map(|p| (id, p.label))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+
+    let tainted_tokens: Vec<Value> = store_opt
+        .as_ref()
+        .map(|s| {
+            s.tokens
+                .values()
+                .filter(|t| t.tainted)
+                .map(|t| {
+                    let live = live_labels.get(&t.token_id);
+                    let has_active_grant = active_grant_token_ids.contains(&t.token_id);
+                    let floor = t
+                        .last_read_at_ms
+                        .saturating_add(min_clear_wait_ms)
+                        .max(t.min_clear_at_ms);
+                    let can_clear_now = !taint_store_corrupt
+                        && !account_tainted
+                        && !has_active_grant
+                        && now_ms >= floor;
+                    json!({
+                        "tokenId": t.token_id,
+                        "label": live.cloned().unwrap_or_else(|| t.label_snapshot.clone()),
+                        "tokenPresent": live.is_some(),
+                        "tainted": t.tainted,
+                        "firstTaintedAtMs": t.first_tainted_at_ms,
+                        "lastReadAtMs": t.last_read_at_ms,
+                        "minClearAtMs": floor,
+                        "readCount": t.read_count,
+                        "canClearNow": can_clear_now,
+                        "hasActiveGrant": has_active_grant,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     no_store_json(
         StatusCode::OK,
@@ -2333,17 +3604,24 @@ async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response
             "diaryTainted": diary_tainted,
             "taintLastReadAtMs": taint_rec.as_ref().map(|r| r.last_read_at_ms),
             "taintMinClearAtMs": taint_rec.as_ref().map(|r| r.min_clear_at_ms),
+            "lastTokenId": taint_rec.as_ref().and_then(|r| r.last_token_id.clone()),
             "taintStoreCorrupt": taint_store_corrupt,
             "pendingFacts": pending_facts,
+            "taintScopeMode": mode.as_str(),
+            "accountTainted": account_tainted,
+            "taintMinClearHours": min_clear_hours,
+            "taintedTokens": tainted_tokens,
+            "taintedLineageCount": tainted_lineage_count,
         }),
     )
 }
 
-/// Explicit owner taint clear (`POST /api/diary/hermes-bridge/taint/clear`, R3-2).
-/// Requires authenticated owner session + `{"confirmed": true}`, refuses while any active grant
-/// exists (`409 active_grants_present`), enforces a hard 24h minimum after `last_read_at_ms`
-/// (`409 taint_clear_too_early`), refuses without overwriting corrupt disk files (`500`),
-/// persists atomically before updating RAM, and writes a metadata-only audit entry.
+/// Explicit owner taint clear (`POST /api/diary/hermes-bridge/taint/clear`, R3-2 + Option B).
+/// Requires authenticated owner session + `{"confirmed": true}` (plus optional `tokenId`),
+/// refuses while matching active grant(s) exist (`409 active_grants_present`), enforces the hard
+/// cooldown floor after `last_read_at_ms` (`409 taint_clear_too_early`), refuses without overwriting
+/// corrupt disk files (`500 taint_store_corrupt`), persists atomically before updating RAM, and
+/// writes a metadata-only audit entry.
 async fn owner_clear_taint(
     app: &Arc<App>,
     owner: &server_auth::Identity,
@@ -2369,6 +3647,16 @@ async fn owner_clear_taint(
             json!({ "error": "owner_confirmation_required" }),
         );
     }
+    let target_token_id = match req.token_id.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(tid) if is_lower_hex_len(tid, 32) => Some(tid.to_owned()),
+        Some(_) => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": "invalid_service_token_id" }),
+            );
+        }
+    };
     let Some(data_dir) = app.config.data_dir.clone() else {
         return no_store_json(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2378,6 +3666,8 @@ async fn owner_clear_taint(
     let now_ms = identity::now_ms();
     let uid = owner.user.id.clone();
     let state = Arc::clone(&app.hermes_diary_bridge);
+    let mode = state.scope_mode();
+    let min_wait_ms = state.min_clear_wait_ms();
 
     let has_active_grant = {
         let Ok(guard) = state.inner.lock() else {
@@ -2391,6 +3681,10 @@ async fn owner_clear_taint(
                 && g.revoked_at_ms.is_none()
                 && now_ms < g.exp_ms
                 && now_ms - g.last_used_ms < g.idle_ms
+                && match target_token_id.as_deref() {
+                    Some(tid) => g.service_token_id.as_deref() == Some(tid),
+                    None => true,
+                }
         })
     };
     if has_active_grant {
@@ -2412,6 +3706,9 @@ async fn owner_clear_taint(
                 decision: "deny".into(),
                 deny_reason: Some("active_grants_present".into()),
                 source_ip: peer_ip.to_string(),
+                token_id: target_token_id,
+                lineage_hash_prefix: None,
+                taint_scope_mode: Some(mode.as_str().to_owned()),
             },
         );
         return no_store_json(
@@ -2421,6 +3718,7 @@ async fn owner_clear_taint(
     }
 
     let uid_io = uid.clone();
+    let tok_io = target_token_id.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let _io_guard = state.io_lock.lock().map_err(|_| {
             (
@@ -2429,7 +3727,7 @@ async fn owner_clear_taint(
                 None,
             )
         })?;
-        let disk_opt = match load_persisted_taint_file(&data_dir, &uid_io) {
+        let disk_opt = match load_persisted_taint_store(&data_dir, &uid_io) {
             Ok(opt) => opt,
             Err(()) => {
                 return Err((
@@ -2451,43 +3749,143 @@ async fn owner_clear_taint(
                     && g.revoked_at_ms.is_none()
                     && now_ms < g.exp_ms
                     && now_ms - g.last_used_ms < g.idle_ms
+                    && match tok_io.as_deref() {
+                        Some(tid) => g.service_token_id.as_deref() == Some(tid),
+                        None => true,
+                    }
             });
             if active_now {
                 return Err((StatusCode::CONFLICT, "active_grants_present", None));
             }
-            guard.tainted_tenants.get(&uid_io).cloned()
+            guard.tainted_stores.get(&uid_io).cloned()
         };
-        let Some(prev) = disk_opt.or(ram_opt) else {
+        let Some(mut store) = disk_opt.or(ram_opt) else {
             return Ok(false);
         };
-        if !prev.tainted {
+        if !store.has_any_active_taint() {
             return Ok(false);
         }
-        let hard_floor = prev
-            .last_read_at_ms
-            .saturating_add(MIN_TAINT_CLEAR_WAIT_MS)
-            .max(prev.min_clear_at_ms);
-        if now_ms < hard_floor {
-            return Err((
-                StatusCode::CONFLICT,
-                "taint_clear_too_early",
-                Some(hard_floor),
-            ));
+
+        if let Some(ref tid) = tok_io {
+            // Cannot clear token-by-token while a whole-account lock (e.g. migrated v3) is active.
+            if store.account_taint.tainted {
+                return Err((StatusCode::CONFLICT, "account_taint_active", None));
+            }
+            let Some(tok_entry) = store.tokens.get(tid) else {
+                return Ok(false);
+            };
+            if !tok_entry.tainted {
+                return Ok(false);
+            }
+            let hard_floor = tok_entry
+                .last_read_at_ms
+                .saturating_add(min_wait_ms)
+                .max(tok_entry.min_clear_at_ms);
+            if now_ms < hard_floor {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "taint_clear_too_early",
+                    Some(hard_floor),
+                ));
+            }
+            if let Some(tok_mut) = store.tokens.get_mut(tid) {
+                tok_mut.tainted = false;
+                tok_mut.min_clear_at_ms = hard_floor;
+                tok_mut.cleared_at_ms = Some(now_ms);
+            }
+            // Clear a lineage ONLY if NO other still-tainted token remains in its `token_ids`
+            // AND its own cooldown floor has elapsed.
+            let still_tainted: HashSet<String> = store
+                .tokens
+                .iter()
+                .filter(|(_, t)| t.tainted)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for lin in store.session_lineages.values_mut() {
+                if !lin.tainted || !lin.token_ids.iter().any(|t| t == tid) {
+                    continue;
+                }
+                let has_other_tainted = lin.token_ids.iter().any(|t| still_tainted.contains(t));
+                let lin_floor = lin
+                    .last_read_at_ms
+                    .saturating_add(min_wait_ms)
+                    .max(lin.min_clear_at_ms);
+                if !has_other_tainted && now_ms >= lin_floor {
+                    lin.tainted = false;
+                    lin.min_clear_at_ms = lin_floor;
+                    lin.cleared_at_ms = Some(now_ms);
+                }
+            }
+        } else {
+            // Whole-account clear: EVERY active floor (account, all tokens, all lineages) must have elapsed.
+            let mut max_floor: i64 = 0;
+            if store.account_taint.tainted {
+                let f = store
+                    .account_taint
+                    .last_read_at_ms
+                    .saturating_add(min_wait_ms)
+                    .max(store.account_taint.min_clear_at_ms);
+                max_floor = max_floor.max(f);
+            }
+            for t in store.tokens.values() {
+                if t.tainted {
+                    let f = t
+                        .last_read_at_ms
+                        .saturating_add(min_wait_ms)
+                        .max(t.min_clear_at_ms);
+                    max_floor = max_floor.max(f);
+                }
+            }
+            for l in store.session_lineages.values() {
+                if l.tainted {
+                    let f = l
+                        .last_read_at_ms
+                        .saturating_add(min_wait_ms)
+                        .max(l.min_clear_at_ms);
+                    max_floor = max_floor.max(f);
+                }
+            }
+            if now_ms < max_floor {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "taint_clear_too_early",
+                    Some(max_floor),
+                ));
+            }
+            if store.account_taint.tainted {
+                store.account_taint.tainted = false;
+                store.account_taint.min_clear_at_ms = max_floor;
+                store.account_taint.cleared_at_ms = Some(now_ms);
+            }
+            for t in store.tokens.values_mut() {
+                if t.tainted {
+                    t.tainted = false;
+                    t.cleared_at_ms = Some(now_ms);
+                }
+            }
+            for l in store.session_lineages.values_mut() {
+                if l.tainted {
+                    l.tainted = false;
+                    l.cleared_at_ms = Some(now_ms);
+                }
+            }
         }
-        let cleared = TenantTaintRecord {
-            tainted: false,
-            first_tainted_at_ms: prev.first_tainted_at_ms,
-            last_read_at_ms: prev.last_read_at_ms,
-            min_clear_at_ms: hard_floor,
-            last_grant_id: prev.last_grant_id,
-            last_token_id: prev.last_token_id,
-            cleared_at_ms: Some(now_ms),
-        };
+
+        let summary = store.summary_record();
+        let write_v4 = mode == TaintScopeMode::Token
+            || store.source_version == Some(4)
+            || !store.tokens.is_empty()
+            || !store.session_lineages.is_empty();
         let dir = data_dir.join("users").join(&uid_io);
-        let bytes = serde_json::to_vec_pretty(&PersistedTenantTaintFile {
-            version: 3,
-            taint: cleared.clone(),
-        })
+        let bytes = if write_v4 {
+            store.source_version = Some(4);
+            serde_json::to_vec_pretty(&store.to_v4_file())
+        } else {
+            serde_json::to_vec_pretty(&PersistedTenantTaintFile {
+                version: 3,
+                taint: summary.clone(),
+            })
+        }
         .map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2506,7 +3904,8 @@ async fn owner_clear_taint(
             .inner
             .lock()
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "state_unavailable", None))?;
-        guard.tainted_tenants.insert(uid_io, cleared);
+        guard.tainted_tenants.insert(uid_io.clone(), summary);
+        guard.tainted_stores.insert(uid_io, store);
         Ok(true)
     })
     .await
@@ -2536,6 +3935,9 @@ async fn owner_clear_taint(
                     decision: "allow".into(),
                     deny_reason: None,
                     source_ip: peer_ip.to_string(),
+                    token_id: target_token_id.clone(),
+                    lineage_hash_prefix: None,
+                    taint_scope_mode: Some(mode.as_str().to_owned()),
                 },
             );
             no_store_json(
@@ -2544,6 +3946,7 @@ async fn owner_clear_taint(
                     "cleared": true,
                     "wasTainted": was_tainted,
                     "clearedAtMs": now_ms,
+                    "tokenId": target_token_id,
                 }),
             )
         }
@@ -2566,6 +3969,9 @@ async fn owner_clear_taint(
                     decision: "deny".into(),
                     deny_reason: Some(code.into()),
                     source_ip: peer_ip.to_string(),
+                    token_id: target_token_id.clone(),
+                    lineage_hash_prefix: None,
+                    taint_scope_mode: Some(mode.as_str().to_owned()),
                 },
             );
             if let Some(min_clear_at_ms) = floor_opt {
@@ -2575,6 +3981,7 @@ async fn owner_clear_taint(
                         "error": code,
                         "minClearAtMs": min_clear_at_ms,
                         "retryAfterMs": min_clear_at_ms.saturating_sub(now_ms),
+                        "tokenId": target_token_id,
                     }),
                 )
             } else {
@@ -2791,6 +4198,9 @@ async fn owner_decide_fact(
             decision: "allow".to_owned(),
             deny_reason: None,
             source_ip: peer_ip.to_string(),
+            token_id: None,
+            lineage_hash_prefix: None,
+            taint_scope_mode: None,
         },
     );
 
@@ -3150,6 +4560,9 @@ async fn serve_internal(
                     decision: "deny".to_owned(),
                     deny_reason: Some(reason.to_owned()),
                     source_ip: ip_str.clone(),
+                    token_id: None,
+                    lineage_hash_prefix: None,
+                    taint_scope_mode: None,
                 },
             );
         }
@@ -3708,6 +5121,9 @@ async fn serve_internal(
                     decision: "allow".to_owned(),
                     deny_reason: None,
                     source_ip: ip_str,
+                    token_id: None,
+                    lineage_hash_prefix: None,
+                    taint_scope_mode: None,
                 },
             );
             return no_store_json(
@@ -3778,6 +5194,8 @@ async fn serve_internal(
                 payload.uid.clone(),
                 payload.gid.clone(),
                 svc_info.token_id.clone(),
+                svc_info.name.clone(),
+                payload.sid.clone(),
                 now_ms,
             )
             .await
@@ -3803,6 +5221,13 @@ async fn serve_internal(
                     decision: "allow".to_owned(),
                     deny_reason: None,
                     source_ip: ip_str,
+                    token_id: Some(svc_info.token_id.clone()),
+                    lineage_hash_prefix: Some(
+                        hash_session_lineage(&payload.sid).chars().take(12).collect(),
+                    ),
+                    taint_scope_mode: Some(
+                        app.hermes_diary_bridge.scope_mode().as_str().to_owned(),
+                    ),
                 },
             );
             return no_store_json(
@@ -3904,6 +5329,9 @@ async fn serve_internal(
                     decision: "allow".to_owned(),
                     deny_reason: None,
                     source_ip: ip_str,
+                    token_id: None,
+                    lineage_hash_prefix: None,
+                    taint_scope_mode: None,
                 },
             );
             return no_store_json(
@@ -4338,13 +5766,15 @@ async fn serve_internal(
         }
     };
 
-    // 13. Persist tenant-wide Diary taint BEFORE returning a single byte of Diary content!
+    // 13. Persist Diary taint BEFORE returning a single byte of Diary content!
     if let Err((st, code)) = record_tenant_taint(
         app,
         data_dir,
         payload.uid.clone(),
         payload.gid.clone(),
-        svc_info.token_id,
+        svc_info.token_id.clone(),
+        svc_info.name,
+        payload.sid.clone(),
         now_ms,
     )
     .await
@@ -4354,6 +5784,10 @@ async fn serve_internal(
 
     // 14. Charge budget & refresh idle timer ONLY on succeeded read, then record metadata-only audit.
     charge_grant(bytes_returned);
+    let read_lineage_prefix = hash_session_lineage(&payload.sid)
+        .chars()
+        .take(12)
+        .collect();
     record_audit(
         app,
         AuditEntry {
@@ -4372,6 +5806,9 @@ async fn serve_internal(
             decision: "allow".to_owned(),
             deny_reason: None,
             source_ip: ip_str,
+            token_id: Some(svc_info.token_id),
+            lineage_hash_prefix: Some(read_lineage_prefix),
+            taint_scope_mode: Some(app.hermes_diary_bridge.scope_mode().as_str().to_owned()),
         },
     );
 
@@ -4774,24 +6211,26 @@ mod tests {
         let now = 1_700_000_000_000i64;
         assert!(!state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
 
-        // Corrupt JSON -> MUST fail closed (tainted = true!)
+        // Corrupt JSON (written 0600) -> MUST fail closed (tainted = true!)
         let user_dir = tmp.path().join("users").join(uid);
         std::fs::create_dir_all(&user_dir).unwrap();
-        std::fs::write(user_dir.join("hermes-diary-tainted.json"), b"{corrupt json").unwrap();
+        atomic_write_0600(&user_dir, "hermes-diary-tainted.json", b"{corrupt json").unwrap();
         assert!(state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
 
         // Wrong / legacy schema version (v1 / v2) -> also fails closed!
-        std::fs::write(
-            user_dir.join("hermes-diary-tainted.json"),
+        atomic_write_0600(
+            &user_dir,
+            "hermes-diary-tainted.json",
             br#"{"version":2,"credentials":[]}"#,
         )
         .unwrap();
         assert!(state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
 
         // Valid v3 active taint -> tainted with NO auto-expiry!
-        std::fs::write(
-            user_dir.join("hermes-diary-tainted.json"),
-            serde_json::to_vec(&PersistedTenantTaintFile {
+        atomic_write_0600(
+            &user_dir,
+            "hermes-diary-tainted.json",
+            &serde_json::to_vec(&PersistedTenantTaintFile {
                 version: 3,
                 taint: TenantTaintRecord {
                     tainted: true,
@@ -4809,9 +6248,10 @@ mod tests {
         assert!(state.is_tenant_tainted_blocking(Some(tmp.path()), uid));
 
         // Valid v3 explicitly cleared -> untainted!
-        std::fs::write(
-            user_dir.join("hermes-diary-tainted.json"),
-            serde_json::to_vec(&PersistedTenantTaintFile {
+        atomic_write_0600(
+            &user_dir,
+            "hermes-diary-tainted.json",
+            &serde_json::to_vec(&PersistedTenantTaintFile {
                 version: 3,
                 taint: TenantTaintRecord {
                     tainted: false,
@@ -4908,5 +6348,36 @@ mod tests {
         assert!(sliced.contains("Day five"));
         assert!(!sliced.contains("Day one"));
         assert!(!sliced.contains("Day ten"));
+    }
+
+    #[test]
+    fn v4_dup_key_rejection_and_atomic_write_parent_fsync() {
+        assert!(parse_json_no_dup_keys(br#"{"a":1,"b":{"c":2}}"#).is_ok());
+        assert!(parse_json_no_dup_keys(br#"{"a":1,"a":2}"#).is_err());
+        assert!(parse_json_no_dup_keys(br#"{"a":{"x":1,"x":2}}"#).is_err());
+        assert!(parse_json_no_dup_keys(br#"{"a":1} trailing"#).is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("users").join("00000000-0000-4000-8000-0000000000a1");
+        let bytes = br#"{"version":4,"accountTaint":{"tainted":false,"firstTaintedAtMs":0,"lastReadAtMs":0,"minClearAtMs":0,"lastGrantId":null,"lastTokenId":null,"clearedAtMs":null,"migratedFromV3":false},"tokens":{},"sessionLineages":{}}"#;
+        atomic_write_0600(&dir, "hermes-diary-tainted.json", bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(dir.join("hermes-diary-tainted.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let loaded = load_persisted_taint_store(
+            tmp.path(),
+            "00000000-0000-4000-8000-0000000000a1",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(loaded.source_version, Some(4));
+        assert!(!loaded.has_any_active_taint());
     }
 }

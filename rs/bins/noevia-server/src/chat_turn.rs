@@ -222,7 +222,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     };
     // R3-1: Refuse external-capable /api/chat dispatch across EVERY credential of a Diary-tainted
     // tenant (browser sessions, `nva_` device tokens, legacy tokens; `nvs_` already blocked upfront).
-    if crate::hermes_diary_bridge::diary_egress_tainted(app, &authn.user.id).await {
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &authn.user.id).await {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }
     // noevia-rs#1034: a native turn whose client named it runs on a task of its own from here, so a client that
