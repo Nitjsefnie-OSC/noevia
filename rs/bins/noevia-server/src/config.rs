@@ -44,9 +44,11 @@ pub const HERMES_DIARY_ALLOWED_IPS: &str = "NOEVIA_HERMES_DIARY_ALLOWED_IPS";
 pub const HERMES_DIARY_BIND: &str = "NOEVIA_HERMES_DIARY_BIND";
 /// Explicit opt-in (`^1$`) to allow loopback/Docker-bridge CIDRs or loopback bind.
 pub const HERMES_DIARY_ALLOW_LOOPBACK: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
-/// Per-token Diary taint scope flag (default `account`; exact `token` enables Option B; held OFF).
+/// Enables persistent owner grants when set to exact 1 (default OFF).
+pub const DIARY_PERSISTENT_GRANT: &str = "NOEVIA_DIARY_PERSISTENT_GRANT";
+/// Per-token Diary taint scope flag (default `account`; exact `token` opts in).
 pub const DIARY_TAINT_SCOPE: &str = "NOEVIA_DIARY_TAINT_SCOPE";
-/// Optional Diary taint minimum clear cooldown in hours (`1..=168`, default `24`).
+/// Optional Diary taint minimum clear cooldown in hours (`24..=168`, default `24`).
 pub const DIARY_TAINT_MIN_CLEAR_HOURS: &str = "NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
 pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
@@ -209,10 +211,11 @@ pub struct Config {
     /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
     /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
     pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
-    /// `NOEVIA_DIARY_TAINT_SCOPE` (default `account`, held): `token` enables per-token + additive
-    /// session-lineage Diary taint tracking (v4 store).
+    /// `NOEVIA_DIARY_PERSISTENT_GRANT=1` permits owner-issued persistent grants.
+    pub diary_persistent_grant: bool,
+    /// `NOEVIA_DIARY_TAINT_SCOPE=token` enables per-token and session-lineage taint tracking.
     pub diary_taint_scope: crate::hermes_diary_bridge::TaintScopeMode,
-    /// `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (default `24`, range `1..=168`).
+    /// `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (default `24`, range `24..=168`).
     pub diary_taint_min_clear_hours: u64,
     /// Key-scrubbed default deployment provider row `(id, row)` from `INFERENCE_BASE_URL` /
     /// `DEFAULT_PROVIDER_ID`, carrying computed `external` for dispatch-time egress classification.
@@ -1283,9 +1286,13 @@ impl Config {
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
         let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
-        let diary_taint_scope = crate::hermes_diary_bridge::parse_taint_scope_mode(
-            get(DIARY_TAINT_SCOPE).as_deref(),
-        )?;
+        let diary_persistent_grant = match get(DIARY_PERSISTENT_GRANT).as_deref() {
+            None | Some("") | Some("0") => false,
+            Some("1") => true,
+            _ => return Err(format!("{DIARY_PERSISTENT_GRANT} must be 0 or 1")),
+        };
+        let diary_taint_scope =
+            crate::hermes_diary_bridge::parse_taint_scope_mode(get(DIARY_TAINT_SCOPE).as_deref())?;
         let diary_taint_min_clear_hours = crate::hermes_diary_bridge::parse_min_clear_hours(
             get(DIARY_TAINT_MIN_CLEAR_HOURS).as_deref(),
         )?;
@@ -1437,6 +1444,7 @@ impl Config {
             native_workflows,
             cli_turns,
             hermes_diary_bridge,
+            diary_persistent_grant,
             diary_taint_scope,
             diary_taint_min_clear_hours,
             default_provider_row,

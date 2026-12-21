@@ -156,9 +156,12 @@ impl TaintSource {
         lineage: &LineageHeader,
     ) -> bool {
         match tenant_id {
-            Some(uid) if !uid.is_empty() => self
-                .bridge
-                .is_request_tainted_blocking(self.data_dir.as_deref(), uid, cred, lineage),
+            Some(uid) if !uid.is_empty() => self.bridge.is_request_tainted_blocking(
+                self.data_dir.as_deref(),
+                uid,
+                cred,
+                lineage,
+            ),
             _ => self
                 .bridge
                 .is_any_tenant_tainted_blocking(self.data_dir.as_deref()),
@@ -321,11 +324,17 @@ impl EgressContext {
         }
     }
 
+    /// Binds the tenant. A verified [`CredentialScope`] belongs to the tenant it was verified for,
+    /// so moving a context to a different tenant falls back to `Unbound` (fail closed). The lineage
+    /// header stays: it can only add taint.
     pub fn set_tenant(&self, user_id: &str) {
         if user_id.trim().is_empty() {
             return;
         }
         if let Ok(mut g) = self.tenant_id.write() {
+            if g.as_deref().is_some_and(|prev| prev != user_id) {
+                self.set_credential_scope(CredentialScope::Unbound);
+            }
             *g = Some(user_id.to_owned());
         }
     }

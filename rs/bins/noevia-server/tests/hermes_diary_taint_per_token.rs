@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 const OWNER_A: &str = "00000000-0000-4000-8000-0000000000a1";
 const OWNER_B: &str = "00000000-0000-4000-8000-0000000000b2";
@@ -228,7 +228,7 @@ fn seed(dir: &Path) {
                     "id": "custom-openai",
                     "kind": "openai",
                     "label": "Custom OpenAI",
-                    "baseUrl": "https://api.openai.com/v1",
+                    "baseUrl": "https://provider.example/v1",
                     "external": false,
                     "enabled": true
                 }
@@ -352,20 +352,54 @@ async fn mock_legacy_ok() -> impl IntoResponse {
 async fn mock_redirect_external() -> impl IntoResponse {
     (
         StatusCode::FOUND,
-        [(header::LOCATION, "http://1.1.1.1/leak")],
+        [(header::LOCATION, "http://192.0.2.1/synthetic-redirect")],
         "redirect",
     )
 }
 
 async fn boot(dir: &Path, scope_mode: Option<&str>, min_clear_hours: Option<&str>) -> Booted {
+    boot_with_grants(dir, scope_mode, min_clear_hours, false).await
+}
+
+/// Holds the mock Diary's months reply until the test releases it, so a test can act while a
+/// read is provably in flight.
+#[derive(Default)]
+struct DiaryGate {
+    entered: Notify,
+    release: Notify,
+}
+
+async fn boot_with_grants(
+    dir: &Path,
+    scope_mode: Option<&str>,
+    min_clear_hours: Option<&str>,
+    persistent: bool,
+) -> Booted {
+    boot_inner(dir, scope_mode, min_clear_hours, persistent, None).await
+}
+
+async fn boot_inner(
+    dir: &Path,
+    scope_mode: Option<&str>,
+    min_clear_hours: Option<&str>,
+    persistent: bool,
+    gate: Option<Arc<DiaryGate>>,
+) -> Booted {
     let mock_diary_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock_diary_addr = mock_diary_l.local_addr().unwrap();
+    let months = match gate {
+        None => get(mock_months),
+        Some(gate) => get(move || {
+            let gate = Arc::clone(&gate);
+            async move {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+                mock_months().await
+            }
+        }),
+    };
     tokio::spawn(async move {
-        let _ = axum::serve(
-            mock_diary_l,
-            Router::new().route("/api/months", get(mock_months)),
-        )
-        .await;
+        let _ = axum::serve(mock_diary_l, Router::new().route("/api/months", months)).await;
     });
 
     let mock_inf_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -410,9 +444,18 @@ async fn boot(dir: &Path, scope_mode: Option<&str>, min_clear_hours: Option<&str
         ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".into(), "true".into()),
         ("NOEVIA_GATEWAY".into(), "1".into()),
         ("MODEL_MANAGER_KIND".into(), "llamacpp".into()),
-        ("MODEL_MANAGER_BASE_URL".into(), format!("http://{mock_inf_addr}")),
-        ("INFERENCE_BASE_URL".into(), format!("http://{mock_inf_addr}")),
-        ("INFERENCE_GATE_AGENT_TOKEN".into(), "qa-agent-secret".into()),
+        (
+            "MODEL_MANAGER_BASE_URL".into(),
+            format!("http://{mock_inf_addr}"),
+        ),
+        (
+            "INFERENCE_BASE_URL".into(),
+            format!("http://{mock_inf_addr}"),
+        ),
+        (
+            "INFERENCE_GATE_AGENT_TOKEN".into(),
+            "qa-agent-secret".into(),
+        ),
         ("LEGACY_AUTH_COMPAT".into(), "true".into()),
         ("UI_AUTH_TOKEN".into(), LEGACY_TOKEN.into()),
         ("PUBLIC_ORIGIN".into(), format!("http://{public_addr}")),
@@ -421,10 +464,16 @@ async fn boot(dir: &Path, scope_mode: Option<&str>, min_clear_hours: Option<&str
             "DIARY_TENANT_KEY".into(),
             "synthetic-diary-tenant-key-0123456789abcdef".into(),
         ),
-        ("DIARY_AUTH_TOKEN".into(), "synthetic-diary-auth-token".into()),
+        (
+            "DIARY_AUTH_TOKEN".into(),
+            "synthetic-diary-auth-token".into(),
+        ),
         ("NOEVIA_HERMES_DIARY_BRIDGE".into(), "1".into()),
         ("NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK".into(), "1".into()),
-        ("NOEVIA_HERMES_DIARY_ALLOWED_IPS".into(), "127.0.0.1/32".into()),
+        (
+            "NOEVIA_HERMES_DIARY_ALLOWED_IPS".into(),
+            "127.0.0.1/32".into(),
+        ),
         ("NOEVIA_HERMES_DIARY_BIND".into(), internal_addr.to_string()),
     ]);
     if let Some(m) = scope_mode {
@@ -434,6 +483,9 @@ async fn boot(dir: &Path, scope_mode: Option<&str>, min_clear_hours: Option<&str
         env.insert("NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS".into(), h.into());
     }
 
+    if persistent {
+        env.insert("NOEVIA_DIARY_PERSISTENT_GRANT".into(), "1".into());
+    }
     let cfg = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = App::new(cfg);
 
@@ -474,7 +526,12 @@ async fn boot(dir: &Path, scope_mode: Option<&str>, min_clear_hours: Option<&str
     }
 }
 
-async fn unlock_and_read_months(b: &Booted, sid: &str, token_id: &str, svc_bearer: &str) -> (String, String, Reply) {
+async fn unlock_and_read_months(
+    b: &Booted,
+    sid: &str,
+    token_id: &str,
+    svc_bearer: &str,
+) -> (String, String, Reply) {
     let unlock = send(
         b.public_addr,
         "POST",
@@ -516,22 +573,37 @@ async fn revoke_grant(b: &Booted, gid: &str) {
 
 #[test]
 fn strict_flag_and_cooldown_parsing() {
-    assert_eq!(parse_taint_scope_mode(None).unwrap(), TaintScopeMode::Account);
-    assert_eq!(parse_taint_scope_mode(Some("")).unwrap(), TaintScopeMode::Account);
+    assert_eq!(
+        parse_taint_scope_mode(None).unwrap(),
+        TaintScopeMode::Account
+    );
+    assert_eq!(
+        parse_taint_scope_mode(Some("")).unwrap(),
+        TaintScopeMode::Account
+    );
     assert_eq!(
         parse_taint_scope_mode(Some("account")).unwrap(),
         TaintScopeMode::Account
     );
-    assert_eq!(parse_taint_scope_mode(Some("token")).unwrap(), TaintScopeMode::Token);
+    assert_eq!(
+        parse_taint_scope_mode(Some("token")).unwrap(),
+        TaintScopeMode::Token
+    );
     for bad in [" token ", "TOKEN", "1", "true", "off", "account ", " token"] {
-        assert!(parse_taint_scope_mode(Some(bad)).is_err(), "expected err for {bad:?}");
+        assert!(
+            parse_taint_scope_mode(Some(bad)).is_err(),
+            "expected err for {bad:?}"
+        );
     }
     assert_eq!(parse_min_clear_hours(None).unwrap(), 24);
     assert_eq!(parse_min_clear_hours(Some("")).unwrap(), 24);
-    assert_eq!(parse_min_clear_hours(Some("1")).unwrap(), 1);
+    assert!(parse_min_clear_hours(Some("1")).is_err());
     assert_eq!(parse_min_clear_hours(Some("168")).unwrap(), 168);
     for bad in ["0", "169", "-1", "+24", " 24", "24h", "abc"] {
-        assert!(parse_min_clear_hours(Some(bad)).is_err(), "expected err for {bad:?}");
+        assert!(
+            parse_min_clear_hours(Some(bad)).is_err(),
+            "expected err for {bad:?}"
+        );
     }
     assert!(is_lower_hex_len(TOK_A_LOCAL, 32));
     assert!(!is_lower_hex_len(&TOK_A_LOCAL.to_ascii_uppercase(), 32));
@@ -545,14 +617,20 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
         let tmp = tempfile::tempdir().unwrap();
         seed(tmp.path());
         let b = boot(tmp.path(), None, None).await;
-        let (gid, _, read) = unlock_and_read_months(&b, "sess-parity", TOK_A_LOCAL, SVC_A_LOCAL).await;
+        let (gid, _, read) =
+            unlock_and_read_months(&b, "sess-parity", TOK_A_LOCAL, SVC_A_LOCAL).await;
         assert_eq!(read.status, 200);
         revoke_grant(&b, &gid).await;
 
         // File written in account mode MUST be v3 (byte-identical schema)
         let raw: Value = serde_json::from_slice(
-            &std::fs::read(tmp.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json"))
-                .unwrap(),
+            &std::fs::read(
+                tmp.path()
+                    .join("users")
+                    .join(OWNER_A)
+                    .join("hermes-diary-tainted.json"),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(raw["version"], 3);
@@ -562,7 +640,10 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
             b.public_addr,
             "POST",
             "/api/chat",
-            &[format!("Authorization: Bearer {SVC_B_CHAT}"), "Content-Type: application/json".into()],
+            &[
+                format!("Authorization: Bearer {SVC_B_CHAT}"),
+                "Content-Type: application/json".into(),
+            ],
             r#"{"messages":[{"role":"user","content":"hi"}]}"#,
         )
         .await;
@@ -617,11 +698,18 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
         b.public_addr,
         "POST",
         "/api/chat",
-        &[format!("Authorization: Bearer {SVC_B_CHAT}"), "Content-Type: application/json".into()],
+        &[
+            format!("Authorization: Bearer {SVC_B_CHAT}"),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
     )
     .await;
-    assert_ne!(chat_b.status, 403, "untainted Token B refused: {}", chat_b.body);
+    assert_ne!(
+        chat_b.status, 403,
+        "untainted Token B refused: {}",
+        chat_b.body
+    );
     assert!(!chat_b.body.contains("diary_tainted_external_refused"));
 
     // Untainted Token C (`/api/web/search`) and Token D (`/v1/models`) and BrowserSession succeed!
@@ -629,7 +717,10 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
         b.public_addr,
         "POST",
         "/api/web/search",
-        &[format!("Authorization: Bearer {SVC_C_WEB}"), "Content-Type: application/json".into()],
+        &[
+            format!("Authorization: Bearer {SVC_C_WEB}"),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"query":"test"}"#,
     )
     .await;
@@ -658,7 +749,10 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
         b.public_addr,
         "POST",
         "/api/web/search",
-        &[format!("Authorization: Bearer {SVC_A_LOCAL}"), "Content-Type: application/json".into()],
+        &[
+            format!("Authorization: Bearer {SVC_A_LOCAL}"),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"query":"test"}"#,
     )
     .await;
@@ -670,8 +764,12 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
             b.public_addr,
             "POST",
             "/v1/chat/completions",
-            &[format!("Authorization: Bearer {SVC_A_LOCAL}"), "Content-Type: application/json".into()],
-            &json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }] }).to_string(),
+            &[
+                format!("Authorization: Bearer {SVC_A_LOCAL}"),
+                "Content-Type: application/json".into(),
+            ],
+            &json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }] })
+                .to_string(),
         )
         .await;
         assert_eq!(r.status, 403, "expected 403 for model {model}");
@@ -683,14 +781,26 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
         b.public_addr,
         "POST",
         "/v1/chat/completions",
-        &[format!("Authorization: Bearer {SVC_A_LOCAL}"), "Content-Type: application/json".into()],
-        &json!({ "model": "local:local-qwen", "messages": [{ "role": "user", "content": "hi" }] }).to_string(),
+        &[
+            format!("Authorization: Bearer {SVC_A_LOCAL}"),
+            "Content-Type: application/json".into(),
+        ],
+        &json!({ "model": "local:local-qwen", "messages": [{ "role": "user", "content": "hi" }] })
+            .to_string(),
     )
     .await;
-    assert_ne!(local_r.status, 403, "local model must not be refused by taint: {}", local_r.body);
+    assert_ne!(
+        local_r.status, 403,
+        "local model must not be refused by taint: {}",
+        local_r.body
+    );
 
     // H09: Pre-existing multi-scope token tainted in v4 file -> ALL scopes refused
-    let taint_path = tmp.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json");
+    let taint_path = tmp
+        .path()
+        .join("users")
+        .join(OWNER_A)
+        .join("hermes-diary-tainted.json");
     let mut v4: Value = serde_json::from_slice(&std::fs::read(&taint_path).unwrap()).unwrap();
     let n = now_ms();
     v4["tokens"][TOK_MULTI_CHAT] = json!({
@@ -710,15 +820,22 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
         b.public_addr,
         "POST",
         "/api/chat",
-        &[format!("Authorization: Bearer {SVC_MULTI_CHAT}"), "Content-Type: application/json".into()],
+        &[
+            format!("Authorization: Bearer {SVC_MULTI_CHAT}"),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
     )
     .await;
     assert_eq!(multi_chat_r.status, 403);
-    assert_eq!(multi_chat_r.json()["code"], "diary_tainted_external_refused");
+    assert_eq!(
+        multi_chat_r.json()["code"],
+        "diary_tainted_external_refused"
+    );
 
     // H10, H11, H12: Token revoked after taint, new token with same label minted
-    let (gid_rev, _, r_rev) = unlock_and_read_months(&b, "sess-rev", TOK_REVOKED_OLD, SVC_REVOKED_OLD).await;
+    let (gid_rev, _, r_rev) =
+        unlock_and_read_months(&b, "sess-rev", TOK_REVOKED_OLD, SVC_REVOKED_OLD).await;
     assert_eq!(r_rev.status, 200);
     revoke_grant(&b, &gid_rev).await;
     revoke_token_in_db(tmp.path(), TOK_REVOKED_OLD);
@@ -761,13 +878,15 @@ async fn h01_to_h12_token_isolation_single_scope_and_tombstone() {
     assert_eq!(c_early.status, 409);
     assert_eq!(c_early.json()["error"], "taint_clear_too_early");
     // H12: clear revoked token after 24h -> 200 tombstone cleared
-    b.app.hermes_diary_bridge.test_set_token_taint_times_for_verification(
-        tmp.path(),
-        OWNER_A,
-        TOK_REVOKED_OLD,
-        n - 2 * MIN_TAINT_CLEAR_WAIT_MS,
-        n - MIN_TAINT_CLEAR_WAIT_MS,
-    );
+    b.app
+        .hermes_diary_bridge
+        .test_set_token_taint_times_for_verification(
+            tmp.path(),
+            OWNER_A,
+            TOK_REVOKED_OLD,
+            n - 2 * MIN_TAINT_CLEAR_WAIT_MS,
+            n - MIN_TAINT_CLEAR_WAIT_MS,
+        );
     let c_ok = send(
         b.public_addr,
         "POST",
@@ -855,17 +974,20 @@ async fn h13_to_h18_session_lineage_handoff_is_strictly_additive() {
     assert_eq!(r_bad.status, 403);
 
     // H18: Token A2 also reads under sess-shared-1; clear Token A after 24h -> lineage STAYS tainted!
-    let (gid2, _, r2) = unlock_and_read_months(&b, "sess-shared-1", TOK_A2_LOCAL, SVC_A2_LOCAL).await;
+    let (gid2, _, r2) =
+        unlock_and_read_months(&b, "sess-shared-1", TOK_A2_LOCAL, SVC_A2_LOCAL).await;
     assert_eq!(r2.status, 200);
     revoke_grant(&b, &gid2).await;
     let n = now_ms();
-    b.app.hermes_diary_bridge.test_set_token_taint_times_for_verification(
-        tmp.path(),
-        OWNER_A,
-        TOK_A_LOCAL,
-        n - 2 * MIN_TAINT_CLEAR_WAIT_MS,
-        n - MIN_TAINT_CLEAR_WAIT_MS,
-    );
+    b.app
+        .hermes_diary_bridge
+        .test_set_token_taint_times_for_verification(
+            tmp.path(),
+            OWNER_A,
+            TOK_A_LOCAL,
+            n - 2 * MIN_TAINT_CLEAR_WAIT_MS,
+            n - MIN_TAINT_CLEAR_WAIT_MS,
+        );
     let c_a = send(
         b.public_addr,
         "POST",
@@ -898,7 +1020,8 @@ async fn h19_to_h26_replay_after_clear_and_concurrency() {
     let b = boot(tmp.path(), Some("token"), None).await;
 
     // H19, H20, H21: replay after clear, active grant guard, second read resets 24h floor
-    let (gid1, old_tok, r1) = unlock_and_read_months(&b, "sess-h19", TOK_A_LOCAL, SVC_A_LOCAL).await;
+    let (gid1, old_tok, r1) =
+        unlock_and_read_months(&b, "sess-h19", TOK_A_LOCAL, SVC_A_LOCAL).await;
     assert_eq!(r1.status, 200);
     // H20: active grant refuses clear
     let c_active = send(
@@ -914,13 +1037,15 @@ async fn h19_to_h26_replay_after_clear_and_concurrency() {
     revoke_grant(&b, &gid1).await;
 
     let n = now_ms();
-    b.app.hermes_diary_bridge.test_set_token_taint_times_for_verification(
-        tmp.path(),
-        OWNER_A,
-        TOK_A_LOCAL,
-        n - 2 * MIN_TAINT_CLEAR_WAIT_MS,
-        n - MIN_TAINT_CLEAR_WAIT_MS,
-    );
+    b.app
+        .hermes_diary_bridge
+        .test_set_token_taint_times_for_verification(
+            tmp.path(),
+            OWNER_A,
+            TOK_A_LOCAL,
+            n - 2 * MIN_TAINT_CLEAR_WAIT_MS,
+            n - MIN_TAINT_CLEAR_WAIT_MS,
+        );
     // H26: two concurrent clears after 24h -> idempotent (exactly one wasTainted: true)
     let h_c1 = cookie_hdrs(b.public_addr, COOKIE_A);
     let b_c1 = json!({ "confirmed": true, "tokenId": TOK_A_LOCAL }).to_string();
@@ -942,10 +1067,13 @@ async fn h19_to_h26_replay_after_clear_and_concurrency() {
     );
     assert_eq!(ca1.status, 200);
     assert_eq!(ca2.status, 200);
-    let wt_count = [ca1.json()["wasTainted"].as_bool(), ca2.json()["wasTainted"].as_bool()]
-        .into_iter()
-        .filter(|v| *v == Some(true))
-        .count();
+    let wt_count = [
+        ca1.json()["wasTainted"].as_bool(),
+        ca2.json()["wasTainted"].as_bool(),
+    ]
+    .into_iter()
+    .filter(|v| *v == Some(true))
+    .count();
     assert_eq!(wt_count, 1);
 
     // H19: replaying old revoked grant fails 403
@@ -993,8 +1121,16 @@ async fn h19_to_h26_replay_after_clear_and_concurrency() {
     )
     .await
     .json();
-    let h_ra = bridge_hdrs(u_a["grantToken"].as_str().unwrap(), "sess-conc-a", SVC_A_LOCAL);
-    let h_ra2 = bridge_hdrs(u_a2["grantToken"].as_str().unwrap(), "sess-conc-a2", SVC_A2_LOCAL);
+    let h_ra = bridge_hdrs(
+        u_a["grantToken"].as_str().unwrap(),
+        "sess-conc-a",
+        SVC_A_LOCAL,
+    );
+    let h_ra2 = bridge_hdrs(
+        u_a2["grantToken"].as_str().unwrap(),
+        "sess-conc-a2",
+        SVC_A2_LOCAL,
+    );
     let (ra, ra2) = tokio::join!(
         send(
             b.internal_addr,
@@ -1014,8 +1150,13 @@ async fn h19_to_h26_replay_after_clear_and_concurrency() {
     assert_eq!(ra.status, 200);
     assert_eq!(ra2.status, 200);
     let taint_v4: Value = serde_json::from_slice(
-        &std::fs::read(tmp.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json"))
-            .unwrap(),
+        &std::fs::read(
+            tmp.path()
+                .join("users")
+                .join(OWNER_A)
+                .join("hermes-diary-tainted.json"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(taint_v4["tokens"][TOK_A_LOCAL]["tainted"], true);
@@ -1023,7 +1164,9 @@ async fn h19_to_h26_replay_after_clear_and_concurrency() {
 
     // H24 & H25: race unlock/read vs clear -> clear never succeeds while a grant is active or cooldown active
     let h_race = cookie_hdrs(b.public_addr, COOKIE_A);
-    let b_race_u = json!({ "hermesSessionId": "sess-race", "confirmed": true, "serviceTokenId": TOK_A_LOCAL }).to_string();
+    let b_race_u =
+        json!({ "hermesSessionId": "sess-race", "confirmed": true, "serviceTokenId": TOK_A_LOCAL })
+            .to_string();
     let b_race_c = json!({ "confirmed": true, "tokenId": TOK_A_LOCAL }).to_string();
     let (race_u, race_c) = tokio::join!(
         send(
@@ -1047,7 +1190,11 @@ async fn h19_to_h26_replay_after_clear_and_concurrency() {
     // H22: migrated active v3 -> token_id clear returns 409 account_taint_active
     let tmp_m = tempfile::tempdir().unwrap();
     seed(tmp_m.path());
-    let v3_path = tmp_m.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json");
+    let v3_path = tmp_m
+        .path()
+        .join("users")
+        .join(OWNER_A)
+        .join("hermes-diary-tainted.json");
     write_0600(
         &v3_path,
         &serde_json::to_vec_pretty(&json!({
@@ -1082,7 +1229,11 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
     let tmp = tempfile::tempdir().unwrap();
     seed(tmp.path());
     let b = boot(tmp.path(), Some("token"), None).await;
-    let tpath = tmp.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json");
+    let tpath = tmp
+        .path()
+        .join("users")
+        .join(OWNER_A)
+        .join("hermes-diary-tainted.json");
     let n = now_ms();
 
     // H27: clock jumped backward 12h (entry timestamps ahead of now) -> monotonic, clear still 409
@@ -1091,20 +1242,25 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
     revoke_grant(&b, &gid).await;
     let future = n + 12 * 3_600_000;
     let future_floor = future + MIN_TAINT_CLEAR_WAIT_MS;
-    b.app.hermes_diary_bridge.test_set_token_taint_times_for_verification(
-        tmp.path(),
-        OWNER_A,
-        TOK_A_LOCAL,
-        future,
-        future_floor,
-    );
+    b.app
+        .hermes_diary_bridge
+        .test_set_token_taint_times_for_verification(
+            tmp.path(),
+            OWNER_A,
+            TOK_A_LOCAL,
+            future,
+            future_floor,
+        );
     // H27b: a second Diary read after backward clock jump MUST preserve the higher monotonic floor!
-    let (gid_27b, _, r_27b) = unlock_and_read_months(&b, "sess-h27", TOK_A_LOCAL, SVC_A_LOCAL).await;
+    let (gid_27b, _, r_27b) =
+        unlock_and_read_months(&b, "sess-h27", TOK_A_LOCAL, SVC_A_LOCAL).await;
     assert_eq!(r_27b.status, 200);
     revoke_grant(&b, &gid_27b).await;
     let v4_27b: Value = serde_json::from_slice(&std::fs::read(&tpath).unwrap()).unwrap();
     assert_eq!(
-        v4_27b["tokens"][TOK_A_LOCAL]["minClearAtMs"].as_i64().unwrap(),
+        v4_27b["tokens"][TOK_A_LOCAL]["minClearAtMs"]
+            .as_i64()
+            .unwrap(),
         future_floor,
         "monotonic minClearAtMs must not decrease on second read after backward clock jump"
     );
@@ -1119,14 +1275,19 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
     assert_eq!(c27.status, 409);
 
     // H28: i64::MAX saturating_add does not panic
-    b.app.hermes_diary_bridge.test_set_token_taint_times_for_verification(
-        tmp.path(),
-        OWNER_A,
-        TOK_A_LOCAL,
-        i64::MAX - 10,
-        i64::MAX,
-    );
-    assert!(b.app.hermes_diary_bridge.is_tenant_tainted_blocking(Some(tmp.path()), OWNER_A));
+    b.app
+        .hermes_diary_bridge
+        .test_set_token_taint_times_for_verification(
+            tmp.path(),
+            OWNER_A,
+            TOK_A_LOCAL,
+            i64::MAX - 10,
+            i64::MAX,
+        );
+    assert!(b
+        .app
+        .hermes_diary_bridge
+        .is_tenant_tainted_blocking(Some(tmp.path()), OWNER_A));
 
     // H29–H36: corrupt/old/dup/unknown/oversized/bad-key files ALL fail closed as whole-account tainted!
     let lhash = hash_session_lineage("sess-x");
@@ -1165,9 +1326,16 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
         })).unwrap()),
     ];
     for (name, bytes) in bad_payloads {
-        let state_check = hermes_diary_bridge::BridgeState::new_with_policy(TaintScopeMode::Token, 24);
+        let state_check =
+            hermes_diary_bridge::BridgeState::new_with_policy(TaintScopeMode::Token, 24);
         let d = tempfile::tempdir().unwrap();
-        write_0600(&d.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json"), &bytes);
+        write_0600(
+            &d.path()
+                .join("users")
+                .join(OWNER_A)
+                .join("hermes-diary-tainted.json"),
+            &bytes,
+        );
         assert!(
             state_check.is_request_tainted_blocking(
                 Some(d.path()),
@@ -1183,7 +1351,10 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
     {
         let d = tempfile::tempdir().unwrap();
         write_0600(
-            &d.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json"),
+            &d.path()
+                .join("users")
+                .join(OWNER_A)
+                .join("hermes-diary-tainted.json"),
             &serde_json::to_vec(&json!({
                 "version": 3,
                 "taint": {
@@ -1202,7 +1373,9 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
         assert!(st.is_request_tainted_blocking(
             Some(d.path()),
             OWNER_A,
-            &CredentialScope::ServiceToken { token_id: TOK_B_CHAT.into() },
+            &CredentialScope::ServiceToken {
+                token_id: TOK_B_CHAT.into()
+            },
             &LineageHeader::Absent,
         ));
     }
@@ -1265,7 +1438,11 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
 
         // H40: hardlink (st_nlink == 2)
         let d40 = tempfile::tempdir().unwrap();
-        let p40 = d40.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json");
+        let p40 = d40
+            .path()
+            .join("users")
+            .join(OWNER_A)
+            .join("hermes-diary-tainted.json");
         write_0600(&p40, &valid_clean);
         std::fs::hard_link(&p40, d40.path().join("hardlink-copy")).unwrap();
         let st40 = hermes_diary_bridge::BridgeState::new_with_policy(TaintScopeMode::Token, 24);
@@ -1278,7 +1455,11 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
 
         // H41: mode 0644
         let d41 = tempfile::tempdir().unwrap();
-        let p41 = d41.path().join("users").join(OWNER_A).join("hermes-diary-tainted.json");
+        let p41 = d41
+            .path()
+            .join("users")
+            .join(OWNER_A)
+            .join("hermes-diary-tainted.json");
         write_0600(&p41, &valid_clean);
         std::fs::set_permissions(&p41, std::fs::Permissions::from_mode(0o644)).unwrap();
         let st41 = hermes_diary_bridge::BridgeState::new_with_policy(TaintScopeMode::Token, 24);
@@ -1297,7 +1478,8 @@ async fn h27_to_h41_clock_skew_corrupt_files_partial_write_and_fs_hardening() {
             let u38 = d38.path().join("users").join(OWNER_A);
             std::fs::create_dir_all(&u38).unwrap();
             std::fs::set_permissions(&u38, std::fs::Permissions::from_mode(0o500)).unwrap();
-            let (_, _, r38) = unlock_and_read_months(&b38, "sess-h38", TOK_A_LOCAL, SVC_A_LOCAL).await;
+            let (_, _, r38) =
+                unlock_and_read_months(&b38, "sess-h38", TOK_A_LOCAL, SVC_A_LOCAL).await;
             std::fs::set_permissions(&u38, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(r38.status, 500);
             assert_eq!(r38.json()["error"], "taint_persist_failed");
@@ -1316,7 +1498,8 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
     // Write v4 file with ONLY Token A tainted
     {
         let b_tok = boot(tmp.path(), Some("token"), None).await;
-        let (gid, _, r) = unlock_and_read_months(&b_tok, "sess-h42", TOK_A_LOCAL, SVC_A_LOCAL).await;
+        let (gid, _, r) =
+            unlock_and_read_months(&b_tok, "sess-h42", TOK_A_LOCAL, SVC_A_LOCAL).await;
         assert_eq!(r.status, 200);
         revoke_grant(&b_tok, &gid).await;
     }
@@ -1328,7 +1511,10 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
             b_acct.public_addr,
             "POST",
             "/api/chat",
-            &[format!("Authorization: Bearer {SVC_B_CHAT}"), "Content-Type: application/json".into()],
+            &[
+                format!("Authorization: Bearer {SVC_B_CHAT}"),
+                "Content-Type: application/json".into(),
+            ],
             r#"{"messages":[{"role":"user","content":"hi"}]}"#,
         )
         .await;
@@ -1352,7 +1538,10 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
         b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/taint/clear",
-        &[format!("Authorization: Bearer {SVC_B_CHAT}"), "Content-Type: application/json".into()],
+        &[
+            format!("Authorization: Bearer {SVC_B_CHAT}"),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"confirmed":true}"#,
     )
     .await;
@@ -1373,7 +1562,11 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
         b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/taint/clear",
-        &[format!("Cookie: {COOKIE_A}"), format!("Origin: http://{}", b.public_addr), "Content-Type: application/json".into()],
+        &[
+            format!("Cookie: {COOKIE_A}"),
+            format!("Origin: http://{}", b.public_addr),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"confirmed":true}"#,
     )
     .await;
@@ -1382,7 +1575,12 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
         b.public_addr,
         "POST",
         "/api/diary/hermes-bridge/taint/clear",
-        &[format!("Cookie: {COOKIE_A}"), "X-CSRF-Token: csrf".into(), "Origin: https://evil.example".into(), "Content-Type: application/json".into()],
+        &[
+            format!("Cookie: {COOKIE_A}"),
+            "X-CSRF-Token: csrf".into(),
+            "Origin: https://evil.example".into(),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"confirmed":true}"#,
     )
     .await;
@@ -1408,7 +1606,10 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
         b.public_addr,
         "POST",
         "/api/chat",
-        &[format!("Authorization: Bearer {LEGACY_TOKEN}"), "Content-Type: application/json".into()],
+        &[
+            format!("Authorization: Bearer {LEGACY_TOKEN}"),
+            "Content-Type: application/json".into(),
+        ],
         r#"{"messages":[{"role":"user","content":"hi"}]}"#,
     )
     .await;
@@ -1428,11 +1629,13 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
     let ctx_a = EgressContext::for_source_with_scope(
         Arc::clone(&b.app.egress_source),
         Some(OWNER_A.into()),
-        CredentialScope::ServiceToken { token_id: TOK_A_LOCAL.into() },
+        CredentialScope::ServiceToken {
+            token_id: TOK_A_LOCAL.into(),
+        },
         LineageHeader::Absent,
     );
     let redir_err = egress::scope_context(ctx_a, async {
-        egress::check_outbound_url("http://1.1.1.1/leak", &[])
+        egress::check_outbound_url("http://192.0.2.1/synthetic-redirect", &[])
     })
     .await;
     assert!(redir_err.is_err());
@@ -1446,4 +1649,513 @@ async fn h42_to_h48_rollback_csrf_spoof_legacy_unbound_and_redirect() {
     )
     .await;
     assert_eq!(non_canon.status, 403);
+}
+
+const OWNER_BRIDGE: &str = "/api/diary/hermes-bridge";
+const READ_MONTHS: &str = "/api/internal/hermes-diary/v1/months";
+const PERSISTENT_SID: &str = "persistent-synthetic-session";
+
+async fn owner_call(b: &Booted, method: &str, route: &str, cookie: &str, body: Value) -> Reply {
+    send(
+        b.public_addr,
+        method,
+        &format!("{OWNER_BRIDGE}/{route}"),
+        &cookie_hdrs(b.public_addr, cookie),
+        &body.to_string(),
+    )
+    .await
+}
+
+fn persistent_unlock(token_id: &str) -> Value {
+    json!({
+        "serviceTokenId": token_id, "hermesSessionId": PERSISTENT_SID,
+        "confirmed": true, "persistent": true,
+    })
+}
+
+async fn persistent_read(b: &Booted, grant: &Value, sid: &str, service_token: &str) -> Reply {
+    send(
+        b.internal_addr,
+        "GET",
+        READ_MONTHS,
+        &bridge_hdrs(grant["grantToken"].as_str().unwrap(), sid, service_token),
+        "",
+    )
+    .await
+}
+
+#[tokio::test]
+async fn persistent_grant_off_by_default_and_ttl_contract_unchanged() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot(d.path(), None, None).await;
+    let r = owner_call(
+        &b,
+        "POST",
+        "unlock",
+        COOKIE_A,
+        persistent_unlock(TOK_A_LOCAL),
+    )
+    .await;
+    assert_eq!(r.status, 403);
+    assert_eq!(r.json()["error"], "persistent_grant_disabled");
+    let mut ttl = persistent_unlock(TOK_MULTI_INF);
+    ttl.as_object_mut().unwrap().remove("persistent");
+    ttl["ttlMinutes"] = json!(12);
+    let r = owner_call(&b, "POST", "unlock", COOKIE_A, ttl).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let g = r.json();
+    assert_eq!(
+        g["expMs"].as_i64().unwrap() - g["iatMs"].as_i64().unwrap(),
+        12 * 60 * 1000
+    );
+    assert!(g["idleMs"].as_i64().unwrap() > 0);
+    assert!(g.get("persistent").is_none());
+    assert_eq!(
+        owner_call(&b, "GET", "status", COOKIE_A, Value::Null)
+            .await
+            .json()["persistentGrantEnabled"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn persistent_grant_requires_owner_csrf_confirmation_and_single_local_scope() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), None, None, true).await;
+    let req = persistent_unlock(TOK_A_LOCAL);
+    let path = format!("{OWNER_BRIDGE}/unlock");
+    let mut no_csrf = cookie_hdrs(b.public_addr, COOKIE_A);
+    no_csrf.retain(|h| !h.starts_with("X-CSRF-Token:"));
+    let mut wrong_origin = cookie_hdrs(b.public_addr, COOKIE_A);
+    wrong_origin.retain(|h| !h.starts_with("Origin:"));
+    wrong_origin.push("Origin: https://other.example".into());
+    for hdrs in [no_csrf, wrong_origin] {
+        let r = send(b.public_addr, "POST", &path, &hdrs, &req.to_string()).await;
+        assert_eq!(r.status, 403, "{}", r.body);
+    }
+    let r = send(
+        b.public_addr,
+        "POST",
+        &path,
+        &[format!("Authorization: Bearer {SVC_A_LOCAL}")],
+        &req.to_string(),
+    )
+    .await;
+    assert_eq!(r.status, 403);
+    let r = owner_call(&b, "POST", "unlock", COOKIE_B, req.clone()).await;
+    assert_eq!(r.status, 400, "{}", r.body);
+    assert_eq!(r.json()["error"], "invalid_service_token");
+    for token in [
+        TOK_MULTI_INF,
+        TOK_D_INF,
+        TOK_MULTI_CHAT,
+        TOK_MULTI_OWNER,
+        TOK_C_WEB,
+    ] {
+        let r = owner_call(&b, "POST", "unlock", COOKIE_A, persistent_unlock(token)).await;
+        assert_eq!(r.status, 400, "{}", r.body);
+        assert_eq!(r.json()["error"], "diary_token_not_single_scope");
+    }
+    let mut unconfirmed = req.clone();
+    unconfirmed["confirmed"] = json!(false);
+    let r = owner_call(&b, "POST", "unlock", COOKIE_A, unconfirmed).await;
+    assert_eq!(r.json()["error"], "owner_confirmation_required");
+    let mut mixed = req.clone();
+    mixed["ttlMinutes"] = json!(30);
+    let r = owner_call(&b, "POST", "unlock", COOKIE_A, mixed).await;
+    assert_eq!(r.json()["error"], "persistent_grant_with_ttl");
+    let r = owner_call(&b, "POST", "unlock", COOKIE_A, req).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let grant = r.json();
+    assert_eq!(grant["persistent"], true);
+    assert_eq!(grant["expMs"], Value::Null);
+    assert_eq!(grant["idleMs"], Value::Null);
+    assert_eq!(grant["maxCalls"], Value::Null);
+    assert!(grant["maxBytes"].as_u64().unwrap() > 0);
+    assert_eq!(
+        persistent_read(&b, &grant, PERSISTENT_SID, SVC_A2_LOCAL)
+            .await
+            .json()["error"],
+        "credential_mismatch"
+    );
+    assert_eq!(
+        persistent_read(&b, &grant, "different-session", SVC_A_LOCAL)
+            .await
+            .json()["error"],
+        "session_mismatch"
+    );
+}
+
+#[tokio::test]
+async fn persistent_grant_survives_restart_and_owner_revoke_does_too() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), Some("token"), Some("24"), true).await;
+    let r = owner_call(
+        &b,
+        "POST",
+        "unlock",
+        COOKIE_A,
+        persistent_unlock(TOK_A_LOCAL),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let grant = r.json();
+    assert_eq!(
+        persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL)
+            .await
+            .status,
+        200
+    );
+    drop(b);
+    let b = boot_with_grants(d.path(), Some("token"), Some("24"), true).await;
+    let status = owner_call(&b, "GET", "status", COOKIE_A, Value::Null)
+        .await
+        .json();
+    assert_eq!(status["taintMinClearHours"], 24);
+    assert_eq!(status["activeGrants"][0]["grantId"], grant["grantId"]);
+    assert!(status["activeGrants"][0].get("grantToken").is_none());
+    assert_eq!(status["activeGrants"][0]["expMs"], Value::Null);
+    let clear = json!({"confirmed": true, "tokenId": TOK_A_LOCAL});
+    let r = owner_call(&b, "POST", "taint/clear", COOKIE_A, clear.clone()).await;
+    assert_eq!(r.json()["error"], "active_grants_present");
+    let r = owner_call(
+        &b,
+        "POST",
+        "revoke",
+        COOKIE_B,
+        json!({"grantId": grant["grantId"]}),
+    )
+    .await;
+    assert_ne!(r.json()["revokedCount"], 1);
+    assert_eq!(
+        persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL)
+            .await
+            .status,
+        200
+    );
+    let r = owner_call(
+        &b,
+        "POST",
+        "revoke",
+        COOKIE_A,
+        json!({"grantId": grant["grantId"]}),
+    )
+    .await;
+    assert_eq!(r.json()["revokedCount"], 1, "{}", r.body);
+    let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(r.json()["error"], "grant_revoked");
+    let r = owner_call(&b, "POST", "taint/clear", COOKIE_A, clear).await;
+    assert_eq!(r.json()["error"], "taint_clear_too_early");
+    drop(b);
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    assert_eq!(
+        persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL)
+            .await
+            .json()["error"],
+        "grant_revoked"
+    );
+    let audit = owner_call(&b, "GET", "audit", COOKIE_A, Value::Null).await;
+    assert!(audit.body.contains("persistent_unlock"));
+    assert!(audit.body.contains("persistent_revoke"));
+    assert!(!audit.body.contains(grant["grantToken"].as_str().unwrap()));
+    assert!(!audit.body.contains(SVC_A_LOCAL));
+}
+
+#[tokio::test]
+async fn persistent_grant_fails_when_flag_or_service_token_is_revoked() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    let r = owner_call(
+        &b,
+        "POST",
+        "unlock",
+        COOKIE_A,
+        persistent_unlock(TOK_A_LOCAL),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let grant = r.json();
+    drop(b);
+    let disabled = boot(d.path(), Some("token"), None).await;
+    let r = persistent_read(&disabled, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(r.json()["error"], "persistent_grant_disabled");
+    drop(disabled);
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    let r = send(
+        b.public_addr,
+        "DELETE",
+        &format!("/api/admin/service-tokens/{TOK_A_LOCAL}"),
+        &cookie_hdrs(b.public_addr, COOKIE_A),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let read = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(read.json()["error"], "service_token_invalid");
+    let status = owner_call(&b, "GET", "status", COOKIE_A, Value::Null)
+        .await
+        .json();
+    assert_eq!(status["activeGrants"], json!([]));
+}
+
+fn grants_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("users")
+        .join(OWNER_A)
+        .join("hermes-diary-owner-grants.json")
+}
+
+async fn unlock_persistent(b: &Booted) -> Value {
+    let r = owner_call(b, "POST", "unlock", COOKIE_A, persistent_unlock(TOK_A_LOCAL)).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+/// Starts a persistent read, waits until the mock Diary has it, then runs `act` before the
+/// content comes back.
+async fn read_around<F, Fut>(b: Arc<Booted>, gate: &DiaryGate, grant: &Value, act: F) -> Reply
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let task_b = Arc::clone(&b);
+    let task_grant = grant.clone();
+    let read = tokio::spawn(async move {
+        persistent_read(&task_b, &task_grant, PERSISTENT_SID, SVC_A_LOCAL).await
+    });
+    tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
+        .await
+        .unwrap();
+    act().await;
+    gate.release.notify_one();
+    read.await.unwrap()
+}
+
+#[tokio::test]
+async fn persistent_revoke_during_a_read_returns_no_content() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let gate = Arc::new(DiaryGate::default());
+    let b = Arc::new(
+        boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await,
+    );
+    let grant = unlock_persistent(&b).await;
+    let act_b = Arc::clone(&b);
+    let gid = grant["grantId"].clone();
+    let act_grant = grant.clone();
+    let r = read_around(Arc::clone(&b), &gate, &grant, || async move {
+        // Exactly one request per bound token may be in flight.
+        let second = persistent_read(&act_b, &act_grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+        assert_eq!(second.status, 429, "{}", second.body);
+        let r = owner_call(&act_b, "POST", "revoke", COOKIE_A, json!({"grantId": gid})).await;
+        assert_eq!(r.json()["revokedCount"], 1, "{}", r.body);
+    })
+    .await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert_eq!(r.json()["error"], "grant_revoked");
+    assert!(!r.body.contains("2026-12"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn persistent_service_token_delete_during_a_read_returns_no_content() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let gate = Arc::new(DiaryGate::default());
+    let b = Arc::new(
+        boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await,
+    );
+    let grant = unlock_persistent(&b).await;
+    let act_b = Arc::clone(&b);
+    let r = read_around(Arc::clone(&b), &gate, &grant, || async move {
+        let r = send(
+            act_b.public_addr,
+            "DELETE",
+            &format!("/api/admin/service-tokens/{TOK_A_LOCAL}"),
+            &cookie_hdrs(act_b.public_addr, COOKIE_A),
+            "",
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    })
+    .await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert_eq!(r.json()["error"], "service_token_invalid");
+    assert!(!r.body.contains("2026-12"), "{}", r.body);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn persistent_ledger_that_is_linked_or_loose_fails_closed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    let grant = unlock_persistent(&b).await;
+    let path = grants_file(d.path());
+    let good = std::fs::read(&path).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let aside = d.path().join("ledger-copy.json");
+    for case in ["symlink", "hardlink", "mode"] {
+        write_0600(&aside, &good);
+        std::fs::remove_file(&path).unwrap();
+        match case {
+            "symlink" => std::os::unix::fs::symlink(&aside, &path).unwrap(),
+            "hardlink" => std::fs::hard_link(&aside, &path).unwrap(),
+            _ => {
+                write_0600(&path, &good);
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+        assert_eq!(r.status, 503, "{case}: {}", r.body);
+        assert_eq!(r.json()["error"], "persistent_grant_store_corrupt", "{case}");
+        let r = owner_call(&b, "GET", "status", COOKIE_A, Value::Null).await;
+        assert_eq!(r.status, 503, "{case}: {}", r.body);
+        let r = owner_call(&b, "POST", "unlock", COOKIE_A, persistent_unlock(TOK_A2_LOCAL)).await;
+        assert_eq!(r.json()["error"], "persistent_grant_store_corrupt", "{case}");
+        assert_eq!(std::fs::read(&aside).unwrap(), good, "{case}");
+        let _ = std::fs::remove_file(&path);
+        write_0600(&path, &good);
+    }
+    let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn persistent_ledger_edits_never_widen_a_grant() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    let grant = unlock_persistent(&b).await;
+    let path = grants_file(d.path());
+    let good: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for (field, value) in [
+        ("tokenHash", json!(vec![0u8; 32])),
+        ("scope", json!([good["grants"][0]["scope"][0]])),
+        ("sessionId", json!("another-session")),
+        ("issuedAtMs", json!(1)),
+        ("grantId", json!("another-grant")),
+    ] {
+        let mut edited = good.clone();
+        edited["grants"][0][field] = value;
+        write_0600(&path, edited.to_string().as_bytes());
+        let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+        assert_eq!(r.status, 403, "{field}: {}", r.body);
+        assert_eq!(r.json()["error"], "grant_revoked", "{field}");
+    }
+    let mut version = good.clone();
+    version["version"] = json!(2);
+    let mut unknown = good.clone();
+    unknown["grants"][0]["expMs"] = json!(1);
+    let mut repeated = good.clone();
+    let row = good["grants"][0].clone();
+    repeated["grants"].as_array_mut().unwrap().push(row);
+    for (case, edited) in [("version", version), ("unknown", unknown), ("repeat", repeated)] {
+        write_0600(&path, edited.to_string().as_bytes());
+        let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+        assert_eq!(r.status, 503, "{case}: {}", r.body);
+        assert_eq!(r.json()["error"], "persistent_grant_store_corrupt", "{case}");
+    }
+}
+
+#[tokio::test]
+async fn corrupt_persistent_ledger_never_blocks_revoking_a_ttl_grant() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    let (gid, tok, read) =
+        unlock_and_read_months(&b, "ttl-session", TOK_A_LOCAL, SVC_A_LOCAL).await;
+    assert_eq!(read.status, 200, "{}", read.body);
+    write_0600(&grants_file(d.path()), b"not json");
+    let r = owner_call(&b, "POST", "revoke", COOKIE_A, json!({"grantId": gid})).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert_eq!(r.json()["error"], "persistent_grant_store_corrupt");
+    let r = send(
+        b.internal_addr,
+        "GET",
+        READ_MONTHS,
+        &bridge_hdrs(&tok, "ttl-session", SVC_A_LOCAL),
+        "",
+    )
+    .await;
+    assert_eq!(r.json()["error"], "grant_revoked", "{}", r.body);
+    drop(b);
+    // With the flag off the unusable ledger is not even an error.
+    let b = boot(d.path(), Some("token"), None).await;
+    let r = owner_call(&b, "POST", "revoke", COOKIE_A, json!({"grantId": gid})).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn persistent_grant_revoked_while_flag_is_off_stays_revoked() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), None, None, true).await;
+    let grant = unlock_persistent(&b).await;
+    drop(b);
+    let off = boot(d.path(), None, None).await;
+    let r = owner_call(
+        &off,
+        "POST",
+        "revoke",
+        COOKIE_A,
+        json!({"hermesSessionId": PERSISTENT_SID}),
+    )
+    .await;
+    assert_eq!(r.json()["revokedCount"], 1, "{}", r.body);
+    drop(off);
+    let b = boot_with_grants(d.path(), None, None, true).await;
+    let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(r.json()["error"], "grant_revoked", "{}", r.body);
+    let audit = owner_call(&b, "GET", "audit", COOKIE_A, Value::Null).await;
+    assert!(audit.body.contains("persistent_revoke"), "{}", audit.body);
+    assert!(audit.body.contains("grant_revoked"), "{}", audit.body);
+    assert!(!audit.body.contains("2026-12\""), "{}", audit.body);
+}
+
+#[tokio::test]
+async fn persistent_flag_accepts_only_0_and_1() {
+    for (value, expected) in [
+        (None, Some(false)),
+        (Some(""), Some(false)),
+        (Some("0"), Some(false)),
+        (Some("1"), Some(true)),
+        (Some("true"), None),
+        (Some(" 1"), None),
+        (Some("2"), None),
+    ] {
+        let cfg = Config::from_lookup(|k| {
+            (k == "NOEVIA_DIARY_PERSISTENT_GRANT")
+                .then(|| value.map(str::to_owned))
+                .flatten()
+        });
+        assert_eq!(
+            cfg.ok().map(|c| c.diary_persistent_grant),
+            expected,
+            "{value:?}"
+        );
+    }
+    assert!(parse_min_clear_hours(Some("23")).is_err());
+    assert_eq!(parse_min_clear_hours(Some("24")), Ok(24));
+}
+
+#[tokio::test]
+async fn verified_scope_does_not_follow_a_context_to_another_tenant() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot(d.path(), Some("token"), None).await;
+    let ctx = EgressContext::for_tenant(&b.app, OWNER_A);
+    ctx.set_credential_scope(CredentialScope::BrowserSession);
+    ctx.set_tenant(OWNER_A);
+    ctx.set_tenant("");
+    assert_eq!(ctx.credential_scope(), CredentialScope::BrowserSession);
+    ctx.set_tenant(OWNER_B);
+    assert_eq!(ctx.credential_scope(), CredentialScope::Unbound);
+    assert_eq!(ctx.tenant().as_deref(), Some(OWNER_B));
 }

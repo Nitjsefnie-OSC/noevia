@@ -61,7 +61,7 @@ pub const SWITCH_ENV: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
 ///   default 24, no silent auto-expiry), and leaves unrelated tokens and browser sessions usable.
 /// - Any other value refuses startup.
 pub const TAINT_SCOPE_ENV: &str = "NOEVIA_DIARY_TAINT_SCOPE";
-/// Optional cooldown floor in hours (`1..=168`, default `24`).
+/// Optional cooldown floor in hours (`24..=168`, default `24`).
 pub const TAINT_MIN_CLEAR_HOURS_ENV: &str = "NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS";
 /// Optional client header carrying the Hermes session identifier for additive lineage matching.
 pub const HERMES_SESSION_ID_HEADER: &str = "x-hermes-session-id";
@@ -590,24 +590,24 @@ pub fn parse_taint_scope_mode(raw: Option<&str>) -> Result<TaintScopeMode, Strin
     }
 }
 
-/// Strictly parses `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (`1..=168`, default `24`).
+/// Strictly parses `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (`24..=168`, default `24`).
 pub fn parse_min_clear_hours(raw: Option<&str>) -> Result<u64, String> {
     match raw {
         None | Some("") => Ok(DEFAULT_MIN_CLEAR_HOURS),
         Some(v) => {
             if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(format!(
-                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from 1 to {MAX_MIN_CLEAR_HOURS}"
+                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from {DEFAULT_MIN_CLEAR_HOURS} to {MAX_MIN_CLEAR_HOURS}"
                 ));
             }
             let hours = v.parse::<u64>().map_err(|_| {
                 format!(
-                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from 1 to {MAX_MIN_CLEAR_HOURS}"
+                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from {DEFAULT_MIN_CLEAR_HOURS} to {MAX_MIN_CLEAR_HOURS}"
                 )
             })?;
-            if !(1..=MAX_MIN_CLEAR_HOURS).contains(&hours) {
+            if !(DEFAULT_MIN_CLEAR_HOURS..=MAX_MIN_CLEAR_HOURS).contains(&hours) {
                 return Err(format!(
-                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from 1 to {MAX_MIN_CLEAR_HOURS}"
+                    "{TAINT_MIN_CLEAR_HOURS_ENV} must be an integer from {DEFAULT_MIN_CLEAR_HOURS} to {MAX_MIN_CLEAR_HOURS}"
                 ));
             }
             Ok(hours)
@@ -800,6 +800,10 @@ struct GrantPayload {
 }
 
 impl GrantPayload {
+    fn persistent(&self) -> bool {
+        self.v == 2
+    }
+
     fn canonical_json(&self) -> Result<String, &'static str> {
         let mut parts = Vec::with_capacity(self.scope.len());
         for s in &self.scope {
@@ -830,7 +834,7 @@ impl GrantPayload {
 
 /// Validates an ASCII identifier (session IDs, grant IDs, user IDs).
 pub fn is_safe_ascii_id(s: &str) -> bool {
-    !s.is_empty()
+    !matches!(s, "" | "." | "..")
         && s.len() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
@@ -953,18 +957,25 @@ fn verify_grant_stateless(
 ) -> Result<GrantPayload, &'static str> {
     let payload_str = verify_hmac_and_decode(key, GRANT_PREFIX, token, "grant_invalid")?;
     let payload: GrantPayload = serde_json::from_str(&payload_str).map_err(|_| "grant_invalid")?;
-    if payload.v != 1 {
-        return Err("grant_invalid");
-    }
+    let timing_valid = match payload.v {
+        1 => {
+            payload.exp > payload.iat
+                && payload.iat > 0
+                && payload.exp - payload.iat <= (MAX_TTL_MINUTES as i64) * 60 * 1000
+                && (1..=payload.exp - payload.iat).contains(&payload.idle)
+        }
+        2 => payload.exp == 0 && payload.idle == 0,
+        _ => false,
+    };
     let canonical = payload.canonical_json().map_err(|_| "grant_invalid")?;
     if canonical != payload_str {
         return Err("grant_invalid");
     }
     if payload.iat <= 0
-        || payload.exp <= payload.iat
-        || payload.exp - payload.iat > (MAX_TTL_MINUTES as i64) * 60 * 1000
-        || payload.idle <= 0
-        || payload.idle > payload.exp - payload.iat
+        || !timing_valid
+        || !is_safe_ascii_id(&payload.uid)
+        || !is_safe_ascii_id(&payload.gid)
+        || !is_safe_ascii_id(&payload.sid)
         || payload.max_calls == 0
         || payload.max_calls > MAX_CALLS_PER_GRANT
         || payload.max_bytes == 0
@@ -975,7 +986,7 @@ fn verify_grant_stateless(
     if payload.iat > now_ms + CLOCK_SKEW_MS {
         return Err("grant_invalid");
     }
-    if now_ms >= payload.exp {
+    if !payload.persistent() && now_ms >= payload.exp {
         return Err("grant_expired");
     }
     Ok(payload)
@@ -1247,7 +1258,9 @@ impl LoadedTaintStore {
         };
         for tok in self.tokens.values() {
             if tok.tainted {
-                if first_taint == 0 || (tok.first_tainted_at_ms > 0 && tok.first_tainted_at_ms < first_taint) {
+                if first_taint == 0
+                    || (tok.first_tainted_at_ms > 0 && tok.first_tainted_at_ms < first_taint)
+                {
                     first_taint = tok.first_tainted_at_ms;
                 }
                 if tok.last_read_at_ms >= latest_tok_read {
@@ -1346,6 +1359,7 @@ pub struct FactProposal {
 #[derive(Default)]
 struct InnerState {
     grants: HashMap<String, GrantRecord>,
+    persistent_in_flight: HashSet<String>,
     /// Per-tenant persistent taint summary cache: `user_id -> TenantTaintRecord` (O(1) per tenant,
     /// mirrored atomically on disk before RAM commit).
     tainted_tenants: HashMap<String, TenantTaintRecord>,
@@ -1375,7 +1389,7 @@ pub struct BridgeState {
     io_lock: Mutex<()>,
     /// Startup-configured taint scope mode (`Account` default; `Token` opt-in).
     scope_mode: TaintScopeMode,
-    /// Startup-configured minimum clear cooldown in milliseconds (`1h..=168h`, default `24h`).
+    /// Startup-configured minimum clear cooldown in milliseconds (`24h..=168h`, default `24h`).
     min_clear_wait_ms: i64,
 }
 
@@ -1391,7 +1405,7 @@ impl BridgeState {
     }
 
     pub fn new_with_policy(scope_mode: TaintScopeMode, min_clear_hours: u64) -> Self {
-        let clamped_hours = min_clear_hours.clamp(1, MAX_MIN_CLEAR_HOURS);
+        let clamped_hours = min_clear_hours.clamp(DEFAULT_MIN_CLEAR_HOURS, MAX_MIN_CLEAR_HOURS);
         let min_clear_wait_ms = (clamped_hours as i64).saturating_mul(60 * 60 * 1000);
         Self {
             inner: Mutex::new(InnerState::default()),
@@ -1447,10 +1461,9 @@ impl BridgeState {
         match lineage {
             LineageHeader::Absent => false,
             LineageHeader::Malformed => any_active,
-            LineageHeader::Valid(hash) => store
-                .session_lineages
-                .get(hash)
-                .is_some_and(|s| s.tainted),
+            LineageHeader::Valid(hash) => {
+                store.session_lineages.get(hash).is_some_and(|s| s.tainted)
+            }
         }
     }
 
@@ -1851,10 +1864,9 @@ impl BridgeState {
                 lin.min_clear_at_ms = min_clear_at_ms;
             }
         }
-        let dir = data_dir.join("users").join(user_id);
         let summary = store.summary_record();
         if let Ok(bytes) = serde_json::to_vec_pretty(&store.to_v4_file()) {
-            let _ = atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes);
+            let _ = atomic_write_user_file(data_dir, user_id, TAINT_FILE, &bytes);
         }
         if let Ok(mut guard) = self.inner.lock() {
             guard.tainted_tenants.insert(user_id.to_owned(), summary);
@@ -1924,7 +1936,10 @@ pub async fn diary_egress_tainted(app: &Arc<App>, user_id: &str) -> bool {
 pub async fn diary_egress_tainted_for_ctx(app: &Arc<App>, user_id: &str) -> bool {
     let (cred, lineage) = match crate::egress::current_context() {
         Some(ctx) => (ctx.credential_scope(), ctx.lineage()),
-        None => (crate::egress::CredentialScope::Unbound, LineageHeader::Absent),
+        None => (
+            crate::egress::CredentialScope::Unbound,
+            LineageHeader::Absent,
+        ),
     };
     let tainted = app
         .hermes_diary_bridge
@@ -1944,11 +1959,7 @@ pub async fn diary_egress_tainted_for_ctx(app: &Arc<App>, user_id: &str) -> bool
 /// Service-token-specific egress taint check for handlers that already verified `nvs_*` bearer
 /// credentials (`gateway.rs`, `web_search_routes.rs`). Preserves any `X-Hermes-Session-Id` lineage
 /// header present in the task-local context.
-pub async fn diary_egress_tainted_for_token(
-    app: &Arc<App>,
-    user_id: &str,
-    token_id: &str,
-) -> bool {
+pub async fn diary_egress_tainted_for_token(app: &Arc<App>, user_id: &str, token_id: &str) -> bool {
     let cred = crate::egress::CredentialScope::ServiceToken {
         token_id: token_id.to_owned(),
     };
@@ -2209,6 +2220,83 @@ fn atomic_write_0600(dir: &Path, dst_name: &str, bytes: &[u8]) -> std::io::Resul
     Ok(())
 }
 
+#[cfg(unix)]
+fn atomic_write_user_file(
+    data_dir: &Path,
+    uid: &str,
+    name: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use rustix::fs::{mkdirat, open, openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+    use std::io::Write as _;
+
+    if !is_safe_ascii_id(uid) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let dirs = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let root = open(data_dir, dirs, Mode::empty())?;
+    let mut dir = root;
+    for component in ["users", uid] {
+        let child = match openat(&dir, component, dirs | OFlags::NOFOLLOW, Mode::empty()) {
+            Err(rustix::io::Errno::NOENT) => {
+                match mkdirat(&dir, component, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                std::fs::File::from(dir.try_clone()?).sync_all()?;
+                openat(&dir, component, dirs | OFlags::NOFOLLOW, Mode::empty())?
+            }
+            result => result?,
+        };
+        dir = child;
+    }
+
+    let tmp = format!(".{name}.{}.tmp", random_b64url_16());
+    let fd = openat(
+        &dir,
+        tmp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let result = (|| {
+        let mut file = std::fs::File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        renameat(&dir, tmp.as_str(), &dir, name)?;
+        Ok::<_, std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
+    }
+    result?;
+    std::fs::File::from(dir).sync_all()
+}
+
+#[cfg(not(unix))]
+fn atomic_write_user_file(
+    data_dir: &Path,
+    uid: &str,
+    name: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if !is_safe_ascii_id(uid) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut dir = data_dir.to_owned();
+    for component in ["users", uid] {
+        dir.push(component);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        if !std::fs::symlink_metadata(&dir)?.is_dir() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    atomic_write_0600(&dir, name, bytes)
+}
+
 fn persist_approved_facts(
     data_dir: &Path,
     user_id: &str,
@@ -2348,7 +2436,11 @@ fn parse_json_no_dup_keys(bytes: &[u8]) -> Result<Value, ()> {
 /// Reads `users/<uid>/hermes-diary-tainted.json` using a single file descriptor opened with
 /// `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK`, checking `S_IFREG`, `st_nlink == 1`, mode `0o600`,
 /// owner UID match, and size cap on Unix.
-fn read_taint_file_sealed(data_dir: &Path, user_id: &str) -> Result<Option<Vec<u8>>, ()> {
+fn read_user_file_sealed(
+    data_dir: &Path,
+    user_id: &str,
+    name: &str,
+) -> Result<Option<Vec<u8>>, ()> {
     if !is_safe_ascii_id(user_id) {
         return Err(());
     }
@@ -2392,7 +2484,7 @@ fn read_taint_file_sealed(data_dir: &Path, user_id: &str) -> Result<Option<Vec<u
         };
         let file_fd = match openat(
             &user_fd,
-            "hermes-diary-tainted.json",
+            name,
             OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
             Mode::empty(),
         ) {
@@ -2428,10 +2520,7 @@ fn read_taint_file_sealed(data_dir: &Path, user_id: &str) -> Result<Option<Vec<u
     }
     #[cfg(not(unix))]
     {
-        let path = data_dir
-            .join("users")
-            .join(user_id)
-            .join("hermes-diary-tainted.json");
+        let path = data_dir.join("users").join(user_id).join(name);
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -2489,8 +2578,7 @@ fn validate_v4_file(file: PersistedTaintFileV4) -> Result<LoadedTaintStore, ()> 
     if file.version != 4 {
         return Err(());
     }
-    if file.tokens.len() > MAX_TAINTED_TOKENS
-        || file.session_lineages.len() > MAX_SESSION_LINEAGES
+    if file.tokens.len() > MAX_TAINTED_TOKENS || file.session_lineages.len() > MAX_SESSION_LINEAGES
     {
         return Err(());
     }
@@ -2582,6 +2670,197 @@ fn validate_v4_file(file: PersistedTaintFileV4) -> Result<LoadedTaintStore, ()> 
     })
 }
 
+const PERSISTENT_GRANTS_FILE: &str = "hermes-diary-owner-grants.json";
+const TAINT_FILE: &str = "hermes-diary-tainted.json";
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistentGrant {
+    grant_id: String,
+    session_id: String,
+    token_id: String,
+    token_hash: [u8; 32],
+    scope: Vec<String>,
+    issued_at_ms: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PersistentGrants {
+    version: u8,
+    grants: Vec<PersistentGrant>,
+}
+
+fn check_grant_service_token(
+    app: &App,
+    user_id: &str,
+    token_id: &str,
+    strict: bool,
+) -> Result<Result<(), &'static str>, ()> {
+    use server_auth::service::{parse_client_name, Scope, REAL_GRANT_SQL};
+    if strict && !is_lower_hex_len(token_id, 32) {
+        return Ok(Err("invalid_service_token"));
+    }
+    let store = app.identity.store_blocking().map_err(|_| ())?;
+    let sql = format!(
+        "SELECT device_grants.client_name, device_grants.expires_at FROM device_grants
+         WHERE device_grants.id=?1 AND device_grants.user_id=?2 AND {REAL_GRANT_SQL}"
+    );
+    let row = store
+        .read(|r| {
+            r.row(&sql, [token_id, user_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?))
+            })
+        })
+        .map_err(|_| ())?;
+    let Some((name, expiry)) = row else {
+        return Ok(Err("invalid_service_token"));
+    };
+    if expiry.is_some_and(|e| e <= identity::now_ms() as f64) {
+        return Ok(Err("invalid_service_token"));
+    }
+    let Some(parsed) = parse_client_name(&name) else {
+        return Ok(Err("invalid_service_token"));
+    };
+    if strict {
+        if parsed.scopes != [Scope::InferenceLocal] || !name.ends_with(":inference:local") {
+            return Ok(Err("diary_token_not_single_scope"));
+        }
+    } else if !parsed.scopes.contains(&Scope::Inference)
+        && !parsed.scopes.contains(&Scope::InferenceLocal)
+    {
+        return Ok(Err("invalid_service_token"));
+    }
+    Ok(Ok(()))
+}
+
+fn load_persistent_grants(app: &App, uid: &str) -> Result<PersistentGrants, &'static str> {
+    let dir = app.config.data_dir.as_deref().ok_or("diary_unavailable")?;
+    let Some(bytes) = read_user_file_sealed(dir, uid, PERSISTENT_GRANTS_FILE)
+        .map_err(|_| "persistent_grant_store_corrupt")?
+    else {
+        return Ok(PersistentGrants {
+            version: 1,
+            grants: Vec::new(),
+        });
+    };
+    let file: PersistentGrants =
+        serde_json::from_slice(&bytes).map_err(|_| "persistent_grant_store_corrupt")?;
+    let mut ids = HashSet::new();
+    let mut tokens = HashSet::new();
+    if file.version != 1
+        || file.grants.len() > MAX_TAINTED_TOKENS
+        || file.grants.iter().any(|g| {
+            !is_safe_ascii_id(&g.grant_id)
+                || !is_safe_ascii_id(&g.session_id)
+                || !is_lower_hex_len(&g.token_id, 32)
+                || g.issued_at_ms <= 0
+                || validate_scopes(Some(&g.scope)).ok().as_ref() != Some(&g.scope)
+                || !ids.insert(&g.grant_id)
+                || !tokens.insert(&g.token_id)
+        })
+    {
+        return Err("persistent_grant_store_corrupt");
+    }
+    Ok(file)
+}
+
+fn store_persistent_grants(
+    app: &App,
+    uid: &str,
+    file: &PersistentGrants,
+) -> Result<(), &'static str> {
+    let dir = app.config.data_dir.as_deref().ok_or("diary_unavailable")?;
+    let bytes = serde_json::to_vec(file).map_err(|_| "persistent_grant_write_failed")?;
+    atomic_write_user_file(dir, uid, PERSISTENT_GRANTS_FILE, &bytes)
+        .map_err(|_| "persistent_grant_write_failed")
+}
+
+fn live_persistent_grants(app: &App, uid: &str) -> Result<PersistentGrants, &'static str> {
+    let mut file = load_persistent_grants(app, uid)?;
+    let mut live = Vec::with_capacity(file.grants.len());
+    for grant in file.grants {
+        if check_grant_service_token(app, uid, &grant.token_id, true)
+            .map_err(|_| "auth_store_unavailable")?
+            .is_ok()
+        {
+            live.push(grant);
+        }
+    }
+    file.grants = live;
+    Ok(file)
+}
+
+// Callers serialize all updates with the bridge's I/O lock.
+fn insert_persistent_grant(app: &App, record: &GrantRecord) -> Result<bool, &'static str> {
+    let token_id = record
+        .service_token_id
+        .as_deref()
+        .ok_or("invalid_service_token")?;
+    check_grant_service_token(app, &record.user_id, token_id, true)
+        .map_err(|_| "auth_store_unavailable")??;
+    let mut file = live_persistent_grants(app, &record.user_id)?;
+    file.grants.retain(|g| g.token_id != token_id);
+    if file.grants.len() >= MAX_TAINTED_TOKENS {
+        return Err("persistent_grant_store_full");
+    }
+    file.grants.push(PersistentGrant {
+        grant_id: record.gid.clone(),
+        session_id: record.sid.clone(),
+        token_id: token_id.to_owned(),
+        token_hash: record.token_hash,
+        scope: record.scope.clone(),
+        issued_at_ms: record.iat_ms,
+    });
+    store_persistent_grants(app, &record.user_id, &file)?;
+    Ok(true)
+}
+
+fn get_persistent_grant(
+    app: &App,
+    payload: &GrantPayload,
+    token_hash: [u8; 32],
+) -> Result<Option<PersistentGrant>, &'static str> {
+    Ok(load_persistent_grants(app, &payload.uid)?
+        .grants
+        .into_iter()
+        .find(|g| {
+            g.grant_id == payload.gid
+                && g.session_id == payload.sid
+                && g.token_hash == token_hash
+                && g.issued_at_ms == payload.iat
+                && g.scope == payload.scope
+        }))
+}
+
+async fn check_persistent_grant_current(
+    app: &Arc<App>,
+    payload: &GrantPayload,
+    token_hash: [u8; 32],
+) -> Result<(), (StatusCode, &'static str)> {
+    if !payload.persistent() {
+        return Ok(());
+    }
+    let app = Arc::clone(app);
+    let payload = payload.clone();
+    tokio::task::spawn_blocking(move || {
+        let unavailable = |code| (StatusCode::SERVICE_UNAVAILABLE, code);
+        let _lock = app
+            .hermes_diary_bridge
+            .io_lock
+            .lock()
+            .map_err(|_| unavailable("state_unavailable"))?;
+        let grant = get_persistent_grant(&app, &payload, token_hash)
+            .map_err(unavailable)?
+            .ok_or((StatusCode::FORBIDDEN, "grant_revoked"))?;
+        check_grant_service_token(&app, &payload.uid, &grant.token_id, true)
+            .map_err(|_| unavailable("auth_store_unavailable"))?
+            .map_err(|_| (StatusCode::FORBIDDEN, "service_token_invalid"))
+    })
+    .await
+    .unwrap_or(Err((StatusCode::SERVICE_UNAVAILABLE, "state_unavailable")))
+}
+
 /// Loads and strictly validates `users/<uid>/hermes-diary-tainted.json` (schema v3 or v4).
 /// Rejects symlinks (`O_NOFOLLOW`), hardlinks (`st_nlink != 1`), non-`0600` modes, wrong UID,
 /// duplicate JSON keys, unknown fields, trailing bytes, oversized files, and v1/v2/v5+.
@@ -2589,15 +2868,14 @@ fn load_persisted_taint_store(
     data_dir: &Path,
     user_id: &str,
 ) -> Result<Option<LoadedTaintStore>, ()> {
-    let Some(bytes) = read_taint_file_sealed(data_dir, user_id)? else {
+    let Some(bytes) = read_user_file_sealed(data_dir, user_id, TAINT_FILE)? else {
         return Ok(None);
     };
     let val = parse_json_no_dup_keys(&bytes)?;
     let version = val.get("version").and_then(Value::as_u64).ok_or(())?;
     match version {
         3 => {
-            let parsed: PersistedTenantTaintFile =
-                serde_json::from_value(val).map_err(|_| ())?;
+            let parsed: PersistedTenantTaintFile = serde_json::from_value(val).map_err(|_| ())?;
             validate_v3_record(parsed.taint).map(Some)
         }
         4 => {
@@ -2684,8 +2962,7 @@ async fn record_tenant_taint(
             }
 
             let lineage_hash = if write_v4 && is_lower_hex_len(&token_id, 32) {
-                if !store.tokens.contains_key(&token_id)
-                    && store.tokens.len() >= MAX_TAINTED_TOKENS
+                if !store.tokens.contains_key(&token_id) && store.tokens.len() >= MAX_TAINTED_TOKENS
                 {
                     return Err((StatusCode::INSUFFICIENT_STORAGE, "taint_store_full"));
                 }
@@ -2696,20 +2973,21 @@ async fn record_tenant_taint(
                     return Err((StatusCode::INSUFFICIENT_STORAGE, "taint_store_full"));
                 }
                 let label_clean = sanitize_label_snapshot(&label_snapshot);
-                let tok_entry = store
-                    .tokens
-                    .entry(token_id.clone())
-                    .or_insert_with(|| TokenTaintRecord {
-                        token_id: token_id.clone(),
-                        label_snapshot: label_clean.clone(),
-                        tainted: false,
-                        first_tainted_at_ms: now_ms,
-                        last_read_at_ms: now_ms,
-                        min_clear_at_ms: floor_ms,
-                        last_grant_id: None,
-                        read_count: 0,
-                        cleared_at_ms: None,
-                    });
+                let tok_entry =
+                    store
+                        .tokens
+                        .entry(token_id.clone())
+                        .or_insert_with(|| TokenTaintRecord {
+                            token_id: token_id.clone(),
+                            label_snapshot: label_clean.clone(),
+                            tainted: false,
+                            first_tainted_at_ms: now_ms,
+                            last_read_at_ms: now_ms,
+                            min_clear_at_ms: floor_ms,
+                            last_grant_id: None,
+                            read_count: 0,
+                            cleared_at_ms: None,
+                        });
                 tok_entry.label_snapshot = label_clean;
                 tok_entry.first_tainted_at_ms =
                     if tok_entry.tainted && tok_entry.first_tainted_at_ms > 0 {
@@ -2769,7 +3047,6 @@ async fn record_tenant_taint(
             };
 
             let summary = store.summary_record();
-            let dir = data_dir.join("users").join(&user_id);
             let bytes = if write_v4 {
                 store.source_version = Some(4);
                 serde_json::to_vec_pretty(&store.to_v4_file())
@@ -2782,7 +3059,7 @@ async fn record_tenant_taint(
             .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
 
             // 2. Persist atomically (0600 + file fsync + rename + parent-dir fsync) BEFORE RAM update.
-            atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes)
+            atomic_write_user_file(&data_dir, &user_id, TAINT_FILE, &bytes)
                 .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
 
             // 3. Commit to RAM only after durable disk write succeeded.
@@ -3012,6 +3289,8 @@ struct UnlockReq {
     hermes_session_id: String,
     confirmed: bool,
     ttl_minutes: Option<u64>,
+    #[serde(default)]
+    persistent: bool,
     scope: Option<Vec<String>>,
     /// Required Hermes `nvs_` service token grant ID pinned at unlock time (R3-1).
     service_token_id: Option<String>,
@@ -3109,6 +3388,19 @@ async fn owner_unlock(
             json!({ "error": "invalid_session_id" }),
         );
     }
+    let persistent = req.persistent;
+    if persistent && !app.config.diary_persistent_grant {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({"error": "persistent_grant_disabled"}),
+        );
+    }
+    if persistent && req.ttl_minutes.is_some() {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "persistent_grant_with_ttl"}),
+        );
+    }
     let ttl_min = req.ttl_minutes.unwrap_or(DEFAULT_TTL_MINUTES);
     if ttl_min == 0 || ttl_min > MAX_TTL_MINUTES {
         return no_store_json(
@@ -3133,16 +3425,20 @@ async fn owner_unlock(
 
     let now_ms = identity::now_ms();
     let ttl_ms = (ttl_min as i64) * 60 * 1000;
-    let idle_ms = IDLE_TIMEOUT_MS.min(ttl_ms);
+    let idle_ms = if persistent {
+        0
+    } else {
+        IDLE_TIMEOUT_MS.min(ttl_ms)
+    };
     let gid = random_uuid_v4();
     let payload = GrantPayload {
-        v: 1,
+        v: if persistent { 2 } else { 1 },
         gid: gid.clone(),
         uid: owner.user.id.clone(),
         sid: sid.to_owned(),
         scope: scope.clone(),
         iat: now_ms,
-        exp: now_ms + ttl_ms,
+        exp: if persistent { 0 } else { now_ms + ttl_ms },
         idle: idle_ms,
         max_calls: MAX_CALLS_PER_GRANT,
         max_bytes: MAX_BYTES_PER_GRANT,
@@ -3179,48 +3475,9 @@ async fn owner_unlock(
     let tok_uid = owner.user.id.clone();
     let tok_id_check = pinned_svc_id.clone();
     let scope_mode = app.hermes_diary_bridge.scope_mode();
-    let tok_valid = tokio::task::spawn_blocking(move || -> Result<Result<(), &'static str>, ()> {
-        let store = app_for_tok.identity.store_blocking().map_err(|_| ())?;
-        let sql = format!(
-            "SELECT device_grants.client_name, device_grants.expires_at              FROM device_grants              WHERE device_grants.id=?1 AND device_grants.user_id=?2 AND {}",
-            server_auth::service::REAL_GRANT_SQL
-        );
-        let row = store
-            .read(|r| {
-                r.row(&sql, [&tok_id_check, &tok_uid], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?))
-                })
-            })
-            .map_err(|_| ())?;
-        let Some((client_name, expires_at)) = row else {
-            return Ok(Err("invalid_service_token"));
-        };
-        if expires_at.is_some_and(|e| e <= now_ms as f64) {
-            return Ok(Err("invalid_service_token"));
-        }
-        let Some(parsed) = server_auth::service::parse_client_name(&client_name) else {
-            return Ok(Err("invalid_service_token"));
-        };
-        if scope_mode == TaintScopeMode::Token {
-            // Option B owner decision: in `token` mode, hard-refuse any Diary token whose scopes
-            // are not strictly single-scope `inference:local`.
-            if !is_lower_hex_len(&tok_id_check, 32) {
-                return Ok(Err("invalid_service_token"));
-            }
-            if parsed.scopes != [server_auth::service::Scope::InferenceLocal] {
-                return Ok(Err("diary_token_not_single_scope"));
-            }
-            return Ok(Ok(()));
-        }
-        let has_inf = parsed.scopes.contains(&server_auth::service::Scope::Inference)
-            || parsed
-                .scopes
-                .contains(&server_auth::service::Scope::InferenceLocal);
-        if has_inf {
-            Ok(Ok(()))
-        } else {
-            Ok(Err("invalid_service_token"))
-        }
+    let strict = persistent || scope_mode == TaintScopeMode::Token;
+    let tok_valid = tokio::task::spawn_blocking(move || {
+        check_grant_service_token(&app_for_tok, &tok_uid, &tok_id_check, strict)
     })
     .await;
     match tok_valid {
@@ -3256,13 +3513,20 @@ async fn owner_unlock(
         in_flight: false,
     };
 
+    let app_unlock = Arc::clone(app);
     let state_unlock = Arc::clone(&app.hermes_diary_bridge);
     let sid_owned = sid.to_owned();
     let uid_owned = owner.user.id.clone();
     let gid_owned = gid.clone();
     let inserted = tokio::task::spawn_blocking(move || {
-        let _io_guard = state_unlock.io_lock.lock().map_err(|_| ())?;
-        let mut guard = state_unlock.inner.lock().map_err(|_| ())?;
+        let _io_guard = state_unlock
+            .io_lock
+            .lock()
+            .map_err(|_| "state_unavailable")?;
+        if persistent {
+            return insert_persistent_grant(&app_unlock, &record);
+        }
+        let mut guard = state_unlock.inner.lock().map_err(|_| "state_unavailable")?;
         if guard
             .grants
             .values()
@@ -3274,7 +3538,7 @@ async fn owner_unlock(
         Ok(true)
     })
     .await
-    .unwrap_or(Err(()));
+    .unwrap_or(Err("state_unavailable"));
     match inserted {
         Ok(true) => {}
         Ok(false) => {
@@ -3283,11 +3547,8 @@ async fn owner_unlock(
                 json!({ "error": "cross_tenant_forbidden" }),
             );
         }
-        Err(()) => {
-            return no_store_json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "state_unavailable" }),
-            );
+        Err(code) => {
+            return no_store_json(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": code }))
         }
     }
 
@@ -3298,8 +3559,13 @@ async fn owner_unlock(
             ts_utc: now_utc_iso(),
             user_id: owner.user.id.clone(),
             grant_id: Some(gid.clone()),
-            hermes_session_id: Some(sid.to_owned()),
-            event_type: "unlock".to_owned(),
+            hermes_session_id: (!persistent).then(|| sid.to_owned()),
+            event_type: if persistent {
+                "persistent_unlock"
+            } else {
+                "unlock"
+            }
+            .to_owned(),
             operation: "unlock".to_owned(),
             scope_summary: Some(scope.join(",")),
             entries_returned: 0,
@@ -3315,9 +3581,7 @@ async fn owner_unlock(
         },
     );
 
-    no_store_json(
-        StatusCode::OK,
-        json!({
+    let mut response = json!({
             "grantId": gid,
             "grantToken": token,
             "hermesSessionId": sid,
@@ -3328,8 +3592,14 @@ async fn owner_unlock(
             "maxCalls": MAX_CALLS_PER_GRANT,
             "maxBytes": MAX_BYTES_PER_GRANT,
             "diaryTainted": true,
-        }),
-    )
+    });
+    if persistent {
+        response["persistent"] = json!(true);
+        response["expMs"] = Value::Null;
+        response["idleMs"] = Value::Null;
+        response["maxCalls"] = Value::Null;
+    }
+    no_store_json(StatusCode::OK, response)
 }
 
 async fn owner_revoke(
@@ -3357,58 +3627,79 @@ async fn owner_revoke(
             json!({ "error": "grant_id_or_session_id_required" }),
         );
     }
-    let now_ms = identity::now_ms();
-    let mut revoked_ids: Vec<(String, String)> = Vec::new();
-
-    // Atomic validation pass BEFORE any mutation (F10): reject cross-tenant grantId without
-    // touching any other grant or skipping audit rows.
-    if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
-        if let Some(gid) = req.grant_id.as_deref() {
-            if let Some(rec) = guard.grants.get(gid) {
-                if rec.user_id != owner.user.id {
-                    return no_store_json(
-                        StatusCode::FORBIDDEN,
-                        json!({ "error": "cross_tenant_forbidden" }),
-                    );
-                }
-            }
-        }
-        if let Some(sid) = req.hermes_session_id.as_deref() {
+    let app_revoke = Arc::clone(app);
+    let uid = owner.user.id.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let unavailable = |code| (StatusCode::SERVICE_UNAVAILABLE, code);
+        let state = &app_revoke.hermes_diary_bridge;
+        let _lock = state
+            .io_lock
+            .lock()
+            .map_err(|_| unavailable("state_unavailable"))?;
+        let matches = |gid: &str, sid: &str| {
+            req.grant_id.as_deref() == Some(gid) || req.hermes_session_id.as_deref() == Some(sid)
+        };
+        let mut revoked = Vec::new();
+        {
+            let mut guard = state
+                .inner
+                .lock()
+                .map_err(|_| unavailable("state_unavailable"))?;
+            // Refuse a cross-tenant selector BEFORE any mutation (F10).
             if guard
                 .grants
                 .values()
-                .any(|g| g.sid == sid && g.user_id != owner.user.id)
+                .any(|g| matches(&g.gid, &g.sid) && g.user_id != uid)
             {
-                return no_store_json(
-                    StatusCode::FORBIDDEN,
-                    json!({ "error": "cross_tenant_forbidden" }),
-                );
+                return Err((StatusCode::FORBIDDEN, "cross_tenant_forbidden"));
             }
-        }
-        if let Some(gid) = req.grant_id.as_deref() {
-            if let Some(rec) = guard.grants.get_mut(gid) {
-                if rec.user_id == owner.user.id && rec.revoked_at_ms.is_none() {
-                    rec.revoked_at_ms = Some(now_ms);
-                    revoked_ids.push((rec.gid.clone(), rec.sid.clone()));
+            // In-memory grants first: a broken durable ledger must never keep a TTL grant alive.
+            let now_ms = identity::now_ms();
+            for g in guard.grants.values_mut() {
+                if matches(&g.gid, &g.sid) && g.revoked_at_ms.is_none() {
+                    g.revoked_at_ms = Some(now_ms);
+                    revoked.push((g.gid.clone(), g.sid.clone(), None));
                 }
             }
         }
-        if let Some(sid) = req.hermes_session_id.as_deref() {
-            for rec in guard.grants.values_mut() {
-                if rec.sid == sid && rec.user_id == owner.user.id && rec.revoked_at_ms.is_none() {
-                    rec.revoked_at_ms = Some(now_ms);
-                    revoked_ids.push((rec.gid.clone(), rec.sid.clone()));
+        // Stored grants are removed even while the flag is off, so re-enabling cannot revive a
+        // grant the owner revoked.
+        let durable = load_persistent_grants(&app_revoke, &uid).and_then(|mut file| {
+            let mut removed = Vec::new();
+            file.grants.retain(|g| {
+                let hit = matches(&g.grant_id, &g.session_id);
+                if hit {
+                    removed.push((
+                        g.grant_id.clone(),
+                        g.session_id.clone(),
+                        Some(g.token_id.clone()),
+                    ));
                 }
+                !hit
+            });
+            if !removed.is_empty() {
+                store_persistent_grants(&app_revoke, &uid, &file)?;
             }
-        }
-    } else {
-        return no_store_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "state_unavailable" }),
-        );
-    }
+            Ok(removed)
+        });
+        let failure = match durable {
+            Ok(removed) => {
+                revoked.extend(removed);
+                None
+            }
+            // With the flag off nothing in the ledger is usable, so it cannot fail a TTL revoke.
+            Err(code) => app_revoke.config.diary_persistent_grant.then_some(code),
+        };
+        Ok((revoked, failure))
+    })
+    .await
+    .unwrap_or(Err((StatusCode::SERVICE_UNAVAILABLE, "state_unavailable")));
+    let (revoked_ids, durable_failure) = match outcome {
+        Ok(parts) => parts,
+        Err((status, error)) => return no_store_json(status, json!({ "error": error })),
+    };
 
-    for (gid, sid) in &revoked_ids {
+    for (gid, sid, token_id) in &revoked_ids {
         record_audit(
             app,
             AuditEntry {
@@ -3416,8 +3707,13 @@ async fn owner_revoke(
                 ts_utc: now_utc_iso(),
                 user_id: owner.user.id.clone(),
                 grant_id: Some(gid.clone()),
-                hermes_session_id: Some(sid.clone()),
-                event_type: "revoke".to_owned(),
+                hermes_session_id: token_id.is_none().then(|| sid.clone()),
+                event_type: if token_id.is_some() {
+                    "persistent_revoke"
+                } else {
+                    "revoke"
+                }
+                .to_owned(),
                 operation: "revoke".to_owned(),
                 scope_summary: None,
                 entries_returned: 0,
@@ -3427,18 +3723,21 @@ async fn owner_revoke(
                 decision: "allow".to_owned(),
                 deny_reason: None,
                 source_ip: peer_ip.to_string(),
-                token_id: None,
+                token_id: token_id.clone(),
                 lineage_hash_prefix: Some(hash_session_lineage(sid).chars().take(12).collect()),
                 taint_scope_mode: None,
             },
         );
+    }
+    if let Some(error) = durable_failure {
+        return no_store_json(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": error }));
     }
     no_store_json(StatusCode::OK, json!({ "revokedCount": revoked_ids.len() }))
 }
 
 async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response<Body> {
     let now_ms = identity::now_ms();
-    let (active_grants, active_grant_token_ids, mem_store, mem_taint, pending_facts) = {
+    let (mut active_grants, mut active_grant_token_ids, mem_store, mem_taint, pending_facts) = {
         let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
             return no_store_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -3488,6 +3787,28 @@ async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response
             pending_facts,
         )
     };
+
+    if app.config.diary_persistent_grant {
+        let status_app = Arc::clone(app);
+        let uid = owner.user.id.clone();
+        let file = tokio::task::spawn_blocking(move || live_persistent_grants(&status_app, &uid))
+            .await
+            .unwrap_or(Err("state_unavailable"));
+        let file = match file {
+            Ok(file) => file,
+            Err(code) => {
+                return no_store_json(StatusCode::SERVICE_UNAVAILABLE, json!({"error": code}))
+            }
+        };
+        for g in file.grants {
+            active_grant_token_ids.insert(g.token_id.clone());
+            active_grants.push(json!({
+                "grantId": g.grant_id, "hermesSessionId": g.session_id, "serviceTokenId": g.token_id,
+                "scope": g.scope, "iatMs": g.issued_at_ms, "persistent": true, "expMs": null,
+                "idleMs": null, "maxCalls": null, "maxBytes": MAX_BYTES_PER_GRANT,
+            }));
+        }
+    }
 
     let (store_opt, taint_store_corrupt) = if let Some(dir) = app.config.data_dir.clone() {
         let uid = owner.user.id.clone();
@@ -3601,6 +3922,7 @@ async fn owner_status(app: &Arc<App>, owner: &server_auth::Identity) -> Response
                 .as_ref()
                 .is_some_and(|c| c.bind_addr.is_some()),
             "activeGrants": active_grants,
+            "persistentGrantEnabled": app.config.diary_persistent_grant,
             "diaryTainted": diary_tainted,
             "taintLastReadAtMs": taint_rec.as_ref().map(|r| r.last_read_at_ms),
             "taintMinClearAtMs": taint_rec.as_ref().map(|r| r.min_clear_at_ms),
@@ -3719,6 +4041,7 @@ async fn owner_clear_taint(
 
     let uid_io = uid.clone();
     let tok_io = target_token_id.clone();
+    let clear_app = Arc::clone(app);
     let outcome = tokio::task::spawn_blocking(move || {
         let _io_guard = state.io_lock.lock().map_err(|_| {
             (
@@ -3727,6 +4050,15 @@ async fn owner_clear_taint(
                 None,
             )
         })?;
+        if clear_app.config.diary_persistent_grant
+            && live_persistent_grants(&clear_app, &uid_io)
+                .map_err(|err| (StatusCode::SERVICE_UNAVAILABLE, err, None))?
+                .grants
+                .iter()
+                .any(|g| tok_io.as_deref().is_none_or(|id| g.token_id == id))
+        {
+            return Err((StatusCode::CONFLICT, "active_grants_present", None));
+        }
         let disk_opt = match load_persisted_taint_store(&data_dir, &uid_io) {
             Ok(opt) => opt,
             Err(()) => {
@@ -3876,7 +4208,6 @@ async fn owner_clear_taint(
             || store.source_version == Some(4)
             || !store.tokens.is_empty()
             || !store.session_lineages.is_empty();
-        let dir = data_dir.join("users").join(&uid_io);
         let bytes = if write_v4 {
             store.source_version = Some(4);
             serde_json::to_vec_pretty(&store.to_v4_file())
@@ -3893,7 +4224,7 @@ async fn owner_clear_taint(
                 None,
             )
         })?;
-        atomic_write_0600(&dir, "hermes-diary-tainted.json", &bytes).map_err(|_| {
+        atomic_write_user_file(&data_dir, &uid_io, TAINT_FILE, &bytes).map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "taint_persist_failed",
@@ -4289,12 +4620,15 @@ fn percent_decode_utf8(s: &str) -> Option<String> {
 struct InFlightGuard {
     state: Arc<BridgeState>,
     gid: String,
+    persistent: bool,
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.state.inner.lock() {
-            if let Some(rec) = guard.grants.get_mut(&self.gid) {
+            if self.persistent {
+                guard.persistent_in_flight.remove(&self.gid);
+            } else if let Some(rec) = guard.grants.get_mut(&self.gid) {
                 rec.in_flight = false;
             }
         }
@@ -4773,6 +5107,38 @@ async fn serve_internal(
     // FIRST — BEFORE session_mismatch / lease checks so revoked grants are immediately refused (F3).
     let token_hash = sha256_bytes(token.as_bytes());
     let is_quota_op = !matches!(op, Op::SessionPolicy);
+    let persistent_grant = if payload.persistent() {
+        let refuse = |reason: &'static str| {
+            deny(
+                StatusCode::FORBIDDEN,
+                &payload.uid,
+                Some(payload.gid.clone()),
+                None,
+                op_name,
+                "unknown_refused",
+                reason,
+            )
+        };
+        if !app.config.diary_persistent_grant {
+            return refuse("persistent_grant_disabled");
+        }
+        let auth_app = Arc::clone(app);
+        let auth_payload = payload.clone();
+        let grant = tokio::task::spawn_blocking(move || {
+            get_persistent_grant(&auth_app, &auth_payload, token_hash)
+        })
+        .await
+        .unwrap_or(Err("state_unavailable"));
+        match grant {
+            Ok(Some(grant)) => Some(grant),
+            Ok(None) => return refuse("grant_revoked"),
+            Err(code) => {
+                return no_store_json(StatusCode::SERVICE_UNAVAILABLE, json!({"error": code}))
+            }
+        }
+    } else {
+        None
+    };
     let ledger_check: Result<InFlightGuard, (StatusCode, &'static str)> = {
         let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() else {
             return no_store_json(
@@ -4780,41 +5146,93 @@ async fn serve_internal(
                 json!({ "error": "state_unavailable" }),
             );
         };
-        match guard.grants.get(&payload.gid).cloned() {
-            None => Err((StatusCode::UNAUTHORIZED, "grant_invalid")),
-            Some(rec)
-                if rec.token_hash != token_hash
-                    || rec.user_id != payload.uid
-                    || rec.sid != payload.sid =>
-            {
-                Err((StatusCode::UNAUTHORIZED, "grant_invalid"))
-            }
-            Some(rec) if rec.revoked_at_ms.is_some() => {
-                Err((StatusCode::FORBIDDEN, "grant_revoked"))
-            }
-            Some(rec) if now_ms >= rec.exp_ms || now_ms - rec.last_used_ms >= rec.idle_ms => {
-                Err((StatusCode::FORBIDDEN, "grant_expired"))
-            }
-            Some(rec)
-                if required_scope
-                    .is_some_and(|req_scope| !rec.scope.iter().any(|s| s == req_scope)) =>
-            {
+        if let Some(ref grant) = persistent_grant {
+            if required_scope.is_some_and(|scope| !grant.scope.iter().any(|s| s == scope)) {
                 Err((StatusCode::FORBIDDEN, "route_forbidden"))
-            }
-            Some(rec) if rec.in_flight => Err((StatusCode::TOO_MANY_REQUESTS, "rate_limited")),
-            Some(rec) => {
-                if is_quota_op {
-                    if rec.calls_used >= rec.max_calls || rec.bytes_used >= rec.max_bytes {
-                        Err((StatusCode::TOO_MANY_REQUESTS, "cap_exceeded"))
-                    } else if !check_sliding_limit(
+            } else if guard.persistent_in_flight.contains(&grant.token_id)
+                || (if is_quota_op {
+                    !check_sliding_limit(
                         &mut guard.read_hits_by_grant,
-                        &rec.gid,
+                        &grant.token_id,
                         MAX_READS_PER_MIN,
                         now_inst,
                     ) || !check_sliding_limit(
                         &mut guard.read_hits_by_ip,
                         &ip_str,
                         MAX_READS_PER_MIN,
+                        now_inst,
+                    )
+                } else {
+                    !check_sliding_limit(
+                        &mut guard.policy_hits_by_grant,
+                        &grant.token_id,
+                        MAX_POLICY_PER_MIN,
+                        now_inst,
+                    )
+                })
+            {
+                Err((StatusCode::TOO_MANY_REQUESTS, "rate_limited"))
+            } else {
+                guard.persistent_in_flight.insert(grant.token_id.clone());
+                Ok(InFlightGuard {
+                    state: Arc::clone(&app.hermes_diary_bridge),
+                    gid: grant.token_id.clone(),
+                    persistent: true,
+                })
+            }
+        } else {
+            match guard.grants.get(&payload.gid).cloned() {
+                None => Err((StatusCode::UNAUTHORIZED, "grant_invalid")),
+                Some(rec)
+                    if rec.token_hash != token_hash
+                        || rec.user_id != payload.uid
+                        || rec.sid != payload.sid =>
+                {
+                    Err((StatusCode::UNAUTHORIZED, "grant_invalid"))
+                }
+                Some(rec) if rec.revoked_at_ms.is_some() => {
+                    Err((StatusCode::FORBIDDEN, "grant_revoked"))
+                }
+                Some(rec) if now_ms >= rec.exp_ms || now_ms - rec.last_used_ms >= rec.idle_ms => {
+                    Err((StatusCode::FORBIDDEN, "grant_expired"))
+                }
+                Some(rec)
+                    if required_scope
+                        .is_some_and(|req_scope| !rec.scope.iter().any(|s| s == req_scope)) =>
+                {
+                    Err((StatusCode::FORBIDDEN, "route_forbidden"))
+                }
+                Some(rec) if rec.in_flight => Err((StatusCode::TOO_MANY_REQUESTS, "rate_limited")),
+                Some(rec) => {
+                    if is_quota_op {
+                        if rec.calls_used >= rec.max_calls || rec.bytes_used >= rec.max_bytes {
+                            Err((StatusCode::TOO_MANY_REQUESTS, "cap_exceeded"))
+                        } else if !check_sliding_limit(
+                            &mut guard.read_hits_by_grant,
+                            &rec.gid,
+                            MAX_READS_PER_MIN,
+                            now_inst,
+                        ) || !check_sliding_limit(
+                            &mut guard.read_hits_by_ip,
+                            &ip_str,
+                            MAX_READS_PER_MIN,
+                            now_inst,
+                        ) {
+                            Err((StatusCode::TOO_MANY_REQUESTS, "rate_limited"))
+                        } else {
+                            if let Some(slot) = guard.grants.get_mut(&payload.gid) {
+                                slot.in_flight = true;
+                            }
+                            Ok(InFlightGuard {
+                                state: Arc::clone(&app.hermes_diary_bridge),
+                                gid: payload.gid.clone(),
+                                persistent: false,
+                            })
+                        }
+                    } else if !check_sliding_limit(
+                        &mut guard.policy_hits_by_grant,
+                        &rec.gid,
+                        MAX_POLICY_PER_MIN,
                         now_inst,
                     ) {
                         Err((StatusCode::TOO_MANY_REQUESTS, "rate_limited"))
@@ -4825,23 +5243,9 @@ async fn serve_internal(
                         Ok(InFlightGuard {
                             state: Arc::clone(&app.hermes_diary_bridge),
                             gid: payload.gid.clone(),
+                            persistent: false,
                         })
                     }
-                } else if !check_sliding_limit(
-                    &mut guard.policy_hits_by_grant,
-                    &rec.gid,
-                    MAX_POLICY_PER_MIN,
-                    now_inst,
-                ) {
-                    Err((StatusCode::TOO_MANY_REQUESTS, "rate_limited"))
-                } else {
-                    if let Some(slot) = guard.grants.get_mut(&payload.gid) {
-                        slot.in_flight = true;
-                    }
-                    Ok(InFlightGuard {
-                        state: Arc::clone(&app.hermes_diary_bridge),
-                        gid: payload.gid.clone(),
-                    })
                 }
             }
         }
@@ -4868,7 +5272,13 @@ async fn serve_internal(
         .get("x-hermes-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::trim);
-    if hdr_sid != Some(payload.sid.as_str()) {
+    let strict_lineage =
+        payload.persistent() || app.hermes_diary_bridge.scope_mode() == TaintScopeMode::Token;
+    if hdr_sid != Some(payload.sid.as_str())
+        || (strict_lineage
+            && extract_lineage_header(&parts.headers)
+                != LineageHeader::Valid(hash_session_lineage(&payload.sid)))
+    {
         return deny(
             StatusCode::FORBIDDEN,
             &payload.uid,
@@ -4992,37 +5402,46 @@ async fn serve_internal(
             "account_not_eligible",
         );
     }
-    {
+    let pinned_token_id = if let Some(ref grant) = persistent_grant {
+        Some(grant.token_id.clone())
+    } else {
         let Ok(guard) = app.hermes_diary_bridge.inner.lock() else {
             return no_store_json(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": "state_unavailable" }),
+                json!({"error": "state_unavailable"}),
             );
         };
-        let Some(slot) = guard.grants.get(&payload.gid) else {
-            return deny(
-                StatusCode::UNAUTHORIZED,
-                &payload.uid,
-                Some(payload.gid.clone()),
-                Some(payload.sid.clone()),
-                op_name,
-                "unknown_refused",
-                "grant_invalid",
-            );
-        };
-        // R3-1: service_token_id is pinned at unlock; refuse if absent or mismatched.
-        if slot.service_token_id.as_deref() != Some(svc_info.token_id.as_str()) {
-            drop(guard);
-            return deny(
-                StatusCode::FORBIDDEN,
-                &payload.uid,
-                Some(payload.gid.clone()),
-                Some(payload.sid.clone()),
-                op_name,
-                "unknown_refused",
-                "credential_mismatch",
-            );
-        }
+        guard
+            .grants
+            .get(&payload.gid)
+            .and_then(|slot| slot.service_token_id.clone())
+    };
+    if pinned_token_id.as_deref() != Some(svc_info.token_id.as_str()) {
+        return deny(
+            StatusCode::FORBIDDEN,
+            &payload.uid,
+            Some(payload.gid.clone()),
+            Some(payload.sid.clone()),
+            op_name,
+            "unknown_refused",
+            "credential_mismatch",
+        );
+    }
+    if (payload.persistent() || app.hermes_diary_bridge.scope_mode() == TaintScopeMode::Token)
+        && svc_info.scopes != [server_auth::service::Scope::InferenceLocal]
+    {
+        return deny(
+            StatusCode::FORBIDDEN,
+            &payload.uid,
+            Some(payload.gid.clone()),
+            Some(payload.sid.clone()),
+            op_name,
+            "unknown_refused",
+            "diary_token_not_single_scope",
+        );
+    }
+    if let Err((status, code)) = check_persistent_grant_current(app, &payload, token_hash).await {
+        return no_store_json(status, json!({"error": code}));
     }
     let Some(data_dir) = app.config.data_dir.clone() else {
         return no_store_json(
@@ -5102,6 +5521,11 @@ async fn serve_internal(
 
     match op {
         Op::SessionPolicy => {
+            if let Err((status, code)) =
+                check_persistent_grant_current(app, &payload, token_hash).await
+            {
+                return no_store_json(status, json!({"error": code}));
+            }
             // Audited, rate-limited, and NEVER refreshes `last_used_ms` (F6).
             record_audit(
                 app,
@@ -5139,17 +5563,20 @@ async fn serve_internal(
             );
         }
         Op::FactsApproved => {
-            let remaining_budget = app
-                .hermes_diary_bridge
-                .inner
-                .lock()
-                .ok()
-                .and_then(|g| {
-                    g.grants
-                        .get(&payload.gid)
-                        .map(|r| r.max_bytes.saturating_sub(r.bytes_used))
-                })
-                .unwrap_or(0);
+            let remaining_budget = if payload.persistent() {
+                MAX_BYTES_PER_GRANT
+            } else {
+                app.hermes_diary_bridge
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|g| {
+                        g.grants
+                            .get(&payload.gid)
+                            .map(|r| r.max_bytes.saturating_sub(r.bytes_used))
+                    })
+                    .unwrap_or(0)
+            };
             if remaining_budget == 0 {
                 return deny(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -5202,6 +5629,11 @@ async fn serve_internal(
             {
                 return no_store_json(st, json!({ "error": code }));
             }
+            if let Err((status, code)) =
+                check_persistent_grant_current(app, &payload, token_hash).await
+            {
+                return no_store_json(status, json!({"error": code}));
+            }
             charge_grant(used_bytes);
             record_audit(
                 app,
@@ -5223,7 +5655,10 @@ async fn serve_internal(
                     source_ip: ip_str,
                     token_id: Some(svc_info.token_id.clone()),
                     lineage_hash_prefix: Some(
-                        hash_session_lineage(&payload.sid).chars().take(12).collect(),
+                        hash_session_lineage(&payload.sid)
+                            .chars()
+                            .take(12)
+                            .collect(),
                     ),
                     taint_scope_mode: Some(
                         app.hermes_diary_bridge.scope_mode().as_str().to_owned(),
@@ -5281,6 +5716,11 @@ async fn serve_internal(
                 created_at_ms: now_ms,
                 decided_at_ms: None,
             };
+            if let Err((status, code)) =
+                check_persistent_grant_current(app, &payload, token_hash).await
+            {
+                return no_store_json(status, json!({"error": code}));
+            }
             let cap_exceeded = if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
                 let pending_count = guard
                     .proposals
@@ -5378,17 +5818,20 @@ async fn serve_internal(
         }
     };
 
-    let remaining_budget = app
-        .hermes_diary_bridge
-        .inner
-        .lock()
-        .ok()
-        .and_then(|g| {
-            g.grants
-                .get(&payload.gid)
-                .map(|r| r.max_bytes.saturating_sub(r.bytes_used))
-        })
-        .unwrap_or(0);
+    let remaining_budget = if payload.persistent() {
+        MAX_BYTES_PER_GRANT
+    } else {
+        app.hermes_diary_bridge
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.grants
+                    .get(&payload.gid)
+                    .map(|r| r.max_bytes.saturating_sub(r.bytes_used))
+            })
+            .unwrap_or(0)
+    };
     if remaining_budget == 0 {
         return deny(
             StatusCode::TOO_MANY_REQUESTS,
@@ -5783,6 +6226,9 @@ async fn serve_internal(
     }
 
     // 14. Charge budget & refresh idle timer ONLY on succeeded read, then record metadata-only audit.
+    if let Err((status, code)) = check_persistent_grant_current(app, &payload, token_hash).await {
+        return no_store_json(status, json!({"error": code}));
+    }
     charge_grant(bytes_returned);
     let read_lineage_prefix = hash_session_lineage(&payload.sid)
         .chars()
@@ -6358,7 +6804,10 @@ mod tests {
         assert!(parse_json_no_dup_keys(br#"{"a":1} trailing"#).is_err());
 
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("users").join("00000000-0000-4000-8000-0000000000a1");
+        let dir = tmp
+            .path()
+            .join("users")
+            .join("00000000-0000-4000-8000-0000000000a1");
         let bytes = br#"{"version":4,"accountTaint":{"tainted":false,"firstTaintedAtMs":0,"lastReadAtMs":0,"minClearAtMs":0,"lastGrantId":null,"lastTokenId":null,"clearedAtMs":null,"migratedFromV3":false},"tokens":{},"sessionLineages":{}}"#;
         atomic_write_0600(&dir, "hermes-diary-tainted.json", bytes).unwrap();
         #[cfg(unix)]
@@ -6371,13 +6820,75 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
-        let loaded = load_persisted_taint_store(
-            tmp.path(),
-            "00000000-0000-4000-8000-0000000000a1",
-        )
-        .unwrap()
-        .unwrap();
+        let loaded = load_persisted_taint_store(tmp.path(), "00000000-0000-4000-8000-0000000000a1")
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.source_version, Some(4));
         assert!(!loaded.has_any_active_taint());
+    }
+
+    #[test]
+    fn persistent_payload_has_no_expiry_and_no_timing_fields() {
+        let key = [7u8; 32];
+        let mut payload = GrantPayload {
+            v: 2,
+            gid: "gid-1".into(),
+            uid: "00000000-0000-4000-8000-0000000000a1".into(),
+            sid: "sid-1".into(),
+            scope: validate_scopes(None).unwrap(),
+            iat: 1_000,
+            exp: 0,
+            idle: 0,
+            max_calls: MAX_CALLS_PER_GRANT,
+            max_bytes: MAX_BYTES_PER_GRANT,
+        };
+        let token = sign_grant(&key, &payload).unwrap();
+        assert!(verify_grant_stateless(&key, &token, i64::MAX / 2).is_ok());
+        for (exp, idle) in [(2_000, 0), (0, 1)] {
+            payload.exp = exp;
+            payload.idle = idle;
+            let token = sign_grant(&key, &payload).unwrap();
+            assert!(verify_grant_stateless(&key, &token, 1_500).is_err());
+        }
+        // A TTL payload cannot drop its expiry and become permanent.
+        payload.v = 1;
+        payload.exp = 0;
+        payload.idle = 0;
+        let token = sign_grant(&key, &payload).unwrap();
+        assert!(verify_grant_stateless(&key, &token, 1_500).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_file_writer_follows_no_links() {
+        let data = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        for id in ["", ".", "..", "a/b"] {
+            assert!(atomic_write_user_file(data.path(), id, "f.json", b"x").is_err());
+        }
+        assert!(!data.path().join("f.json").exists());
+
+        // Linked `users/<uid>` directory.
+        std::fs::create_dir(data.path().join("users")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), data.path().join("users").join("u1")).unwrap();
+        assert!(atomic_write_user_file(data.path(), "u1", "f.json", b"x").is_err());
+        assert!(!outside.path().join("f.json").exists());
+
+        // A link at the destination is replaced, never written through.
+        let victim = outside.path().join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        std::fs::create_dir(data.path().join("users").join("u2")).unwrap();
+        let dst = data.path().join("users").join("u2").join("f.json");
+        std::os::unix::fs::symlink(&victim, &dst).unwrap();
+        atomic_write_user_file(data.path(), "u2", "f.json", b"new").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(std::fs::symlink_metadata(&dst).unwrap().is_file());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+
+        // Linked `users` directory.
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), other.path().join("users")).unwrap();
+        assert!(atomic_write_user_file(other.path(), "u3", "f.json", b"x").is_err());
+        assert!(!outside.path().join("u3").exists());
     }
 }
