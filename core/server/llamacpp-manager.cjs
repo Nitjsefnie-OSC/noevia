@@ -62,11 +62,15 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   };
   // noevia#2115: the inference gate in front of the router decides which chat model runs and is the
   // only process that unloads one in use (inference-gate-client.cjs). `gate` is for tests.
-  const gateClient = gate || require('./inference-gate-client.cjs').createGateClient({ baseUrl: base, adminToken: gateAdminToken, userToken: gateUserToken });
-  const adminToken = gateAdminToken?.trim();
-  const laneToken = [gateAgentToken, gateUserToken].map(token => token?.trim())
-    .find(token => token && token !== adminToken && /^[\x21-\x7e]+$/.test(token));
-  const laneHeaders = laneToken ? { 'X-Noevia-Class': 'background', 'X-Noevia-Class-Token': laneToken } : {};
+  const { createGateClient, parseGateToken, checkedGateToken } = require('./inference-gate-client.cjs');
+  const gateClient = gate || createGateClient({ baseUrl: base, adminToken: gateAdminToken, userToken: gateUserToken });
+  const adminToken = parseGateToken(gateAdminToken);
+  const laneToken = [gateAgentToken, gateUserToken].map(parseGateToken)
+    .find(token => token !== null && (typeof token !== 'string' || token !== adminToken));
+  function laneHeaders() {
+    const token = checkedGateToken(laneToken);
+    return token ? { 'X-Noevia-Class': 'background', 'X-Noevia-Class-Token': token } : {};
+  }
   const isReload = (path, method) => ['GET', 'HEAD'].includes(method)
     && ['/models', '/v1/models'].includes(path.split('?')[0])
     && !!new URL(base + path).searchParams.get('reload');
@@ -76,18 +80,18 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     const endpoint = path.split('?')[0];
     const forcedUnload = endpoint === '/models/unload' && options.headers?.['X-Noevia-Gate-Admin'];
     let credential;
-    if (endpoint === '/models' && ['POST', 'DELETE'].includes(method)) {
+    if (endpoint === '/models' && method === 'DELETE') {
       credential = gateClient.adminHeaders?.();
     } else if (!forcedUnload && (isReload(path, method) || (method === 'POST' && ['/models/load', '/models/unload', '/tokenize'].includes(endpoint)))) {
       // A reload carrying the admin token would force it through active inference.
-      credential = laneHeaders;
+      credential = laneHeaders();
     }
     return fetchJson(base + path, { ...options, headers: headers({ ...credential, ...options.headers }), redirect: 'error' }, timeout);
   });
   // Only the private calibration worker makes this streamed probe.
   const stream = covered((path, opts = {}) => {
     if (path !== '/v1/chat/completions') throw Error('Invalid calibration stream path');
-    return (fetchStream || fetch)(base + path, { ...opts, headers: headers({ ...laneHeaders, ...opts.headers }), redirect: 'error' });
+    return (fetchStream || fetch)(base + path, { ...opts, headers: headers({ ...laneHeaders(), ...opts.headers }), redirect: 'error' });
   });
   // #697: every load this process asks for (the Models page, calibration, auto-tune) passes the
   // inference memory budget first. Chat turns pass it in prepareLoad, before they ask for a lease.
@@ -792,7 +796,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   const coveredRequest = (path, options = {}, timeout) => {
     try { maintenance.assertCovered(Number(timeout) || 0); } catch (e) { return Promise.reject(e); }
     if (path === '/v1/chat/completions' && options.method === 'POST') {
-      return request(path, { ...options, headers: { ...laneHeaders, ...options.headers } }, timeout);
+      return request(path, { ...options, headers: { ...laneHeaders(), ...options.headers } }, timeout);
     }
     return request(path, options, timeout);
   };
@@ -884,8 +888,9 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     emergencyUnload: model => gateClient.hasAdmin() ? forcedUnload(model, 60000) : post('/models/unload', { model }, 60000),
     pull: ({ checkpoint }) => mutate(async () => {
       if (!/^[\w.-]+\/[\w.-]+(?::[\w.-]+)?$/.test(checkpoint || '')) return { ok: false, status: 400, body: { error: 'Choose a Hugging Face repository and quantization' } };
+      const credential = gateClient.adminHeaders?.();
       tracker.requested(checkpoint);
-      const response = await request('/models', { method: 'POST', body: JSON.stringify({ model: checkpoint }) }, 120000);
+      const response = await request('/models', { method: 'POST', body: JSON.stringify({ model: checkpoint }), headers: credential }, 120000);
       if(!response.ok)tracker.rejected(checkpoint);
       return response.ok ? { ...response, body: { ...response.body, id: checkpoint, modelName: checkpoint } } : response;
     }),
@@ -893,6 +898,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     // Unload, then delete. A request from another client can load the model again in between, so
     // retry once if deletion is refused. The gate refuses to unload a model in use.
     removeModel: model => mutate(async () => {
+      gateClient.adminHeaders?.();
       let unloaded = !!(await post('/models/unload', { model }).catch(() => null))?.ok;
       let del = await request('/models?model=' + encodeURIComponent(model), { method: 'DELETE' }, 60000);
       if (!del.ok) {

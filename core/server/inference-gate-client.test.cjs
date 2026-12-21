@@ -310,3 +310,21 @@ test('#2210 maintenanceHeld: the gate\'s status says whether any client holds th
   const client = createGateClient({ baseUrl: 'http://127.0.0.1:9', log: () => {} });
   assert.equal(await client.maintenanceHeld(), null);
 });
+
+
+test('malformed gate credentials refuse hold and lease requests before header construction', async () => {
+  let dispatched = 0;
+  const invalid = 'synthetic-invalid\x01token';
+  const client = createGateClient({
+    baseUrl: 'http://synthetic-gate',
+    adminToken: invalid,
+    userToken: invalid,
+    fetch: async () => { dispatched++; throw Error('Unexpected gate dispatch'); },
+  });
+  const error = { message: 'Invalid inference gate credential configuration' };
+  assert.throws(() => client.adminHeaders(), error);
+  await assert.rejects(client.holdMaintenance('synthetic'), error);
+  await assert.rejects(client.acquire('synthetic'), error);
+  assert.equal(dispatched, 0);
+  assert.equal(client.waiting(), 0);
+});

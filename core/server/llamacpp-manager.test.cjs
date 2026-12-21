@@ -516,3 +516,51 @@ test('a credential-bearing delete stops at a cross-origin redirect', async t => 
   assert.equal(seen, 'synthetic-admin-0001');
   assert.equal(forwarded, 0);
 });
+
+
+test('a malformed admin credential fails deletion and pull without dispatching or appearing in logs', async () => {
+  const { Console } = require('node:console');
+  const { Writable } = require('node:stream');
+  const { errorResponse } = require('./http.cjs');
+  const canary = 'synthetic-credential-canary';
+  let logs = '';
+  const sink = new Writable({ write(chunk, _encoding, done) { logs += chunk.toString(); done(); } });
+  const logger = new Console({ stdout: sink, stderr: sink });
+  let dispatched = 0;
+  const transport = async () => { dispatched++; throw Error('Unexpected router dispatch'); };
+
+  for (const token of [canary + 'αend', canary + '\x01end']) {
+    const manager = createModelManager({
+      kind: 'llamacpp', baseUrl: 'http://synthetic-router', gateAdminToken: token,
+      fetchJson: transport, fetchStream: transport,
+    });
+    for (const operate of [
+      () => manager.deleteModel('synthetic'),
+      () => manager.removeModel('synthetic'),
+      () => manager.pull({ checkpoint: 'fixture/synthetic:Q4' }),
+    ]) {
+      await assert.rejects(
+        operate().catch(error => {
+          if (errorResponse(error).status >= 500) logger.error('[request] unhandled error:', error);
+          throw error;
+        }),
+        { message: 'Invalid inference gate credential configuration' },
+      );
+    }
+  }
+
+  assert.equal(dispatched, 0);
+  assert.equal(logs.split('Invalid inference gate credential configuration').length - 1, 6);
+  assert.equal(logs.includes(canary), false);
+});
+
+test('an invalid configured maintenance lane refuses dispatch even with a valid fallback', async () => {
+  let dispatched = 0;
+  const manager = createModelManager({
+    kind: 'llamacpp', baseUrl: 'http://synthetic-router',
+    gateAgentToken: 'synthetic-invalid\x01agent', gateUserToken: 'synthetic-user-0001',
+    fetchJson: async () => { dispatched++; throw Error('Unexpected router dispatch'); },
+  });
+  await assert.rejects(manager.unload('synthetic'), { message: 'Invalid inference gate credential configuration' });
+  assert.equal(dispatched, 0);
+});
