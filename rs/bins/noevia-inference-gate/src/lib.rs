@@ -1466,12 +1466,59 @@ enum FinishKind {
     Preempted,
 }
 
+impl FinishKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClientGone => "client_gone",
+            Self::Completed => "completed",
+            Self::UpstreamEnded => "upstream_ended",
+            Self::Preempted => "preempted",
+        }
+    }
+}
+
+/// Phase at which a client disconnect occurred, emitted on `gate.client_gone`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClientGonePhase {
+    /// Client disconnected while awaiting upstream response headers.
+    AwaitHeaders,
+    /// Client disconnected after upstream response headers arrived, before stream end.
+    Streaming,
+}
+
+impl ClientGonePhase {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::AwaitHeaders => "await_headers",
+            Self::Streaming => "streaming",
+        }
+    }
+}
+
+/// Whether the logged client label came from a valid single `X-Noevia-Client` header or the
+/// default fallback (`"relay"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClientSource {
+    Header,
+    Default,
+}
+
+impl ClientSource {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Header => "header",
+            Self::Default => "default",
+        }
+    }
+}
+
 pub(crate) struct InflightGuard {
     gate: Arc<Gate>,
     ticket: Option<Ticket>,
     /// The request's class, client label and ticket id, and when it was admitted (the gate's clock).
     class: Priority,
     client: String,
+    client_source: ClientSource,
     ticket_id: Option<String>,
     admitted_at: u64,
     /// The conversation id of a session generation.
@@ -1488,6 +1535,7 @@ pub(crate) struct InflightGuard {
     slot_requested: Option<usize>,
     /// Numeric-only prompt-cache stats parsed from the upstream response.
     cache_stats: prefill_policy::CacheStats,
+    phase: ClientGonePhase,
     finish: FinishKind,
 }
 
@@ -1499,6 +1547,7 @@ impl InflightGuard {
             ticket: Some(ticket),
             class: Priority::default(),
             client: "relay".to_owned(),
+            client_source: ClientSource::Default,
             ticket_id: None,
             admitted_at,
             session: None,
@@ -1508,6 +1557,7 @@ impl InflightGuard {
             reserved_slot: None,
             slot_requested: None,
             cache_stats: prefill_policy::CacheStats::default(),
+            phase: ClientGonePhase::AwaitHeaders,
             finish: FinishKind::ClientGone,
         }
     }
@@ -1560,9 +1610,10 @@ impl InflightGuard {
         self
     }
 
-    /// Records the already-sanitised `X-Noevia-Client` label for `gate.done`.
-    pub(crate) fn with_client(mut self, client: String) -> Self {
+    /// Records the already-sanitised `X-Noevia-Client` label and its source for `gate.done`.
+    pub(crate) fn with_client(mut self, client: String, client_source: ClientSource) -> Self {
         self.client = client;
+        self.client_source = client_source;
         self
     }
 
@@ -1589,6 +1640,11 @@ impl InflightGuard {
     /// Whether `INFERENCE_GATE_LOG_CACHE_STATS` is active for this gate.
     pub(crate) fn log_cache_stats(&self) -> bool {
         self.gate.cfg.log_cache_stats
+    }
+
+    /// Upstream response headers arrived; any subsequent client drop occurs in `streaming`.
+    pub(crate) fn mark_headers_received(&mut self) {
+        self.phase = ClientGonePhase::Streaming;
     }
 
     /// The router answered: the request is no longer in its prefill.
@@ -1704,12 +1760,25 @@ impl Drop for InflightGuard {
                 }
                 elapsed
             });
+            if client_gone {
+                let gone_fields: Vec<(&str, serde_json::Value)> = vec![
+                    ("class", ticket.class.as_str().into()),
+                    ("client", self.client.as_str().into()),
+                    ("client_source", self.client_source.as_str().into()),
+                    ("model", ticket.model.as_str().into()),
+                    ("phase", self.phase.as_str().into()),
+                    ("elapsed_ms", total_ms.into()),
+                ];
+                self.gate.emit_log("gate.client_gone", &gone_fields);
+            }
             let mut done_fields: Vec<(&str, serde_json::Value)> = vec![
                 ("class", ticket.class.as_str().into()),
                 ("client", self.client.as_str().into()),
+                ("client_source", self.client_source.as_str().into()),
                 ("model", ticket.model.as_str().into()),
                 ("total_ms", total_ms.into()),
                 ("client_gone", client_gone.into()),
+                ("finish", self.finish.as_str().into()),
             ];
             if preempted {
                 done_fields.push(("yielded_for_user", true.into()));
@@ -1960,6 +2029,7 @@ pub(crate) async fn admit_request(
     by_hold: Option<HoldKey>,
     meta: ArrivalMeta,
     client: &str,
+    client_source: ClientSource,
 ) -> Result<Option<InflightGuard>, Refusal> {
     if !gate.known(model).await {
         return Err(Refusal::ModelNotFound);
@@ -2056,7 +2126,7 @@ pub(crate) async fn admit_request(
             Ok(Some(
                 InflightGuard::new(Arc::clone(gate), ticket)
                     .with_meta(meta)
-                    .with_client(client.to_owned()),
+                    .with_client(client.to_owned(), client_source),
             ))
         }
         Arrival::Admitted(inference_admission::Admission::Lease(_)) => Err(Refusal::InvalidLease),
@@ -2088,7 +2158,7 @@ pub(crate) async fn admit_request(
                     Ok(Some(
                         InflightGuard::new(Arc::clone(gate), ticket)
                             .with_meta(meta)
-                            .with_client(client.to_owned()),
+                            .with_client(client.to_owned(), client_source),
                     ))
                 }
                 Some(Outcome::Granted(Grant::Lease(lease), _)) => {
@@ -2253,18 +2323,25 @@ pub(crate) fn max_wait_from_headers(gate: &Gate, headers: &HeaderMap) -> Result<
     Ok(parsed.min(gate.cfg.admission.max_wait_ms))
 }
 
+/// A short client label for logs (`[a-z0-9-]`, at most 24 characters), or `relay`, paired with
+/// whether it came from a valid single `X-Noevia-Client` header or the default fallback.
+/// Repeated headers are ambiguous and fall back to `("relay", ClientSource::Default)`.
+pub(crate) fn client_label_with_source(headers: &HeaderMap) -> (String, ClientSource) {
+    match crate::queue::single(headers, "x-noevia-client").filter(|v| {
+        !v.is_empty()
+            && v.len() <= 24
+            && v.bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    }) {
+        Some(label) => (label.to_owned(), ClientSource::Header),
+        None => ("relay".to_owned(), ClientSource::Default),
+    }
+}
+
 /// A short client label for logs (`[a-z0-9-]`, at most 24 characters), or `relay`.
 /// Repeated headers are ambiguous and fall back to `relay`.
 pub(crate) fn client_label(headers: &HeaderMap) -> String {
-    crate::queue::single(headers, "x-noevia-client")
-        .filter(|v| {
-            !v.is_empty()
-                && v.len() <= 24
-                && v.bytes()
-                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-        })
-        .unwrap_or("relay")
-        .to_owned()
+    client_label_with_source(headers).0
 }
 
 fn parse_props_runtime_caps(v: &serde_json::Value) -> ModelRuntimeCaps {
@@ -2489,6 +2566,53 @@ mod tests {
         h.insert("x-noevia-client", "web".parse().unwrap());
         h.append("x-noevia-client", "other".parse().unwrap());
         assert_eq!(client_label(&h), "relay");
+    }
+
+    #[test]
+    fn client_label_with_source_reports_header_vs_default() {
+        let mut h = HeaderMap::new();
+        assert_eq!(
+            client_label_with_source(&h),
+            ("relay".to_owned(), ClientSource::Default)
+        );
+        h.insert("x-noevia-client", "relay".parse().unwrap());
+        assert_eq!(
+            client_label_with_source(&h),
+            ("relay".to_owned(), ClientSource::Header)
+        );
+        h.insert("x-noevia-client", "web-ui".parse().unwrap());
+        assert_eq!(
+            client_label_with_source(&h),
+            ("web-ui".to_owned(), ClientSource::Header)
+        );
+        h.append("x-noevia-client", "other".parse().unwrap());
+        assert_eq!(
+            client_label_with_source(&h),
+            ("relay".to_owned(), ClientSource::Default)
+        );
+        h.remove("x-noevia-client");
+        h.insert("x-noevia-client", "BAD_CLIENT".parse().unwrap());
+        assert_eq!(
+            client_label_with_source(&h),
+            ("relay".to_owned(), ClientSource::Default)
+        );
+        h.insert("x-noevia-client", "".parse().unwrap());
+        assert_eq!(
+            client_label_with_source(&h),
+            ("relay".to_owned(), ClientSource::Default)
+        );
+    }
+
+    #[test]
+    fn finish_kind_and_phase_strings_are_exact() {
+        assert_eq!(FinishKind::ClientGone.as_str(), "client_gone");
+        assert_eq!(FinishKind::Completed.as_str(), "completed");
+        assert_eq!(FinishKind::UpstreamEnded.as_str(), "upstream_ended");
+        assert_eq!(FinishKind::Preempted.as_str(), "preempted");
+        assert_eq!(ClientGonePhase::AwaitHeaders.as_str(), "await_headers");
+        assert_eq!(ClientGonePhase::Streaming.as_str(), "streaming");
+        assert_eq!(ClientSource::Header.as_str(), "header");
+        assert_eq!(ClientSource::Default.as_str(), "default");
     }
 }
 
