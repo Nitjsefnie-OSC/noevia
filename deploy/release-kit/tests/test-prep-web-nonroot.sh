@@ -1252,5 +1252,14 @@ for bad_egd in 0770 0700; do
 done
 chmod 0750 "$F_POL_CHK/egress"
 
+# 5.5 n8n retired: unmounting n8n-owner-login.json from compose passes check even if archived file remains on disk
+F_N8N_OFF="$T/f_n8n_retired"
+make_fixture "$F_N8N_OFF"
+sed -i.bak '/n8n-owner-login\.json/d' "$F_N8N_OFF/compose/docker-compose.yml"
+command rm -f "$F_N8N_OFF/compose/docker-compose.yml.bak"
+chmod 0644 "$F_N8N_OFF/appdata/config/n8n-owner-login.json"
+run_t "5.5: unmounted n8n-owner-login.json passes check even with 0644 archived file on disk" 0 \
+  bash "$PREP" check --mode unprivileged --appdata "$F_N8N_OFF/appdata" --compose-dir "$F_N8N_OFF/compose" --uid "$MY_UID" --gid "$MY_GID"
+
 echo "test-prep-web-nonroot: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

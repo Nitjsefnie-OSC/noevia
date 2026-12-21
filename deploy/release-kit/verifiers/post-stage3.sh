@@ -276,12 +276,25 @@ L="$(docker logs cowork-web-1 2>&1)"
 [ "$(stat -c '%u:%a:%h:%F' "$KD/issuer/code-egress-issuer.json")" = '10001:600:1:regular file' ] && ok issuer_state_10001_600 || fail "issuer_state got=$(stat -c '%u:%a:%h:%F' "$KD/issuer/code-egress-issuer.json")"
 
 # 7. Secret-file Stage-3 ownership & mode metadata check (NEVER prints contents)
-for wf in "$A/config/offsite-backup.key" "$A/config/hermes-dashboard.token" "$A/config/n8n-owner-login.json"; do
+for wf in "$A/config/offsite-backup.key" "$A/config/hermes-dashboard.token"; do
   if [ -e "$wf" ]; then
     st="$(stat -c '%u:%g:%a:%F' "$wf" 2>/dev/null || true)"
     [ "$st" = "10001:10001:400:regular file" ] && ok "web_only_secret $(basename "$wf") $st" || fail "web_only_secret $(basename "$wf") got=$st"
   fi
 done
+# n8n-owner-login.json is optional when n8n is retired and unmounted from cowork-web-1;
+# only enforce ownership/mode when /run/n8n/owner-login.json is actually mounted.
+n8n_login_wf="$A/config/n8n-owner-login.json"
+if docker inspect -f '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' cowork-web-1 2>/dev/null | grep -qxF '/run/n8n/owner-login.json'; then
+  if [ -e "$n8n_login_wf" ]; then
+    st="$(stat -c '%u:%g:%a:%F' "$n8n_login_wf" 2>/dev/null || true)"
+    [ "$st" = "10001:10001:400:regular file" ] && ok "web_only_secret $(basename "$n8n_login_wf") $st" || fail "web_only_secret $(basename "$n8n_login_wf") got=$st"
+  else
+    fail "web_only_secret $(basename "$n8n_login_wf") missing_while_mounted"
+  fi
+else
+  ok "web_only_secret $(basename "$n8n_login_wf") skipped_unmounted"
+fi
 SHARED_MODE=440
 [ "$HARDENING_MODE" = "reduced-root" ] && SHARED_MODE=640
 for sf in "$A/secrets/code-worktree-helper.token" "$A/secrets/tick-executor.token"; do

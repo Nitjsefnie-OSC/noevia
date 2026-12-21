@@ -72,6 +72,8 @@ assert.strictEqual(n8n.checkAuth(403, 401).pass, true);
 assert.strictEqual(n8n.checkAuth(200, 401).pass, false);
 assert.strictEqual(n8n.checkConsole([]).pass, true);
 assert.strictEqual(n8n.checkConsole(["Refused to execute script MIME type"]).pass, false);
+assert.strictEqual(n8n.checkSwitcherOff(["Noevia", "Hermes"]).pass, true);
+assert.strictEqual(n8n.checkSwitcherOff(["Noevia", "Hermes", "n8n"]).pass, false);
 const lm = require(path.join(dir, "live-member.cjs"));
 assert.strictEqual(lm.parseArgs(["--shots-dir", "/tmp/s", "--base-url", "https://example.invalid/", "--accounts-env", "/tmp/a.env"]).baseUrl, "https://example.invalid");
 const cm = require(path.join(dir, "verify-code-mode-e2e.cjs"));
@@ -274,3 +276,31 @@ grep -qF "ok verify_web_supervisor_1" <<<"$found_out" && ! grep -qF "verify_web_
 kill "$dump_pid" 2>/dev/null || true
 wait "$dump_pid" 2>/dev/null || true
 echo "PASS: check_proc_nondumpable real shell & negative checks"
+
+# 9. Confirm post-stage3.sh skips n8n-owner-login.json when unmounted (retired) and enforces it when mounted.
+mkdir -p "$tmp_vws/config"
+printf '{"email":"a@example.invalid","password":"synthetic-password-123"}\n' > "$tmp_vws/config/n8n-owner-login.json"
+chmod 0644 "$tmp_vws/config/n8n-owner-login.json"
+cat > "$tmp_vws/bin-stub/docker" <<'DK2'
+#!/usr/bin/env bash
+if [[ "$*" == *"Config.Image"* ]]; then echo "cowork-web:deadbeef"; exit 0; fi
+if [[ "$*" == *"{{.Image}}"* ]]; then echo "sha256:x"; exit 0; fi
+if [[ "$*" == *"Health.Status"* ]]; then echo "running healthy 0"; exit 0; fi
+if [[ "$*" == *".Mounts"* ]]; then
+  [ "${MOCK_N8N_MOUNTED:-0}" = "1" ] && echo "/run/n8n/owner-login.json"
+  exit 0
+fi
+exit 0
+DK2
+chmod +x "$tmp_vws/bin-stub/docker"
+set +e
+n8n_off_out="$(MOCK_N8N_MOUNTED=0 PATH="$tmp_vws/bin-stub:$PATH" bash "$tmp_vws/empty-kit/post-stage3.sh" --app-data-dir "$tmp_vws" --kit-dir "$tmp_vws/other-kit" --web-version deadbeef --web-image-id sha256:x --cli-runner-tag a:1 --helper-tag b:1 --sandbox-tag c:1 --egress-image-id sha256:y --diary-image-id sha256:z --expect-rust-supervisor 1 "$tmp_vws/bkp" 2>&1)"
+n8n_on_bad_out="$(MOCK_N8N_MOUNTED=1 PATH="$tmp_vws/bin-stub:$PATH" bash "$tmp_vws/empty-kit/post-stage3.sh" --app-data-dir "$tmp_vws" --kit-dir "$tmp_vws/other-kit" --web-version deadbeef --web-image-id sha256:x --cli-runner-tag a:1 --helper-tag b:1 --sandbox-tag c:1 --egress-image-id sha256:y --diary-image-id sha256:z --expect-rust-supervisor 1 "$tmp_vws/bkp" 2>&1)"
+command rm -f "$tmp_vws/config/n8n-owner-login.json"
+n8n_on_miss_out="$(MOCK_N8N_MOUNTED=1 PATH="$tmp_vws/bin-stub:$PATH" bash "$tmp_vws/empty-kit/post-stage3.sh" --app-data-dir "$tmp_vws" --kit-dir "$tmp_vws/other-kit" --web-version deadbeef --web-image-id sha256:x --cli-runner-tag a:1 --helper-tag b:1 --sandbox-tag c:1 --egress-image-id sha256:y --diary-image-id sha256:z --expect-rust-supervisor 1 "$tmp_vws/bkp" 2>&1)"
+set -e
+grep -qF "ok web_only_secret n8n-owner-login.json skipped_unmounted" <<<"$n8n_off_out"
+! grep -qF "POST_STAGE3_FAIL web_only_secret n8n-owner-login.json" <<<"$n8n_off_out"
+grep -qF "POST_STAGE3_FAIL web_only_secret n8n-owner-login.json got=" <<<"$n8n_on_bad_out"
+grep -qF "POST_STAGE3_FAIL web_only_secret n8n-owner-login.json missing_while_mounted" <<<"$n8n_on_miss_out"
+echo "PASS: post-stage3 n8n-owner-login mount-conditional guard"
