@@ -36,8 +36,9 @@ pub const MAX_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 static UNIQUE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Context windows strictly below 512K trigger unpatched Hermes' raise-only 0.75 compression floor.
-pub const HERMES_SMALL_CTX_THRESHOLD_LIMIT: u64 = 512 * 1024;
+/// Context windows strictly below 512_000 trigger unpatched Hermes' raise-only 0.75 compression floor
+/// (matches `agent/context_compressor.py:1078` `_SMALL_CTX_WINDOW_LIMIT = 512_000`).
+pub const HERMES_SMALL_CTX_THRESHOLD_LIMIT: u64 = 512_000;
 /// Unpatched Hermes raise-only compression floor for context windows below 512K.
 pub const HERMES_SMALL_CTX_FLOOR: f64 = 0.75;
 
@@ -56,6 +57,9 @@ pub struct HermesValues {
 /// Derive a render-only `NV_LANE_SLOT_MAP` entry from `engine.slot_pin` and `parallel`.
 /// Returns `None` for single-slot presets or when `slot_pin` is omitted / out of range.
 pub fn derive_nv_lane_slot_map(preset: &ModelPreset) -> Option<String> {
+    if !is_valid_section_id(&preset.id) || has_control_or_bom(&preset.id) {
+        return None;
+    }
     if preset.engine.parallel <= 1 {
         return None;
     }
@@ -112,9 +116,183 @@ pub struct HermesCheckReport {
     pub warnings: Vec<String>,
 }
 
-/// Read-only comparison of a Hermes `config.yaml` against the preset registry.
-/// Flags stale/mismatched `model.context_length` and `compression.model_thresholds.<key>`
-/// entries (plus `hermes_threshold_honoured: false` warnings for active models below 512K).
+/// Maximum nesting depth allowed by the strict Hermes YAML parser.
+pub const MAX_HERMES_YAML_DEPTH: usize = 32;
+
+fn is_quoted_yaml_token(raw: &str) -> bool {
+    let t = raw.trim();
+    (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+        || (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
+}
+
+/// Return true if an unquoted YAML token is a non-string scalar (null, bool, or numeric/date-like)
+/// per YAML 1.1/1.2 core schema.
+fn is_non_string_yaml_scalar(unquoted: &str) -> bool {
+    let s = unquoted.trim();
+    if s.is_empty() || s == "~" {
+        return true;
+    }
+    let lc = s.to_ascii_lowercase();
+    if matches!(
+        lc.as_str(),
+        "null"
+            | "true"
+            | "false"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | "y"
+            | "n"
+            | "nan"
+            | ".nan"
+            | "inf"
+            | ".inf"
+            | "+inf"
+            | "-inf"
+            | "+.inf"
+            | "-.inf"
+    ) {
+        return true;
+    }
+    // Plain number (int, float, hex/oct/bin, scientific, optional leading sign).
+    let stripped = s
+        .strip_prefix('+')
+        .or_else(|| s.strip_prefix('-'))
+        .unwrap_or(s);
+    if let Some(&first) = stripped.as_bytes().first() {
+        if first.is_ascii_digit() || first == b'.' {
+            if stripped.starts_with("0x")
+                || stripped.starts_with("0X")
+                || stripped.starts_with("0o")
+                || stripped.starts_with("0O")
+                || stripped.starts_with("0b")
+                || stripped.starts_with("0B")
+            {
+                return true;
+            }
+            if stripped
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'e' | b'E' | b'+' | b'-'))
+                && stripped.bytes().any(|b| b.is_ascii_digit())
+            {
+                return true;
+            }
+            // ISO-style date/timestamp prefix YYYY-MM-DD
+            if stripped.len() >= 10
+                && stripped.as_bytes().get(4) == Some(&b'-')
+                && stripped.as_bytes().get(7) == Some(&b'-')
+                && stripped.bytes().take(4).all(|b| b.is_ascii_digit())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Strictly parse an unquoted YAML non-negative decimal float (rejects quotes, signs,
+/// scientific notation, underscores, `inf`, and `nan`).
+fn parse_strict_yaml_float(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() || is_quoted_yaml_token(s) {
+        return None;
+    }
+    let mut dot_count = 0usize;
+    let mut digit_count = 0usize;
+    for b in s.bytes() {
+        match b {
+            b'0'..=b'9' => digit_count += 1,
+            b'.' => dot_count += 1,
+            _ => return None,
+        }
+    }
+    if digit_count == 0 || dot_count > 1 {
+        return None;
+    }
+    let v = s.parse::<f64>().ok()?;
+    if v.is_finite() {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// Strictly parse an unquoted YAML non-negative base-10 integer.
+fn parse_strict_yaml_u64(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u64>().ok()
+}
+
+/// Reject YAML anchors (`&`), aliases (`*`), tags (`!`), block scalars (`|`, `>`),
+/// and flow mappings/indicators (`{`, `}`, `?`) in an unquoted YAML token prefix.
+fn has_forbidden_yaml_value_prefix(raw: &str, allow_flow_seq: bool) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if is_quoted_yaml_token(s) {
+        return false;
+    }
+    let Some(&first) = s.as_bytes().first() else {
+        return false;
+    };
+    if matches!(
+        first,
+        b'&' | b'*' | b'!' | b'|' | b'>' | b'{' | b'}' | b'?' | b'@'
+    ) {
+        return true;
+    }
+    if !allow_flow_seq && matches!(first, b'[' | b']') {
+        return true;
+    }
+    if allow_flow_seq && first == b'[' {
+        if !s.ends_with(']') {
+            return true;
+        }
+        let inner = s.get(1..s.len() - 1).unwrap_or("");
+        if inner.contains('{')
+            || inner.contains('}')
+            || inner.contains('&')
+            || inner.contains('*')
+            || inner.contains('!')
+            || inner.contains('|')
+            || inner.contains('>')
+            || inner.contains('\\')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strict YAML key/value parser frame for tracking duplicate keys at every nesting level.
+struct YamlFrame {
+    indent: usize,
+    is_seq: bool,
+    keys: BTreeSet<String>,
+}
+
+/// Read-only strict comparison of a Hermes `config.yaml` against the preset registry.
+///
+/// Fails closed (returns `Err`, CLI exit code 2) on any ambiguous or unsafe YAML construct:
+/// - control/format/bidi/line-separator/BOM characters or tab indentation
+/// - multi-document markers (`---`, `...`) or directives (`%YAML`, `%TAG`)
+/// - nesting depth exceeding `MAX_HERMES_YAML_DEPTH`
+/// - duplicate keys at ANY nesting level
+/// - anchors (`&`), aliases (`*`), merge keys (`<<`), tags (`!`), or complex keys (`?`)
+/// - flow-style mappings (`{...}`), block scalars (`|`, `>`), or sequences on checked keys
+/// - escape sequences in keys or matched values (never falls back to raw text)
+/// - non-string keys (null, bool, numbers, dates) or non-string `model.default`
+/// - missing required sections (`model`, `compression`, `compression.model_thresholds`) or
+///   missing required keys (`model.default`, `model.context_length`)
+///
+/// Evaluates Hermes' longest-match substring rule (`resolve_model_threshold`) across every
+/// active preset's id and aliases so an extra more-specific override key is flagged as a
+/// mismatch (`ok: false`, CLI exit code 1).
 /// Never writes any file.
 pub fn compare_hermes_config(
     yaml_text: &str,
@@ -122,208 +300,524 @@ pub fn compare_hermes_config(
     model_hint: Option<&str>,
     allow_superseded: bool,
 ) -> Result<HermesCheckReport, String> {
-    for (idx, raw_line) in yaml_text.split('\n').enumerate() {
-        if has_control_or_bom(raw_line) {
-            return Err(format!(
-                "Hermes YAML line {}: contains forbidden control, line-separator, bidi, or format character",
-                idx + 1
-            ));
-        }
-        if has_yaml_tab_indent(raw_line) {
-            return Err(format!(
-                "Hermes YAML line {}: tab indentation is forbidden in YAML",
-                idx + 1
-            ));
+    if let Some(hint) = model_hint {
+        if has_control_or_bom(hint) {
+            return Err(
+                "invalid --model value: contains forbidden control or format character".into(),
+            );
         }
     }
 
+    let mut stack: Vec<YamlFrame> = Vec::new();
     let mut model_sections = 0usize;
     let mut comp_sections = 0usize;
+    let mut mt_sections = 0usize;
+
     let mut in_model = false;
     let mut model_child_indent: Option<usize> = None;
     let mut in_comp = false;
+    let mut comp_child_indent: Option<usize> = None;
     let mut mt_indent: Option<usize> = None;
     let mut mt_child_indent: Option<usize> = None;
+
+    let mut expect_mapping_for: Option<(String, usize)> = None;
+    let mut forbid_children_under: Option<(String, usize)> = None;
 
     let mut found_default: Option<String> = None;
     let mut found_ctx: Option<u64> = None;
     let mut found_thresholds: BTreeMap<String, f64> = BTreeMap::new();
 
     for (idx, raw_line) in yaml_text.split('\n').enumerate() {
+        let line_no = idx + 1;
+        if has_control_or_bom(raw_line) {
+            return Err(format!(
+                "Hermes YAML line {line_no}: contains forbidden control, line-separator, bidi, or format character"
+            ));
+        }
+        if has_yaml_tab_indent(raw_line) {
+            return Err(format!(
+                "Hermes YAML line {line_no}: tab indentation is forbidden in YAML"
+            ));
+        }
+        if let Some(first_non_space) = raw_line.find(|c| c != ' ') {
+            let ch = raw_line
+                .get(first_non_space..)
+                .and_then(|s| s.chars().next())
+                .unwrap_or(' ');
+            if ch.is_whitespace() && ch != ' ' {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: non-space leading whitespace is forbidden"
+                ));
+            }
+        }
         let stripped = strip_yaml_inline_comment(raw_line);
-        let trimmed = stripped.trim_start();
+        let indent = stripped.bytes().take_while(|b| *b == b' ').count();
+        let trimmed = stripped.get(indent..).unwrap_or("").trim_end();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = stripped.bytes().take_while(|b| *b == b' ').count();
-        if let Some((raw_key, val)) = split_yaml_key_val(trimmed) {
-            let unquoted = unquote_yaml_key(raw_key);
-            if in_comp && mt_indent.is_some_and(|mti| indent > mti) && unquoted.is_none() {
+        if indent == 0
+            && (trimmed == "---"
+                || trimmed.starts_with("--- ")
+                || trimmed == "..."
+                || trimmed.starts_with("... ")
+                || trimmed.starts_with('%'))
+        {
+            return Err(format!(
+                "Hermes YAML line {line_no}: multi-document markers and YAML directives are forbidden"
+            ));
+        }
+
+        if let Some((ref path, parent_ind)) = forbid_children_under {
+            if indent > parent_ind {
                 return Err(format!(
-                    "Hermes YAML line {}: unsupported quoted/escaped key '{}' inside compression.model_thresholds",
-                    idx + 1,
-                    escape_control_chars(raw_key)
+                    "Hermes YAML line {line_no}: unexpected nested content under scalar '{path}'"
                 ));
             }
-            let Some(key) = unquoted else {
-                continue;
-            };
-            if indent == 0 {
-                in_model = false;
-                model_child_indent = None;
-                in_comp = false;
-                mt_indent = None;
-                mt_child_indent = None;
-                if key == "model" {
-                    model_sections += 1;
-                    in_model = true;
-                } else if key == "compression" {
-                    comp_sections += 1;
-                    in_comp = true;
-                }
-                continue;
+            forbid_children_under = None;
+        }
+        if let Some((ref path, parent_ind)) = expect_mapping_for {
+            if indent <= parent_ind {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: section '{path}' is empty or not a mapping"
+                ));
             }
-            if in_model {
-                let child_ind = *model_child_indent.get_or_insert(indent);
-                if indent == child_ind && key == "default" {
-                    let clean_val = unquote_yaml_key(val).unwrap_or(val).trim();
-                    if !clean_val.is_empty()
-                        && found_default.replace(clean_val.to_owned()).is_some()
-                    {
-                        return Err("Hermes YAML contains duplicate model.default".into());
-                    }
-                } else if indent == child_ind && key == "context_length" {
-                    let parsed = val.parse::<u64>().map_err(|_| {
-                        format!("Hermes YAML model.context_length '{val}' is not a valid integer")
-                    })?;
-                    if found_ctx.replace(parsed).is_some() {
-                        return Err("Hermes YAML contains duplicate model.context_length".into());
-                    }
+            expect_mapping_for = None;
+        }
+
+        if trimmed == "-" || trimmed.starts_with("- ") {
+            if in_model && model_child_indent.is_none() && indent > 0 {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: 'model' must be a mapping, not a sequence"
+                ));
+            }
+            if in_comp && comp_child_indent.is_none() && indent > 0 {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: 'compression' must be a mapping, not a sequence"
+                ));
+            }
+            if mt_indent.is_some_and(|mti| indent > mti) {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: 'compression.model_thresholds' must be a mapping, not a sequence"
+                ));
+            }
+            let item_rest = trimmed.strip_prefix('-').unwrap_or("").trim();
+            if has_forbidden_yaml_value_prefix(item_rest, true) {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: forbidden YAML construct in sequence item"
+                ));
+            }
+            while stack.last().is_some_and(|f| f.indent > indent) {
+                stack.pop();
+            }
+            if stack.len() + 1 > MAX_HERMES_YAML_DEPTH {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: nesting depth exceeds maximum ({MAX_HERMES_YAML_DEPTH})"
+                ));
+            }
+            match stack.last() {
+                Some(f) if f.indent == indent && f.is_seq => {}
+                Some(f) if f.indent < indent => {
+                    stack.push(YamlFrame {
+                        indent,
+                        is_seq: true,
+                        keys: BTreeSet::new(),
+                    });
                 }
-            } else if in_comp {
-                if let Some(mti) = mt_indent {
-                    if indent <= mti {
-                        mt_indent = None;
-                        mt_child_indent = None;
-                    } else {
-                        let child_ind = *mt_child_indent.get_or_insert(indent);
-                        if indent == child_ind {
-                            let parsed = val.parse::<f64>().map_err(|_| {
-                                format!(
-                                    "Hermes YAML compression.model_thresholds.{key} '{val}' is not a valid float"
-                                )
-                            })?;
-                            if !parsed.is_finite() {
-                                return Err(format!(
-                                    "Hermes YAML compression.model_thresholds.{key} is non-finite"
-                                ));
-                            }
-                            if found_thresholds.insert(key.to_owned(), parsed).is_some() {
-                                return Err(format!(
-                                    "Hermes YAML contains duplicate compression.model_thresholds.{key}"
-                                ));
-                            }
-                        }
-                    }
+                None => {
+                    stack.push(YamlFrame {
+                        indent,
+                        is_seq: true,
+                        keys: BTreeSet::new(),
+                    });
                 }
-                if mt_indent.is_none() && key == "model_thresholds" && val.is_empty() {
-                    mt_indent = Some(indent);
+                _ => {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: unexpected sequence indentation"
+                    ));
+                }
+            }
+            if let Some((ik, iv)) = split_yaml_key_val(item_rest) {
+                let Some(unq) = unquote_yaml_key(ik) else {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: unsupported quoted/escaped key '{}'",
+                        escape_control_chars(ik)
+                    ));
+                };
+                if unq.is_empty() || unq == "<<" {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: forbidden key '{}'",
+                        escape_control_chars(unq)
+                    ));
+                }
+                if !is_quoted_yaml_token(ik) && is_non_string_yaml_scalar(unq) {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: non-string key '{}' is forbidden",
+                        escape_control_chars(unq)
+                    ));
+                }
+                if has_forbidden_yaml_value_prefix(iv, true) {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: forbidden YAML construct in value for '{}'",
+                        escape_control_chars(unq)
+                    ));
+                }
+                let mut keys = BTreeSet::new();
+                keys.insert(unq.to_owned());
+                stack.push(YamlFrame {
+                    indent: indent + 2,
+                    is_seq: false,
+                    keys,
+                });
+            }
+            continue;
+        }
+
+        if trimmed.starts_with('?') || trimmed.starts_with(':') {
+            return Err(format!(
+                "Hermes YAML line {line_no}: complex or empty YAML keys are forbidden"
+            ));
+        }
+        let Some((raw_key, val)) = split_yaml_key_val(trimmed) else {
+            return Err(format!(
+                "Hermes YAML line {line_no}: unsupported or malformed YAML line (expected mapping entry)"
+            ));
+        };
+        if has_forbidden_yaml_value_prefix(raw_key, false) {
+            return Err(format!(
+                "Hermes YAML line {line_no}: forbidden YAML construct in key '{}'",
+                escape_control_chars(raw_key)
+            ));
+        }
+        let Some(key) = unquote_yaml_key(raw_key) else {
+            return Err(format!(
+                "Hermes YAML line {line_no}: unsupported quoted/escaped key '{}'",
+                escape_control_chars(raw_key)
+            ));
+        };
+        if key.is_empty() {
+            return Err(format!(
+                "Hermes YAML line {line_no}: empty YAML key is forbidden"
+            ));
+        }
+        if key == "<<" {
+            return Err(format!(
+                "Hermes YAML line {line_no}: YAML merge key '<<' is forbidden"
+            ));
+        }
+        if !is_quoted_yaml_token(raw_key) && is_non_string_yaml_scalar(key) {
+            return Err(format!(
+                "Hermes YAML line {line_no}: non-string YAML key '{}' is forbidden",
+                escape_control_chars(key)
+            ));
+        }
+
+        while stack.last().is_some_and(|f| f.indent > indent) {
+            stack.pop();
+        }
+        match stack.last_mut() {
+            Some(f) if f.indent == indent && !f.is_seq => {
+                if !f.keys.insert(key.to_owned()) {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: duplicate key '{}'",
+                        escape_control_chars(key)
+                    ));
+                }
+            }
+            Some(f) if f.indent < indent => {
+                if stack.len() + 1 > MAX_HERMES_YAML_DEPTH {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: nesting depth exceeds maximum ({MAX_HERMES_YAML_DEPTH})"
+                    ));
+                }
+                let mut keys = BTreeSet::new();
+                keys.insert(key.to_owned());
+                stack.push(YamlFrame {
+                    indent,
+                    is_seq: false,
+                    keys,
+                });
+            }
+            None => {
+                if indent != 0 {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: unexpected leading indentation"
+                    ));
+                }
+                let mut keys = BTreeSet::new();
+                keys.insert(key.to_owned());
+                stack.push(YamlFrame {
+                    indent: 0,
+                    is_seq: false,
+                    keys,
+                });
+            }
+            Some(_) => {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: inconsistent indentation"
+                ));
+            }
+        }
+
+        if indent == 0 {
+            in_model = false;
+            model_child_indent = None;
+            in_comp = false;
+            comp_child_indent = None;
+            mt_indent = None;
+            mt_child_indent = None;
+            if key == "model" {
+                if !val.is_empty() {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'model' must be a block mapping, not '{}'",
+                        escape_control_chars(val)
+                    ));
+                }
+                model_sections += 1;
+                if model_sections > 1 {
+                    return Err("Hermes YAML contains duplicate top-level 'model:' blocks".into());
+                }
+                in_model = true;
+                expect_mapping_for = Some(("model".into(), 0));
+            } else if key == "compression" {
+                if !val.is_empty() {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'compression' must be a block mapping, not '{}'",
+                        escape_control_chars(val)
+                    ));
+                }
+                comp_sections += 1;
+                if comp_sections > 1 {
+                    return Err(
+                        "Hermes YAML contains duplicate top-level 'compression:' blocks".into(),
+                    );
+                }
+                in_comp = true;
+                expect_mapping_for = Some(("compression".into(), 0));
+            } else if has_forbidden_yaml_value_prefix(val, true) {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: forbidden YAML construct in value for '{}'",
+                    escape_control_chars(key)
+                ));
+            }
+            continue;
+        }
+
+        if in_model {
+            let child_ind = *model_child_indent.get_or_insert(indent);
+            if indent == child_ind && key == "default" {
+                if val.is_empty() {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'model.default' must be a non-empty scalar string"
+                    ));
+                }
+                if has_forbidden_yaml_value_prefix(val, false) {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'model.default' uses forbidden flow/block/anchor/tag syntax"
+                    ));
+                }
+                let Some(clean_val) = unquote_yaml_key(val) else {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: unsupported quoted/escaped 'model.default' value '{}'",
+                        escape_control_chars(val)
+                    ));
+                };
+                if !is_quoted_yaml_token(val) && is_non_string_yaml_scalar(clean_val) {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'model.default' must be a string, got non-string scalar '{}'",
+                        escape_control_chars(val)
+                    ));
+                }
+                if clean_val.is_empty() || clean_val.contains('\\') || has_control_or_bom(clean_val)
+                {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: invalid 'model.default' value '{}'",
+                        escape_control_chars(val)
+                    ));
+                }
+                if found_default.replace(clean_val.to_owned()).is_some() {
+                    return Err("Hermes YAML contains duplicate model.default".into());
+                }
+                forbid_children_under = Some(("model.default".into(), indent));
+            } else if indent == child_ind && key == "context_length" {
+                if has_forbidden_yaml_value_prefix(val, false) {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'model.context_length' uses forbidden flow/block/anchor/tag syntax"
+                    ));
+                }
+                let Some(parsed) = parse_strict_yaml_u64(val) else {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: model.context_length '{}' is not a plain base-10 integer",
+                        escape_control_chars(val)
+                    ));
+                };
+                if found_ctx.replace(parsed).is_some() {
+                    return Err("Hermes YAML contains duplicate model.context_length".into());
+                }
+                forbid_children_under = Some(("model.context_length".into(), indent));
+            } else if has_forbidden_yaml_value_prefix(val, true) {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: forbidden YAML construct in value for 'model.{}'",
+                    escape_control_chars(key)
+                ));
+            }
+        } else if in_comp {
+            if let Some(mti) = mt_indent {
+                if indent <= mti {
+                    mt_indent = None;
                     mt_child_indent = None;
+                } else {
+                    let child_ind = *mt_child_indent.get_or_insert(indent);
+                    if indent != child_ind {
+                        return Err(format!(
+                            "Hermes YAML line {line_no}: unexpected indentation inside compression.model_thresholds"
+                        ));
+                    }
+                    if has_forbidden_yaml_value_prefix(val, false) {
+                        return Err(format!(
+                            "Hermes YAML line {line_no}: compression.model_thresholds.{} uses forbidden flow/block/anchor/tag syntax",
+                            escape_control_chars(key)
+                        ));
+                    }
+                    let Some(parsed) = parse_strict_yaml_float(val) else {
+                        return Err(format!(
+                            "Hermes YAML line {line_no}: compression.model_thresholds.{} '{}' is not a plain finite decimal number",
+                            escape_control_chars(key),
+                            escape_control_chars(val)
+                        ));
+                    };
+                    if found_thresholds.insert(key.to_owned(), parsed).is_some() {
+                        return Err(format!(
+                            "Hermes YAML contains duplicate compression.model_thresholds.{}",
+                            escape_control_chars(key)
+                        ));
+                    }
+                    forbid_children_under =
+                        Some((format!("compression.model_thresholds.{key}"), indent));
+                    continue;
                 }
             }
+            let comp_ind = *comp_child_indent.get_or_insert(indent);
+            if indent == comp_ind && key == "model_thresholds" {
+                if !val.is_empty() {
+                    return Err(format!(
+                        "Hermes YAML line {line_no}: 'compression.model_thresholds' must be a block mapping, not '{}'",
+                        escape_control_chars(val)
+                    ));
+                }
+                mt_sections += 1;
+                if mt_sections > 1 {
+                    return Err(
+                        "Hermes YAML contains duplicate 'compression.model_thresholds' blocks"
+                            .into(),
+                    );
+                }
+                mt_indent = Some(indent);
+                mt_child_indent = None;
+                expect_mapping_for = Some(("compression.model_thresholds".into(), indent));
+            } else if has_forbidden_yaml_value_prefix(val, true) {
+                return Err(format!(
+                    "Hermes YAML line {line_no}: forbidden YAML construct in value for 'compression.{}'",
+                    escape_control_chars(key)
+                ));
+            }
+        } else if has_forbidden_yaml_value_prefix(val, true) {
+            return Err(format!(
+                "Hermes YAML line {line_no}: forbidden YAML construct in value for '{}'",
+                escape_control_chars(key)
+            ));
         }
     }
 
-    if model_sections > 1 {
+    if let Some((path, _)) = expect_mapping_for {
         return Err(format!(
-            "Hermes YAML contains duplicate top-level 'model:' blocks ({model_sections})"
+            "Hermes YAML section '{path}' is empty or missing child mapping"
         ));
     }
-    if comp_sections > 1 {
+    if model_sections != 1 {
         return Err(format!(
-            "Hermes YAML contains duplicate top-level 'compression:' blocks ({comp_sections})"
+            "Hermes YAML expected exactly 1 top-level 'model:' block, found {model_sections}"
         ));
     }
+    if comp_sections != 1 {
+        return Err(format!(
+            "Hermes YAML expected exactly 1 top-level 'compression:' block, found {comp_sections}"
+        ));
+    }
+    if mt_sections != 1 {
+        return Err(format!(
+            "Hermes YAML expected exactly 1 'compression.model_thresholds:' block, found {mt_sections}"
+        ));
+    }
+    let Some(actual_default) = found_default.clone() else {
+        return Err("Hermes YAML missing required key 'model.default'".into());
+    };
+    let Some(actual_ctx) = found_ctx else {
+        return Err("Hermes YAML missing required key 'model.context_length'".into());
+    };
 
     let mut mismatches = Vec::new();
     let mut warnings = Vec::new();
 
-    // Compare model.context_length against selected --model, model.default, or active registry values.
+    // Compare model.context_length against selected --model or model.default.
     let lookup_name = model_hint
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(found_default.as_deref());
-    if let Some(name) = lookup_name {
-        if let Some(preset) = reg.models.iter().find(|m| {
-            m.id.eq_ignore_ascii_case(name)
-                || m.aliases.iter().any(|a| a.eq_ignore_ascii_case(name))
-        }) {
-            if preset.status == PresetStatus::Superseded && !allow_superseded {
-                let by = preset
+        .unwrap_or(actual_default.as_str());
+    if let Some(preset) = reg.models.iter().find(|m| {
+        m.id.eq_ignore_ascii_case(lookup_name)
+            || m.aliases
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(lookup_name))
+    }) {
+        if preset.status == PresetStatus::Superseded && !allow_superseded {
+            let by = preset
+                .superseded_by
+                .as_deref()
+                .map(|s| format!(" by '{s}'"))
+                .unwrap_or_default();
+            mismatches.push(HermesMismatch {
+                kind: "superseded_model".into(),
+                field: "model.default".into(),
+                preset_id: Some(preset.id.clone()),
+                expected: preset
                     .superseded_by
-                    .as_deref()
-                    .map(|s| format!(" by '{s}'"))
-                    .unwrap_or_default();
-                mismatches.push(HermesMismatch {
-                    kind: "superseded_model".into(),
-                    field: "model.default".into(),
-                    preset_id: Some(preset.id.clone()),
-                    expected: preset
-                        .superseded_by
-                        .clone()
-                        .unwrap_or_else(|| "active preset".into()),
-                    actual: Some(name.to_owned()),
-                    message: format!(
-                        "model '{name}' matches superseded preset '{}' (superseded{by})",
-                        preset.id
-                    ),
-                });
-            }
-            let expected_ctx = if preset.status == PresetStatus::Superseded && !allow_superseded {
-                preset
-                    .superseded_by
-                    .as_deref()
-                    .and_then(|sid| reg.models.iter().find(|m| m.id.eq_ignore_ascii_case(sid)))
-                    .map(|p| (p.id.clone(), p.hermes.context_length))
-                    .unwrap_or_else(|| (preset.id.clone(), preset.hermes.context_length))
-            } else {
-                (preset.id.clone(), preset.hermes.context_length)
-            };
-            match found_ctx {
-                Some(actual_ctx) if actual_ctx == expected_ctx.1 => {}
-                Some(actual_ctx) => {
-                    mismatches.push(HermesMismatch {
-                        kind: "context_length_mismatch".into(),
-                        field: "model.context_length".into(),
-                        preset_id: Some(expected_ctx.0.clone()),
-                        expected: expected_ctx.1.to_string(),
-                        actual: Some(actual_ctx.to_string()),
-                        message: format!(
-                            "model.context_length mismatch for '{}': config={actual_ctx} vs registry={}",
-                            expected_ctx.0, expected_ctx.1
-                        ),
-                    });
-                }
-                None => {
-                    mismatches.push(HermesMismatch {
-                        kind: "missing_context_length".into(),
-                        field: "model.context_length".into(),
-                        preset_id: Some(expected_ctx.0.clone()),
-                        expected: expected_ctx.1.to_string(),
-                        actual: None,
-                        message: format!(
-                            "model.context_length missing for '{}': registry expects {}",
-                            expected_ctx.0, expected_ctx.1
-                        ),
-                    });
-                }
-            }
-        } else {
-            warnings.push(format!(
-                "model '{name}' is not in the preset registry; skipping model-specific context_length comparison"
-            ));
+                    .clone()
+                    .unwrap_or_else(|| "active preset".into()),
+                actual: Some(lookup_name.to_owned()),
+                message: format!(
+                    "model '{lookup_name}' matches superseded preset '{}' (superseded{by})",
+                    preset.id
+                ),
+            });
         }
-    } else if let Some(actual_ctx) = found_ctx {
+        let expected_ctx = if preset.status == PresetStatus::Superseded && !allow_superseded {
+            preset
+                .superseded_by
+                .as_deref()
+                .and_then(|sid| reg.models.iter().find(|m| m.id.eq_ignore_ascii_case(sid)))
+                .map(|p| (p.id.clone(), p.hermes.context_length))
+                .unwrap_or_else(|| (preset.id.clone(), preset.hermes.context_length))
+        } else {
+            (preset.id.clone(), preset.hermes.context_length)
+        };
+        if actual_ctx != expected_ctx.1 {
+            mismatches.push(HermesMismatch {
+                kind: "context_length_mismatch".into(),
+                field: "model.context_length".into(),
+                preset_id: Some(expected_ctx.0.clone()),
+                expected: expected_ctx.1.to_string(),
+                actual: Some(actual_ctx.to_string()),
+                message: format!(
+                    "model.context_length mismatch for '{}': config={actual_ctx} vs registry={}",
+                    expected_ctx.0, expected_ctx.1
+                ),
+            });
+        }
+    } else {
+        warnings.push(format!(
+            "model '{lookup_name}' is not in the preset registry; checking context_length against active presets"
+        ));
         let active_ctxs: BTreeSet<u64> = reg
             .models
             .iter()
@@ -349,8 +843,11 @@ pub fn compare_hermes_config(
         }
     }
 
-    // Compare compression.model_thresholds.<key> for every active preset.
+    // Compare compression.model_thresholds.<key> for every active preset, and evaluate Hermes'
+    // longest-match substring rule (`resolve_model_threshold`) across each preset's id & aliases
+    // so an extra override key (e.g. `Qwen4-35B-A3B-Unbound: 0.90`) is caught as a mismatch.
     let mut seen_threshold_keys: BTreeSet<String> = BTreeSet::new();
+    let mut seen_overrides: BTreeSet<(String, String)> = BTreeSet::new();
     for preset in reg
         .models
         .iter()
@@ -360,40 +857,80 @@ pub fn compare_hermes_config(
         if let Some(w) = h.hermes_threshold_warning {
             warnings.push(format!("[{}] {w}", preset.id));
         }
-        if !seen_threshold_keys.insert(h.threshold_key.clone()) {
-            continue;
-        }
-        let field = format!("compression.model_thresholds.{}", h.threshold_key);
-        match found_thresholds.get(&h.threshold_key) {
-            Some(&actual_thr) if (actual_thr - h.compression_threshold).abs() <= 1e-12 => {}
-            Some(&actual_thr) => {
-                mismatches.push(HermesMismatch {
-                    kind: "threshold_mismatch".into(),
-                    field,
-                    preset_id: Some(preset.id.clone()),
-                    expected: format_threshold(h.compression_threshold),
-                    actual: Some(format_threshold(actual_thr)),
-                    message: format!(
-                        "compression.model_thresholds.{} mismatch: config={} vs registry={}",
-                        h.threshold_key,
-                        format_threshold(actual_thr),
-                        format_threshold(h.compression_threshold)
-                    ),
-                });
+        if seen_threshold_keys.insert(h.threshold_key.clone()) {
+            let field = format!("compression.model_thresholds.{}", h.threshold_key);
+            match found_thresholds.get(&h.threshold_key) {
+                Some(&actual_thr) if (actual_thr - h.compression_threshold).abs() <= 1e-12 => {}
+                Some(&actual_thr) => {
+                    mismatches.push(HermesMismatch {
+                        kind: "threshold_mismatch".into(),
+                        field,
+                        preset_id: Some(preset.id.clone()),
+                        expected: format_threshold(h.compression_threshold),
+                        actual: Some(format_threshold(actual_thr)),
+                        message: format!(
+                            "compression.model_thresholds.{} mismatch: config={} vs registry={}",
+                            h.threshold_key,
+                            format_threshold(actual_thr),
+                            format_threshold(h.compression_threshold)
+                        ),
+                    });
+                }
+                None => {
+                    mismatches.push(HermesMismatch {
+                        kind: "missing_threshold".into(),
+                        field,
+                        preset_id: Some(preset.id.clone()),
+                        expected: format_threshold(h.compression_threshold),
+                        actual: None,
+                        message: format!(
+                            "compression.model_thresholds.{} missing: registry expects {}",
+                            h.threshold_key,
+                            format_threshold(h.compression_threshold)
+                        ),
+                    });
+                }
             }
-            None => {
-                mismatches.push(HermesMismatch {
-                    kind: "missing_threshold".into(),
-                    field,
-                    preset_id: Some(preset.id.clone()),
-                    expected: format_threshold(h.compression_threshold),
-                    actual: None,
-                    message: format!(
-                        "compression.model_thresholds.{} missing: registry expects {}",
-                        h.threshold_key,
-                        format_threshold(h.compression_threshold)
-                    ),
-                });
+        }
+
+        let mut names_to_check: Vec<&str> = vec![preset.id.as_str()];
+        for alias in &preset.aliases {
+            if !alias.eq_ignore_ascii_case(&preset.id) {
+                names_to_check.push(alias.as_str());
+            }
+        }
+        for target_name in names_to_check {
+            let target_lc = target_name.to_ascii_lowercase();
+            let matching: Vec<(&String, f64)> = found_thresholds
+                .iter()
+                .filter(|(k, _)| target_lc.contains(&k.to_ascii_lowercase()))
+                .map(|(k, &v)| (k, v))
+                .collect();
+            let Some(max_len) = matching.iter().map(|(k, _)| k.len()).max() else {
+                continue;
+            };
+            for (win_key, win_val) in matching.into_iter().filter(|(k, _)| k.len() == max_len) {
+                let wrong_key = win_key != &h.threshold_key;
+                if wrong_key && seen_overrides.insert((preset.id.clone(), win_key.clone())) {
+                    mismatches.push(HermesMismatch {
+                        kind: "threshold_override_mismatch".into(),
+                        field: format!("compression.model_thresholds.{win_key}"),
+                        preset_id: Some(preset.id.clone()),
+                        expected: format!(
+                            "{}={}",
+                            h.threshold_key,
+                            format_threshold(h.compression_threshold)
+                        ),
+                        actual: Some(format!("{win_key}={}", format_threshold(win_val))),
+                        message: format!(
+                            "compression.model_thresholds.{win_key}={} overrides registry key '{}' ({}) by longest-match for '{}'",
+                            format_threshold(win_val),
+                            h.threshold_key,
+                            format_threshold(h.compression_threshold),
+                            target_name
+                        ),
+                    });
+                }
             }
         }
     }
@@ -655,6 +1192,7 @@ pub fn render_models_ini_section(
     push_opt_u32(&mut out, "threads", e.threads);
     push_opt_u32(&mut out, "threads-batch", e.threads_batch);
     push_opt_u32(&mut out, "cache-ram", e.cache_ram);
+    push_opt_u32(&mut out, "log-verbosity", e.log_verbosity);
     push_opt_f64(&mut out, "temp", e.temp)?;
     push_opt_f64(&mut out, "top-p", e.top_p)?;
     push_opt_u32(&mut out, "top-k", e.top_k);

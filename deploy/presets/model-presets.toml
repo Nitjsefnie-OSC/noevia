@@ -277,6 +277,7 @@ ubatch_size = 512
 threads = 8
 threads_batch = 16
 cache_ram = 8192
+log_verbosity = 4
 temp = 1.0
 top_p = 0.95
 top_k = 20
@@ -322,7 +323,7 @@ saturated_prompt_tokens = 251601
 [models.provenance]
 validated_image = "autoengine-llama:strata-75342c44-bcff1e6678e3"
 evidence_ref = "qwen4-262k-q8 qual (2026-12-21): sat245k_summary.json, parity_and_gates.json, needle200k.json, ab_speed.json, live_vram_preflight.json, models.ini.diff"
-notes = "LIVE replacing section [Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M] (live models.ini also sets log-verbosity = 4). No tiered KV (qwen4exp unvalidated, head_count_kv=2). Saturated 251,601-tok prompt: prefill 535.01 tok/s, decode 33.6 tok/s, needle PASS, graph_reallocs=0, DRM free [1946.7, 1824.5] MiB (before [2035.9, 1975.4] MiB), vram_preflight --strict qual [2091.5, 2220.6] MiB (live boot startup-free [16179.0, 16224.0], peak [14129.52, 14022.38], free [2049.5, 2201.6] MiB). Measured KV buffers: SYCL0 1360.0 + 340.0 = 1700.0 MiB, SYCL1 1360.0 + 340.0 + 21.25 draft = 1721.25 MiB (total 3421.25 MiB). 200K needle 3/3 PASS (10%/50%/90%, ~204,356 tok, pp 583.23-585.12, dec 35.82-52.63 tok/s). Parity 5/5 exact vs 131K q8_0; 2/5 exact vs 131K f16 (json, long_100k). A/B median vs 131K f16: short prose 45.81 vs 51.69 (-11.38%), short code 109.04 vs 108.97 (+0.06%), deep 32K 50.07 vs 47.52 (+5.37%) / pp 894.95 vs 1002.22 (-10.7%). Hermes threshold 0.50 (below 512K unpatched Hermes floors at 0.75 = ~196,608 tokens)."
+notes = "LIVE replacing section [Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M]. No tiered KV (qwen4exp unvalidated, head_count_kv=2). Saturated 251,601-tok prompt: prefill 535.01 tok/s, decode 33.6 tok/s, needle PASS, graph_reallocs=0, DRM free [1946.7, 1824.5] MiB (before [2035.9, 1975.4] MiB), vram_preflight --strict qual [2091.5, 2220.6] MiB (live boot startup-free [16179.0, 16224.0], peak [14129.52, 14022.38], free [2049.5, 2201.6] MiB). Measured KV buffers: SYCL0 1360.0 + 340.0 = 1700.0 MiB, SYCL1 1360.0 + 340.0 + 21.25 draft = 1721.25 MiB (total 3421.25 MiB). 200K needle 3/3 PASS (10%/50%/90%, ~204,356 tok, pp 583.23-585.12, dec 35.82-52.63 tok/s). Parity 5/5 exact vs 131K q8_0; 2/5 exact vs 131K f16 (json, long_100k). A/B median vs 131K f16: short prose 45.81 vs 51.69 (-11.38%), short code 109.04 vs 108.97 (+0.06%), deep 32K 50.07 vs 47.52 (+5.37%) / pp 894.95 vs 1002.22 (-10.7%). Hermes threshold 0.50 (below 512K unpatched Hermes floors at 0.75 = ~196,608 tokens)."
 
 [[models]]
 id = "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS"

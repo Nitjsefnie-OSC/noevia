@@ -24,6 +24,7 @@ pub struct VramVerdict {
     pub projected_peak_vram_mib: Vec<f64>,
     pub free_vram_mib: Vec<f64>,
     pub min_free_vram_mib: Option<f64>,
+    pub min_free_source: Option<String>,
     pub required_headroom_mib: f64,
     pub reason: Option<String>,
 }
@@ -42,6 +43,26 @@ pub fn kv_bytes_per_elem(kv_type: &str) -> Option<f64> {
 
 fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
+}
+
+fn round2_ceil(x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    ((x * 100.0) - 1e-9).ceil() / 100.0
+}
+
+fn parse_sycl_device_index(dev: &str) -> Option<usize> {
+    let trimmed = dev.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("SYCL")
+        .or_else(|| trimmed.strip_prefix("sycl"))
+    {
+        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+            return rest.parse::<usize>().ok();
+        }
+    }
+    None
 }
 
 fn is_valid_vram_mib(v: f64) -> bool {
@@ -105,6 +126,7 @@ fn fail_verdict(
         projected_peak_vram_mib: Vec::new(),
         free_vram_mib: Vec::new(),
         min_free_vram_mib: None,
+        min_free_source: None,
         required_headroom_mib: req,
         reason: Some(reason),
     }
@@ -313,6 +335,7 @@ pub fn check_vram_headroom(
         projected_peak_vram_mib: projected_disp,
         free_vram_mib: free_disp,
         min_free_vram_mib: min_disp,
+        min_free_source: min_disp.map(|_| "startup_free_minus_peak".to_owned()),
         required_headroom_mib: req,
         reason,
     }
@@ -364,12 +387,14 @@ pub fn per_layer_kv_heads(profile: &GgufProfile) -> Vec<u32> {
     out
 }
 
-/// Estimate KV cache MiB per GPU (main + indexer + built-in MTP layer).
+/// Estimate KV cache MiB per GPU (main + indexer + built-in MTP or DFlash2 draft).
 ///
-/// Informational only: does not model external draft model KV/weights (`draft-dflash2`,
-/// external `draft-mtp`) or `mmproj` offload.
+/// Informational only: does not replace measured `[models.measured_vram]` gating numbers,
+/// and does not model model weights, compute scratch buffers, or `mmproj` offload.
 /// Honors `head_count_kv` arrays, `full_attention_interval` for hybrid architectures,
-/// `key_length` / `value_length`, `split_mode` (`layer`, `tensor`, `none`), and
+/// `key_length` / `value_length`, per-head indexer KV (`n_hk * indexer_key_length * bk`),
+/// `split_mode` (`layer`, `tensor`, `none`) using llama.cpp's `(total_layers + 1)` layer
+/// split boundary, `draft-dflash2` external draft KV (no built-in MTP layer), and
 /// `tiered_kv.hot_cells` only when validated.
 pub fn estimate_kv_mib_per_gpu(
     profile: &GgufProfile,
@@ -411,6 +436,11 @@ pub fn estimate_kv_mib_per_gpu(
     let total_layers = kv_heads.len();
     let mtp_layers = usize::try_from(profile.nextn_predict_layers.unwrap_or(0)).unwrap_or(0);
     let trunk_layers = total_layers.saturating_sub(mtp_layers);
+    let is_dflash2 = preset
+        .engine
+        .spec_type
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("draft-dflash2"));
 
     let tiered_ok = preset.engine.tiered_kv.is_some()
         && is_tiered_kv_allowed(caps, &profile.arch, &profile.head_count_kv);
@@ -445,13 +475,17 @@ pub fn estimate_kv_mib_per_gpu(
         }
         v
     };
+    // Match llama.cpp layer-split assignment over `total_layers + 1` (trunk + nextn + output):
+    // e.g. 42 layers at 46/54 -> end=ceil(19.32)=20 (0..=19 on GPU 0 -> Qwen4 5/5, NemoChonk 4/5);
+    // 42 layers at 45/55 -> end=ceil(18.90)=19 (0..=18 on GPU 0 -> Qwen4 4/6).
+    let split_layers = total_layers + 1;
     let layer_dev = |il: usize| -> usize {
-        if split_mode == SplitMode::None || trunk_layers == 0 {
+        if split_mode == SplitMode::None || split_layers == 0 {
             return 0;
         }
-        let frac = (il as f64) / (trunk_layers as f64);
         for (idx, bound) in cum_bounds.iter().enumerate() {
-            if frac < *bound {
+            let end_layer = ((*bound * (split_layers as f64)) - 1e-9).ceil() as usize;
+            if il < end_layer {
                 return idx;
             }
         }
@@ -466,6 +500,10 @@ pub fn estimate_kv_mib_per_gpu(
             continue;
         }
         let is_mtp = il >= trunk_layers;
+        // Under external `draft-dflash2`, llama.cpp allocates 0 built-in MTP KV layers.
+        if is_mtp && is_dflash2 {
+            continue;
+        }
         let (bk, bv) = if is_mtp {
             (bpe_kd, bpe_vd)
         } else {
@@ -478,7 +516,7 @@ pub fn estimate_kv_mib_per_gpu(
                 let mut layer_mib =
                     (eff_cells * f64::from(n_hk) * (key_dim * bk + val_dim * bv)) / mib;
                 if profile.has_indexer {
-                    layer_mib += (full_cells * idx_dim * bk) / mib;
+                    layer_mib += (full_cells * f64::from(n_hk) * idx_dim * bk) / mib;
                 }
                 if let Some(slot) = kv_mib.get_mut(d) {
                     *slot += layer_mib * w;
@@ -497,12 +535,39 @@ pub fn estimate_kv_mib_per_gpu(
         let full_cells = kv_cells as f64;
         let mut layer_mib = (eff_cells * f64::from(n_hk) * (key_dim * bk + val_dim * bv)) / mib;
         if profile.has_indexer {
-            layer_mib += (full_cells * idx_dim * bk) / mib;
+            layer_mib += (full_cells * f64::from(n_hk) * idx_dim * bk) / mib;
         }
         if let Some(slot) = kv_mib.get_mut(d) {
             *slot += layer_mib;
         }
     }
 
-    Some(kv_mib.into_iter().map(round1).collect())
+    if is_dflash2 {
+        // Observed external DFlash2 draft model KV allocation across live Qwen4 boot logs:
+        // 5 layers, head_count_kv=2, key/value dim=128, 2176 cells/seq (4352 cells at parallel=2),
+        // floor at f16 bytes/elem (2.0) so it is never optimistic even if draft cache is quantized.
+        let draft_dev = preset
+            .engine
+            .spec_draft_device
+            .as_deref()
+            .and_then(parse_sycl_device_index)
+            .filter(|&d| d < n_gpu)
+            .unwrap_or_else(|| {
+                if split_mode == SplitMode::None {
+                    0
+                } else {
+                    n_gpu.saturating_sub(1)
+                }
+            });
+        let draft_cells = (2176_u64).saturating_mul(parallel) as f64;
+        let d_bpe_k = bpe_kd.max(2.0);
+        let d_bpe_v = bpe_vd.max(2.0);
+        let draft_mib = (5.0 * draft_cells * 2.0 * (128.0 * d_bpe_k + 128.0 * d_bpe_v)) / mib;
+        if let Some(slot) = kv_mib.get_mut(draft_dev) {
+            *slot += draft_mib;
+        }
+    }
+
+    // Round UP to 2 decimals so rounding never drops the estimate below exact/measured bytes.
+    Some(kv_mib.into_iter().map(round2_ceil).collect())
 }

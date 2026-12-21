@@ -172,23 +172,27 @@ flowchart TD
    `head_count_kv` array (fails closed otherwise). Header-only structural matching cannot
    prevent a crafted file from forging all 13 metadata fields identically without a content
    digest.
-10. **Hybrid KV estimator note.** `estimate_kv_mib_per_gpu` is informational only: it honors
-    `full_attention_interval = 4` (`10` trunk + `1` MTP = `11` layers, `3,168.0 MiB` at
-    `131K f16`, `3,636.0 MiB` at `262K q8_0` with `cache_type_*_draft = f16`) and `split_mode`
-    (`layer`, `tensor`, `none`), and matches NemoChonk's exact `[816.0, 2040.0]` MiB, but does
-    not yet model external draft model KV/weights (`draft-dflash2`, external `draft-mtp`) or
-    `mmproj` offload. On Qwen4 `262K q8_0` live boot, measured KV buffers are:
-    `SYCL0`: `1360.0` MiB main + `340.0` MiB indexer = `1700.0` MiB;
-    `SYCL1`: `1360.0` MiB main + `340.0` MiB indexer + `21.25` MiB DFlash2 draft = `1721.25` MiB;
-    total **`3,421.25 MiB`**. The Rust estimator's total (**`3,636.0 MiB`**) is `+214.75 MiB`
-    more conservative (not more optimistic than the live measurement). Per-GPU allocation differs
-    because the estimator places layer 19 on GPU 1 (`19/40 >= 0.46`, giving `[1224.0, 2412.0]`
-    MiB) while `llama.cpp` splits the 10 full-attention layers 5/5 across both cards; always gate
-    decisions on `measured_vram`, not the informational estimator.
+10. **Hybrid KV estimator note (corrected in Phase 2a r2).** `estimate_kv_mib_per_gpu` is
+    **informational only** — measured figures in `[models.measured_vram]` remain the gating
+    numbers. In Phase 2a r1, the earlier claim that the estimator was "conservative +214.75 MiB"
+    was **incorrect**: the indexer term omitted `head_count_kv` (under-counting indexer KV by
+    2× on `hkv=2` models, giving −476.0 MiB on GPU 0 for 262K `q8_0` and −53.25 MiB total for
+    131K `f16`), and it modeled a phantom full-size built-in MTP layer under `draft-dflash2`.
+    In r2, `estimate_kv_mib_per_gpu` multiplies indexer KV by `head_count_kv`, skips the built-in
+    MTP layer under `draft-dflash2` while adding the observed external DFlash2 draft KV
+    (`5` layers, `hkv=2`, `key/value=128`, `2176` cells/seq = `21.25 MiB` at `parallel=2`,
+    floored at `f16` bytes/elem), splits layers over `total_layers + 1` matching `llama.cpp`,
+    and rounds UP to 2 decimals (`round2_ceil`). Exact agreement against all three live boot logs:
+    - `live_boot_262k.log` (`262K q8_0`, `46/54` → 5/5 split): `[1700.0, 1721.25]` (total `3,421.25 MiB`, Δ `0.00`).
+    - `parity_131k_f16.log` (`131K f16`, `45/55` → 4/6 split): `[1280.0, 1941.25]` (total `3,221.25 MiB`, Δ `0.00`).
+    - `parity_131k_q8.log` (`131K q8_0`, `46/54` → 5/5 split): `[850.0, 871.25]` (total `1,721.25 MiB`, Δ `0.00`).
+    - NemoChonk (`1M q8_0`, `hkv=1`, `46/54` → 4/5 split): `[816.0, 2040.0]` (unchanged).
+    - Flash-Next (`262K f16`, `hkv=2`, 12 trunk, no `nextn`, `50/50` → 6/6 split): `[3840.0, 3840.0]`.
+    Does not model model weights, compute scratch buffers, or `mmproj` offload; always gate on
+    `[models.measured_vram]`.
     **Known `vram_preflight.py` gap (follow-up `sbstndalton/noevia#4420`):**
-    `tools/auto-optimize/vram_preflight.py` still over-estimates hybrid-KV layers (does not yet
-    account for `full_attention_interval = 4`). It is intentionally **not** modified in this PR;
-    aligning it remains a separate follow-up PR.
+    `tools/auto-optimize/vram_preflight.py` lives **outside this repository** (in the separate
+    tooling repo) and is intentionally unchanged by this PR.
 11. **Hermes `< 512K` compression-floor caveat.** Unpatched Hermes applies a raise-only `0.75`
     floor to models with `context_length < 524,288` (`~196,608` tokens for `262K` models), so
     the owner's `Qwen4-35B: 0.50` (`~131,072` tokens) and `Flash-Next: 0.57` (`~149,422` tokens)
@@ -234,6 +238,20 @@ flowchart TD
 | **R2-L8** | Duplicate-case `env` keys passed `check`; `indexer_chunk_q = 0` accepted; unknown `split_mode` / mismatched `tensor_split` fell back silently; unescaped control chars in GGUF arch | Rejected duplicate-case `env` keys in `validate_registry` and `render_models_ini_section`; rejected `tiered_kv.indexer_chunk_q == Some(0)`; made `estimate_kv_mib_per_gpu` return `None` on unknown `split_mode` or mismatched `tensor_split.len()`; rejected control/format chars in GGUF `general.architecture` and escaped all `HeaderError::Display` messages via `escape_control_chars` | `r3_unicode_format_bidi_split_mode_prefix_and_case_dup_env_rejected` |
 | **R2-M1/M2** | Equivalent mutants `R2_M1` (`checked_min` NaN guard) and `R2_M2` (`is_symlink()` branch) survived in r2 | Exported `checked_min` and added a direct unit test on `NaN`/`inf` operands; tightened symlink tests to assert `"refusing symlink target"` specifically (distinguishing the `Errno::LOOP` branch from the non-regular `fstat` branch). Note: `verify_regular_stat`'s inner `FileType::Symlink` branch is unreachable defense-in-depth after `O_NOFOLLOW` open | `r3_multifile_rollback_both_phases_and_checked_min_and_cli_flags`, `apply_preserves_mode_avoids_backup_collision_refuses_symlink_and_cleans_tmp` |
 
+
+### Phase 2a r2 Review Fixes (PR #4421)
+
+| Finding | Fix | Test(s) |
+|---|---|---|
+| **H1** (`check-hermes` false OKs on 8 drifted/hostile YAML configs) | Replaced the lenient line scan in `compare_hermes_config` with a strict fail-closed YAML subset parser: rejects control/format/BOM/tabs, multi-doc markers/directives, nesting > `MAX_HERMES_YAML_DEPTH` (`32`), duplicate keys at ANY level, anchors/aliases/merge keys/tags/complex keys, flow-style/block-scalar/sequence values on checked keys, escape sequences in keys or matched values (no `.unwrap_or(val)` fallback), non-string keys and non-string `model.default`, and missing required sections/keys (`model`, `compression`, `compression.model_thresholds`, `model.default`, `model.context_length`). Evaluates Hermes' longest-match substring rule across every active preset's id and aliases (`threshold_override_mismatch`). Exit codes: `0` positively verified, `1` mismatch, `2` unparseable/unsafe input. | `r2_h1_check_hermes_rejects_all_8_repros_and_hostile_inputs`, `check_hermes_mode_flags_stale_mirror_without_writing` |
+| **M1** (hybrid `qwen4exp` KV estimator 2× under-counts indexer KV & models phantom MTP layer under `draft-dflash2`) | Multiplied indexer term by `head_count_kv`; skipped built-in MTP layer for `draft-dflash2` and added observed external DFlash2 KV (`21.25 MiB` at `parallel=2`, floored at `f16`) on `spec_draft_device`; matched `llama.cpp`'s `(total_layers + 1)` layer-split boundary (5/5 for `46/54`, 4/6 for `45/55`, 4/5 for NemoChonk `46/54`); rounded UP (`round2_ceil`). Corrected design note ("+214.75 MiB conservative" removed; estimator is informational only, `[models.measured_vram]` gates). | `r2_m1_hybrid_qwen4exp_kv_estimator_matches_all_3_live_boot_logs`, `matches_all_active_models_and_derives_settings`, `vram_unrounded_floor_boundary_and_ubatch_scaling_and_split_mode` |
+| **M2** (`saturated_free_drm_mib` skipped when `--startup-free-mib` passed; stale `min_free_vram_mib`) | Always enforces the floor across every available measurement (`startup_free_minus_peak`, `preflight_sat_free_mib`, `startup_free_drm_mib`, `saturated_free_drm_mib`) even when CLI flags are supplied; added `VramVerdict.min_free_source` and reports the true minimum across all checks (without masking non-finite values). | `r2_m2_vram_checks_never_skipped_and_report_true_minimum`, `qwen4_262k_q8_active_measured_vram_floor_and_hybrid_kv_fixture` |
+| **L1** (`log-verbosity = 4` omitted; `min-p`/`presence-penalty` `0` vs `0.0`) | Added optional `EngineConfig.log_verbosity: Option<u32>` (default absent), rendered `log-verbosity = 4` on `Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8`, and verified `min-p = 0` / `presence-penalty = 0` render identically to live `models.ini` (and tests compare numerically). | `r2_lows_log_verbosity_512k_boundary_slot_map_and_unicode_cf`, `qwen4_262k_q8_active_measured_vram_floor_and_hybrid_kv_fixture` |
+| **L2** (`HERMES_SMALL_CTX_THRESHOLD_LIMIT` was `524,288` vs Hermes `512_000`) | Updated `HERMES_SMALL_CTX_THRESHOLD_LIMIT` to `512_000` (matching `agent/context_compressor.py:1078`); warning derives solely from this constant. | `r2_lows_log_verbosity_512k_boundary_slot_map_and_unicode_cf` |
+| **L3** (`derive_nv_lane_slot_map` skipped `is_valid_section_id` on library path) | Added `is_valid_section_id(&preset.id)` and `has_control_or_bom(&preset.id)` guard inside `derive_nv_lane_slot_map` (rejects control chars, `=`, separators, Unicode). | `r2_lows_log_verbosity_512k_boundary_slot_map_and_unicode_cf` |
+| **L4** (`vram_preflight.py` path points outside repo) | Clarified in section 10 and Phase 2a status that `tools/auto-optimize/vram_preflight.py` lives outside `sbstndalton/noevia` in the separate tooling repo. | Design note update |
+| **L5** (remaining `#4420` follow-ups & unenumerated Unicode `Cf`/VS/Hangul-filler/NBSP/PUA) | Extended `is_forbidden_format_or_control` to reject NBSP (`U+00A0`), Hangul fillers (`U+115F..U+1160`, `U+3164`, `U+FFA0`), variation selectors (`U+FE00..U+FE0F`, `U+E0100..U+E01EF`), BMP/supp PUA (`U+E000..U+F8FF`, `U+F0000..U+FFFFD`, `U+100000..U+10FFFD`), and additional `Cf` format chars (`U+0600..U+0605`, `U+06DD`, `U+070F`, `U+0890..U+0891`, `U+08E2`, `U+17B4..U+17B5`, `U+110BD`, `U+110CD`, `U+13430..U+1343F`, `U+1BCA0..U+1BCA3`, `U+1D173..U+1D17A`). Remaining `#4420` items (rollback `bak_id` pinning, escaped key on `update_hermes_yaml` write path, `review-r3` Low 4 defense-in-depth notes, Phase 2b/2d/2e, and Hermes `model_threshold_tokens` patch) remain listed below. | `r2_lows_log_verbosity_512k_boundary_slot_map_and_unicode_cf` |
+
 ## What Is NOT Automated Yet
 
 - Live edits to the serving `models.ini`, Hermes `config.yaml`, or proxy `NV_LANE_SLOT_MAP`
@@ -251,9 +269,12 @@ Completed in Phase 2a (this PR):
   (startup-free + saturated 251,601-token DRM free `[1946.7, 1824.5]` MiB and
   `vram_preflight --strict` `[2091.5, 2220.6]` MiB), and `superseded` rollback entry with
   `--allow-superseded` refusal guard.
-- **(b) Hybrid `qwen4exp` KV fixture (Rust side):** verified 10 trunk + 1 MTP = 11 active layers
-  and total `3,636.0 MiB >= 3,421.25 MiB` live measured. Aligning
-  `tools/auto-optimize/vram_preflight.py` remains a separate PR under `#4420`.
+- **(b) Hybrid `qwen4exp` KV fixture (Rust side):** corrected in r2 to include `head_count_kv`
+  in indexer KV, model external `draft-dflash2` (`21.25 MiB` on `SYCL1`) instead of a phantom
+  MTP layer, and match `llama.cpp`'s `(total_layers + 1)` split boundary — exact match across
+  all three live boot logs (`[1700.0, 1721.25]` 262K `q8_0`, `[1280.0, 1941.25]` 131K `f16`,
+  `[850.0, 871.25]` 131K `q8_0`). Informational only; `[models.measured_vram]` gates VRAM.
+  `tools/auto-optimize/vram_preflight.py` lives outside this repository (separate tooling repo).
 - **(c) Render-only `NV_LANE_SLOT_MAP` derivation:** emitted from `slot_pin` for multi-slot
   presets (default-OFF).
 - **Hermes threshold warning & stale-mirror check mode:** `hermes_threshold_honoured: false`
@@ -262,11 +283,15 @@ Completed in Phase 2a (this PR):
 
 Remaining Phase 2 steps:
 
-1. Align `tools/auto-optimize/vram_preflight.py` hybrid-KV estimate with
-   `full_attention_interval = 4` (separate follow-up PR under `#4420`).
+1. Align `tools/auto-optimize/vram_preflight.py` (in the separate tooling repo, outside
+   `sbstndalton/noevia`) hybrid-KV estimate with `full_attention_interval = 4` and per-head
+   indexer KV (`#4420`).
 2. Add the per-model `model_threshold_tokens` patch in Hermes so `< 512K` thresholds (`0.50`
    Qwen4, `0.57` Flash-Next) are honoured instead of raised to `0.75`.
 3. Wire `model-presets inspect --json` (read-only first) into model-switch preflight and
    autotune calibration (`rs/bins/noevia-model-manager` / `deploy/tools/models-ini-apply.py`),
    keeping live apply and restart behind the existing gated release flow.
 4. Expose `/brain` front end and wire `NV_LANE_SLOT_MAP` once lane identifiers are finalized.
+5. Remaining `#4420` items from `review-r3`: rollback `bak_id` pinning, escaped double-quoted
+   YAML key handling on the `update_hermes_yaml` write path, and `review-r3` Low 4
+   defense-in-depth notes.

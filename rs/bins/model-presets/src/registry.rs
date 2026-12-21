@@ -169,6 +169,7 @@ pub struct EngineConfig {
     pub parallel: u32,
     pub kv_unified: bool,
     pub cache_ram: Option<u32>,
+    pub log_verbosity: Option<u32>,
     pub no_warmup: Option<bool>,
     pub cpu_moe: Option<bool>,
     pub moe_cache_mib: Option<u32>,
@@ -250,16 +251,36 @@ pub fn is_forbidden_format_or_control(c: char) -> bool {
         || ('\u{007f}'..='\u{009f}').contains(&c)
         || matches!(
             c,
-            '\u{00ad}'                 // soft hyphen
+            '\u{00a0}'                 // NBSP
+                | '\u{00ad}'           // soft hyphen
                 | '\u{034f}'           // combining grapheme joiner
-                | '\u{061c}'           // Arabic letter mark (bidi)
-                | '\u{180e}'           // Mongolian vowel separator
-                | '\u{200b}'..='\u{200f}' // zero-width + LRM/RLM
+                | '\u{0600}'..='\u{0605}' // Arabic number format signs (Cf)
+                | '\u{061c}'           // Arabic letter mark (bidi, Cf)
+                | '\u{06dd}'           // Arabic end of ayah (Cf)
+                | '\u{070f}'           // Syriac abbreviation mark (Cf)
+                | '\u{0890}'..='\u{0891}' // Arabic pound/piastre signs (Cf)
+                | '\u{08e2}'           // Arabic disputed end of ayah (Cf)
+                | '\u{115f}'..='\u{1160}' // Hangul choseong/jungseong fillers
+                | '\u{17b4}'..='\u{17b5}' // Khmer vowel inherent aq/aa (Cf)
+                | '\u{180e}'           // Mongolian vowel separator (Cf)
+                | '\u{200b}'..='\u{200f}' // zero-width + LRM/RLM (Cf)
                 | '\u{2028}'..='\u{202e}' // Zl, Zp, bidi embeddings/overrides
-                | '\u{2060}'..='\u{206f}' // word joiner, invisible ops, bidi isolates, deprecated format
-                | '\u{feff}'           // BOM / ZWNBSP
-                | '\u{fff9}'..='\u{fffb}' // interlinear annotation controls
-                | '\u{e0000}'..='\u{e007f}' // Unicode tag characters
+                | '\u{2060}'..='\u{206f}' // word joiner, invisible ops, bidi isolates, deprecated format (Cf)
+                | '\u{3164}'           // Hangul filler
+                | '\u{e000}'..='\u{f8ff}' // Private Use Area (BMP)
+                | '\u{fe00}'..='\u{fe0f}' // variation selectors
+                | '\u{feff}'           // BOM / ZWNBSP (Cf)
+                | '\u{ffa0}'           // halfwidth Hangul filler
+                | '\u{fff9}'..='\u{fffb}' // interlinear annotation controls (Cf)
+                | '\u{110bd}'          // Kaithi number sign (Cf)
+                | '\u{110cd}'          // Kaithi number sign above (Cf)
+                | '\u{13430}'..='\u{1343f}' // Egyptian hieroglyph format controls (Cf)
+                | '\u{1bca0}'..='\u{1bca3}' // shorthand format controls (Cf)
+                | '\u{1d173}'..='\u{1d17a}' // musical format controls (Cf)
+                | '\u{e0000}'..='\u{e007f}' // Unicode tag characters (Cf)
+                | '\u{e0100}'..='\u{e01ef}' // variation selectors supplement
+                | '\u{f0000}'..='\u{ffffd}' // Supplementary PUA-A
+                | '\u{100000}'..='\u{10fffd}' // Supplementary PUA-B
         )
 }
 

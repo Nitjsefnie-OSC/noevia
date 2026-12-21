@@ -295,7 +295,7 @@ fn run_check_hermes(args: &[String]) -> ExitCode {
     if report.ok {
         ExitCode::SUCCESS
     } else {
-        ExitCode::from(2)
+        ExitCode::from(1)
     }
 }
 
@@ -609,11 +609,71 @@ fn run_inspect(args: &[String]) -> ExitCode {
         .measured_vram
         .as_ref()
         .and_then(|mv| mv.saturated_free_drm_mib.clone());
-    // When using registry measured_vram (no CLI override), also enforce the floor on
-    // saturated_free_drm_mib if recorded.
-    if verdict.ok && peak_override.is_none() && startup_free.is_none() {
-        if let Some(drm_free) = &sat_drm {
-            if let Some(min_drm) = drm_free.iter().copied().reduce(|a, b| {
+    // Always enforce the floor across EVERY available registry measurement (strict saturated,
+    // DRM cold, DRM saturated) even when CLI flags (--startup-free-mib / --peak-vram-mib)
+    // are supplied, and report the true overall minimum and which check produced it.
+    if let Some(mv) = &preset.measured_vram {
+        let mut effective_min: Option<(f64, String)> = verdict
+            .min_free_vram_mib
+            .filter(|v| v.is_finite())
+            .map(|v| {
+                (
+                    v,
+                    verdict
+                        .min_free_source
+                        .clone()
+                        .unwrap_or_else(|| "startup_free_minus_peak".to_owned()),
+                )
+            });
+        // Use unrounded minimum from startup_free_minus_peak when available for exact comparison.
+        if let (Some(sf_vals), Some(pk_vals)) = (sf_ref, (!peaks.is_empty()).then_some(peaks)) {
+            if sf_vals.len() == pk_vals.len() && sf_vals.len() == ceiling.len() {
+                let mut raw_min = f64::INFINITY;
+                let mut all_finite = true;
+                for ((&s, &p), &c) in sf_vals.iter().zip(pk_vals.iter()).zip(ceiling.iter()) {
+                    let lim = if s <= c { s } else { c };
+                    let free = lim - p;
+                    if !free.is_finite() {
+                        all_finite = false;
+                        break;
+                    }
+                    if free < raw_min {
+                        raw_min = free;
+                    }
+                }
+                if all_finite && raw_min.is_finite() {
+                    effective_min = Some((raw_min, "startup_free_minus_peak".to_owned()));
+                }
+            }
+        }
+        let mut saw_invalid_extra = false;
+        let extra_checks: [(&str, Option<&[f64]>); 3] = [
+            (
+                "preflight_sat_free_mib",
+                mv.preflight_sat_free_mib.as_deref(),
+            ),
+            ("startup_free_drm_mib", mv.startup_free_drm_mib.as_deref()),
+            (
+                "saturated_free_drm_mib",
+                mv.saturated_free_drm_mib.as_deref(),
+            ),
+        ];
+        for (name, maybe_vals) in extra_checks {
+            let Some(vals) = maybe_vals else {
+                continue;
+            };
+            if vals.is_empty() || vals.len() != ceiling.len() {
+                verdict.ok = false;
+                if verdict.reason.is_none() {
+                    verdict.reason = Some(format!(
+                        "VRAM_HEADROOM_VIOLATION: measured {name} length {} does not match ceiling length {}",
+                        vals.len(),
+                        ceiling.len()
+                    ));
+                }
+                continue;
+            }
+            let min_val = vals.iter().copied().reduce(|a, b| {
                 if a.is_finite() && b.is_finite() {
                     if a <= b {
                         a
@@ -623,13 +683,56 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 } else {
                     f64::NAN
                 }
-            }) {
-                if !min_drm.is_finite() || min_drm < floor {
-                    verdict.ok = false;
+            });
+            let Some(mv_min) = min_val else {
+                continue;
+            };
+            if !mv_min.is_finite() || mv_min < 0.0 {
+                saw_invalid_extra = true;
+                verdict.ok = false;
+                verdict.min_free_vram_mib = None;
+                verdict.min_free_source = Some(name.to_owned());
+                verdict.reason = Some(format!(
+                    "VRAM_HEADROOM_VIOLATION: measured {name} contains invalid value (min={mv_min})"
+                ));
+                continue;
+            }
+            let replace_min = match effective_min {
+                Some((cur, _)) => mv_min < cur,
+                None => true,
+            };
+            if replace_min {
+                effective_min = Some((mv_min, name.to_owned()));
+            }
+            // Hard safety floor (max(registry default, 1536 MiB)) is ALWAYS enforced on every
+            // recorded registry measurement even when CLI --startup-free-mib/--peak-vram-mib are
+            // passed. A caller-raised --min-headroom-mib applies to registry DRM/preflight fields
+            // when evaluating the registry run itself (no --peak-vram-mib override).
+            let hard_floor = reg.defaults.vram_floor_mib.max(MIN_VRAM_HEADROOM_MIB);
+            let extra_floor = if peak_override.is_some() {
+                hard_floor
+            } else {
+                floor
+            };
+            if mv_min < extra_floor {
+                let should_override_reason = verdict.reason.is_none()
+                    || effective_min
+                        .as_ref()
+                        .is_some_and(|(cur, src)| src == name && (mv_min - cur).abs() == 0.0);
+                verdict.ok = false;
+                if should_override_reason {
                     verdict.reason = Some(format!(
-                        "VRAM_HEADROOM_VIOLATION: measured saturated_free_drm_mib min {min_drm:.2} MiB < {floor:.2} MiB ({:.2} GiB)",
-                        floor / 1024.0
+                        "VRAM_HEADROOM_VIOLATION: measured {name} min {mv_min:.2} MiB < {extra_floor:.2} MiB ({:.2} GiB)",
+                        extra_floor / 1024.0
                     ));
+                }
+            }
+        }
+        if !saw_invalid_extra {
+            if let Some((min_v, src)) = effective_min {
+                if verdict.min_free_vram_mib.is_some() || !verdict.ok {
+                    verdict.min_free_vram_mib = Some((min_v * 10.0).round() / 10.0);
+                    verdict.min_free_source = Some(src);
                 }
             }
         }
@@ -809,8 +912,12 @@ fn emit_report(report: &InspectReport, emit_json: bool, diff: Option<&str>, code
         if let Some(v) = &report.vram_verdict {
             let _ = writeln!(
                 out,
-                "VRAM: PASS basis={} free_mib={:?} (min={:?} >= {:.1} MiB)",
-                v.vram_basis, v.free_vram_mib, v.min_free_vram_mib, v.required_headroom_mib
+                "VRAM: PASS basis={} free_mib={:?} (min={:?} [{}] >= {:.1} MiB)",
+                v.vram_basis,
+                v.free_vram_mib,
+                v.min_free_vram_mib,
+                v.min_free_source.as_deref().unwrap_or("unknown"),
+                v.required_headroom_mib
             );
         }
         if let Some(drm) = &report.saturated_free_drm_mib {

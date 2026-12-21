@@ -12,7 +12,7 @@ use model_presets_cli::render::{
     compare_hermes_config, derive_hermes_values, derive_nv_lane_slot_map, format_ini_env_value,
     read_regular_file_utf8, render_models_ini_section, update_hermes_yaml, update_models_ini,
     validate_hermes_yaml, validate_models_ini, ApplyItem, FileIdentity, HermesValues,
-    ReadTargetError,
+    ReadTargetError, HERMES_SMALL_CTX_THRESHOLD_LIMIT,
 };
 use model_presets_cli::vram::{
     check_vram_headroom, checked_min, estimate_kv_mib_per_gpu, per_layer_kv_heads,
@@ -447,8 +447,10 @@ fn matches_all_active_models_and_derives_settings() -> Result<(), Box<dyn std::e
     let q4_262_kv = estimate_kv_mib_per_gpu(&q4_prof, q4_262, &reg.capabilities, 2)
         .ok_or("expected Qwen4 262k KV estimate")?;
     let total_q4_262_kv: f64 = q4_262_kv.iter().sum();
-    // 10 * 306.0 (q8_0) + 1 * 576.0 (f16 MTP) = 3636.0 MiB (>= 3421.25 MiB live measured)
-    assert!((total_q4_262_kv - 3636.0).abs() < 0.2);
+    // Live boot 262K q8_0: 5/5 full-attn split (272.0 main + 68.0 indexer = 340.0/layer)
+    // + 21.25 MiB DFlash2 on SYCL1 -> [1700.0, 1721.25] = 3421.25 MiB exact.
+    assert_eq!(q4_262_kv, vec![1700.0, 1721.25]);
+    assert!((total_q4_262_kv - 3421.25).abs() < 0.01);
     assert!(total_q4_262_kv >= 3421.25);
 
     // Superseded 131K f16 entry is still accessible for rollback via explicit opt-in.
@@ -476,8 +478,10 @@ fn matches_all_active_models_and_derives_settings() -> Result<(), Box<dyn std::e
     let q4_kv = estimate_kv_mib_per_gpu(&q4_prof, q4, &reg.capabilities, 2)
         .ok_or("expected Qwen4 KV estimate")?;
     let total_q4_kv: f64 = q4_kv.iter().sum();
-    // 11 * (131072 * 2 * 256 * 4 + 131072 * 128 * 2) / 1024^2 = 11 * 288.0 = 3168.0 MiB
-    assert!((total_q4_kv - 3168.0).abs() < 0.2);
+    // Parity 131K f16 (45/55 -> 4/6 split): 256.0 main + 64.0 indexer = 320.0/layer
+    // + 21.25 MiB DFlash2 on SYCL1 -> [1280.0, 1941.25] = 3221.25 MiB exact.
+    assert_eq!(q4_kv, vec![1280.0, 1941.25]);
+    assert!((total_q4_kv - 3221.25).abs() < 0.01);
 
     // Flash-Next threshold per owner
     let fn_bytes = build_synth_gguf(&flash_next_spec());
@@ -1471,16 +1475,15 @@ fn vram_unrounded_floor_boundary_and_ubatch_scaling_and_split_mode(
     q4_none.engine.split_mode = "none".into();
     let kv_none =
         estimate_kv_mib_per_gpu(&q4_prof, &q4_none, &reg.capabilities, 2).ok_or("expected kv")?;
-    assert_eq!(kv_none.get(1).copied(), Some(0.0));
-    assert!((kv_none.first().copied().unwrap_or(0.0) - 3168.0).abs() < 0.2);
+    // 10 * 320.0 = 3200.0 on GPU 0; DFlash2 21.25 stays on explicit spec_draft_device=SYCL1.
+    assert_eq!(kv_none, vec![3200.0, 21.25]);
 
     let mut q4_tensor = q4_none.clone();
     q4_tensor.engine.split_mode = "tensor".into();
     q4_tensor.engine.tensor_split = Some(vec![50, 50]);
     let kv_tensor =
         estimate_kv_mib_per_gpu(&q4_prof, &q4_tensor, &reg.capabilities, 2).ok_or("expected kv")?;
-    assert!((kv_tensor.first().copied().unwrap_or(0.0) - 1584.0).abs() < 0.2);
-    assert!((kv_tensor.get(1).copied().unwrap_or(0.0) - 1584.0).abs() < 0.2);
+    assert_eq!(kv_tensor, vec![1600.0, 1621.25]);
 
     Ok(())
 }
@@ -2530,9 +2533,20 @@ fn qwen4_262k_q8_active_measured_vram_floor_and_hybrid_kv_fixture(
         .ok_or("missing estimated_kv_mib")?;
     let est_total: f64 = est_kv.iter().filter_map(|v| v.as_f64()).sum();
     assert!(
-        (est_total - 3636.0).abs() < 0.2 && est_total >= 3421.25,
-        "expected conservative hybrid qwen4exp total ~3636.0 >= 3421.25, got {est_total}"
+        (est_total - 3421.25).abs() < 0.01 && est_total >= 3421.25,
+        "expected exact hybrid qwen4exp total 3421.25 >= 3421.25, got {est_total}"
     );
+    assert_eq!(
+        j.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::json!(1824.5))
+    );
+    assert_eq!(
+        j.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::json!("saturated_free_drm_mib"))
+    );
+    assert!(txt.contains("log-verbosity = 4"));
+    assert!(txt.contains("min-p = 0\n"));
+    assert!(txt.contains("presence-penalty = 0\n"));
 
     // Hybrid layer fixture directly: full_attention_interval=4 -> 10 trunk + 1 MTP = 11 layers.
     let q4_prof = read_gguf_profile_stream(Cursor::new(q4_bytes)).map_err(|e| e.to_string())?;
@@ -2758,7 +2772,7 @@ compression:
             "--json",
         ])
         .output()?;
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
     let j: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(j.get("ok").and_then(|v| v.as_bool()), Some(false));
     let mismatches = j
@@ -2843,6 +2857,579 @@ compression:
         .mismatches
         .iter()
         .any(|m| m.kind == "context_length_mismatch"));
+
+    Ok(())
+}
+
+#[test]
+fn r2_h1_check_hermes_rejects_all_8_repros_and_hostile_inputs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("h1-check-hermes")?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let reg = load_registry(&reg_path).map_err(|e| e.to_string())?;
+
+    let valid_base = "\
+model:
+  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8
+  context_length: 262144
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(valid_base, &reg, None, false)?.ok);
+
+    // Unrelated sections with empty flow seq and plain list items still pass.
+    let valid_with_unrelated =
+        format!("{valid_base}disabled_toolsets: []\ntags:\n  - alpha\n  - beta\n");
+    assert!(compare_hermes_config(&valid_with_unrelated, &reg, None, false)?.ok);
+
+    // Repro 1: escaped model.default matching superseded preset -> Err (rc=2).
+    let repro1 = "\
+model:
+  default: \"Qwen\\u0034-35B-A3B-Unbound-v1.4-Q4_K_M\"
+  context_length: 262144
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(repro1, &reg, None, false).is_err());
+
+    // Repro 2: escaped model.default with wrong ctx (NemoChonk's 1048576) -> Err (rc=2).
+    let repro2 = "\
+model:
+  default: \"Qwen\\u0034-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\"
+  context_length: 1048576
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(repro2, &reg, None, false).is_err());
+
+    // Repro 3: extra longest-match override -> ok=false (threshold_override_mismatch, CLI rc=1).
+    let repro3 = "\
+model:
+  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8
+  context_length: 262144
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Qwen4-35B-A3B-Unbound: 0.90
+    Flash-Next: 0.57
+";
+    let rep3 = compare_hermes_config(repro3, &reg, None, false)?;
+    assert!(!rep3.ok);
+    assert!(rep3
+        .mismatches
+        .iter()
+        .any(|m| m.kind == "threshold_override_mismatch"
+            && m.field == "compression.model_thresholds.Qwen4-35B-A3B-Unbound"));
+    let repro3_path = dir.path().join("repro3.yaml");
+    std::fs::write(&repro3_path, repro3)?;
+    let r3_out = Command::new(bin)
+        .args([
+            "check-hermes",
+            "--registry",
+            path_str(&reg_path)?,
+            "--hermes-config",
+            path_str(&repro3_path)?,
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(r3_out.status.code(), Some(1));
+
+    // Shadowing override even with matching numeric value is still flagged.
+    let repro3_same = repro3.replace("Qwen4-35B-A3B-Unbound: 0.90", "Qwen4-35B-A3B-Unbound: 0.50");
+    assert!(!compare_hermes_config(&repro3_same, &reg, None, false)?.ok);
+
+    // Repro 4: duplicate empty model_thresholds -> Err (rc=2).
+    let repro4 = "\
+model:
+  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8
+  context_length: 262144
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+  model_thresholds:
+";
+    assert!(compare_hermes_config(repro4, &reg, None, false).is_err());
+
+    // Repro 5: split duplicate model_thresholds -> Err (rc=2).
+    let repro5 = "\
+model:
+  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8
+  context_length: 262144
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+  model_thresholds:
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(repro5, &reg, None, false).is_err());
+
+    // Repro 6: flow-style model mapping -> Err (rc=2).
+    let repro6 = "\
+model: { default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8, context_length: 131072 }
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(repro6, &reg, None, false).is_err());
+
+    // Repro 7: missing model section -> Err (rc=2).
+    let repro7 = "\
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(repro7, &reg, None, false).is_err());
+
+    // Repro 8: block-scalar model.default -> Err (rc=2).
+    let repro8 = "\
+model:
+  default: |
+    Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M
+  context_length: 262144
+compression:
+  model_thresholds:
+    NemoChonk: 0.38
+    Qwen4-35B: 0.50
+    Flash-Next: 0.57
+";
+    assert!(compare_hermes_config(repro8, &reg, None, false).is_err());
+
+    // Additional strict parser cases (all MUST return Err / CLI rc=2).
+    let mut deep = String::new();
+    for level in 0..40 {
+        deep.push_str(&"  ".repeat(level));
+        deep.push_str(&format!("k{level}:\n"));
+    }
+    deep.push_str(&"  ".repeat(40));
+    deep.push_str("leaf: 1\n");
+    let deep_yaml = format!("{valid_base}{deep}");
+
+    let hostile_cases: [(&str, &str); 15] = [
+        ("missing_compression", "model:\n  default: x\n  context_length: 262144\n"),
+        ("missing_mt", "model:\n  default: x\n  context_length: 262144\ncompression:\n  enabled: true\n"),
+        ("missing_default", "model:\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("missing_ctx", "model:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("dup_unrelated_nested", "extra:\n  nested:\n    a: 1\n    a: 2\nmodel:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("anchor_alias", "base: &b\n  x: 1\nmodel:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\n  <<: *b\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("merge_key", "model:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    <<: foo\n"),
+        ("flow_mt", "model:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds: {}\n"),
+        ("multi_doc", "---\nmodel:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("non_string_key_bool", "model:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    true: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("non_string_key_int", "model:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    123: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("quoted_thr_float", "model:\n  default: Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: \"0.38\"\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("non_string_default", "model:\n  default: 12345\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("single_quoted_default_escape", "model:\n  default: '''Qwen4-35B''''''-v1'''\n  context_length: 262144\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n    Qwen4-35B: 0.50\n    Flash-Next: 0.57\n"),
+        ("deep_nesting", deep_yaml.as_str()),
+    ];
+    for (label, doc) in hostile_cases {
+        assert!(
+            compare_hermes_config(doc, &reg, None, false).is_err(),
+            "expected Err for hostile YAML case '{label}'"
+        );
+    }
+
+    // Verify CLI returns rc=2 for unparseable repro1.
+    let repro1_path = dir.path().join("repro1.yaml");
+    std::fs::write(&repro1_path, repro1)?;
+    let r1_out = Command::new(bin)
+        .args([
+            "check-hermes",
+            "--registry",
+            path_str(&reg_path)?,
+            "--hermes-config",
+            path_str(&repro1_path)?,
+        ])
+        .output()?;
+    assert_eq!(r1_out.status.code(), Some(2));
+
+    // Symlink, >16 MiB file, and FIFO (Unix) all refused quickly with rc=2.
+    let target = dir.path().join("real.yaml");
+    std::fs::write(&target, valid_base)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link = dir.path().join("link.yaml");
+        symlink(&target, &link)?;
+        let l_out = Command::new(bin)
+            .args([
+                "check-hermes",
+                "--registry",
+                path_str(&reg_path)?,
+                "--hermes-config",
+                path_str(&link)?,
+            ])
+            .output()?;
+        assert_eq!(l_out.status.code(), Some(2));
+
+        let fifo = dir.path().join("pipe.yaml");
+        let mk = Command::new("mkfifo").arg(&fifo).status()?;
+        assert!(mk.success());
+        let mut child = Command::new(bin)
+            .args([
+                "check-hermes",
+                "--registry",
+                path_str(&reg_path)?,
+                "--hermes-config",
+                path_str(&fifo)?,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let status = loop {
+            if let Some(st) = child.try_wait()? {
+                break st;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("check-hermes hung on FIFO".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(2));
+    }
+
+    let huge = dir.path().join("huge.yaml");
+    let f = std::fs::File::create(&huge)?;
+    f.set_len(16 * 1024 * 1024 + 16)?;
+    let h_out = Command::new(bin)
+        .args([
+            "check-hermes",
+            "--registry",
+            path_str(&reg_path)?,
+            "--hermes-config",
+            path_str(&huge)?,
+        ])
+        .output()?;
+    assert_eq!(h_out.status.code(), Some(2));
+
+    Ok(())
+}
+
+#[test]
+fn r2_m1_hybrid_qwen4exp_kv_estimator_matches_all_3_live_boot_logs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let reg = load_registry(&repo_registry_path()).map_err(|e| e.to_string())?;
+    let q4_prof = read_gguf_profile_stream(Cursor::new(build_synth_gguf(&qwen4_35b_spec())))
+        .map_err(|e| e.to_string())?;
+    let q4_262 = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8")
+        .ok_or("missing qwen4 262k")?;
+    let q4_131 = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M")
+        .ok_or("missing qwen4 131k")?;
+
+    let assert_matches_and_not_below = |label: &str, est: &[f64], measured: &[f64]| {
+        assert_eq!(est.len(), measured.len(), "{label}: len mismatch");
+        for (i, (&e, &m)) in est.iter().zip(measured.iter()).enumerate() {
+            assert!(
+                (e - m).abs() <= 1.0,
+                "{label} GPU{i}: est={e} vs measured={m} exceeds 1 MiB"
+            );
+            assert!(
+                e >= m,
+                "{label} GPU{i}: est={e} MUST NOT be below measured={m}"
+            );
+        }
+        let et: f64 = est.iter().sum();
+        let mt: f64 = measured.iter().sum();
+        assert!(et >= mt, "{label} total: est={et} < measured={mt}");
+    };
+
+    // 1. live_boot_262k.log: 262144 q8_0, tensor_split=46,54 (5/5), DFlash2 21.25 on SYCL1.
+    let est_262_q8 = estimate_kv_mib_per_gpu(&q4_prof, q4_262, &reg.capabilities, 2)
+        .ok_or("missing 262k q8 est")?;
+    assert_matches_and_not_below("live_boot_262k_q8", &est_262_q8, &[1700.0, 1721.25]);
+
+    // 2. parity_131k_f16.log: 131072 f16, tensor_split=45,55 (4/6), DFlash2 21.25 on SYCL1.
+    let est_131_f16 = estimate_kv_mib_per_gpu(&q4_prof, q4_131, &reg.capabilities, 2)
+        .ok_or("missing 131k f16 est")?;
+    assert_matches_and_not_below("parity_131k_f16", &est_131_f16, &[1280.0, 1941.25]);
+
+    // 3. parity_131k_q8.log: 131072 q8_0, tensor_split=46,54 (5/5), DFlash2 21.25 on SYCL1.
+    let mut q4_131_q8 = q4_262.clone();
+    q4_131_q8.engine.ctx_size = 131_072;
+    let est_131_q8 = estimate_kv_mib_per_gpu(&q4_prof, &q4_131_q8, &reg.capabilities, 2)
+        .ok_or("missing 131k q8 est")?;
+    assert_matches_and_not_below("parity_131k_q8", &est_131_q8, &[850.0, 871.25]);
+
+    // Hypothetical draft=q8_0 under DFlash2 still floors draft KV at f16 (21.25 MiB).
+    let mut q4_262_dq8 = q4_262.clone();
+    q4_262_dq8.engine.cache_type_k_draft = Some("q8_0".into());
+    q4_262_dq8.engine.cache_type_v_draft = Some("q8_0".into());
+    let est_dq8 = estimate_kv_mib_per_gpu(&q4_prof, &q4_262_dq8, &reg.capabilities, 2)
+        .ok_or("missing draft q8 est")?;
+    assert_matches_and_not_below("hyp_262k_q8_draft_q8", &est_dq8, &[1700.0, 1721.25]);
+
+    // Flash-Next 262K f16 (hkv=2, 12 trunk, no nextn) includes per-head indexer KV.
+    let fn_prof = read_gguf_profile_stream(Cursor::new(build_synth_gguf(&flash_next_spec())))
+        .map_err(|e| e.to_string())?;
+    let fn_preset = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS")
+        .ok_or("missing flash-next")?;
+    let fn_kv = estimate_kv_mib_per_gpu(&fn_prof, fn_preset, &reg.capabilities, 2)
+        .ok_or("missing flash-next est")?;
+    assert_eq!(fn_kv, vec![3840.0, 3840.0]);
+
+    Ok(())
+}
+
+#[test]
+fn r2_m2_vram_checks_never_skipped_and_report_true_minimum(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("m2-vram-min")?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let raw_reg = std::fs::read_to_string(&reg_path)?;
+    let gguf = dir
+        .path()
+        .join("Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf");
+    std::fs::write(&gguf, build_synth_gguf(&qwen4_35b_spec()))?;
+
+    let run = |reg_text: &str,
+               name: &str,
+               extra: &[&str]|
+     -> Result<(Option<i32>, serde_json::Value), Box<dyn std::error::Error>> {
+        let p = dir.path().join(name);
+        std::fs::write(&p, reg_text)?;
+        let mut args = vec![
+            "inspect",
+            "--registry",
+            path_str(&p)?,
+            "--gguf",
+            path_str(&gguf)?,
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        let out = Command::new(bin).args(&args).output()?;
+        let j: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        Ok((out.status.code(), j))
+    };
+
+    // Repro 1: --startup-free-mib alone MUST NOT skip saturated_free_drm_mib check.
+    let reg_1200 = raw_reg.replace(
+        "saturated_free_drm_mib = [1946.7, 1824.5]",
+        "saturated_free_drm_mib = [1200.0, 1200.0]",
+    );
+    let (rc1, j1) = run(&reg_1200, "r1.toml", &["--startup-free-mib", "16179,16224"])?;
+    assert_eq!(rc1, Some(2));
+    assert_eq!(
+        j1.get("status").and_then(|v| v.as_str()),
+        Some("vram_refused")
+    );
+    assert_eq!(
+        j1.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::json!(1200.0))
+    );
+    assert_eq!(
+        j1.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::json!("saturated_free_drm_mib"))
+    );
+
+    // Repro 2: DRM failure updates min_free_vram_mib (1535.0, not stale 2049.5).
+    let reg_1535 = raw_reg.replace(
+        "saturated_free_drm_mib = [1946.7, 1824.5]",
+        "saturated_free_drm_mib = [1535.0, 1824.5]",
+    );
+    let (rc2, j2) = run(&reg_1535, "r2.toml", &[])?;
+    assert_eq!(rc2, Some(2));
+    assert_eq!(
+        j2.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::json!(1535.0))
+    );
+    assert_eq!(
+        j2.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::json!("saturated_free_drm_mib"))
+    );
+
+    // Repro 3: both --startup-free-mib and --peak-vram-mib STILL enforce registry DRM checks.
+    let (rc3, j3) = run(
+        &reg_1200,
+        "r3.toml",
+        &[
+            "--startup-free-mib",
+            "16179,16224",
+            "--peak-vram-mib",
+            "14129.52,14022.38",
+        ],
+    )?;
+    assert_eq!(rc3, Some(2));
+    assert_eq!(
+        j3.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::json!(1200.0))
+    );
+    assert_eq!(
+        j3.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::json!("saturated_free_drm_mib"))
+    );
+
+    // Repro 4: failing DRM cold (startup_free_drm_mib) is enforced and reported.
+    let reg_cold = raw_reg.replace(
+        "startup_free_drm_mib = [2035.9, 1975.4]",
+        "startup_free_drm_mib = [1500.0, 1975.4]",
+    );
+    let (rc4, j4) = run(&reg_cold, "r4.toml", &[])?;
+    assert_eq!(rc4, Some(2));
+    assert_eq!(
+        j4.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::json!(1500.0))
+    );
+    assert_eq!(
+        j4.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::json!("startup_free_drm_mib"))
+    );
+
+    // Repro 5: failing preflight_sat_free_mib is enforced and reported.
+    let reg_sat = raw_reg.replace(
+        "preflight_sat_free_mib = [2091.5, 2220.6]",
+        "preflight_sat_free_mib = [1490.0, 2220.6]",
+    );
+    let (rc5, j5) = run(&reg_sat, "r5.toml", &[])?;
+    assert_eq!(rc5, Some(2));
+    assert_eq!(
+        j5.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::json!(1490.0))
+    );
+    assert_eq!(
+        j5.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::json!("preflight_sat_free_mib"))
+    );
+
+    // Repro 6: healthy registry with lower startup_free_minus_peak reports that source.
+    let (rc6, j6) = run(
+        &raw_reg,
+        "r6.toml",
+        &["--peak-vram-mib", "14600.0,14022.38"],
+    )?;
+    assert_eq!(rc6, Some(0));
+    assert_eq!(
+        j6.pointer("/vram_verdict/min_free_vram_mib"),
+        Some(&serde_json::json!(1579.0))
+    );
+    assert_eq!(
+        j6.pointer("/vram_verdict/min_free_source"),
+        Some(&serde_json::json!("startup_free_minus_peak"))
+    );
+
+    // Repro 7: NaN in preflight_sat_free_mib refuses (rc=2) and never gets masked.
+    let reg_nan = raw_reg.replace(
+        "preflight_sat_free_mib = [2091.5, 2220.6]",
+        "preflight_sat_free_mib = [nan, 2220.6]",
+    );
+    let p_nan = dir.path().join("r7_nan.toml");
+    std::fs::write(&p_nan, &reg_nan)?;
+    let out_nan = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&p_nan)?,
+            "--gguf",
+            path_str(&gguf)?,
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(out_nan.status.code(), Some(2));
+    let j_nan: serde_json::Value = serde_json::from_slice(&out_nan.stdout)?;
+    assert_eq!(j_nan.pointer("/vram_verdict/min_free_vram_mib"), None);
+
+    Ok(())
+}
+
+#[test]
+fn r2_lows_log_verbosity_512k_boundary_slot_map_and_unicode_cf() -> Result<(), String> {
+    let reg = load_registry(&repo_registry_path()).map_err(|e| e.to_string())?;
+    let q4_262 = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8")
+        .ok_or("missing qwen4 262k")?;
+    let nemo = reg
+        .models
+        .iter()
+        .find(|m| m.id == "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE")
+        .ok_or("missing nemochonk")?;
+
+    // L1: optional log-verbosity rendered only when set; min-p/presence-penalty rendered as 0.
+    let q4_sec = render_models_ini_section(q4_262, &reg.capabilities)?;
+    assert!(q4_sec.contains("log-verbosity = 4\n"));
+    assert!(q4_sec.contains("min-p = 0\n"));
+    assert!(q4_sec.contains("presence-penalty = 0\n"));
+    let nemo_sec = render_models_ini_section(nemo, &reg.capabilities)?;
+    assert!(!nemo_sec.contains("log-verbosity"));
+
+    // L2: Hermes small-ctx limit is 512_000 (not 524_288).
+    assert_eq!(HERMES_SMALL_CTX_THRESHOLD_LIMIT, 512_000);
+    let mut below = q4_262.clone();
+    below.hermes.context_length = 511_999;
+    assert!(!derive_hermes_values(&below).hermes_threshold_honoured);
+    let mut at_limit = q4_262.clone();
+    at_limit.hermes.context_length = 512_000;
+    assert!(derive_hermes_values(&at_limit).hermes_threshold_honoured);
+
+    // L3: derive_nv_lane_slot_map validates preset.id directly for library callers.
+    for bad_id in [
+        "bad\nid",
+        "bad=id",
+        "bad id",
+        "bad;id",
+        "bad\u{202e}id",
+        "café",
+    ] {
+        let mut p = q4_262.clone();
+        p.id = bad_id.into();
+        assert_eq!(
+            derive_nv_lane_slot_map(&p),
+            None,
+            "expected None for bad preset id {bad_id:?}"
+        );
+    }
+
+    // L5: unenumerated Cf / variation selectors / Hangul fillers / NBSP / PUA rejected.
+    let raw = std::fs::read_to_string(repo_registry_path()).map_err(|e| e.to_string())?;
+    for ch in [
+        '\u{00a0}',  // NBSP
+        '\u{0600}',  // Arabic number sign (Cf)
+        '\u{3164}',  // Hangul filler
+        '\u{fe0f}',  // variation selector-16
+        '\u{e000}',  // BMP PUA
+        '\u{f0000}', // Supplementary PUA-A
+    ] {
+        let bad_toml = raw.replace(
+            "Hermes threshold 0.50",
+            &format!("Hermes{ch}threshold 0.50"),
+        );
+        assert_ne!(bad_toml, raw);
+        assert!(
+            parse_and_validate_registry(&bad_toml).is_err(),
+            "expected registry rejection for U+{:04X}",
+            ch as u32
+        );
+    }
 
     Ok(())
 }
