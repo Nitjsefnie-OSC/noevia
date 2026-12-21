@@ -1,0 +1,174 @@
+# Optional self-hosted web-tools MCP stack (PR 1: SearXNG + egress proxy + `web-tools-mcp`).
+# Profile-gated (`web-tools`) and OFF by default (`WEB_TOOLS_ENABLED=0`).
+#
+#   docker compose -f compose.yaml -f compose.web-tools.yaml --profile web-tools up -d
+#
+# Without `--profile web-tools`, no containers are created and `compose.yaml` is unchanged.
+# Security invariants:
+# - ZERO published host ports on any container.
+# - `web-tools-searxng` sits ONLY on `web-tools-internal` (`internal: true`) — NO direct internet
+#   and NO attachment to `web-tools-out`. Its outbound search queries route strictly through the
+#   domain-allowlisted `web-tools-search-egress` proxy (`compose.local-search.yaml` pattern).
+# - `web-tools-out` uses a pinned bridge name (`br-webtools-out`), pinned IPAM subnet
+#   (`172.30.247.0/24`), `enable_ipv6: false`, and `com.docker.network.bridge.enable_icc: "false"`. # host-hygiene: allow private-ipv4 -- default internal Docker bridge subnet example
+# - Outbound containers pin explicit public DNS resolvers so Docker's embedded DNS does not
+#   forward queries to internal LAN resolvers.
+# - `web-tools-mcp` reads its bearer token from a read-only secret file (`WEB_TOOLS_MCP_TOKEN_FILE`)
+#   rather than `environment:` so the secret is absent from `docker inspect` / `/proc/1/environ`.
+# - All containers run non-root, read-only rootfs, `cap_drop: [ALL]`, `no-new-privileges:true`,
+#   explicit mem/cpu/pids limits, and healthchecks where supported by the image.
+# - Run `deploy/web-tools/verify-egress.sh` before enabling live (see `deploy/web-tools/README.md`).
+
+services:
+  web-tools-searxng:
+    profiles: [web-tools]
+    logging:
+      driver: "none"
+    image: docker.io/searxng/searxng:2026.12.12-24d2ed53d@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    restart: unless-stopped
+    read_only: true
+    user: "977:977"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${WEB_TOOLS_SEARXNG_MEMORY_LIMIT:-512m}
+    memswap_limit: ${WEB_TOOLS_SEARXNG_MEMORY_LIMIT:-512m}
+    cpus: ${WEB_TOOLS_SEARXNG_CPUS:-1.0}
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+      - /var/cache/searxng:size=64m,noexec,nosuid,uid=977,gid=977
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1',8080),2); s.close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    environment:
+      SEARXNG_SECRET: "${WEB_TOOLS_SEARXNG_SECRET_KEY:?Set WEB_TOOLS_SEARXNG_SECRET_KEY (e.g. openssl rand -hex 32)}"
+      SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+      SEARXNG_BIND_ADDRESS: "0.0.0.0"
+      SEARXNG_PORT: "8080"
+      SEARXNG_PUBLIC_INSTANCE: "false"
+      GRANIAN_LOG_ACCESS: "false"
+      SEARXNG_UWSGI_DISABLE_LOGGING: "true"
+      HTTP_PROXY: "http://searxng:${WEB_TOOLS_SEARXNG_EGRESS_TOKEN:?Set WEB_TOOLS_SEARXNG_EGRESS_TOKEN (at least 16 printable chars)}@web-tools-search-egress-internal:8042"
+      HTTPS_PROXY: "http://searxng:${WEB_TOOLS_SEARXNG_EGRESS_TOKEN:?Set WEB_TOOLS_SEARXNG_EGRESS_TOKEN (at least 16 printable chars)}@web-tools-search-egress-internal:8042"
+      DO_NOT_TRACK: "1"
+    volumes:
+      - ./deploy/local-search/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    depends_on:
+      - web-tools-search-egress
+    networks:
+      # Internal-only bridge: NO direct internet access; egress solely via web-tools-search-egress.
+      - web-tools-internal
+
+  web-tools-search-egress:
+    profiles: [web-tools]
+    image: "${WEB_TOOLS_SEARCH_EGRESS_IMAGE:-${SEARCH_EGRESS_IMAGE:?Set SEARCH_EGRESS_IMAGE to a digest-pinned noevia-egress-rs@sha256:... image}}"
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    # Pin explicit public DNS resolvers so Docker does not forward lookups to host internal DNS.
+    dns:
+      - "${WEB_TOOLS_PUBLIC_DNS_1:-1.1.1.1}"
+      - "${WEB_TOOLS_PUBLIC_DNS_2:-9.9.9.9}"
+    environment:
+      CODE_EGRESS_BIND: "web-tools-search-egress-internal"
+      CODE_EGRESS_PORT: "8042"
+      CODE_EGRESS_STATIC_TASK: "searxng"
+      CODE_EGRESS_STATIC_TOKEN: "${WEB_TOOLS_SEARXNG_EGRESS_TOKEN:?Set WEB_TOOLS_SEARXNG_EGRESS_TOKEN (at least 16 printable chars)}"
+      CODE_EGRESS_STATIC_DOMAINS: "bing.com,www.bing.com,startpage.com,www.startpage.com,mojeek.com,www.mojeek.com,duckduckgo.com,html.duckduckgo.com,lite.duckduckgo.com,wikipedia.org"
+      CODE_EGRESS_MAX_CONNECTIONS: "64"
+      CODE_EGRESS_MAX_CONNECTIONS_PER_TASK: "32"
+    networks:
+      web-tools-internal:
+        aliases:
+          - web-tools-search-egress-internal
+      web-tools-out: {}
+
+  web-tools-mcp:
+    profiles: [web-tools]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web-tools-mcp
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${WEB_TOOLS_MCP_MEMORY_LIMIT:-128m}
+    memswap_limit: ${WEB_TOOLS_MCP_MEMORY_LIMIT:-128m}
+    cpus: ${WEB_TOOLS_MCP_CPUS:-0.5}
+    pids_limit: 64
+    # Pin explicit public DNS resolvers so Docker does not forward lookups to host internal DNS.
+    dns:
+      - "${WEB_TOOLS_PUBLIC_DNS_1:-1.1.1.1}"
+      - "${WEB_TOOLS_PUBLIC_DNS_2:-9.9.9.9}"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/web-tools-mcp", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    secrets:
+      - source: web_tools_mcp_token
+        target: web_tools_mcp_token
+    environment:
+      WEB_TOOLS_ENABLED: "${WEB_TOOLS_ENABLED:-0}"
+      WEB_TOOLS_LISTEN: "0.0.0.0:8091"
+      WEB_TOOLS_MCP_TOKEN_FILE: "/run/secrets/web_tools_mcp_token"
+      WEB_TOOLS_ALLOWED_HOSTS: "${WEB_TOOLS_ALLOWED_HOSTS:-web-tools-mcp:8091,127.0.0.1:8091,localhost:8091}"
+      WEB_TOOLS_ALLOWED_ORIGINS: "${WEB_TOOLS_ALLOWED_ORIGINS:-}"
+      WEB_TOOLS_SEARXNG_URL: "${WEB_TOOLS_SEARXNG_URL:-http://web-tools-searxng:8080}"
+      WEB_TOOLS_SEARCH_MIN_INTERVAL_MS: "${WEB_TOOLS_SEARCH_MIN_INTERVAL_MS:-5000}"
+      WEB_TOOLS_HOST_MIN_INTERVAL_MS: "${WEB_TOOLS_HOST_MIN_INTERVAL_MS:-2000}"
+      WEB_TOOLS_MAX_RESPONSE_BYTES: "${WEB_TOOLS_MAX_RESPONSE_BYTES:-1048576}"
+      WEB_TOOLS_MAX_OUTPUT_CHARS: "${WEB_TOOLS_MAX_OUTPUT_CHARS:-15000}"
+      WEB_TOOLS_MAX_REDIRECTS: "${WEB_TOOLS_MAX_REDIRECTS:-5}"
+      WEB_TOOLS_MAX_CONNECTIONS: "${WEB_TOOLS_MAX_CONNECTIONS:-64}"
+      WEB_TOOLS_MAX_CONCURRENT_READS: "${WEB_TOOLS_MAX_CONCURRENT_READS:-4}"
+      WEB_TOOLS_MAX_CONCURRENT_SEARCHES: "${WEB_TOOLS_MAX_CONCURRENT_SEARCHES:-2}"
+      WEB_TOOLS_HEADER_TIMEOUT_MS: "${WEB_TOOLS_HEADER_TIMEOUT_MS:-5000}"
+      WEB_TOOLS_BODY_TIMEOUT_MS: "${WEB_TOOLS_BODY_TIMEOUT_MS:-5000}"
+    depends_on:
+      - web-tools-searxng
+    networks:
+      - web-tools-api
+      - web-tools-internal
+      - web-tools-out
+
+  web:
+    networks:
+      - web-tools-api
+
+secrets:
+  web_tools_mcp_token:
+    file: "${WEB_TOOLS_MCP_TOKEN_FILE_PATH:?Set WEB_TOOLS_MCP_TOKEN_FILE_PATH to a 0440 secret file (>= 32 printable ASCII chars)}"
+
+networks:
+  web-tools-api:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+  web-tools-internal:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+  web-tools-out:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: "${WEB_TOOLS_OUT_BRIDGE:-br-webtools-out}"
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: "${WEB_TOOLS_OUT_SUBNET:-172.30.247.0/24}" # host-hygiene: allow private-ipv4 -- pinned internal Docker bridge IPAM default

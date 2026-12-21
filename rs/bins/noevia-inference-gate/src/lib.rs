@@ -1650,13 +1650,13 @@ impl InflightGuard {
         self.gate.cfg.log_cache_stats
     }
 
-    /// Upstream response headers arrived; any subsequent client drop occurs in `streaming`.
     /// Attaches the per-connection EOF/RST watcher guard so it stays active through retries and
     /// response streaming until this `InflightGuard` completes or drops.
     pub(crate) fn attach_eof_watch(&mut self, guard: eof_watch::EofWatchGuard) {
         self.eof_watch = Some(guard);
     }
 
+    /// Upstream response headers arrived; any subsequent client drop occurs in `streaming`.
     pub(crate) fn mark_headers_received(&mut self) {
         self.phase = ClientGonePhase::Streaming;
     }
@@ -1895,7 +1895,78 @@ pub async fn run(
     config: GateConfig,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    run_with_splitter(listener, config, shutdown, eof_watch::split_peer_probe).await
+}
+
+fn spawn_unwatched_connection(
+    app: Router,
+    stream: tokio::net::TcpStream,
+    header_read_timeout: Duration,
+    graceful: &hyper_util::server::graceful::GracefulShutdown,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) {
+    let service = hyper_util::service::TowerToHyperService::new(app);
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(header_read_timeout);
+    let connection = builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service);
+    let watched = graceful.watch(connection);
+    tokio::spawn(async move {
+        let _ = watched.await;
+        drop(permit);
+    });
+}
+
+fn record_eof_watch_dup_failure(
+    gate: &Gate,
+    dup_backoff: &mut eof_watch::DupBackoff,
+    fallback: &'static str,
+) -> Duration {
+    let total = {
+        let mut inner = gate.lock();
+        let entry = inner
+            .gate_refusals
+            .entry("eof_watch_dup_failed")
+            .or_insert(0);
+        *entry += 1;
+        *entry
+    };
+    let (backoff, maybe_count) = dup_backoff.on_failure(std::time::Instant::now());
+    if let Some(count) = maybe_count {
+        let backoff_ms =
+            u64::try_from(backoff.as_millis()).unwrap_or(eof_watch::DUP_BACKOFF_MAX_MS);
+        gate.emit_log(
+            "gate.eof_watch_dup_failed",
+            &[
+                ("count", count.into()),
+                ("total", total.into()),
+                ("backoff_ms", backoff_ms.into()),
+                ("fallback", fallback.into()),
+            ],
+        );
+    }
+    backoff
+}
+
+async fn run_with_splitter(
+    listener: tokio::net::TcpListener,
+    mut config: GateConfig,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    split_probe: impl Fn(tokio::net::TcpStream) -> std::io::Result<eof_watch::PeerSplit>,
+) -> std::io::Result<()> {
+    let requested_eof_watch_ms = config.eof_watch_ms;
+    config.eof_watch_ms = eof_watch::clamp_eof_watch_ms(requested_eof_watch_ms);
     let gate = Gate::new(config);
+    if requested_eof_watch_ms != gate.cfg.eof_watch_ms {
+        gate.emit_log(
+            "gate.eof_watch_ms_clamped",
+            &[
+                ("requested", requested_eof_watch_ms.into()),
+                ("effective", gate.cfg.eof_watch_ms.into()),
+            ],
+        );
+    }
     gate.refresh_listing().await;
     let ticker = {
         let gate = Arc::clone(&gate);
@@ -1952,6 +2023,7 @@ pub async fn run(
         gate.cfg.max_connections.clamp(1, Semaphore::MAX_PERMITS),
     ));
     let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    let mut dup_backoff = eof_watch::DupBackoff::new();
     tokio::pin!(shutdown);
     loop {
         tokio::select! {
@@ -1972,50 +2044,64 @@ pub async fn run(
                 let _ = stream.set_nodelay(true);
                 let eof_watch_ms = gate.cfg.eof_watch_ms;
                 if eof_watch_ms == 0 {
-                    let service = hyper_util::service::TowerToHyperService::new(app.clone());
-                    let mut builder = hyper::server::conn::http1::Builder::new();
-                    builder
-                        .timer(hyper_util::rt::TokioTimer::new())
-                        .header_read_timeout(gate.cfg.header_read_timeout);
-                    let connection =
-                        builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service);
-                    let watched = graceful.watch(connection);
-                    tokio::spawn(async move {
-                        let _ = watched.await;
-                        drop(permit);
-                    });
+                    spawn_unwatched_connection(
+                        app.clone(),
+                        stream,
+                        gate.cfg.header_read_timeout,
+                        &graceful,
+                        permit,
+                    );
                 } else {
-                    let (stream, probe) = match eof_watch::split_peer_probe(stream) {
-                        Ok(pair) => pair,
+                    match split_probe(stream) {
+                        Ok(eof_watch::PeerSplit::Watched(stream, probe)) => {
+                            dup_backoff.on_success();
+                            let handle = eof_watch::EofWatchHandle::new();
+                            let service = InjectEofWatch {
+                                inner: hyper_util::service::TowerToHyperService::new(app.clone()),
+                                handle: handle.clone(),
+                            };
+                            let mut builder = hyper::server::conn::http1::Builder::new();
+                            builder
+                                .timer(hyper_util::rt::TokioTimer::new())
+                                .header_read_timeout(gate.cfg.header_read_timeout);
+                            let connection = builder
+                                .serve_connection(hyper_util::rt::TokioIo::new(stream), service);
+                            let watched = graceful.watch(connection);
+                            let poll_interval = Duration::from_millis(eof_watch_ms);
+                            tokio::spawn(async move {
+                                tokio::select! {
+                                    _ = watched => {}
+                                    () = eof_watch::watch_peer_eof(probe, handle, poll_interval) => {}
+                                }
+                                drop(permit);
+                            });
+                        }
+                        Ok(eof_watch::PeerSplit::Unwatched(stream)) => {
+                            let backoff =
+                                record_eof_watch_dup_failure(&gate, &mut dup_backoff, "unwatched");
+                            // Prefer serving the connection unwatched over dropping a healthy peer.
+                            spawn_unwatched_connection(
+                                app.clone(),
+                                stream,
+                                gate.cfg.header_read_timeout,
+                                &graceful,
+                                permit,
+                            );
+                            tokio::select! {
+                                () = tokio::time::sleep(backoff) => {}
+                                () = &mut shutdown => break,
+                            }
+                        }
                         Err(_) => {
-                            *gate
-                                .lock()
-                                .gate_refusals
-                                .entry("eof_watch_dup_failed")
-                                .or_insert(0) += 1;
-                            continue;
+                            let backoff =
+                                record_eof_watch_dup_failure(&gate, &mut dup_backoff, "dropped");
+                            drop(permit);
+                            tokio::select! {
+                                () = tokio::time::sleep(backoff) => {}
+                                () = &mut shutdown => break,
+                            }
                         }
-                    };
-                    let handle = eof_watch::EofWatchHandle::new();
-                    let service = InjectEofWatch {
-                        inner: hyper_util::service::TowerToHyperService::new(app.clone()),
-                        handle: handle.clone(),
-                    };
-                    let mut builder = hyper::server::conn::http1::Builder::new();
-                    builder
-                        .timer(hyper_util::rt::TokioTimer::new())
-                        .header_read_timeout(gate.cfg.header_read_timeout);
-                    let connection =
-                        builder.serve_connection(hyper_util::rt::TokioIo::new(stream), service);
-                    let watched = graceful.watch(connection);
-                    let poll_interval = Duration::from_millis(eof_watch_ms);
-                    tokio::spawn(async move {
-                        tokio::select! {
-                            _ = watched => {}
-                            () = eof_watch::watch_peer_eof(probe, handle, poll_interval) => {}
-                        }
-                        drop(permit);
-                    });
+                    }
                 }
             }
             () = &mut shutdown => break,
@@ -2882,5 +2968,134 @@ mod slot_lease_tests {
         assert_eq!(gate.slot_busy_count("m", 0), 1);
         drop(fresh_global);
         assert_eq!(gate.slot_busy_count("m", 0), 0);
+    }
+    #[tokio::test]
+    async fn run_with_splitter_unwatched_fallback_serves_counts_and_rate_limits() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let logs: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            std::sync::Arc::default();
+        let sink_logs = std::sync::Arc::clone(&logs);
+        let mut cfg = GateConfig::defaults(addr, "http://127.0.0.1:1".to_owned());
+        cfg.eof_watch_ms = 50;
+        cfg.listing_idle_interval = std::time::Duration::from_secs(60);
+        cfg.log_sink = Some(std::sync::Arc::new(move |val| {
+            sink_logs.lock().unwrap().push(val.clone());
+        }));
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _ = run_with_splitter(
+                listener,
+                cfg,
+                async move {
+                    let _ = stopped.await;
+                },
+                |stream| Ok(eof_watch::PeerSplit::Unwatched(stream)),
+            )
+            .await;
+        });
+
+        // Two separate connections: both must be served 200 OK (unwatched fallback, never dropped).
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(0)
+            .build()
+            .unwrap();
+        let r1 = client
+            .get(format!("http://{addr}/gate/v1/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status().as_u16(), 200);
+        let r2 = client
+            .get(format!("http://{addr}/gate/v1/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status().as_u16(), 200);
+        let status: serde_json::Value = serde_json::from_str(&r2.text().await.unwrap()).unwrap();
+        assert_eq!(
+            status
+                .get("gate_refusals")
+                .and_then(|r| r.get("eof_watch_dup_failed")),
+            Some(&serde_json::json!(2))
+        );
+
+        let _ = stop.send(());
+        let _ = task.await;
+
+        let captured = logs.lock().unwrap();
+        let dup_logs: Vec<&serde_json::Value> = captured
+            .iter()
+            .filter(|e| e["event"] == "gate.eof_watch_dup_failed")
+            .collect();
+        // Second failure within DUP_LOG_INTERVAL must be rate-limited.
+        assert_eq!(dup_logs.len(), 1);
+        let ev = dup_logs.first().copied().unwrap();
+        assert_eq!(ev.get("count"), Some(&serde_json::json!(1)));
+        assert_eq!(ev.get("total"), Some(&serde_json::json!(1)));
+        assert_eq!(ev.get("fallback"), Some(&serde_json::json!("unwatched")));
+        let backoff_ms = ev
+            .get("backoff_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap();
+        assert!(
+            (eof_watch::DUP_BACKOFF_MIN_MS..=eof_watch::DUP_BACKOFF_MAX_MS).contains(&backoff_ms),
+            "backoff_ms out of bounds: {backoff_ms}"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_clamps_programmatic_eof_watch_ms_and_logs_clamp_event() {
+        for (requested, expected_effective, expect_event) in [
+            (0u64, 0u64, false),
+            (1, 50, true),
+            (49, 50, true),
+            (50, 50, false),
+            (500, 500, false),
+            (9999, 500, true),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let logs: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+                std::sync::Arc::default();
+            let sink_logs = std::sync::Arc::clone(&logs);
+            let mut cfg = GateConfig::defaults(addr, "http://127.0.0.1:1".to_owned());
+            cfg.eof_watch_ms = requested;
+            cfg.listing_idle_interval = std::time::Duration::from_secs(60);
+            cfg.log_sink = Some(std::sync::Arc::new(move |val| {
+                sink_logs.lock().unwrap().push(val.clone());
+            }));
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let task = tokio::spawn(async move {
+                let _ = run(listener, cfg, async move {
+                    let _ = stopped.await;
+                })
+                .await;
+            });
+            let _ = reqwest::get(format!("http://{addr}/gate/v1/health"))
+                .await
+                .unwrap();
+            let _ = stop.send(());
+            let _ = task.await;
+
+            let captured = logs.lock().unwrap();
+            let clamp_events: Vec<&serde_json::Value> = captured
+                .iter()
+                .filter(|e| e["event"] == "gate.eof_watch_ms_clamped")
+                .collect();
+            if expect_event {
+                assert_eq!(clamp_events.len(), 1, "requested={requested}");
+                assert_eq!(
+                    clamp_events.first().and_then(|e| e.get("requested")),
+                    Some(&serde_json::json!(requested))
+                );
+                assert_eq!(
+                    clamp_events.first().and_then(|e| e.get("effective")),
+                    Some(&serde_json::json!(expected_effective))
+                );
+            } else {
+                assert!(clamp_events.is_empty(), "requested={requested}");
+            }
+        }
     }
 }
