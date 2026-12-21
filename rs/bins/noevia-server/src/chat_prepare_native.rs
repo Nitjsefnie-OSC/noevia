@@ -3401,8 +3401,17 @@ async fn serve(
     }
 
     // 5. Build system message and wire messages via `chat_prepare::prepare_with_options`.
-    let stable_system_prefix = crate::chat_native::stable_system_prefix_cached();
-    let stable_tool_schema = crate::chat_native::stable_tool_schema_cached();
+    // Single fail-closed entry gate: if any part of `body` or `offered.resolved.tools` exceeds
+    // `MAX_CANONICAL_DEPTH` or `MAX_REQUEST_NODES`, both flags fall back to OFF for this request.
+    let raw_stable_system_prefix = crate::chat_native::stable_system_prefix_cached();
+    let raw_stable_tool_schema = crate::chat_native::stable_tool_schema_cached();
+    let prefix_within_bounds = (!raw_stable_system_prefix && !raw_stable_tool_schema)
+        || chat_prepare::prompt_prefix::request_within_bounds(&[
+            std::slice::from_ref(&body),
+            offered.resolved.tools.as_slice(),
+        ]);
+    let stable_system_prefix = raw_stable_system_prefix && prefix_within_bounds;
+    let stable_tool_schema = raw_stable_tool_schema && prefix_within_bounds;
     let zone = crate::chat_prepare_shadow::server_time_zone();
     // #3867: the user's zone when the client names a valid one, else the server's; earlier turns carry a stamp in it.
     let (client_sent, user_zone) = chat_prepare::turn_times::client_time(&body, &zone);

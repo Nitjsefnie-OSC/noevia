@@ -477,3 +477,148 @@ fn offbox_preserves_moved_dynamic_blocks_with_brain_part() {
     assert!(!user_text.contains(RAG_READ_FILE_HINT));
     assert!(!user_text.contains(chat_prepare::sources::READ_FILE_HINT));
 }
+
+fn build_nested_val(depth: usize, kind: &str) -> JValue {
+    let mut v = JValue::Num(1.0);
+    for i in 0..depth {
+        let use_obj = match kind {
+            "obj" => true,
+            "arr" => false,
+            "alternating" => i % 2 == 1,
+            "wide_deep" => {
+                if i % 50 == 0 && depth >= 50 {
+                    v = if i % 100 == 0 {
+                        JValue::Obj(vec![
+                            ("a".to_string(), JValue::Num(1.0)),
+                            ("x".to_string(), v),
+                        ])
+                    } else {
+                        JValue::Arr(vec![JValue::Num(0.0), v])
+                    };
+                    continue;
+                }
+                i % 2 == 0
+            }
+            _ => i % 2 == 0,
+        };
+        v = if use_obj {
+            JValue::Obj(vec![("x".to_string(), v)])
+        } else {
+            JValue::Arr(vec![v])
+        };
+    }
+    v
+}
+
+#[test]
+fn prepare_with_options_deep_matrix_and_fail_closed_fallback() {
+    let run = |depth: usize, kind: &str| {
+        let deep = build_nested_val(depth, kind);
+        let instructions = JValue::Obj(vec![("meta".to_string(), deep)]);
+        let memory = JValue::Null;
+        let history = JValue::Arr(vec![JValue::obj([
+            ("role", JValue::from("user")),
+            ("content", JValue::from("prior")),
+        ])]);
+        let project = JValue::obj([
+            ("id", JValue::from("p1")),
+            ("name", JValue::from("QA Deep")),
+            (
+                "shared",
+                JValue::obj([("codeIntoChat", JValue::Bool(true))]),
+            ),
+            (
+                "files",
+                JValue::Arr(vec![JValue::obj([
+                    ("id", JValue::from("f1")),
+                    ("name", JValue::from("doc.txt")),
+                ])]),
+            ),
+        ]);
+        let tasks = vec![
+            JValue::obj([
+                ("id", JValue::from("t2")),
+                ("updatedAt", JValue::Num(100.0)),
+                ("branch", JValue::from("main")),
+                ("task", JValue::from("beta")),
+                ("status", JValue::from("open")),
+            ]),
+            JValue::obj([
+                ("id", JValue::from("t1")),
+                ("updatedAt", JValue::Num(100.0)),
+                ("branch", JValue::from("main")),
+                ("task", JValue::from("alpha")),
+                ("status", JValue::from("open")),
+            ]),
+        ];
+        let turn = Turn {
+            instructions: &instructions,
+            memory: &memory,
+            now_ms: 1_700_000_000_000,
+            time_zone: "UTC",
+            history: &history,
+            history_cap: 100,
+            message: Some("hi"),
+            carry_orphan_tool: &|_| false,
+            known_tool: &|_| false,
+            project: Some(ProjectTurn {
+                project: &project,
+                code_tasks: &tasks,
+                files_block: Some("EXCERPT_FOR_GATE"),
+                not_ready: &[],
+                partial_reads: &[],
+                skills: &[],
+            }),
+            trailing: &[],
+        };
+        let on = prepare_with_options(&turn, true).unwrap();
+        let off = prepare_with_options(&turn, false).unwrap();
+        if depth + 1 > chat_prepare::prompt_prefix::MAX_CANONICAL_DEPTH {
+            // Single entry gate must make the entire turn byte-identical to flags-OFF
+            // (neither moving dynamic excerpts nor sorting `code_tasks`).
+            assert_eq!(
+                on.messages, off.messages,
+                "depth={depth} kind={kind}: deep instructions must fail closed to flags-OFF"
+            );
+            assert_eq!(on.system, off.system, "depth={depth} kind={kind}");
+        } else {
+            assert_ne!(
+                on.messages, off.messages,
+                "depth={depth} kind={kind}: shallow request should apply flags-ON"
+            );
+        }
+        chat_prepare::prompt_prefix::drop_jvalue(instructions);
+    };
+
+    let configs_256k: &[(usize, &str)] = &[
+        (127, "obj"),
+        (128, "obj"),
+        (1_000, "arr"),
+        (10_000, "obj"),
+        (50_000, "mixed"),
+        (200_000, "alternating"),
+    ];
+    let configs_64k: &[(usize, &str)] = &[(10_000, "arr"), (50_000, "wide_deep")];
+
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            for &(depth, kind) in configs_256k {
+                run(depth, kind);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            for &(depth, kind) in configs_64k {
+                run(depth, kind);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

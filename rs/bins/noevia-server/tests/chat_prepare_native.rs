@@ -6397,3 +6397,62 @@ async fn stable_prefix_flags_prepare_inner() {
         ]
     );
 }
+
+#[test]
+fn stable_prefix_flags_deep_multimodal_and_deep_tools_never_abort() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_deep_payloads_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_deep_multimodal_and_deep_tools_never_abort"]
+async fn stable_prefix_flags_deep_payloads_inner() {
+    let f = spawn_front(true, true, true, &[("NOEVIA_FRONT_ONLY", "1")]).await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+
+    let make_nested_json = |depth: usize| -> String {
+        let mut s = String::with_capacity(depth * 7 + 4);
+        for _ in 0..depth {
+            s.push_str(r#"{"x":"#);
+        }
+        s.push('1');
+        for _ in 0..depth {
+            s.push('}');
+        }
+        s
+    };
+
+    for depth in [120usize, 150] {
+        let nested = make_nested_json(depth);
+        let body = format!(
+            r#"{{"chatId":"qa-deep-{depth}","message":"hello","history":[{{"role":"user","content":[{{"type":"text","text":"prior"}},{{"type":"meta","data":{nested}}}]}}],"tools":[{{"type":"function","function":{{"name":"t","parameters":{nested}}}}}]}}"#
+        );
+        let (st, resp) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &body).await;
+        if depth <= 120 {
+            assert_eq!(st, 200, "depth {depth} should succeed cleanly: {resp}");
+        } else {
+            // `wtf16::parse` rejects nesting > 128 (`deferred reason=body-json`); with no live
+            // Node front behind the stub, the server replies 502 (or 200/400/413) — never aborts.
+            assert!(
+                matches!(st, 200 | 400 | 413 | 502),
+                "unexpected status {st} for depth {depth}: {resp}"
+            );
+        }
+    }
+}

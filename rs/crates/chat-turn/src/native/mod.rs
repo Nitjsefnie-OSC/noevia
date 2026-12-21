@@ -767,8 +767,19 @@ impl<H: Host> Turn<'_, H> {
         // #3570: one thinking budget for the whole reply; each round asks for what the earlier rounds left.
         let reply_cap = (!p.thinking_off)
             .then(|| context_fit::thinking::thinking_cap(&p.effort, fit.max_tokens));
-        let stable_system_prefix = host.stable_system_prefix();
-        let stable_tool_schema = host.stable_tool_schema();
+        // Single fail-closed entry gate: if any part of `messages`, `tools`, or `sampling`
+        // (which may carry `tool_choice`) exceeds `MAX_CANONICAL_DEPTH` or `MAX_REQUEST_NODES`,
+        // both stability flags fail closed to exact flags-OFF behaviour for this turn.
+        let raw_stable_system_prefix = host.stable_system_prefix();
+        let raw_stable_tool_schema = host.stable_tool_schema();
+        let prefix_within_bounds = (!raw_stable_system_prefix && !raw_stable_tool_schema)
+            || crate::prompt_prefix::request_within_bounds(&[
+                fit.messages.as_slice(),
+                p.tools.as_slice(),
+                std::slice::from_ref(&p.sampling),
+            ]);
+        let stable_system_prefix = raw_stable_system_prefix && prefix_within_bounds;
+        let stable_tool_schema = raw_stable_tool_schema && prefix_within_bounds;
         let initial_tools = if stable_tool_schema {
             crate::prompt_prefix::stabilize_tools(&p.tools)
         } else {
@@ -1064,6 +1075,12 @@ impl<H: Host> Turn<'_, H> {
                     .detail
                     .as_deref()
                     .is_some_and(|d| is_context_overflow_error(answer.status, d))
+                && crate::prompt_prefix::check_value_bounds(
+                    &body,
+                    crate::prompt_prefix::MAX_CANONICAL_DEPTH + 4,
+                    crate::prompt_prefix::MAX_REQUEST_NODES,
+                )
+                .is_ok()
             {
                 let mut legacy_body = body.clone();
                 js::remove(&mut legacy_body, "tools");
@@ -2203,7 +2220,11 @@ impl<H: Host> Turn<'_, H> {
             .filter(|t| !now_blocked.contains(name_of(t).as_str()))
             .cloned()
             .collect();
-        let tools = if s.stable_tool_schema {
+        let tools = if s.stable_tool_schema
+            && crate::prompt_prefix::request_within_bounds(&[
+                s.messages.as_slice(),
+                raw_tools.as_slice(),
+            ]) {
             crate::prompt_prefix::stabilize_tools(&raw_tools)
         } else {
             raw_tools

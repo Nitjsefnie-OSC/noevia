@@ -382,6 +382,7 @@ struct TurnHost {
     template_ok: bool,
     replies: Mutex<VecDeque<(u16, Vec<String>, String)>>,
     requests: Mutex<Vec<JValue>>,
+    raw_requests: Mutex<Vec<String>>,
     events: Mutex<Vec<JValue>>,
     executed: Mutex<Vec<String>>,
     clock: Mutex<f64>,
@@ -401,6 +402,7 @@ impl TurnHost {
                     .collect(),
             ),
             requests: Mutex::new(Vec::new()),
+            raw_requests: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             executed: Mutex::new(Vec::new()),
             clock: Mutex::new(1_794_571_200_000.0),
@@ -414,6 +416,10 @@ impl TurnHost {
 
     fn requests(&self) -> Vec<JValue> {
         self.requests.lock().unwrap().clone()
+    }
+
+    fn raw_requests(&self) -> Vec<String> {
+        self.raw_requests.lock().unwrap().clone()
     }
 
     fn executed(&self) -> Vec<String> {
@@ -461,6 +467,7 @@ impl Host for TurnHost {
     }
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<Self::Body>, String> {
+        self.raw_requests.lock().unwrap().push(request.body.clone());
         let parsed = wtf16::parse(&request.body).unwrap_or(JValue::Null);
         self.requests.lock().unwrap().push(parsed);
         let (status, lines, text_body) = self
@@ -1146,6 +1153,107 @@ fn native_final_pass_downgrades_once_on_http_400_for_tool_choice_none() {
         .filter_map(|e| e.get("text").as_str())
         .collect();
     assert_eq!(deltas, "DOWNGRADED_OK");
+}
+
+#[test]
+fn native_final_pass_overflow_400_skips_tool_choice_retry() {
+    // Kills mutant N20: an HTTP 400 with a context-overflow detail on `final_pass` must skip
+    // the L3 retry-without-tools so normal overflow handling runs instead of stripping tools.
+    let mut p = base_prepared();
+    p.tools = vec![
+        mk_tool("web_search", &[("q", "string")]),
+        mk_tool("alpha_tool", &[("a", "string")]),
+    ];
+    p.gate_tool = Some("web_search".to_owned());
+    p.gate_prefetch = Some(js::obj([("q", js::s("hello"))]));
+
+    let host = TurnHost::new(false, true, vec![]);
+    {
+        let mut r = host.replies.lock().unwrap();
+        r.push_back((
+            400,
+            vec![],
+            r#"{"error":{"message":"request exceeds the available context size"}}"#.to_owned(),
+        ));
+        // Overflow recovery resumes with a fresh request that still keeps `tool_choice: "none"`.
+        r.push_back((200, sse_text("OVERFLOW_RECOVERED"), String::new()));
+    }
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let reqs = host.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].get("tool_choice").as_str(), Some("none"));
+    assert_eq!(
+        reqs[1].get("tool_choice").as_str(),
+        Some("none"),
+        "overflow 400 triggered L3 tool_choice retry instead of overflow recovery"
+    );
+    assert!(
+        matches!(reqs[1].get("tools"), JValue::Arr(t) if t.len() == 2),
+        "overflow 400 stripped tools via L3 retry"
+    );
+    let deltas: String = host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert_eq!(deltas, "OVERFLOW_RECOVERED");
+}
+
+#[test]
+fn native_turn_gate_fails_closed_to_flags_off_on_deep_messages_or_tools() {
+    // When `tools` is deep (depth 150) while `messages` is shallow, the single entry gate
+    // in `native::run` must fail closed to flags-OFF for the entire turn (including NOT moving
+    // `route_note` out of `system`!).
+    let mut deep = JValue::Num(1.0);
+    for _ in 0..150 {
+        deep = JValue::Obj(vec![("n".to_owned(), deep)]);
+    }
+    let mut p = base_prepared();
+    p.route_note = "ROUTE_NOTE_FOR_GATE".to_owned();
+    p.tools = vec![
+        js::obj([
+            ("type", js::s("function")),
+            (
+                "function",
+                js::obj([("name", js::s("z_deep")), ("parameters", deep)]),
+            ),
+        ]),
+        mk_tool("a_normal", &[("x", "string")]),
+    ];
+
+    let on_host = TurnHost::new(true, true, vec![sse_text("GATE_OFF_OK")]);
+    let off_host = TurnHost::new(false, false, vec![sse_text("GATE_OFF_OK")]);
+    assert_eq!(
+        block_on(native::run(&on_host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert_eq!(
+        block_on(native::run(&off_host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+
+    let on_raw = on_host.raw_requests();
+    let off_raw = off_host.raw_requests();
+    assert_eq!(on_raw.len(), 1);
+    assert_eq!(off_raw.len(), 1);
+    assert!(
+        !on_raw[0].contains(DYNAMIC_CONTEXT_LEAD),
+        "deep tools failed to gate off stable_system_prefix: route_note moved to user"
+    );
+    assert!(
+        on_raw[0].contains("ROUTE_NOTE_FOR_GATE"),
+        "route_note missing from raw request body"
+    );
+    assert_eq!(
+        on_raw[0], off_raw[0],
+        "deep tools must fail closed to byte-identical flags-OFF request"
+    );
+
+    for v in p.tools {
+        chat_turn::prompt_prefix::drop_jvalue(v);
+    }
 }
 
 #[test]

@@ -393,6 +393,11 @@ pub(crate) fn build_wire_messages(
 /// Like [`prepare`], optionally enabling `NOEVIA_STABLE_SYSTEM_PREFIX` behaviour when
 /// `stable_system_prefix` is `true`.
 ///
+/// Fails closed via [`prompt_prefix::request_within_bounds_refs`]: if any request value
+/// (`instructions`, `memory`, `history`, `project`, or `code_tasks`) exceeds
+/// [`prompt_prefix::MAX_CANONICAL_DEPTH`] or [`prompt_prefix::MAX_REQUEST_NODES`], this turn
+/// takes the exact flags-OFF path (`stable_system_prefix = false`).
+///
 /// Keeps [`Prepared::parts`] and [`Prepared::system`] intact so sensitivity checks still inspect
 /// every block, and falls back to keeping dynamic blocks in the leading system message when there
 /// is no trailing `role: "user"` message (e.g. compaction-only turns).
@@ -400,6 +405,22 @@ pub fn prepare_with_options(
     turn: &Turn<'_>,
     stable_system_prefix: bool,
 ) -> Result<Prepared, PrepareError> {
+    let stable_system_prefix = if stable_system_prefix {
+        let mut refs: Vec<&JValue> =
+            Vec::with_capacity(3 + turn.project.as_ref().map_or(0, |p| 1 + p.code_tasks.len()));
+        refs.push(turn.instructions);
+        refs.push(turn.memory);
+        refs.push(turn.history);
+        if let Some(p) = &turn.project {
+            refs.push(p.project);
+            for task in p.code_tasks {
+                refs.push(task);
+            }
+        }
+        prompt_prefix::request_within_bounds_refs(&refs)
+    } else {
+        false
+    };
     let opts = ReplayOptions {
         carry_orphan_tool: turn.carry_orphan_tool,
         off_box: false,

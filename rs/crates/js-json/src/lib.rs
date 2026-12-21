@@ -622,4 +622,39 @@ mod tests {
         assert_eq!(js_slice("ab😀c", 3), "ab");
         assert_eq!(js_slice("ab😀c", 4), "ab😀");
     }
+
+    #[test]
+    fn to_js_string_enforces_depth_1000_cap() {
+        let build = |depth: usize| {
+            let mut v = JValue::Num(1.0);
+            for _ in 0..depth {
+                v = JValue::Arr(vec![v]);
+            }
+            v
+        };
+        let drop_iter = |v: JValue| {
+            let mut stack = vec![v];
+            while let Some(mut cur) = stack.pop() {
+                if let JValue::Arr(items) = &mut cur {
+                    for child in items.drain(..) {
+                        if matches!(child, JValue::Arr(_) | JValue::Obj(_)) {
+                            stack.push(child);
+                        }
+                    }
+                }
+            }
+        };
+
+        let at_cap = build(1000);
+        assert_eq!(to_js_string(&at_cap).unwrap(), "1");
+        drop_iter(at_cap);
+
+        let over_cap = build(1001);
+        assert_eq!(to_js_string(&over_cap), Err(CoerceError));
+        drop_iter(over_cap);
+
+        let well_over = build(1005);
+        assert_eq!(to_js_string(&well_over), Err(CoerceError));
+        drop_iter(well_over);
+    }
 }
