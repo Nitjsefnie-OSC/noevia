@@ -1,0 +1,24 @@
+[package]
+name = "model-presets-cli"
+version = "0.1.0"
+description = "Autodetect GGUF metadata, match known-good presets, check VRAM headroom, and derive models.ini + Hermes config"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "model-presets"
+path = "src/main.rs"
+
+[dependencies]
+gguf = { path = "../../crates/gguf" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
