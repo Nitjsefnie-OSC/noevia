@@ -1,0 +1,359 @@
+# Single source of truth for autodetected model presets (engine + Hermes).
+#
+# Safety invariants enforced by `model-presets`:
+# - Every entry requires non-empty provenance (`validated_image`, `evidence_ref`).
+# - Only `status = "active"` entries may be applied; `pending_qualification` entries
+#   are validated for schema hygiene and refused for application.
+# - KV cache types below Q5 (`q4_0`, `q4_1`, etc.) are refused.
+# - Tiered hot-VRAM / cold-RAM KV flags (`LLAMA_KV_TIERED_HOT_CELLS`,
+#   `GGML_SYCL_PAGED_SPARSE_FA`, `LLAMA_INDEXER_CHUNK_Q`, `GGML_SYCL_INDEXER_Q8_F32`)
+#   are allowed ONLY for architectures explicitly listed in
+#   `[capabilities].tiered_kv_validated_arches` AND with `head_count_kv == 1`.
+# - `slot_pin` is refused when `parallel == 1`.
+# - `ctx_size` must not exceed the model's native GGUF `context_length` (no silent YaRN).
+# - Every apply path checks the >= 1,536 MiB (1.5 GiB) per-GPU VRAM floor against
+#   effective free VRAM (`min(startup_free_mib, physical_vram_ceiling_mib)`).
+#
+# Unknown models are NEVER guessed: the tool refuses and directs operators to retain
+# the conservative defaults already in `models.ini`.
+
+schema_version = 1
+
+[defaults]
+vram_floor_mib = 1536.0
+physical_vram_ceiling_mib = [16303.0, 16303.0]
+conservative_note = "unknown model, no preset: retain existing conservative defaults in models.ini"
+
+[capabilities]
+# Matches llama_kv_tiered_arch_supported() and llama_kv_paged_sparse_fa_kv_heads_ok()
+# in the inference engine (llama-kv-paged.h).
+tiered_kv_validated_arches = ["nemochonk"]
+tiered_kv_required_head_count_kv = 1
+
+[[models]]
+id = "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE"
+status = "active"
+aliases = [
+  "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE",
+  "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-MTP",
+]
+
+[models.match]
+arch = "nemochonk"
+block_count = 41
+context_length = 1048576
+embedding_length = 3072
+head_count = 16
+head_count_kv = [
+  0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0,
+  0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+  1, 0, 0, 0, 1, 0, 0, 0, 1,
+]
+key_length = 256
+value_length = 256
+expert_count = 512
+expert_used_count = 10
+nextn_predict_layers = 1
+has_indexer = true
+indexer_key_length = 128
+
+[models.engine]
+model = "/models/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-MTP.gguf"
+mmproj = "/models/NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE/mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf"
+no_mmproj_offload = true
+jinja = true
+fit = "off"
+load_mode = "none"
+n_gpu_layers = 999
+split_mode = "layer"
+tensor_split = [46, 54]
+flash_attn = "on"
+cache_type_k = "q8_0"
+cache_type_v = "q8_0"
+cache_type_k_draft = "q8_0"
+cache_type_v_draft = "q8_0"
+ctx_size = 1048576
+batch_size = 2048
+ubatch_size = 256
+parallel = 1
+kv_unified = false
+cache_ram = 4096
+no_warmup = true
+threads = 16
+threads_batch = 16
+override_tensor = "token_embd\\.weight=CPU,blk\\.(1[0-9]|2[0-9]|30|33)\\.ffn_(up|down)_exps\\.weight=CPU"
+spec_type = "draft-mtp"
+spec_draft_n_max = 2
+spec_draft_p_min = 0.35
+
+[models.engine.tiered_kv]
+hot_cells = [131072, 524288]
+indexer_chunk_q = 32
+paged_sparse_fa = true
+indexer_q8_f32 = true
+
+[models.engine.env]
+UR_L0_USE_IMMEDIATE_COMMANDLISTS = "1"
+UR_L0_DEVICE_SCOPE_EVENTS = "2"
+GGML_SYCL_FASTPATH_AUTO = "1"
+GGML_SYCL_FASTPATH_REPORT = "1"
+GGML_SYCL_MMID_MMVQ_MAX_TOKENS = "6"
+GGML_SCHED_CPU_PREFETCH_SPLIT = "1"
+LLAMA_SHORTCUT_MOE_OVERLAP = "1"
+LLAMA_HC_WRITE_ADJACENT = "1"
+GGML_SYCL_HC_FUSED = "1"
+GGML_SYCL_HC_READ_FUSED = "0"
+GGML_SYCL_ENABLE_GRAPH = "1"
+GGML_SYCL_GRAPH_MULTIGPU = "1"
+GGML_SYCL_GRAPH_KEY_BY_SHAPE = "1"
+GGML_SYCL_GRAPH_RECORD_THRESHOLD = "2"
+GGML_SYCL_GRAPH_EVICTION_TIMEOUT = "60"
+GGML_SYCL_GRAPH_MAX_ENTRIES = "48"
+UNSLOTH_MMID_MULTI = "1"
+GGML_CPU_MMID_FLAT = "1"
+
+[models.hermes]
+context_length = 1048576
+threshold_key = "NemoChonk"
+compression_threshold = 0.38
+
+[models.measured_vram]
+startup_free_mib = [16179.0, 16224.0]
+peak_vram_mib = [14395.53, 14180.71]
+ubatch_size = 256
+
+[models.provenance]
+validated_image = "autoengine-llama:strata-75342c44-bcff1e6678e3"
+evidence_ref = "strata#59 pathb-step3-deploy-75342c44 (vram_preflight_nemochonk.json, smoke_results.json)"
+notes = "128K/512K/1M temp=0 exact parity; SYCL0 free 1783.5 MiB, SYCL1 free 2043.3 MiB at ubatch=256. Single-slot (parallel=1), so slot_pin is intentionally omitted."
+
+[[models]]
+id = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M"
+status = "active"
+aliases = [
+  "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M",
+  "Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002",
+]
+
+[models.match]
+arch = "qwen4exp"
+block_count = 41
+context_length = 1048576
+embedding_length = 2048
+head_count = 16
+head_count_kv = [2]
+key_length = 256
+value_length = 256
+full_attention_interval = 4
+expert_count = 256
+expert_used_count = 8
+nextn_predict_layers = 1
+has_indexer = true
+indexer_key_length = 128
+
+[models.engine]
+model = "/models/uncensored/Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-Paired/Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf"
+mmproj = "/models/uncensored/Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M/mmproj-BF16.gguf"
+jinja = true
+reasoning = "on"
+reasoning_format = "deepseek"
+parallel = 2
+kv_unified = true
+ctx_size = 131072
+fit = "off"
+n_gpu_layers = 999
+override_tensor = "(per_layer_token_embd|blk\\.1\\.ple_conv1d)\\.weight=CPU"
+split_mode = "layer"
+tensor_split = [45, 55]
+flash_attn = "on"
+cache_type_k = "f16"
+cache_type_v = "f16"
+cache_type_k_draft = "f16"
+cache_type_v_draft = "f16"
+spec_type = "draft-dflash2"
+spec_draft_n_max = 7
+model_draft = "/models/qwen4-35b-a3b/Qwen4-35B-A3B-DFlash2-RadixArk-tap1-Q8_0.gguf"
+spec_draft_p_min = 0.6
+spec_draft_device = "SYCL1"
+spec_draft_sampling = "probabilistic"
+mtp_draft_vocab = 0
+batch_size = 2048
+ubatch_size = 1024
+threads = 8
+threads_batch = 16
+cache_ram = 8192
+temp = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+presence_penalty = 0.0
+repeat_penalty = 1.05
+slot_pin = 1
+
+[models.engine.env]
+OMP_WAIT_POLICY = "active"
+GGML_SYCL_FA_DPAS_F16 = "1"
+GGML_SYCL_FA_SHRINK_SCRATCH = "1"
+GGML_SYCL_SPARSE_FA = "1"
+GGML_SYCL_SPARSE_FA_FAST = "1"
+GGML_SYCL_SPARSE_FA_MAX_ROWS = "16"
+GGML_SYCL_TOP_K_MASK = "1"
+GGML_SYCL_INDEXER_DPAS = "1"
+GGML_SYCL_HC_FUSED = "1"
+GGML_SCHED_ASYNC_INPUT_H2D = "1"
+GGML_SYCL_MMID_MMVQ_MAX_TOKENS = "16"
+GGML_SYCL_PLE_FUSED = "3"
+UNSLOTH_DRAFT_UBATCH_AUTO = "1"
+UNSLOTH_DRAFT_THREADS_AUTO = "1"
+AE_DFLASH_DRAFT_VOCAB = "98304"
+GGML_SYCL_FASTPATH_AUTO = "1"
+GGML_SYCL_FASTPATH_REPORT = "1"
+GGML_SYCL_OP_DISABLE = "q8_0_wide_ncols"
+
+[models.hermes]
+context_length = 131072
+threshold_key = "Qwen4-35B"
+compression_threshold = 0.50
+
+[models.provenance]
+validated_image = "autoengine-llama:strata-75342c44-bcff1e6678e3"
+evidence_ref = "live models.ini (2026-12-18 tuned) + novie-slice1-speed (slot_pin=1) + 2026-12-16-phase1-qwen4-parallel2-qual.md"
+notes = "131K f16 kv-unified parallel=2 live; no tiered KV (qwen4exp unvalidated, head_count_kv=2). Threshold 0.50 per owner, to be tuned after the 262K speed check. Static peak VRAM from live boot log was not captured in vram_preflight_qwen4.json (NO_GPU_BUFFERS_PARSED); supply --peak-vram-mib or capture a fresh boot log before automated apply."
+
+[[models]]
+id = "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8"
+status = "pending_qualification"
+aliases = [
+  "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-262k-q8",
+]
+
+[models.match]
+arch = "qwen4exp"
+block_count = 41
+context_length = 1048576
+embedding_length = 2048
+head_count = 16
+head_count_kv = [2]
+key_length = 256
+value_length = 256
+full_attention_interval = 4
+expert_count = 256
+expert_used_count = 8
+nextn_predict_layers = 1
+has_indexer = true
+indexer_key_length = 128
+
+[models.engine]
+model = "/models/uncensored/Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M-Paired/Qwen4-35B-A3B-Unbound-Q4_K_M-Paired-00001-of-00002.gguf"
+mmproj = "/models/uncensored/Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M/mmproj-BF16.gguf"
+jinja = true
+reasoning = "on"
+reasoning_format = "deepseek"
+parallel = 2
+kv_unified = true
+ctx_size = 262144
+fit = "off"
+n_gpu_layers = 999
+override_tensor = "(per_layer_token_embd|blk\\.1\\.ple_conv1d)\\.weight=CPU"
+split_mode = "layer"
+tensor_split = [45, 55]
+flash_attn = "on"
+cache_type_k = "q8_0"
+cache_type_v = "q8_0"
+cache_type_k_draft = "q8_0"
+cache_type_v_draft = "q8_0"
+spec_type = "draft-dflash2"
+spec_draft_n_max = 7
+model_draft = "/models/qwen4-35b-a3b/Qwen4-35B-A3B-DFlash2-RadixArk-tap1-Q8_0.gguf"
+spec_draft_p_min = 0.6
+spec_draft_device = "SYCL1"
+spec_draft_sampling = "probabilistic"
+mtp_draft_vocab = 0
+batch_size = 2048
+ubatch_size = 1024
+threads = 8
+threads_batch = 16
+cache_ram = 8192
+slot_pin = 1
+
+[models.hermes]
+context_length = 262144
+threshold_key = "Qwen4-35B"
+compression_threshold = 0.50
+
+[models.provenance]
+validated_image = "pending"
+evidence_ref = "owner GO 2026-12-20; candidate pending qualification (requires live boot VRAM check and 262K speed check)"
+notes = "Marked pending_qualification so model-presets refuses to apply it. No tiered KV flags (qwen4exp unvalidated)."
+
+[[models]]
+id = "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS"
+status = "active"
+aliases = [
+  "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS",
+  "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002",
+]
+
+[models.match]
+arch = "qwen4exp"
+block_count = 48
+context_length = 262144
+embedding_length = 2560
+head_count = 24
+head_count_kv = [2]
+key_length = 256
+value_length = 256
+full_attention_interval = 4
+expert_count = 512
+expert_used_count = 10
+has_indexer = true
+indexer_key_length = 128
+
+[models.engine]
+model = "/models/uncensored/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf"
+jinja = true
+reasoning = "on"
+reasoning_format = "deepseek"
+parallel = 1
+kv_unified = false
+ctx_size = 262144
+load_mode = "mmap"
+no_warmup = true
+cpu_moe = true
+moe_cache_mib = 11000
+moe_cache_dev_mib = [7800, 3200]
+moe_cache_seed = "/config/flashnext-0300-hot.tsv"
+moe_cache_cpu_share = 1.0
+tensor_split = [50, 50]
+split_mode = "layer"
+n_gpu_layers = 999
+flash_attn = "on"
+cache_type_k = "f16"
+cache_type_v = "f16"
+cache_type_k_draft = "f16"
+cache_type_v_draft = "f16"
+spec_type = "draft-mtp"
+spec_draft_n_max = 3
+spec_draft_sampling = "probabilistic"
+spec_draft_p_min = 0.0
+mtp_draft_vocab = 98304
+model_draft = "/library/candidates/hf-downloads/qwen3.8-flash-next/MTP/mtp-Qwen3.8-Flash-Next-Q4_K_M.gguf"
+batch_size = 2048
+ubatch_size = 1024
+threads = 8
+threads_batch = 16
+cache_ram = 12288
+
+[models.engine.env]
+GGML_SYCL_FASTPATH_AUTO = "1"
+GGML_SYCL_FASTPATH_REPORT = "1"
+
+[models.hermes]
+context_length = 262144
+threshold_key = "Flash-Next"
+compression_threshold = 0.57
+
+[models.provenance]
+validated_image = "live models.ini (pre-strata#59)"
+evidence_ref = "deploy/models.d/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.256k.ini + owner compression threshold 0.57 (~150K)"
+notes = "Hermes threshold 0.57 of 262K (~150K) per owner. No tiered KV flags (qwen4exp unvalidated). Re-verify startup-free VRAM headroom before re-activating on the current engine image."

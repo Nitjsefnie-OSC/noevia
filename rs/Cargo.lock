@@ -2569,6 +2569,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-presets-cli"
+version = "0.1.0"
+dependencies = [
+ "gguf",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "model-pull"
 version = "0.1.0"
 dependencies = [
