@@ -2371,3 +2371,246 @@ fn exhaustive_jvalue_crash_enumerator_64k_and_256k() {
         .join()
         .unwrap();
 }
+
+/// Classification of every `pub fn read` / `pub(crate) fn read` entry point in `chat-turn` and
+/// `chat-prepare` (issue #4434): each must be explicitly linked to the joint prefix/bounds gate
+/// that guards it before any flag-ON processing runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadGateClass {
+    /// Read in `chat_prepare_native.rs` strictly before `request_within_bounds(&[...])`, with
+    /// its returned `JValue` slice passed directly into that single joint gate call.
+    ChatPrepareNativeJointGate {
+        binding_needle: &'static str,
+        gate_needle: &'static str,
+    },
+    /// Reads a subtree of an input already included in the joint gate (`project_for_prep`).
+    SubtreeOfGatedInput { gate_needle: &'static str },
+    /// Reads the internal handoff `Prepared` frame, gated by `native::run` on both
+    /// `stable_prefix_gated_off` and `request_within_bounds`.
+    NativeRunEntryGate,
+    /// Called strictly inside `Prepared::read` (`chat-turn/src/prepared.rs`).
+    InternalToPreparedRead,
+}
+
+const READ_ENTRY_INVENTORY: &[(&str, &str, ReadGateClass)] = &[
+    (
+        "chat-prepare/src/account.rs",
+        "read",
+        ReadGateClass::ChatPrepareNativeJointGate {
+            binding_needle: "let instructions = account::read(",
+            gate_needle: "std::slice::from_ref(&instructions)",
+        },
+    ),
+    (
+        "chat-prepare/src/memory.rs",
+        "read",
+        ReadGateClass::ChatPrepareNativeJointGate {
+            binding_needle: "let mem = memory::read(",
+            gate_needle: "std::slice::from_ref(&mem)",
+        },
+    ),
+    (
+        "chat-prepare/src/shared.rs",
+        "read",
+        ReadGateClass::SubtreeOfGatedInput {
+            gate_needle: "project_for_prep.map_or(&[], std::slice::from_ref)",
+        },
+    ),
+    (
+        "chat-turn/src/prepared.rs",
+        "read",
+        ReadGateClass::NativeRunEntryGate,
+    ),
+    (
+        "chat-turn/src/sources.rs",
+        "read",
+        ReadGateClass::InternalToPreparedRead,
+    ),
+];
+
+fn scan_read_fns(text: &str) -> Vec<String> {
+    let src = strip_cfg_test_items(text);
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let trimmed = line.trim_start();
+        let after_vis = if let Some(rest) = trimmed.strip_prefix("pub(") {
+            let Some(close) = rest.find(')') else {
+                continue;
+            };
+            rest[close + 1..].trim_start()
+        } else if let Some(rest) = trimmed.strip_prefix("pub ") {
+            rest.trim_start()
+        } else {
+            continue;
+        };
+        let after_fn = if let Some(rest) = after_vis.strip_prefix("async fn ") {
+            rest
+        } else if let Some(rest) = after_vis.strip_prefix("fn ") {
+            rest
+        } else {
+            continue;
+        };
+        let name_end = after_fn
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after_fn.len());
+        let name = &after_fn[..name_end];
+        if name == "read" {
+            out.push(name.to_owned());
+        }
+    }
+    out
+}
+
+#[test]
+fn read_entry_points_are_gated_by_joint_gate() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let crates_root = manifest_dir.parent().unwrap();
+    let rs_root = crates_root.parent().unwrap();
+
+    // 1. Discover every `pub [async] fn read` in `chat-turn/src` and `chat-prepare/src`.
+    let mut discovered: Vec<(String, String)> = Vec::new();
+    for crate_name in ["chat-turn", "chat-prepare"] {
+        let src_dir = crates_root.join(crate_name).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        for file in files {
+            let rel = file
+                .strip_prefix(crates_root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            let text = std::fs::read_to_string(&file).unwrap();
+            for name in scan_read_fns(&text) {
+                discovered.push((rel.clone(), name));
+            }
+        }
+    }
+    discovered.sort();
+
+    let mut expected: Vec<(String, String)> = READ_ENTRY_INVENTORY
+        .iter()
+        .map(|(p, n, _)| ((*p).to_owned(), (*n).to_owned()))
+        .collect();
+    expected.sort();
+    assert_eq!(
+        discovered, expected,
+        "*::read inventory out of sync with source tree"
+    );
+
+    // 2. Verify each `*::read` entry point is actually guarded by its joint gate in prod source.
+    let cpn_path = rs_root.join("bins/noevia-server/src/chat_prepare_native.rs");
+    let cpn_src = strip_cfg_test_items(&std::fs::read_to_string(&cpn_path).unwrap());
+    let gate_marker = "chat_prepare::prompt_prefix::request_within_bounds(&[";
+    let gate_start = cpn_src
+        .find(gate_marker)
+        .expect("single joint request_within_bounds gate in chat_prepare_native.rs");
+    assert_eq!(
+        cpn_src.matches(gate_marker).count(),
+        1,
+        "expected exactly one request_within_bounds joint gate in chat_prepare_native.rs"
+    );
+    let gate_end = cpn_src[gate_start..]
+        .find("]);")
+        .expect("end of request_within_bounds gate")
+        + gate_start;
+    let gate_block = &cpn_src[gate_start..gate_end];
+
+    for needle in [
+        "std::slice::from_ref(&body)",
+        "offered.resolved.tools.as_slice()",
+        "project_for_prep.map_or(&[], std::slice::from_ref)",
+        "code_tasks.as_slice()",
+        "std::slice::from_ref(&instructions)",
+        "std::slice::from_ref(&mem)",
+    ] {
+        assert!(
+            gate_block.contains(needle),
+            "joint gate in chat_prepare_native.rs is missing {needle}"
+        );
+    }
+
+    let native_mod_src = strip_cfg_test_items(
+        &std::fs::read_to_string(crates_root.join("chat-turn/src/native/mod.rs")).unwrap(),
+    );
+
+    for (rel, _name, class) in READ_ENTRY_INVENTORY {
+        match class {
+            ReadGateClass::ChatPrepareNativeJointGate {
+                binding_needle,
+                gate_needle,
+            } => {
+                let bind_pos = cpn_src.find(binding_needle).unwrap_or_else(|| {
+                    panic!("missing {binding_needle} in chat_prepare_native.rs")
+                });
+                assert!(
+                    bind_pos < gate_start,
+                    "{rel}::read must run strictly before the joint request_within_bounds gate                      (found at byte {bind_pos}, gate at byte {gate_start})"
+                );
+                assert_eq!(
+                    cpn_src.matches(binding_needle).count(),
+                    1,
+                    "expected exactly one {binding_needle} in chat_prepare_native.rs"
+                );
+                assert!(
+                    gate_block.contains(gate_needle),
+                    "{rel}::read result ({gate_needle}) must be passed to the joint gate"
+                );
+            }
+            ReadGateClass::SubtreeOfGatedInput { gate_needle } => {
+                assert!(
+                    gate_block.contains(gate_needle),
+                    "{rel}::read input ({gate_needle}) must be in the joint gate"
+                );
+            }
+            ReadGateClass::NativeRunEntryGate => {
+                assert!(
+                    native_mod_src.contains("stable_prefix_gated_off")
+                        && native_mod_src.contains("request_within_bounds(&["),
+                    "native::run must guard Prepared::read on stable_prefix_gated_off + request_within_bounds"
+                );
+            }
+            ReadGateClass::InternalToPreparedRead => {
+                for crate_name in ["chat-turn", "chat-prepare"] {
+                    let mut files = Vec::new();
+                    collect_rs_files(&crates_root.join(crate_name).join("src"), &mut files);
+                    for file in files {
+                        let f_rel = file
+                            .strip_prefix(crates_root)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        let text = strip_cfg_test_items(&std::fs::read_to_string(&file).unwrap());
+                        if text.contains("Sources::read(") || text.contains("sources::read(") {
+                            assert_eq!(
+                                f_rel, "chat-turn/src/prepared.rs",
+                                "unexpected production caller of Sources::read in {f_rel}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Ensure no unclassified `::read(` appears in chat_prepare_native.rs.
+    let allowed_cpn_reads = [
+        "crate::model_state_routes::RowKinds::read(",
+        "crate::snapshot::read(",
+        "js_json::raw::read(",
+        "crate::machine_service::read(",
+        "std::fs::read(",
+        "chat_prepare::shared::read(",
+        "account::read(",
+        "memory::read(",
+    ];
+    for (idx, line) in cpn_src.lines().enumerate() {
+        if line.contains("::read(") {
+            assert!(
+                allowed_cpn_reads.iter().any(|p| line.contains(p)),
+                "unclassified `::read(` in chat_prepare_native.rs line {}: {}",
+                idx + 1,
+                line.trim()
+            );
+        }
+    }
+}
