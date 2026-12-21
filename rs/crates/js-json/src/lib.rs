@@ -282,38 +282,79 @@ fn quote_in(s: &str, out: &mut String, lossless: bool) {
 }
 
 fn emit(v: &JValue, out: &mut String, lossless: bool) {
+    // Fast path for primitives: avoids allocating the traversal stack.
     match v {
-        JValue::Undefined | JValue::Null => out.push_str("null"),
-        JValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        JValue::Num(n) if n.is_finite() => out.push_str(&number_to_string(*n)),
-        JValue::Num(_) => out.push_str("null"),
-        JValue::Str(s) => quote_in(s, out, lossless),
-        JValue::Arr(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                emit(item, out, lossless);
-            }
-            out.push(']');
+        JValue::Undefined | JValue::Null => {
+            out.push_str("null");
+            return;
         }
-        JValue::Obj(items) => {
-            out.push('{');
-            let mut first = true;
-            for (k, item) in items {
-                if matches!(item, JValue::Undefined) {
-                    continue;
+        JValue::Bool(b) => {
+            out.push_str(if *b { "true" } else { "false" });
+            return;
+        }
+        JValue::Num(n) if n.is_finite() => {
+            out.push_str(&number_to_string(*n));
+            return;
+        }
+        JValue::Num(_) => {
+            out.push_str("null");
+            return;
+        }
+        JValue::Str(s) => {
+            quote_in(s, out, lossless);
+            return;
+        }
+        JValue::Arr(_) | JValue::Obj(_) => {}
+    }
+
+    enum Item<'a> {
+        Val(&'a JValue),
+        Str(&'static str),
+        Key(&'a str),
+    }
+
+    let mut stack = vec![Item::Val(v)];
+    while let Some(item) = stack.pop() {
+        match item {
+            Item::Str(s) => out.push_str(s),
+            Item::Key(k) => quote_in(k, out, lossless),
+            Item::Val(val) => match val {
+                JValue::Undefined | JValue::Null => out.push_str("null"),
+                JValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+                JValue::Num(n) if n.is_finite() => out.push_str(&number_to_string(*n)),
+                JValue::Num(_) => out.push_str("null"),
+                JValue::Str(s) => quote_in(s, out, lossless),
+                JValue::Arr(items) => {
+                    out.push('[');
+                    stack.push(Item::Str("]"));
+                    for (i, child) in items.iter().enumerate().rev() {
+                        stack.push(Item::Val(child));
+                        if i > 0 {
+                            stack.push(Item::Str(","));
+                        }
+                    }
                 }
-                if !first {
-                    out.push(',');
+                JValue::Obj(items) => {
+                    out.push('{');
+                    stack.push(Item::Str("}"));
+                    let mut remaining = items
+                        .iter()
+                        .filter(|(_, x)| !matches!(x, JValue::Undefined))
+                        .count();
+                    for (k, child) in items.iter().rev() {
+                        if matches!(child, JValue::Undefined) {
+                            continue;
+                        }
+                        remaining -= 1;
+                        stack.push(Item::Val(child));
+                        stack.push(Item::Str(":"));
+                        stack.push(Item::Key(k));
+                        if remaining > 0 {
+                            stack.push(Item::Str(","));
+                        }
+                    }
                 }
-                first = false;
-                quote_in(k, out, lossless);
-                out.push(':');
-                emit(item, out, lossless);
-            }
-            out.push('}');
+            },
         }
     }
 }
@@ -392,42 +433,55 @@ pub struct CoerceError;
 
 /// `String(value)`.
 pub fn to_js_string(v: &JValue) -> Result<String, CoerceError> {
-    coerce(v, 0)
+    coerce(v)
 }
 
-fn coerce(v: &JValue, depth: usize) -> Result<String, CoerceError> {
-    if depth > 1000 {
-        return Err(CoerceError);
+fn coerce(v: &JValue) -> Result<String, CoerceError> {
+    enum Step<'a> {
+        Val(&'a JValue, usize),
+        Comma,
     }
-    Ok(match v {
-        JValue::Undefined => "undefined".into(),
-        JValue::Null => "null".into(),
-        JValue::Bool(b) => b.to_string(),
-        JValue::Num(n) => number_to_string(*n),
-        JValue::Str(s) => s.clone(),
-        JValue::Obj(items) => {
-            // ToPrimitive (hint string) tries an own toString first. A JSON value is never callable,
-            // so an own toString is skipped, and then valueOf (inherited, returning the object)
-            // leaves no primitive: TypeError. An own valueOf alone is skipped too, and the inherited
-            // Object.prototype.toString answers "[object Object]" (#1405).
-            if items.iter().any(|(k, _)| k == "toString") {
-                return Err(CoerceError);
-            }
-            "[object Object]".into()
-        }
-        JValue::Arr(items) => {
-            let mut out = String::new();
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
+    let mut out = String::new();
+    let mut stack = vec![Step::Val(v, 0)];
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Comma => out.push(','),
+            Step::Val(cur, depth) => {
+                if depth > 1000 {
+                    return Err(CoerceError);
                 }
-                if !item.is_nullish() {
-                    out.push_str(&coerce(item, depth + 1)?);
+                match cur {
+                    JValue::Undefined => out.push_str("undefined"),
+                    JValue::Null => out.push_str("null"),
+                    JValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+                    JValue::Num(n) => out.push_str(&number_to_string(*n)),
+                    JValue::Str(s) => out.push_str(s),
+                    JValue::Obj(items) => {
+                        // ToPrimitive (hint string) tries an own toString first. A JSON value is
+                        // never callable, so an own toString is skipped, and then valueOf
+                        // (inherited, returning the object) leaves no primitive: TypeError. An own
+                        // valueOf alone is skipped too, and the inherited Object.prototype.toString
+                        // answers "[object Object]" (#1405).
+                        if items.iter().any(|(k, _)| k == "toString") {
+                            return Err(CoerceError);
+                        }
+                        out.push_str("[object Object]");
+                    }
+                    JValue::Arr(items) => {
+                        for (i, item) in items.iter().enumerate().rev() {
+                            if !item.is_nullish() {
+                                stack.push(Step::Val(item, depth + 1));
+                            }
+                            if i > 0 {
+                                stack.push(Step::Comma);
+                            }
+                        }
+                    }
                 }
             }
-            out
         }
-    })
+    }
+    Ok(out)
 }
 
 /// The number of UTF-16 code units in `s` (JS `s.length`).

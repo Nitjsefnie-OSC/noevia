@@ -56,12 +56,28 @@ pub fn stable_tool_schema_enabled() -> bool {
     flag_is_one(std::env::var(STABLE_TOOL_SCHEMA_ENV).ok().as_deref())
 }
 
-/// Compare two strings by UTF-16 code units, matching JavaScript's `<` / `>` operator.
+/// Iterate over UTF-16 code units of a `wtf16`-encoded string, decoding lone surrogates stored
+/// in the `U+10F800..=U+10FFFF` PUA range back to their original `0xD800..=0xDFFF` unit.
+fn utf16_units(s: &str) -> impl Iterator<Item = u16> + '_ {
+    s.chars()
+        .flat_map(|c| match js_json::wtf16::lone_unit(c) {
+            Some(u) => [Some(u), None],
+            None => {
+                let mut buf = [0u16; 2];
+                let encoded = c.encode_utf16(&mut buf);
+                [encoded.first().copied(), encoded.get(1).copied()]
+            }
+        })
+        .flatten()
+}
+
+/// Compare two strings by UTF-16 / WTF-16 code units, matching JavaScript's `<` / `>` operator.
 ///
 /// Differs from Rust UTF-8 byte order when comparing BMP code points >= `U+E000` against
-/// supplementary-plane characters (`U+10000+`), which encode as surrogate pairs (`0xD800..`).
+/// supplementary-plane characters (`U+10000+`, surrogate pairs starting at `0xD800..`), and
+/// differs from `.encode_utf16()` on `wtf16`-encoded lone surrogates (`0xD800..=0xDFFF`).
 pub fn compare_code_units(a: &str, b: &str) -> Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    utf16_units(a).cmp(utf16_units(b))
 }
 
 /// Parse an ECMA-262 canonical uint32 array index (`0..=4_294_967_294`, no leading zeros except `"0"`).
@@ -127,43 +143,174 @@ fn js_string_or_empty(v: &JValue) -> String {
             } else if *n == 0.0 {
                 "0".to_string()
             } else {
-                js::stringify(v)
+                js_json::number_to_string(*n)
             }
         }
-        JValue::Arr(_) | JValue::Obj(_) => js::stringify(v),
+        // `js_json::to_js_string` matches JS `String(arr)` (`"1,2"`) and `String(obj)`
+        // (`"[object Object]"`), bounded to depth 1000 (returns `Err` on own `toString` or deep
+        // nesting, never recursing unboundedly).
+        JValue::Arr(_) | JValue::Obj(_) => js_json::to_js_string(v).unwrap_or_default(),
     }
 }
 
 /// Coerce a `JValue` to `Number(v) || 0` matching JavaScript's numeric fallback in `sortTasksDeterministic`.
 fn js_number_or_zero(v: &JValue) -> f64 {
-    match v {
-        JValue::Num(n) if n.is_finite() => {
-            if *n == 0.0 {
-                0.0
-            } else {
-                *n
-            }
-        }
+    let n = match v {
+        JValue::Num(n) => *n,
         JValue::Bool(true) => 1.0,
-        JValue::Str(s) => {
-            let trimmed = js::trim(s);
-            if trimmed.is_empty() {
-                0.0
-            } else {
-                let n = js::string_to_number(trimmed);
-                if n.is_finite() {
-                    if n == 0.0 {
-                        0.0
-                    } else {
-                        n
+        JValue::Str(s) => js::string_to_number(s),
+        JValue::Arr(_) => js_json::to_js_string(v)
+            .map(|s| js::string_to_number(&s))
+            .unwrap_or(f64::NAN),
+        JValue::Undefined | JValue::Null | JValue::Bool(false) | JValue::Obj(_) => 0.0,
+    };
+    if n.is_nan() || n == 0.0 {
+        0.0
+    } else {
+        n
+    }
+}
+
+/// Iteratively drop a `JValue` without recursing on the call stack (safe for depth-100k+ trees
+/// constructed outside `serde_json` / `wtf16::parse`, where derived `Drop` would overflow).
+pub fn drop_jvalue(value: JValue) {
+    let mut stack = vec![value];
+    while let Some(mut v) = stack.pop() {
+        match &mut v {
+            JValue::Arr(items) => {
+                for child in items.drain(..) {
+                    if matches!(child, JValue::Arr(_) | JValue::Obj(_)) {
+                        stack.push(child);
                     }
-                } else {
-                    0.0
+                }
+            }
+            JValue::Obj(entries) => {
+                for (_, child) in entries.drain(..) {
+                    if matches!(child, JValue::Arr(_) | JValue::Obj(_)) {
+                        stack.push(child);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Non-recursive deep clone of a `JValue` using an explicit heap stack so attacker-controlled
+/// nesting depths never overflow the call stack.
+fn clone_jvalue(value: &JValue) -> JValue {
+    enum Frame<'a> {
+        Arr {
+            items: &'a [JValue],
+            next: usize,
+            out: Vec<JValue>,
+        },
+        Obj {
+            entries: &'a [(String, JValue)],
+            next: usize,
+            out: Vec<(String, JValue)>,
+            pending_key: Option<&'a str>,
+        },
+    }
+
+    fn start<'a>(v: &'a JValue) -> Result<JValue, Frame<'a>> {
+        match v {
+            JValue::Undefined => Ok(JValue::Undefined),
+            JValue::Null => Ok(JValue::Null),
+            JValue::Bool(b) => Ok(JValue::Bool(*b)),
+            JValue::Num(n) => Ok(JValue::Num(*n)),
+            JValue::Str(s) => Ok(JValue::Str(s.clone())),
+            JValue::Arr(items) if items.is_empty() => Ok(JValue::Arr(Vec::new())),
+            JValue::Arr(items) => Err(Frame::Arr {
+                items,
+                next: 0,
+                out: Vec::with_capacity(items.len()),
+            }),
+            JValue::Obj(entries) if entries.is_empty() => Ok(JValue::Obj(Vec::new())),
+            JValue::Obj(entries) => Err(Frame::Obj {
+                entries,
+                next: 0,
+                out: Vec::with_capacity(entries.len()),
+                pending_key: None,
+            }),
+        }
+    }
+
+    let mut stack: Vec<Frame<'_>> = Vec::new();
+    let mut ready = match start(value) {
+        Ok(leaf) => return leaf,
+        Err(frame) => {
+            stack.push(frame);
+            None
+        }
+    };
+
+    while let Some(top) = stack.last_mut() {
+        if let Some(child) = ready.take() {
+            match top {
+                Frame::Arr { out, .. } => out.push(child),
+                Frame::Obj {
+                    out, pending_key, ..
+                } => {
+                    if let Some(k) = pending_key.take() {
+                        out.push((k.to_string(), child));
+                    }
                 }
             }
         }
-        _ => 0.0,
+
+        let step = match top {
+            Frame::Arr { items, next, .. } => {
+                if let Some(item) = items.get(*next) {
+                    *next += 1;
+                    match start(item) {
+                        Ok(val) => {
+                            ready = Some(val);
+                            None
+                        }
+                        Err(child_frame) => Some(child_frame),
+                    }
+                } else {
+                    if let Some(Frame::Arr { out, .. }) = stack.pop() {
+                        ready = Some(JValue::Arr(out));
+                    }
+                    continue;
+                }
+            }
+            Frame::Obj {
+                entries,
+                next,
+                pending_key,
+                ..
+            } => {
+                if let Some((k, v)) = entries.get(*next) {
+                    *next += 1;
+                    match start(v) {
+                        Ok(val) => {
+                            *pending_key = Some(k.as_str());
+                            ready = Some(val);
+                            None
+                        }
+                        Err(child_frame) => {
+                            *pending_key = Some(k.as_str());
+                            Some(child_frame)
+                        }
+                    }
+                } else {
+                    if let Some(Frame::Obj { out, .. }) = stack.pop() {
+                        ready = Some(JValue::Obj(out));
+                    }
+                    continue;
+                }
+            }
+        };
+
+        if let Some(child_frame) = step {
+            stack.push(child_frame);
+        }
     }
+
+    ready.unwrap_or(JValue::Null)
 }
 
 /// Iteratively clone a `JValue` with deterministic key order up to [`MAX_CANONICAL_DEPTH`].
@@ -349,28 +496,36 @@ pub fn try_canonical_json_string(value: &JValue) -> Result<String, DepthExceeded
     Ok(js::stringify(&try_canonicalize_value(value)?))
 }
 
-/// Return a new tools array sorted deterministically by `function.name` (tie-breaking on
-/// canonical JSON string), with every nested object's keys sorted for stable serialization.
-///
-/// If a tool schema exceeds [`MAX_CANONICAL_DEPTH`], that tool is preserved as cloned without
-/// failing the turn or overflowing the stack.
-pub fn stabilize_tools(tools: &[JValue]) -> Vec<JValue> {
+/// Fallible version of [`stabilize_tools`]: returns `Err(DepthExceeded)` if any tool schema
+/// exceeds [`MAX_CANONICAL_DEPTH`], without cloning or stringifying the deep value.
+pub fn try_stabilize_tools(tools: &[JValue]) -> Result<Vec<JValue>, DepthExceeded> {
     if tools.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let mut entries: Vec<(JValue, String, String)> = tools
-        .iter()
-        .map(|tool| {
-            let canonical = try_canonicalize_value(tool).unwrap_or_else(|_| tool.clone());
-            let name = js_string_or_empty(canonical.get("function").get("name"));
-            let json = js::stringify(&canonical);
-            (canonical, name, json)
-        })
-        .collect();
+    let mut entries: Vec<(JValue, String, String)> = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let canonical = try_canonicalize_value(tool)?;
+        let name = js_string_or_empty(canonical.get("function").get("name"));
+        let json = js::stringify(&canonical);
+        entries.push((canonical, name, json));
+    }
     entries.sort_by(|(_, na, ja), (_, nb, jb)| {
         compare_code_units(na, nb).then_with(|| compare_code_units(ja, jb))
     });
-    entries.into_iter().map(|(tool, _, _)| tool).collect()
+    Ok(entries.into_iter().map(|(tool, _, _)| tool).collect())
+}
+
+/// Return a new tools array sorted deterministically by `function.name` (tie-breaking on
+/// canonical JSON string), with every nested object's keys sorted for stable serialization.
+///
+/// If any tool schema exceeds [`MAX_CANONICAL_DEPTH`], leaves the tools array unchanged in its
+/// original order (OFF behaviour for this request) using non-recursive cloning, without calling
+/// `js::stringify` on the deep value or overflowing the stack.
+pub fn stabilize_tools(tools: &[JValue]) -> Vec<JValue> {
+    match try_stabilize_tools(tools) {
+        Ok(stabilized) => stabilized,
+        Err(_) => tools.iter().map(clone_jvalue).collect(),
+    }
 }
 
 /// The `tools` / `tool_choice` directive for one model round.
@@ -388,6 +543,8 @@ pub struct RoundToolFields {
 /// - When `stable` is `true`, keeps the canonicalized `tools` array on every round including
 ///   `final_pass` and sets `tool_choice: "none"` on `final_pass` so the prompt prefix stays
 ///   intact (the caller still refuses any tool call emitted during `final_pass`).
+/// - If any tool schema exceeds [`MAX_CANONICAL_DEPTH`], degrades safely to OFF behaviour for
+///   this request (leaves tools unchanged and drops them on `final_pass`) without recursing.
 pub fn round_tool_fields(
     active_tools: &[JValue],
     tools_off: bool,
@@ -403,28 +560,35 @@ pub fn round_tool_fields(
             forced_tool: None,
         };
     }
-    let outgoing = if stable {
-        stabilize_tools(active_tools)
-    } else {
-        active_tools.to_vec()
-    };
     if final_pass {
-        return if stable {
-            RoundToolFields {
-                outgoing_tools: outgoing,
-                set_tools: true,
-                tool_choice_none: true,
-                forced_tool: None,
-            }
-        } else {
-            RoundToolFields {
+        if !stable {
+            return RoundToolFields {
                 outgoing_tools: Vec::new(),
                 set_tools: false,
                 tool_choice_none: false,
                 forced_tool: None,
-            }
+            };
+        }
+        return match try_stabilize_tools(active_tools) {
+            Ok(outgoing) => RoundToolFields {
+                outgoing_tools: outgoing,
+                set_tools: true,
+                tool_choice_none: true,
+                forced_tool: None,
+            },
+            Err(_) => RoundToolFields {
+                outgoing_tools: Vec::new(),
+                set_tools: false,
+                tool_choice_none: false,
+                forced_tool: None,
+            },
         };
     }
+    let outgoing = if stable {
+        stabilize_tools(active_tools)
+    } else {
+        active_tools.iter().map(clone_jvalue).collect()
+    };
     RoundToolFields {
         outgoing_tools: outgoing,
         set_tools: true,
@@ -477,16 +641,16 @@ pub fn attach_dynamic_context(
         .filter(|p| !p.is_empty())
         .collect();
     if clean.is_empty() || messages.is_empty() {
-        return (messages.to_vec(), false);
+        return (messages.iter().map(clone_jvalue).collect(), false);
     }
     let Some((last, head_msgs)) = messages.split_last() else {
-        return (messages.to_vec(), false);
+        return (messages.iter().map(clone_jvalue).collect(), false);
     };
     if last.get("role").as_str() != Some("user") {
-        return (messages.to_vec(), false);
+        return (messages.iter().map(clone_jvalue).collect(), false);
     }
     let block = format!("{DYNAMIC_CONTEXT_LEAD}\n\n{}", clean.join("\n\n"));
-    let mut updated = last.clone();
+    let mut updated = clone_jvalue(last);
     match last.get("content") {
         JValue::Str(s) => {
             let at = dynamic_insert_offset(s, user_message);
@@ -498,7 +662,7 @@ pub fn attach_dynamic_context(
                 js::from_units(rest)
             );
             js::set(&mut updated, "content", JValue::Str(next_content));
-            let mut out = head_msgs.to_vec();
+            let mut out: Vec<JValue> = head_msgs.iter().map(clone_jvalue).collect();
             out.push(updated);
             (out, true)
         }
@@ -508,13 +672,13 @@ pub fn attach_dynamic_context(
                 ("type", js::s("text")),
                 ("text", JValue::Str(block)),
             ]));
-            next_parts.extend(existing.iter().cloned());
+            next_parts.extend(existing.iter().map(clone_jvalue));
             js::set(&mut updated, "content", JValue::Arr(next_parts));
-            let mut out = head_msgs.to_vec();
+            let mut out: Vec<JValue> = head_msgs.iter().map(clone_jvalue).collect();
             out.push(updated);
             (out, true)
         }
-        _ => (messages.to_vec(), false),
+        _ => (messages.iter().map(clone_jvalue).collect(), false),
     }
 }
 
@@ -634,7 +798,7 @@ pub fn strip_dynamic_part(
 
 /// Deterministically sort skill index entries by `(file, name)` in UTF-16 code-unit order.
 pub fn stable_sort_skills(skills: &[JValue]) -> Vec<JValue> {
-    let mut out = skills.to_vec();
+    let mut out: Vec<JValue> = skills.iter().map(clone_jvalue).collect();
     out.sort_by(|a, b| {
         let fa = js_string_or_empty(a.get("file"));
         let fb = js_string_or_empty(b.get("file"));
@@ -650,7 +814,7 @@ pub fn stable_sort_skills(skills: &[JValue]) -> Vec<JValue> {
 /// Deterministically sort Code tasks by `updatedAt` descending with `(id, branch, task, status)`
 /// tie-breakers in UTF-16 code-unit order.
 pub fn sort_tasks_deterministic(tasks: &[JValue]) -> Vec<JValue> {
-    let mut out = tasks.to_vec();
+    let mut out: Vec<JValue> = tasks.iter().map(clone_jvalue).collect();
     out.sort_by(|a, b| {
         let ta = js_number_or_zero(a.get("updatedAt"));
         let tb = js_number_or_zero(b.get("updatedAt"));
@@ -883,5 +1047,258 @@ mod tests {
                 .as_str(),
             Some("b")
         );
+    }
+
+    #[test]
+    fn compare_code_units_handles_wtf16_lone_surrogates() {
+        let lone_high = js_json::wtf16::parse(r#""\ud800""#).unwrap();
+        let lone_high_max = js_json::wtf16::parse(r#""\udbff""#).unwrap();
+        let lone_low = js_json::wtf16::parse(r#""\udc00""#).unwrap();
+        let lone_low_max = js_json::wtf16::parse(r#""\udfff""#).unwrap();
+        let lh = lone_high.as_str().unwrap();
+        let lhm = lone_high_max.as_str().unwrap();
+        let ll = lone_low.as_str().unwrap();
+        let llm = lone_low_max.as_str().unwrap();
+
+        // JS UTF-16 order: D7FF < D800 < [D800, DC00] (U+10000) < DBFF < DC00 < DFFF < E000
+        assert_eq!(compare_code_units("\u{D7FF}", lh), Ordering::Less);
+        assert_eq!(compare_code_units(lh, "\u{10000}"), Ordering::Less);
+        assert_eq!(compare_code_units("\u{10000}", lhm), Ordering::Less);
+        assert_eq!(compare_code_units(lhm, ll), Ordering::Less);
+        assert_eq!(compare_code_units(ll, llm), Ordering::Less);
+        assert_eq!(compare_code_units(llm, "\u{E000}"), Ordering::Less);
+        // Emoji U+1F600 (0xD83D 0xDE00) sorts after lone 0xD800 and before lone 0xDC00.
+        assert_eq!(compare_code_units(lh, "😀"), Ordering::Less);
+        assert_eq!(compare_code_units("😀", ll), Ordering::Less);
+    }
+
+    #[test]
+    fn js_string_and_number_coercion_match_js_semantics() {
+        assert_eq!(js_string_or_empty(&JValue::Undefined), "");
+        assert_eq!(js_string_or_empty(&JValue::Null), "");
+        assert_eq!(js_string_or_empty(&JValue::Bool(true)), "true");
+        assert_eq!(js_string_or_empty(&JValue::Num(-0.0)), "0");
+        assert_eq!(js_string_or_empty(&JValue::Num(f64::INFINITY)), "Infinity");
+        assert_eq!(
+            js_string_or_empty(&JValue::Num(f64::NEG_INFINITY)),
+            "-Infinity"
+        );
+        assert_eq!(js_string_or_empty(&JValue::Num(f64::NAN)), "NaN");
+        assert_eq!(
+            js_string_or_empty(&JValue::Arr(vec![JValue::Num(1.0), JValue::Num(2.0)])),
+            "1,2"
+        );
+        assert_eq!(
+            js_string_or_empty(&JValue::Arr(vec![
+                JValue::Num(1.0),
+                JValue::Null,
+                JValue::Undefined,
+                JValue::from("x")
+            ])),
+            "1,,,x"
+        );
+        assert_eq!(
+            js_string_or_empty(&JValue::Obj(vec![("a".to_string(), JValue::Num(1.0))])),
+            "[object Object]"
+        );
+
+        assert_eq!(js_number_or_zero(&js::s("Infinity")), f64::INFINITY);
+        assert_eq!(js_number_or_zero(&js::s("-Infinity")), f64::NEG_INFINITY);
+        assert_eq!(
+            js_number_or_zero(&JValue::Num(f64::INFINITY)),
+            f64::INFINITY
+        );
+        assert_eq!(js_number_or_zero(&JValue::Num(f64::NAN)), 0.0);
+        assert_eq!(js_number_or_zero(&JValue::Num(-0.0)), 0.0);
+        assert_eq!(js_number_or_zero(&JValue::Arr(vec![JValue::Num(5.0)])), 5.0);
+        assert_eq!(js_number_or_zero(&JValue::Arr(vec![js::s("7")])), 7.0);
+        assert_eq!(
+            js_number_or_zero(&JValue::Arr(vec![JValue::Arr(vec![JValue::Num(9.0)])])),
+            9.0
+        );
+        assert_eq!(js_number_or_zero(&JValue::Arr(vec![])), 0.0);
+        assert_eq!(
+            js_number_or_zero(&JValue::Arr(vec![JValue::Num(1.0), JValue::Num(2.0)])),
+            0.0
+        );
+        assert_eq!(js_number_or_zero(&JValue::Bool(true)), 1.0);
+        assert_eq!(js_number_or_zero(&JValue::Obj(vec![])), 0.0);
+    }
+
+    fn build_nested(depth: usize, kind: &str) -> JValue {
+        let mut v = JValue::Num(1.0);
+        for i in 0..depth {
+            let use_obj = match kind {
+                "obj" => true,
+                "arr" => false,
+                _ => i % 2 == 0,
+            };
+            v = if use_obj {
+                JValue::Obj(vec![("x".to_string(), v)])
+            } else {
+                JValue::Arr(vec![v])
+            };
+        }
+        v
+    }
+
+    #[test]
+    fn deep_schemas_never_stack_overflow_on_small_stack_across_entry_points() {
+        assert_eq!(MAX_CANONICAL_DEPTH, 128);
+        // 256 KiB stack forces any recursive clone/stringify/drop on depth 10k-100k to abort.
+        let handle = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                for kind in ["obj", "arr", "mixed"] {
+                    for depth in [125usize, 126, 127, 128, 129, 1_000, 10_000, 100_000] {
+                        let deep = build_nested(depth, kind);
+                        let res = try_canonicalize_value(&deep);
+                        if depth <= MAX_CANONICAL_DEPTH {
+                            assert!(res.is_ok(), "kind={kind} depth={depth} should succeed");
+                        } else {
+                            assert_eq!(
+                                res,
+                                Err(DepthExceeded {
+                                    limit: MAX_CANONICAL_DEPTH
+                                }),
+                                "kind={kind} depth={depth} should reject"
+                            );
+                        }
+
+                        // Tool schema entry points: stabilize_tools, try_stabilize_tools,
+                        // round_tool_fields, bound_tools_from_schemas.
+                        let deep_tool = js::obj([
+                            ("type", js::s("function")),
+                            (
+                                "function",
+                                js::obj([
+                                    ("name", js::s("z_deep")),
+                                    ("parameters", clone_jvalue(&deep)),
+                                ]),
+                            ),
+                        ]);
+                        let normal_tool = js::obj([
+                            ("type", js::s("function")),
+                            ("function", js::obj([("name", js::s("a_normal"))])),
+                        ]);
+                        let tools = vec![deep_tool, normal_tool];
+
+                        let bound = crate::identity::bound_tools_from_schemas(&tools);
+                        assert_eq!(bound.len(), 2);
+
+                        // `deep_tool` wraps `parameters` inside 2 enclosing objects
+                        // (`{ type, function: { name, parameters } }`).
+                        let tool_depth = depth + 2;
+                        let try_stab = try_stabilize_tools(&tools);
+                        if tool_depth <= MAX_CANONICAL_DEPTH {
+                            let ok_vec = try_stab.unwrap_or_else(|e| {
+                                panic!("kind={kind} depth={depth} unexpected err: {e}")
+                            });
+                            for v in ok_vec {
+                                drop_jvalue(v);
+                            }
+                        } else {
+                            assert_eq!(
+                                try_stab,
+                                Err(DepthExceeded {
+                                    limit: MAX_CANONICAL_DEPTH
+                                }),
+                                "kind={kind} depth={depth} (tool_depth={tool_depth})"
+                            );
+                        }
+
+                        let stabilized = stabilize_tools(&tools);
+                        assert_eq!(stabilized.len(), 2);
+                        // On depth > MAX_CANONICAL_DEPTH, stabilize_tools leaves original order
+                        // unchanged (OFF behaviour for this request).
+                        if tool_depth <= MAX_CANONICAL_DEPTH {
+                            assert_eq!(
+                                stabilized[0].get("function").get("name").as_str(),
+                                Some("a_normal")
+                            );
+                        } else {
+                            assert_eq!(
+                                stabilized[0].get("function").get("name").as_str(),
+                                Some("z_deep")
+                            );
+                        }
+                        for v in stabilized {
+                            drop_jvalue(v);
+                        }
+
+                        let rtf = round_tool_fields(&tools, false, true, None, true);
+                        if tool_depth <= MAX_CANONICAL_DEPTH {
+                            assert!(rtf.set_tools);
+                            assert!(rtf.tool_choice_none);
+                        } else {
+                            // Too-deep schema degrades to OFF behaviour on final_pass.
+                            assert!(!rtf.set_tools);
+                            assert!(!rtf.tool_choice_none);
+                        }
+                        for v in rtf.outgoing_tools {
+                            drop_jvalue(v);
+                        }
+
+                        // Only stringify up to 10k in the loop to keep runtime fast; test 100k once.
+                        if depth <= 10_000 || kind == "mixed" {
+                            let s = js::stringify(&deep);
+                            assert!(!s.is_empty());
+                        }
+
+                        // Sorting entry points with deep fields.
+                        if depth == 10_000 || depth == 100_000 {
+                            let skills = vec![
+                                js::obj([("file", clone_jvalue(&deep)), ("name", js::s("b"))]),
+                                js::obj([("file", js::s("a")), ("name", js::s("a"))]),
+                            ];
+                            let sorted_skills = stable_sort_skills(&skills);
+                            for v in sorted_skills {
+                                drop_jvalue(v);
+                            }
+                            for v in skills {
+                                drop_jvalue(v);
+                            }
+
+                            let tasks = vec![
+                                js::obj([("updatedAt", clone_jvalue(&deep)), ("id", js::s("b"))]),
+                                js::obj([("updatedAt", JValue::Num(1.0)), ("id", js::s("a"))]),
+                            ];
+                            let sorted_tasks = sort_tasks_deterministic(&tasks);
+                            for v in sorted_tasks {
+                                drop_jvalue(v);
+                            }
+                            for v in tasks {
+                                drop_jvalue(v);
+                            }
+
+                            let msgs = vec![
+                                js::obj([("role", js::s("system")), ("meta", clone_jvalue(&deep))]),
+                                js::obj([("role", js::s("user")), ("content", js::s("hi"))]),
+                            ];
+                            let (attached, ok) =
+                                attach_dynamic_context(&msgs, &["NOTE".to_string()], Some("hi"));
+                            assert!(ok);
+                            assert_eq!(attached.len(), 2);
+                            for v in attached {
+                                drop_jvalue(v);
+                            }
+                            for v in msgs {
+                                drop_jvalue(v);
+                            }
+                        }
+
+                        if let Ok(c) = res {
+                            drop_jvalue(c);
+                        }
+                        for v in tools {
+                            drop_jvalue(v);
+                        }
+                        // Drop of `deep` runs iteratively on this 256 KiB stack without overflow.
+                        drop_jvalue(deep);
+                    }
+                }
+            })
+            .unwrap();
+        handle.join().unwrap();
     }
 }

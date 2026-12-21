@@ -3401,8 +3401,8 @@ async fn serve(
     }
 
     // 5. Build system message and wire messages via `chat_prepare::prepare_with_options`.
-    let stable_system_prefix = chat_prepare::prompt_prefix::stable_system_prefix_enabled();
-    let stable_tool_schema = chat_prepare::prompt_prefix::stable_tool_schema_enabled();
+    let stable_system_prefix = crate::chat_native::stable_system_prefix_cached();
+    let stable_tool_schema = crate::chat_native::stable_tool_schema_cached();
     let zone = crate::chat_prepare_shadow::server_time_zone();
     // #3867: the user's zone when the client names a valid one, else the server's; earlier turns carry a stamp in it.
     let (client_sent, user_zone) = chat_prepare::turn_times::client_time(&body, &zone);

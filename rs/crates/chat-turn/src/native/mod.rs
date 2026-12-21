@@ -238,6 +238,18 @@ pub async fn run_gated<H: Host>(
     ended
 }
 
+/// Keep suppressed tool-call arguments syntactically valid JSON objects so strict chat
+/// templates never reject the replayed assistant turn.
+fn sanitized_suppressed_args(c: &Slot) -> &str {
+    if c.too_large || c.args.is_empty() {
+        return "{}";
+    }
+    match js_json::wtf16::parse(&c.args) {
+        Ok(JValue::Obj(_)) => c.args.as_str(),
+        _ => "{}",
+    }
+}
+
 /// #3570: a tool whose name says it searches or extracts (the same rule as the "Searching" status).
 fn searches_or_extracts(name: &str) -> bool {
     let name = name.to_lowercase();
@@ -1041,6 +1053,47 @@ impl<H: Host> Turn<'_, H> {
                     host.mark_tools_unsupported(&p.model);
                 }
             }
+            // If an upstream provider rejects `tool_choice: "none"` on `final_pass` with HTTP 400
+            // (not context overflow), retry once without `tools`/`tool_choice` so the turn can
+            // finish gracefully instead of returning `Ended::Error` (markup guard stays armed).
+            if s.final_pass
+                && s.stable_tool_schema
+                && answer.status == 400
+                && body.get("tool_choice").as_str() == Some("none")
+                && !answer
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| is_context_overflow_error(answer.status, d))
+            {
+                let mut legacy_body = body.clone();
+                js::remove(&mut legacy_body, "tools");
+                js::remove(&mut legacy_body, "tool_choice");
+                crate::identity::sync_capability_in_body(&mut legacy_body);
+                let retry = match self
+                    .request(
+                        &legacy_body,
+                        &p.effort,
+                        cap,
+                        true,
+                        None,
+                        self.first_byte_ms(),
+                    )
+                    .await
+                {
+                    Ok(a) => a,
+                    Err(e) => {
+                        if !host.left() {
+                            host.emit(&unreachable(&e));
+                            return Ended::Error;
+                        }
+                        return Ended::Left;
+                    }
+                };
+                if (200..300).contains(&retry.status) {
+                    body = legacy_body;
+                    answer = retry;
+                }
+            }
             // #948: a round that offers no tools has no call parser at the engine; once the conversation holds tools
             // or a call, a call the model writes anyway comes back as text and goes through the check.
             self.markup = None;
@@ -1395,11 +1448,7 @@ impl<H: Host> Turn<'_, H> {
                     let suppressed_tcs: Vec<JValue> = suppressed_entries
                         .iter()
                         .map(|(_, c)| {
-                            let args = if c.too_large || c.args.is_empty() {
-                                "{}"
-                            } else {
-                                c.args.as_str()
-                            };
+                            let args = sanitized_suppressed_args(c);
                             js::obj([
                                 ("id", c.id.clone()),
                                 ("type", js::s("function")),
@@ -1709,8 +1758,8 @@ impl<H: Host> Turn<'_, H> {
         let calls: Vec<JValue> = all_round_calls
             .iter()
             .map(|(_, c, is_suppressed)| {
-                let args = if *is_suppressed && (c.too_large || c.args.is_empty()) {
-                    "{}"
+                let args = if *is_suppressed {
+                    sanitized_suppressed_args(c)
                 } else {
                     c.args.as_str()
                 };

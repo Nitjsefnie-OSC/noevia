@@ -2323,6 +2323,20 @@ pub(crate) fn enrich_usage_with_context_size(event: &JValue, n_ctx: u64) -> JVal
     JValue::Obj(out)
 }
 
+/// Process-cached read of `NOEVIA_STABLE_SYSTEM_PREFIX` (strict `== "1"`, restart required).
+/// Shared between `FrontHost` and `chat_prepare_native` so both layers always agree.
+pub(crate) fn stable_system_prefix_cached() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(chat_turn::prompt_prefix::stable_system_prefix_enabled)
+}
+
+/// Process-cached read of `NOEVIA_STABLE_TOOL_SCHEMA` (strict `== "1"`, restart required).
+/// Shared between `FrontHost` and `chat_prepare_native` so both layers always agree.
+pub(crate) fn stable_tool_schema_cached() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(chat_turn::prompt_prefix::stable_tool_schema_enabled)
+}
+
 impl Host for FrontHost {
     type Body = EngineBody;
 
@@ -2379,13 +2393,11 @@ impl Host for FrontHost {
     }
 
     fn stable_system_prefix(&self) -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(chat_turn::prompt_prefix::stable_system_prefix_enabled)
+        stable_system_prefix_cached()
     }
 
     fn stable_tool_schema(&self) -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(chat_turn::prompt_prefix::stable_tool_schema_enabled)
+        stable_tool_schema_cached()
     }
 
     fn left(&self) -> bool {

@@ -6294,3 +6294,106 @@ async fn served_catalogue_and_loaded_never_picks_or_adopts_a_system_role_row() {
         .expect("laya_unassigned");
     assert!(plain.chat_capable);
 }
+
+#[test]
+fn stable_prefix_flags_drive_chat_prepare_native() {
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_prepare_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .env("KIWIX_URL", "http://127.0.0.1:9999")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_drive_chat_prepare_native with env flags enabled"]
+async fn stable_prefix_flags_prepare_inner() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("NOEVIA_FRONT_ONLY", "1"), ("NOEVIA_FEATURE_KIWIX", "1")],
+    )
+    .await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+    let projects = serde_json::json!({
+        "projects": [{
+            "id": "proj-sp",
+            "name": "QA Stable Prefix",
+            "routing": "manual",
+            "model": "good",
+            "toolsMode": "manual",
+            "toolboxes": ["core", "offline-wikipedia"],
+            "files": [{
+                "id": "f1",
+                "name": "notes.txt",
+                "attachment": { "state": "stored" }
+            }]
+        }]
+    });
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        serde_json::to_string(&projects).unwrap(),
+    )
+    .unwrap();
+
+    let (st, sse) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-sp","chatId":"qa-sp-1","message":"QA hello","history":[]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{sse}");
+    let reqs = f.engine.chat_requests.lock().unwrap();
+    assert!(!reqs.is_empty(), "expected engine request");
+    let sys_text = all_system_text(&reqs);
+    let user_text = last_user_text(&reqs);
+    assert!(
+        !sys_text.contains("stored only"),
+        "stored-only dynamic block leaked into system: {sys_text:?}"
+    );
+    assert!(
+        user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+        "missing dynamic context lead in user message: {user_text:?}"
+    );
+    assert!(
+        user_text.contains("stored only"),
+        "missing stored-only block in user message: {user_text:?}"
+    );
+    // `offline-wikipedia` defines wikipedia_search before wikipedia_read in builtin-toolboxes.json,
+    // so only chat_prepare_native's stabilize_tools puts wikipedia_read first in runtimeIdentity.
+    assert!(
+        sys_text.contains(
+            "Tools bound for this turn: get_current_time, read_project_file, wikipedia_read, wikipedia_search."
+        ),
+        "runtimeIdentity bound tools not stabilized: {sys_text:?}"
+    );
+    let tools = reqs[0]["tools"].as_array().unwrap();
+    let tool_names: Vec<&str> = tools
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec![
+            "get_current_time",
+            "read_project_file",
+            "wikipedia_read",
+            "wikipedia_search"
+        ]
+    );
+}

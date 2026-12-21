@@ -342,6 +342,54 @@ pub fn prepare(turn: &Turn<'_>) -> Result<Prepared, PrepareError> {
     prepare_with_options(turn, false)
 }
 
+/// Split [`SystemParts`] into the joined stable system text and the ordered per-turn dynamic blocks.
+pub(crate) fn split_system_parts(parts: &SystemParts) -> (String, Vec<String>) {
+    let mut stable_texts: Vec<&str> = Vec::new();
+    let mut dynamic_texts: Vec<String> = Vec::new();
+    for (kind, text) in parts.parts() {
+        if kind.is_dynamic() {
+            dynamic_texts.push(text.clone());
+        } else {
+            stable_texts.push(text.as_str());
+        }
+    }
+    (stable_texts.join("\n\n"), dynamic_texts)
+}
+
+/// Build the wire messages for a turn, placing dynamic blocks before the trailing user message when
+/// `move_dynamic` is `true` (falling back to keeping everything in the leading system message if
+/// there is no trailing `role: "user"` message).
+pub(crate) fn build_wire_messages(
+    parts: &SystemParts,
+    system: &str,
+    history: &[JValue],
+    user_message: Option<&str>,
+    move_dynamic: bool,
+) -> Vec<JValue> {
+    if move_dynamic && user_message.is_some() {
+        let (stable_sys, dynamic_texts) = split_system_parts(parts);
+        if !dynamic_texts.is_empty() {
+            let mut candidate = Vec::with_capacity(history.len() + 1);
+            if !stable_sys.is_empty() {
+                candidate.push(js::message("system", stable_sys));
+            }
+            candidate.extend(history.iter().cloned());
+            let (placed, attached) =
+                prompt_prefix::attach_dynamic_context(&candidate, &dynamic_texts, user_message);
+            if attached {
+                return placed;
+            }
+        }
+    }
+    // `sys ? [system, ...msgs] : msgs`: the time part is never empty, so there is always one.
+    let mut m = Vec::with_capacity(history.len() + 1);
+    if !system.is_empty() {
+        m.push(js::message("system", system.to_string()));
+    }
+    m.extend(history.iter().cloned());
+    m
+}
+
 /// Like [`prepare`], optionally enabling `NOEVIA_STABLE_SYSTEM_PREFIX` behaviour when
 /// `stable_system_prefix` is `true`.
 ///
@@ -409,50 +457,13 @@ pub fn prepare_with_options(
         parts.push(*kind, text.clone());
     }
     let system = parts.text();
-    let messages = if stable_system_prefix && turn.message.is_some() {
-        let mut stable_texts: Vec<&str> = Vec::new();
-        let mut dynamic_texts: Vec<String> = Vec::new();
-        for (kind, text) in parts.parts() {
-            if kind.is_dynamic() {
-                dynamic_texts.push(text.clone());
-            } else {
-                stable_texts.push(text.as_str());
-            }
-        }
-        if dynamic_texts.is_empty() {
-            let mut m = Vec::with_capacity(history.len() + 1);
-            m.push(js::message("system", system.clone()));
-            m.extend(history.iter().cloned());
-            m
-        } else {
-            let mut candidate = Vec::with_capacity(history.len() + 1);
-            let stable_sys = stable_texts.join(
-                "
-
-",
-            );
-            if !stable_sys.is_empty() {
-                candidate.push(js::message("system", stable_sys));
-            }
-            candidate.extend(history.iter().cloned());
-            let (placed, attached) =
-                prompt_prefix::attach_dynamic_context(&candidate, &dynamic_texts, turn.message);
-            if attached {
-                placed
-            } else {
-                let mut fallback = Vec::with_capacity(history.len() + 1);
-                fallback.push(js::message("system", system.clone()));
-                fallback.extend(history.iter().cloned());
-                fallback
-            }
-        }
-    } else {
-        // `sys ? [system, ...msgs] : msgs`: the time part is never empty, so there is always one.
-        let mut m = Vec::with_capacity(history.len() + 1);
-        m.push(js::message("system", system.clone()));
-        m.extend(history.iter().cloned());
-        m
-    };
+    let messages = build_wire_messages(
+        &parts,
+        &system,
+        &history,
+        turn.message,
+        stable_system_prefix,
+    );
     Ok(Prepared {
         parts,
         time_part,

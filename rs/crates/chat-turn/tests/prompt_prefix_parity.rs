@@ -28,6 +28,7 @@ use context_fit::CompactionCheckpoint;
 use js_json::{wtf16, JValue};
 
 const PARITY_FIXTURE: &str = include_str!("fixtures/node-prompt-prefix-parity.v1.json");
+const PARITY_R2_FIXTURE: &str = include_str!("fixtures/node-prompt-prefix-parity-r2.v1.json");
 const TURNS_FIXTURE: &str = include_str!("fixtures/node-turns.v1.json");
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -975,5 +976,275 @@ fn native_final_pass_fallback_keeps_tools_with_tool_choice_none_when_stable_on()
     assert_eq!(
         js::stringify(reqs[0].get("tools")),
         js::stringify(reqs[1].get("tools"))
+    );
+}
+
+#[test]
+fn native_final_pass_markup_guard_armed_when_stable_tool_schema_on() {
+    // Streaming final_pass emitting raw <tool_call> markup must be intercepted and retried.
+    let mut p = base_prepared();
+    p.tools = vec![
+        mk_tool("web_search", &[("q", "string")]),
+        mk_tool("alpha_tool", &[("a", "string")]),
+    ];
+    p.gate_tool = Some("web_search".to_owned());
+    p.gate_prefetch = Some(js::obj([("q", js::s("hello"))]));
+
+    let host = TurnHost::new(
+        false,
+        true,
+        vec![
+            sse_text(r#"<tool_call>{"name":"web_search","arguments":{"q":"leak"}}</tool_call>"#),
+            sse_text("CLEAN_AFTER_GUARD"),
+        ],
+    );
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let deltas: String = host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert!(
+        !deltas.contains("<tool_call>"),
+        "raw tool markup leaked on streaming final_pass: {deltas:?}"
+    );
+    assert!(deltas.contains("CLEAN_AFTER_GUARD"), "{deltas:?}");
+
+    // Non-streaming fallback on final_pass emitting raw <tool_call> markup must also be guarded.
+    let fb_host = TurnHost::new(false, true, vec![]);
+    {
+        let mut r = fb_host.replies.lock().unwrap();
+        r.push_back((200, vec!["data: [DONE]\n\n".to_owned()], String::new()));
+        r.push_back((
+            200,
+            vec![],
+            r#"{"choices":[{"message":{"content":"<tool_call>{\"name\":\"web_search\",\"arguments\":{}}</tool_call>"}}]}"#.to_owned(),
+        ));
+        r.push_back((200, sse_text("CLEAN_FALLBACK_RETRY"), String::new()));
+    }
+    let fb_ended = block_on(native::run(&fb_host, &Process::default(), &helpers(), &p));
+    assert_eq!(fb_ended, Ended::Done);
+    let fb_deltas: String = fb_host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert!(
+        !fb_deltas.contains("<tool_call>"),
+        "raw tool markup leaked on fallback final_pass: {fb_deltas:?}"
+    );
+    assert!(fb_deltas.contains("CLEAN_FALLBACK_RETRY"), "{fb_deltas:?}");
+}
+
+#[test]
+fn native_suppressed_tool_calls_sanitize_malformed_json_arguments() {
+    // Solo suppressed call with broken JSON, array JSON, and valid JSON object.
+    let mut p = base_prepared();
+    p.tools = vec![
+        mk_tool("web_search", &[("q", "string")]),
+        mk_tool("save_note", &[("title", "string")]),
+    ];
+    p.writes = vec!["save_note".to_owned()];
+    p.gate_tool = Some("web_search".to_owned());
+    p.gate_prefetch = Some(js::obj([("q", js::s("hello"))]));
+
+    let host = TurnHost::new(
+        false,
+        true,
+        vec![
+            sse_tool_calls(&[
+                (0, "bad1", "web_search", "{broken_json"),
+                (1, "bad2", "web_search", "[1,2]"),
+                (2, "ok1", "web_search", r#"{"q":"ok"}"#),
+            ]),
+            sse_text("SANITIZED_SOLO"),
+        ],
+    );
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let solo_reqs = host.requests();
+    let r1_msgs = jval_to_arr(solo_reqs[1].get("messages"));
+    let asst = r1_msgs
+        .iter()
+        .rfind(|m| m.get("role").as_str() == Some("assistant"))
+        .unwrap();
+    let tcs = jval_to_arr(asst.get("tool_calls"));
+    assert_eq!(tcs[0].get("function").get("arguments").as_str(), Some("{}"));
+    assert_eq!(tcs[1].get("function").get("arguments").as_str(), Some("{}"));
+    assert_eq!(
+        tcs[2].get("function").get("arguments").as_str(),
+        Some(r#"{"q":"ok"}"#)
+    );
+
+    // Mixed suppressed + allowed round also sanitizes suppressed malformed JSON.
+    let mixed_host = TurnHost::new(
+        false,
+        true,
+        vec![
+            sse_tool_calls(&[
+                (0, "s1", "web_search", "{truncated"),
+                (1, "a1", "save_note", r#"{"title":"kept"}"#),
+            ]),
+            sse_text("SANITIZED_MIXED"),
+        ],
+    );
+    let ended = block_on(native::run(
+        &mixed_host,
+        &Process::default(),
+        &helpers(),
+        &p,
+    ));
+    assert_eq!(ended, Ended::Done);
+    let mixed_reqs = mixed_host.requests();
+    let r1_msgs = jval_to_arr(mixed_reqs[1].get("messages"));
+    let asst = r1_msgs
+        .iter()
+        .rfind(|m| m.get("role").as_str() == Some("assistant"))
+        .unwrap();
+    let tcs = jval_to_arr(asst.get("tool_calls"));
+    assert_eq!(tcs[0].get("function").get("arguments").as_str(), Some("{}"));
+    assert_eq!(
+        tcs[1].get("function").get("arguments").as_str(),
+        Some(r#"{"title":"kept"}"#)
+    );
+}
+
+#[test]
+fn native_final_pass_downgrades_once_on_http_400_for_tool_choice_none() {
+    let mut p = base_prepared();
+    p.tools = vec![
+        mk_tool("web_search", &[("q", "string")]),
+        mk_tool("alpha_tool", &[("a", "string")]),
+    ];
+    p.gate_tool = Some("web_search".to_owned());
+    p.gate_prefetch = Some(js::obj([("q", js::s("hello"))]));
+
+    let host = TurnHost::new(false, true, vec![]);
+    {
+        let mut r = host.replies.lock().unwrap();
+        r.push_back((
+            400,
+            vec![],
+            r#"{"error":{"message":"tool_choice none is not supported"}}"#.to_owned(),
+        ));
+        r.push_back((200, sse_text("DOWNGRADED_OK"), String::new()));
+    }
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let reqs = host.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].get("tool_choice").as_str(), Some("none"));
+    assert_eq!(reqs[1].get("tool_choice"), &JValue::Undefined);
+    assert_eq!(reqs[1].get("tools"), &JValue::Undefined);
+    let deltas: String = host
+        .events()
+        .iter()
+        .filter(|e| e.get("type").as_str() == Some("delta"))
+        .filter_map(|e| e.get("text").as_str())
+        .collect();
+    assert_eq!(deltas, "DOWNGRADED_OK");
+}
+
+#[test]
+fn differential_parity_r2_with_explicit_allowlist() {
+    // Only the three documented intentional #4425 fixes are permitted to differ from Node #4423.
+    const ALLOWED: &[&str] = &[
+        "4425-strict-flag-eq-1",
+        "4425-depth-cap-128",
+        "4425-trimmed-fallback-lead-leak-fix",
+    ];
+    let doc = wtf16::parse(PARITY_R2_FIXTURE).expect("valid r2 parity fixture");
+    assert_eq!(
+        doc.get("dynamicContextLead").as_str(),
+        Some(DYNAMIC_CONTEXT_LEAD)
+    );
+    let cases = jval_to_arr(doc.get("cases"));
+    assert!(
+        cases.len() >= 160,
+        "expected 160+ r2 cases, got {}",
+        cases.len()
+    );
+
+    let mut exact = 0usize;
+    let mut allowed = 0usize;
+    for case in cases {
+        let kind = case.get("kind").as_str().unwrap();
+        let name = case.get("name").as_str().unwrap();
+        let label = format!("{kind}/{name}");
+        let input = case.get("input");
+        let expected = case.get("expected");
+        let reason = case.get("allowedDiffReason").as_str();
+        if let Some(r) = reason {
+            assert!(
+                ALLOWED.contains(&r),
+                "unexpected allowlist reason {r:?} on {label}"
+            );
+        }
+        let actual = match kind {
+            "stabilize_tools" => JValue::Arr(stabilize_tools(jval_to_arr(input.get("tools")))),
+            "round_tool_fields" => {
+                let active = jval_to_arr(input.get("activeTools"));
+                let tools_off = input.get("toolsOff") == &JValue::Bool(true);
+                let final_pass = input.get("finalPass") == &JValue::Bool(true);
+                let stable = input.get("stable") == &JValue::Bool(true);
+                let rt = round_tool_fields(active, tools_off, final_pass, None, stable);
+                js::obj([
+                    ("outgoingTools", JValue::Arr(rt.outgoing_tools)),
+                    ("setTools", JValue::Bool(rt.set_tools)),
+                    ("toolChoiceNone", JValue::Bool(rt.tool_choice_none)),
+                ])
+            }
+            "attach_dynamic" => {
+                let msgs = jval_to_arr(input.get("messages"));
+                let parts = jval_to_str_vec(input.get("parts"));
+                let um = input.get("userMessage").as_str();
+                let (messages, attached) = attach_dynamic_context(msgs, &parts, um);
+                js::obj([
+                    ("messages", JValue::Arr(messages)),
+                    ("attached", JValue::Bool(attached)),
+                ])
+            }
+            "strip_dynamic" => {
+                let msgs = jval_to_arr(input.get("messages"));
+                let block = input.get("block").as_str().unwrap_or("");
+                let um = input.get("userMessage").as_str();
+                JValue::Arr(strip_dynamic_part(msgs, block, um))
+            }
+            "sort_skills" => JValue::Arr(stable_sort_skills(jval_to_arr(input.get("skills")))),
+            "sort_tasks" => JValue::Arr(sort_tasks_deterministic(jval_to_arr(input.get("tasks")))),
+            "flag_is_one" => JValue::Bool(flag_is_one(input.get("raw").as_str())),
+            other => panic!("unknown r2 parity case kind: {other}"),
+        };
+
+        let a = js::stringify(&actual);
+        let e = js::stringify(expected);
+        if let Some(r) = reason {
+            allowed += 1;
+            assert_ne!(
+                a, e,
+                "allowlisted case {label} ({r}) matched Node — remove stale allowlist entry"
+            );
+            if r == "4425-trimmed-fallback-lead-leak-fix" {
+                let out_text = jval_to_arr(&actual)[0].get("content").as_str().unwrap();
+                assert!(
+                    !out_text.contains(DYNAMIC_CONTEXT_LEAD),
+                    "trimmed-fallback fix leaked lead on {label}: {out_text:?}"
+                );
+            } else if r == "4425-strict-flag-eq-1" {
+                assert_eq!(actual, JValue::Bool(false), "{label}");
+                assert_eq!(expected, &JValue::Bool(true), "{label}");
+            }
+        } else {
+            exact += 1;
+            assert_eq!(a, e, "unexpected parity mismatch on {label}");
+        }
+    }
+    assert!(exact >= 150, "expected 150+ exact r2 cases, got {exact}");
+    assert!(
+        allowed >= 2,
+        "expected allowlisted #4425 cases, got {allowed}"
     );
 }
