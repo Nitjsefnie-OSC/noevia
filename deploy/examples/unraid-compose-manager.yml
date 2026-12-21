@@ -257,6 +257,9 @@ services:
       # Rust web pair supervisor cutover (#4205, default OFF; distinct from NOEVIA_RUST_SUPERVISOR).
       # Set to 1 (after canary + owner GO) to exec /usr/local/bin/noevia-web-supervisor.
       NOEVIA_WEB_SUPERVISOR_RUST: ${NOEVIA_WEB_SUPERVISOR_RUST:-}
+      # Prompt-prefix stability flags (#4423, default OFF; Node chat.cjs only until Rust-native port).
+      NOEVIA_STABLE_SYSTEM_PREFIX: ${NOEVIA_STABLE_SYSTEM_PREFIX:-}
+      NOEVIA_STABLE_TOOL_SCHEMA: ${NOEVIA_STABLE_TOOL_SCHEMA:-}
       # Calibrated NPU web/tool gate (#4313, default OFF; zero NPU calls when OFF).
       NOEVIA_NPU_TOOL_GATE_V1: ${NOEVIA_NPU_TOOL_GATE_V1:-}
       NOEVIA_NPU_S1_URL: ${NOEVIA_NPU_S1_URL:-}
