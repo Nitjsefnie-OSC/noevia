@@ -2151,3 +2151,771 @@ async fn thousand_queued_waiters_stress_fd_and_cleanup() {
     }
     assert_all_tickets_unique(&logs);
 }
+
+// ---------- Follow-up hardening tests (M2 large pipelined + L4 affinity, non-stream, relay) ----------
+
+async fn read_http_response_all(sock: &mut TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+    })
+    .await
+    .expect("client must read complete response within 3 s");
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn make_large_pipelined_req(addr: SocketAddr, ticket: &str, pad_len: usize) -> Vec<u8> {
+    let pad = "x".repeat(pad_len);
+    let body = serde_json::json!({
+        "model": MODEL_A,
+        "stream": true,
+        "messages": [{"role": "user", "content": pad}],
+    })
+    .to_string();
+    format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Noevia-Client: pipe-2\r\nX-Noevia-Ticket: {ticket}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn m2_pipelined_large_req2_fin_cancels_req1_without_dispatching_req2() {
+    for pad_len in [24 * 1024usize, 64 * 1024usize] {
+        let mut upstream = start_mock_upstream(ModelAMode::SilentPostSseHeader).await;
+        let logs: Logs = Arc::default();
+        let sink_logs = Arc::clone(&logs);
+        let mut cfg = test_config(format!("http://{}", upstream.addr));
+        cfg.eof_watch_ms = EOF_WATCH_TEST_MS;
+        cfg.log_sink = Some(Arc::new(move |val| {
+            sink_logs.lock().unwrap().push(val.clone());
+        }));
+        let gate = start_gate(cfg).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if client()
+                .get(gate.url("/v1/models"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let ticket1 = format!("t-m2-fin-{pad_len}");
+        let ticket2 = format!("t-m2-pipe2-{pad_len}");
+        let pipe2 = make_large_pipelined_req(gate.addr, &ticket2, pad_len);
+        let mut sock = open_raw_chat_ext(
+            gate.addr,
+            MODEL_A,
+            "m2-client",
+            &ticket1,
+            "keep-alive",
+            None,
+            &pipe2,
+            false,
+        )
+        .await;
+        assert!(read_http_headers(&mut sock)
+            .await
+            .starts_with("HTTP/1.1 200 OK"));
+        close_with_shutdown(sock).await;
+
+        assert!(
+            wait_for_upstream_eof(&mut upstream.a_eof_rx, Duration::from_secs(2)).await,
+            "pad_len={pad_len}: upstream did not observe EOF"
+        );
+        let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == ticket1).await;
+        let done = assert_unique_gate_done(&logs, &ticket1);
+        assert_eq!(done["finish"], "client_gone");
+        assert_eq!(done["client_gone"], true);
+        assert_eq!(upstream.a_hits.load(Ordering::SeqCst), 1);
+        assert_scheduler_idle(&gate).await;
+        assert_all_tickets_unique(&logs);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn m2_pipelined_large_req2_healthy_open_completes_both_requests() {
+    let (_upstream, gate, logs) = setup(ModelAMode::Complete, |cfg| {
+        cfg.eof_watch_ms = EOF_WATCH_TEST_MS;
+    })
+    .await;
+
+    let pipe2 = make_large_pipelined_req(gate.addr, "t-m2-ok-2", 24 * 1024);
+    let mut sock = open_raw_chat_ext(
+        gate.addr,
+        MODEL_A,
+        "m2-healthy",
+        "t-m2-ok-1",
+        "keep-alive",
+        None,
+        &pipe2,
+        false,
+    )
+    .await;
+    let resp = read_http_response_all(&mut sock).await;
+    assert_eq!(
+        resp.matches("HTTP/1.1 200 OK").count(),
+        2,
+        "expected both pipelined responses 200 OK, got:\n{resp}"
+    );
+    assert_eq!(resp.matches("data: [DONE]").count(), 2);
+    assert!(events(&logs, "gate.client_gone").is_empty());
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-m2-ok-1").await;
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-m2-ok-2").await;
+    assert_eq!(
+        assert_unique_gate_done(&logs, "t-m2-ok-1")["finish"],
+        "completed"
+    );
+    assert_eq!(
+        assert_unique_gate_done(&logs, "t-m2-ok-2")["finish"],
+        "completed"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn m2_pipelined_large_req2_rst_cancels_req1() {
+    let mut upstream = start_mock_upstream(ModelAMode::SseChunkOnSignalThenHold).await;
+    let logs: Logs = Arc::default();
+    let sink_logs = Arc::clone(&logs);
+    let mut cfg = test_config(format!("http://{}", upstream.addr));
+    cfg.eof_watch_ms = EOF_WATCH_TEST_MS;
+    cfg.log_sink = Some(Arc::new(move |val| {
+        sink_logs.lock().unwrap().push(val.clone());
+    }));
+    let gate = start_gate(cfg).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if client()
+            .get(gate.url("/v1/models"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let pipe2 = make_large_pipelined_req(gate.addr, "t-m2-rst-2", 24 * 1024);
+    let mut sock = open_raw_chat_ext(
+        gate.addr,
+        MODEL_A,
+        "m2-rst",
+        "t-m2-rst-1",
+        "keep-alive",
+        None,
+        &pipe2,
+        false,
+    )
+    .await;
+    assert!(read_http_headers(&mut sock)
+        .await
+        .starts_with("HTTP/1.1 200 OK"));
+    // Push an unread chunk into client recv buffer so dropping triggers a real TCP RST.
+    upstream.send_rst_chunk.notify_one();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(sock);
+
+    assert!(wait_for_upstream_eof(&mut upstream.a_eof_rx, Duration::from_secs(2)).await);
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-m2-rst-1").await;
+    let done = assert_unique_gate_done(&logs, "t-m2-rst-1");
+    assert_eq!(done["finish"], "client_gone");
+    assert_eq!(done["client_gone"], true);
+    assert_scheduler_idle(&gate).await;
+}
+
+#[tokio::test]
+async fn m2_shut_wr_half_close_matches_flag_off_and_on_parity() {
+    for watch_ms in [0u64, EOF_WATCH_TEST_MS] {
+        let mut upstream = start_mock_upstream(ModelAMode::SilentPostSseHeader).await;
+        let logs: Logs = Arc::default();
+        let sink_logs = Arc::clone(&logs);
+        let mut cfg = test_config(format!("http://{}", upstream.addr));
+        cfg.eof_watch_ms = watch_ms;
+        cfg.log_sink = Some(Arc::new(move |val| {
+            sink_logs.lock().unwrap().push(val.clone());
+        }));
+        let gate = start_gate(cfg).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if client()
+                .get(gate.url("/v1/models"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let ticket = format!("t-shutwr-{watch_ms}");
+        // Clean request (no trailing byte), half-close write half only (keep read half open).
+        let mut sock = open_raw_chat(gate.addr, MODEL_A, "shutwr-client", &ticket).await;
+        assert!(read_http_headers(&mut sock)
+            .await
+            .starts_with("HTTP/1.1 200 OK"));
+        let _ = sock.shutdown().await;
+        assert!(
+            wait_for_upstream_eof(&mut upstream.a_eof_rx, Duration::from_secs(2)).await,
+            "watch_ms={watch_ms}: clean SHUT_WR parity mismatch"
+        );
+        let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == ticket).await;
+        let done = assert_unique_gate_done(&logs, &ticket);
+        assert_eq!(done["finish"], "client_gone");
+        assert_eq!(done["client_gone"], true);
+        drop(sock);
+    }
+}
+
+#[tokio::test]
+async fn l4_non_streaming_trailing_byte_cancels_and_large_body_completes() {
+    // Part 1: non-streaming pre-header trailing-byte cancel.
+    let mut upstream = start_mock_upstream(ModelAMode::SilentPreHeader).await;
+    let logs: Logs = Arc::default();
+    let sink_logs = Arc::clone(&logs);
+    let mut cfg = test_config(format!("http://{}", upstream.addr));
+    cfg.eof_watch_ms = EOF_WATCH_TEST_MS;
+    cfg.log_sink = Some(Arc::new(move |val| {
+        sink_logs.lock().unwrap().push(val.clone());
+    }));
+    let gate = start_gate(cfg).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if client()
+            .get(gate.url("/v1/models"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let body = serde_json::json!({
+        "model": MODEL_A,
+        "stream": false,
+        "messages": [{"role": "user", "content": PROMPT_SENTINEL}],
+    })
+    .to_string();
+    let mut req = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Noevia-Client: nonstream-cancel\r\nX-Noevia-Ticket: t-ns-cancel\r\nConnection: close\r\n\r\n{body}",
+        gate.addr,
+        body.len()
+    )
+    .into_bytes();
+    req.extend_from_slice(b" ");
+    let mut sock = TcpStream::connect(gate.addr).await.unwrap();
+    sock.set_nodelay(true).unwrap();
+    sock.write_all(&req).await.unwrap();
+    sock.flush().await.unwrap();
+    upstream.req_a_arrived.notified().await;
+    close_with_shutdown(sock).await;
+
+    assert!(wait_for_upstream_eof(&mut upstream.a_eof_rx, Duration::from_secs(2)).await);
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-ns-cancel").await;
+    let cg = wait_for_event(&logs, "gate.client_gone", |e| {
+        e["client"] == "nonstream-cancel"
+    })
+    .await;
+    assert_eq!(cg["phase"], "await_headers");
+    let done = assert_unique_gate_done(&logs, "t-ns-cancel");
+    assert_eq!(done["finish"], "client_gone");
+    assert_eq!(done["client_gone"], true);
+    assert_scheduler_idle(&gate).await;
+
+    // Part 2: large slow 256 KiB non-streaming JSON response completes intact.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = listener.local_addr().unwrap();
+    let big_text = "A".repeat(256 * 1024);
+    let big_text_srv = big_text.clone();
+    let up_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let big = big_text_srv.clone();
+            tokio::spawn(async move {
+                while let Some((method, path, _)) = read_http_request(&mut s).await {
+                    let bare = path.split('?').next().unwrap_or(&path);
+                    match (method.as_str(), bare) {
+                        ("GET", "/health") => {
+                            write_json(&mut s, 200, "OK", &serde_json::json!({"status": "ok"}))
+                                .await;
+                        }
+                        ("GET", "/models") => {
+                            write_json(
+                                &mut s,
+                                200,
+                                "OK",
+                                &serde_json::json!({"data": [{"id": MODEL_A, "status": {"value": "loaded"}}]}),
+                            )
+                            .await;
+                        }
+                        ("GET", "/v1/models") => {
+                            write_json(
+                                &mut s,
+                                200,
+                                "OK",
+                                &serde_json::json!({"object": "list", "data": [{"id": MODEL_A, "object": "model"}]}),
+                            )
+                            .await;
+                        }
+                        ("POST", "/v1/chat/completions") => {
+                            let payload = serde_json::json!({
+                                "id": "cmpl-big",
+                                "object": "chat.completion",
+                                "choices": [{"message": {"role": "assistant", "content": big}}],
+                            });
+                            let bytes = serde_json::to_vec(&payload).unwrap();
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                bytes.len()
+                            );
+                            let _ = s.write_all(head.as_bytes()).await;
+                            // Drip in 4 chunks across several watcher intervals.
+                            let step = bytes.len() / 4 + 1;
+                            for chunk in bytes.chunks(step) {
+                                let _ = s.write_all(chunk).await;
+                                let _ = s.flush().await;
+                                tokio::time::sleep(Duration::from_millis(70)).await;
+                            }
+                            return;
+                        }
+                        _ => {
+                            write_json(&mut s, 404, "Not Found", &serde_json::json!({})).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let logs2: Logs = Arc::default();
+    let sink2 = Arc::clone(&logs2);
+    let mut cfg2 = test_config(format!("http://{up_addr}"));
+    cfg2.eof_watch_ms = EOF_WATCH_TEST_MS;
+    cfg2.log_sink = Some(Arc::new(move |val| {
+        sink2.lock().unwrap().push(val.clone());
+    }));
+    let gate2 = start_gate(cfg2).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if client()
+            .get(gate2.url("/v1/models"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let r = client()
+        .post(gate2.url("/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("x-noevia-client", "nonstream-big")
+        .header("x-noevia-ticket", "t-ns-big")
+        .body(
+            serde_json::json!({
+                "model": MODEL_A,
+                "stream": false,
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let json: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+    assert_eq!(
+        json["choices"][0]["message"]["content"].as_str(),
+        Some(big_text.as_str())
+    );
+    let _ = wait_for_event(&logs2, "gate.done", |e| e["ticket"] == "t-ns-big").await;
+    assert_eq!(
+        assert_unique_gate_done(&logs2, "t-ns-big")["finish"],
+        "completed"
+    );
+    assert!(events(&logs2, "gate.client_gone").is_empty());
+    up_task.abort();
+}
+
+#[tokio::test]
+async fn l4_proxy_relay_cancels_trailing_byte_and_preserves_keep_alive() {
+    let mut upstream = start_mock_upstream(ModelAMode::SilentPostSseHeader).await;
+    let logs: Logs = Arc::default();
+    let sink_logs = Arc::clone(&logs);
+    let mut cfg = test_config(format!("http://{}", upstream.addr));
+    cfg.eof_watch_ms = EOF_WATCH_TEST_MS;
+    cfg.log_sink = Some(Arc::new(move |val| {
+        sink_logs.lock().unwrap().push(val.clone());
+    }));
+    let gate = start_gate(cfg).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if client()
+            .get(gate.url("/v1/models"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Bidirectional TCP relay modeling docker-proxy CloseWrite FIN forwarding.
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay_listener.local_addr().unwrap();
+    let gate_addr = gate.addr;
+    let relay_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut downstream, _)) = relay_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let Ok(mut upstream_sock) = TcpStream::connect(gate_addr).await else {
+                    return;
+                };
+                let _ = downstream.set_nodelay(true);
+                let _ = upstream_sock.set_nodelay(true);
+                let (mut dr, mut dw) = downstream.split();
+                let (mut ur, mut uw) = upstream_sock.split();
+                let c2s = async {
+                    let _ = tokio::io::copy(&mut dr, &mut uw).await;
+                    let _ = uw.shutdown().await;
+                };
+                let s2c = async {
+                    let _ = tokio::io::copy(&mut ur, &mut dw).await;
+                    let _ = dw.shutdown().await;
+                };
+                tokio::join!(c2s, s2c);
+            });
+        }
+    });
+
+    // Case 1: trailing-byte silent SSE through relay cancels promptly.
+    let mut sock = open_raw_chat_ext(
+        relay_addr,
+        MODEL_A,
+        "relay-cancel",
+        "t-relay-cancel",
+        "close",
+        None,
+        b" ",
+        false,
+    )
+    .await;
+    assert!(read_http_headers(&mut sock)
+        .await
+        .starts_with("HTTP/1.1 200 OK"));
+    close_with_shutdown(sock).await;
+    assert!(wait_for_upstream_eof(&mut upstream.a_eof_rx, Duration::from_secs(2)).await);
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-relay-cancel").await;
+    let done = assert_unique_gate_done(&logs, "t-relay-cancel");
+    assert_eq!(done["finish"], "client_gone");
+    assert_eq!(done["client_gone"], true);
+
+    // Case 2: healthy idle keep-alive reuse across relay succeeds with zero false cancels.
+    let mut ka = TcpStream::connect(relay_addr).await.unwrap();
+    ka.set_nodelay(true).unwrap();
+    let get_req = format!(
+        "GET /gate/v1/health HTTP/1.1\r\nHost: {relay_addr}\r\nConnection: keep-alive\r\n\r\n"
+    );
+    ka.write_all(get_req.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n1 = tokio::time::timeout(Duration::from_secs(2), ka.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let r1 = String::from_utf8_lossy(&buf[..n1]);
+    assert!(r1.starts_with("HTTP/1.1 200 OK"), "first health={r1}");
+    assert!(r1.contains("\"ok\":true"), "first health body={r1}");
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    ka.write_all(get_req.as_bytes()).await.unwrap();
+    let n2 = tokio::time::timeout(Duration::from_secs(2), ka.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let r2 = String::from_utf8_lossy(&buf[..n2]);
+    assert!(r2.starts_with("HTTP/1.1 200 OK"), "reused health={r2}");
+    assert!(r2.contains("\"ok\":true"), "reused health body={r2}");
+    drop(ka);
+
+    relay_task.abort();
+}
+
+#[tokio::test]
+async fn l4_dual_slot_affinity_cancels_one_lane_without_disturbing_other() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = listener.local_addr().unwrap();
+    let (user_eof_tx, mut user_eof_rx) = watch::channel(false);
+    let (hermes_eof_tx, mut hermes_eof_rx) = watch::channel(false);
+    let user_release = Arc::new(Notify::new());
+    let hermes_release = Arc::new(Notify::new());
+    type SlotLog = Arc<Mutex<Vec<(String, Option<i64>)>>>;
+    let seen_slots: SlotLog = Arc::default();
+    let user_release_srv = Arc::clone(&user_release);
+    let hermes_release_srv = Arc::clone(&hermes_release);
+    let seen_slots_srv = Arc::clone(&seen_slots);
+    let user_hit = Arc::new(AtomicUsize::new(0));
+    let hermes_hit = Arc::new(AtomicUsize::new(0));
+    let props_hits = Arc::new(AtomicUsize::new(0));
+    let user_hit_srv = Arc::clone(&user_hit);
+    let hermes_hit_srv = Arc::clone(&hermes_hit);
+    let props_hits_srv = Arc::clone(&props_hits);
+
+    let up_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                break;
+            };
+            let user_eof_tx = user_eof_tx.clone();
+            let hermes_eof_tx = hermes_eof_tx.clone();
+            let user_release = Arc::clone(&user_release_srv);
+            let hermes_release = Arc::clone(&hermes_release_srv);
+            let seen_slots = Arc::clone(&seen_slots_srv);
+            let user_hit = Arc::clone(&user_hit_srv);
+            let hermes_hit = Arc::clone(&hermes_hit_srv);
+            let props_hits = Arc::clone(&props_hits_srv);
+            tokio::spawn(async move {
+                while let Some((method, path, body)) = read_http_request(&mut s).await {
+                    let bare = path.split('?').next().unwrap_or(&path);
+                    match (method.as_str(), bare) {
+                        ("GET", "/health") => {
+                            write_json(&mut s, 200, "OK", &serde_json::json!({"status": "ok"}))
+                                .await;
+                        }
+                        ("GET", "/models") => {
+                            write_json(
+                                &mut s,
+                                200,
+                                "OK",
+                                &serde_json::json!({"data": [{"id": MODEL_A, "status": {"value": "loaded"}}]}),
+                            )
+                            .await;
+                        }
+                        ("GET", "/props") => {
+                            props_hits.fetch_add(1, Ordering::SeqCst);
+                            write_json(&mut s, 200, "OK", &serde_json::json!({"total_slots": 2}))
+                                .await;
+                        }
+                        ("GET", "/v1/models") => {
+                            write_json(
+                                &mut s,
+                                200,
+                                "OK",
+                                &serde_json::json!({"object": "list", "data": [{"id": MODEL_A, "object": "model"}]}),
+                            )
+                            .await;
+                        }
+                        ("POST", "/v1/chat/completions") => {
+                            let val: Value = serde_json::from_str(&body).unwrap_or_default();
+                            let id_slot = val.get("id_slot").and_then(Value::as_i64);
+                            let content = val["messages"][0]["content"]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_owned();
+                            seen_slots.lock().unwrap().push((content.clone(), id_slot));
+                            let _ = s
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+                                .await;
+                            let _ = write_sse_chunk(
+                                &mut s,
+                                b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+                            )
+                            .await;
+                            if content == "user-1" || content == "user-3" {
+                                user_hit.fetch_add(1, Ordering::SeqCst);
+                                tokio::select! {
+                                    () = drain_until_eof(&mut s, &user_eof_tx) => {}
+                                    () = user_release.notified() => {
+                                        let _ = write_sse_chunk(&mut s, b"data: [DONE]\n\n").await;
+                                        let _ = s.write_all(b"0\r\n\r\n").await;
+                                        let _ = s.flush().await;
+                                    }
+                                }
+                            } else if content == "hermes-1" || content == "hermes-2" {
+                                hermes_hit.fetch_add(1, Ordering::SeqCst);
+                                tokio::select! {
+                                    () = drain_until_eof(&mut s, &hermes_eof_tx) => {}
+                                    () = hermes_release.notified() => {
+                                        let _ = write_sse_chunk(&mut s, b"data: [DONE]\n\n").await;
+                                        let _ = s.write_all(b"0\r\n\r\n").await;
+                                        let _ = s.flush().await;
+                                    }
+                                }
+                            } else {
+                                let _ = write_sse_chunk(&mut s, b"data: [DONE]\n\n").await;
+                                let _ = s.write_all(b"0\r\n\r\n").await;
+                                let _ = s.flush().await;
+                            }
+                            return;
+                        }
+                        _ => {
+                            write_json(&mut s, 404, "Not Found", &serde_json::json!({})).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let logs: Logs = Arc::default();
+    let sink_logs = Arc::clone(&logs);
+    let mut cfg = test_config(format!("http://{up_addr}"));
+    cfg.user_token = Some(USER_SECRET.into());
+    cfg.hermes_agent_token = Some("synthetic-hermes-token-01".into());
+    cfg.policy.slots = 2;
+    cfg.lane_slot_affinity = true;
+    cfg.policy.reserve_user_slot = true;
+    cfg.log_cache_stats = true;
+    cfg.admission.owner_hold_ms = 0;
+    cfg.eof_watch_ms = EOF_WATCH_TEST_MS;
+    cfg.log_sink = Some(Arc::new(move |val| {
+        sink_logs.lock().unwrap().push(val.clone());
+    }));
+    let gate = start_gate(cfg).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if client()
+            .get(gate.url("/v1/models"))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+            && props_hits.load(Ordering::SeqCst) >= 1
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Let the gate finish storing total_slots=2 from the /props response.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let send_raw = |class_hdr: &'static str,
+                    token: &'static str,
+                    ticket: &'static str,
+                    marker: &'static str,
+                    trailing: &'static [u8]| {
+        let addr = gate.addr;
+        async move {
+            let body = serde_json::json!({
+                "model": MODEL_A,
+                "stream": true,
+                "messages": [{"role": "user", "content": marker}],
+            })
+            .to_string();
+            let mut req = format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Noevia-Class: {class_hdr}\r\nX-Noevia-Class-Token: {token}\r\nX-Noevia-Client: {marker}\r\nX-Noevia-Ticket: {ticket}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes();
+            req.extend_from_slice(trailing);
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.set_nodelay(true).unwrap();
+            s.write_all(&req).await.unwrap();
+            s.flush().await.unwrap();
+            let head = read_http_headers(&mut s).await;
+            assert!(head.starts_with("HTTP/1.1 200 OK"));
+            (s, head)
+        }
+    };
+
+    // Scenario A: with reserve_user_slot=true on 2 slots, hermes-agent (cap=1, slot 1) runs
+    // first and user (cap=2, slot 0) is admitted concurrently. User cancels with trailing byte
+    // while hermes-agent completes cleanly on slot 1.
+    let (mut s_hermes, h1_head) = send_raw(
+        "agent",
+        "synthetic-hermes-token-01",
+        "t-aff-h1",
+        "hermes-1",
+        b"",
+    )
+    .await;
+    let (s_user, _) = send_raw("user", USER_SECRET, "t-aff-u1", "user-1", b" ").await;
+    close_with_shutdown(s_user).await;
+    assert!(wait_for_upstream_eof(&mut user_eof_rx, Duration::from_secs(2)).await);
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-aff-u1").await;
+    let done_u1 = assert_unique_gate_done(&logs, "t-aff-u1");
+    assert_eq!(done_u1["finish"], "client_gone");
+    assert_eq!(done_u1["slot_requested"], 0);
+
+    hermes_release.notify_one();
+    let h1_body = format!("{h1_head}{}", read_http_response_all(&mut s_hermes).await);
+    assert!(h1_body.contains("data: [DONE]"));
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-aff-h1").await;
+    let done_h1 = assert_unique_gate_done(&logs, "t-aff-h1");
+    assert_eq!(done_h1["finish"], "completed");
+    assert_eq!(done_h1["slot_requested"], 1);
+
+    // Follow-up user request must cleanly acquire slot 0 again.
+    let (mut s_user_next, u2_head) = send_raw("user", USER_SECRET, "t-aff-u2", "user-2", b"").await;
+    let u2_body = format!(
+        "{u2_head}{}",
+        read_http_response_all(&mut s_user_next).await
+    );
+    assert!(u2_body.contains("data: [DONE]"));
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-aff-u2").await;
+    assert_eq!(
+        assert_unique_gate_done(&logs, "t-aff-u2")["slot_requested"],
+        0
+    );
+
+    // Scenario B (mirror): hermes-agent (slot 1) cancels with trailing byte while user (slot 0) completes.
+    let (s_hermes_b, _) = send_raw(
+        "agent",
+        "synthetic-hermes-token-01",
+        "t-aff-h2",
+        "hermes-2",
+        b" ",
+    )
+    .await;
+    let (mut s_user_b, u3_head) = send_raw("user", USER_SECRET, "t-aff-u3", "user-3", b"").await;
+    close_with_shutdown(s_hermes_b).await;
+    assert!(wait_for_upstream_eof(&mut hermes_eof_rx, Duration::from_secs(2)).await);
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-aff-h2").await;
+    let done_h2 = assert_unique_gate_done(&logs, "t-aff-h2");
+    assert_eq!(done_h2["finish"], "client_gone");
+    assert_eq!(done_h2["slot_requested"], 1);
+
+    user_release.notify_one();
+    let u3_body = format!("{u3_head}{}", read_http_response_all(&mut s_user_b).await);
+    assert!(u3_body.contains("data: [DONE]"));
+    let _ = wait_for_event(&logs, "gate.done", |e| e["ticket"] == "t-aff-u3").await;
+    let done_u3 = assert_unique_gate_done(&logs, "t-aff-u3");
+    assert_eq!(done_u3["finish"], "completed");
+    assert_eq!(done_u3["slot_requested"], 0);
+
+    let recorded = seen_slots.lock().unwrap().clone();
+    assert!(recorded.contains(&("user-1".to_owned(), Some(0))));
+    assert!(recorded.contains(&("hermes-1".to_owned(), Some(1))));
+    assert!(recorded.contains(&("user-2".to_owned(), Some(0))));
+    assert!(recorded.contains(&("hermes-2".to_owned(), Some(1))));
+    assert!(recorded.contains(&("user-3".to_owned(), Some(0))));
+    assert_all_tickets_unique(&logs);
+    up_task.abort();
+}
