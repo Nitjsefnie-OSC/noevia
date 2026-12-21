@@ -91,6 +91,15 @@ test('service-tokens model validates labels, scopes, owner rule, days, duplicate
       rawDays: '30',
       existingLabels: ['a', 'b', 'c', 'd', 'e'],
     }),
+    { ok: true, label: 'sixth', scopes: ['chat'], days: 30 },
+  );
+  assert.deepEqual(
+    m.validateCreateToken({
+      rawLabel: 'seventh',
+      selectedScopes: new Set(['chat']),
+      rawDays: '30',
+      existingLabels: ['a', 'b', 'c', 'd', 'e', 'f'],
+    }),
     { ok: false, code: 'limit' },
   );
   assert.deepEqual(
@@ -661,8 +670,8 @@ test('HermesAppCard defaults to 30 days, supports admin-only Never expires with 
   });
 });
 
-test('minting the 5th token suppresses limit notice until dismissed, scrolls reveal card into view, and focuses Copy', async () => {
-  const tokens = [1, 2, 3, 4].map((n) => ({
+test('minting the 6th token suppresses limit notice until dismissed, scrolls reveal card into view, and focuses Copy', async () => {
+  const tokens = [1, 2, 3, 4, 5].map((n) => ({
     id: String(n).repeat(32),
     label: `svc-${n}`,
     scopes: ['chat'],
@@ -671,7 +680,7 @@ test('minting the 5th token suppresses limit notice until dismissed, scrolls rev
     lastUsedAt: NOW - 1000,
     expiresAt: NOW + 30 * DAY,
   }));
-  const SECRET = 'nvs_qa_fifth_once_0123456789abcdef';
+  const SECRET = 'nvs_qa_sixth_once_0123456789abcdef';
 
   await withDom(server, {
     role: 'admin',
@@ -679,7 +688,7 @@ test('minting the 5th token suppresses limit notice until dismissed, scrolls rev
       if (rel === '/api/admin/service-tokens' && method === 'GET') return { tokens: [...tokens] };
       if (rel === '/api/admin/service-tokens' && method === 'POST') {
         const created = {
-          id: '5'.repeat(32),
+          id: '6'.repeat(32),
           label: body.label,
           scopes: [...body.scopes].sort(),
           ownerClass: false,
@@ -700,26 +709,26 @@ test('minting the 5th token suppresses limit notice until dismissed, scrolls rev
     };
     try {
       await mountPane(d, 'admin');
-      assert.equal(d.qa('[data-service-token-row]').length, 4);
+      assert.equal(d.qa('[data-service-token-row]').length, 5);
       assert.equal(d.q('[data-service-token-limit-notice]'), null);
 
       const chatBox = d.qa('fieldset label').find((l) => l.querySelector('span.font-mono')?.textContent === 'chat')?.querySelector('input[type="checkbox"]');
-      await d.setValue(d.q('#service-token-name'), 'svc-5');
+      await d.setValue(d.q('#service-token-name'), 'svc-6');
       await d.click(chatBox);
       await d.click(d.q('button[type="submit"]'));
-      await d.waitFor(() => d.q('[data-service-token-once]'), { what: '5th token reveal card appears' });
+      await d.waitFor(() => d.q('[data-service-token-once]'), { what: '6th token reveal card appears' });
       await d.settle();
 
-      assert.equal(d.qa('[data-service-token-row]').length, 5);
+      assert.equal(d.qa('[data-service-token-row]').length, 6);
       const once = d.q('[data-service-token-once]');
-      assert.ok(once, 'reveal card is visible for 5th token');
+      assert.ok(once, 'reveal card is visible for 6th token');
       assert.equal(once.querySelector('textarea').value, SECRET);
 
       // Limit notice must NOT flash while the reveal card is open.
       assert.equal(d.q('[data-service-token-limit-notice]'), null, 'limit notice suppressed while reveal card open');
-      assert.equal(d.q('[data-service-token-form-error]'), null, 'no red form error on successful 5th mint');
+      assert.equal(d.q('[data-service-token-form-error]'), null, 'no red form error on successful 6th mint');
       assert.ok(
-        !d.w.document.getElementById('root').textContent.includes('You already have 5 active service tokens'),
+        !d.w.document.getElementById('root').textContent.includes('You already have 6 active service tokens'),
         'limit warning text absent while reveal card open',
       );
 
@@ -731,7 +740,7 @@ test('minting the 5th token suppresses limit notice until dismissed, scrolls rev
       assert.ok(copyBtn, 'Copy button present with data-secret-copy');
       assert.equal(d.w.document.activeElement, copyBtn, 'Copy button receives focus when token minted');
 
-      // Dismissing the reveal card reveals the 5-token limit notice.
+      // Dismissing the reveal card reveals the 6-token limit notice.
       const doneBtn = [...once.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Done');
       assert.ok(doneBtn);
       await d.click(doneBtn);
@@ -740,15 +749,15 @@ test('minting the 5th token suppresses limit notice until dismissed, scrolls rev
       assert.equal(d.q('[data-service-token-once]'), null);
       const notice = d.q('[data-service-token-limit-notice]');
       assert.ok(notice, 'limit notice shown after dismissing reveal card');
-      assert.ok(notice.textContent.includes('You already have 5 active service tokens'));
+      assert.ok(notice.textContent.includes('You already have 6 active service tokens'));
 
-      // Trying to submit a 6th token shows the limit form error.
+      // Trying to submit a 7th token shows the limit form error.
       const form = d.q('form');
       form.dispatchEvent(new d.w.Event('submit', { bubbles: true, cancelable: true }));
       await d.settle();
       const formErr = d.q('[data-service-token-form-error]');
-      assert.ok(formErr, 'limit form error shown when submitting 6th token');
-      assert.ok(formErr.textContent.includes('You already have 5 active service tokens'));
+      assert.ok(formErr, 'limit form error shown when submitting 7th token');
+      assert.ok(formErr.textContent.includes('You already have 6 active service tokens'));
     } finally {
       d.w.HTMLElement.prototype.scrollIntoView = origScroll;
     }

@@ -1,6 +1,6 @@
 import { SERVICE_TOKEN_SCOPES, type ServiceToken, type ServiceTokenScope } from '../data/service-tokens-api';
 
-export const SERVICE_TOKEN_MAX = 5;
+export const SERVICE_TOKEN_MAX = 6;
 export const SERVICE_TOKEN_MIN_DAYS = 1;
 export const SERVICE_TOKEN_MAX_DAYS = 90;
 export const SERVICE_TOKEN_DEFAULT_DAYS = 90;

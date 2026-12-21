@@ -64,7 +64,7 @@ The node needs `chat`, `agent` and `brain_read`. A token with fewer scopes works
 and gets a plain `403` for the others. Everything outside the scopes is refused with the same `403`, whatever
 the route. A chat turn made with the token can never open a Diary space.
 
-- **Limits.** At most 5 service tokens per account; `label` is 1 to 32 characters of `a-z`, `0-9` and `-`; `days` is at most 90 (the default), or `"never"` for a non-expiring administrator token.
+- **Limits.** At most 6 service tokens per account; `label` is 1 to 32 characters of `a-z`, `0-9` and `-`; `days` is at most 90 (the default), or `"never"` for a non-expiring administrator token.
 - **List.** `GET /api/admin/service-tokens` shows `id`, `label`, `scopes`, `createdAt`, `lastUsedAt`, `expiresAt` (`null` for non-expiring tokens), and `never` (never the token).
 - **Revoke.** `DELETE /api/admin/service-tokens/<id>` (same session and CSRF header). The very next call with the token is `401`.
 - **Rotate day-based tokens before expiry.** Make a new token (a different label, or revoke the old one first), put it in the n8n credential, then revoke the old one. A token past its expiry answers `401`; a `"never"` token stays active until revoked.

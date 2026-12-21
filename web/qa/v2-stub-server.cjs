@@ -1442,7 +1442,7 @@ http.createServer(async (req, res) => {
         expiresAt = now + clampedDays * 86400000;
       }
       state.serviceTokens = state.serviceTokens.filter((t) => t.never || (typeof t.expiresAt === 'number' && t.expiresAt > now));
-      if (state.serviceTokens.length >= 5) return json({ error: 'at most 5 service tokens: revoke one first' }, 409);
+      if (state.serviceTokens.length >= 6) return json({ error: 'at most 6 service tokens: revoke one first' }, 409);
       if (state.serviceTokens.some((t) => t.label === label)) return json({ error: 'a service token with that label exists' }, 409);
       const id = crypto.randomBytes(16).toString('hex');
       const token = `nvs_qa_${crypto.randomBytes(18).toString('hex')}`;
