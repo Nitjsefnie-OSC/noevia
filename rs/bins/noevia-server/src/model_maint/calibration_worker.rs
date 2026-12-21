@@ -1388,7 +1388,7 @@ impl Worker {
             }
         };
         tokio::select! {
-            r = Self::race(abort, router.request(method, path, body, token.as_deref(), timeout)) => {
+            r = Self::race(abort, router.calibration_request(method, path, body, token.as_deref(), timeout)) => {
                 r?.map_err(|_| Thrown::Other("fetch failed".into()))
             }
             () = lost => {

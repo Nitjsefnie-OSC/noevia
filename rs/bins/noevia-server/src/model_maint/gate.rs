@@ -99,7 +99,7 @@ fn clip(text: &str, max: usize) -> String {
 pub struct Gate {
     client: crate::egress::Client,
     base: String,
-    token: Option<String>,
+    token: Option<zeroize::Zeroizing<String>>,
     /// `INFERENCE_GATE_USER_TOKEN` and `INFERENCE_GATE_AGENT_TOKEN`: the secrets the gate wants
     /// beside a `user` or an `agent` class. A lane is sent only with its own secret.
     user_token: Option<String>,
@@ -155,7 +155,7 @@ impl Gate {
             token: admin_token
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
-                .map(str::to_owned),
+                .map(|token| zeroize::Zeroizing::new(token.to_owned())),
             user_token: None,
             agent_token: None,
             background_token: None,
@@ -170,7 +170,13 @@ impl Gate {
     pub fn with_lane_tokens(mut self, user: Option<&str>, agent: Option<&str>) -> Self {
         let clean = |t: Option<&str>| {
             t.map(str::trim)
-                .filter(|t| !t.is_empty())
+                .filter(|t| {
+                    !t.is_empty()
+                        && !self
+                            .token
+                            .as_deref()
+                            .is_some_and(|admin| server_auth::js::ct_eq(admin, t))
+                })
                 .map(str::to_owned)
         };
         self.user_token = clean(user);
@@ -2775,7 +2781,8 @@ mod queue_tests {
     #[tokio::test]
     async fn chat_completions_lane_headers_match_web_lease_headers_and_never_cross_secrets() {
         let (base, seen) = fake_gate(200).await;
-        let gate = Arc::new(Gate::new(&base, None).unwrap().with_lane_tokens(
+        let admin = "synthetic-admin-secret";
+        let gate = Arc::new(Gate::new(&base, Some(admin)).unwrap().with_lane_tokens(
             Some("synthetic-user-secret"),
             Some("synthetic-agent-secret"),
         ));
@@ -2801,7 +2808,18 @@ mod queue_tests {
             .chat_completions(b"{}".to_vec(), Lane::Agent, "t-agent")
             .await;
 
+        let _ = gate
+            .chat_completions(b"{}".to_vec(), Lane::Background, "t-background")
+            .await;
+
         let seen = seen.lock().unwrap();
+        for request in &*seen {
+            assert_eq!(header(request, ADMIN_HEADER), None);
+        }
+        assert_eq!(
+            header(&seen[3], "x-noevia-class-token"),
+            Some("synthetic-agent-secret")
+        );
         let web_lease = &seen[0];
         let gw_user = &seen[1];
         let gw_agent = &seen[2];
@@ -2820,6 +2838,12 @@ mod queue_tests {
             header(gw_agent, "x-noevia-class-token"),
             Some("synthetic-agent-secret")
         );
+
+        let duplicated = Gate::new(&base, Some(admin))
+            .unwrap()
+            .with_lane_tokens(Some(admin), Some(admin));
+        assert!(!duplicated.has_user_token());
+        assert!(!duplicated.has_agent_token());
 
         // Missing or invalid header tokens report false on has_lane_token.
         let agent_only = Gate::new(&base, None)

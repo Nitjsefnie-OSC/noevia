@@ -547,7 +547,7 @@ impl FrontEngine {
         };
         let body = call.body.as_ref().map(to_v);
         let token = self.current.get().and_then(|h| h.token());
-        let send = router.request(
+        let send = router.calibration_request(
             method,
             &call.path,
             body.as_ref(),

@@ -215,3 +215,68 @@ async fn a_quarantine_kept_alone_fences_this_fronts_loads_until_the_budget_chang
         .is_err());
     assert!(!journal::fenced(&fence, "qa-model"));
 }
+
+#[tokio::test]
+async fn watchdog_unload_authenticates_without_elevating_an_idle_unload() {
+    use axum::extract::Request;
+    let r = rig(None);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().fallback(move |request: Request| {
+        let tx = tx.clone();
+        async move {
+            let (parts, body) = request.into_parts();
+            let bytes = axum::body::to_bytes(body, 1024).await.unwrap();
+            tx.send((parts, serde_json::from_slice::<Value>(&bytes).unwrap()))
+                .unwrap();
+            "{}"
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (admin, lane, force) in [
+        (None, None, false),
+        (None, Some("synthetic-agent"), false),
+        (Some("synthetic-admin"), Some("synthetic-agent"), true),
+    ] {
+        let get = |key: &str| match key {
+            "MODEL_MANAGER_KIND" => Some("llamacpp".to_owned()),
+            "MODEL_MANAGER_BASE_URL" => Some(base.clone()),
+            "UI_DATA_DIR" => Some(r.dir.to_string_lossy().into_owned()),
+            "INFERENCE_GATE_ADMIN_TOKEN" => admin.map(str::to_owned),
+            "INFERENCE_GATE_AGENT_TOKEN" => lane.map(str::to_owned),
+            _ => None,
+        };
+        let engine = Arc::new(server_stats::Engine::from_lookup(&get).unwrap());
+        let sizing = Arc::new(crate::model_sizing::Sizing::from_lookup(
+            engine.kind(),
+            Arc::clone(&engine),
+            &get,
+        ));
+        let maint = Arc::new(Maint::from_lookup(engine.kind(), &engine, sizing, &get).unwrap());
+        let watchdog = NativeIo::from_lookup(maint, &get, &r.dir).unwrap().unwrap();
+        assert_eq!(
+            watchdog.unload(&serde_json::json!("qa-model"), 8.0).await,
+            Some(true)
+        );
+        let (parts, body) = rx.try_recv().unwrap();
+        assert_eq!(parts.uri.path(), "/models/unload");
+        assert_eq!(body["model"], "qa-model");
+        assert_eq!(body["force"].as_bool(), force.then_some(true));
+        assert_eq!(
+            parts
+                .headers
+                .get("x-noevia-gate-admin")
+                .and_then(|v| v.to_str().ok()),
+            admin
+        );
+        assert_eq!(
+            parts
+                .headers
+                .get("x-noevia-class-token")
+                .and_then(|v| v.to_str().ok()),
+            if force { None } else { lane }
+        );
+    }
+    server.abort();
+}

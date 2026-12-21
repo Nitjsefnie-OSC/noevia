@@ -85,13 +85,32 @@ async function* sseEvents(body) {
   }
 }
 
+const INVALID_TOKEN = Symbol('invalid inference gate credential');
+
+function parseGateToken(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string') return INVALID_TOKEN;
+  const token = value.trim();
+  if (!token) return null;
+  return /^[\x21-\x7e]+$/.test(token) ? token : INVALID_TOKEN;
+}
+
+function checkedGateToken(token) {
+  if (token === INVALID_TOKEN) throw new Error('Invalid inference gate credential configuration');
+  return token;
+}
+
 /**
  * @param {{ baseUrl: string, fetch?: typeof fetch, adminToken?: string|null, holder?: string, log?: (line: string) => void }} options
  */
 function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url, init), adminToken = null, userToken = null, holder = 'web', log = (line) => console.log(line), now = () => Date.now(), holdReprobeMs = 5 * 60 * 1000 }) {
   const base = String(baseUrl || '').replace(/\/+$/, '').replace(/\/v1$/, '');
   const origin = (() => { try { return new URL(base).origin; } catch { return null; } })();
-  const token = typeof adminToken === 'string' && adminToken.trim() ? adminToken.trim() : null;
+  const token = parseGateToken(adminToken);
+  function adminHeaders() {
+    const admin = checkedGateToken(token);
+    return admin ? { [ADMIN_HEADER]: admin } : null;
+  }
   let waiting = 0;
   let absentLogged = false;
   // When nothing at the engine address knew the maintenance hold; asked again after holdReprobeMs
@@ -119,14 +138,19 @@ function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url
     } finally { waiting--; }
   }
 
-  const cleanUserToken = typeof userToken === 'string' && userToken.trim() ? userToken.trim() : null;
-  const userLaneHeaders = () => (cleanUserToken ? { [CLASS_HEADER]: 'user', [CLASS_TOKEN_HEADER]: cleanUserToken } : {});
+  const candidate = parseGateToken(userToken);
+  const user = typeof candidate === 'string' && candidate === token ? null : candidate;
+  function userLaneHeaders() {
+    const lane = checkedGateToken(user);
+    return lane ? { [CLASS_HEADER]: 'user', [CLASS_TOKEN_HEADER]: lane } : {};
+  }
 
   async function take(model, { signal, maxWaitMs, onQueued }) {
     const body = { model, holder, ...(Number.isSafeInteger(maxWaitMs) && maxWaitMs > 0 ? { max_wait_ms: maxWaitMs } : {}) };
+    const headers = { 'Content-Type': 'application/json', [CLIENT_HEADER]: holder, ...userLaneHeaders() };
     let response;
     try {
-      response = await fetch(`${base}/gate/v1/leases`, { method: 'POST', headers: { 'Content-Type': 'application/json', [CLIENT_HEADER]: holder, ...userLaneHeaders() },
+      response = await fetch(`${base}/gate/v1/leases`, { method: 'POST', headers,
         body: JSON.stringify(body), signal, redirect: 'error' });
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
@@ -214,9 +238,8 @@ function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url
         const sentWith = current;
         const send = () => {
           let h = withHeader(init.headers, LEASE_HEADER, current);
-          if (cleanUserToken) {
-            h = withHeader(withHeader(h, CLASS_HEADER, 'user'), CLASS_TOKEN_HEADER, cleanUserToken);
-          }
+          const lane = checkedGateToken(user);
+          if (lane) h = withHeader(withHeader(h, CLASS_HEADER, 'user'), CLASS_TOKEN_HEADER, lane);
           return baseFetch(url, { ...init, headers: h });
         };
         const response = await send();
@@ -249,9 +272,10 @@ function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url
   // A JSON answer of the gate's own endpoints: { status, body } (body null when not JSON).
   async function gateJson(path, { method = 'POST', body, signal, timeoutMs = RELEASE_TIMEOUT_MS } = {}) {
     const limit = AbortSignal.timeout(timeoutMs);
+    const headers = { 'Content-Type': 'application/json', ...adminHeaders(), [CLIENT_HEADER]: holder };
     let response;
     try {
-      response = await fetch(`${base}${path}`, { method, headers: { 'Content-Type': 'application/json', [ADMIN_HEADER]: token, [CLIENT_HEADER]: holder },
+      response = await fetch(`${base}${path}`, { method, headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: signal ? AbortSignal.any([signal, limit]) : limit, redirect: 'error' });
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
@@ -342,7 +366,7 @@ function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url
     /** Leases this process is waiting for now (read-only, for "is the engine busy"). */
     waiting: () => waiting,
     /** The admin header for an unload of a model in use, or null when no admin token is set. */
-    adminHeaders: () => (token ? { [ADMIN_HEADER]: token } : null),
+    adminHeaders,
     hasAdmin: () => token !== null,
     /** A refusal the gate answered, from a JSON response `{ status, body }`, or null. */
     refusal: (status, body) => refusalOf(status, body),
@@ -366,4 +390,4 @@ const replayable = (body) => body === undefined || body === null || typeof body 
 // The boot warning when the gate's admin token is not set (the key name only, never a value).
 const adminTokenWarning = () => '[inference-gate] INFERENCE_GATE_ADMIN_TOKEN is not set: the memory watchdog cannot unload a model that is answering a request, and "unload anyway" on the Models page is unavailable. Set it to the admin token of the gate.';
 
-module.exports = { adminTokenWarning, createGateClient, GateError, LEASE_HEADER, HOLD_HEADER, ADMIN_HEADER, REFUSAL_HEADER, sseEvents };
+module.exports = { adminTokenWarning, createGateClient, parseGateToken, checkedGateToken, GateError, LEASE_HEADER, HOLD_HEADER, ADMIN_HEADER, REFUSAL_HEADER, sseEvents };

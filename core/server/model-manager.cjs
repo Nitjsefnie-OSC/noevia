@@ -1,8 +1,8 @@
 'use strict';
 
-function createModelManager({ kind, baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig, calibrationStatePath, calibrationOptions, publicCalibrator, evidenceDir, autotuneOptions, presetWriter, inferenceBudget = null, reloadStatePath = null, presetBaselineClient = null, frontAutotune = null, gateAdminToken = null, gate = null, budgetWatchDir = null, maintenanceAuthority = null, maintenanceGateOptions = {} }) {
+function createModelManager({ kind, baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig, calibrationStatePath, calibrationOptions, publicCalibrator, evidenceDir, autotuneOptions, presetWriter, inferenceBudget = null, reloadStatePath = null, presetBaselineClient = null, frontAutotune = null, gateAdminToken = null, gateAgentToken, gateUserToken, gate = null, budgetWatchDir = null, maintenanceAuthority = null, maintenanceGateOptions = {} }) {
   const normalizedKind = String(kind || 'none').toLowerCase();
-  if (normalizedKind === 'llamacpp') return require('./llamacpp-manager.cjs').createLlamaCppManager({ baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig, calibrationStatePath, calibrationOptions, publicCalibrator, evidenceDir, autotuneOptions, presetWriter, inferenceBudget, reloadStatePath, presetBaselineClient, frontAutotune, gateAdminToken, gate, budgetWatchDir, maintenanceAuthority, maintenanceGateOptions });
+  if (normalizedKind === 'llamacpp') return require('./llamacpp-manager.cjs').createLlamaCppManager({ baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig, calibrationStatePath, calibrationOptions, publicCalibrator, evidenceDir, autotuneOptions, presetWriter, inferenceBudget, reloadStatePath, presetBaselineClient, frontAutotune, gateAdminToken, gateAgentToken, gateUserToken, gate, budgetWatchDir, maintenanceAuthority, maintenanceGateOptions });
   const enabled = normalizedKind === 'lemonade';
   if (!enabled && normalizedKind !== 'none') {
     throw new Error(`unsupported MODEL_MANAGER_KIND: ${normalizedKind}`);

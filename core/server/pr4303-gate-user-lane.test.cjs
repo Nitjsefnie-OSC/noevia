@@ -37,6 +37,8 @@ test('H2: createGateClient sends X-Noevia-Class: user and X-Noevia-Class-Token o
 
 test('H2 / R2-M1: providerHeaders attaches user lane token ONLY to local llamacpp DEFAULT_PROVIDER_ID matching INFERENCE_BASE_URL', () => {
   const prevTok = process.env.INFERENCE_GATE_USER_TOKEN;
+  const prevAdmin = process.env.INFERENCE_GATE_ADMIN_TOKEN;
+  delete process.env.INFERENCE_GATE_ADMIN_TOKEN;
   const prevKind = process.env.MODEL_MANAGER_KIND;
   const prevBase = process.env.INFERENCE_BASE_URL;
   process.env.INFERENCE_GATE_USER_TOKEN = 'synthetic-provider-user-token-02';
@@ -61,6 +63,15 @@ test('H2 / R2-M1: providerHeaders attaches user lane token ONLY to local llamacp
     assert.equal(providerHeaders(defaultExternalHost)['X-Noevia-Class-Token'], undefined);
     assert.equal(providerHeaders(machine)['X-Noevia-Class-Token'], undefined);
 
+    process.env.INFERENCE_GATE_ADMIN_TOKEN = process.env.INFERENCE_GATE_USER_TOKEN;
+    assert.equal(providerHeaders(local)['X-Noevia-Class-Token'], undefined);
+    delete process.env.INFERENCE_GATE_ADMIN_TOKEN;
+
+    process.env.INFERENCE_GATE_USER_TOKEN = 'synthetic-invalid\x01user';
+    assert.throws(() => providerHeaders(local), { message: 'Invalid inference gate credential configuration' });
+    assert.equal(providerHeaders(defaultExternalHost)['X-Noevia-Class-Token'], undefined);
+    process.env.INFERENCE_GATE_USER_TOKEN = 'synthetic-provider-user-token-02';
+
     // Non-llamacpp MODEL_MANAGER_KIND -> NEVER sends user token
     process.env.MODEL_MANAGER_KIND = 'openai';
     assert.equal(providerHeaders(local)['X-Noevia-Class-Token'], undefined);
@@ -72,6 +83,8 @@ test('H2 / R2-M1: providerHeaders attaches user lane token ONLY to local llamacp
   } finally {
     if (prevTok === undefined) delete process.env.INFERENCE_GATE_USER_TOKEN;
     else process.env.INFERENCE_GATE_USER_TOKEN = prevTok;
+    if (prevAdmin === undefined) delete process.env.INFERENCE_GATE_ADMIN_TOKEN;
+    else process.env.INFERENCE_GATE_ADMIN_TOKEN = prevAdmin;
     if (prevKind === undefined) delete process.env.MODEL_MANAGER_KIND;
     else process.env.MODEL_MANAGER_KIND = prevKind;
     if (prevBase === undefined) delete process.env.INFERENCE_BASE_URL;

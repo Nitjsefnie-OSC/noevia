@@ -450,3 +450,117 @@ test('live metrics parse all 4 timer-neutral fields and reject bad values (#3621
  assert.equal(live.predicted_tokens_seconds_live,42.5);
  assert.equal(live.phase,'generating');
 });
+
+
+test('maintenance requests select a lane or admin credential while chat and reads omit both', async () => {
+  const admin = 'synthetic-admin-0001';
+  const agent = 'synthetic-agent-0001';
+  for (const configured of [false, true]) {
+    const calls = [];
+    const fetchJson = routerFake({ alpha: 'unloaded' }, calls);
+    const manager = createModelManager({
+      kind: 'llamacpp', baseUrl: 'http://synthetic', gate: fakeGate(configured ? { admin } : {}),
+      gateAdminToken: configured ? admin : null, gateAgentToken: configured ? agent : null, gateUserToken: null,
+      fetchJson: (url, options) => {
+        const reply = fetchJson(url, options);
+        Object.assign(calls.at(-1), { lane: options.headers['X-Noevia-Class-Token'], path: new URL(url).pathname + new URL(url).search });
+        return reply;
+      },
+    });
+    assert.equal((await manager.load('alpha')).ok, true);
+    assert.equal((await manager.emergencyUnload('alpha')).ok, true);
+    assert.equal((await manager.deleteModel('alpha')).ok, true);
+    assert.equal((await manager.removeModel('alpha')).ok, true);
+    await manager.request('/models?reload=1');
+    await manager.request('/v1/chat/completions', { method: 'POST', body: '{}' });
+    await manager.request('/v1/embeddings', { method: 'POST', body: '{}' });
+
+    const deletes = calls.filter(call => call.method === 'DELETE');
+    assert.equal(deletes.length, 2);
+    assert.deepEqual(deletes.map(call => call.admin), Array(2).fill(configured ? admin : null));
+    const routines = calls.filter(call => call.route === '/models/load' ||
+      (call.route === '/models/unload' && !call.body.force) || call.path === '/models?reload=1');
+    assert.ok(routines.some(call => call.route === '/models/unload'));
+    assert.ok(routines.some(call => call.path === '/models?reload=1'));
+    assert.ok(routines.every(call => call.admin === null && call.lane === (configured ? agent : undefined)));
+    assert.ok(calls.filter(call => call.path === '/models' || call.path.startsWith('/v1/')).every(call => call.admin === null && call.lane === undefined));
+    if (configured) {
+      const emergency = calls.find(call => call.body.force);
+      assert.equal(emergency.admin, admin);
+      assert.equal(emergency.lane, undefined);
+    }
+  }
+});
+
+test('a credential-bearing delete stops at a cross-origin redirect', async t => {
+  const { createServer } = require('node:http');
+  const { once } = require('node:events');
+  const { fetchJson } = require('./http.cjs');
+  async function server(handle) {
+    const listener = createServer(handle).listen(0, '127.0.0.1');
+    t.after(() => listener.close());
+    await once(listener, 'listening');
+    return `http://127.0.0.1:${listener.address().port}`;
+  }
+  let forwarded = 0;
+  const other = await server((req, res) => { forwarded++; res.end('{}'); });
+  let seen;
+  const baseUrl = await server((req, res) => {
+    seen = req.headers['x-noevia-gate-admin'];
+    res.writeHead(307, { Location: other + '/models' }).end();
+  });
+  const manager = createModelManager({
+    kind: 'llamacpp', baseUrl, fetchJson, gateAdminToken: 'synthetic-admin-0001',
+  });
+  await assert.rejects(manager.request('/models?model=alpha', { method: 'DELETE' }));
+  assert.equal(seen, 'synthetic-admin-0001');
+  assert.equal(forwarded, 0);
+});
+
+
+test('a malformed admin credential fails deletion and pull without dispatching or appearing in logs', async () => {
+  const { Console } = require('node:console');
+  const { Writable } = require('node:stream');
+  const { errorResponse } = require('./http.cjs');
+  const canary = 'synthetic-credential-canary';
+  let logs = '';
+  const sink = new Writable({ write(chunk, _encoding, done) { logs += chunk.toString(); done(); } });
+  const logger = new Console({ stdout: sink, stderr: sink });
+  let dispatched = 0;
+  const transport = async () => { dispatched++; throw Error('Unexpected router dispatch'); };
+
+  for (const token of [canary + 'αend', canary + '\x01end']) {
+    const manager = createModelManager({
+      kind: 'llamacpp', baseUrl: 'http://synthetic-router', gateAdminToken: token,
+      fetchJson: transport, fetchStream: transport,
+    });
+    for (const operate of [
+      () => manager.deleteModel('synthetic'),
+      () => manager.removeModel('synthetic'),
+      () => manager.pull({ checkpoint: 'fixture/synthetic:Q4' }),
+    ]) {
+      await assert.rejects(
+        operate().catch(error => {
+          if (errorResponse(error).status >= 500) logger.error('[request] unhandled error:', error);
+          throw error;
+        }),
+        { message: 'Invalid inference gate credential configuration' },
+      );
+    }
+  }
+
+  assert.equal(dispatched, 0);
+  assert.equal(logs.split('Invalid inference gate credential configuration').length - 1, 6);
+  assert.equal(logs.includes(canary), false);
+});
+
+test('an invalid configured maintenance lane refuses dispatch even with a valid fallback', async () => {
+  let dispatched = 0;
+  const manager = createModelManager({
+    kind: 'llamacpp', baseUrl: 'http://synthetic-router',
+    gateAgentToken: 'synthetic-invalid\x01agent', gateUserToken: 'synthetic-user-0001',
+    fetchJson: async () => { dispatched++; throw Error('Unexpected router dispatch'); },
+  });
+  await assert.rejects(manager.unload('synthetic'), { message: 'Invalid inference gate credential configuration' });
+  assert.equal(dispatched, 0);
+});

@@ -40,7 +40,7 @@ const AVAILABLE_STATES = new Set(['loaded', 'sleeping']);
 const isAvailable = model => AVAILABLE_STATES.has(model.status?.value);
 const alreadyRunning = result => result?.status === 400 && /already running/i.test(JSON.stringify(result?.body ?? ''));
 
-function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig = {}, calibrationStatePath, calibrationOptions = {}, publicCalibrator = false, evidenceDir, autotuneOptions = {}, presetWriter = null, inferenceBudget = null, reloadStatePath = null, reloadGuard: reloadGuardOption = null, presetBaselineClient = null, frontAutotune = null, gate = null, gateAdminToken = null, maintenanceAuthority = null, maintenanceGateOptions = {} }) {
+function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJson, presetPath, downloadStatePath, fetchStream, autoconfig = {}, calibrationStatePath, calibrationOptions = {}, publicCalibrator = false, evidenceDir, autotuneOptions = {}, presetWriter = null, inferenceBudget = null, reloadStatePath = null, reloadGuard: reloadGuardOption = null, presetBaselineClient = null, frontAutotune = null, gate = null, gateAdminToken = null, gateAgentToken = process.env.INFERENCE_GATE_AGENT_TOKEN, gateUserToken = process.env.INFERENCE_GATE_USER_TOKEN, maintenanceAuthority = null, maintenanceGateOptions = {} }) {
   const base = String(baseUrl || '').replace(/\/+$/, '').replace(/\/v1$/, '');
   const url = new URL(base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('Invalid llama.cpp router URL');
@@ -60,9 +60,39 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     try { return await send(path, signal === options.signal ? options : { ...options, signal }, timeout); }
     catch (e) { throw lostReason(signal) || e; }
   };
-  const rawRequest = covered((path, options = {}, timeout = 8000) => fetchJson(base + path, { ...options, headers: headers(options.headers) }, timeout));
-  // The same for a streamed engine call: the stream is aborted with the lease.
-  const stream = covered((path, opts = {}) => (fetchStream || fetch)(base + path, { ...opts, headers: headers(opts.headers), redirect: 'error' }));
+  // noevia#2115: the inference gate in front of the router decides which chat model runs and is the
+  // only process that unloads one in use (inference-gate-client.cjs). `gate` is for tests.
+  const { createGateClient, parseGateToken, checkedGateToken } = require('./inference-gate-client.cjs');
+  const gateClient = gate || createGateClient({ baseUrl: base, adminToken: gateAdminToken, userToken: gateUserToken });
+  const adminToken = parseGateToken(gateAdminToken);
+  const laneToken = [gateAgentToken, gateUserToken].map(parseGateToken)
+    .find(token => token !== null && (typeof token !== 'string' || token !== adminToken));
+  function laneHeaders() {
+    const token = checkedGateToken(laneToken);
+    return token ? { 'X-Noevia-Class': 'background', 'X-Noevia-Class-Token': token } : {};
+  }
+  const isReload = (path, method) => ['GET', 'HEAD'].includes(method)
+    && ['/models', '/v1/models'].includes(path.split('?')[0])
+    && !!new URL(base + path).searchParams.get('reload');
+  const rawRequest = covered((path, options = {}, timeout = 8000) => {
+    if (!path.startsWith('/')) throw Error('Invalid llama.cpp router path');
+    const method = String(options.method || 'GET').toUpperCase();
+    const endpoint = path.split('?')[0];
+    const forcedUnload = endpoint === '/models/unload' && options.headers?.['X-Noevia-Gate-Admin'];
+    let credential;
+    if (endpoint === '/models' && method === 'DELETE') {
+      credential = gateClient.adminHeaders?.();
+    } else if (!forcedUnload && (isReload(path, method) || (method === 'POST' && ['/models/load', '/models/unload', '/tokenize'].includes(endpoint)))) {
+      // A reload carrying the admin token would force it through active inference.
+      credential = laneHeaders();
+    }
+    return fetchJson(base + path, { ...options, headers: headers({ ...credential, ...options.headers }), redirect: 'error' }, timeout);
+  });
+  // Only the private calibration worker makes this streamed probe.
+  const stream = covered((path, opts = {}) => {
+    if (path !== '/v1/chat/completions') throw Error('Invalid calibration stream path');
+    return (fetchStream || fetch)(base + path, { ...opts, headers: headers({ ...laneHeaders(), ...opts.headers }), redirect: 'error' });
+  });
   // #697: every load this process asks for (the Models page, calibration, auto-tune) passes the
   // inference memory budget first. Chat turns pass it in prepareLoad, before they ask for a lease.
   async function request(path, options = {}, timeout = 8000) {
@@ -73,16 +103,13 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
       if (refusal) return { ok: false, status: 409, body: refusal.body };
     }
     // Every reload noevia sends (preset apply, calibration and auto-tune recovery) passes the models.ini guard first.
-    if (String(path).includes('reload=1')) {
+    if (isReload(path, String(options.method || 'GET').toUpperCase())) {
       const bad = rawIniProblem();
       if (bad) return { ok: false, status: 422, body: { error: `The presets file is invalid, so the router was not reloaded: ${bad}` } };
     }
     return rawRequest(path, options, timeout);
   }
   const post = (path, body, timeout = 120000, signal) => request(path, { method: 'POST', body: JSON.stringify(body), signal }, timeout);
-  // noevia#2115: the inference gate in front of the router decides which chat model runs and is the
-  // only process that unloads one in use (inference-gate-client.cjs). `gate` is for tests.
-  const gateClient = gate || require('./inference-gate-client.cjs').createGateClient({ baseUrl: base, adminToken: gateAdminToken, userToken: process.env.INFERENCE_GATE_USER_TOKEN || null });
   // An unload that may end a request in progress: the admin header, and `force` for the gate.
   const forcedUnload = (model, timeout) => request('/models/unload', { method: 'POST', body: JSON.stringify({ model, force: true }), headers: gateClient.adminHeaders() || {} }, timeout);
   const unsupported = operation => Promise.resolve({ ok: false, status: 501, body: { error: `${operation} is not exposed by this llama.cpp adapter` } });
@@ -766,7 +793,13 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
   // so a job whose lease of the front's authority ended stops before its next step.
   // Delta review P2: the dispatch itself is covered (rawRequest); the step's whole timeout is not
   // required to fit one renewal window, only the lease's hard cap.
-  const coveredRequest=(path,options,timeout)=>{try{maintenance.assertCovered(Number(timeout)||0);}catch(e){return Promise.reject(e);}return request(path,options,timeout);};
+  const coveredRequest = (path, options = {}, timeout) => {
+    try { maintenance.assertCovered(Number(timeout) || 0); } catch (e) { return Promise.reject(e); }
+    if (path === '/v1/chat/completions' && options.method === 'POST') {
+      return request(path, { ...options, headers: { ...laneHeaders(), ...options.headers } }, timeout);
+    }
+    return request(path, options, timeout);
+  };
   const calibrator=presets&&publicCalibrator?require('./llamacpp-calibration.cjs').createCalibrator({request:coveredRequest,rawModels,presets,maintenance,applyUnlocked,invalidateBaseline,conservativeFor,identityFor:tuneIdentity,onResult:({model,status,entry})=>recordEvidence(model,status==='passed'?{category:'context_capacity',result:'passed',value:{ctx:entry.verifiedCtx,appliedCtx:entry.appliedCtx,slots:entry.slots},suite:{name:'native-calibration',version:1},source:'calibration',limitations:[`prompt budget ${entry.promptBudgetSeconds} s`]}:{category:'context_capacity',result:'failed',value:null,suite:{name:'native-calibration',version:1},source:'calibration',limitations:[String(entry.error||'').slice(0,200)]}),stream,stateFile:calibrationStatePath,memoryFloorGib:autoconfig.memoryFloorGib||2,...calibrationOptions}):null;
   // Auto-tune is the Rust front's (the autoengine planner, noevia-rs autoengine_tune.rs); no auto-tuner runs here.
   return {
@@ -855,8 +888,9 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     emergencyUnload: model => gateClient.hasAdmin() ? forcedUnload(model, 60000) : post('/models/unload', { model }, 60000),
     pull: ({ checkpoint }) => mutate(async () => {
       if (!/^[\w.-]+\/[\w.-]+(?::[\w.-]+)?$/.test(checkpoint || '')) return { ok: false, status: 400, body: { error: 'Choose a Hugging Face repository and quantization' } };
+      const credential = gateClient.adminHeaders?.();
       tracker.requested(checkpoint);
-      const response = await request('/models', { method: 'POST', body: JSON.stringify({ model: checkpoint }), headers: gateClient.adminHeaders?.() || {} }, 120000);
+      const response = await request('/models', { method: 'POST', body: JSON.stringify({ model: checkpoint }), headers: credential }, 120000);
       if(!response.ok)tracker.rejected(checkpoint);
       return response.ok ? { ...response, body: { ...response.body, id: checkpoint, modelName: checkpoint } } : response;
     }),
@@ -864,6 +898,7 @@ function createLlamaCppManager({ budgetWatchDir = null, baseUrl, apiKey, fetchJs
     // Unload, then delete. A request from another client can load the model again in between, so
     // retry once if deletion is refused. The gate refuses to unload a model in use.
     removeModel: model => mutate(async () => {
+      gateClient.adminHeaders?.();
       let unloaded = !!(await post('/models/unload', { model }).catch(() => null))?.ok;
       let del = await request('/models?model=' + encodeURIComponent(model), { method: 'DELETE' }, 60000);
       if (!del.ok) {

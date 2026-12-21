@@ -487,3 +487,51 @@ async fn require_token_refuses_unauthenticated_before_buffering_and_counts_refus
         .unwrap();
     assert_eq!(lease_resp.status().as_u16(), 200);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strict_delete_requires_admin_and_keeps_gate_headers_off_the_upstream() {
+    let router = FakeRouter::start(&[(SMART, St::Unloaded, false)], FakeConfig::default()).await;
+    let mut cfg = test_config(router.url());
+    cfg.user_token = Some(USER_SECRET.into());
+    cfg.agent_token = Some(AGENT_SECRET.into());
+    cfg.hermes_agent_token = Some(HERMES_SECRET.into());
+    cfg.require_token = true;
+    let gate = start_gate(cfg).await;
+    let url = gate.url(&format!("/models?model={SMART}"));
+    let http = client();
+    for request in [
+        http.delete(&url),
+        http.delete(&url)
+            .header("x-noevia-class-token", USER_SECRET),
+        http.delete(&url)
+            .header("x-noevia-class-token", AGENT_SECRET),
+        http.delete(&url)
+            .header("x-noevia-class-token", HERMES_SECRET),
+        http.delete(&url)
+            .header("x-noevia-gate-admin", "synthetic-wrong-admin"),
+    ] {
+        let reply = request.send().await.unwrap();
+        assert_eq!(reply.status().as_u16(), 401);
+        assert_eq!(json_of(reply).await["error"]["code"], "token_required");
+    }
+    assert!(!router.events().contains(&Event::Delete(SMART.into())));
+
+    let reply = http
+        .delete(&url)
+        .header("x-noevia-gate-admin", ADMIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status().as_u16(), 200);
+    assert!(router.events().contains(&Event::Delete(SMART.into())));
+    assert!(router
+        .state
+        .lock()
+        .unwrap()
+        .seen_headers
+        .iter()
+        .all(|(_, headers)| {
+            !headers.contains_key("x-noevia-gate-admin")
+                && !headers.contains_key("x-noevia-class-token")
+        }));
+}

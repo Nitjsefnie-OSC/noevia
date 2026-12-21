@@ -11,6 +11,8 @@
 // the routes live there, with these definitions (validation, capabilities,
 // context window) ported to noevia-rs provider_routes.rs.
 
+const { parseGateToken, checkedGateToken } = require('./inference-gate-client.cjs');
+
 /**
  * @param {object} deps
  * @param {object[]} deps.PROVIDERS   request-scoped view of the workspace's providers
@@ -48,11 +50,7 @@ function createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID }) {
     // H2 / R2-M1: authenticate local default-engine user-facing calls (Node chat, vision,
     // auto-router, framing-reasoner) on the user lane ONLY when the default provider is a local
     // llama.cpp gate matching INFERENCE_BASE_URL's exact origin; never leak to external hosts.
-    const userToken = typeof process.env.INFERENCE_GATE_USER_TOKEN === 'string'
-      ? process.env.INFERENCE_GATE_USER_TOKEN.trim()
-      : '';
     if (
-      userToken &&
       provider &&
       provider.id === DEFAULT_PROVIDER_ID &&
       !provider.machine &&
@@ -61,6 +59,8 @@ function createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID }) {
       matchesLocalGateOrigin(provider.baseUrl, process.env.INFERENCE_BASE_URL) &&
       !Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class-token')
     ) {
+      const userToken = checkedGateToken(parseGateToken(process.env.INFERENCE_GATE_USER_TOKEN));
+      if (!userToken || userToken === parseGateToken(process.env.INFERENCE_GATE_ADMIN_TOKEN)) return h;
       if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-noevia-class')) {
         h['X-Noevia-Class'] = 'user';
       }
