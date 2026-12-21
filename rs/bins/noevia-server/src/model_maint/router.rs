@@ -7,6 +7,7 @@
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 /// http.cjs `DEFAULT_MAX_RESPONSE_BYTES`.
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -35,12 +36,41 @@ pub struct RawReply {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fault;
 
+const ADMIN_HEADER: &str = "x-noevia-gate-admin";
+const CLASS_HEADER: &str = "x-noevia-class";
+const CLASS_TOKEN_HEADER: &str = "x-noevia-class-token";
+
+fn credential(token: Option<&str>) -> Option<Zeroizing<String>> {
+    token
+        .map(str::trim)
+        .filter(|token| !token.is_empty() && HeaderValue::from_str(token).is_ok())
+        .map(|token| Zeroizing::new(token.to_owned()))
+}
+
+fn sensitive_header(token: Option<&Zeroizing<String>>) -> Option<HeaderValue> {
+    let mut header = HeaderValue::from_str(token?.as_str()).ok()?;
+    header.set_sensitive(true);
+    Some(header)
+}
+
+fn is_reload(method: &reqwest::Method, path: &str) -> bool {
+    let Some((endpoint, query)) = path.split_once('?') else {
+        return false;
+    };
+    matches!(method.as_str(), "GET" | "HEAD")
+        && matches!(endpoint, "/models" | "/v1/models")
+        && url::form_urlencoded::parse(query.as_bytes())
+            .find(|(name, _)| name == "reload")
+            .is_some_and(|(_, value)| !value.is_empty())
+}
+
 #[derive(Clone)]
 pub struct Router {
     client: crate::egress::Client,
     base: String,
     authorization: Option<HeaderValue>,
-    gate_admin: Option<HeaderValue>,
+    gate_admin: Option<Zeroizing<String>>,
+    gate_lane: Option<Zeroizing<String>>,
     budget_fence: Option<std::path::PathBuf>,
     budget_preset: Option<std::path::PathBuf>,
     budget_node: Option<super::budget_watch::NodeBridge>,
@@ -71,6 +101,7 @@ impl Router {
             base: base.to_owned(),
             authorization,
             gate_admin: None,
+            gate_lane: None,
             budget_fence: None,
             budget_preset: None,
             budget_node: None,
@@ -89,27 +120,35 @@ impl Router {
         self
     }
 
-    /// Attach `X-Noevia-Gate-Admin` for gate-protected download endpoints (`POST /models`,
-    /// `GET /models/sse`, noevia#4178). Blank/unset sends nothing.
-    pub fn with_gate_admin(mut self, token: Option<&str>) -> Self {
-        self.gate_admin = token
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .and_then(|t| {
-                HeaderValue::from_str(t).ok().map(|mut v| {
-                    v.set_sensitive(true);
-                    v
-                })
-            });
+    /// The engine's gate credentials. Prefer the lower-privilege agent token for routine work.
+    pub fn with_gate_credentials(
+        mut self,
+        admin: Option<&str>,
+        agent: Option<&str>,
+        user: Option<&str>,
+    ) -> Self {
+        self.gate_admin = credential(admin);
+        self.gate_lane = [agent, user]
+            .into_iter()
+            .filter_map(credential)
+            .find(|token| self.gate_admin.as_deref() != Some(&**token));
         self
     }
 
-    /// Extra headers carrying `X-Noevia-Gate-Admin` when configured (empty when unset).
-    pub(crate) fn gate_admin_extra(&self) -> Vec<(HeaderName, HeaderValue)> {
-        match &self.gate_admin {
-            Some(v) => vec![(HeaderName::from_static("x-noevia-gate-admin"), v.clone())],
-            None => Vec::new(),
-        }
+    fn admin_header(&self) -> Option<HeaderValue> {
+        sensitive_header(self.gate_admin.as_ref())
+    }
+
+    fn lane_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
+        sensitive_header(self.gate_lane.as_ref()).map_or_else(Vec::new, |token| {
+            vec![
+                (
+                    HeaderName::from_static(CLASS_HEADER),
+                    HeaderValue::from_static("background"),
+                ),
+                (HeaderName::from_static(CLASS_TOKEN_HEADER), token),
+            ]
+        })
     }
 
     pub fn base(&self) -> &str {
@@ -122,8 +161,8 @@ impl Router {
         if let Some(authorization) = &self.authorization {
             request = request.header(AUTHORIZATION, authorization.clone());
         }
-        if let Some(admin) = &self.gate_admin {
-            request = request.header("x-noevia-gate-admin", admin.clone());
+        if let Some(admin) = self.admin_header() {
+            request = request.header(ADMIN_HEADER, admin);
         }
         request
     }
@@ -162,6 +201,24 @@ impl Router {
             .await
     }
 
+    /// Calibration's completion probes use the maintenance lane even without a remote hold.
+    pub(super) async fn calibration_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+        hold: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Reply, Fault> {
+        let extra = if method == reqwest::Method::POST && path == "/v1/chat/completions" {
+            self.lane_headers()
+        } else {
+            Vec::new()
+        };
+        self.request_with(method, path, body, hold, &extra, timeout)
+            .await
+    }
+
     /// [`Router::request`] with headers of the caller's own on top (the gate's admin header on the
     /// memory watchdog's forced unload, the model-loader token on its backend read).
     pub async fn request_with(
@@ -175,10 +232,7 @@ impl Router {
     ) -> Result<Reply, Fault> {
         // Every preset reload (preset apply, calibration and autotune recovery, restores) ends here: a models.ini that
         // would load unpredictably (duplicate section or key, malformed, not UTF-8) is never handed to the router.
-        if method == reqwest::Method::GET
-            && path.starts_with("/models")
-            && path.contains("reload=1")
-        {
+        if is_reload(&method, path) {
             if let Some(file) = self.budget_preset.clone() {
                 let bad = tokio::task::spawn_blocking(move || {
                     if !std::fs::metadata(&file).ok()?.is_file() {
@@ -304,8 +358,36 @@ impl Router {
         if let Some(h) = hold.and_then(|h| HeaderValue::from_str(h).ok()) {
             headers.insert(HeaderName::from_static("x-noevia-maintenance"), h);
         }
+        // A leading slash keeps even caller-supplied paths on the configured origin when appended.
+        if !path.starts_with('/') {
+            return Err(Fault);
+        }
+        let endpoint = path.split('?').next().unwrap_or(path);
+        let admin_only = matches!((method.as_str(), endpoint), ("POST" | "DELETE", "/models"));
+        let unload = method == reqwest::Method::POST && endpoint == "/models/unload";
+        let forced_unload = unload && extra.iter().any(|(name, _)| name == ADMIN_HEADER);
+        if admin_only {
+            if let Some(admin) = self.admin_header() {
+                headers.insert(ADMIN_HEADER, admin);
+            }
+        } else if !forced_unload
+            && (is_reload(&method, path)
+                || matches!(
+                    (method.as_str(), endpoint),
+                    ("POST", "/models/load" | "/models/unload" | "/tokenize")
+                ))
+        {
+            headers.extend(self.lane_headers());
+        }
         for (name, value) in extra {
-            headers.insert(name.clone(), value.clone());
+            if name == ADMIN_HEADER && !forced_unload {
+                continue;
+            }
+            let mut value = value.clone();
+            if name == ADMIN_HEADER || name == CLASS_TOKEN_HEADER {
+                value.set_sensitive(true);
+            }
+            headers.insert(name.clone(), value);
         }
         let mut req = self
             .client
@@ -345,8 +427,8 @@ impl Router {
             .await
     }
 
-    /// A streamed request (`fetch` with the body left to the caller): the response once its head
-    /// arrived, or `Err` when it did not start. `timeout` bounds the whole exchange.
+    /// A streamed calibration probe: the response once its head arrived, or `Err` when it did
+    /// not start. `timeout` bounds the whole exchange.
     pub async fn stream(
         &self,
         path: &str,
@@ -362,6 +444,10 @@ impl Router {
         if let Some(h) = hold.and_then(|h| HeaderValue::from_str(h).ok()) {
             headers.insert(HeaderName::from_static("x-noevia-maintenance"), h);
         }
+        if path != "/v1/chat/completions" {
+            return Err(Fault);
+        }
+        headers.extend(self.lane_headers());
         self.client
             .post(format!("{}{path}", self.base))
             .headers(headers)
@@ -416,18 +502,15 @@ mod tests {
     fn gate_admin_attaches_only_when_configured() {
         let bare = Router::new("http://127.0.0.1:1", None)
             .unwrap()
-            .with_gate_admin(Some("   "));
-        assert!(bare.gate_admin_extra().is_empty());
+            .with_gate_credentials(Some("   "), None, None);
+        assert!(bare.admin_header().is_none());
         let bare_req = bare.sse_request().build().unwrap();
         assert!(bare_req.headers().get("x-noevia-gate-admin").is_none());
 
         let authed = Router::new("http://127.0.0.1:1", None)
             .unwrap()
-            .with_gate_admin(Some(" synthetic-admin-tok "));
-        let extra = authed.gate_admin_extra();
-        assert_eq!(extra.len(), 1);
-        assert_eq!(extra[0].0.as_str(), "x-noevia-gate-admin");
-        assert_eq!(extra[0].1.to_str().unwrap(), "synthetic-admin-tok");
+            .with_gate_credentials(Some(" synthetic-admin-tok "), None, None);
+        assert!(authed.admin_header().unwrap().is_sensitive());
         let sse_req = authed.sse_request().build().unwrap();
         assert_eq!(
             sse_req
@@ -436,5 +519,142 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("synthetic-admin-tok")
         );
+    }
+
+    #[test]
+    fn maintenance_uses_the_agent_lane_or_a_distinct_user_token() {
+        let router = Router::new("http://127.0.0.1:1", None).unwrap();
+        for (agent, expected) in [
+            (Some("synthetic-agent"), "synthetic-agent"),
+            (None, "synthetic-user"),
+            (Some("synthetic-admin"), "synthetic-user"),
+        ] {
+            let router = router.clone().with_gate_credentials(
+                Some("synthetic-admin"),
+                agent,
+                Some("synthetic-user"),
+            );
+            let lane: HeaderMap = router.lane_headers().into_iter().collect();
+            assert_eq!(lane[CLASS_HEADER], "background");
+            assert_eq!(lane[CLASS_TOKEN_HEADER], expected);
+            assert!(lane[CLASS_TOKEN_HEADER].is_sensitive());
+            assert!(!lane.contains_key(ADMIN_HEADER));
+            assert!(!format!("{router:?}").contains(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn router_dispatches_only_the_credential_required_by_the_operation() {
+        use axum::{extract::Request, routing::any};
+        use reqwest::Method;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(any(move |request: Request| {
+            let tx = tx.clone();
+            async move {
+                tx.send(request.headers().clone()).unwrap();
+                if request.uri().query() == Some("model=redirect") {
+                    return axum::response::Redirect::temporary("http://other.invalid/models")
+                        .into_response();
+                }
+                "{}".into_response()
+            }
+        }));
+        use axum::response::IntoResponse;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let bare = Router::new(&base, None).unwrap();
+        let configured = bare.clone().with_gate_credentials(
+            Some("synthetic-admin"),
+            Some("synthetic-agent"),
+            Some("synthetic-user"),
+        );
+        let body = serde_json::json!({"model": "synthetic"});
+        for router in [&bare, &configured] {
+            let admin = router.admin_header().map(|_| "synthetic-admin");
+            let lane = router.gate_lane.as_ref().map(|_| "synthetic-agent");
+            for (method, path, want_admin, want_lane) in [
+                (Method::POST, "/models/load", None, lane),
+                (Method::POST, "/models/unload", None, lane),
+                (Method::GET, "/v1/models?other=1&%72eload=1", None, lane),
+                (Method::GET, "/models?reload=", None, None),
+                (Method::POST, "/tokenize", None, lane),
+                (Method::DELETE, "/models?model=synthetic", admin, None),
+                (Method::POST, "/models", admin, None),
+                (Method::GET, "/models", None, None),
+                (Method::POST, "/v1/chat/completions", None, None),
+                (
+                    Method::POST,
+                    "/v1/chat/completions?autoload=false",
+                    None,
+                    None,
+                ),
+                (Method::POST, "/v1/embeddings", None, None),
+            ] {
+                let data = (method == Method::POST).then_some(&body);
+                assert!(
+                    router
+                        .request(method, path, data, None, DEFAULT_TIMEOUT)
+                        .await
+                        .unwrap()
+                        .ok
+                );
+                let headers = rx.try_recv().unwrap();
+                assert_eq!(
+                    headers.get(ADMIN_HEADER).and_then(|v| v.to_str().ok()),
+                    want_admin,
+                    "{path}"
+                );
+                assert_eq!(
+                    headers
+                        .get(CLASS_TOKEN_HEADER)
+                        .and_then(|v| v.to_str().ok()),
+                    want_lane,
+                    "{path}"
+                );
+            }
+            let path = "/v1/chat/completions";
+            assert!(
+                router
+                    .calibration_request(Method::POST, path, Some(&body), None, DEFAULT_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .ok
+            );
+            assert!(router
+                .stream(path, &body, None, DEFAULT_TIMEOUT)
+                .await
+                .unwrap()
+                .status()
+                .is_success());
+            for _ in 0..2 {
+                let headers = rx.try_recv().unwrap();
+                assert_eq!(
+                    headers
+                        .get(CLASS_TOKEN_HEADER)
+                        .and_then(|v| v.to_str().ok()),
+                    lane
+                );
+                assert_eq!(
+                    headers.get(CLASS_HEADER).and_then(|v| v.to_str().ok()),
+                    lane.map(|_| "background")
+                );
+                assert!(!headers.contains_key(ADMIN_HEADER));
+            }
+        }
+        // Even a credential-bearing delete stops at the first response.
+        let redirect = configured
+            .request(
+                Method::DELETE,
+                "/models?model=redirect",
+                None,
+                None,
+                DEFAULT_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        assert_eq!(redirect.status, 307);
+        assert_eq!(rx.try_recv().unwrap()[ADMIN_HEADER], "synthetic-admin");
+        server.abort();
     }
 }

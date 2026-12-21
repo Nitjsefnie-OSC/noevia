@@ -63,11 +63,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     }
     // noevia#4178: in strict mode, reject unauthenticated POST/DELETE and download endpoints
     // before buffering any request body so unauthenticated callers cannot consume gate buffers.
-    // Model downloads (`POST /models`, `GET|HEAD /models/sse`) require the admin token only.
+    // Downloads and deletion require the admin token in strict mode.
     if gate.cfg.require_token {
-        let download_endpoint =
-            (parts.method == Method::POST && path == "/models") || path == "/models/sse";
-        if download_endpoint {
+        let admin_only = (matches!(parts.method, Method::POST | Method::DELETE)
+            && path == "/models")
+            || path == "/models/sse";
+        if admin_only {
             if !gate.admin(&parts.headers) {
                 return refuse(&gate, Refusal::TokenRequired);
             }
@@ -97,7 +98,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     }
     if gate.cfg.require_token {
         let authorized = match &class {
-            Class::Download { .. } => gate.admin(&parts.headers),
+            Class::Download { .. } | Class::Unload { delete: true, .. } => {
+                gate.admin(&parts.headers)
+            }
             Class::Model { .. }
             | Class::Resume { .. }
             | Class::Stop { .. }

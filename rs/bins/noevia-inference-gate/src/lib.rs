@@ -171,6 +171,7 @@ pub struct GateConfig {
     /// When true (`INFERENCE_GATE_REQUIRE_TOKEN=1`), any request that can load, unload, reload,
     /// lease, resume, stop, or run a model must carry a valid lane token (`x-noevia-class-token`)
     /// or the admin token (`x-noevia-gate-admin`), else 401 `token_required` (noevia#4178).
+    /// Model downloads and deletion require the admin token in this mode (noevia#4180).
     pub require_token: bool,
     /// Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold) must
     /// never trigger a GPU model load or evict the active GPU model.

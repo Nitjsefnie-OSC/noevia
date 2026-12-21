@@ -119,7 +119,8 @@ function createGateClient({ baseUrl, fetch = (url, init) => globalThis.fetch(url
     } finally { waiting--; }
   }
 
-  const cleanUserToken = typeof userToken === 'string' && userToken.trim() ? userToken.trim() : null;
+  const candidate = typeof userToken === 'string' ? userToken.trim() : '';
+  const cleanUserToken = candidate && candidate !== token ? candidate : null;
   const userLaneHeaders = () => (cleanUserToken ? { [CLASS_HEADER]: 'user', [CLASS_TOKEN_HEADER]: cleanUserToken } : {});
 
   async function take(model, { signal, maxWaitMs, onQueued }) {

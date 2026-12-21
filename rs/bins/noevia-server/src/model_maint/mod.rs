@@ -314,10 +314,14 @@ impl Maint {
         );
         let inference_budget = crate::inference_budget::build_source(get)?;
         let llama = kind == server_stats::Kind::LlamaCpp;
+        let gate_admin = get("INFERENCE_GATE_ADMIN_TOKEN").map(zeroize::Zeroizing::new);
+        let gate_admin = gate_admin.as_deref().map(String::as_str);
+        let gate_user = get("INFERENCE_GATE_USER_TOKEN");
+        let gate_agent = get("INFERENCE_GATE_AGENT_TOKEN");
         let router = if llama {
             Some(
                 router::Router::new(engine.base(), key.as_deref())?
-                    .with_gate_admin(get("INFERENCE_GATE_ADMIN_TOKEN").as_deref())
+                    .with_gate_credentials(gate_admin, gate_agent.as_deref(), gate_user.as_deref())
                     .with_budget_fence(
                         data_dir
                             .as_ref()
@@ -335,11 +339,8 @@ impl Maint {
         };
         let gate = if llama {
             Some(Arc::new(
-                gate::Gate::new(engine.base(), get("INFERENCE_GATE_ADMIN_TOKEN").as_deref())?
-                    .with_lane_tokens(
-                        get("INFERENCE_GATE_USER_TOKEN").as_deref(),
-                        get("INFERENCE_GATE_AGENT_TOKEN").as_deref(),
-                    )
+                gate::Gate::new(engine.base(), gate_admin)?
+                    .with_lane_tokens(gate_user.as_deref(), gate_agent.as_deref())
                     .with_background_token(get("INFERENCE_GATE_BACKGROUND_TOKEN").as_deref())
                     .with_api_key(key.as_deref()),
             ))

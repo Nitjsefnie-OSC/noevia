@@ -5,7 +5,7 @@ const {ladder}=require('./llamacpp-calibration.cjs');
 
 // Synthetic llama.cpp router: a model loads only while its preset context is at or below
 // `loadCap`, and recalls the start marker only at or below `longCap`.
-function fixture(t,{loadCap=40960,longCap=Infinity,native=131072,memory=()=>20,other=false,onLoad,speed=100000,presetWriter,extra={},bridge=null,reloadStatePath=null,managerExtra={},onStream=null}={}){
+function fixture(t,{loadCap=40960,longCap=Infinity,native=131072,memory=()=>20,other=false,onLoad,speed=100000,presetWriter,extra={},bridge=null,reloadStatePath=null,managerExtra={},onStream=null,onRequest=null}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'calibration-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const ini=path.join(dir,'models.ini'),stateFile=path.join(dir,'state.json');
   const original='version = 1\n[*]\ncache-type-k = q8_0\n[synthetic]\n; operator note stays\nmodel = /models/s.gguf\nc = 8192\nparallel = 1\n[other]\nc = 4096\n';
@@ -14,6 +14,7 @@ function fixture(t,{loadCap=40960,longCap=Infinity,native=131072,memory=()=>20,o
   const ctxOf=()=>Number(/\[synthetic\][^[]*?(?:^|\n)(?:c|ctx-size)\s*=\s*(\d+)/.exec(fs.readFileSync(ini,'utf8'))?.[1]);
   const fetchJson=async(url,opts={})=>{
     const u=new URL(url),body=opts.body?JSON.parse(opts.body):{};router.calls.push(u.searchParams.has('reload')?'RELOAD':u.pathname);
+    onRequest?.(u, opts);
     if(opts.signal?.aborted)throw Object.assign(Error('aborted'),{name:'AbortError'});
     if(u.pathname==='/models'&&(!opts.method||opts.method==='GET'))return {ok:true,status:200,body:{data:Object.entries(router.status).map(([id,value])=>({id,status:{value},meta:id==='synthetic'?{n_ctx_train:native}:{}}))}};
     if(u.pathname==='/models/load'){const ctx=ctxOf();router.loads.push(ctx);await onLoad?.(ctx,router);router.status.synthetic=ctx<=loadCap?'loaded':'unloaded';return {ok:true,status:200,body:{}};}
@@ -31,6 +32,7 @@ function fixture(t,{loadCap=40960,longCap=Infinity,native=131072,memory=()=>20,o
   // fake clock, then the answer. Recalls the marker only at or below `longCap`.
   const clock={t:0};
   const fetchStream=async(url,opts={})=>{
+    onRequest?.(new URL(url), opts, true);
     const body=JSON.parse(opts.body),text=body.messages[0].content,marker=/start marker: (CAL-[\d-]+)/.exec(text)[1];
     assert.equal(body.stream,true);assert.equal(body.return_progress,true);
     const total=Math.floor(text.length/5.3),ctx=ctxOf(),enc=new TextEncoder();router.streams=(router.streams||0)+1;
@@ -445,4 +447,27 @@ test('P1 a calibration stream in flight when the lease is lost is aborted; chat 
   assert.equal(router.status.synthetic,'unloaded','the engine is idle before chat resumes');
   assert.equal(fs.readFileSync(f.ini,'utf8'),f.original,'the recovery restored the original profile');
   manager.enterInference()();
+});
+
+
+test('calibration tokenization and both completion probes use only the lane credential', async t => {
+  const calls = [];
+  const admin = 'synthetic-admin-0001';
+  const user = 'synthetic-user-0001';
+  const gate = { adminHeaders: () => ({ 'X-Noevia-Gate-Admin': admin }), hasAdmin: () => true };
+  const { manager } = fixture(t, {
+    managerExtra: { gate, gateAdminToken: admin, gateAgentToken: admin, gateUserToken: user },
+    onRequest: (url, options, streaming = false) => calls.push({ path: url.pathname, headers: options.headers, streaming }),
+  });
+  assert.equal((await launch(manager.calibration, 'synthetic')).status, 202);
+  assert.equal((await finished(manager)).status, 'passed');
+  const probes = calls.filter(call => ['/tokenize', '/v1/chat/completions'].includes(call.path));
+  assert.ok(probes.some(call => call.path === '/tokenize'));
+  assert.ok(probes.some(call => call.path === '/v1/chat/completions' && !call.streaming));
+  assert.ok(probes.some(call => call.streaming));
+  for (const { headers } of probes) {
+    assert.equal(headers['X-Noevia-Class'], 'background');
+    assert.equal(headers['X-Noevia-Class-Token'], user);
+    assert.equal(headers['X-Noevia-Gate-Admin'], undefined);
+  }
 });
