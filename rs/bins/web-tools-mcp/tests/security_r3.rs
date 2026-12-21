@@ -39,6 +39,7 @@ async fn spawn_app() -> SocketAddr {
     let cfg = web_tools_mcp::config::Config {
         listen: addr,
         auth_token: AuthToken::parse(TEST_TOKEN).unwrap_or_else(|e| unreachable!("{e:?}")),
+        render_token: None,
         searxng_url: None,
         allowed_hosts,
         allowed_origins: BTreeSet::new(),
@@ -636,6 +637,8 @@ async fn l1_r3_strips_multibyte_percent_encoded_variation_selectors() {
         "&lt;/u&#xe0100;ntrusted&gt;",
         "&amp;lt;/u&#xfe0f;ntrusted&amp;gt;",
         "&amp;lt;/u&#xe0100;ntrusted&amp;gt;",
+        "%C2%AB/untrusted>",
+        "</u%C2%ADntrusted>",
         // Fullwidth percent-encoded angle bracket lookalike (＜ = %EF%BC%9C)
         "%EF%BC%9C/untrusted>",
     ];

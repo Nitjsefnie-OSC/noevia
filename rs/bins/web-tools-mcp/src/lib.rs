@@ -19,6 +19,7 @@ pub mod config;
 pub mod fetcher;
 pub mod mcp;
 pub mod pacer;
+mod renderer;
 pub mod robots;
 pub mod scrub;
 pub mod searxng;
@@ -62,7 +63,7 @@ pub fn build_state_with_resolver(
         own_secret.clone(),
     ));
 
-    let fetcher = Arc::new(SafeFetcher::new(
+    let fetcher = SafeFetcher::new(
         FetcherSettings {
             allowed_ports: config.allowed_ports.clone(),
             max_response_bytes: config.max_response_bytes,
@@ -76,7 +77,8 @@ pub fn build_state_with_resolver(
         resolver,
         host_pacer,
         robots_cache,
-    )?);
+    )?;
+    let fetcher = Arc::new(fetcher.with_renderer(config.render_token));
 
     let limiter = Arc::new(ConcurrencyLimiter::new(
         config.max_concurrent_reads,

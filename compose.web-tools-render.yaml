@@ -1,0 +1,48 @@
+# Optional overlay for compose.web-tools.yaml. Omit this file for the PR1 stack.
+services:
+  web-tools-mcp:
+    environment:
+      WEB_TOOLS_RENDER_ENABLED: "${WEB_TOOLS_RENDER_ENABLED:-0}"
+      WEB_TOOLS_RENDER_TOKEN_FILE: /run/secrets/crawl4ai_api_token
+    secrets:
+      - crawl4ai_api_token
+    volumes:
+      - web-tools-render-socket:/run/web-tools-render:ro
+
+  web-tools-crawl4ai:
+    profiles: [web-tools-render]
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web-tools-render
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 4g
+    memswap_limit: 4g
+    shm_size: 1g
+    cpus: 2
+    pids_limit: 192
+    tmpfs:
+      - /tmp:size=512m,nosuid,nodev,mode=1777
+    secrets:
+      - crawl4ai_api_token
+    volumes:
+      - web-tools-render-socket:/run/web-tools-render
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/web-tools-render/render.sock')"]
+      timeout: 3s
+      interval: 30s
+      start_period: 10s
+      retries: 3
+
+secrets:
+  crawl4ai_api_token:
+    file: "${WEB_TOOLS_RENDER_TOKEN_FILE_PATH:?Set WEB_TOOLS_RENDER_TOKEN_FILE_PATH to a 0440 secret file readable by UID or GID 65532}"
+
+volumes:
+  web-tools-render-socket: {}

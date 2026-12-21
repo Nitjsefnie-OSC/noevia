@@ -1,0 +1,11 @@
+FROM docker.io/unclecode/crawl4ai:0.9.6@sha256:4603d7c4d69769673dfa1214fa9abbcac2a874d4d9af07d784782af528b65c68
+
+USER root
+RUN install -d -m 0755 -o 65532 -g 65532 /run/web-tools-render \
+    && touch /run/web-tools-render/.volume
+COPY deploy/web-tools/render.py /opt/web-tools/render.py
+ENV HOME=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+USER 65532:65532
+HEALTHCHECK NONE
+ENTRYPOINT ["python", "/opt/web-tools/render.py"]
+CMD []
