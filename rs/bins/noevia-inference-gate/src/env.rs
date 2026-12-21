@@ -283,13 +283,18 @@ pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<GateConfig, Stri
     let user_queued_tool_grace_secs =
         bounded_u64("INFERENCE_GATE_USER_QUEUED_TOOL_GRACE_SECS", 3, 0, 60)?;
     let lane_slot_affinity = parse_bool_env("INFERENCE_GATE_LANE_SLOT_AFFINITY", false)?;
-    let lane_slot_map = match read("INFERENCE_GATE_LANE_SLOT_MAP") {
-        None => crate::prefill_policy::LaneSlotMap::default_map(),
-        Some(raw) => crate::prefill_policy::LaneSlotMap::parse(&raw, slots)?,
+    let lane_slot_map = if lane_slot_affinity {
+        let map = match read("INFERENCE_GATE_LANE_SLOT_MAP") {
+            None => crate::prefill_policy::LaneSlotMap::default_map(),
+            Some(raw) => crate::prefill_policy::LaneSlotMap::parse(&raw, slots)?,
+        };
+        if reserve_user_slot {
+            map.validate_no_reserved_collision()?;
+        }
+        map
+    } else {
+        crate::prefill_policy::LaneSlotMap::default_map()
     };
-    if lane_slot_affinity && reserve_user_slot {
-        lane_slot_map.validate_no_reserved_collision()?;
-    }
     let log_cache_stats = parse_bool_env("INFERENCE_GATE_LOG_CACHE_STATS", false)?;
     let emit_no_persist = parse_bool_env("INFERENCE_GATE_EMIT_NO_PERSIST", false)?;
     Ok(GateConfig {
@@ -950,17 +955,30 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("reserved slot"), "{err}");
 
-        // Out-of-range slot and bad booleans must fail startup.
+        // When affinity is OFF, INFERENCE_GATE_LANE_SLOT_MAP is not parsed eagerly.
+        let off = from_env(env(&[base, ("INFERENCE_GATE_LANE_SLOT_MAP", "not-valid")])).unwrap();
+        assert!(!off.lane_slot_affinity);
+
+        // Out-of-range slot (with affinity ON) and bad booleans must fail startup.
         for (k, bad) in [
             ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "maybe"),
             ("INFERENCE_GATE_LOG_CACHE_STATS", "2"),
             ("INFERENCE_GATE_EMIT_NO_PERSIST", "nope"),
-            ("INFERENCE_GATE_LANE_SLOT_MAP", "user=64"),
-            ("INFERENCE_GATE_LANE_SLOT_MAP", "user=-1"),
-            ("INFERENCE_GATE_LANE_SLOT_MAP", "unknown=99"),
         ] {
             let err = from_env(env(&[base, (k, bad)])).unwrap_err();
             assert!(err.contains(k), "{k}={bad}: {err}");
+        }
+        for bad in ["user=64", "user=-1", "unknown=99"] {
+            let err = from_env(env(&[
+                base,
+                ("INFERENCE_GATE_LANE_SLOT_AFFINITY", "1"),
+                ("INFERENCE_GATE_LANE_SLOT_MAP", bad),
+            ]))
+            .unwrap_err();
+            assert!(
+                err.contains("INFERENCE_GATE_LANE_SLOT_MAP"),
+                "map={bad}: {err}"
+            );
         }
     }
 }

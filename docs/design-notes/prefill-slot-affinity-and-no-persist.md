@@ -1,8 +1,8 @@
 # Design Note: Lane Slot Affinity, Cache-Stat Logging, and Fail-Closed `X-Noevia-No-Persist`
 
-- **Status:** Default-OFF behind flags — zero behavior change until explicitly enabled in a gated gate roll.
+- **Status:** Default-OFF behind flags — strictly byte-identical to `origin/main` when all flags are unset/`0`, even when `X-Noevia-No-Persist` is present on the wire.
 - **Related:** Prefill-speed step-1 investigation (plan items 3 and 4).
-- **Components:** `rs/bins/noevia-inference-gate` (`src/prefill_policy.rs`, `src/env.rs`, `src/lib.rs`, `src/forward.rs`) and `lane_proxy.py` (in the separate private Hermes autonomy-loop repository, branch `l37/hermes-1.0`).
+- **Components:** `rs/bins/noevia-inference-gate` (`src/prefill_policy.rs`, `src/env.rs`, `src/lib.rs`, `src/forward.rs`) and `hermes-ui/lane_proxy.py` (in the separate private Hermes autonomy-loop repository, rebased onto the deployed live baseline carrying `NV_LANE_CACHE_PROMPT` and `NV_LANE_SLOT_MAP`).
 
 ---
 
@@ -11,33 +11,67 @@
 | Variable | Default | Purpose |
 |---|---|---|
 | `INFERENCE_GATE_LANE_SLOT_AFFINITY` | `0` | Pins authenticated lanes to preferred `llama-server` slot ids (`id_slot`) and sets `cache_prompt: true` only when absent (never overrides an explicit `cache_prompt: false`). |
-| `INFERENCE_GATE_LANE_SLOT_MAP` | unset (defaults to `user=0,hermes-agent=1` when affinity is ON) | Strict comma-separated `<lane>=<slot>` pairs. Distinct from `lane_proxy.py`'s `<model>=<slot>` `NV_LANE_SLOT_MAP`. |
+| `INFERENCE_GATE_LANE_SLOT_MAP` | unset (defaults to `user=0,hermes-agent=1` when affinity is ON; not parsed when affinity is OFF) | Strict comma-separated `<lane>=<slot>` pairs. Distinct from `lane_proxy.py`'s `<model>=<slot>` `NV_LANE_SLOT_MAP`. |
 | `INFERENCE_GATE_LOG_CACHE_STATS` | `0` | Adds numeric-only cache fields to `gate.done`: `lane`, `slot_requested`, `slot_served`, `prompt_tokens`, `cache_n`, `prefill_ms`, `decode_ms`, `cache_hit_ratio`. |
-| `INFERENCE_GATE_EMIT_NO_PERSIST` | `0` | Fail-closed emission of canonical `X-Noevia-No-Persist: 1` upstream for any request not positively verified non-Diary and non-sealed (used by engine `MFlashKV` / `--ssd-kv-dir`). |
+| `INFERENCE_GATE_EMIT_NO_PERSIST` | `0` | Fail-closed emission of canonical `X-Noevia-No-Persist: 1` on every upstream request (proxied and internal control probes) not positively verified non-Diary and non-sealed (used by engine `MFlashKV` / `--ssd-kv-dir`). |
+
+### Strict Flags-OFF Byte-Identity
+
+When all three flags are unset or `0`:
+
+- `INFERENCE_GATE_LANE_SLOT_MAP` is not parsed or validated eagerly at startup.
+- Client `X-Noevia-No-Persist` request headers pass through untouched (neither stripped nor rewritten).
+- Upstream `X-Noevia-No-Persist` response headers and HTTP/1.1 chunked trailers pass through untouched.
+- `gate.start` and `gate.done` logs emit the exact `origin/main` field set (no extra keys).
+- Request bodies are never modified for slot selection.
 
 ### Why `INFERENCE_GATE_LANE_SLOT_MAP` is distinct from `NV_LANE_SLOT_MAP`
 
-In the repository, `NV_LANE_SLOT_MAP` is **not** consumed by `noevia-inference-gate`; it appears only as a future note in `docs/design-notes/model-autodetect-presets.md` and as a `<model>=<slot>` map in the external `lane_proxy.py` runtime. The gate routes multiple authenticated lanes onto the same resident model, so its map uses `<lane>=<slot>` pairs:
+In this repository, `NV_LANE_SLOT_MAP` is **not** consumed by `noevia-inference-gate`; it is a `<model>=<slot>` map in the external `lane_proxy.py` runtime. The gate routes multiple authenticated lanes onto the same resident model, so its map uses `<lane>=<slot>` pairs:
 
 - Known lane names: `user`, `hermes-agent`, `agent`, `n8n`, `background`.
-- Syntax: comma-separated `<lane>=<slot>` pairs; no empty entries, exactly one `=`, lane names matching `[a-z0-9_-]{1,32}`, ASCII digits only for `<slot>`.
+- Syntax (validated fail-closed when `INFERENCE_GATE_LANE_SLOT_AFFINITY=1`): comma-separated `<lane>=<slot>` pairs; no empty entries, exactly one `=`, lane names matching `[a-z0-9_-]{1,32}`, ASCII digits only for `<slot>`.
 - Valid-syntax unknown lanes are ignored after validating their slot id is in range.
 - Out-of-range slots (`>= 64`, or `>= INFERENCE_GATE_SLOTS` when `> 0`) and duplicate known lanes are refused with a startup error.
-- Preset alignment: `deploy/presets/model-presets.toml` defines `slot_pin = 1` for parallel-2 Qwen4 presets (omitted when `parallel == 1`). The gate's default affinity map matches that convention (`user=0,hermes-agent=1`) without adding a TOML parser dependency to the gate.
+- Preset alignment: `deploy/presets/model-presets.toml` defines `slot_pin = 1` for parallel-2 presets (omitted when `parallel == 1`). The gate's default affinity map matches that convention (`user=0,hermes-agent=1`) without adding a TOML parser dependency to the gate.
 
-### Hybrid A Invariants
+### Engine Slot-Key Audit & Gate-Owned Slot Selection
+
+Auditing the engine source (`tools/server/`):
+
+- `server-context.cpp:6471`: `task.id_slot = json_value(data, "id_slot", -1);`
+- `server-chat.cpp:653`: copies `"id_slot"` from Anthropic-format requests into OpenAI format.
+- `server-common.h:46-58`: `json_value` uses `nlohmann::json::get<int>()` (coerces floats/bools).
+- `server-slot-sched.cpp:980` and `server-context.cpp:2194`: `task.id_slot % slots.size()` (unsigned `size_t` wrap-around, so `2`, `-2`, and `0.0` can all select slot `0` when `parallel = 2`).
+- `server-context.cpp:7022`: query param `id_slot` is only read on `/slots/*`, which `inference-admission/src/classify.rs` blocks with `403 path_not_allowed`.
+
+When `INFERENCE_GATE_LANE_SLOT_AFFINITY=1`, the gate **owns** slot selection by construction:
+
+- Every client-supplied slot-selecting key (`id_slot`, `slot_id`, `n_slot`, `n_slots`, ASCII case-insensitive, including unicode-escaped and duplicate keys) is stripped recursively across all JSON nesting levels (objects and arrays) regardless of value type (wrap-around ints, negative ints, floats, `i64::MAX`, `u64::MAX`, booleans, strings, `null`) and regardless of lane.
+- Only when `choose_slot` assigns a slot strictly `< total_slots` does the gate emit a single top-level integer `id_slot` and set `cache_prompt: true` if absent (never overriding an explicit `cache_prompt: false`).
+- On any buffered JSON non-chat request that passes route admission, slot-selecting keys are likewise stripped recursively when affinity is ON (`/v1/completions` itself is already blocked `403` by `inference-admission/src/classify.rs`).
+
+### RAII Slot Reservation Lifecycle
+
+Every `Gate::reserve_slot` call that assigns a slot returns a standalone RAII `SlotLease` carrying `(model_gen, global_gen)`. Whether the request holds an `InflightGuard` or takes the `Arrival::Pass` path (`guard == None`), the lease is held across the upstream call and streaming body (`GuardedBody` / `ProxyBody`) and released automatically on every exit path (normal completion, early return, error, retry, future cancellation, client disconnect). `invalidate_non_loaded_caps_locked`, `invalidate_model_caps`, and `clear_model_caps` clear `slot_busy` and advance the generation counters so stale leases dropped after an unload/reload cannot decrement post-reload counts.
+
+### Hybrid A Invariants & Exact Residuals
 
 - **Single-slot / unknown-slot guard:** affinity is a no-op when observed `/props` `total_slots` is unknown or `< 2`.
 - **Reserved user slot (`INFERENCE_GATE_RESERVE_USER_SLOT=1`):**
   - Startup check refuses explicit maps that assign any non-user lane (`hermes-agent`, `agent`, `n8n`, `background`) to the user's reserved slot (mapped `user` slot if `< total_slots`, else slot `0`).
-  - Runtime guard in `choose_slot` never assigns the user's reserved slot to a non-user lane, and `apply_slot_to_body` strips a caller-supplied `id_slot` targeting the reserved slot on non-user lanes.
+  - Runtime guard in `choose_slot` never assigns the user's reserved slot to a non-user lane.
 - **No starvation / busy fallback:** if a lane's preferred slot is currently occupied by another in-flight request on that model, the gate omits `id_slot` and degrades to upstream LRU selection.
 - **No privilege escalation:** `user`, `hermes-agent`, and `agent` are derived strictly from authenticated `Lane` + effective `Priority`, never from unauthenticated `x-noevia-client`. `n8n` applies only when `Lane::Unproven` and `x-noevia-client: n8n`.
+- **Exact residual on `parallel = 2`:**
+  - Unmapped lanes (`agent`, `n8n`, `background`) and busy-fallback requests omit `id_slot` (`-1`). `llama-server`'s LRU selector (`server-slot-sched.cpp:1006-1060`) can place them on slot `0` whenever slot `0` is idle and slot `1` is busier/newer.
+  - `llama-server`'s `prompt_cache` (`--cache-ram`) is process-global across all slots (not lane-partitioned). `/slots` remains blocked (`403 path_not_allowed`).
+  - A `Priority::User`-leased turn that omits `x-noevia-class-token` resolves to `AffinityLane::Background` (fail-safe downward, no privilege escalation).
 - **409 `engine_busy` and decode budget unchanged:** slot affinity runs after admission and does not alter queueing or preemption logic.
 
 ### Privacy-Safe Structured Logging
 
-When `INFERENCE_GATE_LOG_CACHE_STATS=1`, a bounded scanner (`MAX_STATS_SSE_LINE = 256 KiB`, `MAX_STATS_JSON_BYTES = 512 KiB`) extracts **only** numeric fields from upstream `timings`, `usage`, `id_slot`, and `slot_id`:
+When `INFERENCE_GATE_LOG_CACHE_STATS=1`, a bounded scanner (`MAX_STATS_SSE_LINE = 256 KiB`, `MAX_STATS_JSON_BYTES = 512 KiB`) with a fast SSE pre-filter (skips `serde_json` parsing on frames lacking `timings`, `usage`, `id_slot`, or `slot_id`) extracts **only** numeric fields:
 
 - `lane` (fixed enum label)
 - `slot_requested`, `slot_served` (`usize` or `null`)
@@ -45,56 +79,47 @@ When `INFERENCE_GATE_LOG_CACHE_STATS=1`, a bounded scanner (`MAX_STATS_SSE_LINE 
 - `prefill_ms`, `decode_ms` (finite non-negative `f64` or `null`)
 - `cache_hit_ratio` (`cache_n / prompt_tokens` clamped to `[0.0, 1.0]`, or `null`)
 
-No prompt text, completion text, header value, error body, or arbitrary string from upstream JSON ever enters logs.
+No prompt text, completion text, header value, error string, or token is ever logged.
 
 ---
 
-## 2. Diary / Sealed-Session Taint-Signal Analysis
+## 2. Fail-Closed `X-Noevia-No-Persist` Design
 
-### Signals that exist today
-
-| Surface | Existing signal | Sent to `noevia-inference-gate`? |
-|---|---|---|
-| `core/server/diary-scope.cjs` | `isDiarySpace`, `isDiaryChatId`, `isDiaryScope`, `isDiaryTool`, `diaryToolIn`, `diaryMarked`, `diaryTouched` | **No.** Local to the web server only. |
-| `core/server/chat.cjs` | `diaryScope`, `diaryInChat()`, `inDiary()`, egress `taint` | **No.** `upstreamHeaders` / `core/server/inference-gate-client.cjs` send no Diary taint header. |
-| `lane_proxy.py` (private autonomy-loop repo, `l37/hermes-1.0`) | Diary bridge routes (`/noevia-diary/v1/*`) | **No.** Bridge calls are not correlated to subsequent `/v1/chat/completions` turns; no taint flag is emitted. |
-| `noevia-inference-gate` | `Lane::{User, Agent, HermesAgent, Unproven}` and `Priority::{User, Agent, Background}` | None of these distinguish Diary-derived or sealed-session turns from clean turns. |
-| `llama-server` (`server-ssd-kv.h`) | Checks `X-Noevia-No-Persist: 1\|true\|yes` (case-insensitive) | Present in engine binary, currently unused (`--ssd-kv-dir` not configured). |
-
-### What is missing for positive "clean" (`VerifiedClean`) omission
-
-There is **no** authenticated, per-request positive attestation proving a turn is both **non-Diary** and **non-sealed** on any path reaching `noevia-inference-gate` (web chat, Hermes/Novie lane, agent mode, or background callers). Unauthenticated client headers such as `X-Noevia-No-Persist: 0`, `X-Noevia-Clean: 1`, or `X-Noevia-Diary: 0` cannot be trusted.
-
-### Chosen fail-closed design
-
-- `TaintStatus` has three variants: `Tainted`, `Unknown`, `VerifiedClean`.
-- `classify_taint` inspects incoming `X-Noevia-No-Persist` values: if **any** value matches `1|true|yes` (case-insensitive, trimmed), it returns `Tainted`; otherwise it returns `Unknown`. It **never** returns `VerifiedClean` from untrusted HTTP headers.
-- `should_emit_no_persist(flag_on, status)`:
-  - When `INFERENCE_GATE_EMIT_NO_PERSIST=1`: emits `x-noevia-no-persist: 1` for `Tainted` and `Unknown` (i.e. **every** request today); omits only for `VerifiedClean`.
-  - When `INFERENCE_GATE_EMIT_NO_PERSIST=0`: default-OFF unless the caller explicitly asked to tighten privacy (`Tainted`), in which case it emits canonical `x-noevia-no-persist: 1` (tighten-only).
-- **Anti-spoofing & no echo:**
-  - `x-noevia-no-persist` is listed in `GATE_HEADERS` so caller values are always dropped in the copy loop.
-  - `forward()` inserts `x-noevia-no-persist: 1` **after** copying/filtering headers, so client `X-Noevia-No-Persist: 0`, duplicate headers, mixed case, or `Connection: x-noevia-no-persist` cannot remove or override it.
-  - Every upstream response path (`respond_with`, `buffer_response`, and the 400-retry error response path) strips `x-noevia-no-persist` so it is never echoed back to clients.
-  - Because `forward()` is the single choke point for all upstream calls, the header is present on non-streaming requests, SSE streams, retries (400 reasoning-effort retry), and passthrough calls.
-- **Future path to selective persistence:** before `VerifiedClean` can ever be emitted, web (`chat.cjs` / `inference-gate-client.cjs`) and `lane_proxy.py` must carry a credential-bound attestation verified by the gate (e.g., bound to the lane token or signed by the front), defaulting to `Unknown` on any parse error, missing flag, or unknown lane.
+- **Invariant:** the gate must never allow a Diary or sealed-session prompt to be persisted to NVMe (`--ssd-kv-dir` / `MFlashKV`).
+- **Taint model (`prefill_policy::TaintStatus`):**
+  - `Tainted`: explicit privacy marker (`X-Noevia-No-Persist: 1|true|yes`) present on any header instance.
+  - `Unknown`: no authenticated positive "non-Diary AND non-sealed" attestation exists yet.
+  - `VerifiedClean`: unreachable today — reserved for a future authenticated verifier.
+- **Current behavior when `INFERENCE_GATE_EMIT_NO_PERSIST=1`:**
+  - Every request resolves to `Tainted` or `Unknown`, so **every** upstream request receives exactly one canonical `x-noevia-no-persist: 1` header — both all proxied requests through `forward()` (non-streaming, SSE streaming, 400 reasoning-effort retry, passthrough) AND all five internal gate-to-router control probes (`POST /models/unload`, both `GET /props` probes, `POST /v1/streams/lookup`, `GET /models`).
+  - Caller-supplied `x-noevia-no-persist` headers are stripped before inserting canonical `1` so `0`, duplicates, mixed case, or `Connection: x-noevia-no-persist` can never suppress it.
+  - Every upstream response path (`respond_with`, `buffer_response`, and the non-retryable 400 error response path) strips `x-noevia-no-persist` from response headers, AND both `GuardedBody` and `ProxyBody` strip `x-noevia-no-persist` from HTTP/1.1 chunked response trailers (`Frame::trailers`).
+- **Interim reality for flip-on:** with `INFERENCE_GATE_EMIT_NO_PERSIST=1`, **every** request carries `x-noevia-no-persist: 1`, so SSD KV persistence stays impossible until the trusted clean signal exists. `INFERENCE_GATE_LANE_SLOT_AFFINITY` and `INFERENCE_GATE_LOG_CACHE_STATS` are the flags that deliver prefill value now.
 
 ---
 
-## 3. A/B Method for the Later Enable
+## 3. Enable Gates (Required Before Any Live Flip-On)
+
+These are prerequisites for enabling the flags or SSD KV caching in production (not blockers for merging the default-OFF PR):
+
+1. **Real `--ssd-kv-dir` disposable-sandbox spill test:** run real `llama-server --ssd-kv-dir` (including `--ssd-kv-spill-on-shutdown`) with synthetic prompts in a disposable sandbox and prove **0 slabs written** when `INFERENCE_GATE_EMIT_NO_PERSIST=1`.
+2. **NEVER enable `--cache-disk`:** `server_prompt_cache::save_to_disk` (`server-slot-sched.cpp:755-765`) ignores `allow_ssd_spill` / `X-Noevia-No-Persist`. Only `--ssd-kv-dir` (MFlashKV) enforces `X-Noevia-No-Persist`.
+3. **Trusted clean-signal (`VerifiedClean`) design & audit:** before `classify_taint` may ever return `VerifiedClean`, web (`core/server/chat.cjs` / `inference-gate-client.cjs`) and `lane_proxy.py` (including Diary-bridge session-taint tracking) must carry a credential-bound / signed attestation verified by the gate, failing closed to `Unknown` on any parse error, missing flag, or unknown lane.
+4. **PR #4422 security review:** complete security review of the NVMe KV-save design (including `CacheSignature` completeness, encryption at rest, and write-budget enforcement).
+5. **Note on engine taint LRU cap (1024):** `server-ssd-kv.h:758-768` caps in-memory tainted prefix hashes at 1024 and clears them on restart; fail-closed `INFERENCE_GATE_EMIT_NO_PERSIST=1` avoids relying on that LRU until selective `VerifiedClean` is audited.
+
+---
+
+## 4. A/B Method for the Later Enable
 
 1. Enable `INFERENCE_GATE_LOG_CACHE_STATS=1` first (observability only) with `INFERENCE_GATE_LANE_SLOT_AFFINITY=0` as baseline **A**.
-2. Run interleaved **A / B / A / B / A / B** (median of 3) with concurrent synthetic web (`user`) + Hermes (`hermes-agent`) 5-turn conversations on a `parallel = 2` model, comparing:
-   - `slot_requested` vs `slot_served` match rate
-   - `cache_hit_ratio` (`cache_n / prompt_tokens`) per lane
-   - `prefill_ms` and `decode_ms` median / p90
-   - queue wait time and slot evictions
+2. Run interleaved **A / B / A / B / A / B** (median of 3) with concurrent synthetic web (`user`) + Hermes (`hermes-agent`) 5-turn conversations on a `parallel = 2` model, comparing `slot_requested` vs `slot_served` match rate, `cache_hit_ratio`, `prefill_ms` / `decode_ms` median and p90, queue wait time, and slot evictions.
 3. Verify bit-exact `temperature=0` parity on canonical synthetic prompts.
-4. For `INFERENCE_GATE_EMIT_NO_PERSIST=1`, verify in a disposable sandbox with `--ssd-kv-dir` and synthetic prompts that zero slabs are written to disk while the flag is ON.
+4. For `INFERENCE_GATE_EMIT_NO_PERSIST=1`, execute the `--ssd-kv-dir` + `--ssd-kv-spill-on-shutdown` disposable-sandbox test above.
 
 ---
 
-## 4. Rollout & Rollback
+## 5. Rollout & Rollback
 
 Because this changes the `noevia-inference-gate` binary, any live enable requires a **gated gate roll** (never performed by the implementation PR):
 

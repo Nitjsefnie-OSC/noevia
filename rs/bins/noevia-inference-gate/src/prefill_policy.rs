@@ -322,48 +322,118 @@ pub fn choose_slot(
     }
 }
 
-/// Applies a [`SlotDecision`] to a mutable JSON chat-completion body.
+/// Slot-selecting JSON keys stripped recursively when lane slot affinity is enabled.
 ///
-/// - When `decision.assigned == Some(slot)`: writes `id_slot = slot` and sets `cache_prompt = true`
-///   ONLY if `cache_prompt` is absent (never overrides an explicit `cache_prompt: false`, e.g. from
-///   calibration/autotune).
-/// - When `decision.assigned == None` and the caller is non-user: strips a caller-supplied
-///   `id_slot` if it targets `decision.reserved_user_slot`, so a background/agent request can
-///   never hijack the user's reserved slot via request JSON.
-/// - Returns the `id_slot` requested upstream (if any numeric `id_slot` ends up in the body).
+/// Engine audit (`llama-server` `tools/server/`):
+/// - `server-context.cpp`: `task.id_slot = json_value(data, "id_slot", -1)`
+/// - `server-chat.cpp`: forwards `"id_slot"` from Anthropic-format requests into OpenAI format
+/// - `server-common.h`: `json_value` uses `nlohmann::json::get<int>()` (coerces floats/bools)
+/// - `server-slot-sched.cpp`: `task.id_slot % slots.size()` (unsigned `size_t` wrap-around)
+///
+/// `slot_id`, `n_slot`, and `n_slots` are stripped defensively as well so no alias or proxy layer
+/// can re-introduce caller-controlled slot selection. Matching is ASCII case-insensitive;
+/// `serde_json` decodes unicode escapes (e.g. `\u0069d_slot`) before key removal and collapses
+/// duplicate keys before re-serialization.
+pub const SLOT_SELECTING_KEYS: &[&str] = &["id_slot", "slot_id", "n_slot", "n_slots"];
+
+fn is_slot_selecting_key(key: &str) -> bool {
+    SLOT_SELECTING_KEYS
+        .iter()
+        .any(|s| key.eq_ignore_ascii_case(s))
+}
+
+/// Recursively removes every slot-selecting key from all JSON objects at any nesting depth
+/// (including objects inside arrays). Returns `true` if at least one key was removed.
+pub fn strip_slot_keys_recursive(val: &mut serde_json::Value) -> bool {
+    let mut removed = false;
+    match val {
+        serde_json::Value::Object(map) => {
+            let before = map.len();
+            map.retain(|k, _| !is_slot_selecting_key(k));
+            if map.len() != before {
+                removed = true;
+            }
+            for child in map.values_mut() {
+                if strip_slot_keys_recursive(child) {
+                    removed = true;
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                if strip_slot_keys_recursive(item) {
+                    removed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    removed
+}
+
+/// Result of [`apply_slot_to_body`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApplySlotResult {
+    /// Gate-assigned `id_slot` written into the body (or the client value when affinity is OFF).
+    pub requested_slot: Option<usize>,
+    /// `true` when any key was stripped, inserted, or overwritten (so callers MUST re-serialize
+    /// `body_val` rather than forwarding raw bytes that may carry duplicate/escaped keys).
+    pub mutated: bool,
+}
+
+/// Applies a [`SlotDecision`] to a mutable JSON completion body.
+///
+/// When `affinity_enabled == true`, the gate OWNS slot selection by construction:
+/// 1. Every client-supplied slot-selecting key (`id_slot`, `slot_id`, `n_slot`, `n_slots`, case-
+///    insensitive, including unicode-escaped and duplicate keys) is stripped at ALL JSON nesting
+///    levels regardless of value type (positive/negative wrap-around ints, floats, booleans,
+///    strings, `null`, `i64::MAX`, etc.) and regardless of lane.
+/// 2. Only when `decision.assigned == Some(slot)` does the gate insert a single top-level integer
+///    `id_slot = slot` (validated `< total_slots` by [`choose_slot`]) and set `cache_prompt = true`
+///    ONLY if `cache_prompt` is absent (never overrides explicit `cache_prompt: false`).
+///
+/// When `affinity_enabled == false`, this function never mutates the body and only extracts any
+/// numeric top-level `id_slot` for logging.
 pub fn apply_slot_to_body(
     body_val: &mut serde_json::Value,
     affinity_enabled: bool,
     decision: SlotDecision,
-    lane: AffinityLane,
-) -> Option<usize> {
-    let obj = body_val.as_object_mut()?;
+    _lane: AffinityLane,
+) -> ApplySlotResult {
+    if !affinity_enabled {
+        let requested_slot = body_val
+            .as_object()
+            .and_then(|obj| obj.get("id_slot"))
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n < MAX_SLOT_ID);
+        return ApplySlotResult {
+            requested_slot,
+            mutated: false,
+        };
+    }
+    let mut mutated = strip_slot_keys_recursive(body_val);
+    let Some(obj) = body_val.as_object_mut() else {
+        return ApplySlotResult {
+            requested_slot: None,
+            mutated,
+        };
+    };
     if let Some(slot) = decision.assigned {
         obj.insert("id_slot".to_owned(), serde_json::Value::from(slot as u64));
+        mutated = true;
         if !obj.contains_key("cache_prompt") {
             obj.insert("cache_prompt".to_owned(), serde_json::Value::Bool(true));
         }
-        return Some(slot);
+        return ApplySlotResult {
+            requested_slot: Some(slot),
+            mutated,
+        };
     }
-    if affinity_enabled && lane != AffinityLane::User {
-        if let Some(reserved) = decision.reserved_user_slot {
-            let targets_reserved = obj
-                .get("id_slot")
-                .and_then(|v| {
-                    v.as_u64()
-                        .map(|n| n == reserved as u64)
-                        .or_else(|| v.as_i64().map(|n| n == reserved as i64))
-                })
-                .unwrap_or(false);
-            if targets_reserved {
-                obj.remove("id_slot");
-            }
-        }
+    ApplySlotResult {
+        requested_slot: None,
+        mutated,
     }
-    obj.get("id_slot")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-        .filter(|&n| n < MAX_SLOT_ID)
 }
 
 /// Diary / sealed-session persistence taint status.
@@ -581,10 +651,22 @@ impl CacheStatsScanner {
         if payload.trim_ascii() == b"[DONE]" {
             return;
         }
+        // Pre-filter token-delta SSE chunks so serde_json is only invoked on frames that can
+        // carry cache/timing/slot statistics.
+        if !has_cache_stats_hint(payload) {
+            return;
+        }
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
             self.stats.merge_json(&v);
         }
     }
+}
+
+fn has_cache_stats_hint(payload: &[u8]) -> bool {
+    payload
+        .windows(7)
+        .any(|w| w == b"timings" || w == b"id_slot" || w == b"slot_id")
+        || payload.windows(5).any(|w| w == b"usage")
 }
 
 #[cfg(test)]
@@ -770,9 +852,14 @@ mod tests {
     }
 
     #[test]
-    fn apply_slot_preserves_explicit_cache_prompt_false_and_strips_reserved_spoof() {
-        let mut body = serde_json::json!({ "model": "m", "messages": [], "cache_prompt": false });
-        let slot = apply_slot_to_body(
+    fn apply_slot_preserves_explicit_cache_prompt_false_and_strips_all_slot_spoofs() {
+        let mut body = serde_json::json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi", "slot_id": 0}],
+            "cache_prompt": false,
+            "extra": {"n_slot": 0, "ID_SLOT": 0}
+        });
+        let res = apply_slot_to_body(
             &mut body,
             true,
             SlotDecision {
@@ -781,22 +868,67 @@ mod tests {
             },
             AffinityLane::HermesAgent,
         );
-        assert_eq!(slot, Some(1));
+        assert_eq!(res.requested_slot, Some(1));
+        assert!(res.mutated);
         assert_eq!(body.get("id_slot"), Some(&serde_json::json!(1)));
         assert_eq!(body.get("cache_prompt"), Some(&serde_json::json!(false)));
+        assert!(body
+            .get("messages")
+            .and_then(|m| m.get(0))
+            .and_then(|m| m.get("slot_id"))
+            .is_none());
+        assert!(body.get("extra").and_then(|e| e.get("n_slot")).is_none());
+        assert!(body.get("extra").and_then(|e| e.get("ID_SLOT")).is_none());
 
-        let mut spoof = serde_json::json!({ "model": "m", "messages": [], "id_slot": 0 });
-        let slot = apply_slot_to_body(
-            &mut spoof,
-            true,
+        for raw_val in [
+            serde_json::json!(0),
+            serde_json::json!(1),
+            serde_json::json!(2),
+            serde_json::json!(-2),
+            serde_json::json!(0.0),
+            serde_json::json!(1.0),
+            serde_json::json!(1e0),
+            serde_json::json!(i64::MAX),
+            serde_json::json!(u64::MAX),
+            serde_json::json!(true),
+            serde_json::json!("0"),
+            serde_json::json!(null),
+        ] {
+            for key in ["id_slot", "ID_SLOT", "slot_id", "n_slot", "n_slots"] {
+                let mut spoof = serde_json::json!({ "model": "m", "messages": [] });
+                spoof
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(key.to_owned(), raw_val.clone());
+                let res = apply_slot_to_body(
+                    &mut spoof,
+                    true,
+                    SlotDecision {
+                        assigned: None,
+                        reserved_user_slot: Some(0),
+                    },
+                    AffinityLane::Background,
+                );
+                assert_eq!(res.requested_slot, None, "key={key} val={raw_val}");
+                assert!(res.mutated, "key={key} val={raw_val}");
+                assert!(spoof.get(key).is_none(), "key={key} val={raw_val}");
+            }
+        }
+
+        // Flags OFF: never mutates body.
+        let mut off_body = serde_json::json!({ "model": "m", "id_slot": 2 });
+        let off_res = apply_slot_to_body(
+            &mut off_body,
+            false,
             SlotDecision {
                 assigned: None,
-                reserved_user_slot: Some(0),
+                reserved_user_slot: None,
             },
             AffinityLane::Background,
         );
-        assert_eq!(slot, None);
-        assert!(spoof.get("id_slot").is_none());
+        assert!(!off_res.mutated);
+        assert_eq!(off_res.requested_slot, Some(2));
+        assert_eq!(off_body.get("id_slot"), Some(&serde_json::json!(2)));
     }
 
     #[test]
@@ -840,5 +972,12 @@ mod tests {
         assert_eq!(st2.prompt_tokens, Some(100));
         assert_eq!(st2.cache_n, Some(80));
         assert!((st2.cache_hit_ratio().unwrap() - 0.80).abs() < 1e-9);
+        assert!(!has_cache_stats_hint(
+            br#"{"choices":[{"delta":{"content":"hello"}}]}"#
+        ));
+        assert!(has_cache_stats_hint(br#"{"timings":{"cache_n":1}}"#));
+        assert!(has_cache_stats_hint(br#"{"usage":{"prompt_tokens":10}}"#));
+        assert!(has_cache_stats_hint(br#"{"id_slot":0}"#));
+        assert!(has_cache_stats_hint(br#"{"slot_id":1}"#));
     }
 }
