@@ -3,7 +3,7 @@
 **Status:** Design only (no live config or engine changes; default-OFF until all Enable Gates pass).  
 **Scope:** Evaluating persistent NVMe KV/state save and restore across model swaps and `sleep-idle-seconds` unloads on the inference host, without risking private or Diary-derived context.  
 **Related:** PR #4424 (`docs/design-notes/prefill-slot-affinity-and-no-persist.md`) defines the default-OFF gate flags including `INFERENCE_GATE_EMIT_NO_PERSIST`.  
-**Verified against:** `noevia` `main` (`rs/bins/noevia-inference-gate/src/forward.rs`, `rs/crates/inference-admission/src/classify.rs`) and the inference engine's `MFlashKV` / server implementation (generic references below; no private repository names).
+**Verified against:** `noevia` `main` (`rs/bins/noevia-inference-gate/src/forward.rs`, `rs/crates/inference-admission/src/classify.rs`) and the inference engine's `MFlashKV` / server implementation at commit `ebf8478d0f8e6ea7b0069fbc7ecd35d81e42d3d9` (generic references below; no private repository names).
 
 ---
 
@@ -26,8 +26,8 @@ On a representative 65.9-minute live window of `Qwen4-35B-A3B-Unbound-v1.4-Q4_K_
 The inference engine binary compiles an opt-in NVMe cold-spill tier (`MFlashKV`, `--ssd-kv-dir`) that recognizes `X-Noevia-No-Persist: 1|true|yes` opt-out, alongside two **unsafe** disk-cache flags (`--cache-disk` and `--slot-save-path`). This note specifies the contract, key format, known engine gaps, safety gates, swap flow, rollback procedure, and security posture required before enabling persistent KV storage on the inference host.
 
 > **Hard Prohibition — NEVER ENABLE `--cache-disk` or `--slot-save-path`:**  
-> `server_prompt_cache::save_to_disk()` and `flush_to_disk()` (`server-slot-sched.cpp:755-765`) call `disk->save(state)` unconditionally and completely ignore `prompt.allow_ssd_spill` and `X-Noevia-No-Persist`. On shutdown or idle sleep (`destroy()`), `server-context.cpp:1340` calls `flush_prompt_cache()` (`server-context.cpp:1278-1290`) unconditionally. Enabling `--cache-disk` (`-cdisk`, `LLAMA_ARG_CACHE_DISK`; `arg.cpp:1897, 1905`, `server-context.cpp:1922-1933`) or `--slot-save-path` immediately leaks Diary/sealed context to disk.  
-> **Required startup-refusal guard:** Before any persistent KV rollout, the engine launcher wrapper and deployment config validator MUST fail closed and refuse to start if `--cache-disk`, `-cdisk`, `LLAMA_ARG_CACHE_DISK`, or `--slot-save-path` is set in CLI arguments or environment.
+> `server_prompt_cache::save_to_disk()` and `flush_to_disk()` (`server-slot-sched.cpp:755-765`) call `disk->save(state)` unconditionally and completely ignore `prompt.allow_ssd_spill` and `X-Noevia-No-Persist`. On shutdown or idle sleep (`destroy()`), `server-context.cpp:1340` calls `flush_prompt_cache()` (`server-context.cpp:1278-1290`) unconditionally. Enabling `--cache-disk` (`-cdisk`, `LLAMA_ARG_CACHE_DISK`; `arg.cpp:1897, 1905`, `server-context.cpp:1922-1933`) or `--slot-save-path` (`LLAMA_ARG_SLOT_SAVE_PATH`; `arg.cpp:4016`) immediately leaks Diary/sealed context to disk.  
+> **Required startup-refusal guard:** Before any persistent KV rollout, the engine launcher wrapper and deployment config validator MUST fail closed and refuse to start if `--cache-disk`, `-cdisk`, `LLAMA_ARG_CACHE_DISK`, `--slot-save-path`, or `LLAMA_ARG_SLOT_SAVE_PATH` is set in CLI arguments or environment.
 
 ---
 
@@ -39,7 +39,7 @@ We recommend building on the engine's existing `MFlashKV` format (catalog v6, ve
 
 - **Zero raw token IDs on disk:** `MFlashKV` catalog v6 (`kCatalogVersion = 6u`, `kv_checkpoint_bridge.cpp:23`) deliberately stores **no `int32_t` token IDs and no per-token tags** on disk.
   - `pack_state_bundle()` (`seq_cache_adapter.cpp:21-95`) writes only the `MKV2` bundle header (`magic`, `n_ckpts`, `main_bytes`, `drft_bytes`), serialized target KV/recurrent state (`main_data`), optional draft state (`drft_data`), and optional serialized checkpoints (`n_tokens`, `pos_min`, `pos_max`, lengths, and raw state bytes).
-  - `save_catalog()` (`kv_checkpoint_bridge.cpp:1277-1315`) writes only `CacheSignature`, write-budget counters, chunk descriptors (`chunk_key`, `start_block`, `crc32c`), and manifest records keyed by 256-bit `prefix_key`.
+  - `save_catalog()` (`kv_checkpoint_bridge.cpp:1277-1328`, verified at engine commit `ebf8478d`) writes only `CacheSignature`, write-budget counters, chunk descriptors (`chunk_key`, `start_block`, `crc32c`), and manifest records keyed by 256-bit `prefix_key`.
 - **Integrity today:** Catalog and chunk records use **CRC32C** (`kv_prefix_index.cpp:62-71`), which detects accidental corruption/bit rot only — **not** malicious tampering or KV-slab poisoning (see Section 9).
 
 ### Compatibility Signature (`CacheSignature`) & Known Gaps
@@ -95,7 +95,7 @@ block_key[i+1] = SHA256("MFKVPRF2" || block_key[i] || per_slab_256bit_salt
     - `O_NOFOLLOW` is applied to the **leaf** directory only (`mflashkv_slab.cpp:74`), not ancestor path components.
     - When `open_dir_secure()` rejects a directory, `server-ssd-kv.h:586-590` **fails soft** (logs a warning and disables the tier) rather than refusing startup.
     - `open_reg_nofollow()` (`mflashkv_slab.cpp:140-164`) also skips UID check when `geteuid() == 0` (lines `155-159`) and **silently `fchmod(fd, 0600)`s** loose existing files (lines `160-162`) instead of refusing them.
-    - Temp files use unlink-then-`O_CREAT | O_EXCL` on fixed `.tmp` names (`kv_checkpoint_bridge.cpp:190-191, 215-216, 1334-1335, 2134-2135`; `server-ssd-kv.h:206-208`); follow-up hardening should switch to `O_TMPFILE` or randomized per-call temp names.
+    - Temp files use unlink-then-`O_CREAT | O_EXCL` on fixed `.tmp` names (`kv_checkpoint_bridge.cpp:190-191, 215-216, 1336-1337, 2134-2135`; `server-ssd-kv.h:206-208`, verified at engine commit `ebf8478d`); follow-up hardening should switch to `O_TMPFILE` or randomized per-call temp names.
 - **Size Cap, Free-Space Floor & Shutdown Spill (verified engine gaps):**
   - Proposed deployment cap: **16 GiB** total slab via `--ssd-kv-max-mib`, `--ssd-kv-max-entry-mib 4096` (accommodates one 200K entry), global hourly/daily write budgets (`--ssd-kv-budget-gib-hour`, `--ssd-kv-budget-gib-day`), and `--ssd-kv-ttl-sec 86400` (24 h).
   - **Hardcoded free-space floor is 64 MiB, NOT 20 GiB:** `mflashkv_slab.h:26` and `server-ssd-kv.h:61` hardcode `min_free_margin_bytes = 64 MiB`, and `MFlashKvSlab::open()` uses sparse `ftruncate()` (`mflashkv_slab.cpp:493`), so writes can still hit `ENOSPC` mid-write. Expose and enforce a configurable free-space floor before enable.
@@ -207,7 +207,7 @@ Derived from the measured `qwen4exp` (`q8_0` KV) state formula `76.5 + (N × 13.
 
 | Failure Mode | Impact | Mitigation |
 |---|---|---|
-| **Accidental `--cache-disk` / `--slot-save-path`** | Unconditional Diary/sealed context spill ignoring `X-Noevia-No-Persist` | Hard prohibition + fail-closed startup guard refusing `-cdisk`, `--cache-disk`, `LLAMA_ARG_CACHE_DISK`, `--slot-save-path` |
+| **Accidental `--cache-disk` / `--slot-save-path`** | Unconditional Diary/sealed context spill ignoring `X-Noevia-No-Persist` | Hard prohibition + fail-closed startup guard refusing `-cdisk`, `--cache-disk`, `LLAMA_ARG_CACHE_DISK`, `--slot-save-path`, `LLAMA_ARG_SLOT_SAVE_PATH` |
 | **Corrupt or truncated file** (power loss, bit rot) | Garbage outputs or crash if unchecked | Atomic write + `fsync` + CRC32C (bit rot) + bounds check; refuse entry, delete bad entry, fall back to cold prefill |
 | **Malicious slab/catalog tampering** | Silent KV-cache poisoning steering outputs | CRC32C does **not** defend against forgery; add keyed MAC / AEAD with key outside cache dir (Section 9) |
 | **Full disk / sparse `ENOSPC`** | Failed writes or impacting host `/` | Hardcoded floor today is only **64 MiB** (`mflashkv_slab.h:26`) with sparse `ftruncate`; replace with configurable floor, fail soft (never abort inference) |
@@ -271,7 +271,7 @@ Even after this design note merges, **none** of `--ssd-kv-dir`, `--ssd-kv-spill-
 
 1. **Disposable-sandbox 0-slab spill test:** Run real `llama-server --ssd-kv-dir` + `--ssd-kv-spill-on-shutdown` on synthetic prompts with `INFERENCE_GATE_EMIT_NO_PERSIST=1` (and direct `X-Noevia-No-Persist: 1`) across RAM cache eviction, `sleep-idle-seconds` sleep/wake, and clean shutdown; prove **0 slab writes / 0 catalog entries**.
 2. **Audited credential-bound / signed `VerifiedClean` signal:** Implement and security-audit a positive clean attestation between trusted producers (`noevia-server`/web and authenticated Hermes `lane_proxy.py` with Diary-bridge taint tracking) and `noevia-inference-gate` — bound to caller credential, request/prompt digest, lane, and short expiry/nonce; checking full turn history, Diary tool/space/project normalization, RAG/memory/Diary-reference provenance, untrusted tool-output policy, and the 24 h server-side tenant taint backstop; failing closed to `X-Noevia-No-Persist: 1` on any error or missing/invalid attestation.
-3. **`--cache-disk` startup refusal guard:** Add a hard startup/config check in the engine wrapper and deployment config validator refusing to start if `--cache-disk`, `-cdisk`, `LLAMA_ARG_CACHE_DISK`, or `--slot-save-path` is configured.
+3. **`--cache-disk` startup refusal guard:** Add a hard startup/config check in the engine wrapper and deployment config validator refusing to start if `--cache-disk`, `-cdisk`, `LLAMA_ARG_CACHE_DISK`, `--slot-save-path`, or `LLAMA_ARG_SLOT_SAVE_PATH` is configured.
 4. **Engine taint, restore, header & `has_mtmd` fixes:**
    - Skip `ssd_kv_tier->try_restore_slot()` when `task.params.no_persist` is true (`server-context.cpp:3705-3746`).
    - Propagate `other.prompt.allow_ssd_spill = other.prompt.allow_ssd_spill && prompt.allow_ssd_spill` (and trim checkpoints to `<= n_tokens`) in `copy_prefix_to()` (`server-context.cpp:943-959`).
@@ -293,8 +293,8 @@ Even after this design note merges, **none** of `--ssd-kv-dir`, `--ssd-kv-spill-
 3. Keep `--ssd-kv-dir` opt-in behind an explicit owner decision. Never leave `--ssd-kv-purge-on-start` set alongside `--ssd-kv-dir` in router mode with `sleep-idle-seconds`, because waking from sleep calls `load_model()` → `tier->init()` (`server-context.cpp:1359-1375, 1959`) and wipes the cache on every sleep wake.
 4. **Safe rollback sequence** (note: `--ssd-kv-purge-on-start` is a **silent no-op** when `--ssd-kv-dir` is unset because `server-context.cpp:1944` skips `ssd_kv_tier` initialization):
    1. Force `INFERENCE_GATE_EMIT_NO_PERSIST=1`, drain in-flight requests, and purge via the admin purge route (or stop the inference engine cleanly).
-   2. Remove `--ssd-kv-dir`, `--ssd-kv-spill-on-shutdown`, and `--ssd-kv-purge-on-start` from config/env.
-   3. Delete `<nvme-cache-root>/kv-cache/` and **assert zero** `.slab`, `.catalog`, `.salt`, `.budget`, or `.tmp` files remain (never report rollback complete on error).
+   2. Remove `--ssd-kv-dir`, `--ssd-kv-spill-on-shutdown`, and `--ssd-kv-purge-on-start` from config/env, and **stop/restart the engine WITHOUT `--ssd-kv-dir` before** Step 4.3 deletes the cache directory (essential if Step 4.1 used the admin purge route instead of stopping the engine, so no running router/child process retains open unlinked slab/lock FDs or recreates the directory on a subsequent model load or sleep wake).
+   3. Delete `<nvme-cache-root>/kv-cache/` — note the standing `DELETE=0` rule means deleting a cache directory requires its own explicit check/approval before execution — and **assert zero** `.slab`, `.catalog`, `.salt`, `.budget`, or `.tmp` files remain (never report rollback complete on error).
 
 ---
 
@@ -305,3 +305,4 @@ Even after this design note merges, **none** of `--ssd-kv-dir`, `--ssd-kv-spill-
 3. **Numeric-only `/metrics` & invariant alerts:** Export `ssd_kv_*` counters from engine `/metrics` (paired with PR #4424 `INFERENCE_GATE_LOG_CACHE_STATS`) and wire alerts for `ssd_kv_saves_ok > 0` while `INFERENCE_GATE_EMIT_NO_PERSIST=1`, purge failures, and circuit-breaker trips.
 4. **Temp-file race hardening:** Replace unlink-then-`O_CREAT | O_EXCL` on fixed `.tmp` filenames (`kv_checkpoint_bridge.cpp`, `server-ssd-kv.h`) with `O_TMPFILE` or randomized per-call temp filenames.
 5. **Multimodal OCR/caption taint inheritance:** Ensure text extracted from private images (OCR/captions) later sent as text-only turns (`has_mtmd == false`) inherits the image's taint status in `VerifiedClean` provenance checks.
+6. **Round-2 review residuals (applied in this revision):** Gate #3 startup-refusal guard now explicitly lists `LLAMA_ARG_SLOT_SAVE_PATH` (`arg.cpp:4016`, `R2-N1`); Section 11 Step 4 requires restarting the engine without `--ssd-kv-dir` before deleting `<nvme-cache-root>/kv-cache/` and notes the standing `DELETE=0` check (`R2-N2`); cited `kv_checkpoint_bridge.cpp` spans updated to `:1277-1328` and `:1336-1337` against engine commit `ebf8478d0f8e6ea7b0069fbc7ecd35d81e42d3d9` (`R2-N3`).
