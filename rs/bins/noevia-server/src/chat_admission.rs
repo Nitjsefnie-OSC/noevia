@@ -165,6 +165,11 @@ const DRAIN_MAX_FRAMES: usize = 64;
 const DRAIN_MAX_BYTES: usize = 1024 * 1024;
 
 /// Polls only frames that are already ready in `body` (never awaits I/O) before dropping it.
+///
+/// Enforces `DRAIN_MAX_FRAMES` and `DRAIN_MAX_BYTES` before admitting each frame: if a frame
+/// would push the total past `DRAIN_MAX_BYTES` (including a single frame larger than
+/// `DRAIN_MAX_BYTES`), draining stops and that frame is dropped so we never deliver more than
+/// the cap.
 fn drain_ready(body: &mut Body) -> std::collections::VecDeque<http_body::Frame<Bytes>> {
     let mut out = std::collections::VecDeque::new();
     let mut bytes = 0usize;
@@ -173,15 +178,76 @@ fn drain_ready(body: &mut Body) -> std::collections::VecDeque<http_body::Frame<B
     while out.len() < DRAIN_MAX_FRAMES && bytes < DRAIN_MAX_BYTES {
         match http_body::Body::poll_frame(Pin::new(&mut *body), &mut cx) {
             Poll::Ready(Some(Ok(frame))) => {
-                if let Some(data) = frame.data_ref() {
-                    bytes = bytes.saturating_add(data.len());
+                let len = frame.data_ref().map_or(0, Bytes::len);
+                let next_bytes = bytes.saturating_add(len);
+                if next_bytes > DRAIN_MAX_BYTES {
+                    break;
                 }
+                bytes = next_bytes;
                 out.push_back(frame);
             }
             _ => break,
         }
     }
     out
+}
+
+/// Ensures `s.draining` is cleared, `s.lost` is set, any drained frames are published, and a
+/// waiting `s.waker` is woken even if `drain_ready` or `drop(body)` panics.
+struct DrainGuard<'a> {
+    shared: &'a Mutex<Shared>,
+    drained: std::collections::VecDeque<http_body::Frame<Bytes>>,
+    finished: bool,
+}
+
+impl<'a> DrainGuard<'a> {
+    fn new(shared: &'a Mutex<Shared>) -> Self {
+        Self {
+            shared,
+            drained: std::collections::VecDeque::new(),
+            finished: false,
+        }
+    }
+
+    fn complete(&mut self, pop_front: bool, wake: bool) -> Option<http_body::Frame<Bytes>> {
+        self.finished = true;
+        let drained = std::mem::take(&mut self.drained);
+        let (first, waker) = {
+            let mut s = lock(self.shared);
+            if !drained.is_empty() {
+                s.drained.extend(drained);
+            }
+            s.draining = false;
+            s.lost = true;
+            let first = if pop_front {
+                s.drained.pop_front()
+            } else {
+                None
+            };
+            let waker = s.waker.take();
+            (first, if wake { waker } else { None })
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        first
+    }
+
+    fn finish(mut self) {
+        self.complete(false, true);
+    }
+
+    fn finish_pop_front(mut self) -> Option<http_body::Frame<Bytes>> {
+        self.complete(true, false)
+    }
+}
+
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.complete(false, true);
+        }
+    }
 }
 
 pub fn hold_until_end(res: Response<Body>, lease: Lease, on_loss: OnLoss) -> Response<Body> {
@@ -201,41 +267,38 @@ pub fn hold_until_end(res: Response<Body>, lease: Lease, on_loss: OnLoss) -> Res
     let watched = Arc::clone(&shared);
     let watch = tokio::spawn(async move {
         lost.cancelled().await;
-        let dropped = {
+        let (dropped, should_drain) = {
             let mut s = lock(&watched);
+            if s.draining {
+                return;
+            }
             let taken = s.body.take();
-            if taken.is_some()
+            // Capture the decision once under the lock so state transitions and off-lock draining
+            // stay consistent if `completed` flips after the lock is released.
+            let should_drain = taken.is_some()
                 && completed
                     .as_ref()
-                    .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
-            {
+                    .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+            if should_drain {
                 s.draining = true;
             } else {
                 s.lost = true;
             }
-            taken
+            (taken, should_drain)
         };
         // Outside the lock: drain any already-queued frames (e.g. `done` behind a slow client)
         // when the turn is complete, then drop Core's body immediately to close its socket.
-        let mut drained = std::collections::VecDeque::new();
         if let Some(mut body) = dropped {
-            if completed
-                .as_ref()
-                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
-            {
-                drained = drain_ready(&mut body);
+            if should_drain {
+                let mut guard = DrainGuard::new(&watched);
+                guard.drained = drain_ready(&mut body);
+                drop(body);
+                guard.finish();
+                return;
             }
             drop(body);
         }
-        let waker = {
-            let mut s = lock(&watched);
-            if !drained.is_empty() {
-                s.drained.extend(drained);
-            }
-            s.draining = false;
-            s.lost = true;
-            s.waker.take()
-        };
+        let waker = lock(&watched).waker.take();
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -307,9 +370,17 @@ impl http_body::Body for Held {
             let dropped = s.body.take();
             if is_complete {
                 if let Some(mut body) = dropped {
-                    let drained = drain_ready(&mut body);
-                    s.drained.extend(drained);
+                    s.draining = true;
+                    drop(s);
+                    let mut guard = DrainGuard::new(&shared);
+                    guard.drained = drain_ready(&mut body);
                     drop(body);
+                    if let Some(frame) = guard.finish_pop_front() {
+                        return Poll::Ready(Some(Ok(frame)));
+                    }
+                    self.lease = None;
+                    self.on_loss.take();
+                    return Poll::Ready(None);
                 }
                 s.lost = true;
                 if let Some(frame) = s.drained.pop_front() {
@@ -359,7 +430,10 @@ impl http_body::Body for Held {
 
     fn is_end_stream(&self) -> bool {
         let s = lock(&self.shared);
-        !s.lost && s.body.as_ref().is_none_or(http_body::Body::is_end_stream)
+        !s.lost
+            && !s.draining
+            && s.drained.is_empty()
+            && s.body.as_ref().is_none_or(http_body::Body::is_end_stream)
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
@@ -615,6 +689,313 @@ mod tests {
         assert!(
             body.frame().await.is_none(),
             "expected clean EOF after done"
+        );
+    }
+
+    struct FlagWaker(std::sync::atomic::AtomicBool);
+
+    impl std::task::Wake for FlagWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn flag_waker() -> (Arc<FlagWaker>, std::task::Waker) {
+        let flag = Arc::new(FlagWaker(std::sync::atomic::AtomicBool::new(false)));
+        let waker = std::task::Waker::from(Arc::clone(&flag));
+        (flag, waker)
+    }
+
+    struct ReadyFrames(std::collections::VecDeque<Bytes>);
+
+    impl http_body::Body for ReadyFrames {
+        type Data = Bytes;
+        type Error = axum::Error;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+            if let Some(frame) = self.0.pop_front() {
+                Poll::Ready(Some(Ok(http_body::Frame::data(frame))))
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    /// #2499 r2: when `poll_frame` wins the race against `watch` on a complete lease loss, it
+    /// drains and drops Core's body outside the `Mutex<Shared>` lock and delivers `done` then EOF.
+    #[tokio::test]
+    async fn poll_frame_wins_race_drains_and_drops_outside_lock() {
+        struct CheckingBody {
+            queued: std::collections::VecDeque<Bytes>,
+            shared: Arc<Mutex<Shared>>,
+            polled_unlocked_while_draining: Arc<std::sync::atomic::AtomicBool>,
+            dropped_unlocked_while_draining: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Drop for CheckingBody {
+            fn drop(&mut self) {
+                let unlocked = self.shared.try_lock().is_ok_and(|g| g.draining);
+                self.dropped_unlocked_while_draining
+                    .store(unlocked, std::sync::atomic::Ordering::Release);
+            }
+        }
+        impl http_body::Body for CheckingBody {
+            type Data = Bytes;
+            type Error = axum::Error;
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+                let unlocked = self.shared.try_lock().is_ok_and(|g| g.draining);
+                self.polled_unlocked_while_draining
+                    .store(unlocked, std::sync::atomic::Ordering::Release);
+                if let Some(frame) = self.queued.pop_front() {
+                    Poll::Ready(Some(Ok(http_body::Frame::data(frame))))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+
+        let lease = losing_lease().await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), lease.lost().cancelled())
+            .await
+            .unwrap();
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let shared = Arc::new(Mutex::new(Shared {
+            body: None,
+            lost: false,
+            draining: false,
+            drained: std::collections::VecDeque::new(),
+            waker: None,
+        }));
+        let polled_unlocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dropped_unlocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let inner = CheckingBody {
+            queued: std::collections::VecDeque::from([Bytes::from_static(
+                b"data: {\"type\":\"done\"}\n\n",
+            )]),
+            shared: Arc::clone(&shared),
+            polled_unlocked_while_draining: Arc::clone(&polled_unlocked),
+            dropped_unlocked_while_draining: Arc::clone(&dropped_unlocked),
+        };
+        lock(&shared).body = Some(Body::new(inner));
+        let watch = tokio::spawn(std::future::pending::<()>());
+        let mut held = Held {
+            shared: Arc::clone(&shared),
+            lease: Some(lease),
+            on_loss: Some(OnLoss::FrameUnless("data: lost\n\n", completed)),
+            watch,
+        };
+        let (_flag, waker) = flag_waker();
+        let mut cx = Context::from_waker(&waker);
+        match http_body::Body::poll_frame(Pin::new(&mut held), &mut cx) {
+            Poll::Ready(Some(Ok(frame))) => assert_eq!(
+                frame.into_data().unwrap(),
+                Bytes::from_static(b"data: {\"type\":\"done\"}\n\n")
+            ),
+            other => panic!("expected queued done frame, got {}", other.is_ready()),
+        }
+        assert!(
+            polled_unlocked.load(std::sync::atomic::Ordering::Acquire),
+            "drain_ready ran while holding Mutex<Shared>"
+        );
+        assert!(
+            dropped_unlocked.load(std::sync::atomic::Ordering::Acquire),
+            "drop(body) ran while holding Mutex<Shared>"
+        );
+        assert!(
+            matches!(
+                http_body::Body::poll_frame(Pin::new(&mut held), &mut cx),
+                Poll::Ready(None)
+            ),
+            "expected clean EOF after done"
+        );
+        let s = lock(&shared);
+        assert!(!s.draining);
+        assert!(s.lost);
+    }
+
+    /// #2499 r2: `drain_ready` enforces `DRAIN_MAX_FRAMES` and `DRAIN_MAX_BYTES` strictly before
+    /// admitting each frame, dropping an oversized single frame or one that exceeds the cap.
+    #[test]
+    fn drain_ready_enforces_frame_and_byte_bounds() {
+        // Frame count bound.
+        let mut frames = std::collections::VecDeque::new();
+        for _ in 0..(DRAIN_MAX_FRAMES + 5) {
+            frames.push_back(Bytes::from_static(b"x"));
+        }
+        let mut body = Body::new(ReadyFrames(frames));
+        assert_eq!(drain_ready(&mut body).len(), DRAIN_MAX_FRAMES);
+
+        // Cumulative byte bound: second frame would cross DRAIN_MAX_BYTES and is dropped.
+        let mut body = Body::new(ReadyFrames(std::collections::VecDeque::from([
+            Bytes::from(vec![b'a'; DRAIN_MAX_BYTES - 10]),
+            Bytes::from(vec![b'b'; 11]),
+            Bytes::from_static(b"after"),
+        ])));
+        let drained = drain_ready(&mut body);
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].data_ref().unwrap().len(), DRAIN_MAX_BYTES - 10);
+
+        // Exact-cap single frame is admitted; any following frame stops the drain.
+        let mut body = Body::new(ReadyFrames(std::collections::VecDeque::from([
+            Bytes::from(vec![b'c'; DRAIN_MAX_BYTES]),
+            Bytes::from_static(b"after"),
+        ])));
+        let drained = drain_ready(&mut body);
+        assert_eq!(drained.len(), 1);
+        assert_eq!(drained[0].data_ref().unwrap().len(), DRAIN_MAX_BYTES);
+
+        // Oversized single frame is dropped rather than exceeding DRAIN_MAX_BYTES.
+        let mut body = Body::new(ReadyFrames(std::collections::VecDeque::from([
+            Bytes::from(vec![b'd'; DRAIN_MAX_BYTES + 1]),
+            Bytes::from_static(b"data: {\"type\":\"done\"}\n\n"),
+        ])));
+        assert!(drain_ready(&mut body).is_empty());
+    }
+
+    /// #2499 r2: `is_end_stream()` is false while draining or while drained frames remain, and
+    /// `DrainGuard` wakes the waiting waker once draining finishes (including on panic).
+    #[tokio::test]
+    async fn draining_reports_not_end_stream_and_wakes_waker_when_done() {
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let shared = Arc::new(Mutex::new(Shared {
+            body: None,
+            lost: false,
+            draining: true,
+            drained: std::collections::VecDeque::new(),
+            waker: None,
+        }));
+        let mut held = Held {
+            shared: Arc::clone(&shared),
+            lease: None,
+            on_loss: Some(OnLoss::FrameUnless("data: lost\n\n", completed)),
+            watch: tokio::spawn(std::future::pending::<()>()),
+        };
+        assert!(
+            !http_body::Body::is_end_stream(&held),
+            "is_end_stream must be false while draining"
+        );
+        let (flag, waker) = flag_waker();
+        let mut cx = Context::from_waker(&waker);
+        assert!(matches!(
+            http_body::Body::poll_frame(Pin::new(&mut held), &mut cx),
+            Poll::Pending
+        ));
+        assert!(!flag.0.load(std::sync::atomic::Ordering::Acquire));
+
+        let mut guard = DrainGuard::new(&shared);
+        guard
+            .drained
+            .push_back(http_body::Frame::data(Bytes::from_static(
+                b"data: {\"type\":\"done\"}\n\n",
+            )));
+        guard.finish();
+        assert!(
+            flag.0.load(std::sync::atomic::Ordering::Acquire),
+            "waker must be woken when draining finishes"
+        );
+        assert!(
+            !http_body::Body::is_end_stream(&held),
+            "is_end_stream must remain false while drained frames remain"
+        );
+        match http_body::Body::poll_frame(Pin::new(&mut held), &mut cx) {
+            Poll::Ready(Some(Ok(frame))) => assert_eq!(
+                frame.into_data().unwrap(),
+                Bytes::from_static(b"data: {\"type\":\"done\"}\n\n")
+            ),
+            other => panic!("expected drained done frame, got {}", other.is_ready()),
+        }
+        assert!(matches!(
+            http_body::Body::poll_frame(Pin::new(&mut held), &mut cx),
+            Poll::Ready(None)
+        ));
+
+        // Panic safety: dropping an unfinished DrainGuard clears `draining`, sets `lost`, and wakes.
+        {
+            let mut s = lock(&shared);
+            s.draining = true;
+            s.lost = false;
+        }
+        let (panic_flag, panic_waker) = flag_waker();
+        let mut panic_cx = Context::from_waker(&panic_waker);
+        assert!(!http_body::Body::is_end_stream(&held));
+        assert!(matches!(
+            http_body::Body::poll_frame(Pin::new(&mut held), &mut panic_cx),
+            Poll::Pending
+        ));
+        let panic_shared = Arc::clone(&shared);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DrainGuard::new(&panic_shared);
+            panic!("simulated drain panic");
+        }));
+        assert!(result.is_err());
+        assert!(
+            panic_flag.0.load(std::sync::atomic::Ordering::Acquire),
+            "waker must be woken when DrainGuard unwinds"
+        );
+        let s = lock(&shared);
+        assert!(!s.draining);
+        assert!(s.lost);
+    }
+
+    /// #2499 r2: lease loss before `completed` is set must NOT drain queued frames; it still
+    /// drops Core's body immediately and sends the loss frame followed by EOF.
+    #[tokio::test]
+    async fn non_complete_lease_loss_does_not_drain_queued_frames() {
+        struct QueuedThenPending {
+            queued: std::collections::VecDeque<Bytes>,
+            dropped: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+        impl Drop for QueuedThenPending {
+            fn drop(&mut self) {
+                if let Some(tx) = self.dropped.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        impl http_body::Body for QueuedThenPending {
+            type Data = Bytes;
+            type Error = axum::Error;
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+                if let Some(frame) = self.queued.pop_front() {
+                    Poll::Ready(Some(Ok(http_body::Frame::data(frame))))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+
+        let lease = losing_lease().await;
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let queued = std::collections::VecDeque::from([Bytes::from_static(b"data: partial\n\n")]);
+        let res = hold_until_end(
+            Response::new(Body::new(QueuedThenPending {
+                queued,
+                dropped: Some(tx),
+            })),
+            lease,
+            OnLoss::FrameUnless("data: lost\n\n", completed),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+            .await
+            .expect("Core's body was kept though the lease was lost")
+            .unwrap();
+        let mut body = res.into_body();
+        let frame = body.frame().await.expect("expected loss frame").unwrap();
+        assert_eq!(
+            frame.into_data().unwrap(),
+            Bytes::from_static(b"data: lost\n\n")
+        );
+        assert!(
+            body.frame().await.is_none(),
+            "expected clean EOF after loss frame"
         );
     }
 }
