@@ -62,6 +62,7 @@ def test_native_image_build_copy_capability_and_default_entrypoint():
     # Verify the complete native build and its advertised capability inventory. native-logs is
     # unconditional; each other marker is selected by an explicit Cargo feature.
     assert "native_features=$(./target/release/noevia-model-manager --features)" in builder
+    assert "printf '%s\\n' \"${NOEVIA_RS_REF}\" > /src/.noevia-rs-ref" in builder
     build = next(line for line in builder.splitlines() if "cargo build --release --locked" in line)
     assert "-p gguf-meta -p model-files-cli -p model-autoconfig-cli -p noevia-model-manager" in build
     # The inference gate (noevia#2115) is its own cargo invocation: building it beside the model
@@ -123,6 +124,8 @@ def test_native_image_build_copy_capability_and_default_entrypoint():
         # noevia-model: the shell setup tool (`noevia-model add <ref>`), shipped on purpose (chore(pin) 633d3c577).
         "COPY --from=gguf-meta /src/target/release/noevia-model /usr/local/bin/noevia-model",
         "COPY --from=gguf-meta /src/target/release/noevia-inference-gate /usr/local/bin/noevia-inference-gate",
+        # Build stamp checked by deploy/tools/check-service-binaries.sh (3f3be7815).
+        "COPY --from=gguf-meta /src/.noevia-rs-ref /usr/local/share/noevia/model-manager.rs-ref",
         "COPY LICENSE ./",
     ]
     assert 'HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["noevia-model-manager", "--healthcheck"]' in runtime
