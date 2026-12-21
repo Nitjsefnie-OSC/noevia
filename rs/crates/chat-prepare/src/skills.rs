@@ -1134,12 +1134,14 @@ pub fn parts_with_options(
     let mut out = Vec::new();
     if !index.enabled.is_empty() {
         let raw_rows: Vec<JValue> = index.enabled.iter().map(Skill::to_json).collect();
-        let rows = if stable_system_prefix {
+        let rows = if stable_system_prefix
+            && crate::prompt_prefix::check_request_slice_bounds(&raw_rows)
+        {
             crate::prompt_prefix::stable_sort_skills(&raw_rows)
         } else {
-            raw_rows
+            std::borrow::Cow::Borrowed(raw_rows.as_slice())
         };
-        let text = format!("{SKILL_INDEX_LEAD}\n{}", format_skill_index(&rows)?);
+        let text = format!("{SKILL_INDEX_LEAD}\n{}", format_skill_index(rows.as_ref())?);
         out.push((PartKind::Other("skill index"), text));
         // Only candidates are loaded, as the router returns some of them, and never beside a pin.
         let picked: Vec<&Skill> = picked

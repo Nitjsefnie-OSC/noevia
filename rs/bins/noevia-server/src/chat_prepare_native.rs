@@ -3401,14 +3401,17 @@ async fn serve(
     }
 
     // 5. Build system message and wire messages via `chat_prepare::prepare_with_options`.
-    // Single fail-closed entry gate: if any part of `body` or `offered.resolved.tools` exceeds
-    // `MAX_CANONICAL_DEPTH` or `MAX_REQUEST_NODES`, both flags fall back to OFF for this request.
+    // Single fail-closed entry gate: if any part of `body`, `offered.resolved.tools`,
+    // `project_for_prep`, or `code_tasks` exceeds `MAX_CANONICAL_DEPTH` or the shared
+    // `MAX_REQUEST_NODES` budget, both flags fall back to OFF for this request.
     let raw_stable_system_prefix = crate::chat_native::stable_system_prefix_cached();
     let raw_stable_tool_schema = crate::chat_native::stable_tool_schema_cached();
     let prefix_within_bounds = (!raw_stable_system_prefix && !raw_stable_tool_schema)
         || chat_prepare::prompt_prefix::request_within_bounds(&[
             std::slice::from_ref(&body),
             offered.resolved.tools.as_slice(),
+            project_for_prep.map_or(&[], std::slice::from_ref),
+            code_tasks.as_slice(),
         ]);
     let stable_system_prefix = raw_stable_system_prefix && prefix_within_bounds;
     let stable_tool_schema = raw_stable_tool_schema && prefix_within_bounds;
@@ -3866,6 +3869,9 @@ async fn serve(
     // rust-chat-native.cjs preparedTurn: `supervise: true` right after `provenance`, only when on.
     if step_supervision {
         frame_fields.push(("supervise".to_string(), JValue::Bool(true)));
+    }
+    if (raw_stable_system_prefix || raw_stable_tool_schema) && !prefix_within_bounds {
+        frame_fields.push(("stablePrefixGatedOff".to_string(), JValue::Bool(true)));
     }
     // preparedTurn: `gate: {tool, prefetch?}` right after `supervise`, only when the gate decided.
     if let Some(r) = frame_roles.filter(|_| wants_auto) {

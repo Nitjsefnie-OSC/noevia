@@ -9,6 +9,7 @@
 //!   left dangling when [`attach_dynamic_context`]'s trimmed suffix fallback triggers.
 //! - Both flags default OFF; when OFF, callers keep byte-for-byte existing behaviour.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -143,7 +144,12 @@ pub fn check_values_bounds(
     let mut remaining = max_nodes;
     let mut total = 0usize;
     for v in values {
-        let used = check_value_bounds(v, max_depth, remaining)?;
+        let used = check_value_bounds(v, max_depth, remaining).map_err(|e| match e {
+            RequestBoundError::NodesExceeded { .. } => {
+                RequestBoundError::NodesExceeded { limit: max_nodes }
+            }
+            other => other,
+        })?;
         remaining = remaining.saturating_sub(used);
         total = total.saturating_add(used);
     }
@@ -1000,11 +1006,12 @@ pub fn strip_dynamic_part(
 /// Deterministically sort skill index entries by `(file, name)` in UTF-16 code-unit order.
 ///
 /// Fails closed via [`check_request_slice_bounds`]: if any entry exceeds
-/// [`MAX_CANONICAL_DEPTH`] or [`MAX_REQUEST_NODES`], returns a non-recursive clone in the
-/// original order.
-pub fn stable_sort_skills(skills: &[JValue]) -> Vec<JValue> {
-    if !check_request_slice_bounds(skills) {
-        return skills.iter().map(clone_jvalue).collect();
+/// [`MAX_CANONICAL_DEPTH`] or [`MAX_REQUEST_NODES`], returns [`Cow::Borrowed`] pointing at the
+/// original slice without cloning or allocating, so callers cannot accidentally trigger a
+/// recursive `Drop` of an unbounded value.
+pub fn stable_sort_skills(skills: &[JValue]) -> Cow<'_, [JValue]> {
+    if skills.is_empty() || !check_request_slice_bounds(skills) {
+        return Cow::Borrowed(skills);
     }
     let mut out: Vec<JValue> = skills.iter().map(clone_jvalue).collect();
     out.sort_by(|a, b| {
@@ -1016,18 +1023,19 @@ pub fn stable_sort_skills(skills: &[JValue]) -> Vec<JValue> {
             compare_code_units(&na, &nb)
         })
     });
-    out
+    Cow::Owned(out)
 }
 
 /// Deterministically sort Code tasks by `updatedAt` descending with `(id, branch, task, status)`
 /// tie-breakers in UTF-16 code-unit order.
 ///
 /// Fails closed via [`check_request_slice_bounds`]: if any entry exceeds
-/// [`MAX_CANONICAL_DEPTH`] or [`MAX_REQUEST_NODES`], returns a non-recursive clone in the
-/// original order.
-pub fn sort_tasks_deterministic(tasks: &[JValue]) -> Vec<JValue> {
-    if !check_request_slice_bounds(tasks) {
-        return tasks.iter().map(clone_jvalue).collect();
+/// [`MAX_CANONICAL_DEPTH`] or [`MAX_REQUEST_NODES`], returns [`Cow::Borrowed`] pointing at the
+/// original slice without cloning or allocating, so callers cannot accidentally trigger a
+/// recursive `Drop` of an unbounded value.
+pub fn sort_tasks_deterministic(tasks: &[JValue]) -> Cow<'_, [JValue]> {
+    if tasks.is_empty() || !check_request_slice_bounds(tasks) {
+        return Cow::Borrowed(tasks);
     }
     let mut out: Vec<JValue> = tasks.iter().map(clone_jvalue).collect();
     out.sort_by(|a, b| {
@@ -1066,7 +1074,7 @@ pub fn sort_tasks_deterministic(tasks: &[JValue]) -> Vec<JValue> {
                 )
             })
     });
-    out
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -1220,7 +1228,8 @@ mod tests {
             ("task", js::s("same")),
             ("status", js::s("done")),
         ]);
-        let sorted = sort_tasks_deterministic(&[a, b]);
+        let tasks = [a, b];
+        let sorted = sort_tasks_deterministic(&tasks);
         assert_eq!(sorted[0].get("id").as_str(), Some("task-a"));
         assert_eq!(sorted[1].get("id").as_str(), Some("task-b"));
     }
@@ -1450,7 +1459,7 @@ mod tests {
         );
         assert_eq!(
             check_values_bounds(&pair_over, MAX_CANONICAL_DEPTH, 16),
-            Err(RequestBoundError::NodesExceeded { limit: 8 })
+            Err(RequestBoundError::NodesExceeded { limit: 16 })
         );
 
         // Shared node budget across groups: two groups of 500_000 fit; 500_000 + 500_001 fail.
@@ -1658,10 +1667,13 @@ mod tests {
         ];
         let sorted_skills = stable_sort_skills(&skills);
         if depth + 1 > MAX_CANONICAL_DEPTH {
+            assert!(matches!(sorted_skills, Cow::Borrowed(_)));
             assert_eq!(sorted_skills[0].get("name").as_str(), Some("a"));
         }
-        for v in sorted_skills {
-            drop_jvalue(v);
+        if let Cow::Owned(owned) = sorted_skills {
+            for v in owned {
+                drop_jvalue(v);
+            }
         }
         for v in skills {
             drop_jvalue(v);
@@ -1673,10 +1685,13 @@ mod tests {
         ];
         let sorted_tasks = sort_tasks_deterministic(&tasks);
         if depth + 1 > MAX_CANONICAL_DEPTH {
+            assert!(matches!(sorted_tasks, Cow::Borrowed(_)));
             assert_eq!(sorted_tasks[0].get("id").as_str(), Some("b"));
         }
-        for v in sorted_tasks {
-            drop_jvalue(v);
+        if let Cow::Owned(owned) = sorted_tasks {
+            for v in owned {
+                drop_jvalue(v);
+            }
         }
         for v in tasks {
             drop_jvalue(v);
@@ -2015,14 +2030,18 @@ mod tests {
                     for v in msgs {
                         drop_jvalue(v);
                     }
-                    for v in sorted_skills {
-                        drop_jvalue(v);
+                    if let Cow::Owned(owned) = sorted_skills {
+                        for v in owned {
+                            drop_jvalue(v);
+                        }
                     }
                     for v in skills {
                         drop_jvalue(v);
                     }
-                    for v in sorted_tasks {
-                        drop_jvalue(v);
+                    if let Cow::Owned(owned) = sorted_tasks {
+                        for v in owned {
+                            drop_jvalue(v);
+                        }
                     }
                     for v in tasks {
                         drop_jvalue(v);

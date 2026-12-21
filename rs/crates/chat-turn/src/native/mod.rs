@@ -758,6 +758,25 @@ impl<H: Host> Turn<'_, H> {
         !s.tools_off && !s.tools.is_empty()
     }
 
+    /// Enforce the combined depth/node budget across the current turn state (`messages`, `tools`,
+    /// and `sampling` incl. `tool_choice`). On any violation, latch BOTH stability flags OFF for
+    /// the remainder of the turn so no later round can re-enable stabilization.
+    fn enforce_prefix_bounds(&self, s: &mut Rounds) -> bool {
+        if !s.stable_system_prefix && !s.stable_tool_schema {
+            return false;
+        }
+        let ok = crate::prompt_prefix::request_within_bounds(&[
+            s.messages.as_slice(),
+            s.tools.as_slice(),
+            std::slice::from_ref(&self.p.sampling),
+        ]);
+        if !ok {
+            s.stable_system_prefix = false;
+            s.stable_tool_schema = false;
+        }
+        ok
+    }
+
     async fn rounds(&mut self, fit: Fit) -> Ended {
         let host = self.host;
         let p = self.p;
@@ -767,16 +786,19 @@ impl<H: Host> Turn<'_, H> {
         // #3570: one thinking budget for the whole reply; each round asks for what the earlier rounds left.
         let reply_cap = (!p.thinking_off)
             .then(|| context_fit::thinking::thinking_cap(&p.effort, fit.max_tokens));
-        // Single fail-closed entry gate: if any part of `messages`, `tools`, or `sampling`
-        // (which may carry `tool_choice`) exceeds `MAX_CANONICAL_DEPTH` or `MAX_REQUEST_NODES`,
-        // both stability flags fail closed to exact flags-OFF behaviour for this turn.
-        let raw_stable_system_prefix = host.stable_system_prefix();
-        let raw_stable_tool_schema = host.stable_tool_schema();
+        // Single fail-closed entry gate: if any part of `messages`, `tools`, `sampling`
+        // (which may carry `tool_choice`), or `widen.tools` exceeds `MAX_CANONICAL_DEPTH` or the
+        // shared `MAX_REQUEST_NODES` budget, both stability flags fail closed to exact flags-OFF
+        // behaviour for this turn.
+        let raw_stable_system_prefix = host.stable_system_prefix() && !p.stable_prefix_gated_off;
+        let raw_stable_tool_schema = host.stable_tool_schema() && !p.stable_prefix_gated_off;
+        let widen_tools = p.widen.as_ref().map_or(&[][..], |w| w.tools.as_slice());
         let prefix_within_bounds = (!raw_stable_system_prefix && !raw_stable_tool_schema)
             || crate::prompt_prefix::request_within_bounds(&[
                 fit.messages.as_slice(),
                 p.tools.as_slice(),
                 std::slice::from_ref(&p.sampling),
+                widen_tools,
             ]);
         let stable_system_prefix = raw_stable_system_prefix && prefix_within_bounds;
         let stable_tool_schema = raw_stable_tool_schema && prefix_within_bounds;
@@ -840,6 +862,9 @@ impl<H: Host> Turn<'_, H> {
                 if attached {
                     s.messages = placed;
                 } else {
+                    // Distinguish a legitimate fallback (no trailing user message) from a tripped
+                    // bound check; only a tripped bound latches both flags OFF for the turn.
+                    let _ = self.enforce_prefix_bounds(&mut s);
                     for note in &turn_notes {
                         s.messages = with_system_note(&s.messages, note);
                     }
@@ -906,6 +931,7 @@ impl<H: Host> Turn<'_, H> {
                 let writes = self.offers_writes(&s);
                 if s.prefetched && !s.prefetch_empty {
                     if writes {
+                        let _ = self.enforce_prefix_bounds(&mut s);
                         if s.stable_tool_schema {
                             for t in &s.tools {
                                 if let Some(n) = t.get("function").get("name").as_str() {
@@ -988,6 +1014,9 @@ impl<H: Host> Turn<'_, H> {
             if let Some(taint) = gate.provenance.as_mut() {
                 taint.ingest(&s.messages);
             }
+            // Re-check the combined request budget (`messages` + `tools` + `sampling`) at every
+            // round entry so post-round growth can never leave stabilization active over budget.
+            let _ = self.enforce_prefix_bounds(&mut s);
             let mut body = self.body_for(&s, &fit, round);
             // #3867: a later round states the time again, at the very end of the request, so everything before it stays
             // byte-identical to the round before.
@@ -1034,6 +1063,7 @@ impl<H: Host> Turn<'_, H> {
             {
                 s.tools_off = true;
                 host.emit(&event("warning", vec![("text", js::s(TOOLS_RETRY_NOTICE))]));
+                let _ = self.enforce_prefix_bounds(&mut s);
                 let stripped_route = if s.stable_system_prefix {
                     crate::prompt_prefix::strip_dynamic_part(
                         &s.messages,
@@ -1075,40 +1105,45 @@ impl<H: Host> Turn<'_, H> {
                     .detail
                     .as_deref()
                     .is_some_and(|d| is_context_overflow_error(answer.status, d))
-                && crate::prompt_prefix::check_value_bounds(
+            {
+                if crate::prompt_prefix::check_value_bounds(
                     &body,
                     crate::prompt_prefix::MAX_CANONICAL_DEPTH + 4,
                     crate::prompt_prefix::MAX_REQUEST_NODES,
                 )
-                .is_ok()
-            {
-                let mut legacy_body = body.clone();
-                js::remove(&mut legacy_body, "tools");
-                js::remove(&mut legacy_body, "tool_choice");
-                crate::identity::sync_capability_in_body(&mut legacy_body);
-                let retry = match self
-                    .request(
-                        &legacy_body,
-                        &p.effort,
-                        cap,
-                        true,
-                        None,
-                        self.first_byte_ms(),
-                    )
-                    .await
+                .is_err()
                 {
-                    Ok(a) => a,
-                    Err(e) => {
-                        if !host.left() {
-                            host.emit(&unreachable(&e));
-                            return Ended::Error;
+                    s.stable_system_prefix = false;
+                    s.stable_tool_schema = false;
+                } else {
+                    let mut legacy_body = body.clone();
+                    js::remove(&mut legacy_body, "tools");
+                    js::remove(&mut legacy_body, "tool_choice");
+                    crate::identity::sync_capability_in_body(&mut legacy_body);
+                    let retry = match self
+                        .request(
+                            &legacy_body,
+                            &p.effort,
+                            cap,
+                            true,
+                            None,
+                            self.first_byte_ms(),
+                        )
+                        .await
+                    {
+                        Ok(a) => a,
+                        Err(e) => {
+                            if !host.left() {
+                                host.emit(&unreachable(&e));
+                                return Ended::Error;
+                            }
+                            return Ended::Left;
                         }
-                        return Ended::Left;
+                    };
+                    if (200..300).contains(&retry.status) {
+                        body = legacy_body;
+                        answer = retry;
                     }
-                };
-                if (200..300).contains(&retry.status) {
-                    body = legacy_body;
-                    answer = retry;
                 }
             }
             // #948: a round that offers no tools has no call parser at the engine; once the conversation holds tools
@@ -1252,6 +1287,7 @@ impl<H: Host> Turn<'_, H> {
                 // #4108: if an empty forced answer armed self.markup on a round whose fallback
                 // re-offers tools, disarm it so fallback is not guarded while tools are active.
                 let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
+                let _ = self.enforce_prefix_bounds(&mut s);
                 let fb_rt = crate::prompt_prefix::round_tool_fields(
                     &s.tools,
                     s.tools_off,
@@ -2220,12 +2256,20 @@ impl<H: Host> Turn<'_, H> {
             .filter(|t| !now_blocked.contains(name_of(t).as_str()))
             .cloned()
             .collect();
-        let tools = if s.stable_tool_schema
-            && crate::prompt_prefix::request_within_bounds(&[
+        let tools = if s.stable_tool_schema {
+            if crate::prompt_prefix::request_within_bounds(&[
                 s.messages.as_slice(),
                 raw_tools.as_slice(),
+                std::slice::from_ref(&self.p.sampling),
             ]) {
-            crate::prompt_prefix::stabilize_tools(&raw_tools)
+                crate::prompt_prefix::stabilize_tools(&raw_tools)
+            } else {
+                // Fail closed for the rest of the turn so the next round cannot re-stabilize
+                // `s.tools` alone or emit `tool_choice: "none"` on `final_pass`.
+                s.stable_system_prefix = false;
+                s.stable_tool_schema = false;
+                raw_tools
+            }
         } else {
             raw_tools
         };

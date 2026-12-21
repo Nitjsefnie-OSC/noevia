@@ -20,9 +20,10 @@ use chat_turn::js;
 use chat_turn::native::{self, Ended, Helpers, Process};
 use chat_turn::prepared::{Prepared, Widen};
 use chat_turn::prompt_prefix::{
-    attach_dynamic_context, flag_is_one, round_tool_fields, sort_tasks_deterministic,
-    stabilize_tools, stable_sort_skills, strip_dynamic_part, try_canonicalize_value, DepthExceeded,
-    DYNAMIC_CONTEXT_LEAD, MAX_CANONICAL_DEPTH,
+    attach_dynamic_context, check_values_bounds, flag_is_one, round_tool_fields,
+    sort_tasks_deterministic, stabilize_tools, stable_sort_skills, strip_dynamic_part,
+    try_canonicalize_value, DepthExceeded, RequestBoundError, DYNAMIC_CONTEXT_LEAD,
+    MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES,
 };
 use context_fit::CompactionCheckpoint;
 use js_json::{wtf16, JValue};
@@ -121,12 +122,12 @@ fn differential_parity_against_node_4423_corpus_122_cases() {
             }
             "sort_skills" => {
                 let skills = jval_to_arr(input.get("skills"));
-                let actual = JValue::Arr(stable_sort_skills(skills));
+                let actual = JValue::Arr(stable_sort_skills(skills).into_owned());
                 assert_json_eq_exact(&actual, expected, &label);
             }
             "sort_tasks" => {
                 let tasks = jval_to_arr(input.get("tasks"));
-                let actual = JValue::Arr(sort_tasks_deterministic(tasks));
+                let actual = JValue::Arr(sort_tasks_deterministic(tasks).into_owned());
                 assert_json_eq_exact(&actual, expected, &label);
             }
             other => panic!("unknown parity case kind: {other}"),
@@ -1257,6 +1258,447 @@ fn native_turn_gate_fails_closed_to_flags_off_on_deep_messages_or_tools() {
 }
 
 #[test]
+fn native_turn_gate_fails_closed_on_deep_messages_and_deep_sampling() {
+    // Kills G20: deep `fit.messages` and deep `p.sampling` (`tool_choice`) must each trip the
+    // entry gate at `native::run` even when `p.tools` is shallow, keeping output byte-identical
+    // to flags-OFF and leaving `route_note` in `system` and tools unsorted.
+    let make_deep = || {
+        let mut d = JValue::Num(1.0);
+        for _ in 0..150 {
+            d = JValue::Obj(vec![("n".to_owned(), d)]);
+        }
+        d
+    };
+
+    // Case 1: deep `fit.messages` (in `messages[0]["meta"]`).
+    {
+        let mut p = base_prepared();
+        p.route_note = "ROUTE_NOTE_DEEP_MSG".to_owned();
+        p.tools = vec![
+            mk_tool("z_tool", &[("x", "string")]),
+            mk_tool("a_tool", &[("x", "string")]),
+        ];
+        p.messages.push(js::obj([
+            ("role", js::s("system")),
+            ("content", js::s("base system")),
+            ("meta", make_deep()),
+        ]));
+        p.messages
+            .push(js::obj([("role", js::s("user")), ("content", js::s("hi"))]));
+
+        let on_host = TurnHost::new(true, true, vec![sse_text("MSG_OFF_OK")]);
+        let off_host = TurnHost::new(false, false, vec![sse_text("MSG_OFF_OK")]);
+        assert_eq!(
+            block_on(native::run(&on_host, &Process::default(), &helpers(), &p)),
+            Ended::Done
+        );
+        assert_eq!(
+            block_on(native::run(&off_host, &Process::default(), &helpers(), &p)),
+            Ended::Done
+        );
+        let on_raw = on_host.raw_requests();
+        let off_raw = off_host.raw_requests();
+        assert_eq!(on_raw.len(), 1);
+        assert_eq!(on_raw[0], off_raw[0]);
+        assert!(!on_raw[0].contains(DYNAMIC_CONTEXT_LEAD));
+        assert!(on_raw[0].contains("ROUTE_NOTE_DEEP_MSG"));
+        for v in p.messages {
+            chat_turn::prompt_prefix::drop_jvalue(v);
+        }
+    }
+
+    // Case 2: deep `p.sampling` (`tool_choice`).
+    {
+        let mut p = base_prepared();
+        p.route_note = "ROUTE_NOTE_DEEP_SAMPLING".to_owned();
+        p.tools = vec![
+            mk_tool("z_tool", &[("x", "string")]),
+            mk_tool("a_tool", &[("x", "string")]),
+        ];
+        p.sampling = js::obj([("tool_choice", make_deep())]);
+
+        let on_host = TurnHost::new(true, true, vec![sse_text("SAMP_OFF_OK")]);
+        let off_host = TurnHost::new(false, false, vec![sse_text("SAMP_OFF_OK")]);
+        assert_eq!(
+            block_on(native::run(&on_host, &Process::default(), &helpers(), &p)),
+            Ended::Done
+        );
+        assert_eq!(
+            block_on(native::run(&off_host, &Process::default(), &helpers(), &p)),
+            Ended::Done
+        );
+        let on_raw = on_host.raw_requests();
+        let off_raw = off_host.raw_requests();
+        assert_eq!(on_raw.len(), 1);
+        assert_eq!(on_raw[0], off_raw[0]);
+        assert!(!on_raw[0].contains(DYNAMIC_CONTEXT_LEAD));
+        assert!(on_raw[0].contains("ROUTE_NOTE_DEEP_SAMPLING"));
+        chat_turn::prompt_prefix::drop_jvalue(p.sampling);
+    }
+}
+
+fn flat_pad_array(len: usize) -> JValue {
+    JValue::Arr((0..len).map(|_| JValue::Num(0.0)).collect())
+}
+
+#[test]
+fn native_more_tools_combined_budget_trip_latches_both_flags_off() {
+    // Kills M1-r3 and G22:
+    // At round 0 entry, `fit.messages + p.tools + p.sampling + p.widen.tools` fits strictly
+    // inside `MAX_REQUEST_NODES` (1,000,000). During round 0, the model emits `more_tools` plus
+    // 25 dummy calls in one assistant turn (~300 new message nodes), pushing
+    // `s.messages + raw_tools + p.sampling` ABOVE 1,000,000 right when `more_tools` runs.
+    // `more_tools` MUST leave `raw_tools` unsorted (`z_tool` before `a_tool`) AND latch BOTH
+    // `s.stable_tool_schema` and `s.stable_system_prefix` OFF for the rest of the turn so:
+    //  - round 1 does NOT re-stabilize `s.tools`,
+    //  - round 1 template-refusal retry takes `without_system_note` (leaves moved route_note
+    //    in user), and
+    //  - `final_pass` drops `tools` and omits `tool_choice: "none"`.
+    let mut p = base_prepared();
+    p.runtime_limit = Some((2_000_000, "test".to_owned()));
+    p.route_note = "ROUTE_NOTE_FOR_LATCH".to_owned();
+    p.tools = vec![mk_tool("ping", &[]), mk_tool("more_tools", &[])];
+    // Node count breakdown (all shallow, and `widen.tools` stays well under context_fit's
+    // 300k-token cap because the bulk of the budget sits in `p.sampling`):
+    //   p.sampling  = 850,002
+    //   widen.tools = 149,850 + ~12 = ~149,862
+    //   p.tools     = ~16
+    //   p.messages  = ~6
+    //   total round 0 = ~999,886 <= 1,000,000 (PASSES round 0 entry!)
+    //   round 0 calls: 1 `more_tools` + 25 `ping` (~150+ nodes in assistant tool_calls alone)
+    //   -> at `more_tools`: s.messages + raw_tools + p.sampling > 1,000,000 (TRIPS & LATCHES)!
+    p.widen = Some(Widen {
+        tools: vec![
+            JValue::Obj(vec![
+                ("type".to_owned(), js::s("function")),
+                (
+                    "function".to_owned(),
+                    JValue::Obj(vec![
+                        ("name".to_owned(), js::s("z_tool")),
+                        ("pad".to_owned(), flat_pad_array(149_850)),
+                    ]),
+                ),
+            ]),
+            mk_tool("a_tool", &[]),
+        ],
+        routes: vec![],
+        writes: vec![],
+        public: vec![],
+        edit_tools: vec![],
+        once_tools: vec![],
+        asked: vec![],
+    });
+    p.sampling = js::obj([("pad", flat_pad_array(850_000))]);
+
+    let mut r0_calls: Vec<(usize, String, &'static str, &'static str)> = Vec::new();
+    r0_calls.push((0, "m0".to_owned(), "more_tools", "{}"));
+    for i in 1..=25 {
+        r0_calls.push((i, format!("c{i}"), "ping", "{}"));
+    }
+    let r0_refs: Vec<(usize, &str, &str, &str)> = r0_calls
+        .iter()
+        .map(|(idx, id, name, args)| (*idx, id.as_str(), *name, *args))
+        .collect();
+
+    // Round 0: emit `more_tools` + 25 `ping` (pushes combined budget over 1M).
+    // Round 1: emit 1 `ping` (so round 2 becomes `final_pass` or keep going -> emit text on r2).
+    // Round 2 (final_pass after 2nd round of tools? Actually loop limit allows round 2 as final_pass):
+    // Make round 1 trigger `template_gate` 400? No, test template refusal in separate check below
+    // so we can inspect `final_pass` cleanly without `tools_off`.
+    let host = TurnHost::new(
+        true,
+        true,
+        vec![
+            sse_tool_calls(&r0_refs),
+            sse_tool_calls(&[(0, "r1a", "a_tool", "{}")]),
+            sse_tool_calls(&[(0, "r2a", "a_tool", "{}")]),
+            sse_text("FINAL_LEGACY_OK"),
+        ],
+    );
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Done);
+    let reqs = host.requests();
+    assert!(reqs.len() >= 2, "expected at least 2 rounds");
+
+    // Round 0 passed the entry gate, so route_note moved to user on round 0.
+    let r0_user = jval_to_arr(reqs[0].get("messages"))
+        .last()
+        .unwrap()
+        .get("content")
+        .as_str()
+        .unwrap();
+    assert!(
+        r0_user.contains(DYNAMIC_CONTEXT_LEAD),
+        "round 0 should have passed entry gate and moved route_note"
+    );
+
+    // Round 1: `more_tools` MUST have kept `raw_tools` unsorted (`z_tool` before `a_tool`)
+    // AND latched `s.stable_tool_schema = false` so round 1 does NOT re-stabilize.
+    let r1_tools = jval_to_arr(reqs[1].get("tools"));
+    let r1_names: Vec<&str> = r1_tools
+        .iter()
+        .map(|t| t.get("function").get("name").as_str().unwrap())
+        .collect();
+    assert_eq!(
+        r1_names,
+        vec!["z_tool", "a_tool"],
+        "more_tools gate trip must keep raw_tools unsorted and latch stable_tool_schema=false"
+    );
+
+    // Final pass (round 3): MUST omit `tools` and `tool_choice` (legacy flags-OFF behaviour),
+    // proving `s.stable_tool_schema` remained latched OFF.
+    let last_req = reqs.last().unwrap();
+    assert!(
+        matches!(last_req.get("tools"), JValue::Undefined),
+        "final_pass must drop tools after more_tools gate trip latch"
+    );
+    assert!(
+        matches!(last_req.get("tool_choice"), JValue::Undefined),
+        "final_pass must omit tool_choice after more_tools gate trip latch"
+    );
+
+    // Also verify `s.stable_system_prefix` is latched OFF by triggering template_gate retry
+    // on round 1 right after `more_tools` trips: `without_system_note` (flags-OFF) runs instead
+    // of `strip_dynamic_part`, so the moved `ROUTE_NOTE_FOR_LATCH` stays in the user message.
+    p.template_gate = true;
+    let host2 = TurnHost::new(true, true, vec![]);
+    {
+        let mut r = host2.replies.lock().unwrap();
+        r.push_back((200, sse_tool_calls(&r0_refs), String::new()));
+        r.push_back((
+            400,
+            vec![],
+            r#"{"error":{"message":"model does not support tools"}}"#.to_owned(),
+        ));
+        r.push_back((200, sse_text("RETRIED_OK"), String::new()));
+    }
+    let ended2 = block_on(native::run(&host2, &Process::default(), &helpers(), &p));
+    assert_eq!(ended2, Ended::Done);
+    let reqs2 = host2.requests();
+    assert_eq!(reqs2.len(), 3, "expected r0, r1 400, r1 retry");
+    let retry_msgs = jval_to_arr(reqs2[2].get("messages"));
+    let retry_user = retry_msgs
+        .iter()
+        .find(|m| m.get("role").as_str() == Some("user"))
+        .unwrap()
+        .get("content")
+        .as_str()
+        .unwrap();
+    assert!(
+        retry_user.contains("ROUTE_NOTE_FOR_LATCH"),
+        "expected stable_system_prefix latched OFF (without_system_note leaves moved route_note in user)"
+    );
+}
+
+#[test]
+fn native_round0_gate_catches_combined_messages_plus_widen_tools_over_budget() {
+    // Exact review-r3 repro shape: 150k message nodes + 900k widen.tools nodes = 1.05M > 1M.
+    // Round 0 entry gate MUST fail closed immediately to flags-OFF.
+    let mut p = base_prepared();
+    p.runtime_limit = Some((2_000_000, "test".to_owned()));
+    p.route_note = "ROUTE_NOTE_WIDEN_ROUND0".to_owned();
+    p.tools = vec![
+        mk_tool("z_t", &[]),
+        mk_tool("a_t", &[]),
+        mk_tool("more_tools", &[]),
+    ];
+    p.widen = Some(Widen {
+        tools: vec![JValue::Obj(vec![
+            ("type".to_owned(), js::s("function")),
+            (
+                "function".to_owned(),
+                JValue::Obj(vec![
+                    ("name".to_owned(), js::s("big")),
+                    ("pad".to_owned(), flat_pad_array(900_000)),
+                ]),
+            ),
+        ])],
+        routes: vec![],
+        writes: vec![],
+        public: vec![],
+        edit_tools: vec![],
+        once_tools: vec![],
+        asked: vec![],
+    });
+    p.messages = vec![
+        js::obj([("role", js::s("system")), ("content", js::s("sys"))]),
+        js::obj([
+            ("role", js::s("user")),
+            ("content", js::s("hi")),
+            ("pad", flat_pad_array(150_000)),
+        ]),
+    ];
+
+    let on_host = TurnHost::new(true, true, vec![sse_text("OK")]);
+    let off_host = TurnHost::new(false, false, vec![sse_text("OK")]);
+    assert_eq!(
+        block_on(native::run(&on_host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert_eq!(
+        block_on(native::run(&off_host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert_eq!(on_host.raw_requests(), off_host.raw_requests());
+}
+
+#[test]
+fn native_l3_http_400_retry_guard_skips_retry_when_body_exceeds_node_budget() {
+    // Kills G23: set `s.messages + p.tools + p.sampling` to 999,995 nodes (<= MAX_REQUEST_NODES,
+    // so round 0 passes), then add the `body` wrapper keys (~12 nodes) so `body` itself exceeds
+    // MAX_REQUEST_NODES (1,000,000). When `final_pass` receives HTTP 400 for `tool_choice: "none"`,
+    // the L3 retry guard MUST block `body.clone()` and send NO second HTTP request.
+    let mut p = base_prepared();
+    p.runtime_limit = Some((2_000_000, "test".to_owned()));
+    p.tools = vec![
+        mk_tool("web_search", &[("q", "string")]),
+        mk_tool("save_note", &[("title", "string")]),
+    ];
+    p.writes = vec!["save_note".to_owned()];
+    p.gate_tool = Some("web_search".to_owned());
+    p.gate_prefetch = Some(js::obj([("q", js::s("q"))]));
+    // Trigger `final_pass` on round 0 (write tool absent? No: make writes empty so prefetch sets
+    // `s.final_pass = true` immediately on round 0!).
+    p.writes.clear();
+
+    // Count exact base nodes of `p.messages`, `p.tools`, `p.sampling`.
+    let base_nodes = check_values_bounds(&p.messages, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES)
+        .unwrap()
+        + check_values_bounds(&p.tools, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap()
+        + check_values_bounds(
+            std::slice::from_ref(&p.sampling),
+            MAX_CANONICAL_DEPTH,
+            MAX_REQUEST_NODES,
+        )
+        .unwrap();
+    // Adding `pad` inside `p.sampling` keeps context_fit token count tiny while pushing
+    // round entry to `MAX_REQUEST_NODES - 6` (999,994) and `body` (with wrapper keys) over 1M.
+    let target_entry = MAX_REQUEST_NODES - 6;
+    let pad_len = target_entry - base_nodes - 1;
+    p.sampling = js::obj([("pad", flat_pad_array(pad_len))]);
+    let entry_nodes = check_values_bounds(&p.messages, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES)
+        .unwrap()
+        + check_values_bounds(&p.tools, MAX_CANONICAL_DEPTH, MAX_REQUEST_NODES).unwrap()
+        + check_values_bounds(
+            std::slice::from_ref(&p.sampling),
+            MAX_CANONICAL_DEPTH,
+            MAX_REQUEST_NODES,
+        )
+        .unwrap();
+    assert!(
+        (MAX_REQUEST_NODES - 10..=MAX_REQUEST_NODES).contains(&entry_nodes),
+        "unexpected entry_nodes={entry_nodes}"
+    );
+
+    let host = TurnHost::new(false, true, vec![]);
+    {
+        let mut r = host.replies.lock().unwrap();
+        r.push_back((
+            400,
+            vec![],
+            r#"{"error":{"message":"tool_choice none unsupported"}}"#.to_owned(),
+        ));
+        // If the guard is mutated out (G23), a second request will be sent and consume this.
+        r.push_back((200, sse_text("SHOULD_NOT_RETRY"), String::new()));
+    }
+    let ended = block_on(native::run(&host, &Process::default(), &helpers(), &p));
+    assert_eq!(ended, Ended::Error, "events={:?}", host.events());
+    let reqs = host.requests();
+    assert_eq!(
+        reqs.len(),
+        1,
+        "L3 HTTP-400 retry guard must skip retry when body exceeds MAX_REQUEST_NODES; events={:?}",
+        host.events()
+    );
+    assert_eq!(reqs[0].get("tool_choice").as_str(), Some("none"));
+}
+
+#[test]
+fn check_values_bounds_nodes_exceeded_reports_original_max_nodes() {
+    // Kills L4-r3: NodesExceeded.limit must be the original `max_nodes`, not remaining budget.
+    let first = JValue::Arr(vec![JValue::Num(1.0), JValue::Num(2.0), JValue::Num(3.0)]); // 4 nodes
+    let second = JValue::Arr(vec![JValue::Num(4.0), JValue::Num(5.0)]); // 3 nodes
+    let err = check_values_bounds(&[first, second], 10, 5).unwrap_err();
+    assert_eq!(err, RequestBoundError::NodesExceeded { limit: 5 });
+}
+
+#[test]
+fn sort_helpers_return_borrowed_on_gate_trip_without_drop_jvalue() {
+    // Kills H1-r3 by construction: callers must NOT need `drop_jvalue` on the return value of
+    // `stable_sort_skills` or `sort_tasks_deterministic` when the gate trips at depth 10,000.
+    let run = |depth: usize| {
+        let mut deep = JValue::Num(1.0);
+        for _ in 0..depth {
+            deep = JValue::Obj(vec![("x".to_owned(), deep)]);
+        }
+        let skills = vec![
+            js::obj([("file", deep), ("name", js::s("z"))]),
+            js::obj([("file", js::s("a")), ("name", js::s("a"))]),
+        ];
+        {
+            let res = stable_sort_skills(&skills);
+            assert!(matches!(res, std::borrow::Cow::Borrowed(_)));
+            // Dropped normally here — zero abort because it is Borrowed!
+        }
+        let mut deep2 = JValue::Num(1.0);
+        for _ in 0..depth {
+            deep2 = JValue::Arr(vec![deep2]);
+        }
+        let tasks = vec![
+            js::obj([("updatedAt", deep2), ("id", js::s("b"))]),
+            js::obj([("updatedAt", JValue::Num(1.0)), ("id", js::s("a"))]),
+        ];
+        {
+            let res = sort_tasks_deterministic(&tasks);
+            assert!(matches!(res, std::borrow::Cow::Borrowed(_)));
+            // Dropped normally here — zero abort because it is Borrowed!
+        }
+        for v in skills {
+            chat_turn::prompt_prefix::drop_jvalue(v);
+        }
+        for v in tasks {
+            chat_turn::prompt_prefix::drop_jvalue(v);
+        }
+    };
+
+    for stack in [64 * 1024usize, 256 * 1024] {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || run(10_000))
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
+#[test]
+fn native_stable_prefix_gated_off_disables_both_flags() {
+    // Kills R15 & R16: when `chat_prepare_native` sets `stable_prefix_gated_off = true` on a
+    // prepared frame (e.g. wide body or wide stored project), `native::run` must keep BOTH
+    // `stable_system_prefix` and `stable_tool_schema` OFF even when the handoff slices fit.
+    let mut p = base_prepared();
+    p.stable_prefix_gated_off = true;
+    p.route_note = "RN_GATED_OFF".to_owned();
+    p.tools = vec![mk_tool("z_tool", &[]), mk_tool("a_tool", &[])];
+
+    let on_host = TurnHost::new(true, true, vec![sse_text("GATED_OK")]);
+    let off_host = TurnHost::new(false, false, vec![sse_text("GATED_OK")]);
+    assert_eq!(
+        block_on(native::run(&on_host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    assert_eq!(
+        block_on(native::run(&off_host, &Process::default(), &helpers(), &p)),
+        Ended::Done
+    );
+    let on_raw = on_host.raw_requests();
+    let off_raw = off_host.raw_requests();
+    assert_eq!(on_raw, off_raw);
+    assert!(!on_raw[0].contains(DYNAMIC_CONTEXT_LEAD));
+    assert!(on_raw[0].contains("RN_GATED_OFF"));
+}
+
+#[test]
 fn differential_parity_r2_with_explicit_allowlist() {
     // Only the three documented intentional #4425 fixes are permitted to differ from Node #4423.
     const ALLOWED: &[&str] = &[
@@ -1321,8 +1763,12 @@ fn differential_parity_r2_with_explicit_allowlist() {
                 let um = input.get("userMessage").as_str();
                 JValue::Arr(strip_dynamic_part(msgs, block, um))
             }
-            "sort_skills" => JValue::Arr(stable_sort_skills(jval_to_arr(input.get("skills")))),
-            "sort_tasks" => JValue::Arr(sort_tasks_deterministic(jval_to_arr(input.get("tasks")))),
+            "sort_skills" => {
+                JValue::Arr(stable_sort_skills(jval_to_arr(input.get("skills"))).into_owned())
+            }
+            "sort_tasks" => {
+                JValue::Arr(sort_tasks_deterministic(jval_to_arr(input.get("tasks"))).into_owned())
+            }
             "flag_is_one" => JValue::Bool(flag_is_one(input.get("raw").as_str())),
             other => panic!("unknown r2 parity case kind: {other}"),
         };

@@ -512,45 +512,111 @@ fn build_nested_val(depth: usize, kind: &str) -> JValue {
 
 #[test]
 fn prepare_with_options_deep_matrix_and_fail_closed_fallback() {
-    let run = |depth: usize, kind: &str| {
+    let run = |target_field: &str, depth: usize, kind: &str| {
         let deep = build_nested_val(depth, kind);
-        let instructions = JValue::Obj(vec![("meta".to_string(), deep)]);
+        let (instructions, project, tasks) = match target_field {
+            "instructions" => (
+                JValue::Obj(vec![("meta".to_string(), deep)]),
+                JValue::obj([
+                    ("id", JValue::from("p1")),
+                    ("name", JValue::from("QA Deep")),
+                    ("sharedContext", JValue::obj([("chat", JValue::Bool(true))])),
+                    (
+                        "files",
+                        JValue::Arr(vec![JValue::obj([
+                            ("id", JValue::from("f1")),
+                            ("name", JValue::from("doc.txt")),
+                        ])]),
+                    ),
+                ]),
+                vec![
+                    JValue::obj([
+                        ("id", JValue::from("t2")),
+                        ("updatedAt", JValue::Num(100.0)),
+                        ("branch", JValue::from("main")),
+                        ("task", JValue::from("beta")),
+                        ("status", JValue::from("open")),
+                    ]),
+                    JValue::obj([
+                        ("id", JValue::from("t1")),
+                        ("updatedAt", JValue::Num(100.0)),
+                        ("branch", JValue::from("main")),
+                        ("task", JValue::from("alpha")),
+                        ("status", JValue::from("open")),
+                    ]),
+                ],
+            ),
+            "project" => (
+                JValue::Null,
+                JValue::obj([
+                    ("id", JValue::from("p1")),
+                    ("name", JValue::from("QA Deep")),
+                    ("sharedContext", JValue::obj([("chat", JValue::Bool(true))])),
+                    ("meta", deep),
+                    (
+                        "files",
+                        JValue::Arr(vec![JValue::obj([
+                            ("id", JValue::from("f1")),
+                            ("name", JValue::from("doc.txt")),
+                        ])]),
+                    ),
+                ]),
+                vec![
+                    JValue::obj([
+                        ("id", JValue::from("t2")),
+                        ("updatedAt", JValue::Num(100.0)),
+                        ("branch", JValue::from("main")),
+                        ("task", JValue::from("beta")),
+                        ("status", JValue::from("open")),
+                    ]),
+                    JValue::obj([
+                        ("id", JValue::from("t1")),
+                        ("updatedAt", JValue::Num(100.0)),
+                        ("branch", JValue::from("main")),
+                        ("task", JValue::from("alpha")),
+                        ("status", JValue::from("open")),
+                    ]),
+                ],
+            ),
+            "code_tasks" => (
+                JValue::Null,
+                JValue::obj([
+                    ("id", JValue::from("p1")),
+                    ("name", JValue::from("QA Deep")),
+                    ("sharedContext", JValue::obj([("chat", JValue::Bool(true))])),
+                    (
+                        "files",
+                        JValue::Arr(vec![JValue::obj([
+                            ("id", JValue::from("f1")),
+                            ("name", JValue::from("doc.txt")),
+                        ])]),
+                    ),
+                ]),
+                vec![
+                    JValue::obj([
+                        ("id", JValue::from("t2")),
+                        ("updatedAt", JValue::Num(100.0)),
+                        ("branch", JValue::from("main")),
+                        ("task", JValue::from("beta")),
+                        ("status", JValue::from("open")),
+                        ("meta", deep),
+                    ]),
+                    JValue::obj([
+                        ("id", JValue::from("t1")),
+                        ("updatedAt", JValue::Num(100.0)),
+                        ("branch", JValue::from("main")),
+                        ("task", JValue::from("alpha")),
+                        ("status", JValue::from("open")),
+                    ]),
+                ],
+            ),
+            other => panic!("unknown field {other}"),
+        };
         let memory = JValue::Null;
         let history = JValue::Arr(vec![JValue::obj([
             ("role", JValue::from("user")),
             ("content", JValue::from("prior")),
         ])]);
-        let project = JValue::obj([
-            ("id", JValue::from("p1")),
-            ("name", JValue::from("QA Deep")),
-            (
-                "shared",
-                JValue::obj([("codeIntoChat", JValue::Bool(true))]),
-            ),
-            (
-                "files",
-                JValue::Arr(vec![JValue::obj([
-                    ("id", JValue::from("f1")),
-                    ("name", JValue::from("doc.txt")),
-                ])]),
-            ),
-        ]);
-        let tasks = vec![
-            JValue::obj([
-                ("id", JValue::from("t2")),
-                ("updatedAt", JValue::Num(100.0)),
-                ("branch", JValue::from("main")),
-                ("task", JValue::from("beta")),
-                ("status", JValue::from("open")),
-            ]),
-            JValue::obj([
-                ("id", JValue::from("t1")),
-                ("updatedAt", JValue::Num(100.0)),
-                ("branch", JValue::from("main")),
-                ("task", JValue::from("alpha")),
-                ("status", JValue::from("open")),
-            ]),
-        ];
         let turn = Turn {
             instructions: &instructions,
             memory: &memory,
@@ -573,38 +639,77 @@ fn prepare_with_options_deep_matrix_and_fail_closed_fallback() {
         };
         let on = prepare_with_options(&turn, true).unwrap();
         let off = prepare_with_options(&turn, false).unwrap();
+        // Verify `sharedContext: { chat: true }` really activated the SharedCode part.
+        assert!(
+            off.system.contains("beta") && off.system.contains("alpha"),
+            "SharedCode tasks missing from off.system for field={target_field}"
+        );
+        let off_beta = off.system.find("beta").unwrap();
+        let off_alpha = off.system.find("alpha").unwrap();
+        assert!(
+            off_beta < off_alpha,
+            "flags-OFF should keep original order beta before alpha"
+        );
         if depth + 1 > chat_prepare::prompt_prefix::MAX_CANONICAL_DEPTH {
             // Single entry gate must make the entire turn byte-identical to flags-OFF
             // (neither moving dynamic excerpts nor sorting `code_tasks`).
             assert_eq!(
                 on.messages, off.messages,
-                "depth={depth} kind={kind}: deep instructions must fail closed to flags-OFF"
+                "field={target_field} depth={depth} kind={kind}: deep input must fail closed"
             );
-            assert_eq!(on.system, off.system, "depth={depth} kind={kind}");
+            assert_eq!(
+                on.system, off.system,
+                "field={target_field} depth={depth} kind={kind}: code_tasks must not sort"
+            );
         } else {
+            let on_beta = on.system.find("beta").unwrap();
+            let on_alpha = on.system.find("alpha").unwrap();
+            assert!(
+                on_alpha < on_beta,
+                "field={target_field} depth={depth} kind={kind}: flags-ON must sort alpha before beta"
+            );
             assert_ne!(
                 on.messages, off.messages,
-                "depth={depth} kind={kind}: shallow request should apply flags-ON"
+                "field={target_field} depth={depth} kind={kind}: shallow request should apply flags-ON"
             );
         }
         chat_prepare::prompt_prefix::drop_jvalue(instructions);
+        chat_prepare::prompt_prefix::drop_jvalue(project);
+        for t in tasks {
+            chat_prepare::prompt_prefix::drop_jvalue(t);
+        }
     };
 
-    let configs_256k: &[(usize, &str)] = &[
-        (127, "obj"),
-        (128, "obj"),
-        (1_000, "arr"),
-        (10_000, "obj"),
-        (50_000, "mixed"),
-        (200_000, "alternating"),
+    let configs_256k: &[(&str, usize, &str)] = &[
+        ("instructions", 127, "obj"),
+        ("instructions", 128, "obj"),
+        ("instructions", 1_000, "arr"),
+        ("instructions", 10_000, "obj"),
+        ("instructions", 50_000, "mixed"),
+        ("instructions", 200_000, "alternating"),
+        ("project", 127, "obj"),
+        ("project", 128, "obj"),
+        ("project", 1_000, "arr"),
+        ("project", 10_000, "mixed"),
+        ("project", 50_000, "obj"),
+        ("code_tasks", 127, "obj"),
+        ("code_tasks", 128, "obj"),
+        ("code_tasks", 1_000, "arr"),
+        ("code_tasks", 10_000, "mixed"),
+        ("code_tasks", 50_000, "obj"),
     ];
-    let configs_64k: &[(usize, &str)] = &[(10_000, "arr"), (50_000, "wide_deep")];
+    let configs_64k: &[(&str, usize, &str)] = &[
+        ("instructions", 10_000, "arr"),
+        ("instructions", 50_000, "wide_deep"),
+        ("project", 10_000, "arr"),
+        ("code_tasks", 10_000, "obj"),
+    ];
 
     std::thread::Builder::new()
         .stack_size(256 * 1024)
         .spawn(move || {
-            for &(depth, kind) in configs_256k {
-                run(depth, kind);
+            for &(field, depth, kind) in configs_256k {
+                run(field, depth, kind);
             }
         })
         .unwrap()
@@ -614,11 +719,125 @@ fn prepare_with_options_deep_matrix_and_fail_closed_fallback() {
     std::thread::Builder::new()
         .stack_size(64 * 1024)
         .spawn(move || {
-            for &(depth, kind) in configs_64k {
-                run(depth, kind);
+            for &(field, depth, kind) in configs_64k {
+                run(field, depth, kind);
             }
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn project_parts_with_options_deep_code_tasks_never_aborts() {
+    // Regression test for H1-r3: direct call to `chat_prepare::project::parts_with_options`
+    // with deep `code_tasks` must fail closed without SIGABRT on 64 KiB and 256 KiB stacks.
+    let run = |depth: usize, kind: &str| {
+        let project = JValue::obj([
+            ("id", JValue::from("p1")),
+            ("name", JValue::from("QA H1")),
+            ("sharedContext", JValue::obj([("chat", JValue::Bool(true))])),
+        ]);
+        let tasks = vec![
+            JValue::obj([
+                ("id", JValue::from("t2")),
+                ("updatedAt", JValue::Num(100.0)),
+                ("branch", JValue::from("main")),
+                ("task", JValue::from("beta")),
+                ("status", JValue::from("open")),
+                ("meta", build_nested_val(depth, kind)),
+            ]),
+            JValue::obj([
+                ("id", JValue::from("t1")),
+                ("updatedAt", JValue::Num(100.0)),
+                ("branch", JValue::from("main")),
+                ("task", JValue::from("alpha")),
+                ("status", JValue::from("open")),
+            ]),
+        ];
+        let turn = ProjectTurn {
+            project: &project,
+            code_tasks: &tasks,
+            files_block: None,
+            not_ready: &[],
+            partial_reads: &[],
+            skills: &[],
+        };
+        let on = chat_prepare::project::parts_with_options(&turn, None, false, true).unwrap();
+        let off = chat_prepare::project::parts_with_options(&turn, None, false, false).unwrap();
+        if depth + 1 > chat_prepare::prompt_prefix::MAX_CANONICAL_DEPTH {
+            assert_eq!(on, off, "depth={depth} kind={kind}: must fail closed");
+        } else {
+            assert_ne!(on, off, "depth={depth} kind={kind}: shallow must sort");
+        }
+        for t in tasks {
+            chat_prepare::prompt_prefix::drop_jvalue(t);
+        }
+    };
+
+    for stack in [64 * 1024usize, 256 * 1024] {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || {
+                for &(depth, kind) in &[
+                    (127, "obj"),
+                    (128, "obj"),
+                    (1_000, "arr"),
+                    (10_000, "obj"),
+                    (50_000, "mixed"),
+                ] {
+                    run(depth, kind);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
+#[test]
+fn skills_parts_with_options_deep_file_fails_closed_safely() {
+    // Regression test for L3-r3: `skills::parts_with_options` gates `raw_rows` before
+    // `stable_sort_skills` and preserves original order on gate trip.
+    let project = js_json::wtf16::parse(
+        r#"{
+            "id": "proj-sk",
+            "files": [
+                {"name": "z/SKILL.md", "content": "---\nname: Z\ndescription: z\n---\nbody z"},
+                {"name": "a/SKILL.md", "content": "---\nname: A\ndescription: a\n---\nbody a"}
+            ],
+            "instructionSkills": {}
+        }"#,
+    )
+    .unwrap();
+    let hash_z = skills::hash("---\nname: Z\ndescription: z\n---\nbody z");
+    let hash_a = skills::hash("---\nname: A\ndescription: a\n---\nbody a");
+    let mut proj = project;
+    if let JValue::Obj(entries) = &mut proj {
+        if let Some((_, is)) = entries.iter_mut().find(|(k, _)| k == "instructionSkills") {
+            *is = JValue::obj([
+                (
+                    "z/SKILL.md",
+                    JValue::obj([
+                        ("enabled", JValue::Bool(true)),
+                        ("reviewedHash", hash_z.into()),
+                    ]),
+                ),
+                (
+                    "a/SKILL.md",
+                    JValue::obj([
+                        ("enabled", JValue::Bool(true)),
+                        ("reviewedHash", hash_a.into()),
+                    ]),
+                ),
+            ]);
+        }
+    }
+    let idx = skills::index(&proj, &[], &[], false).unwrap();
+    let on = skills::parts_with_options(&idx, &[], None, true).unwrap();
+    let off = skills::parts_with_options(&idx, &[], None, false).unwrap();
+    let on_text = &on[0].1;
+    let off_text = &off[0].1;
+    assert!(on_text.find("a/SKILL.md").unwrap() < on_text.find("z/SKILL.md").unwrap());
+    assert!(off_text.find("z/SKILL.md").unwrap() < off_text.find("a/SKILL.md").unwrap());
 }

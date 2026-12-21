@@ -115,14 +115,14 @@ pub fn parts_with_options(
         out.push((PartKind::Memory, m));
     }
     if shared::read(project).0 {
-        let sorted_tasks;
-        let tasks = if stable_system_prefix {
-            sorted_tasks = crate::prompt_prefix::sort_tasks_deterministic(turn.code_tasks);
-            sorted_tasks.as_slice()
+        let tasks = if stable_system_prefix
+            && crate::prompt_prefix::check_request_slice_bounds(turn.code_tasks)
+        {
+            crate::prompt_prefix::sort_tasks_deterministic(turn.code_tasks)
         } else {
-            turn.code_tasks
+            std::borrow::Cow::Borrowed(turn.code_tasks)
         };
-        if let Some(p) = shared::for_chat(project, tasks)? {
+        if let Some(p) = shared::for_chat(project, tasks.as_ref())? {
             out.push((PartKind::SharedCode, p));
         }
     }

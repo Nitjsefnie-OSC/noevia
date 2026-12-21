@@ -5,6 +5,7 @@ mod auto_web_tools_l38_f8;
 mod chat_grounding_4031;
 mod diary_follow_up_894;
 mod diary_grounding_920;
+mod jvalue_pub_fn_inventory;
 mod nextcloud_ready;
 mod node_frame;
 mod node_modes;

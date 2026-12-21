@@ -6456,3 +6456,169 @@ async fn stable_prefix_flags_deep_payloads_inner() {
         }
     }
 }
+
+#[test]
+fn stable_prefix_flags_wide_body_and_project_trip_gate() {
+    // Kills G24 and tests L3-r3 joint gating of `body`, `tools`, `project_for_prep`, `code_tasks`.
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "stable_prefix_flags_wide_gate_inner",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("NOEVIA_STABLE_SYSTEM_PREFIX", "1")
+        .env("NOEVIA_STABLE_TOOL_SCHEMA", "1")
+        .env("KIWIX_URL", "http://127.0.0.1:9999")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "inner failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by stable_prefix_flags_wide_body_and_project_trip_gate"]
+async fn stable_prefix_flags_wide_gate_inner() {
+    let f = spawn_front(
+        true,
+        true,
+        true,
+        &[("NOEVIA_FRONT_ONLY", "1"), ("NOEVIA_FEATURE_KIWIX", "1")],
+    )
+    .await;
+    noevia_server::chat_facts_native::latch_start_values(&f.app);
+    let projects = serde_json::json!({
+        "projects": [
+            {
+                "id": "proj-sp-normal",
+                "name": "QA Normal",
+                "routing": "manual",
+                "model": "good",
+                "toolsMode": "manual",
+                "toolboxes": ["core", "offline-wikipedia"],
+                "files": [{
+                    "id": "f1",
+                    "name": "notes.txt",
+                    "attachment": { "state": "stored" }
+                }]
+            },
+            {
+                "id": "proj-sp-wide",
+                "name": "QA Wide",
+                "routing": "manual",
+                "model": "good",
+                "toolsMode": "manual",
+                "toolboxes": ["core", "offline-wikipedia"],
+                "pad": vec![0u8; 1_000_005],
+                "files": [{
+                    "id": "f1",
+                    "name": "notes.txt",
+                    "attachment": { "state": "stored" }
+                }]
+            }
+        ]
+    });
+    std::fs::write(
+        f.user_dir.join("projects.json"),
+        serde_json::to_string(&projects).unwrap(),
+    )
+    .unwrap();
+
+    // Case 1 (G24): shallow >1,000,000-node HTTP body must trip `chat_prepare_native`'s gate
+    // so BOTH flags fall back to OFF (stored-only stays in system, tools remain unsorted).
+    let mut pad = String::with_capacity(2_000_020);
+    pad.push('0');
+    for _ in 0..1_000_004 {
+        pad.push_str(",0");
+    }
+    let wide_body = format!(
+        r#"{{"projectId":"proj-sp-normal","chatId":"qa-wide-body","message":"QA hello","history":[],"pad":[{pad}]}}"#
+    );
+    let (st1, sse1) = post_chat(f.addr, Some(&f.jar), Some(&f.csrf), &wide_body).await;
+    assert_eq!(st1, 200, "wide body should succeed with flags-OFF: {sse1}");
+    {
+        let reqs = f.engine.chat_requests.lock().unwrap();
+        assert!(!reqs.is_empty(), "expected engine request for wide body");
+        let sys_text = all_system_text(std::slice::from_ref(&reqs[0]));
+        let user_text = last_user_text(std::slice::from_ref(&reqs[0]));
+        assert!(
+            sys_text.contains("stored only"),
+            "G24: wide body must keep stored-only in system: {sys_text:?}"
+        );
+        assert!(
+            !user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+            "G24: wide body must not move dynamic context to user: {user_text:?}"
+        );
+        let tool_names: Vec<&str> = reqs[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        let ws = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_search")
+            .unwrap();
+        let wr = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_read")
+            .unwrap();
+        assert!(
+            ws < wr,
+            "G24: wide body must not sort tools (expected wikipedia_search before wikipedia_read): {tool_names:?}"
+        );
+    }
+
+    // Case 2 (L3-r3): shallow >1,000,000-node stored project must trip the joint gate so BOTH
+    // `stable_system_prefix` AND `stable_tool_schema` fall back to OFF together.
+    f.engine.chat_requests.lock().unwrap().clear();
+    let (st2, sse2) = post_chat(
+        f.addr,
+        Some(&f.jar),
+        Some(&f.csrf),
+        r#"{"projectId":"proj-sp-wide","chatId":"qa-wide-proj","message":"QA hello","history":[]}"#,
+    )
+    .await;
+    assert_eq!(
+        st2, 200,
+        "wide project should succeed with flags-OFF: {sse2}"
+    );
+    {
+        let reqs = f.engine.chat_requests.lock().unwrap();
+        assert!(!reqs.is_empty(), "expected engine request for wide project");
+        let req2 = std::slice::from_ref(&reqs[0]);
+        let sys_text = all_system_text(req2);
+        let user_text = last_user_text(req2);
+        assert!(
+            sys_text.contains("stored only"),
+            "L3-r3: wide stored project must keep stored-only in system"
+        );
+        assert!(
+            !user_text.contains(chat_prepare::prompt_prefix::DYNAMIC_CONTEXT_LEAD),
+            "L3-r3: wide stored project must not move dynamic context to user"
+        );
+        let tool_names: Vec<&str> = reqs[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        let ws = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_search")
+            .unwrap();
+        let wr = tool_names
+            .iter()
+            .position(|n| *n == "wikipedia_read")
+            .unwrap();
+        assert!(
+            ws < wr,
+            "L3-r3: wide stored project must not sort tools: {tool_names:?}"
+        );
+    }
+}
