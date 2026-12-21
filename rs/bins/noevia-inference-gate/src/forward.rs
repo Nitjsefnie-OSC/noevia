@@ -187,7 +187,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 None
             };
             let meta = crate::queue::meta_for(&gate, &parts.headers, lane);
-            let client = crate::client_label(&parts.headers);
+            let (client, client_source) = crate::client_label_with_source(&parts.headers);
             if lane == crate::queue::Lane::HermesAgent {
                 gate.emit_log(
                     "gate.request",
@@ -304,6 +304,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 by_hold,
                 meta.clone(),
                 &client,
+                client_source,
             )
             .await
             {
@@ -373,10 +374,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     .map(str::to_owned);
                 inner.sched.attach(model.as_deref())
             });
-            let client = crate::client_label(&parts.headers);
+            let (client, client_source) = crate::client_label_with_source(&parts.headers);
             let guard = ticket.map(|ticket| {
-                let mut guard =
-                    InflightGuard::new(Arc::clone(&gate), ticket).with_client(client.clone());
+                let mut guard = InflightGuard::new(Arc::clone(&gate), ticket)
+                    .with_client(client.clone(), client_source);
                 if let Some(conv_id) = conv_id {
                     guard.set_resume_of(conv_id);
                 }
@@ -1244,6 +1245,10 @@ fn respond_with(
         }
         return respond::empty(StatusCode::BAD_GATEWAY);
     }
+    let guard = guard.map(|mut guard| {
+        guard.mark_headers_received();
+        guard
+    });
     let decode_budget = guard.as_ref().and_then(|g| {
         if event_stream && up_parts.status.is_success() {
             g.decode_budget_params().map(|(rx, secs, tokens, grace)| {
@@ -2335,6 +2340,228 @@ mod trailer_tests {
             gate.reserve_slot("route-chat", crate::prefill_policy::AffinityLane::User);
         assert_eq!(dec_free.assigned, Some(0));
         drop(lease_free);
+    }
+
+    #[tokio::test]
+    #[allow(clippy::expect_used, clippy::panic)]
+    async fn send_model_request_client_drop_releases_slot_lease_and_logs_phase() {
+        let pre_arrived = Arc::new(tokio::sync::Notify::new());
+        let pre_arrived_srv = Arc::clone(&pre_arrived);
+        let sse_sent = Arc::new(tokio::sync::Notify::new());
+        let sse_sent_srv = Arc::clone(&sse_sent);
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_srv = Arc::clone(&mode);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let cur_mode = mode_srv.load(std::sync::atomic::Ordering::SeqCst);
+                let pre_arrived_srv = Arc::clone(&pre_arrived_srv);
+                let sse_sent_srv = Arc::clone(&sse_sent_srv);
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req_head = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                    if req_head.starts_with("GET /props") {
+                        let body =
+                            br#"{"total_slots":2,"default_generation_settings":{"n_ctx":4096}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(body).await;
+                        let _ = sock.flush().await;
+                        return;
+                    }
+                    if cur_mode == 0 {
+                        pre_arrived_srv.notify_one();
+                    } else {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+                            )
+                            .await;
+                        let _ = sock.flush().await;
+                        sse_sent_srv.notify_one();
+                    }
+                    let mut drain = [0u8; 64];
+                    while let Ok(n) = sock.read(&mut drain).await {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let logs: Arc<std::sync::Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let logs_sink = Arc::clone(&logs);
+        let mut cfg =
+            crate::GateConfig::defaults("127.0.0.1:0".parse().unwrap(), format!("http://{addr}"));
+        cfg.lane_slot_affinity = true;
+        cfg.policy.reserve_user_slot = true;
+        cfg.lane_slot_map = crate::prefill_policy::LaneSlotMap::default_map();
+        cfg.user_token = Some("synthetic-user-secret".into());
+        cfg.log_sink = Some(Arc::new(move |val| {
+            logs_sink.lock().unwrap().push(val.clone());
+        }));
+        let gate = Gate::new(cfg);
+        {
+            let mut inner = gate.lock();
+            inner
+                .model_caps
+                .entry("route-chat".to_owned())
+                .or_default()
+                .props_total_slots = Some(2);
+            let listing = inference_admission::parse_listing(
+                br#"{"data":[{"id":"route-chat","aliases":[],"status":{"value":"loaded","args":["--ctx-size","4096"]}}]}"#,
+            )
+            .unwrap();
+            inner.sched.observe(listing);
+        }
+
+        // Case 1: client drops before response headers arrive -> phase = await_headers.
+        let ticket_pre = gate.with(|inner, now| {
+            inner.sched.arrive_meta(
+                now,
+                "route-chat",
+                inference_admission::WaitKind::Request,
+                None,
+                1000,
+                None,
+                inference_admission::ArrivalMeta::default(),
+            )
+        });
+        let inference_admission::Arrival::Admitted(inference_admission::Admission::Request(t1)) =
+            ticket_pre
+        else {
+            panic!("expected admitted request 1");
+        };
+        let guard1 = crate::InflightGuard::new(Arc::clone(&gate), t1)
+            .with_client("drop-pre".to_owned(), crate::ClientSource::Header);
+        let req1 = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "user")
+            .header("x-noevia-class-token", "synthetic-user-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (parts, _) = req1.into_parts();
+        let body = Bytes::from_static(
+            br#"{"model":"route-chat","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        );
+        {
+            let fut = send_model_request(
+                &gate,
+                &parts,
+                "/v1/chat/completions",
+                "route-chat",
+                crate::queue::Lane::User,
+                None,
+                Outgoing::Buffered(body),
+                Some(guard1),
+                None,
+            );
+            tokio::pin!(fut);
+            tokio::select! {
+                _ = &mut fut => panic!("silent upstream unexpectedly answered"),
+                _ = pre_arrived.notified() => {}
+            }
+            assert_eq!(gate.slot_busy_count("route-chat", 0), 1);
+        }
+        assert_eq!(gate.slot_busy_count("route-chat", 0), 0);
+
+        // Case 2: client drops after SSE headers (zero chunks) -> phase = streaming.
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let ticket_sse = gate.with(|inner, now| {
+            inner.sched.arrive_meta(
+                now,
+                "route-chat",
+                inference_admission::WaitKind::Request,
+                None,
+                1000,
+                None,
+                inference_admission::ArrivalMeta::default(),
+            )
+        });
+        let inference_admission::Arrival::Admitted(inference_admission::Admission::Request(t2)) =
+            ticket_sse
+        else {
+            panic!("expected admitted request 2");
+        };
+        let guard2 = crate::InflightGuard::new(Arc::clone(&gate), t2)
+            .with_client("drop-sse".to_owned(), crate::ClientSource::Header);
+        let req2 = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/chat/completions")
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "user")
+            .header("x-noevia-class-token", "synthetic-user-secret")
+            .body(Body::empty())
+            .unwrap();
+        let (parts2, _) = req2.into_parts();
+        let body2 = Bytes::from_static(
+            br#"{"model":"route-chat","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        );
+        let resp = send_model_request(
+            &gate,
+            &parts2,
+            "/v1/chat/completions",
+            "route-chat",
+            crate::queue::Lane::User,
+            None,
+            Outgoing::Buffered(body2),
+            Some(guard2),
+            None,
+        )
+        .await;
+        assert_eq!(resp.status(), 200);
+        sse_sent.notified().await;
+        assert_eq!(gate.slot_busy_count("route-chat", 0), 1);
+        drop(resp);
+        assert_eq!(gate.slot_busy_count("route-chat", 0), 0);
+
+        srv.abort();
+
+        let captured = logs.lock().unwrap();
+        let cg_pre = captured
+            .iter()
+            .find(|e| e["event"] == "gate.client_gone" && e["client"] == "drop-pre")
+            .expect("expected gate.client_gone for pre-header drop");
+        assert_eq!(cg_pre["phase"], "await_headers");
+        assert!(cg_pre["elapsed_ms"].is_u64());
+        assert_eq!(cg_pre["client_source"], "header");
+
+        let done_pre = captured
+            .iter()
+            .find(|e| e["event"] == "gate.done" && e["client"] == "drop-pre")
+            .expect("expected gate.done for pre-header drop");
+        assert_eq!(done_pre["finish"], "client_gone");
+        assert_eq!(done_pre["client_gone"], true);
+        assert_eq!(done_pre["client_source"], "header");
+
+        let cg_sse = captured
+            .iter()
+            .find(|e| e["event"] == "gate.client_gone" && e["client"] == "drop-sse")
+            .expect("expected gate.client_gone for post-SSE drop");
+        assert_eq!(cg_sse["phase"], "streaming");
+        assert!(cg_sse["elapsed_ms"].is_u64());
+        assert_eq!(cg_sse["client_source"], "header");
+
+        let done_sse = captured
+            .iter()
+            .find(|e| e["event"] == "gate.done" && e["client"] == "drop-sse")
+            .expect("expected gate.done for post-SSE drop");
+        assert_eq!(done_sse["finish"], "client_gone");
+        assert_eq!(done_sse["client_gone"], true);
+        assert_eq!(done_sse["client_source"], "header");
     }
 
     type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
