@@ -160,24 +160,82 @@ pub enum OnLoss {
 /// closes Core's socket and stops the call there) whether or not the client is reading (S8
 /// re-review P2-2: a client that stopped reading must not keep the call running), and the client
 /// gets `on_loss` when it reads next.
+/// Bound for draining already-queued frames when the lease is lost after `done` (#2499).
+const DRAIN_MAX_FRAMES: usize = 64;
+const DRAIN_MAX_BYTES: usize = 1024 * 1024;
+
+/// Polls only frames that are already ready in `body` (never awaits I/O) before dropping it.
+fn drain_ready(body: &mut Body) -> std::collections::VecDeque<http_body::Frame<Bytes>> {
+    let mut out = std::collections::VecDeque::new();
+    let mut bytes = 0usize;
+    let waker = std::task::Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    while out.len() < DRAIN_MAX_FRAMES && bytes < DRAIN_MAX_BYTES {
+        match http_body::Body::poll_frame(Pin::new(&mut *body), &mut cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    bytes = bytes.saturating_add(data.len());
+                }
+                out.push_back(frame);
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
 pub fn hold_until_end(res: Response<Body>, lease: Lease, on_loss: OnLoss) -> Response<Body> {
     let (parts, body) = res.into_parts();
+    let completed = match &on_loss {
+        OnLoss::FrameUnless(_, flag) => Some(Arc::clone(flag)),
+        _ => None,
+    };
     let shared = Arc::new(Mutex::new(Shared {
         body: Some(body),
         lost: false,
+        draining: false,
+        drained: std::collections::VecDeque::new(),
         waker: None,
     }));
     let lost = lease.lost().clone();
     let watched = Arc::clone(&shared);
     let watch = tokio::spawn(async move {
         lost.cancelled().await;
-        let (dropped, waker) = {
+        let dropped = {
             let mut s = lock(&watched);
-            s.lost = true;
-            (s.body.take(), s.waker.take())
+            let taken = s.body.take();
+            if taken.is_some()
+                && completed
+                    .as_ref()
+                    .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
+            {
+                s.draining = true;
+            } else {
+                s.lost = true;
+            }
+            taken
         };
-        // Outside the lock: dropping Core's body closes its socket, even without another poll.
-        drop(dropped);
+        // Outside the lock: drain any already-queued frames (e.g. `done` behind a slow client)
+        // when the turn is complete, then drop Core's body immediately to close its socket.
+        let mut drained = std::collections::VecDeque::new();
+        if let Some(mut body) = dropped {
+            if completed
+                .as_ref()
+                .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
+            {
+                drained = drain_ready(&mut body);
+            }
+            drop(body);
+        }
+        let waker = {
+            let mut s = lock(&watched);
+            if !drained.is_empty() {
+                s.drained.extend(drained);
+            }
+            s.draining = false;
+            s.lost = true;
+            s.waker.take()
+        };
         if let Some(waker) = waker {
             waker.wake();
         }
@@ -196,6 +254,8 @@ pub fn hold_until_end(res: Response<Body>, lease: Lease, on_loss: OnLoss) -> Res
 struct Shared {
     body: Option<Body>,
     lost: bool,
+    draining: bool,
+    drained: std::collections::VecDeque<http_body::Frame<Bytes>>,
     waker: Option<std::task::Waker>,
 }
 
@@ -232,9 +292,34 @@ impl http_body::Body for Held {
     ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
         let shared = Arc::clone(&self.shared);
         let mut s = lock(&shared);
+        if s.draining {
+            s.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
         if s.lost || self.lease.as_ref().is_some_and(|l| l.lost().is_cancelled()) {
-            // Node no longer counts this call: it is stopped there; tell the client once.
+            let is_complete = matches!(
+                self.on_loss.as_ref(),
+                Some(OnLoss::FrameUnless(_, completed))
+                    if completed.load(std::sync::atomic::Ordering::Acquire)
+            );
+            // #2499: if the turn already marked complete, yield any already-queued frames
+            // (including `done`) before ending cleanly, still dropping Core's body immediately.
             let dropped = s.body.take();
+            if is_complete {
+                if let Some(mut body) = dropped {
+                    let drained = drain_ready(&mut body);
+                    s.drained.extend(drained);
+                    drop(body);
+                }
+                s.lost = true;
+                if let Some(frame) = s.drained.pop_front() {
+                    return Poll::Ready(Some(Ok(frame)));
+                }
+                drop(s);
+                self.lease = None;
+                self.on_loss.take();
+                return Poll::Ready(None);
+            }
             drop(s);
             drop(dropped);
             self.lease = None;
@@ -466,5 +551,70 @@ mod tests {
             .unwrap();
         let mut body = res.into_body();
         assert!(body.frame().await.is_none(), "a frame followed done");
+    }
+
+    /// #2499: a queued `done` frame behind a slow client is delivered before clean EOF when the
+    /// lease is lost after `completed` is set, while Core's body is still dropped immediately.
+    #[tokio::test]
+    async fn a_queued_done_frame_is_drained_when_lease_is_lost_after_complete() {
+        struct QueuedThenPending {
+            queued: std::collections::VecDeque<Bytes>,
+            dropped: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+        impl Drop for QueuedThenPending {
+            fn drop(&mut self) {
+                if let Some(tx) = self.dropped.take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        impl http_body::Body for QueuedThenPending {
+            type Data = Bytes;
+            type Error = axum::Error;
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+                if let Some(frame) = self.queued.pop_front() {
+                    Poll::Ready(Some(Ok(http_body::Frame::data(frame))))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+
+        let lease = losing_lease().await;
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let queued = std::collections::VecDeque::from([Bytes::from_static(
+            b"data: {\"type\":\"done\"}\n\n",
+        )]);
+        let res = hold_until_end(
+            Response::new(Body::new(QueuedThenPending {
+                queued,
+                dropped: Some(tx),
+            })),
+            lease,
+            OnLoss::FrameUnless("data: lost\n\n", completed),
+        );
+        // Core's body is dropped promptly even before the slow client polls.
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+            .await
+            .expect("Core's body was kept though the lease was lost")
+            .unwrap();
+        let mut body = res.into_body();
+        let frame = body
+            .frame()
+            .await
+            .expect("queued done frame was dropped")
+            .unwrap();
+        assert_eq!(
+            frame.into_data().unwrap(),
+            Bytes::from_static(b"data: {\"type\":\"done\"}\n\n")
+        );
+        assert!(
+            body.frame().await.is_none(),
+            "expected clean EOF after done"
+        );
     }
 }
