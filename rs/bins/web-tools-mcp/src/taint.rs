@@ -2,8 +2,9 @@
 //!
 //! Security properties:
 //! - Strips ASCII control characters (except `\n`, `\t`), Unicode bidi overrides/isolates/marks
-//!   (`U+202A..=U+202E`, `U+2066..=U+2069`, etc.), zero-width/invisible formatting chars, and
-//!   Unicode Tag prompt-smuggling code points (`U+E0000..=U+E007F`).
+//!   (`U+202A..=U+202E`, `U+2066..=U+2069`, etc.), zero-width/invisible formatting chars, Variation
+//!   Selectors (`U+FE00..=U+FE0F`, `U+E0100..=U+E01EF`), and Unicode Tag prompt-smuggling code
+//!   points (`U+E0000..=U+E007F`).
 //! - Neutralizes ANY occurrence of the untrusted-envelope delimiter (`untrusted` / `source` tags)
 //!   across case variations, HTML-entity-encoded forms, percent-encoded forms, malformed closing
 //!   tags (`</untrusted/>`), whitespace/invisible insertion, and Unicode confusables.
@@ -49,7 +50,8 @@ pub struct TaintedReadEnvelope {
 }
 
 /// Returns `true` for ASCII control chars (except `\n` and `\t`), bidi overrides/isolates/marks,
-/// zero-width/invisible formatting chars, BOM, and Unicode Tag chars (`U+E0000..=U+E007F`).
+/// zero-width/invisible formatting chars, BOM, Variation Selectors (`U+FE00..=U+FE0F`,
+/// `U+E0100..=U+E01EF`), and Unicode Tag chars (`U+E0000..=U+E007F`).
 pub fn is_disallowed_invisible(ch: char) -> bool {
     if ch.is_control() && ch != '\n' && ch != '\t' {
         return true;
@@ -65,9 +67,11 @@ pub fn is_disallowed_invisible(ch: char) -> bool {
             | '\u{2060}'..='\u{2064}' // WORD JOINER & invisible operators
             | '\u{2066}'..='\u{2069}' // LRI, RLI, FSI, PDI
             | '\u{206A}'..='\u{206F}' // Deprecated format characters
+            | '\u{FE00}'..='\u{FE0F}' // Variation Selectors
             | '\u{FEFF}' // BOM / ZWNBSP
             | '\u{FFF9}'..='\u{FFFB}' // Interlinear annotation controls
             | '\u{E0000}'..='\u{E007F}' // Unicode Tag characters
+            | '\u{E0100}'..='\u{E01EF}' // Variation Selectors Supplement
     )
 }
 

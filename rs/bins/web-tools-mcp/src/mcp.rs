@@ -68,11 +68,15 @@ impl ConcurrencyLimiter {
     pub fn new(max_reads: usize, max_searches: usize) -> Self {
         let reads = max_reads.clamp(1, HARD_MAX_CONCURRENCY);
         let searches = max_searches.clamp(1, HARD_MAX_CONCURRENCY);
+        // Keep per-token cap strictly below the global cap whenever global > 1 so one token
+        // cannot starve others when multi-token auth is used.
+        let per_token_read_cap = if reads > 1 { reads - 1 } else { 1 };
+        let per_token_search_cap = if searches > 1 { searches - 1 } else { 1 };
         Self {
             global_read: Arc::new(Semaphore::new(reads)),
             global_search: Arc::new(Semaphore::new(searches)),
-            per_token_read_cap: reads,
-            per_token_search_cap: searches,
+            per_token_read_cap,
+            per_token_search_cap,
             per_token_read: Mutex::new(HashMap::new()),
             per_token_search: Mutex::new(HashMap::new()),
         }
@@ -386,10 +390,14 @@ fn validate_accept_mcp(headers: &HeaderMap) -> bool {
             for param in parts {
                 let p = param.trim().to_ascii_lowercase();
                 if let Some(qval) = p.strip_prefix("q=") {
-                    if let Ok(q) = qval.trim().parse::<f64>() {
-                        if q <= 0.0 {
-                            q_zero = true;
-                        }
+                    let qt = qval.trim();
+                    let strict_syntax = !qt.is_empty()
+                        && qt.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                        && qt.bytes().filter(|&b| b == b'.').count() <= 1;
+                    let valid = strict_syntax
+                        && qt.parse::<f64>().ok().is_some_and(|q| q > 0.0 && q <= 1.0);
+                    if !valid {
+                        q_zero = true;
                     }
                 }
             }

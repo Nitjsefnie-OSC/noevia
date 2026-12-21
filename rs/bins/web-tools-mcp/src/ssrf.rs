@@ -10,7 +10,9 @@
 //!   WHATWG normalization to close parser-differential gaps).
 //! - Core URL & IP checks via `ssrf_policy::check_url` and `egress::is_private_ip` (loopback,
 //!   RFC1918, link-local, CGNAT, metadata, multicast, reserved, documentation, benchmarking,
-//!   IPv6 loopback/unspecified/ULA/link-local/6to4/Teredo/IPv4-mapped private/zones).
+//!   IPv6 loopback/unspecified/ULA/link-local/6to4/Teredo/zones), plus unconditional rejection of
+//!   ALL IPv4-mapped IPv6 addresses (`::ffff:0:0/96`, including mapped public IPv4) to prevent
+//!   dual-stack parser differentials.
 //! - Blocked metadata & local hostnames (`metadata.google.internal`, `metadata.goog`, // host-hygiene: allow local-hostname -- doc example of blocked cloud metadata hostname
 //!   `metadata`, `instance-data`, `localhost`, `*.localhost`, `*.local`, `*.lan`, `*.home`,
 //!   `*.internal`, `*.home.arpa`, `*.ts.net`, `wpad`, `isatap`).
@@ -208,6 +210,10 @@ fn is_non_canonical_numeric_host(host: &str) -> bool {
     !egress::is_ipv4(&lower)
 }
 
+fn is_ipv4_mapped_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    matches!(ip.segments(), [0, 0, 0, 0, 0, 0xffff, _, _])
+}
+
 fn is_blocked_hostname(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
     if BLOCKED_EXACT_HOSTS.contains(&lower.as_str()) {
@@ -312,7 +318,7 @@ pub fn validate_url_syntax(
             }
         }
         Some(Host::Ipv6(ip)) => {
-            if is_private_ip(&ip.to_string()) {
+            if is_ipv4_mapped_ipv6(ip) || is_private_ip(&ip.to_string()) {
                 return Err(SsrfError::PrivateAddress);
             }
         }
@@ -342,7 +348,9 @@ pub async fn resolve_and_pin(
                 .host
                 .parse()
                 .map_err(|_| SsrfError::PrivateAddress)?;
-            if is_private_ip(&ip.to_string()) {
+            if matches!(ip, IpAddr::V6(v6) if is_ipv4_mapped_ipv6(v6))
+                || is_private_ip(&ip.to_string())
+            {
                 return Err(SsrfError::PrivateAddress);
             }
             ip
@@ -351,6 +359,12 @@ pub async fn resolve_and_pin(
             let addrs = resolver.resolve(&validated.host, validated.port).await;
             if addrs.is_empty() {
                 return Err(SsrfError::DnsEmptyOrFailed);
+            }
+            if addrs
+                .iter()
+                .any(|ip| matches!(ip, IpAddr::V6(v6) if is_ipv4_mapped_ipv6(*v6)))
+            {
+                return Err(SsrfError::DnsContainsPrivateAddress);
             }
             let as_strings: Vec<String> = addrs.iter().map(ToString::to_string).collect();
             let refs: Vec<&str> = as_strings.iter().map(String::as_str).collect();

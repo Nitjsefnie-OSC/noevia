@@ -94,6 +94,8 @@ pub enum RejectReason {
     TokenInvalidChar,
     TokenFileUnreadable,
     TokenFileTooLarge,
+    TokenFileNotRegular,
+    TokenFileInsecurePermissions,
     InvalidUrl,
     InvalidSocketAddr,
     InvalidHost,
@@ -117,6 +119,8 @@ impl RejectReason {
             Self::TokenInvalidChar => "token_invalid_char",
             Self::TokenFileUnreadable => "token_file_unreadable",
             Self::TokenFileTooLarge => "token_file_too_large",
+            Self::TokenFileNotRegular => "token_file_not_regular",
+            Self::TokenFileInsecurePermissions => "token_file_insecure_permissions",
             Self::InvalidUrl => "invalid_url",
             Self::InvalidSocketAddr => "invalid_socket_addr",
             Self::InvalidHost => "invalid_host",
@@ -349,7 +353,10 @@ pub fn normalize_allowed_host(raw: &str) -> Option<String> {
             return None;
         }
         if let Some(port_s) = after.strip_prefix(':') {
-            if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+            if port_s.is_empty()
+                || port_s.starts_with('0')
+                || !port_s.bytes().all(|b| b.is_ascii_digit())
+            {
                 return None;
             }
             let p = port_s.parse::<u16>().ok()?;
@@ -377,6 +384,7 @@ pub fn normalize_allowed_host(raw: &str) -> Option<String> {
     if let Some(port_s) = parts.next() {
         if parts.next().is_some()
             || port_s.is_empty()
+            || port_s.starts_with('0')
             || !port_s.bytes().all(|b| b.is_ascii_digit())
         {
             return None;
@@ -518,10 +526,26 @@ fn map_token_err(flag: &str, err: TokenError) -> ConfigError {
     ConfigError::new(flag, reason, len)
 }
 
-/// Reads a token file with a hard upper bound (`MAX_TOKEN_LEN + 16` bytes) so pointing
-/// `WEB_TOOLS_MCP_TOKEN_FILE` at a large file or device cannot exhaust memory.
+/// Reads a token file with a hard upper bound (`MAX_TOKEN_LEN + 16` bytes) after verifying it is
+/// a regular file (refusing symlinks, FIFOs, sockets, devices, directories, and group/other-
+/// writable modes on Unix) so `WEB_TOOLS_MCP_TOKEN_FILE` cannot hang, follow symlinks, read a
+/// world/group-writable token, or exhaust memory.
 fn read_token_file_bounded(path: &Path) -> Result<Vec<u8>, ConfigError> {
     let path_len = path.as_os_str().as_encoded_bytes().len();
+    let pre_meta = std::fs::symlink_metadata(path).map_err(|_| {
+        ConfigError::new(
+            "WEB_TOOLS_MCP_TOKEN_FILE",
+            RejectReason::TokenFileUnreadable,
+            path_len,
+        )
+    })?;
+    if pre_meta.file_type().is_symlink() || !pre_meta.is_file() {
+        return Err(ConfigError::new(
+            "WEB_TOOLS_MCP_TOKEN_FILE",
+            RejectReason::TokenFileNotRegular,
+            path_len,
+        ));
+    }
     let file = std::fs::File::open(path).map_err(|_| {
         ConfigError::new(
             "WEB_TOOLS_MCP_TOKEN_FILE",
@@ -529,6 +553,39 @@ fn read_token_file_bounded(path: &Path) -> Result<Vec<u8>, ConfigError> {
             path_len,
         )
     })?;
+    let meta = file.metadata().map_err(|_| {
+        ConfigError::new(
+            "WEB_TOOLS_MCP_TOKEN_FILE",
+            RejectReason::TokenFileUnreadable,
+            path_len,
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(ConfigError::new(
+            "WEB_TOOLS_MCP_TOKEN_FILE",
+            RejectReason::TokenFileNotRegular,
+            path_len,
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if pre_meta.dev() != meta.dev() || pre_meta.ino() != meta.ino() {
+            return Err(ConfigError::new(
+                "WEB_TOOLS_MCP_TOKEN_FILE",
+                RejectReason::TokenFileNotRegular,
+                path_len,
+            ));
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(ConfigError::new(
+                "WEB_TOOLS_MCP_TOKEN_FILE",
+                RejectReason::TokenFileInsecurePermissions,
+                path_len,
+            ));
+        }
+    }
     let max_read = (MAX_TOKEN_LEN + 16) as u64;
     let mut bytes = Vec::with_capacity(MAX_TOKEN_LEN + 16);
     file.take(max_read).read_to_end(&mut bytes).map_err(|_| {

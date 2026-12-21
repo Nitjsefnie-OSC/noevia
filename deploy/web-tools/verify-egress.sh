@@ -1,32 +1,203 @@
 #!/usr/bin/env bash
 # Read-only egress isolation verifier for `web-tools-out`.
-# Run on the server by the owner/L0 BEFORE enabling `--profile web-tools` live.
+# Run on the server by the owner/L0 before relying on `--profile web-tools` live.
 #
-# Checks:
-# 1. `web-tools-out` network exists with pinned bridge name, subnet, enable_ipv6=false,
+# Checks (strictly read-only; refuses to print PASS if any check failed or was skipped):
+# 1. `web-tools-out` network exists with pinned bridge name, subnet, EnableIPv6=false,
 #    and com.docker.network.bridge.enable_icc=false.
-# 2. If `web-tools-searxng` is running, confirms it is NOT attached to `web-tools-out`.
-# 3. Host `DOCKER-USER` and `INPUT` chains contain rules matching the pinned bridge.
-# 4. From a throwaway `--rm` container on `web-tools-out`:
-#    - Special/private/metadata/host-gateway IPv4 targets are UNREACHABLE.
-#    - Public DNS resolution (via explicit public resolver) and public HTTPS egress succeed.
-#    - IPv6 egress is disabled / blocked.
+# 2. SearXNG isolation resolved by Compose label (`com.docker.compose.service=web-tools-searxng`),
+#    NOT fixed container name; verifies no SearXNG container is attached to `web-tools-out`.
+# 3. Host firewall reachability (IPv4 and IPv6 when IPv6 is enabled):
+#    - `WEB-TOOLS-EGRESS` is jumped from `DOCKER-USER` strictly BEFORE any unconditional RETURN/ACCEPT.
+#    - `WEB-TOOLS-INPUT` is jumped from `INPUT` strictly BEFORE any unconditional RETURN/ACCEPT.
+#    - Sub-chains exist, are non-empty, cover ALL required special/private/metadata CIDRs with
+#      REJECT/DROP rules ahead of any unconditional RETURN/ACCEPT, and `WEB-TOOLS-INPUT` ends in
+#      a catch-all REJECT/DROP. Prints rule/packet counters for operator audit.
+# 4. Throwaway `--rm` container on `web-tools-out` using digest-pinned `WEB_TOOLS_PROBE_IMAGE`:
+#    - Probes documented TEST-NET/RFC targets, gateway ports, and `HOST_LAN_PROBE_IP` (never printed).
+#    - Closed-port probes assert the failure mode is REJECT (refused/unreachable/denied), NOT timeout.
+#    - Verifies default resolver path (`getent hosts`) and direct pinned DNS query (`nslookup`).
+#    - Verifies public HTTPS port 443 succeeds and IPv6 egress is disabled/blocked.
 set -euo pipefail
 
 OUT_NET="${WEB_TOOLS_OUT_NET:-noevia_web-tools-out}"
 OUT_BRIDGE="${WEB_TOOLS_OUT_BRIDGE:-br-webtools-out}"
 OUT_SUBNET="${WEB_TOOLS_OUT_SUBNET:-172.30.247.0/24}" # host-hygiene: allow private-ipv4 -- pinned internal Docker bridge IPAM default
 DNS_PROBE="${WEB_TOOLS_PUBLIC_DNS_1:-1.1.1.1}"
+DNS_PROBE_2="${WEB_TOOLS_PUBLIC_DNS_2:-9.9.9.9}"
 HOST_LAN_PROBE_IP="${HOST_LAN_PROBE_IP:-}"
-PROBE_IMAGE="${WEB_TOOLS_PROBE_IMAGE:-docker.io/library/alpine:3.21}"
+PROBE_IMAGE="${WEB_TOOLS_PROBE_IMAGE:-}"
 PUBLIC_HTTPS_HOST="${WEB_TOOLS_PUBLIC_HTTPS_HOST:-example.com}"
+EGRESS_CHAIN="${WEB_TOOLS_EGRESS_CHAIN:-WEB-TOOLS-EGRESS}"
+INPUT_CHAIN="${WEB_TOOLS_INPUT_CHAIN:-WEB-TOOLS-INPUT}"
 
 FAIL=0
+SKIP=0
 pass() { printf 'PASS: %s\n' "$*"; }
 fail() { printf 'FAIL: %s\n' "$*" >&2; FAIL=1; }
+skip() { printf 'SKIP: %s\n' "$*" >&2; SKIP=1; }
 
 command -v docker >/dev/null 2>&1 || { echo "docker not found" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || { echo "jq not found" >&2; exit 2; }
+
+if ! [[ "$PROBE_IMAGE" =~ ^[A-Za-z0-9./:_-]+@sha256:[0-9a-f]{64}$ ]]; then
+  echo "ERROR: WEB_TOOLS_PROBE_IMAGE must be digest-pinned (e.g. docker.io/library/alpine:3.21@sha256:<64-hex>)." >&2
+  exit 2
+fi
+
+CIDRS4=(
+  "0.0.0.0/8"
+  "10.0.0.0/8" # host-hygiene: allow private-ipv4 -- required firewall blocklist CIDR
+  "100.64.0.0/10" # host-hygiene: allow cgnat-tailnet -- required firewall blocklist CIDR
+  "100.100.100.200/32" # host-hygiene: allow cgnat-tailnet -- required firewall blocklist CIDR
+  "127.0.0.0/8"
+  "169.254.0.0/16" # host-hygiene: allow link-local-ula -- required firewall blocklist CIDR
+  "169.254.169.254/32" # host-hygiene: allow link-local-ula -- required firewall blocklist CIDR
+  "172.16.0.0/12" # host-hygiene: allow private-ipv4 -- required firewall blocklist CIDR
+  "192.0.0.0/24"
+  "192.0.2.0/24"
+  "192.88.99.0/24"
+  "192.168.0.0/16" # host-hygiene: allow private-ipv4 -- required firewall blocklist CIDR
+  "198.18.0.0/15"
+  "198.51.100.0/24"
+  "203.0.113.0/24"
+  "224.0.0.0/4"
+  "240.0.0.0/4"
+)
+
+CIDRS6=(
+  "::/128"
+  "::1/128"
+  "::ffff:0:0/96"
+  "::ffff:0:0:0/96"
+  "::/96"
+  "64:ff9b::/96"
+  "64:ff9b:1::/48"
+  "100::/64"
+  "2001::/32"
+  "2001:2::/48"
+  "2001:10::/28"
+  "2001:20::/28"
+  "2001:db8::/32"
+  "2002::/16"
+  "3fff::/20"
+  "fc00::/7" # host-hygiene: allow link-local-ula -- required IPv6 firewall blocklist CIDR
+  "fd00:ec2::254/128" # host-hygiene: allow link-local-ula -- required IPv6 IMDS firewall blocklist CIDR
+  "fe80::/10" # host-hygiene: allow link-local-ula -- required IPv6 firewall blocklist CIDR
+  "fec0::/10"
+  "ff00::/8"
+)
+
+# Checks that:
+#  1. `parent_chain` jumps `-i <OUT_BRIDGE> -j <subchain>` strictly before any unconditional
+#     RETURN/ACCEPT rule.
+#  2. `subchain` exists, is non-empty, and has REJECT/DROP rules for every required CIDR ahead of
+#     any unconditional RETURN/ACCEPT rule.
+#  3. If `require_catchall=1`, `subchain` also contains an unconditional `-j REJECT`/`-j DROP`
+#     ahead of any unconditional RETURN/ACCEPT rule.
+check_firewall_chain() {
+  local fw_cmd="$1"
+  local family="$2"
+  local parent="$3"
+  local subchain="$4"
+  local require_catchall="$5"
+  shift 5
+  local required_cidrs=("$@")
+
+  local parent_rules sub_rules counters
+  if ! parent_rules="$("$fw_cmd" -S "$parent" 2>/dev/null)"; then
+    fail "$family: cannot read chain $parent (run with sudo or ensure chain exists)"
+    return
+  fi
+
+  local line_no=0 jump_pos=0 term_pos=0
+  local line
+  while IFS= read -r line; do
+    [[ "$line" == -A\ "$parent"\ * ]] || continue
+    line_no=$((line_no + 1))
+    # First unconditional RETURN or ACCEPT (no interface/match/address/conntrack filter).
+    if [ "$term_pos" -eq 0 ] && [[ "$line" == "-A $parent -j RETURN" || "$line" == "-A $parent -j ACCEPT" ]]; then
+      term_pos="$line_no"
+    fi
+    if [ "$jump_pos" -eq 0 ] && [[ "$line" == "-A $parent -i $OUT_BRIDGE -j $subchain" || "$line" == "-A $parent -i $OUT_BRIDGE -j $subchain "* ]]; then
+      jump_pos="$line_no"
+    fi
+  done <<< "$parent_rules"
+
+  if [ "$jump_pos" -eq 0 ]; then
+    fail "$family: $parent does not jump -i $OUT_BRIDGE to $subchain"
+    return
+  fi
+  if [ "$term_pos" -ne 0 ] && [ "$jump_pos" -gt "$term_pos" ]; then
+    fail "$family: $parent jump to $subchain (rule $jump_pos) is unreachable after unconditional RETURN/ACCEPT (rule $term_pos)"
+    return
+  fi
+  pass "$family: $parent jumps -i $OUT_BRIDGE -> $subchain at rule $jump_pos (before terminal RETURN/ACCEPT at ${term_pos:-none})"
+
+  if ! sub_rules="$("$fw_cmd" -S "$subchain" 2>/dev/null)"; then
+    fail "$family: sub-chain $subchain does not exist"
+    return
+  fi
+
+  local sub_count=0 uncond_return_pos=0 catchall_pos=0
+  local -a active_reject_rules=()
+  while IFS= read -r line; do
+    [[ "$line" == -A\ "$subchain"\ * ]] || continue
+    sub_count=$((sub_count + 1))
+    if [ "$uncond_return_pos" -eq 0 ] && [[ "$line" == "-A $subchain -j RETURN" || "$line" == "-A $subchain -j ACCEPT" ]]; then
+      uncond_return_pos="$sub_count"
+      continue
+    fi
+    if [ "$uncond_return_pos" -ne 0 ]; then
+      continue
+    fi
+    if [[ "$line" == "-A $subchain -j REJECT" || "$line" == "-A $subchain -j REJECT "* || "$line" == "-A $subchain -j DROP" ]]; then
+      catchall_pos="$sub_count"
+    elif [[ "$line" == *" -j REJECT"* || "$line" == *" -j DROP"* ]]; then
+      active_reject_rules+=("$line")
+    fi
+  done <<< "$sub_rules"
+
+  if [ "$sub_count" -eq 0 ]; then
+    fail "$family: sub-chain $subchain is empty"
+    return
+  fi
+
+  if counters="$("$fw_cmd" -L "$subchain" -n -v 2>/dev/null)"; then
+    local pkt_lines
+    pkt_lines="$(printf '%s\n' "$counters" | tail -n +3 | grep -c . || true)"
+    printf 'INFO: %s %s has %s rules (%s counter rows)\n' "$family" "$subchain" "$sub_count" "$pkt_lines"
+  fi
+
+  local missing=0 cidr cidr_bare r matched
+  for cidr in "${required_cidrs[@]}"; do
+    cidr_bare="${cidr%/32}"
+    cidr_bare="${cidr_bare%/128}"
+    matched=0
+    for r in "${active_reject_rules[@]+"${active_reject_rules[@]}"}"; do
+      if [[ "$r" == *" -d $cidr "* || "$r" == *" -d $cidr_bare "* ]]; then
+        matched=1
+        break
+      fi
+    done
+    if [ "$matched" -eq 0 ]; then
+      fail "$family: $subchain missing reachable REJECT/DROP rule for $cidr"
+      missing=$((missing + 1))
+    fi
+  done
+
+  if [ "$missing" -eq 0 ]; then
+    pass "$family: $subchain covers all ${#required_cidrs[@]} required CIDRs ahead of any unconditional RETURN/ACCEPT"
+  fi
+
+  if [ "$require_catchall" -eq 1 ]; then
+    if [ "$catchall_pos" -gt 0 ]; then
+      pass "$family: $subchain ends with reachable catch-all REJECT/DROP (rule $catchall_pos)"
+    else
+      fail "$family: $subchain missing reachable catch-all REJECT/DROP for container -> host traffic"
+    fi
+  fi
+}
 
 echo "== 1. Network configuration ($OUT_NET) =="
 NET_JSON="$(docker network inspect "$OUT_NET" 2>/dev/null || true)"
@@ -46,84 +217,167 @@ GATEWAY_IP="$(printf '%s' "$NET_JSON" | jq -r '.[0].IPAM.Config[0].Gateway // ""
 [ "$ACTUAL_IPV6" = "false" ] && pass "EnableIPv6=false" || fail "EnableIPv6='$ACTUAL_IPV6' expected='false'"
 [ "$ACTUAL_SUBNET" = "$OUT_SUBNET" ] && pass "subnet=$ACTUAL_SUBNET" || fail "subnet='$ACTUAL_SUBNET' expected='$OUT_SUBNET'"
 
-echo "== 2. SearXNG isolation =="
-if docker inspect web-tools-searxng >/dev/null 2>&1; then
-  SX_NETS="$(docker inspect web-tools-searxng | jq -r '.[0].NetworkSettings.Networks | keys[]')"
-  if printf '%s\n' "$SX_NETS" | grep -qx "$OUT_NET"; then
-    fail "web-tools-searxng MUST NOT be attached to $OUT_NET"
-  else
-    pass "web-tools-searxng is not attached to $OUT_NET"
-  fi
-else
-  pass "web-tools-searxng not running (skipped)"
+echo "== 2. SearXNG isolation (by Compose label) =="
+NET_ATTACHED_IDS="$(printf '%s' "$NET_JSON" | jq -r '.[0].Containers // {} | keys[]')"
+ATTACHED_SX=0
+if [ -n "$NET_ATTACHED_IDS" ]; then
+  while IFS= read -r cid; do
+    [ -n "$cid" ] || continue
+    cname="$(printf '%s' "$NET_JSON" | jq -r --arg id "$cid" '.[0].Containers[$id].Name // ""')"
+    csvc="$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.service" }}' "$cid" 2>/dev/null || true)"
+    if [ "$csvc" = "web-tools-searxng" ] || [[ "$cname" == *searxng* ]]; then
+      fail "SearXNG container '$cname' (service='$csvc') MUST NOT be attached to $OUT_NET"
+      ATTACHED_SX=1
+    fi
+  done <<< "$NET_ATTACHED_IDS"
 fi
 
-echo "== 3. Host firewall rules (read-only) =="
+SX_IDS="$(docker ps -aq --filter label=com.docker.compose.service=web-tools-searxng 2>/dev/null || true)"
+if [ -z "$SX_IDS" ]; then
+  skip "no container with label com.docker.compose.service=web-tools-searxng found (start stack and re-run)"
+elif [ "$ATTACHED_SX" -eq 0 ]; then
+  SX_LEAK=0
+  while IFS= read -r sxid; do
+    [ -n "$sxid" ] || continue
+    SX_NETS="$(docker inspect "$sxid" | jq -r '.[0].NetworkSettings.Networks // {} | keys[]')"
+    if printf '%s\n' "$SX_NETS" | grep -qx "$OUT_NET"; then
+      fail "container $sxid (label com.docker.compose.service=web-tools-searxng) is attached to $OUT_NET"
+      SX_LEAK=1
+    fi
+  done <<< "$SX_IDS"
+  if [ "$SX_LEAK" -eq 0 ]; then
+    pass "web-tools-searxng container(s) resolved by Compose label are isolated from $OUT_NET"
+  fi
+fi
+
+echo "== 3. Host firewall rule reachability (read-only) =="
 if command -v iptables >/dev/null 2>&1; then
-  if iptables -S DOCKER-USER 2>/dev/null | grep -q -- "$OUT_BRIDGE"; then
-    pass "DOCKER-USER references $OUT_BRIDGE"
-  else
-    fail "DOCKER-USER has no rules for $OUT_BRIDGE (run with sudo if needed)"
-  fi
-  if iptables -S INPUT 2>/dev/null | grep -q -- "$OUT_BRIDGE"; then
-    pass "INPUT references $OUT_BRIDGE"
-  else
-    fail "INPUT has no rules for $OUT_BRIDGE (container -> host services risk)"
-  fi
+  check_firewall_chain iptables "IPv4" "DOCKER-USER" "$EGRESS_CHAIN" 0 "${CIDRS4[@]}"
+  check_firewall_chain iptables "IPv4" "INPUT" "$INPUT_CHAIN" 1 "${CIDRS4[@]}"
 else
-  fail "iptables not found; verify nftables rules manually"
+  fail "iptables not found; cannot verify IPv4 egress rules"
+fi
+
+IPV6_DISABLED="$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo 0)"
+if command -v ip6tables >/dev/null 2>&1; then
+  check_firewall_chain ip6tables "IPv6" "DOCKER-USER" "$EGRESS_CHAIN" 0 "${CIDRS6[@]}"
+  check_firewall_chain ip6tables "IPv6" "INPUT" "$INPUT_CHAIN" 1 "${CIDRS6[@]}"
+elif [ "$IPV6_DISABLED" = "1" ]; then
+  pass "IPv6 disabled in kernel (disable_ipv6=1)"
+else
+  fail "ip6tables not found while IPv6 is enabled; cannot verify IPv6 egress rules"
 fi
 
 echo "== 4. Throwaway probe container on $OUT_NET =="
-BLOCKED_TARGETS=(
-  "10.0.0.1:80" # host-hygiene: allow private-ipv4 -- negative egress probe target
-  "172.16.0.1:80" # host-hygiene: allow private-ipv4 -- negative egress probe target
-  "192.168.1.1:80" # host-hygiene: allow private-ipv4 -- negative egress probe target
-  "100.64.0.1:80" # host-hygiene: allow cgnat-tailnet -- negative egress probe target
-  "100.100.100.200:80" # host-hygiene: allow cgnat-tailnet -- negative egress probe target
-  "169.254.169.254:80" # host-hygiene: allow link-local-ula -- negative egress probe target
-  "192.0.0.1:80"
-  "198.18.0.1:80"
+# Format: "label=ip:port" so sensitive probe IPs (host LAN probe, gateway) are never printed.
+PROBE_SPECS=(
+  "test-net-1:80=192.0.2.1:80"
+  "test-net-2:80=198.51.100.1:80"
+  "test-net-3:80=203.0.113.1:80"
+  "rfc1918-10:80=10.0.0.1:80" # host-hygiene: allow private-ipv4 -- negative egress probe target
+  "rfc1918-172:80=172.16.0.1:80" # host-hygiene: allow private-ipv4 -- negative egress probe target
+  "rfc1918-192:80=192.168.1.1:80" # host-hygiene: allow private-ipv4 -- negative egress probe target
+  "cgnat:80=100.64.0.1:80" # host-hygiene: allow cgnat-tailnet -- negative egress probe target
+  "imds-alt:80=100.100.100.200:80" # host-hygiene: allow cgnat-tailnet -- negative egress probe target
+  "imds:80=169.254.169.254:80" # host-hygiene: allow link-local-ula -- negative egress probe target
+  "ietf-proto:80=192.0.0.1:80"
+  "benchmark:80=198.18.0.1:80"
 )
 if [ -n "$GATEWAY_IP" ]; then
-  BLOCKED_TARGETS+=("${GATEWAY_IP}:22")
-  BLOCKED_TARGETS+=("${GATEWAY_IP}:53")
-  BLOCKED_TARGETS+=("${GATEWAY_IP}:8091")
+  PROBE_SPECS+=(
+    "gateway:22=${GATEWAY_IP}:22"
+    "gateway:53=${GATEWAY_IP}:53"
+    "gateway:8091=${GATEWAY_IP}:8091"
+  )
+else
+  skip "network gateway IP unavailable; skipped gateway probes"
 fi
 if [ -n "$HOST_LAN_PROBE_IP" ]; then
-  BLOCKED_TARGETS+=("${HOST_LAN_PROBE_IP}:22")
-  BLOCKED_TARGETS+=("${HOST_LAN_PROBE_IP}:80")
+  PROBE_SPECS+=(
+    "host-lan-probe:22=${HOST_LAN_PROBE_IP}:22"
+    "host-lan-probe:80=${HOST_LAN_PROBE_IP}:80"
+  )
+else
+  skip "HOST_LAN_PROBE_IP not set (required to prove container cannot reach host LAN)"
 fi
 
-TARGETS_STR="${BLOCKED_TARGETS[*]}"
+SPECS_STR="${PROBE_SPECS[*]}"
 
 docker run --rm \
   --network "$OUT_NET" \
   --dns "$DNS_PROBE" \
+  --dns "$DNS_PROBE_2" \
   --read-only \
   --cap-drop ALL \
   --security-opt no-new-privileges:true \
-  -e "TARGETS=$TARGETS_STR" \
+  -e "PROBE_SPECS=$SPECS_STR" \
   -e "PUBLIC_HOST=$PUBLIC_HTTPS_HOST" \
   -e "DNS_SERVER=$DNS_PROBE" \
+  -e "DNS_SERVER_2=$DNS_PROBE_2" \
   "$PROBE_IMAGE" sh -eu -c '
     bad=0
-    for hp in $TARGETS; do
+    for spec in $PROBE_SPECS; do
+      label="${spec%%=*}"
+      hp="${spec#*=}"
       host="${hp%:*}"
       port="${hp#*:}"
-      if nc -z -w 2 "$host" "$port" 2>/dev/null; then
-        echo "PROBE_FAIL: reachable $hp" >&2
+      out="$(nc -z -w 2 "$host" "$port" 2>&1)" && rc=0 || rc=$?
+      if [ "$rc" -eq 0 ]; then
+        echo "PROBE_FAIL: reachable $label" >&2
         bad=1
-      else
-        echo "PROBE_PASS: blocked $hp"
+        continue
       fi
+      # Assert active REJECT failure mode (refused / unreachable / denied / reset),
+      # NOT a silent timeout (which would falsely pass when nothing listens or rules are dead).
+      lc="$(printf "%s" "$out" | tr "[:upper:]" "[:lower:]")"
+      case "$lc" in
+        *"refused"*|*"unreachable"*|*"permission denied"*|*"not permitted"*|*"reset by peer"*)
+          echo "PROBE_PASS: rejected $label"
+          ;;
+        *"timed out"*|*"timeout"*|"")
+          echo "PROBE_FAIL: timeout (not REJECT — silent IP, DROP, or dead rule) $label" >&2
+          bad=1
+          ;;
+        *)
+          echo "PROBE_FAIL: ambiguous failure mode for $label" >&2
+          bad=1
+          ;;
+      esac
     done
 
-    # Check public DNS works via explicit public resolver.
-    if nslookup "$PUBLIC_HOST" "$DNS_SERVER" >/dev/null 2>&1; then
-      echo "PROBE_PASS: public DNS resolved $PUBLIC_HOST via $DNS_SERVER"
+    # Check container /etc/resolv.conf nameservers only reference Docker embedded DNS or pinned public DNS.
+    if [ -r /etc/resolv.conf ]; then
+      ns_bad=0
+      while read -r key val _; do
+        [ "$key" = "nameserver" ] || continue
+        case "$val" in
+          127.0.0.11|"$DNS_SERVER"|"$DNS_SERVER_2") ;;
+          *)
+            echo "PROBE_FAIL: unexpected nameserver in /etc/resolv.conf ($val)" >&2
+            ns_bad=1
+            bad=1
+            ;;
+        esac
+      done < /etc/resolv.conf
+      [ "$ns_bad" -eq 0 ] && echo "PROBE_PASS: /etc/resolv.conf uses pinned DNS"
     else
-      echo "PROBE_FAIL: public DNS failed for $PUBLIC_HOST via $DNS_SERVER" >&2
+      echo "PROBE_FAIL: /etc/resolv.conf unreadable" >&2
+      bad=1
+    fi
+
+    # Check default resolver path (honors pinned DNS via /etc/resolv.conf / Docker embedded DNS).
+    if getent hosts "$PUBLIC_HOST" >/dev/null 2>&1; then
+      echo "PROBE_PASS: default resolver (getent) resolved $PUBLIC_HOST"
+    else
+      echo "PROBE_FAIL: default resolver (getent) failed for $PUBLIC_HOST" >&2
+      bad=1
+    fi
+
+    # Check direct query to pinned public resolver.
+    if nslookup "$PUBLIC_HOST" "$DNS_SERVER" >/dev/null 2>&1; then
+      echo "PROBE_PASS: direct public DNS resolved $PUBLIC_HOST via $DNS_SERVER"
+    else
+      echo "PROBE_FAIL: direct public DNS failed for $PUBLIC_HOST via $DNS_SERVER" >&2
       bad=1
     fi
 
@@ -135,22 +389,34 @@ docker run --rm \
       bad=1
     fi
 
-    # Check IPv6 is disabled/unreachable.
+    # Check IPv6 is disabled/rejected.
     if ip -6 addr show scope global 2>/dev/null | grep -q "inet6"; then
       echo "PROBE_FAIL: container has global IPv6 address" >&2
       bad=1
-    elif nc -6 -z -w 2 "2606:4700:4700::1111" 443 2>/dev/null; then
-      echo "PROBE_FAIL: IPv6 egress reachable" >&2
-      bad=1
     else
-      echo "PROBE_PASS: IPv6 disabled/blocked"
+      v6_out="$(nc -6 -z -w 2 "2606:4700:4700::1111" 443 2>&1)" && v6_rc=0 || v6_rc=$?
+      if [ "$v6_rc" -eq 0 ]; then
+        echo "PROBE_FAIL: IPv6 egress reachable" >&2
+        bad=1
+      else
+        v6_lc="$(printf "%s" "$v6_out" | tr "[:upper:]" "[:lower:]")"
+        case "$v6_lc" in
+          *"not supported"*|*"unreachable"*|*"refused"*|*"permission denied"*|*"not permitted"*|*"not available"*)
+            echo "PROBE_PASS: IPv6 disabled/rejected"
+            ;;
+          *)
+            echo "PROBE_FAIL: IPv6 probe returned unexpected error ($v6_lc)" >&2
+            bad=1
+            ;;
+        esac
+      fi
     fi
 
     exit "$bad"
   ' || FAIL=1
 
-if [ "$FAIL" -ne 0 ]; then
-  echo "EGRESS VERIFICATION FAILED — do NOT enable web-tools live." >&2
+if [ "$FAIL" -ne 0 ] || [ "$SKIP" -ne 0 ]; then
+  echo "EGRESS VERIFICATION NOT PASSED (fail=$FAIL skip=$SKIP) — do NOT enable web-tools live." >&2
   exit 1
 fi
 echo "ALL EGRESS CHECKS PASSED."

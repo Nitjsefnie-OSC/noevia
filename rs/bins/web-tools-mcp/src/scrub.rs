@@ -5,8 +5,9 @@
 //! search queries or URL fetches.
 //!
 //! URL policy (M6 + L4):
-//! - Checks raw, single percent-decoded, and double percent-decoded URL representations so
-//!   encoded secrets (e.g. `sk%2Dproj%2D...` or `sk%252Dproj%252D...`) cannot bypass detection.
+//! - Checks raw, single percent-decoded, double percent-decoded, and form-decoded (`+` -> space)
+//!   URL representations so encoded secrets (e.g. `sk%2Dproj%2D...`, `sk%252Dproj%252D...`, or
+//!   `Bearer+<token>`) cannot bypass detection.
 //! - Standalone 40+ hex strings in URL **path** segments (such as Git commit SHAs like
 //!   `/commit/<40-hex>`) are permitted, while recognized secret shapes anywhere in the URL
 //!   and standalone 40+ hex strings in query/fragment segments remain blocked.
@@ -166,15 +167,24 @@ fn matches_query_or_fragment_hex(url_str: &str) -> bool {
     false
 }
 
-/// Returns `true` if `raw_url` (or its single/double percent-decoded form) contains any
-/// recognized secret shape, `own_token`, or a 40+ hex value inside query/fragment segments.
+/// Returns `true` if `raw_url` (or its single/double percent-decoded or `+`-as-space form-decoded
+/// representation) contains any recognized secret shape, `own_token`, or a 40+ hex value inside
+/// query/fragment segments.
 ///
 /// Standalone 40-hex commit SHAs in URL path segments (e.g. `/commit/<sha>`) are allowed (L4).
 pub fn url_contains_secret(raw_url: &str, own_token: &str) -> bool {
     let decoded_once = percent_decode_once(raw_url);
     let decoded_twice = percent_decode_once(&decoded_once);
+    let form_once = decoded_once.replace('+', " ");
+    let form_twice = decoded_twice.replace('+', " ");
 
-    for candidate in [raw_url, decoded_once.as_str(), decoded_twice.as_str()] {
+    for candidate in [
+        raw_url,
+        decoded_once.as_str(),
+        decoded_twice.as_str(),
+        form_once.as_str(),
+        form_twice.as_str(),
+    ] {
         if matches_secret_shape(candidate, own_token) {
             return true;
         }
