@@ -1,11 +1,15 @@
 //! Per-GPU VRAM headroom gate and KV-cache math matching `vram_preflight.py --strict`.
 
 use crate::gguf_header::GgufProfile;
-use crate::registry::{is_tiered_kv_allowed, Capabilities, ModelPreset};
+use crate::registry::{
+    is_tiered_kv_allowed, parse_split_mode, Capabilities, ModelPreset, SplitMode,
+};
 use serde::Serialize;
 
 pub const B50_PHYSICAL_VRAM_CEILING_MIB: f64 = 16_303.0;
 pub const MIN_VRAM_HEADROOM_MIB: f64 = 1_536.0;
+/// Minimum plausible per-GPU peak VRAM (rejects subnormal / near-zero inputs like `1e-320` or `0.001`).
+pub const MIN_PEAK_VRAM_MIB: f64 = 1.0;
 /// Sane upper bound per GPU (64 GiB) preventing bogus ceilings or peak overrides.
 pub const MAX_PHYSICAL_VRAM_CEILING_MIB: f64 = 65_536.0;
 
@@ -44,8 +48,12 @@ fn is_valid_vram_mib(v: f64) -> bool {
     v.is_finite() && v > 0.0 && v <= MAX_PHYSICAL_VRAM_CEILING_MIB
 }
 
+pub fn is_valid_peak_vram_mib(v: f64) -> bool {
+    v.is_normal() && (MIN_PEAK_VRAM_MIB..=MAX_PHYSICAL_VRAM_CEILING_MIB).contains(&v)
+}
+
 /// Compute `min(a, b)` only when both operands are finite; never silently discard `NaN`.
-fn checked_min(a: f64, b: f64) -> Option<f64> {
+pub fn checked_min(a: f64, b: f64) -> Option<f64> {
     if a.is_finite() && b.is_finite() {
         Some(if a <= b { a } else { b })
     } else {
@@ -199,7 +207,7 @@ pub fn check_vram_headroom(
         );
     }
 
-    if peaks_mib.iter().any(|v| !is_valid_vram_mib(*v)) {
+    if peaks_mib.iter().any(|v| !is_valid_peak_vram_mib(*v)) {
         return fail_verdict(
             ubatch_size,
             "startup_free",
@@ -207,7 +215,7 @@ pub fn check_vram_headroom(
             physical_ceiling_mib.iter().copied().map(round1).collect(),
             req,
             format!(
-                "VRAM_PEAK_INVALID: peak VRAM must contain finite values in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+                "VRAM_PEAK_INVALID: peak VRAM must be normal finite values in [{MIN_PEAK_VRAM_MIB}, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
             ),
         );
     }
@@ -413,12 +421,20 @@ pub fn estimate_kv_mib_per_gpu(
         .map(|t| t.hot_cells.as_slice())
         .unwrap_or(&[]);
 
+    let split_mode = parse_split_mode(&preset.engine.split_mode)?;
+
     let ts_norm: Vec<f64> = match &preset.engine.tensor_split {
-        Some(ts) if ts.len() == n_gpu => {
+        Some(ts) => {
+            if ts.len() != n_gpu || ts.contains(&0) {
+                return None;
+            }
             let sum: f64 = ts.iter().map(|v| f64::from(*v)).sum();
-            ts.iter().map(|v| f64::from(*v) / sum.max(1.0)).collect()
+            if !sum.is_finite() || sum <= 0.0 {
+                return None;
+            }
+            ts.iter().map(|v| f64::from(*v) / sum).collect()
         }
-        _ => vec![1.0 / (n_gpu as f64); n_gpu],
+        None => vec![1.0 / (n_gpu as f64); n_gpu],
     };
     let cum_bounds: Vec<f64> = {
         let mut acc = 0.0;
@@ -429,9 +445,8 @@ pub fn estimate_kv_mib_per_gpu(
         }
         v
     };
-    let split_mode = preset.engine.split_mode.trim().to_ascii_lowercase();
     let layer_dev = |il: usize| -> usize {
-        if split_mode == "none" || trunk_layers == 0 {
+        if split_mode == SplitMode::None || trunk_layers == 0 {
             return 0;
         }
         let frac = (il as f64) / (trunk_layers as f64);
@@ -456,7 +471,7 @@ pub fn estimate_kv_mib_per_gpu(
         } else {
             (bpe_k, bpe_v)
         };
-        if split_mode == "tensor" {
+        if split_mode == SplitMode::Tensor {
             for (d, w) in ts_norm.iter().enumerate() {
                 let eff_cells = effective_hot_cells(d, kv_cells, hot_cells, tiered_ok) as f64;
                 let full_cells = kv_cells as f64;
@@ -471,7 +486,7 @@ pub fn estimate_kv_mib_per_gpu(
             }
             continue;
         }
-        let d = if split_mode == "none" {
+        let d = if split_mode == SplitMode::None {
             0
         } else if is_mtp {
             n_gpu.saturating_sub(1)

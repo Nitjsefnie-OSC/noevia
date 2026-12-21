@@ -2573,6 +2573,7 @@ name = "model-presets-cli"
 version = "0.1.0"
 dependencies = [
  "gguf",
+ "rustix",
  "serde",
  "serde_json",
  "toml",

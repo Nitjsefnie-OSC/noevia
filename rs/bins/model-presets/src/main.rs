@@ -13,16 +13,15 @@
 use model_presets_cli::gguf_header::read_gguf_profile;
 use model_presets_cli::registry::{load_registry, match_preset, MatchOutcome};
 use model_presets_cli::render::{
-    apply_files_with_backup, derive_hermes_values, format_threshold, render_models_ini_section,
-    simple_diff, update_hermes_yaml, update_models_ini, validate_hermes_yaml, validate_models_ini,
-    ApplyItem,
+    apply_files_with_backup_pinned, derive_hermes_values, format_threshold, read_regular_file_utf8,
+    render_models_ini_section, simple_diff, update_hermes_yaml, update_models_ini,
+    validate_hermes_yaml, validate_models_ini, ApplyItem, FileIdentity, ReadTargetError,
 };
 use model_presets_cli::vram::{
-    check_vram_headroom, estimate_kv_mib_per_gpu, scale_measured_peaks,
-    MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_VRAM_HEADROOM_MIB,
+    check_vram_headroom, estimate_kv_mib_per_gpu, is_valid_peak_vram_mib, scale_measured_peaks,
+    MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_PEAK_VRAM_MIB, MIN_VRAM_HEADROOM_MIB,
 };
 use serde::Serialize;
-use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -77,7 +76,7 @@ fn fail(msg: &str, code: u8, emit_json: bool) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn parse_vram_csv(raw: &str, flag: &str) -> Result<Vec<f64>, String> {
+fn parse_vram_csv(raw: &str, flag: &str, is_peak: bool) -> Result<Vec<f64>, String> {
     let mut out = Vec::new();
     for part in raw.split(',') {
         let s = part.trim();
@@ -87,7 +86,13 @@ fn parse_vram_csv(raw: &str, flag: &str) -> Result<Vec<f64>, String> {
         let v: f64 = s
             .parse()
             .map_err(|_| format!("{flag}: invalid float value '{s}'"))?;
-        if !v.is_finite() || v <= 0.0 || v > MAX_PHYSICAL_VRAM_CEILING_MIB {
+        if is_peak {
+            if !is_valid_peak_vram_mib(v) {
+                return Err(format!(
+                    "{flag}: value '{s}' must be normal, finite, and in [{MIN_PEAK_VRAM_MIB}, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+                ));
+            }
+        } else if !v.is_finite() || v <= 0.0 || v > MAX_PHYSICAL_VRAM_CEILING_MIB {
             return Err(format!(
                 "{flag}: value '{s}' must be finite and in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
             ));
@@ -133,16 +138,28 @@ fn main() -> ExitCode {
     }
 }
 
+fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("duplicate option '{flag}' is not allowed"));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
 fn run_check(args: &[String]) -> ExitCode {
     let emit_json = has_json_flag(args);
     let mut registry: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args.get(i).map(String::as_str) {
-            Some("--registry") => match take_val(args, &mut i, "--registry") {
-                Ok(v) => registry = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2, emit_json),
-            },
+            Some("--registry") => {
+                match take_val(args, &mut i, "--registry")
+                    .and_then(|v| set_once(&mut registry, PathBuf::from(v), "--registry"))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
             Some("--json") => {}
             _ => return fail(USAGE, 2, emit_json),
         }
@@ -196,33 +213,52 @@ fn run_inspect(args: &[String]) -> ExitCode {
     while i < args.len() {
         let flag = args.get(i).map(String::as_str).unwrap_or("");
         match flag {
-            "--registry" => match take_val(args, &mut i, flag) {
-                Ok(v) => registry = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2, emit_json),
-            },
-            "--gguf" => match take_val(args, &mut i, flag) {
-                Ok(v) => gguf_path = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2, emit_json),
-            },
-            "--name" => match take_val(args, &mut i, flag) {
-                Ok(v) => name_hint = Some(v),
-                Err(e) => return fail(&e, 2, emit_json),
-            },
+            "--registry" => {
+                match take_val(args, &mut i, flag)
+                    .and_then(|v| set_once(&mut registry, PathBuf::from(v), flag))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
+            "--gguf" => {
+                match take_val(args, &mut i, flag)
+                    .and_then(|v| set_once(&mut gguf_path, PathBuf::from(v), flag))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
+            "--name" => {
+                match take_val(args, &mut i, flag).and_then(|v| set_once(&mut name_hint, v, flag)) {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
             "--startup-free-mib" => {
-                match take_val(args, &mut i, flag).and_then(|s| parse_vram_csv(&s, flag)) {
-                    Ok(v) => startup_free = Some(v),
+                match take_val(args, &mut i, flag)
+                    .and_then(|s| parse_vram_csv(&s, flag, false))
+                    .and_then(|v| set_once(&mut startup_free, v, flag))
+                {
+                    Ok(()) => {}
                     Err(e) => return fail(&e, 2, emit_json),
                 }
             }
             "--physical-ceiling-mib" => {
-                match take_val(args, &mut i, flag).and_then(|s| parse_vram_csv(&s, flag)) {
-                    Ok(v) => phys_ceiling = Some(v),
+                match take_val(args, &mut i, flag)
+                    .and_then(|s| parse_vram_csv(&s, flag, false))
+                    .and_then(|v| set_once(&mut phys_ceiling, v, flag))
+                {
+                    Ok(()) => {}
                     Err(e) => return fail(&e, 2, emit_json),
                 }
             }
             "--peak-vram-mib" => {
-                match take_val(args, &mut i, flag).and_then(|s| parse_vram_csv(&s, flag)) {
-                    Ok(v) => peak_override = Some(v),
+                match take_val(args, &mut i, flag)
+                    .and_then(|s| parse_vram_csv(&s, flag, true))
+                    .and_then(|v| set_once(&mut peak_override, v, flag))
+                {
+                    Ok(()) => {}
                     Err(e) => return fail(&e, 2, emit_json),
                 }
             }
@@ -233,7 +269,9 @@ fn run_inspect(args: &[String]) -> ExitCode {
                             && (MIN_VRAM_HEADROOM_MIB..=MAX_PHYSICAL_VRAM_CEILING_MIB)
                                 .contains(&v) =>
                     {
-                        min_headroom = Some(v);
+                        if let Err(e) = set_once(&mut min_headroom, v, flag) {
+                            return fail(&e, 2, emit_json);
+                        }
                     }
                     _ => {
                         return fail(
@@ -247,14 +285,22 @@ fn run_inspect(args: &[String]) -> ExitCode {
                 },
                 Err(e) => return fail(&e, 2, emit_json),
             },
-            "--models-ini" => match take_val(args, &mut i, flag) {
-                Ok(v) => models_ini_path = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2, emit_json),
-            },
-            "--hermes-config" => match take_val(args, &mut i, flag) {
-                Ok(v) => hermes_path = Some(PathBuf::from(v)),
-                Err(e) => return fail(&e, 2, emit_json),
-            },
+            "--models-ini" => {
+                match take_val(args, &mut i, flag)
+                    .and_then(|v| set_once(&mut models_ini_path, PathBuf::from(v), flag))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
+            "--hermes-config" => {
+                match take_val(args, &mut i, flag)
+                    .and_then(|v| set_once(&mut hermes_path, PathBuf::from(v), flag))
+                {
+                    Ok(()) => {}
+                    Err(e) => return fail(&e, 2, emit_json),
+                }
+            }
             "--apply" => do_apply = true,
             "--json" => {}
             _ => return fail(&format!("unknown option '{flag}'\n{USAGE}"), 2, emit_json),
@@ -420,19 +466,14 @@ fn run_inspect(args: &[String]) -> ExitCode {
 
     let mut diff_text = String::new();
     let mut backups = Vec::new();
-    let mut pending_ini: Option<(PathBuf, String)> = None;
-    let mut pending_hermes: Option<(PathBuf, String)> = None;
+    let mut pending_ini: Option<(PathBuf, String, FileIdentity)> = None;
+    let mut pending_hermes: Option<(PathBuf, String, FileIdentity)> = None;
 
     if let Some(ini_path) = &models_ini_path {
-        let existing = match fs::read_to_string(ini_path) {
-            Ok(s) => s,
-            Err(e) => {
-                return fail(
-                    &format!("cannot read {}: {e}", ini_path.display()),
-                    1,
-                    emit_json,
-                );
-            }
+        let (existing, id) = match read_regular_file_utf8(ini_path) {
+            Ok(pair) => pair,
+            Err(ReadTargetError::Refused(msg)) => return fail(&msg, 2, emit_json),
+            Err(ReadTargetError::Io(msg)) => return fail(&msg, 1, emit_json),
         };
         let updated = match update_models_ini(&existing, &preset.id, &section) {
             Ok(u) => u,
@@ -449,19 +490,14 @@ fn run_inspect(args: &[String]) -> ExitCode {
             &existing,
             &updated,
         ));
-        pending_ini = Some((ini_path.clone(), updated));
+        pending_ini = Some((ini_path.clone(), updated, id));
     }
 
     if let Some(h_path) = &hermes_path {
-        let existing = match fs::read_to_string(h_path) {
-            Ok(s) => s,
-            Err(e) => {
-                return fail(
-                    &format!("cannot read {}: {e}", h_path.display()),
-                    1,
-                    emit_json,
-                );
-            }
+        let (existing, id) = match read_regular_file_utf8(h_path) {
+            Ok(pair) => pair,
+            Err(ReadTargetError::Refused(msg)) => return fail(&msg, 2, emit_json),
+            Err(ReadTargetError::Io(msg)) => return fail(&msg, 1, emit_json),
         };
         let updated = update_hermes_yaml(&existing, &hermes);
         if let Err(e) = validate_hermes_yaml(&updated, &hermes) {
@@ -476,7 +512,7 @@ fn run_inspect(args: &[String]) -> ExitCode {
             &existing,
             &updated,
         ));
-        pending_hermes = Some((h_path.clone(), updated));
+        pending_hermes = Some((h_path.clone(), updated, id));
     }
 
     let mut applied = false;
@@ -492,21 +528,24 @@ fn run_inspect(args: &[String]) -> ExitCode {
         let hermes_validator = |s: &str| validate_hermes_yaml(s, &hermes);
 
         let mut items: Vec<ApplyItem<'_>> = Vec::new();
-        if let Some((path, content)) = &pending_ini {
+        let mut expected_ids: Vec<Option<FileIdentity>> = Vec::new();
+        if let Some((path, content, id)) = &pending_ini {
             items.push(ApplyItem {
                 target: path,
                 content,
                 validator: &ini_validator,
             });
+            expected_ids.push(Some(*id));
         }
-        if let Some((path, content)) = &pending_hermes {
+        if let Some((path, content, id)) = &pending_hermes {
             items.push(ApplyItem {
                 target: path,
                 content,
                 validator: &hermes_validator,
             });
+            expected_ids.push(Some(*id));
         }
-        match apply_files_with_backup(&items) {
+        match apply_files_with_backup_pinned(&items, &expected_ids) {
             Ok(baks) => {
                 backups = baks.into_iter().map(|b| b.display().to_string()).collect();
                 applied = true;

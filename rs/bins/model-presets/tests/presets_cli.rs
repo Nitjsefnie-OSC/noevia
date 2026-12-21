@@ -3,17 +3,21 @@
 
 use model_presets_cli::gguf_header::{read_gguf_profile, read_gguf_profile_stream, GgufProfile};
 use model_presets_cli::registry::{
-    is_tiered_kv_allowed, load_registry, match_preset, parse_and_validate_registry, MatchOutcome,
+    is_tiered_kv_allowed, is_tiered_kv_env_key, load_registry, match_preset,
+    parse_and_validate_registry, parse_split_mode, MatchOutcome,
 };
 use model_presets_cli::render::{
-    apply_files_with_backup, apply_with_backup, derive_hermes_values, format_ini_env_value,
-    render_models_ini_section, update_hermes_yaml, update_models_ini, validate_hermes_yaml,
-    validate_models_ini, ApplyItem, HermesValues,
+    apply_files_with_backup, apply_files_with_backup_pinned, apply_with_backup,
+    derive_hermes_values, format_ini_env_value, read_regular_file_utf8, render_models_ini_section,
+    update_hermes_yaml, update_models_ini, validate_hermes_yaml, validate_models_ini, ApplyItem,
+    FileIdentity, HermesValues, ReadTargetError,
 };
 use model_presets_cli::vram::{
-    check_vram_headroom, estimate_kv_mib_per_gpu, per_layer_kv_heads, scale_measured_peaks,
+    check_vram_headroom, checked_min, estimate_kv_mib_per_gpu, per_layer_kv_heads,
+    scale_measured_peaks,
 };
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,6 +52,9 @@ impl TempDir {
         ));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path)?;
+        // Canonicalize base so OS-level temp symlinks (e.g. /var -> /private/var) do not mask
+        // tests of explicit symlinked parent directories under TempDir.
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
         Ok(Self { path })
     }
 
@@ -1199,6 +1206,15 @@ fn apply_preserves_mode_avoids_backup_collision_refuses_symlink_and_cleans_tmp(
         ])
         .output()?;
     assert!(!sym_res.status.success());
+    let sym_json: serde_json::Value = serde_json::from_slice(&sym_res.stdout)?;
+    assert!(
+        sym_json
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("refusing symlink target"),
+        "expected 'refusing symlink target' message, got: {sym_json}"
+    );
     assert!(std::fs::symlink_metadata(&sym_target)?
         .file_type()
         .is_symlink());
@@ -1390,6 +1406,46 @@ fn vram_unrounded_floor_boundary_and_ubatch_scaling_and_split_mode(
     Ok(())
 }
 
+fn parse_ini_kv_map(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut map = BTreeMap::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with('[')
+        {
+            continue;
+        }
+        let (k, v) = line
+            .split_once('=')
+            .ok_or_else(|| format!("malformed INI line: {line}"))?;
+        map.insert(k.trim().to_owned(), v.trim().to_owned());
+    }
+    Ok(map)
+}
+
+fn ini_values_equal(key: &str, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if matches!(
+        key,
+        "temp"
+            | "top-p"
+            | "min-p"
+            | "presence-penalty"
+            | "repeat-penalty"
+            | "spec-draft-p-min"
+            | "moe-cache-cpu-share"
+    ) {
+        if let (Ok(fa), Ok(fb)) = (a.parse::<f64>(), b.parse::<f64>()) {
+            return (fa - fb).abs() <= 1e-12;
+        }
+    }
+    false
+}
+
 #[test]
 fn flash_next_preset_synced_with_models_d_ini() -> Result<(), Box<dyn std::error::Error>> {
     let reg = load_registry(&repo_registry_path()).map_err(|e| e.to_string())?;
@@ -1401,21 +1457,26 @@ fn flash_next_preset_synced_with_models_d_ini() -> Result<(), Box<dyn std::error
     let rendered = render_models_ini_section(fn_preset, &reg.capabilities)?;
     validate_models_ini(&rendered).map_err(|e| e.join("; "))?;
 
-    for expected in [
-        "temp = 1",
-        "top-p = 0.95",
-        "top-k = 20",
-        "min-p = 0",
-        "presence-penalty = 0",
-        "env.OMP_WAIT_POLICY = active",
-        "env.GGML_SYCL_FA_DPAS_F16 = 1",
-        "env.GGML_SYCL_MOE_FAST_V2 = 7",
-        "env.LLAMA_MOE_CACHE_PIN_FRAC = 0.60",
-        "env.LLAMA_MOE_CACHE_PREFETCH = 1",
-    ] {
+    let live_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../deploy/models.d/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS.256k.ini");
+    let live_text = std::fs::read_to_string(&live_path)?;
+    let live_map = parse_ini_kv_map(&live_text)?;
+    let rendered_map = parse_ini_kv_map(&rendered)?;
+
+    assert_eq!(live_map.len(), 69, "expected all 69 live Flash-Next keys");
+    let live_keys: Vec<_> = live_map.keys().cloned().collect();
+    let rendered_keys: Vec<_> = rendered_map.keys().cloned().collect();
+    assert_eq!(
+        rendered_keys, live_keys,
+        "rendered Flash-Next key set drifted from models.d/.256k.ini"
+    );
+    for (k, lv) in &live_map {
+        let rv = rendered_map
+            .get(k)
+            .ok_or_else(|| format!("missing key '{k}' in rendered section"))?;
         assert!(
-            rendered.contains(expected),
-            "Flash-Next rendered INI missing '{expected}'"
+            ini_values_equal(k, rv, lv),
+            "value mismatch for Flash-Next key '{k}': rendered='{rv}', live='{lv}'"
         );
     }
     Ok(())
@@ -1638,6 +1699,636 @@ fn ini_bracket_whitespace_case_insensitive_and_json_errors(
         mj.get("status").and_then(|v| v.as_str()),
         Some("structural_mismatch")
     );
+
+    Ok(())
+}
+
+// ---------- Round-3 regression tests (PR #4419 r2 review findings) ----------
+
+#[test]
+fn r3_unicode_format_bidi_split_mode_prefix_and_case_dup_env_rejected(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let base = std::fs::read_to_string(repo_registry_path())?;
+    let reg = load_registry(&repo_registry_path()).map_err(|e| e.to_string())?;
+
+    // 1. Unicode line/paragraph separators, NEL, bidi overrides/isolates, zero-width, soft hyphen, BOM.
+    for esc in [
+        "\\u2028", "\\u2029", "\\u0085", "\\u202e", "\\u2066", "\\u200b", "\\u00ad", "\\ufeff",
+    ] {
+        let mut_env = base.replace(
+            "OMP_WAIT_POLICY = \"active\"",
+            &format!(
+                "OMP_WAIT_POLICY = \"active{esc}env.LLAMA_KV_TIERED_HOT_CELLS = 131072,524288\""
+            ),
+        );
+        assert_ne!(mut_env, base);
+        assert!(
+            parse_and_validate_registry(&mut_env).is_err(),
+            "expected registry rejection for {esc} in env value"
+        );
+
+        let mut_split = base.replace(
+            "split_mode = \"layer\"",
+            &format!("split_mode = \"layer{esc}evil\""),
+        );
+        assert_ne!(mut_split, base);
+        assert!(
+            parse_and_validate_registry(&mut_split).is_err(),
+            "expected registry rejection for {esc} in split_mode"
+        );
+
+        let mut_alias = base.replace(
+            "\"NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE-MTP\"",
+            &format!("\"NemoChonk{esc}alias\""),
+        );
+        assert_ne!(mut_alias, base);
+        assert!(
+            parse_and_validate_registry(&mut_alias).is_err(),
+            "expected registry rejection for {esc} in alias"
+        );
+    }
+
+    // 2. Strict split_mode enum + token field checks (no comment injection, no unknown fallback).
+    for bad_split in ["layer # evil", "row", "LAYER ", "layer;bad"] {
+        let mut_s = base.replace(
+            "split_mode = \"layer\"",
+            &format!("split_mode = \"{bad_split}\""),
+        );
+        assert!(
+            parse_and_validate_registry(&mut_s).is_err(),
+            "expected rejection for split_mode='{bad_split}'"
+        );
+        assert!(parse_split_mode(bad_split).is_none());
+    }
+    let mut bad_preset = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M")
+        .cloned()
+        .ok_or("missing qwen4")?;
+    bad_preset.engine.split_mode = "row".into();
+    assert!(render_models_ini_section(&bad_preset, &reg.capabilities).is_err());
+    let q4_prof = read_gguf_profile_stream(Cursor::new(build_synth_gguf(&qwen4_35b_spec())))
+        .map_err(|e| e.to_string())?;
+    assert!(
+        estimate_kv_mib_per_gpu(&q4_prof, &bad_preset, &reg.capabilities, 2).is_none(),
+        "unknown split_mode must return None rather than falling back to layer"
+    );
+
+    // Mismatched tensor_split length must return None (no silent uniform fallback).
+    let mut bad_ts = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M")
+        .cloned()
+        .ok_or("missing qwen4")?;
+    bad_ts.engine.tensor_split = Some(vec![100]);
+    assert!(
+        estimate_kv_mib_per_gpu(&q4_prof, &bad_ts, &reg.capabilities, 2).is_none(),
+        "mismatched tensor_split length must return None"
+    );
+
+    // Inline comment in token field rejected.
+    let bad_fit = base.replace("fit = \"off\"", "fit = \"off # evil\"");
+    assert!(parse_and_validate_registry(&bad_fit).is_err());
+
+    // 3. LLAMA_KV_TIERED_* prefix check (case-insensitive after trim).
+    assert!(is_tiered_kv_env_key("LLAMA_KV_TIERED_ENABLE"));
+    assert!(is_tiered_kv_env_key("  llama_kv_tiered_x  "));
+    assert!(!is_tiered_kv_env_key("OMP_WAIT_POLICY"));
+    let prefix_smuggle = base.replace(
+        "GGML_SYCL_FASTPATH_REPORT = \"1\"\nGGML_SYCL_OP_DISABLE",
+        "GGML_SYCL_FASTPATH_REPORT = \"1\"\nllama_kv_tiered_x = \"1\"\nGGML_SYCL_OP_DISABLE",
+    );
+    assert_ne!(prefix_smuggle, base);
+    assert!(parse_and_validate_registry(&prefix_smuggle).is_err());
+
+    let mut tampered_prefix = reg
+        .models
+        .iter()
+        .find(|m| m.id == "Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M")
+        .cloned()
+        .ok_or("missing qwen4")?;
+    tampered_prefix
+        .engine
+        .env
+        .insert("Llama_Kv_Tiered_Custom".into(), "1".into());
+    assert!(render_models_ini_section(&tampered_prefix, &reg.capabilities).is_err());
+
+    // 4. Duplicate env keys differing only by case rejected by check & render.
+    let dup_env = base.replace(
+        "GGML_SYCL_FASTPATH_REPORT = \"1\"",
+        "GGML_SYCL_FASTPATH_REPORT = \"1\"\nggml_sycl_fastpath_report = \"0\"",
+    );
+    assert_ne!(dup_env, base);
+    assert!(parse_and_validate_registry(&dup_env).is_err());
+
+    let dir = TempDir::new("r3-check")?;
+    let dup_path = dir.path().join("dup-env.toml");
+    std::fs::write(&dup_path, &dup_env)?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let check_out = Command::new(bin)
+        .args(["check", "--registry", path_str(&dup_path)?, "--json"])
+        .output()?;
+    assert_eq!(check_out.status.code(), Some(2));
+
+    // 5. indexer_chunk_q = 0 rejected.
+    let bad_chunk = base.replace("indexer_chunk_q = 32", "indexer_chunk_q = 0");
+    assert_ne!(bad_chunk, base);
+    assert!(parse_and_validate_registry(&bad_chunk).is_err());
+    let mut bad_tkv = reg
+        .models
+        .iter()
+        .find(|m| m.id == "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE")
+        .cloned()
+        .ok_or("missing nemochonk")?;
+    if let Some(tkv) = bad_tkv.engine.tiered_kv.as_mut() {
+        tkv.indexer_chunk_q = Some(0);
+    }
+    assert!(render_models_ini_section(&bad_tkv, &reg.capabilities).is_err());
+
+    // 6. Control char in GGUF arch is rejected and escaped in plain-text error output.
+    let mut ctrl_kv = Vec::new();
+    push_kv_str(&mut ctrl_kv, "general.architecture", "qwen4\x1b[31mexp");
+    let mut ctrl_buf = Vec::new();
+    ctrl_buf.extend_from_slice(b"GGUF");
+    ctrl_buf.extend_from_slice(&3u32.to_le_bytes());
+    ctrl_buf.extend_from_slice(&0u64.to_le_bytes());
+    ctrl_buf.extend_from_slice(&1u64.to_le_bytes());
+    ctrl_buf.extend_from_slice(&ctrl_kv);
+    let ctrl_gguf = dir.path().join("ctrl-arch.gguf");
+    std::fs::write(&ctrl_gguf, &ctrl_buf)?;
+    let ctrl_out = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&repo_registry_path())?,
+            "--gguf",
+            path_str(&ctrl_gguf)?,
+        ])
+        .output()?;
+    assert_eq!(ctrl_out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&ctrl_out.stderr);
+    assert!(
+        !stderr.contains('\x1b'),
+        "raw ESC leaked in stderr: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("\\u{1b}"),
+        "expected escaped control char in stderr: {stderr}"
+    );
+
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn r3_fifo_symlink_parent_hardlink_and_swap_race_refused() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new("r3-fs-hardening")?;
+    let gguf_path = dir
+        .path()
+        .join("NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE.gguf");
+    std::fs::write(&gguf_path, build_synth_gguf(&nemochonk_spec()))?;
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let orig_ini = "version = 1\n\n[other]\nmodel = /models/other.gguf\n";
+
+    // 1. FIFO target must return immediately (never hang), guarded by a 3s timeout thread.
+    let fifo_path = dir.path().join("models.fifo");
+    let mkfifo = Command::new("mkfifo").arg(&fifo_path).status()?;
+    assert!(mkfifo.success(), "mkfifo failed");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let bin_s = bin.to_owned();
+    let reg_s = reg_path.clone();
+    let gguf_s = gguf_path.clone();
+    let fifo_s = fifo_path.clone();
+    let handle = std::thread::spawn(move || {
+        let out = Command::new(bin_s)
+            .args([
+                "inspect",
+                "--registry",
+                reg_s.to_str().unwrap_or(""),
+                "--gguf",
+                gguf_s.to_str().unwrap_or(""),
+                "--models-ini",
+                fifo_s.to_str().unwrap_or(""),
+                "--apply",
+                "--json",
+            ])
+            .output();
+        let _ = tx.send(out);
+    });
+    let fifo_out = rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .map_err(|_| "FIFO target caused model-presets to hang past 3s!")??;
+    let _ = handle.join();
+    assert_eq!(fifo_out.status.code(), Some(2));
+    let fj: serde_json::Value = serde_json::from_slice(&fifo_out.stdout)?;
+    assert!(
+        fj.get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("refusing non-regular target"),
+        "unexpected FIFO refusal: {fj}"
+    );
+
+    // 2. Symlink target refused even on dry-run (never followed).
+    let real_ini = dir.path().join("real.ini");
+    std::fs::write(&real_ini, orig_ini)?;
+    let sym_ini = dir.path().join("sym.ini");
+    std::os::unix::fs::symlink(&real_ini, &sym_ini)?;
+    let sym_dry = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&reg_path)?,
+            "--gguf",
+            path_str(&gguf_path)?,
+            "--models-ini",
+            path_str(&sym_ini)?,
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(sym_dry.status.code(), Some(2));
+    let sdj: serde_json::Value = serde_json::from_slice(&sym_dry.stdout)?;
+    assert!(sdj
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .contains("refusing symlink target"));
+
+    // 3. Symlinked parent directory refused on both dry-run and --apply; real file untouched.
+    let real_dir = dir.path().join("realdir");
+    std::fs::create_dir(&real_dir)?;
+    let nested_ini = real_dir.join("models.ini");
+    std::fs::write(&nested_ini, orig_ini)?;
+    let link_dir = dir.path().join("linkdir");
+    std::os::unix::fs::symlink(&real_dir, &link_dir)?;
+    let via_link = link_dir.join("models.ini");
+    let parent_res = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&reg_path)?,
+            "--gguf",
+            path_str(&gguf_path)?,
+            "--models-ini",
+            path_str(&via_link)?,
+            "--apply",
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(parent_res.status.code(), Some(2));
+    let pj: serde_json::Value = serde_json::from_slice(&parent_res.stdout)?;
+    assert!(
+        pj.get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("refusing symlinked parent directory"),
+        "unexpected parent-dir symlink refusal: {pj}"
+    );
+    assert_eq!(std::fs::read_to_string(&nested_ini)?, orig_ini);
+
+    // 4. Hardlinked target refused; hardlink remains intact and unmodified.
+    let hl1 = dir.path().join("hl1.ini");
+    let hl2 = dir.path().join("hl2.ini");
+    std::fs::write(&hl1, orig_ini)?;
+    std::fs::hard_link(&hl1, &hl2)?;
+    let hl_res = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&reg_path)?,
+            "--gguf",
+            path_str(&gguf_path)?,
+            "--models-ini",
+            path_str(&hl1)?,
+            "--apply",
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(hl_res.status.code(), Some(2));
+    let hj: serde_json::Value = serde_json::from_slice(&hl_res.stdout)?;
+    assert!(
+        hj.get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .contains("refusing hardlinked target"),
+        "unexpected hardlink refusal: {hj}"
+    );
+    assert_eq!(std::fs::read_to_string(&hl1)?, orig_ini);
+    assert_eq!(std::fs::read_to_string(&hl2)?, orig_ini);
+
+    // 5. Direct read_regular_file_utf8 refuses '..' components and FIFO without blocking.
+    assert!(matches!(
+        read_regular_file_utf8(&dir.path().join("realdir/../real.ini")),
+        Err(ReadTargetError::Refused(_))
+    ));
+    assert!(matches!(
+        read_regular_file_utf8(&fifo_path),
+        Err(ReadTargetError::Refused(_))
+    ));
+
+    // 6. Pinned identity mismatch catches swap race (TOCTOU) before any backup/rename.
+    let (_text, real_id) = read_regular_file_utf8(&real_ini).map_err(|e| e.to_string())?;
+    let stale_id = FileIdentity {
+        dev: real_id.dev,
+        ino: real_id.ino.wrapping_add(1),
+        mode: real_id.mode,
+    };
+    let next_ini = "version = 1\n\n[other]\nmodel = /models/new.gguf\n";
+    let ini_v = |s: &str| validate_models_ini(s).map_err(|e| e.join("; "));
+    let swap_err = apply_files_with_backup_pinned(
+        &[ApplyItem {
+            target: &real_ini,
+            content: next_ini,
+            validator: &ini_v,
+        }],
+        &[Some(stale_id)],
+    );
+    assert!(swap_err.is_err());
+    assert!(
+        swap_err.err().unwrap_or_default().contains("TOCTOU"),
+        "expected TOCTOU refusal on stale inode"
+    );
+    assert_eq!(std::fs::read_to_string(&real_ini)?, orig_ini);
+
+    Ok(())
+}
+
+#[test]
+fn r3_hermes_yaml_nested_ctx_quoted_key_and_tabs() -> Result<(), Box<dyn std::error::Error>> {
+    let vals = HermesValues {
+        model_default: "NemoChonk-Nano-95B-A7B-Preview-MXFP4_MOE".into(),
+        context_length: 1_048_576,
+        threshold_key: "NemoChonk".into(),
+        compression_threshold: 0.38,
+        slot_pin: None,
+    };
+
+    // 1. Nested model.fallback.context_length must be preserved, not flattened/overwritten.
+    let nested = "model:\n  default: x\n  fallback:\n    context_length: 4096\n\ncompression:\n  model_thresholds:\n    NemoChonk: 0.50\n";
+    let updated_nested = update_hermes_yaml(nested, &vals);
+    assert!(
+        updated_nested.contains("    context_length: 4096"),
+        "nested fallback.context_length was clobbered:\n{updated_nested}"
+    );
+    assert!(
+        updated_nested.contains("  context_length: 1048576"),
+        "direct model.context_length missing:\n{updated_nested}"
+    );
+    validate_hermes_yaml(&updated_nested, &vals)?;
+
+    // Validator must reject a YAML where only nested fallback.context_length has the expected value.
+    let only_nested = "model:\n  default: x\n  fallback:\n    context_length: 1048576\n\ncompression:\n  model_thresholds:\n    NemoChonk: 0.38\n";
+    assert!(validate_hermes_yaml(only_nested, &vals).is_err());
+
+    // 2. Quoted keys updated in place with no duplicate unquoted key.
+    for quoted in ["\"NemoChonk\"", "'NemoChonk'"] {
+        let input = format!(
+            "model:\n  context_length: 4096\n\ncompression:\n  model_thresholds:\n    {quoted}: 0.50\n"
+        );
+        let out = update_hermes_yaml(&input, &vals);
+        let matches = out.lines().filter(|l| l.contains("NemoChonk")).count();
+        assert_eq!(matches, 1, "expected 1 NemoChonk line, got:\n{out}");
+        assert!(
+            out.contains(&format!("    {quoted}: 0.38")),
+            "expected quoted key updated in place:\n{out}"
+        );
+        validate_hermes_yaml(&out, &vals)?;
+    }
+
+    // 3. Tab-indented YAML is not misclassified as indent 0 and fails validate_hermes_yaml.
+    let tabbed = "model:\n\tcontext_length: 4096\n\ncompression:\n  model_thresholds:\n    NemoChonk: 0.50\n";
+    let upd_tab = update_hermes_yaml(tabbed, &vals);
+    assert!(validate_hermes_yaml(&upd_tab, &vals).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn r3_models_ini_accepts_tabs_and_empty_values_and_folds_aliases(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Legal forms accepted by deploy/tools/check-models-ini.py: tabs & empty `key =`.
+    let legal = "version = 1\n\n[model-a]\n\tmodel = /m.gguf\n\t# tabbed comment\nseed =\nctx-size = 8192\n";
+    validate_models_ini(legal).map_err(|e| e.join("; "))?;
+
+    // Injection & format characters still blocked.
+    for ch in [
+        '\r', '\0', '\u{0085}', '\u{200b}', '\u{2028}', '\u{2029}', '\u{202e}', '\u{2066}',
+        '\u{feff}',
+    ] {
+        let bad = format!("[m]\nmodel = /m{ch}evil.gguf\n");
+        assert!(
+            validate_models_ini(&bad).is_err(),
+            "expected rejection for U+{:04X}",
+            ch as u32
+        );
+    }
+
+    // Duplicate llama.cpp aliases still rejected.
+    let dup_alias = "[m]\nctx-size = 8192\nc = 4096\n";
+    assert!(validate_models_ini(dup_alias).is_err());
+    let dup_env_alias = "[m]\nparallel = 1\nLLAMA_ARG_N_PARALLEL = 2\n";
+    assert!(validate_models_ini(dup_env_alias).is_err());
+
+    // Invalid / repeated version line outside a section rejected.
+    assert!(validate_models_ini("version = abc\n[m]\nmodel = /m\n").is_err());
+    assert!(validate_models_ini("version = 1\nversion = 2\n[m]\nmodel = /m\n").is_err());
+
+    Ok(())
+}
+
+#[test]
+fn r3_multifile_rollback_both_phases_and_checked_min_and_cli_flags(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Direct unit test on checked_min (kills R2_M1 NaN-guard mutant).
+    assert_eq!(checked_min(10.0, 20.0), Some(10.0));
+    assert_eq!(checked_min(20.0, 10.0), Some(10.0));
+    assert_eq!(checked_min(f64::NAN, 16303.0), None);
+    assert_eq!(checked_min(16303.0, f64::NAN), None);
+    assert_eq!(checked_min(f64::INFINITY, 16303.0), None);
+
+    // 2. Phase 3 multi-file rollback: item 1 commits & renames cleanly, item 2 fails
+    //    post-write re-validation on call 2 -> BOTH items restored with exact 0o600 mode!
+    let dir = TempDir::new("r3-phase3-rollback")?;
+    let f1 = dir.path().join("first.ini");
+    let f2 = dir.path().join("second.ini");
+    let orig1 = "[a]\nmodel = /orig1.gguf\n";
+    let orig2 = "[b]\nmodel = /orig2.gguf\n";
+    let next1 = "[a]\nmodel = /next1.gguf\n";
+    let next2 = "[b]\nmodel = /next2.gguf\n";
+    std::fs::write(&f1, orig1)?;
+    std::fs::write(&f2, orig2)?;
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&f1, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&f2, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let c1 = Cell::new(0usize);
+    let c2 = Cell::new(0usize);
+    let v1 = |s: &str| {
+        c1.set(c1.get() + 1);
+        validate_models_ini(s).map_err(|e| e.join("; "))
+    };
+    let v2 = |s: &str| {
+        let n = c2.get() + 1;
+        c2.set(n);
+        validate_models_ini(s).map_err(|e| e.join("; "))?;
+        if n >= 2 {
+            Err("simulated second-file post-write failure".into())
+        } else {
+            Ok(())
+        }
+    };
+    let res = apply_files_with_backup(&[
+        ApplyItem {
+            target: &f1,
+            content: next1,
+            validator: &v1,
+        },
+        ApplyItem {
+            target: &f2,
+            content: next2,
+            validator: &v2,
+        },
+    ]);
+    assert!(res.is_err());
+    let msg = res.err().unwrap_or_default();
+    assert!(msg.contains("post-write validation failed"), "got: {msg}");
+    assert!(msg.contains("rolled back"), "got: {msg}");
+    assert_eq!(
+        c1.get(),
+        2,
+        "item 1 must be committed & post-write validated"
+    );
+    assert_eq!(c2.get(), 2, "item 2 must fail on post-write validation");
+    assert_eq!(std::fs::read_to_string(&f1)?, orig1);
+    assert_eq!(std::fs::read_to_string(&f2)?, orig2);
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            std::fs::symlink_metadata(&f1)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&f2)?.permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let stray_tmp: Vec<_> = std::fs::read_dir(dir.path())?
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.contains(".tmp-") || n.contains(".rollback-")
+        })
+        .collect();
+    assert!(stray_tmp.is_empty(), "leftover temp files: {stray_tmp:?}");
+
+    // 3. Phase 2 multi-file failure cleans up item 1's unused backup & temp (when non-root).
+    #[cfg(unix)]
+    {
+        let p2_dir = TempDir::new("r3-phase2-rollback")?;
+        let d1 = p2_dir.path().join("d1");
+        let d2 = p2_dir.path().join("d2");
+        std::fs::create_dir(&d1)?;
+        std::fs::create_dir(&d2)?;
+        let p2_f1 = d1.join("a.ini");
+        let p2_f2 = d2.join("b.ini");
+        std::fs::write(&p2_f1, orig1)?;
+        std::fs::write(&p2_f2, orig2)?;
+        std::fs::set_permissions(&d2, std::fs::Permissions::from_mode(0o555))?;
+        let ok_v = |s: &str| validate_models_ini(s).map_err(|e| e.join("; "));
+        let p2_res = apply_files_with_backup(&[
+            ApplyItem {
+                target: &p2_f1,
+                content: next1,
+                validator: &ok_v,
+            },
+            ApplyItem {
+                target: &p2_f2,
+                content: next2,
+                validator: &ok_v,
+            },
+        ]);
+        let _ = std::fs::set_permissions(&d2, std::fs::Permissions::from_mode(0o755));
+        if p2_res.is_err() {
+            assert_eq!(std::fs::read_to_string(&p2_f1)?, orig1);
+            assert_eq!(std::fs::read_to_string(&p2_f2)?, orig2);
+            let d1_entries: Vec<_> = std::fs::read_dir(&d1)?
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                d1_entries,
+                vec!["a.ini"],
+                "Phase 2 abort leaked backup/temp files in d1: {d1_entries:?}"
+            );
+        }
+    }
+
+    // 4. Duplicate --min-headroom-mib / --peak-vram-mib rejected, tiny/subnormal peak rejected.
+    let bin = env!("CARGO_BIN_EXE_model-presets");
+    let reg_path = repo_registry_path();
+    let q4_path = dir.path().join("Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M.gguf");
+    std::fs::write(&q4_path, build_synth_gguf(&qwen4_35b_spec()))?;
+
+    let dup_floor = Command::new(bin)
+        .args([
+            "inspect",
+            "--registry",
+            path_str(&reg_path)?,
+            "--gguf",
+            path_str(&q4_path)?,
+            "--startup-free-mib",
+            "16179,16224",
+            "--peak-vram-mib",
+            "12000,12000",
+            "--min-headroom-mib",
+            "3000",
+            "--min-headroom-mib",
+            "1536",
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(dup_floor.status.code(), Some(2));
+    let dfj: serde_json::Value = serde_json::from_slice(&dup_floor.stdout)?;
+    assert!(dfj
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .contains("duplicate option"));
+
+    for bad_peak in ["1e-320,1e-320", "0.001,0.001", "0.99,1000"] {
+        let out = Command::new(bin)
+            .args([
+                "inspect",
+                "--registry",
+                path_str(&reg_path)?,
+                "--gguf",
+                path_str(&q4_path)?,
+                "--startup-free-mib",
+                "16179,16224",
+                "--peak-vram-mib",
+                bad_peak,
+                "--json",
+            ])
+            .output()?;
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected refusal for tiny/subnormal --peak-vram-mib {bad_peak}"
+        );
+    }
+
+    let base_toml = std::fs::read_to_string(&reg_path)?;
+    let tiny_toml = base_toml.replace(
+        "peak_vram_mib = [14395.53, 14180.71]",
+        "peak_vram_mib = [1e-320, 14180.71]",
+    );
+    assert!(parse_and_validate_registry(&tiny_toml).is_err());
 
     Ok(())
 }

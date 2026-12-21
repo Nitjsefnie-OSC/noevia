@@ -1,13 +1,46 @@
 //! Registry schema, TOML loading, strict validation, and model matching.
 
 use crate::gguf_header::GgufProfile;
-use crate::vram::{MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_VRAM_HEADROOM_MIB};
+use crate::vram::{
+    is_valid_peak_vram_mib, MAX_PHYSICAL_VRAM_CEILING_MIB, MIN_PEAK_VRAM_MIB, MIN_VRAM_HEADROOM_MIB,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Minimum allowed automatic KV cache quantization level (no sub-Q5 defaults).
 const ALLOWED_KV_TYPES: &[&str] = &["f32", "f16", "bf16", "q8_0", "q5_1", "q5_0"];
+
+/// Strict `split-mode` enum accepted in the registry, renderer, and VRAM estimator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitMode {
+    None,
+    Layer,
+    Tensor,
+}
+
+impl SplitMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Layer => "layer",
+            Self::Tensor => "tensor",
+        }
+    }
+}
+
+/// Strictly parse `split_mode` (no fallback on unknown values, no whitespace/punctuation).
+pub fn parse_split_mode(s: &str) -> Option<SplitMode> {
+    if has_control_or_bom(s) {
+        return None;
+    }
+    match s {
+        "none" => Some(SplitMode::None),
+        "layer" => Some(SplitMode::Layer),
+        "tensor" => Some(SplitMode::Tensor),
+        _ => None,
+    }
+}
 
 /// Environment keys reserved for tiered hot-VRAM / cold-RAM KV paging.
 /// These may only appear via `[models.engine.tiered_kv]` on validated architectures.
@@ -20,6 +53,9 @@ pub const TIERED_KV_ENV_KEYS: &[&str] = &[
     "GGML_SYCL_PAGED_SPARSE_FA",
     "GGML_SYCL_INDEXER_Q8_F32",
 ];
+
+/// Reserved environment key prefixes for tiered KV paging (matched case-insensitively after trim).
+pub const TIERED_KV_ENV_PREFIXES: &[&str] = &["LLAMA_KV_TIERED_"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -199,10 +235,64 @@ impl std::fmt::Display for RegistryError {
     }
 }
 
+/// Return true if `c` is an ASCII/Unicode control, line/paragraph separator,
+/// bidi override/isolate, zero-width, BOM, or invisible Unicode format character.
+pub fn is_forbidden_format_or_control(c: char) -> bool {
+    c.is_control()
+        || c == '\0'
+        || ('\u{007f}'..='\u{009f}').contains(&c)
+        || matches!(
+            c,
+            '\u{00ad}'                 // soft hyphen
+                | '\u{034f}'           // combining grapheme joiner
+                | '\u{061c}'           // Arabic letter mark (bidi)
+                | '\u{180e}'           // Mongolian vowel separator
+                | '\u{200b}'..='\u{200f}' // zero-width + LRM/RLM
+                | '\u{2028}'..='\u{202e}' // Zl, Zp, bidi embeddings/overrides
+                | '\u{2060}'..='\u{206f}' // word joiner, invisible ops, bidi isolates, deprecated format
+                | '\u{feff}'           // BOM / ZWNBSP
+                | '\u{fff9}'..='\u{fffb}' // interlinear annotation controls
+                | '\u{e0000}'..='\u{e007f}' // Unicode tag characters
+        )
+}
+
 pub fn has_control_or_bom(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control() || c == '\0' || ('\u{007f}'..='\u{009f}').contains(&c) || c == '\u{feff}'
-    })
+    s.chars().any(is_forbidden_format_or_control)
+}
+
+/// Same as `has_control_or_bom`, except horizontal tab (`\t`) is permitted (for `models.ini`
+/// files where `deploy/tools/check-models-ini.py` allows tabs as whitespace/in comments).
+pub fn has_ini_control_or_bom(s: &str) -> bool {
+    s.chars()
+        .any(|c| c != '\t' && is_forbidden_format_or_control(c))
+}
+
+/// Escape control and Unicode format characters so diagnostic messages never emit raw controls.
+pub fn escape_control_chars(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if is_forbidden_format_or_control(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Strict ASCII token check for enum-like INI options (`fit`, `load-mode`, `flash-attn`, etc.).
+pub fn is_safe_ini_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 120
+        && !has_control_or_bom(s)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Strict check for INI path/expression values (`model`, `mmproj`, `override-tensor`, etc.):
+/// no control/format chars, no leading/trailing whitespace, no inline `#`/`;` comment markers.
+pub fn is_safe_ini_value_field(s: &str) -> bool {
+    !s.is_empty() && s.trim() == s && !has_control_or_bom(s) && !s.contains('#') && !s.contains(';')
 }
 
 /// Strict INI section identifier matching `check-models-ini.py` (`^[A-Za-z0-9_./:*-]{1,200}$`).
@@ -235,11 +325,18 @@ pub fn is_valid_threshold_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
-/// Case-insensitive check against reserved tiered-KV environment keys.
+/// Case-insensitive check (after trim) against reserved tiered-KV environment keys and prefixes.
 pub fn is_tiered_kv_env_key(key: &str) -> bool {
+    let trimmed = key.trim();
     TIERED_KV_ENV_KEYS
         .iter()
-        .any(|reserved| reserved.eq_ignore_ascii_case(key))
+        .any(|reserved| reserved.eq_ignore_ascii_case(trimmed))
+        || TIERED_KV_ENV_PREFIXES.iter().any(|prefix| {
+            trimmed.len() >= prefix.len()
+                && trimmed
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
 }
 
 pub fn load_registry(path: &Path) -> Result<Registry, RegistryError> {
@@ -287,17 +384,36 @@ fn check_kv_type(errs: &mut Vec<String>, id: &str, field: &str, value: &str) {
 fn check_no_ctrl(errs: &mut Vec<String>, ctx: &str, field: &str, value: &str) {
     if has_control_or_bom(value) {
         errs.push(format!(
-            "{ctx}: {field} contains forbidden control character or BOM"
+            "{ctx}: {field} contains forbidden control, line-separator, bidi, or format character"
         ));
     }
 }
 
-fn check_opt_no_ctrl(errs: &mut Vec<String>, ctx: &str, field: &str, value: Option<&str>) {
+fn check_safe_value_field(errs: &mut Vec<String>, ctx: &str, field: &str, value: &str) {
+    if !is_safe_ini_value_field(value) {
+        errs.push(format!(
+            "{ctx}: {field} contains forbidden control/format/comment character or edge whitespace"
+        ));
+    }
+}
+
+fn check_opt_safe_value_field(errs: &mut Vec<String>, ctx: &str, field: &str, value: Option<&str>) {
     if let Some(v) = value {
         if v.trim().is_empty() {
             errs.push(format!("{ctx}: {field} must not be empty when set"));
         } else {
-            check_no_ctrl(errs, ctx, field, v);
+            check_safe_value_field(errs, ctx, field, v);
+        }
+    }
+}
+
+fn check_opt_safe_token(errs: &mut Vec<String>, ctx: &str, field: &str, value: Option<&str>) {
+    if let Some(v) = value {
+        if !is_safe_ini_token(v) {
+            errs.push(format!(
+                "{ctx}: {field}='{}' is not a valid token (allowed: [A-Za-z0-9_-]{{1,120}})",
+                escape_control_chars(v)
+            ));
         }
     }
 }
@@ -438,30 +554,36 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
         if m.engine.model.trim().is_empty() {
             errs.push(format!("{ctx}: engine.model must not be empty"));
         } else {
-            check_no_ctrl(&mut errs, &ctx, "engine.model", &m.engine.model);
+            check_safe_value_field(&mut errs, &ctx, "engine.model", &m.engine.model);
         }
-        check_opt_no_ctrl(&mut errs, &ctx, "engine.mmproj", m.engine.mmproj.as_deref());
-        check_opt_no_ctrl(
+        check_opt_safe_value_field(&mut errs, &ctx, "engine.mmproj", m.engine.mmproj.as_deref());
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.reasoning",
             m.engine.reasoning.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.reasoning_format",
             m.engine.reasoning_format.as_deref(),
         );
-        check_opt_no_ctrl(&mut errs, &ctx, "engine.fit", m.engine.fit.as_deref());
-        check_opt_no_ctrl(
+        check_opt_safe_token(&mut errs, &ctx, "engine.fit", m.engine.fit.as_deref());
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.load_mode",
             m.engine.load_mode.as_deref(),
         );
         check_no_ctrl(&mut errs, &ctx, "engine.split_mode", &m.engine.split_mode);
-        check_opt_no_ctrl(
+        if parse_split_mode(&m.engine.split_mode).is_none() {
+            errs.push(format!(
+                "{ctx}: engine.split_mode='{}' is invalid (expected one of: none, layer, tensor)",
+                escape_control_chars(&m.engine.split_mode)
+            ));
+        }
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.flash_attn",
@@ -479,49 +601,49 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
             "engine.cache_type_v",
             &m.engine.cache_type_v,
         );
-        check_opt_no_ctrl(
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.cache_type_k_draft",
             m.engine.cache_type_k_draft.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.cache_type_v_draft",
             m.engine.cache_type_v_draft.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_value_field(
             &mut errs,
             &ctx,
             "engine.moe_cache_seed",
             m.engine.moe_cache_seed.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_value_field(
             &mut errs,
             &ctx,
             "engine.override_tensor",
             m.engine.override_tensor.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.spec_type",
             m.engine.spec_type.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.spec_draft_device",
             m.engine.spec_draft_device.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_token(
             &mut errs,
             &ctx,
             "engine.spec_draft_sampling",
             m.engine.spec_draft_sampling.as_deref(),
         );
-        check_opt_no_ctrl(
+        check_opt_safe_value_field(
             &mut errs,
             &ctx,
             "engine.model_draft",
@@ -641,20 +763,31 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
         if let Some(v) = &m.engine.cache_type_v_draft {
             check_kv_type(&mut errs, &m.id, "engine.cache_type_v_draft", v);
         }
+        let mut seen_env_keys = BTreeSet::new();
         for (key, val) in &m.engine.env {
             if has_control_or_bom(key) || !is_valid_env_key(key) {
                 errs.push(format!(
-                    "{ctx}: invalid env key '{key}' (allowed: [A-Za-z_][A-Za-z0-9_]{{0,119}})"
+                    "{ctx}: invalid env key '{}' (allowed: [A-Za-z_][A-Za-z0-9_]{{0,119}})",
+                    escape_control_chars(key)
+                ));
+            }
+            let key_lc = key.trim().to_ascii_lowercase();
+            if !seen_env_keys.insert(key_lc) {
+                errs.push(format!(
+                    "{ctx}: duplicate env key '{}' differing only by case",
+                    escape_control_chars(key)
                 ));
             }
             if val.is_empty() || has_control_or_bom(val) {
                 errs.push(format!(
-                    "{ctx}: env value for '{key}' must be non-empty and free of control characters/BOM"
+                    "{ctx}: env value for '{}' must be non-empty and free of control, line-separator, bidi, or format characters",
+                    escape_control_chars(key)
                 ));
             }
             if is_tiered_kv_env_key(key) {
                 errs.push(format!(
-                    "{ctx}: tiered KV env key '{key}' must be declared in [models.engine.tiered_kv], not raw env"
+                    "{ctx}: tiered KV env key '{}' must be declared in [models.engine.tiered_kv], not raw env",
+                    escape_control_chars(key)
                 ));
             }
         }
@@ -662,6 +795,11 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
             if tkv.hot_cells.is_empty() || tkv.hot_cells.contains(&0) {
                 errs.push(format!(
                     "{ctx}: engine.tiered_kv.hot_cells must contain positive integers"
+                ));
+            }
+            if tkv.indexer_chunk_q == Some(0) {
+                errs.push(format!(
+                    "{ctx}: engine.tiered_kv.indexer_chunk_q must be >= 1 when set"
                 ));
             }
             if !is_tiered_kv_allowed(
@@ -750,13 +888,9 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
                     "{ctx}: measured_vram.startup_free_mib entries must be finite and in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
                 ));
             }
-            if mv
-                .peak_vram_mib
-                .iter()
-                .any(|v| !v.is_finite() || *v <= 0.0 || *v > MAX_PHYSICAL_VRAM_CEILING_MIB)
-            {
+            if mv.peak_vram_mib.iter().any(|v| !is_valid_peak_vram_mib(*v)) {
                 errs.push(format!(
-                    "{ctx}: measured_vram.peak_vram_mib entries must be finite and in (0, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
+                    "{ctx}: measured_vram.peak_vram_mib entries must be normal finite values in [{MIN_PEAK_VRAM_MIB}, {MAX_PHYSICAL_VRAM_CEILING_MIB}]"
                 ));
             }
             if mv.ubatch_size == 0 {

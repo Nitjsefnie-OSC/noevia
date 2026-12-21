@@ -1,5 +1,6 @@
 //! Bounded GGUF header metadata extractor (never reads or prints tensor weights).
 
+use crate::registry::{escape_control_chars, has_control_or_bom};
 use gguf::{read_raw_stream_with_limits, LimitedError, Raw, ReadLimits, Value};
 use serde::Serialize;
 use std::fs::File;
@@ -45,10 +46,16 @@ pub enum HeaderError {
 impl std::fmt::Display for HeaderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io(msg) => write!(f, "GGUF I/O error: {msg}"),
+            Self::Io(msg) => write!(f, "GGUF I/O error: {}", escape_control_chars(msg)),
             Self::BudgetExceeded => write!(f, "GGUF header exceeded metadata budget"),
-            Self::Parse(msg) => write!(f, "GGUF header parse error: {msg}"),
-            Self::MissingField(key) => write!(f, "GGUF header missing required field '{key}'"),
+            Self::Parse(msg) => write!(f, "GGUF header parse error: {}", escape_control_chars(msg)),
+            Self::MissingField(key) => {
+                write!(
+                    f,
+                    "GGUF header missing required field '{}'",
+                    escape_control_chars(key)
+                )
+            }
         }
     }
 }
@@ -130,6 +137,12 @@ pub fn profile_from_raw(raw: &Raw) -> Result<GgufProfile, HeaderError> {
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| HeaderError::MissingField("general.architecture".into()))?
         .to_owned();
+    if has_control_or_bom(&arch) {
+        return Err(HeaderError::Parse(format!(
+            "general.architecture contains forbidden control/format character: '{}'",
+            escape_control_chars(&arch)
+        )));
+    }
 
     let block_key = format!("{arch}.block_count");
     let ctx_key = format!("{arch}.context_length");
