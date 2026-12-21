@@ -10,6 +10,7 @@ const { isChatGenerationModel } = require('./chat-model-kind.cjs');
 const { isInAppBox } = require('./toolbox-flags.cjs');
 const editTargets = require('./project-edit-target.cjs');
 const specialistPageSave = require('./specialist-page-save.cjs');
+const promptPrefix = require('./prompt-prefix.cjs');
 
 // #2595: an asset id read as a file of the project's asset directory: a plain, well-formed name only.
 const plainAssetName = (id) => typeof id === 'string' && id !== '' && id !== '.' && id !== '..' && !/[/\\\0]/.test(id) && id.isWellFormed();
@@ -736,9 +737,16 @@ function createChatHandler({
         multimodal ? { attached: chatAttachments, images: true, onImages: (found) => { imageRetrieval = found; } } : { attached: chatAttachments });
     }
 
+    const stableSystemPrefix = promptPrefix.stableSystemPrefixEnabled();
+    const stableToolSchema = promptPrefix.stableToolSchemaEnabled();
     const sysParts = [];
+    const stableSysParts = [];
+    const dynamicSysParts = [];
+    const pushStableSys = (part) => { sysParts.push(part); stableSysParts.push(part); };
+    const pushDynamicSys = (part) => { sysParts.push(part); dynamicSysParts.push(part); };
     if (verifiedConstitution) {
       sysParts.push(require('./constitution.cjs').formatSystemBlock(verifiedConstitution));
+      stableSysParts.push(sysParts[sysParts.length - 1]);
     }
     let excerptPart = null; // #3547: the knowledge-file excerpts in sysParts are the user's file text, not app text
     let autoSkillBlock = '';
@@ -746,6 +754,7 @@ function createChatHandler({
     const accountPart = require('./account-instructions.cjs').systemPart(accountSettings); // style, advanced controls and response language
     const accountStyleText = require('./account-instructions.cjs').styleLines(accountSettings).join('\n'); // app-written (fixed phrasing, a validated language name)
     if (accountPart) sysParts.push(accountPart);
+    if (accountPart) stableSysParts.push(accountPart);
     // #1573: today's date and the rule for time-sensitive answers, so a "latest" question is answered from the
     // tool results, not from the model's training data. The day, not the time: see current-time-part.cjs.
     const currentTimeLib = require('./current-time-part.cjs');
@@ -758,25 +767,25 @@ function createChatHandler({
       return currentTimeLib.serverTimeZone();
     })();
     const timePart = currentTimeLib.systemPart(undefined, turnTimeZone);
-    sysParts.push(timePart);
+    pushStableSys(timePart);
     const accountMemory = require('./account-memory.cjs');
     const memoryPart = accountMemory.systemPart(accountMemory.read(currentWorkspace().dir), project?.memories);
-    if (!project && memoryPart) sysParts.push(memoryPart);
+    if (!project && memoryPart) pushStableSys(memoryPart);
     if (project) {
-      if (project.name && !chatAttachments) sysParts.push(`You are working inside the user's project ${quoteName(project.name)}.`);
-      if (project.goal) sysParts.push(`Project goal: ${project.goal}`);
-      if (project.instructions) sysParts.push(`Project instructions (follow closely):\n${project.instructions}`);
-      if (memoryPart) sysParts.push(memoryPart);
+      if (project.name && !chatAttachments) pushStableSys(`You are working inside the user's project ${quoteName(project.name)}.`);
+      if (project.goal) pushStableSys(`Project goal: ${project.goal}`);
+      if (project.instructions) pushStableSys(`Project instructions (follow closely):\n${project.instructions}`);
+      if (memoryPart) pushStableSys(memoryPart);
       // Shared context (shared-context.cjs): recent Code tasks, only when the project shares into Chat.
       if (require('./shared-context.cjs').read(project).chat) {
         let tasks = [];
         try { tasks = codeTasksFor(project) || []; } catch { /* Code mode off or its store unreadable: chat goes on without it */ }
-        const codePart = require('./shared-context.cjs').forChat(project, tasks);
-        if (codePart) sysParts.push(codePart);
+        const codePart = require('./shared-context.cjs').forChat(project, stableSystemPrefix ? promptPrefix.sortTasksDeterministic(tasks) : tasks);
+        if (codePart) pushDynamicSys(codePart);
       }
       if (filesBlock && (!chatAttachments || body.compactOnly)) {
         excerptPart = `Relevant knowledge-file excerpts for this message:\n${filesBlock}`;
-        sysParts.push(excerptPart);
+        pushDynamicSys(excerptPart);
       }
       if (filesBlock && chatAttachments && !body.compactOnly) {
         // Right before the latest user message (which normalizeReplayHistory placed last).
@@ -787,19 +796,19 @@ function createChatHandler({
         }
       }
       if (sourcesNotReady.length) {
-        sysParts.push(`The user just attached ${quotedNames(sourcesNotReady.map((f) => f.name))}, but ${sourcesNotReady.length === 1 ? 'it was' : 'they were'} not ${sourcesNotReady.every((f) => f.reason === 'failed') ? 'processed' : 'finished processing'} in time, so ${sourcesNotReady.length === 1 ? 'its' : 'their'} contents are not available to you for this message. Say so if asked about ${sourcesNotReady.length === 1 ? 'it' : 'them'}; do not guess at the contents.`);
+        pushDynamicSys(`The user just attached ${quotedNames(sourcesNotReady.map((f) => f.name))}, but ${sourcesNotReady.length === 1 ? 'it was' : 'they were'} not ${sourcesNotReady.every((f) => f.reason === 'failed') ? 'processed' : 'finished processing'} in time, so ${sourcesNotReady.length === 1 ? 'its' : 'their'} contents are not available to you for this message. Say so if asked about ${sourcesNotReady.length === 1 ? 'it' : 'them'}; do not guess at the contents.`);
       }
       // #2237: a document the reading service has not read yet is said to be waiting, never taken for empty.
-      { const waiting = require('./source-readability.cjs').waitingNotice(project?.files); if (waiting) sysParts.push(waiting); }
+      { const waiting = require('./source-readability.cjs').waitingNotice(project?.files); if (waiting) pushDynamicSys(waiting); }
       // #1513: a source only partly read for this reply is said so, with what was read.
-      { const coverageNote = require('./source-coverage.cjs').coverageNote(partialReads); if (coverageNote) sysParts.push(coverageNote); }
+      { const coverageNote = require('./source-coverage.cjs').coverageNote(partialReads); if (coverageNote) pushDynamicSys(coverageNote); }
       // Skills index (L0): name+description only, always visible. The model
       // pulls the full SKILL.md body on demand via read_project_file (L1).
       const skills = skillsIndexFor(project);
       if (skills.length) {
-        sysParts.push(
+        pushStableSys(
           `${SKILL_INDEX_LEAD}\n` +
-            require('./skill-index.cjs').formatSkillIndex(skills),
+            require('./skill-index.cjs').formatSkillIndex(stableSystemPrefix ? promptPrefix.stableSortSkills(skills) : skills),
         );
         // L1 up front when one skill clearly matches this message, so a small model does not have
         // to remember to fetch it. Only reviewed, enabled skills from the pinned snapshot.
@@ -813,13 +822,13 @@ function createChatHandler({
         if (picked.loaded.length) {
           autoSkills = picked.loaded;
           autoSkillBlock = require('./chat-skill-routing.cjs').skillBlock(autoSkills);
-          sysParts.push(autoSkillBlock);
+          pushDynamicSys(autoSkillBlock);
           for (const s of autoSkills) { loadedSkills.set(s.file, { hash: s.hash, name: s.name }); rememberSkill(s.file, s.hash, s.name, s.content); }
           console.log(`[skills] auto-loaded ${autoSkills.map((s) => s.file).join(', ')}`);
         }
       }
       if (pinnedSkill) {
-        sysParts.push(require('./chat-skill-routing.cjs').pinnedSkillBlock(pinnedSkill));
+        pushDynamicSys(require('./chat-skill-routing.cjs').pinnedSkillBlock(pinnedSkill));
         console.log(`[skills] pinned ${pinnedSkill.record.file}@${pinnedSkill.record.contentHash.slice(0, 12)}`);
       }
     }
@@ -879,7 +888,7 @@ function createChatHandler({
     // ── Ordinary space / project chat: routed via the project's provider ──
     // Unreadable text originals (#586) are not offered to the model at all, not even by name.
     const storedOnly = require('./source-readability.cjs').readable(project?.files).filter(f => f.attachment?.state === 'stored');
-    if (storedOnly.length) sysParts.push('These sources are stored only; their contents are NOT available to the model: ' + quotedNames(storedOnly.map(f => f.name)) + '. Do not claim to know their contents.');
+    if (storedOnly.length) pushDynamicSys('These sources are stored only; their contents are NOT available to the model: ' + quotedNames(storedOnly.map(f => f.name)) + '. Do not claim to know their contents.');
     // Chat framing (#739): a confirmed frame stored in the user's own lists steers the answer. The
     // request body's frame is never read. Flag off or no confirmed frame: nothing changes.
     const steering = require('./chat-frame-steering.cjs');
@@ -891,8 +900,19 @@ function createChatHandler({
       } catch { chatFrame = null; } // fail open: an unreadable list means no steering
     }
     const frameBlock = steering.frameBlock(chatFrame);
-    if (frameBlock) sysParts.push(frameBlock);
-    let sys = sysParts.join('\n\n');
+    if (frameBlock) pushStableSys(frameBlock);
+    let sys;
+    if (stableSystemPrefix && !body.compactOnly && dynamicSysParts.length) {
+      const placed = promptPrefix.attachDynamicContext(msgs, dynamicSysParts, message);
+      if (placed.attached) {
+        msgs = placed.messages;
+        sys = stableSysParts.join('\n\n');
+      } else {
+        sys = sysParts.join('\n\n');
+      }
+    } else {
+      sys = sysParts.join('\n\n');
+    }
     let wire = sys ? [{ role: 'system', content: sys }, ...msgs] : msgs;
 
     // A dedicated vision pass: the vision model describes the project's images,
@@ -1742,7 +1762,7 @@ function createChatHandler({
     // CODE_ROUTE_NOTE, and re-synced per outgoing request against the FINAL per-request tool list.
     const runtimeIdentity = require('./runtime-identity.cjs');
     if (!body.compactOnly && !diarySpace) {
-      const boundTools = runtimeIdentity.boundToolsFromSchemas(resolved.tools);
+      const boundTools = runtimeIdentity.boundToolsFromSchemas(stableToolSchema ? promptPrefix.stabilizeTools(resolved.tools) : resolved.tools);
       const isLocal = (provider.id === DEFAULT_PROVIDER_ID && !externalProvider) || !!provider.machine;
       const identityNote = runtimeIdentity.part({
         model,
@@ -1927,11 +1947,13 @@ function createChatHandler({
       if (missing.length) { send({ type: 'error', code: 'skill_requirements_unmet', text: `This skill needs toolboxes that ${provider.label || 'this provider'} cannot use: ${missing.join(', ')}. Nothing was run.` }); eventWire?.stop(); res.end(); return; }
     }
     if (autoSkills.some((s) => instructionSkills.unmetRequirements(s.requires, selectedBoxes).length)) {
-      wire = wire.map((m) => (m.role === 'system' && typeof m.content === 'string' ? { ...m, content: m.content.replace(`\n\n${autoSkillBlock}`, '').replace(autoSkillBlock, '') } : m));
+      wire = stableSystemPrefix
+        ? promptPrefix.stripDynamicPart(wire, autoSkillBlock, { userMessage: message })
+        : wire.map((m) => (m.role === 'system' && typeof m.content === 'string' ? { ...m, content: m.content.replace(`\n\n${autoSkillBlock}`, '').replace(autoSkillBlock, '') } : m));
       for (const s of autoSkills) loadedSkills.delete(s.file);
       autoSkills = [];
     }
-    let activeTools = resolved.tools;
+    let activeTools = stableToolSchema ? promptPrefix.stabilizeTools(resolved.tools) : resolved.tools;
     const allowedToolNames = new Set(activeTools.map((t) => t.function.name));
     // The MCP server each offered name came from (#865): every call goes to the server whose tool
     // the model was shown, not to another that offers the same name.
@@ -2498,13 +2520,25 @@ function createChatHandler({
     // template cannot take tools at all, where "answer with the Files tools" would contradict the tools-off notice
     // (#1586). Empty for most chats.
     let routeNoteText = '';
+    const turnNotes = [];
     // #1646: the cloud model is told, so it does not invent file contents it was never given.
-    if (cloudUngranted() && privateStripped) roundMessages = withSystemNote(roundMessages, "Tools that read the person's own files, Nextcloud or Google Drive are not available in this reply. If the task needs them, say so and suggest switching this chat to a local model. Do not guess at file contents.");
+    if (cloudUngranted() && privateStripped) turnNotes.push("Tools that read the person's own files, Nextcloud or Google Drive are not available in this reply. If the task needs them, say so and suggest switching this chat to a local model. Do not guess at file contents.");
     if (!templateToolsOff) {
       routeNoteText = routeNotes();
-      if (routeNoteText) roundMessages = withSystemNote(roundMessages, routeNoteText);
+      if (routeNoteText) turnNotes.push(routeNoteText);
     }
-    const requestTools = () => (!templateToolsOff && activeTools.length ? { tools: activeTools } : {});
+    if (turnNotes.length) {
+      if (stableSystemPrefix && !body.compactOnly) {
+        const placed = promptPrefix.attachDynamicContext(roundMessages, turnNotes, message);
+        roundMessages = placed.attached ? placed.messages : turnNotes.reduce((ms, n) => withSystemNote(ms, n), roundMessages);
+      } else {
+        roundMessages = turnNotes.reduce((ms, n) => withSystemNote(ms, n), roundMessages);
+      }
+    }
+    const requestTools = () => {
+      const { fields } = promptPrefix.roundToolFields({ activeTools, templateToolsOff, finalPass: false, stable: stableToolSchema });
+      return fields.tools ? { tools: fields.tools } : {};
+    };
     let echoRetried = false; // #3567: one retry per reply when the model echoes the user's message verbatim
     // tool_choice for the gate's required tool: the first model turn (and its one retry) only.
     const forceChoice = (round) => (!templateToolsOff && !echoRetried && forcedTool && round === 0 && activeTools.some((t) => t.function?.name === forcedTool)
@@ -2515,6 +2549,7 @@ function createChatHandler({
     const answerFromPrefetch = require('./answer-from-prefetch.cjs');
     let toolRounds = answerFromPrefetch.MAX_TOOL_ROUNDS; // #3570: model rounds that may end in a tool call
     let finalPass = false; // #1693: see below
+    const suppressedSearchTools = new Set(); // NOEVIA_STABLE_TOOL_SCHEMA: suppress execution without mutating activeTools
     stages.add('prepare', Date.now() - exchangeStartedAt);
     if (gate && gate.decision !== 'none' && allowedToolNames.has(gate.decision.tool) && !isWriteTool(gate.decision.tool)) {
       forcedTool = gate.decision.tool;
@@ -2531,7 +2566,13 @@ function createChatHandler({
         if (afterPrefetch.skipped) {
           toolRounds = afterPrefetch.toolRounds;
           if (afterPrefetch.finalPass) finalPass = true;
-          if (afterPrefetch.dropSearchTools) activeTools = activeTools.filter((t) => !answerFromPrefetch.searchesOrExtracts(t.function?.name));
+          if (afterPrefetch.dropSearchTools) {
+            if (stableToolSchema) {
+              for (const t of activeTools) if (answerFromPrefetch.searchesOrExtracts(t.function?.name)) suppressedSearchTools.add(t.function.name);
+            } else {
+              activeTools = activeTools.filter((t) => !answerFromPrefetch.searchesOrExtracts(t.function?.name));
+            }
+          }
           stages.add('rounds.skipped', afterPrefetch.skipped);
         }
       }
@@ -2589,18 +2630,26 @@ function createChatHandler({
       roundFirstTokenMs = null;
       roundTimings = null;
       try {
-        const outgoingTools = finalPass ? [] : (requestTools().tools || []);
+        const roundTools = promptPrefix.roundToolFields({
+          activeTools,
+          templateToolsOff,
+          finalPass,
+          forceChoice: forceChoice(round),
+          stable: stableToolSchema,
+        });
+        const outgoingTools = roundTools.outgoingTools;
         const outgoingMessages = runtimeIdentity.syncCapabilityInMessages(roundMessages, outgoingTools);
         upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
           method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
         }, {model,max_tokens:prepared.maxTokens,messages:outgoingMessages,stream:true,stream_options:{include_usage:true},
           ...sampling.params, ...thinkingOffFields,
-          ...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, roundThinkingCap());
+          ...roundTools.fields}, provider, model, effort, send, roundThinkingCap());
         // A server that rejects the named-function form of tool_choice gets the equivalent it does
         // accept: only that tool, and a call required.
         if (!finalPass && forceChoice(round).tool_choice && upstream.status >= 400 && upstream.status < 500 && /tool_choice/i.test((await readCappedText(upstream.clone(), PROVIDER_ERROR_BODY_CAP).catch(() => ({ text: '' }))).text)) {
           discardBody(upstream); // the rejected reply is replaced; close it
-          const forcedTools = activeTools.filter((t) => t.function?.name === forcedTool);
+          const forcedRaw = activeTools.filter((t) => t.function?.name === forcedTool);
+          const forcedTools = stableToolSchema ? promptPrefix.stabilizeTools(forcedRaw) : forcedRaw;
           const forcedMessages = runtimeIdentity.syncCapabilityInMessages(roundMessages, forcedTools);
           upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
@@ -2615,7 +2664,8 @@ function createChatHandler({
             discardBody(upstream);
             templateToolsOff = true;
             send({ type: 'warning', text: templateCaps.TOOLS_RETRY_NOTICE });
-            roundMessages = runtimeIdentity.syncCapabilityInMessages(withToolsOffNote(withoutSystemNote(roundMessages, routeNoteText)), []);
+            const strippedRoute = stableSystemPrefix ? promptPrefix.stripDynamicPart(roundMessages, routeNoteText, { userMessage: message }) : withoutSystemNote(roundMessages, routeNoteText);
+            roundMessages = runtimeIdentity.syncCapabilityInMessages(withToolsOffNote(strippedRoute), []);
             upstream = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
               method: 'POST', headers: upstreamHeaders, signal: roundSignal, redirect: 'error',
             }, {model,max_tokens:prepared.maxTokens,messages:roundMessages,stream:true,stream_options:{include_usage:true},
@@ -2783,9 +2833,16 @@ function createChatHandler({
           roundStartedAt = Date.now();
           roundFirstTokenMs = null;
           roundTimings = null;
+          const fallbackTools = promptPrefix.roundToolFields({
+            activeTools,
+            templateToolsOff,
+            finalPass,
+            forceChoice: forceChoice(round),
+            stable: stableToolSchema,
+          });
           const response = await reasoningEffort.requestWithEffort(providerFetch, upstreamUrl, {
             method:'POST',headers:upstreamHeaders,signal:AbortSignal.any([chatSignal.signal,AbortSignal.timeout(300000)]),redirect:'error',
-          }, {model,max_tokens:prepared.maxTokens,messages:runtimeIdentity.syncCapabilityInMessages(roundMessages, finalPass ? [] : (requestTools().tools || [])),stream:false,...sampling.params,...thinkingOffFields,...(finalPass ? {} : { ...requestTools(), ...forceChoice(round) })}, provider, model, effort, send, roundThinkingCap());
+          }, {model,max_tokens:prepared.maxTokens,messages:runtimeIdentity.syncCapabilityInMessages(roundMessages, fallbackTools.outgoingTools),stream:false,...sampling.params,...thinkingOffFields,...fallbackTools.fields}, provider, model, effort, send, roundThinkingCap());
           // Status first (#918): a 5xx HTML page is a provider failure, not a JSON parse error.
           if (!response.ok) { send({ type: 'error', text: await providerFailureText(response, chatgptProvider, shownText) }); throw FALLBACK_REPORTED; }
           const full = {ok:true,status:response.status,body:await readCappedJson(response,FALLBACK_REPLY_CAP)};
@@ -2852,6 +2909,57 @@ function createChatHandler({
         toolOffset += Math.max(...toolCalls.keys()) + 1;
         toolCalls.clear();
       }
+      // NOEVIA_STABLE_TOOL_SCHEMA: keep search/extract schemas in the prefix after prefetch, but refuse calls to them.
+      const assignUniqueToolIds = (calls) => {
+        const used = new Set([...calls.values()].filter((c) => !c.idMade).map((c) => c.id));
+        const seen = new Set();
+        for (const [i, c] of calls) {
+          if (!c.idMade && !seen.has(c.id)) { seen.add(c.id); continue; }
+          let id = `call-${i}`;
+          for (let k = 2; used.has(id); k++) id = `call-${i}-${k}`;
+          used.add(id);
+          c.id = id;
+        }
+      };
+      let suppressedEntries = [];
+      let roundMaxToolIndex = -1;
+      let toolIdsAssigned = false;
+      if (!finalPass && suppressedSearchTools.size > 0 && toolCalls.size > 0) {
+        roundMaxToolIndex = Math.max(...toolCalls.keys());
+        assignUniqueToolIds(toolCalls);
+        toolIdsAssigned = true;
+        for (const [toolIndex, tc] of [...toolCalls.entries()]) {
+          if (suppressedSearchTools.has(tc.name)) {
+            send({ type: 'tool_result', index: toolOffset + toolIndex, name: tc.name, text: 'Not run: search already ran for this turn.', notRun: true });
+            suppressedEntries.push([toolIndex, tc]);
+            toolCalls.delete(toolIndex);
+          }
+        }
+        if (toolCalls.size === 0 && suppressedEntries.length > 0) {
+          toolOffset += roundMaxToolIndex + 1;
+          if (chatSignal.signal.aborted) break;
+          if (roundFirstTokenMs !== null) stages.add(`round${round}.first`, roundFirstTokenMs);
+          stages.add(`round${round}`, Date.now() - roundStartedAt);
+          if (roundContent.trim()) send({ type: 'preamble', text: roundContent });
+          const refusalNote = 'Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.';
+          const assistantMsg = {
+            role: 'assistant',
+            content: null,
+            tool_calls: suppressedEntries.map(([, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.tooLarge ? '{}' : (tc.args || '{}') } })),
+          };
+          roundMessages = [
+            ...roundMessages,
+            assistantMsg,
+            ...suppressedEntries.map(([, tc]) => ({ role: 'tool', tool_call_id: tc.id, content: refusalNote })),
+          ];
+          roundHasContent = false; roundContent = ''; roundReasoning = '';
+          if (round >= toolRounds - 1) {
+            finalPass = true;
+            roundMessages = [...roundMessages, { role: 'user', content: finalAnswer.FINAL_ANSWER_NOTE }];
+          }
+          continue;
+        }
+      }
 
       // #3567: never deliver a reply that repeats the user's message word for word (seen on Auto
       // after a decision-model timeout). Clear the echoed stream into narration, ask once to answer
@@ -2885,20 +2993,17 @@ function createChatHandler({
         for (const tc of toolCalls.values()) tc.args = tc.tooLarge ? '{}' : require('./mcp-internal-tools.cjs').cleanScheduleArgs(tc.name, require('./search-query.cjs').cleanSearchArgs(tc.name, tc.args));
         // Every call in a message needs a unique id: preserve the first real occurrence,
         // and substitute missing, oversized or repeated ids without taking any real id.
-        {
-          const used = new Set([...toolCalls.values()].filter((c) => !c.idMade).map((c) => c.id));
-          const seen = new Set();
-          for (const [i, c] of toolCalls) {
-            if (!c.idMade && !seen.has(c.id)) { seen.add(c.id); continue; }
-            let id = `call-${i}`;
-            for (let k = 2; used.has(id); k++) id = `call-${i}-${k}`;
-            used.add(id);
-            c.id = id;
-          }
-        }
+        if (!toolIdsAssigned) assignUniqueToolIds(toolCalls);
         if (roundContent.trim()) { send({ type: 'preamble', text: roundContent }); roundHasContent = false; }
-        const assistantMsg = { role: 'assistant', content: null, tool_calls: [...toolCalls.entries()].map(([i, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.args } })) };
+        const allRoundCalls = suppressedEntries.length
+          ? [...toolCalls.entries(), ...suppressedEntries].sort((a, b) => a[0] - b[0])
+          : [...toolCalls.entries()];
+        const assistantMsg = { role: 'assistant', content: null, tool_calls: allRoundCalls.map(([, tc]) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.tooLarge ? '{}' : (tc.args || '{}') } })) };
         roundMessages = [...roundMessages, assistantMsg];
+        if (suppressedEntries.length) {
+          const refusalNote = 'Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.';
+          for (const [, tc] of suppressedEntries) roundMessages.push({ role: 'tool', tool_call_id: tc.id, content: refusalNote });
+        }
         for (const [toolIndex, tc] of toolCalls) {
           if (chatSignal.signal.aborted) break;
           if (tc.name === 'more_tools' && routing.narrowed && !tc.tooLarge) {
@@ -2906,9 +3011,14 @@ function createChatHandler({
             if (!widened) {
               widened = true;
               const fullResolved = resolveTools(asSelection(selectedBoxes), model, blocked, ...measuredOn());
-              const full = fullResolved.tools;
+              const full = stableToolSchema ? promptPrefix.stabilizeTools(fullResolved.tools) : fullResolved.tools;
               activeTools = full;
               for (const t of full) allowedToolNames.add(t.function.name);
+              if (suppressedSearchTools.size > 0) {
+                for (const t of full) {
+                  if (answerFromPrefetch.searchesOrExtracts(t.function?.name)) suppressedSearchTools.add(t.function.name);
+                }
+              }
               // The rest of THIS round's calls were made against the narrowed list, so they keep its
               // routes (a widened name only fills a gap). From the next round the model is shown
               // the widened list, and its routes win (applied at the top of the round loop).
@@ -3238,7 +3348,10 @@ function createChatHandler({
         }
       }
 
-      if (toolCalls.size) toolOffset += Math.max(...toolCalls.keys()) + 1;
+      if (toolCalls.size || roundMaxToolIndex >= 0) {
+        const nextMax = toolCalls.size ? Math.max(roundMaxToolIndex, ...toolCalls.keys()) : roundMaxToolIndex;
+        toolOffset += nextMax + 1;
+      }
       if (declineEndsReply && declinedWrites.length && !skillRevocation) {
         // #666: the person declined a write. Small models ignore the declined result and still
         // say the change was made, so the model is not asked for more text: the reply ends here
