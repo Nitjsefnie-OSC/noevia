@@ -138,8 +138,8 @@ proxy (`deploy/egress-proxy`, image `CLI_EGRESS_IMAGE`) on `cli` and its own `cl
   (`bins/cli-runner/src/egress.rs`: claude = `api.anthropic.com`, `claude.ai`, `platform.claude.com`,
   `console.anthropic.com`; agy = `accounts.google.com`, `oauth2.googleapis.com`,
   `cloudcode-pa.googleapis.com`, `antigravity.google`; codex = `auth.openai.com`, `chatgpt.com`; freebuff = none, so
-  no egress). It reuses the file on restart only while its hosts match this list, and rewrites it otherwise. A listed
-  host also allows its subdomains (the proxy's rule); Codex is started with analytics and telemetry export off.
+  no egress). Each grant uses `=host` rules for exact host matching. The runner reuses the file on restart only
+  while its rules match this list, and rewrites it otherwise. Codex starts with analytics and telemetry export off.
 - Each CLI is started with its own grant in its proxy URL (`http://cli:<token>@cli-egress:8041`), so claude can reach
   only Anthropic, agy only Google and codex only OpenAI's sign-in and ChatGPT hosts. The proxy refuses any other host (403), any request without a grant (407), and
   any host with a private, loopback, link-local or metadata address. It sees TLS tunnels, never their content.

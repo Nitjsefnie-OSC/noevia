@@ -26,8 +26,8 @@ use std::path::Path;
 /// static grant must outlive any quiet spell (ten years).
 pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 
-/// The hosts each CLI may reach (the proxy also allows their subdomains). Reviewed in code; a change rewrites the
-/// grants file at the next start.
+/// Each CLI's allowlist uses `=host` rules to match only the named hosts. A change rewrites the grants file
+/// at the next start.
 /// - claude: the API, the claude.ai sign-in pages and the token endpoints the official `claude auth login` uses.
 /// - agy: Google's sign-in and token endpoints and the Antigravity service hosts. Checked live in the release gate
 ///   (row R-AGY-HOSTS): the proxy logs every refused host, and a missing one is added here by a reviewed change.
@@ -38,19 +38,19 @@ pub const IDLE_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1000;
 pub fn hosts(cli: Cli) -> &'static [&'static str] {
     match cli {
         Cli::Claude => &[
-            "api.anthropic.com",
-            "claude.ai",
-            "platform.claude.com",
-            "console.anthropic.com",
+            "=api.anthropic.com",
+            "=claude.ai",
+            "=platform.claude.com",
+            "=console.anthropic.com",
         ],
         Cli::Agy => &[
-            "accounts.google.com",
-            "oauth2.googleapis.com",
-            "cloudcode-pa.googleapis.com",
-            "antigravity.google",
+            "=accounts.google.com",
+            "=oauth2.googleapis.com",
+            "=cloudcode-pa.googleapis.com",
+            "=antigravity.google",
         ],
         Cli::Freebuff => &[],
-        Cli::Codex => &["auth.openai.com", "chatgpt.com"],
+        Cli::Codex => &["=auth.openai.com", "=chatgpt.com"],
     }
 }
 
@@ -183,10 +183,10 @@ mod tests {
 
     #[test]
     fn each_cli_has_its_own_hosts_and_freebuff_none() {
-        assert!(hosts(Cli::Claude).contains(&"api.anthropic.com"));
-        assert!(hosts(Cli::Agy).contains(&"accounts.google.com"));
+        assert!(hosts(Cli::Claude).contains(&"=api.anthropic.com"));
+        assert!(hosts(Cli::Agy).contains(&"=accounts.google.com"));
         assert!(hosts(Cli::Freebuff).is_empty());
-        assert_eq!(hosts(Cli::Codex), &["auth.openai.com", "chatgpt.com"]);
+        assert_eq!(hosts(Cli::Codex), &["=auth.openai.com", "=chatgpt.com"]);
         for (i, a) in Cli::ALL.iter().enumerate() {
             for b in Cli::ALL.iter().skip(i + 1) {
                 for h in hosts(*a) {
@@ -196,18 +196,22 @@ mod tests {
         }
         // No bare public suffix or wildcard that would open a whole cloud (storage, user content).
         for cli in Cli::ALL {
-            for h in hosts(cli) {
-                assert!(!h.contains('*') && h.matches('.').count() >= 1, "{h}");
+            for rule in hosts(cli) {
+                let host = rule.strip_prefix('=').unwrap();
+                assert!(
+                    !host.contains('*') && host.matches('.').count() >= 1,
+                    "{host}"
+                );
                 assert!(
                     !matches!(
-                        *h,
+                        host,
                         "googleapis.com"
                             | "google.com"
                             | "anthropic.com"
                             | "googleusercontent.com"
                             | "openai.com"
                     ),
-                    "{h}"
+                    "{host}"
                 );
             }
         }
@@ -240,10 +244,10 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let path = t.path().join("grants.json");
         let (a, _) = load_or_create(&path, None, false).unwrap();
-        // Other hosts for claude (an old list, or an edit by hand): new grants.
+        // An existing grant with legacy suffix semantics must be replaced.
         let text = std::fs::read_to_string(&path)
             .unwrap()
-            .replace("claude.ai", "example.com");
+            .replace("=claude.ai", "claude.ai");
         std::fs::write(&path, text).unwrap();
         let (b, o) = load_or_create(&path, None, false).unwrap();
         assert_eq!(o, Outcome::Written);

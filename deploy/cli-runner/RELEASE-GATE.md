@@ -9,6 +9,10 @@ nobody else types or sees a code, a token or a password.
 `R` below means `docker compose -p <project> exec -T`; `<runner>` and
 `<egress>` are the `cli-runner` and `cli-egress` services.
 
+Before installing a runner that writes `=host` grants, qualify the selected `CLI_EGRESS_IMAGE` for exact-host
+matching and install it on `cli-egress`. Keep the runner and proxy paired during rollout and rollback.
+`release-hooks.sh start` recreates the CLI proxy after the runner writes the new grants.
+
 ## Rows
 
 | Row | How | Pass |
@@ -27,7 +31,7 @@ nobody else types or sees a code, a token or a password.
 | R-PERSIST | Recreate cli-runner, then web (kit) | both rows still signed in |
 | R-WIPE | QA account B presses **Sign in** on Claude Code (creates its uid and home), cancels; an admin deletes account B | B's home is gone (runner wipe); `cli-wipe-pending` is empty |
 | R-TURN-claude | `NOEVIA_FEATURE_CLI_TURNS` on; the owner picks Claude (your subscription) in a chat in a project that is not Diary, and sends one message | the answer streams back; the picker says each message starts fresh; `docker logs <egress>` shows no refused host for `cli-claude` |
-| R-TURN-codex | Same switch, on a runner pinned at or after Codex turns: the owner picks ChatGPT via Codex and sends one message | the answer streams back; `docker logs <egress>` shows no refused host for `cli-codex`, and the hosts it **allowed** for `cli-codex` are recorded: `chatgpt.com`, plus `auth.openai.com` when codex renews the sign-in, and no other name (the grant also covers subdomains, so a new one would pass silently); afterwards `R <runner> ls -A` on the account's Codex home lists only `auth.json` and `installation_id` |
+| R-TURN-codex | Same switch, on a runner pinned at or after Codex turns: the owner picks ChatGPT via Codex and sends one message | the answer streams back; `docker logs <egress>` shows no refused host for `cli-codex`, and the hosts it **allowed** for `cli-codex` are recorded: `chatgpt.com`, plus `auth.openai.com` when codex renews the sign-in, and no other name. The grant uses exact-host rules. Afterwards `R <runner> ls -A` on the account's Codex home lists only `auth.json` and `installation_id` |
 | R-TURN-agy | One owner-started turn | BLOCKED until agy turns are built (ACP). The page says plainly that use comes next |
 
 ## Known limits (accepted for the first release)

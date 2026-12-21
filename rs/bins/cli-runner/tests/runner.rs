@@ -671,8 +671,22 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
     // Codex: the sign-in host and the ChatGPT backend, nothing else.
     assert_eq!(
         codex.domains,
-        vec!["auth.openai.com".to_owned(), "chatgpt.com".to_owned()]
+        vec!["=auth.openai.com".to_owned(), "=chatgpt.com".to_owned()]
     );
+    for grant in &parsed {
+        for rule in &grant.domains {
+            let host = rule
+                .strip_prefix('=')
+                .expect("runner must write exact-host rules");
+            assert!(egress::host_allowed(host, &grant.domains), "{host}");
+            let subdomain = format!("child.{host}");
+            assert!(
+                !egress::host_allowed(&subdomain, &grant.domains),
+                "{} reaches {subdomain}",
+                grant.task_id
+            );
+        }
+    }
     for host in ["auth.openai.com", "chatgpt.com"] {
         assert!(egress::host_allowed(host, &codex.domains), "{host}");
         for other in parsed.iter().filter(|g| g.task_id != "cli-codex") {
@@ -720,7 +734,12 @@ fn each_cli_goes_out_through_cli_egress_with_its_own_grant() {
             "agy reaches {host}"
         );
     }
-    for host in ["accounts.google.com", "oauth2.googleapis.com"] {
+    for host in [
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "antigravity.google",
+    ] {
         assert!(egress::host_allowed(host, &agy.domains), "{host}");
         assert!(
             !egress::host_allowed(host, &claude.domains),
