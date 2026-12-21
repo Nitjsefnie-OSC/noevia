@@ -238,6 +238,18 @@ pub async fn run_gated<H: Host>(
     ended
 }
 
+/// Keep suppressed tool-call arguments syntactically valid JSON objects so strict chat
+/// templates never reject the replayed assistant turn.
+fn sanitized_suppressed_args(c: &Slot) -> &str {
+    if c.too_large || c.args.is_empty() {
+        return "{}";
+    }
+    match js_json::wtf16::parse(&c.args) {
+        Ok(JValue::Obj(_)) => c.args.as_str(),
+        _ => "{}",
+    }
+}
+
 /// #3570: a tool whose name says it searches or extracts (the same rule as the "Searching" status).
 fn searches_or_extracts(name: &str) -> bool {
     let name = name.to_lowercase();
@@ -257,6 +269,32 @@ fn next_offset(calls: &[(f64, Slot)]) -> f64 {
             }
         })
         + 1.0
+}
+
+/// Assign unique tool-call IDs across all calls in a round (preserving the first real occurrence,
+/// substituting missing, oversized, or duplicate IDs with `call-<i>` / `call-<i>-<k>`).
+fn assign_unique_tool_ids(calls: &mut [(f64, Slot)]) {
+    let mut used: HashSet<String> = calls
+        .iter()
+        .filter(|(_, c)| !c.id_made)
+        .map(|(_, c)| js::stringify(&c.id))
+        .collect();
+    let mut seen = HashSet::new();
+    for (i, c) in calls.iter_mut() {
+        let key = js::stringify(&c.id);
+        if !c.id_made && seen.insert(key) {
+            continue;
+        }
+        let base = format!("call-{}", crate::round::number_text(*i));
+        let mut id = base.clone();
+        let mut k = 2;
+        while used.contains(&js::stringify(&js::s(id.clone()))) {
+            id = format!("{base}-{k}");
+            k += 1;
+        }
+        used.insert(js::stringify(&js::s(id.clone())));
+        c.id = js::s(id);
+    }
 }
 
 /// step-supervision.cjs `VERIFY`: the note a `verify` answer adds before the next round.
@@ -326,6 +364,12 @@ struct Rounds {
     markup_retried: bool,
     /// #948: the answer round after a usable prefetch takes the prefetch's exchange as context.
     fold_prefetch: bool,
+    /// Opt-in `NOEVIA_STABLE_SYSTEM_PREFIX=1` for this turn (read strictly once per turn).
+    stable_system_prefix: bool,
+    /// Opt-in `NOEVIA_STABLE_TOOL_SCHEMA=1` for this turn (read strictly once per turn).
+    stable_tool_schema: bool,
+    /// Search/extract tool names kept in the prompt prefix after prefetch when `stable_tool_schema` is ON.
+    suppressed_search_tools: HashSet<String>,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
     reasoner_trace: Option<(JValue, f64)>,
     /// chat.cjs `nextToolRoutes`: the widened list's routes, applied when the next round starts.
@@ -645,6 +689,12 @@ impl<H: Host> Turn<'_, H> {
         if !s.final_pass {
             if let Some(tool) = self.forced(s, round) {
                 narrow_to_forced(&s.tools, &tool, &mut body);
+                if s.stable_tool_schema {
+                    if let JValue::Arr(narrowed) = body.get("tools") {
+                        let stabilized = crate::prompt_prefix::stabilize_tools(narrowed);
+                        js::set(&mut body, "tools", JValue::Arr(stabilized));
+                    }
+                }
             }
         }
         crate::identity::sync_capability_in_body(&mut body);
@@ -677,8 +727,18 @@ impl<H: Host> Turn<'_, H> {
             );
         }
         apply_loop(p, &mut body);
-        if !s.final_pass && self.offers_tools(s) {
-            js::set(&mut body, "tools", JValue::Arr(s.tools.clone()));
+        let rt = crate::prompt_prefix::round_tool_fields(
+            &s.tools,
+            s.tools_off,
+            s.final_pass,
+            None,
+            s.stable_tool_schema,
+        );
+        if rt.set_tools {
+            js::set(&mut body, "tools", JValue::Arr(rt.outgoing_tools));
+            if rt.tool_choice_none {
+                js::set(&mut body, "tool_choice", js::s("none"));
+            }
         }
         crate::identity::sync_capability_in_body(&mut body);
         body
@@ -698,6 +758,25 @@ impl<H: Host> Turn<'_, H> {
         !s.tools_off && !s.tools.is_empty()
     }
 
+    /// Enforce the combined depth/node budget across the current turn state (`messages`, `tools`,
+    /// and `sampling` incl. `tool_choice`). On any violation, latch BOTH stability flags OFF for
+    /// the remainder of the turn so no later round can re-enable stabilization.
+    fn enforce_prefix_bounds(&self, s: &mut Rounds) -> bool {
+        if !s.stable_system_prefix && !s.stable_tool_schema {
+            return false;
+        }
+        let ok = crate::prompt_prefix::request_within_bounds(&[
+            s.messages.as_slice(),
+            s.tools.as_slice(),
+            std::slice::from_ref(&self.p.sampling),
+        ]);
+        if !ok {
+            s.stable_system_prefix = false;
+            s.stable_tool_schema = false;
+        }
+        ok
+    }
+
     async fn rounds(&mut self, fit: Fit) -> Ended {
         let host = self.host;
         let p = self.p;
@@ -707,9 +786,30 @@ impl<H: Host> Turn<'_, H> {
         // #3570: one thinking budget for the whole reply; each round asks for what the earlier rounds left.
         let reply_cap = (!p.thinking_off)
             .then(|| context_fit::thinking::thinking_cap(&p.effort, fit.max_tokens));
+        // Single fail-closed entry gate: if any part of `messages`, `tools`, `sampling`
+        // (which may carry `tool_choice`), or `widen.tools` exceeds `MAX_CANONICAL_DEPTH` or the
+        // shared `MAX_REQUEST_NODES` budget, both stability flags fail closed to exact flags-OFF
+        // behaviour for this turn.
+        let raw_stable_system_prefix = host.stable_system_prefix() && !p.stable_prefix_gated_off;
+        let raw_stable_tool_schema = host.stable_tool_schema() && !p.stable_prefix_gated_off;
+        let widen_tools = p.widen.as_ref().map_or(&[][..], |w| w.tools.as_slice());
+        let prefix_within_bounds = (!raw_stable_system_prefix && !raw_stable_tool_schema)
+            || crate::prompt_prefix::request_within_bounds(&[
+                fit.messages.as_slice(),
+                p.tools.as_slice(),
+                std::slice::from_ref(&p.sampling),
+                widen_tools,
+            ]);
+        let stable_system_prefix = raw_stable_system_prefix && prefix_within_bounds;
+        let stable_tool_schema = raw_stable_tool_schema && prefix_within_bounds;
+        let initial_tools = if stable_tool_schema {
+            crate::prompt_prefix::stabilize_tools(&p.tools)
+        } else {
+            p.tools.clone()
+        };
         let mut s = Rounds {
             messages: fit.messages.clone(),
-            tools: p.tools.clone(),
+            tools: initial_tools,
             widened: false,
             round_wrote: false,
             gate_retried: false,
@@ -720,6 +820,9 @@ impl<H: Host> Turn<'_, H> {
             markers: None,
             markup_retried: false,
             fold_prefetch: false,
+            stable_system_prefix,
+            stable_tool_schema,
+            suppressed_search_tools: HashSet::new(),
             reasoner_trace: None,
             next_routes: None,
             changed: false,
@@ -742,12 +845,35 @@ impl<H: Host> Turn<'_, H> {
             s.changed = true;
         }
         // #844 chat.cjs `:2176`: an ungranted cloud route whose private tools were taken off is told so.
+        let mut turn_notes: Vec<String> = Vec::new();
         if let Some(note) = self.egress.and_then(|e| e.turn.system_note()) {
-            s.messages = with_system_note(&s.messages, note);
-            s.changed = true;
+            turn_notes.push(note.to_string());
         }
         if !s.tools_off && !p.route_note.is_empty() {
-            s.messages = with_system_note(&s.messages, &p.route_note);
+            turn_notes.push(p.route_note.clone());
+        }
+        if !turn_notes.is_empty() {
+            if s.stable_system_prefix && !p.compact_only {
+                let (placed, attached) = crate::prompt_prefix::attach_dynamic_context(
+                    &s.messages,
+                    &turn_notes,
+                    Some(&p.message),
+                );
+                if attached {
+                    s.messages = placed;
+                } else {
+                    // Distinguish a legitimate fallback (no trailing user message) from a tripped
+                    // bound check; only a tripped bound latches both flags OFF for the turn.
+                    let _ = self.enforce_prefix_bounds(&mut s);
+                    for note in &turn_notes {
+                        s.messages = with_system_note(&s.messages, note);
+                    }
+                }
+            } else {
+                for note in &turn_notes {
+                    s.messages = with_system_note(&s.messages, note);
+                }
+            }
             s.changed = true;
         }
         let names = |list: &[String]| list.iter().cloned().collect::<HashSet<String>>();
@@ -805,12 +931,23 @@ impl<H: Host> Turn<'_, H> {
                 let writes = self.offers_writes(&s);
                 if s.prefetched && !s.prefetch_empty {
                     if writes {
-                        s.tools.retain(|t| {
-                            !t.get("function")
-                                .get("name")
-                                .as_str()
-                                .is_some_and(searches_or_extracts)
-                        });
+                        let _ = self.enforce_prefix_bounds(&mut s);
+                        if s.stable_tool_schema {
+                            for t in &s.tools {
+                                if let Some(n) = t.get("function").get("name").as_str() {
+                                    if searches_or_extracts(n) {
+                                        s.suppressed_search_tools.insert(n.to_string());
+                                    }
+                                }
+                            }
+                        } else {
+                            s.tools.retain(|t| {
+                                !t.get("function")
+                                    .get("name")
+                                    .as_str()
+                                    .is_some_and(searches_or_extracts)
+                            });
+                        }
                         s.tool_rounds = 2;
                     } else {
                         s.final_pass = true;
@@ -877,6 +1014,9 @@ impl<H: Host> Turn<'_, H> {
             if let Some(taint) = gate.provenance.as_mut() {
                 taint.ingest(&s.messages);
             }
+            // Re-check the combined request budget (`messages` + `tools` + `sampling`) at every
+            // round entry so post-round growth can never leave stabilization active over budget.
+            let _ = self.enforce_prefix_bounds(&mut s);
             let mut body = self.body_for(&s, &fit, round);
             // #3867: a later round states the time again, at the very end of the request, so everything before it stays
             // byte-identical to the round before.
@@ -923,10 +1063,17 @@ impl<H: Host> Turn<'_, H> {
             {
                 s.tools_off = true;
                 host.emit(&event("warning", vec![("text", js::s(TOOLS_RETRY_NOTICE))]));
-                s.messages = with_system_note(
-                    &without_system_note(&s.messages, &p.route_note),
-                    TOOLS_OFF_MODEL_NOTE,
-                );
+                let _ = self.enforce_prefix_bounds(&mut s);
+                let stripped_route = if s.stable_system_prefix {
+                    crate::prompt_prefix::strip_dynamic_part(
+                        &s.messages,
+                        &p.route_note,
+                        Some(&p.message),
+                    )
+                } else {
+                    without_system_note(&s.messages, &p.route_note)
+                };
+                s.messages = with_system_note(&stripped_route, TOOLS_OFF_MODEL_NOTE);
                 s.changed = true;
                 body = self.body(&s, &fit);
                 answer = match self
@@ -947,10 +1094,62 @@ impl<H: Host> Turn<'_, H> {
                     host.mark_tools_unsupported(&p.model);
                 }
             }
+            // If an upstream provider rejects `tool_choice: "none"` on `final_pass` with HTTP 400
+            // (not context overflow), retry once without `tools`/`tool_choice` so the turn can
+            // finish gracefully instead of returning `Ended::Error` (markup guard stays armed).
+            if s.final_pass
+                && s.stable_tool_schema
+                && answer.status == 400
+                && body.get("tool_choice").as_str() == Some("none")
+                && !answer
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| is_context_overflow_error(answer.status, d))
+            {
+                if crate::prompt_prefix::check_value_bounds(
+                    &body,
+                    crate::prompt_prefix::MAX_CANONICAL_DEPTH + 4,
+                    crate::prompt_prefix::MAX_REQUEST_NODES,
+                )
+                .is_err()
+                {
+                    s.stable_system_prefix = false;
+                    s.stable_tool_schema = false;
+                } else {
+                    let mut legacy_body = body.clone();
+                    js::remove(&mut legacy_body, "tools");
+                    js::remove(&mut legacy_body, "tool_choice");
+                    crate::identity::sync_capability_in_body(&mut legacy_body);
+                    let retry = match self
+                        .request(
+                            &legacy_body,
+                            &p.effort,
+                            cap,
+                            true,
+                            None,
+                            self.first_byte_ms(),
+                        )
+                        .await
+                    {
+                        Ok(a) => a,
+                        Err(e) => {
+                            if !host.left() {
+                                host.emit(&unreachable(&e));
+                                return Ended::Error;
+                            }
+                            return Ended::Left;
+                        }
+                    };
+                    if (200..300).contains(&retry.status) {
+                        body = legacy_body;
+                        answer = retry;
+                    }
+                }
+            }
             // #948: a round that offers no tools has no call parser at the engine; once the conversation holds tools
             // or a call, a call the model writes anyway comes back as text and goes through the check.
             self.markup = None;
-            if !offers_any(&body)
+            if (!offers_any(&body) || s.final_pass)
                 && (!p.tools.is_empty() || holds_calls(&s.messages) || s.markup_retried)
             {
                 if s.markers.is_none() {
@@ -1087,14 +1286,28 @@ impl<H: Host> Turn<'_, H> {
                 // #4031 r3: match chat.cjs:2686 — never re-attach tools on a final_pass fallback.
                 // #4108: if an empty forced answer armed self.markup on a round whose fallback
                 // re-offers tools, disarm it so fallback is not guarded while tools are active.
-                let fallback_tools =
-                    (!s.final_pass && self.offers_tools(&s)).then_some(s.tools.as_slice());
-                if fallback_tools.is_some() {
+                let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
+                let _ = self.enforce_prefix_bounds(&mut s);
+                let fb_rt = crate::prompt_prefix::round_tool_fields(
+                    &s.tools,
+                    s.tools_off,
+                    s.final_pass,
+                    forced.as_deref(),
+                    s.stable_tool_schema,
+                );
+                let fallback_tools = fb_rt.set_tools.then_some(fb_rt.outgoing_tools.as_slice());
+                if !s.final_pass && fallback_tools.is_some() {
                     self.markup = None;
                 }
-                let forced = (!s.final_pass).then(|| self.forced(&s, round)).flatten();
                 if self
-                    .fallback(&body, cap, fallback_tools, forced.as_deref(), &mut current)
+                    .fallback(
+                        &body,
+                        cap,
+                        fallback_tools,
+                        fb_rt.tool_choice_none,
+                        fb_rt.forced_tool.as_deref(),
+                        &mut current,
+                    )
                     .await
                 {
                     return Ended::Error;
@@ -1237,6 +1450,99 @@ impl<H: Host> Turn<'_, H> {
                 self.exchange.tool_offset += next_offset(&current.tool_calls);
                 current.tool_calls.clear();
             }
+            // NOEVIA_STABLE_TOOL_SCHEMA: keep search/extract schemas in the prefix after prefetch,
+            // but refuse calls to them with unique IDs and monotonic tool_offset (H2 + M3).
+            let mut suppressed_entries: Vec<(f64, Slot)> = Vec::new();
+            let mut round_max_index: Option<f64> = None;
+            let mut tool_ids_assigned = false;
+            if !s.final_pass
+                && !s.suppressed_search_tools.is_empty()
+                && !current.tool_calls.is_empty()
+            {
+                let max_all = next_offset(&current.tool_calls) - 1.0;
+                round_max_index = Some(max_all);
+                assign_unique_tool_ids(&mut current.tool_calls);
+                tool_ids_assigned = true;
+                let mut kept = Vec::with_capacity(current.tool_calls.len());
+                for (i, slot) in current.tool_calls.drain(..) {
+                    if s.suppressed_search_tools.contains(&slot.name) {
+                        host.emit(&event(
+                            "tool_result",
+                            vec![
+                                ("index", js::n(self.exchange.tool_offset + i)),
+                                ("name", js::s(slot.name.clone())),
+                                ("text", js::s("Not run: search already ran for this turn.")),
+                                ("notRun", JValue::Bool(true)),
+                            ],
+                        ));
+                        suppressed_entries.push((i, slot));
+                    } else {
+                        kept.push((i, slot));
+                    }
+                }
+                current.tool_calls = kept;
+                if current.tool_calls.is_empty() && !suppressed_entries.is_empty() {
+                    self.exchange.tool_offset += max_all + 1.0;
+                    if host.left() {
+                        break;
+                    }
+                    if let Some(first) = current.first_token_ms {
+                        self.stages.add(&format!("round{round}.first"), first);
+                    }
+                    self.stages
+                        .add(&format!("round{round}"), host.now_ms() - started);
+                    if js::has_text(&current.content) {
+                        host.emit(&event(
+                            "preamble",
+                            vec![("text", js::s(current.content.clone()))],
+                        ));
+                    }
+                    let refusal_note = "Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.";
+                    let suppressed_tcs: Vec<JValue> = suppressed_entries
+                        .iter()
+                        .map(|(_, c)| {
+                            let args = sanitized_suppressed_args(c);
+                            js::obj([
+                                ("id", c.id.clone()),
+                                ("type", js::s("function")),
+                                (
+                                    "function",
+                                    js::obj([
+                                        ("name", js::s(c.name.clone())),
+                                        ("arguments", js::s(args.to_string())),
+                                    ]),
+                                ),
+                            ])
+                        })
+                        .collect();
+                    s.messages.push(js::obj([
+                        ("role", js::s("assistant")),
+                        ("content", JValue::Null),
+                        ("tool_calls", JValue::Arr(suppressed_tcs)),
+                    ]));
+                    for (_, c) in &suppressed_entries {
+                        s.messages.push(js::obj([
+                            ("role", js::s("tool")),
+                            ("tool_call_id", c.id.clone()),
+                            ("content", js::s(refusal_note)),
+                        ]));
+                    }
+                    s.changed = true;
+                    current.has_content = false;
+                    current.content.clear();
+                    current.reasoning.clear();
+                    if round >= s.tool_rounds - 1 {
+                        s.final_pass = true;
+                        s.messages.push(js::obj([
+                            ("role", js::s("user")),
+                            ("content", js::s(self.helpers.final_answer_note)),
+                        ]));
+                    }
+                    s.last = current;
+                    round += 1;
+                    continue;
+                }
+            }
             // #3567: never return a reply that repeats the user's message word for word (seen on
             // Auto after a decision-model timeout). Move the echoed stream into narration, ask once
             // for a direct answer, and if the retry still echoes, replace it with a plain retry notice.
@@ -1265,8 +1571,19 @@ impl<H: Host> Turn<'_, H> {
             }
             let calls = current.tool_calls.len();
             if calls > 0 {
-                self.run_calls(&mut gate, &mut current, &mut s).await;
-                self.exchange.tool_offset += next_offset(&current.tool_calls);
+                self.run_calls(
+                    &mut gate,
+                    &mut current,
+                    &mut s,
+                    &suppressed_entries,
+                    tool_ids_assigned,
+                )
+                .await;
+                let offset_step = match round_max_index {
+                    Some(prev) => prev.max(next_offset(&current.tool_calls) - 1.0) + 1.0,
+                    None => next_offset(&current.tool_calls),
+                };
+                self.exchange.tool_offset += offset_step;
                 if self.skills.failed() && !host.left() {
                     return self.failed_end();
                 }
@@ -1451,7 +1768,14 @@ impl<H: Host> Turn<'_, H> {
     }
 
     /// A round's calls: their arguments and ids settled, the narration kept, then each through the gate.
-    async fn run_calls(&mut self, gate: &mut Tools<'_>, round: &mut Round, s: &mut Rounds) {
+    async fn run_calls(
+        &mut self,
+        gate: &mut Tools<'_>,
+        round: &mut Round,
+        s: &mut Rounds,
+        suppressed: &[(f64, Slot)],
+        tool_ids_assigned: bool,
+    ) {
         let host = self.host;
         for (_, slot) in round.tool_calls.iter_mut() {
             slot.args = if slot.too_large {
@@ -1465,27 +1789,8 @@ impl<H: Host> Turn<'_, H> {
             };
         }
         // Every call needs a unique id: the first real one stays, missing, oversized or repeated ones are made.
-        let mut used: HashSet<String> = round
-            .tool_calls
-            .iter()
-            .filter(|(_, c)| !c.id_made)
-            .map(|(_, c)| js::stringify(&c.id))
-            .collect();
-        let mut seen = HashSet::new();
-        for (i, c) in round.tool_calls.iter_mut() {
-            let key = js::stringify(&c.id);
-            if !c.id_made && seen.insert(key) {
-                continue;
-            }
-            let base = format!("call-{}", crate::round::number_text(*i));
-            let mut id = base.clone();
-            let mut k = 2;
-            while used.contains(&js::stringify(&js::s(id.clone()))) {
-                id = format!("{base}-{k}");
-                k += 1;
-            }
-            used.insert(js::stringify(&js::s(id.clone())));
-            c.id = js::s(id);
+        if !tool_ids_assigned {
+            assign_unique_tool_ids(&mut round.tool_calls);
         }
         if js::has_text(&round.content) {
             host.emit(&event(
@@ -1494,10 +1799,23 @@ impl<H: Host> Turn<'_, H> {
             ));
             round.has_content = false;
         }
-        let calls: Vec<JValue> = round
+        let mut all_round_calls: Vec<(f64, &Slot, bool)> = round
             .tool_calls
             .iter()
-            .map(|(_, c)| {
+            .map(|(i, c)| (*i, c, false))
+            .chain(suppressed.iter().map(|(i, c)| (*i, c, true)))
+            .collect();
+        if !suppressed.is_empty() {
+            all_round_calls.sort_by(|(a, _, _), (b, _, _)| a.total_cmp(b));
+        }
+        let calls: Vec<JValue> = all_round_calls
+            .iter()
+            .map(|(_, c, is_suppressed)| {
+                let args = if *is_suppressed {
+                    sanitized_suppressed_args(c)
+                } else {
+                    c.args.as_str()
+                };
                 js::obj([
                     ("id", c.id.clone()),
                     ("type", js::s("function")),
@@ -1505,7 +1823,7 @@ impl<H: Host> Turn<'_, H> {
                         "function",
                         js::obj([
                             ("name", js::s(c.name.clone())),
-                            ("arguments", js::s(c.args.clone())),
+                            ("arguments", js::s(args.to_string())),
                         ]),
                     ),
                 ])
@@ -1516,6 +1834,16 @@ impl<H: Host> Turn<'_, H> {
             ("content", JValue::Null),
             ("tool_calls", JValue::Arr(calls)),
         ]));
+        if !suppressed.is_empty() {
+            let refusal_note = "Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.";
+            for (_, c) in suppressed {
+                s.messages.push(js::obj([
+                    ("role", js::s("tool")),
+                    ("tool_call_id", c.id.clone()),
+                    ("content", js::s(refusal_note)),
+                ]));
+            }
+        }
         s.changed = true;
         let round_calls: Vec<Call> = round
             .tool_calls
@@ -1922,12 +2250,29 @@ impl<H: Host> Turn<'_, H> {
                 .unwrap_or("")
                 .to_string()
         };
-        let tools: Vec<JValue> = widen
+        let raw_tools: Vec<JValue> = widen
             .tools
             .iter()
             .filter(|t| !now_blocked.contains(name_of(t).as_str()))
             .cloned()
             .collect();
+        let tools = if s.stable_tool_schema {
+            if crate::prompt_prefix::request_within_bounds(&[
+                s.messages.as_slice(),
+                raw_tools.as_slice(),
+                std::slice::from_ref(&self.p.sampling),
+            ]) {
+                crate::prompt_prefix::stabilize_tools(&raw_tools)
+            } else {
+                // Fail closed for the rest of the turn so the next round cannot re-stabilize
+                // `s.tools` alone or emit `tool_choice: "none"` on `final_pass`.
+                s.stable_system_prefix = false;
+                s.stable_tool_schema = false;
+                raw_tools
+            }
+        } else {
+            raw_tools
+        };
         let names: Vec<String> = tools.iter().map(name_of).collect();
         let routes: Vec<(String, String)> = widen
             .routes
@@ -1935,6 +2280,13 @@ impl<H: Host> Turn<'_, H> {
             .filter(|(n, _)| names.contains(n))
             .cloned()
             .collect();
+        if !s.suppressed_search_tools.is_empty() {
+            for n in &names {
+                if searches_or_extracts(n) {
+                    s.suppressed_search_tools.insert(n.clone());
+                }
+            }
+        }
         s.tools = tools;
         for n in &names {
             if gate.allowed.insert(n.clone()) {

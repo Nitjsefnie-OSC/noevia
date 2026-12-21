@@ -442,6 +442,7 @@ impl<H: Host> Turn<'_, H> {
         body: &JValue,
         cap: Option<u64>,
         tools: Option<&[JValue]>,
+        tool_choice_none: bool,
         forced: Option<&str>,
         round: &mut Round,
     ) -> bool {
@@ -470,7 +471,11 @@ impl<H: Host> Turn<'_, H> {
         // #4031 r3: attach tools only when the round offers them (never on final_pass), and sync
         // the capability text in `request["messages"]` against `request["tools"]`.
         if let Some(tools) = tools {
-            if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request)) {
+            if tool_choice_none {
+                js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
+                js::set(&mut request, "tool_choice", js::s("none"));
+            } else if forced.is_none_or(|tool| !super::narrow_to_forced(tools, tool, &mut request))
+            {
                 js::set(&mut request, "tools", JValue::Arr(tools.to_vec()));
             }
         }

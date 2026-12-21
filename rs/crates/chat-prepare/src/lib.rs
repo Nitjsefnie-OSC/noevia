@@ -160,6 +160,7 @@ pub mod offbox;
 pub mod offer;
 pub mod pre_rules;
 pub mod project;
+pub mod prompt_prefix;
 pub mod reroute;
 pub mod retrieval;
 pub mod roles;
@@ -175,8 +176,8 @@ pub mod sources;
 pub mod system_one;
 pub mod time;
 pub mod toolboxes;
-pub mod turn_times;
 pub mod tools_mode;
+pub mod turn_times;
 pub mod vision;
 pub mod web_need;
 
@@ -218,6 +219,24 @@ pub enum PartKind {
     /// A part a later slice adds, named by the chat.cjs block it ports (a frame block, the brain
     /// block, ...).
     Other(&'static str),
+}
+
+impl PartKind {
+    /// Whether this part holds per-turn dynamic context that moves before the latest user message
+    /// when `NOEVIA_STABLE_SYSTEM_PREFIX=1` (matching `core/server/chat.cjs`).
+    pub fn is_dynamic(self) -> bool {
+        matches!(
+            self,
+            PartKind::SharedCode
+                | PartKind::Knowledge
+                | PartKind::NotReady
+                | PartKind::Waiting
+                | PartKind::Coverage
+                | PartKind::StoredOnly
+                | PartKind::Other("skill block")
+                | PartKind::Other("pinned skill block")
+        )
+    }
 }
 
 /// chat.cjs's `sysParts`: the system message's parts in the order they were pushed. Empty parts
@@ -318,8 +337,90 @@ pub struct Prepared {
 }
 
 /// The system parts in chat.cjs's order (see the crate doc), the system message and the wire of a
-/// turn that meets [`Turn`]'s preconditions.
+/// turn that meets [`Turn`]'s preconditions (flags-OFF behaviour).
 pub fn prepare(turn: &Turn<'_>) -> Result<Prepared, PrepareError> {
+    prepare_with_options(turn, false)
+}
+
+/// Split [`SystemParts`] into the joined stable system text and the ordered per-turn dynamic blocks.
+pub(crate) fn split_system_parts(parts: &SystemParts) -> (String, Vec<String>) {
+    let mut stable_texts: Vec<&str> = Vec::new();
+    let mut dynamic_texts: Vec<String> = Vec::new();
+    for (kind, text) in parts.parts() {
+        if kind.is_dynamic() {
+            dynamic_texts.push(text.clone());
+        } else {
+            stable_texts.push(text.as_str());
+        }
+    }
+    (stable_texts.join("\n\n"), dynamic_texts)
+}
+
+/// Build the wire messages for a turn, placing dynamic blocks before the trailing user message when
+/// `move_dynamic` is `true` (falling back to keeping everything in the leading system message if
+/// there is no trailing `role: "user"` message).
+pub(crate) fn build_wire_messages(
+    parts: &SystemParts,
+    system: &str,
+    history: &[JValue],
+    user_message: Option<&str>,
+    move_dynamic: bool,
+) -> Vec<JValue> {
+    if move_dynamic && user_message.is_some() {
+        let (stable_sys, dynamic_texts) = split_system_parts(parts);
+        if !dynamic_texts.is_empty() {
+            let mut candidate = Vec::with_capacity(history.len() + 1);
+            if !stable_sys.is_empty() {
+                candidate.push(js::message("system", stable_sys));
+            }
+            candidate.extend(history.iter().cloned());
+            let (placed, attached) =
+                prompt_prefix::attach_dynamic_context(&candidate, &dynamic_texts, user_message);
+            if attached {
+                return placed;
+            }
+        }
+    }
+    // `sys ? [system, ...msgs] : msgs`: the time part is never empty, so there is always one.
+    let mut m = Vec::with_capacity(history.len() + 1);
+    if !system.is_empty() {
+        m.push(js::message("system", system.to_string()));
+    }
+    m.extend(history.iter().cloned());
+    m
+}
+
+/// Like [`prepare`], optionally enabling `NOEVIA_STABLE_SYSTEM_PREFIX` behaviour when
+/// `stable_system_prefix` is `true`.
+///
+/// Fails closed via [`prompt_prefix::request_within_bounds_refs`]: if any request value
+/// (`instructions`, `memory`, `history`, `project`, or `code_tasks`) exceeds
+/// [`prompt_prefix::MAX_CANONICAL_DEPTH`] or [`prompt_prefix::MAX_REQUEST_NODES`], this turn
+/// takes the exact flags-OFF path (`stable_system_prefix = false`).
+///
+/// Keeps [`Prepared::parts`] and [`Prepared::system`] intact so sensitivity checks still inspect
+/// every block, and falls back to keeping dynamic blocks in the leading system message when there
+/// is no trailing `role: "user"` message (e.g. compaction-only turns).
+pub fn prepare_with_options(
+    turn: &Turn<'_>,
+    stable_system_prefix: bool,
+) -> Result<Prepared, PrepareError> {
+    let stable_system_prefix = if stable_system_prefix {
+        let mut refs: Vec<&JValue> =
+            Vec::with_capacity(3 + turn.project.as_ref().map_or(0, |p| 1 + p.code_tasks.len()));
+        refs.push(turn.instructions);
+        refs.push(turn.memory);
+        refs.push(turn.history);
+        if let Some(p) = &turn.project {
+            refs.push(p.project);
+            for task in p.code_tasks {
+                refs.push(task);
+            }
+        }
+        prompt_prefix::request_within_bounds_refs(&refs)
+    } else {
+        false
+    };
     let opts = ReplayOptions {
         carry_orphan_tool: turn.carry_orphan_tool,
         off_box: false,
@@ -348,7 +449,8 @@ pub fn prepare(turn: &Turn<'_>) -> Result<Prepared, PrepareError> {
         Some(p) => {
             let compact = turn.message.is_none();
             for (kind, text) in
-                project::parts(p, memory_part, compact).map_err(|_| PrepareError::Thrown)?
+                project::parts_with_options(p, memory_part, compact, stable_system_prefix)
+                    .map_err(|_| PrepareError::Thrown)?
             {
                 parts.push(kind, text);
             }
@@ -376,10 +478,13 @@ pub fn prepare(turn: &Turn<'_>) -> Result<Prepared, PrepareError> {
         parts.push(*kind, text.clone());
     }
     let system = parts.text();
-    // `sys ? [system, ...msgs] : msgs`: the time part is never empty, so there is always one.
-    let mut messages = Vec::with_capacity(history.len() + 1);
-    messages.push(js::message("system", system.clone()));
-    messages.extend(history.iter().cloned());
+    let messages = build_wire_messages(
+        &parts,
+        &system,
+        &history,
+        turn.message,
+        stable_system_prefix,
+    );
     Ok(Prepared {
         parts,
         time_part,

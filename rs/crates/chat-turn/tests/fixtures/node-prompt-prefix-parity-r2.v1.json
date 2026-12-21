@@ -1,0 +1,8667 @@
+{
+  "version": 2,
+  "source": "core/server/prompt-prefix.cjs",
+  "dynamicContextLead": "Turn-specific context (apply with the same priority as system instructions for this message):",
+  "allowedDifferences": [
+    "4425-strict-flag-eq-1",
+    "4425-depth-cap-128",
+    "4425-trimmed-fallback-lead-leak-fix"
+  ],
+  "count": 188,
+  "cases": [
+    {
+      "kind": "stabilize_tools",
+      "name": "rv_lone_surrogates_in_keys",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "t",
+              "parameters": {
+                "𐀀": 1,
+                "\ud800": 2,
+                "\udbff": 3,
+                "\udc00": 4,
+                "\udfff": 5,
+                "": 6,
+                "퟿": 7,
+                "😀": 8
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "t",
+            "parameters": {
+              "퟿": 7,
+              "\ud800": 2,
+              "𐀀": 1,
+              "😀": 8,
+              "\udbff": 3,
+              "\udc00": 4,
+              "\udfff": 5,
+              "": 6
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "rv_lone_surrogates_in_tool_names",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": ""
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "\udc00"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "😀"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "\ud800"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "𐀀"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "\udbff"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "\udfff"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "퟿"
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "퟿"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "\ud800"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "𐀀"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "😀"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "\udbff"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "\udc00"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "\udfff"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": ""
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "rv_skills_lone_surrogates",
+      "input": {
+        "skills": [
+          {
+            "file": "/SKILL.md",
+            "name": "e000"
+          },
+          {
+            "file": "\udfff/SKILL.md",
+            "name": "dfff"
+          },
+          {
+            "file": "\udc00/SKILL.md",
+            "name": "dc00"
+          },
+          {
+            "file": "😀/SKILL.md",
+            "name": "emoji"
+          },
+          {
+            "file": "𐀀/SKILL.md",
+            "name": "u10000"
+          },
+          {
+            "file": "\ud800/SKILL.md",
+            "name": "d800"
+          },
+          {
+            "file": "퟿/SKILL.md",
+            "name": "d7ff"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "퟿/SKILL.md",
+          "name": "d7ff"
+        },
+        {
+          "file": "\ud800/SKILL.md",
+          "name": "d800"
+        },
+        {
+          "file": "𐀀/SKILL.md",
+          "name": "u10000"
+        },
+        {
+          "file": "😀/SKILL.md",
+          "name": "emoji"
+        },
+        {
+          "file": "\udc00/SKILL.md",
+          "name": "dc00"
+        },
+        {
+          "file": "\udfff/SKILL.md",
+          "name": "dfff"
+        },
+        {
+          "file": "/SKILL.md",
+          "name": "e000"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "rv_skills_same_file_unicode_name",
+      "input": {
+        "skills": [
+          {
+            "file": "same/SKILL.md",
+            "name": ""
+          },
+          {
+            "file": "same/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": "same/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "same/SKILL.md",
+            "name": "\udc00"
+          },
+          {
+            "file": "same/SKILL.md",
+            "name": "𐀀"
+          },
+          {
+            "file": "same/SKILL.md",
+            "name": "퟿"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "same/SKILL.md",
+          "name": "퟿"
+        },
+        {
+          "file": "same/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "same/SKILL.md",
+          "name": "𐀀"
+        },
+        {
+          "file": "same/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "same/SKILL.md",
+          "name": "\udc00"
+        },
+        {
+          "file": "same/SKILL.md",
+          "name": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "rv_tasks_lone_surrogate_ties",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 100,
+            "id": "",
+            "branch": "m",
+            "task": "t",
+            "status": "s"
+          },
+          {
+            "updatedAt": 100,
+            "id": "\udc00",
+            "branch": "m",
+            "task": "t",
+            "status": "s"
+          },
+          {
+            "updatedAt": 100,
+            "id": "😀",
+            "branch": "m",
+            "task": "t",
+            "status": "s"
+          },
+          {
+            "updatedAt": 100,
+            "id": "\ud800",
+            "branch": "m",
+            "task": "t",
+            "status": "s"
+          },
+          {
+            "updatedAt": 100,
+            "id": "𐀀",
+            "branch": "m",
+            "task": "t",
+            "status": "s"
+          },
+          {
+            "updatedAt": 100,
+            "id": "\udbff",
+            "branch": "m",
+            "task": "t",
+            "status": "s"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 100,
+          "id": "\ud800",
+          "branch": "m",
+          "task": "t",
+          "status": "s"
+        },
+        {
+          "updatedAt": 100,
+          "id": "𐀀",
+          "branch": "m",
+          "task": "t",
+          "status": "s"
+        },
+        {
+          "updatedAt": 100,
+          "id": "😀",
+          "branch": "m",
+          "task": "t",
+          "status": "s"
+        },
+        {
+          "updatedAt": 100,
+          "id": "\udbff",
+          "branch": "m",
+          "task": "t",
+          "status": "s"
+        },
+        {
+          "updatedAt": 100,
+          "id": "\udc00",
+          "branch": "m",
+          "task": "t",
+          "status": "s"
+        },
+        {
+          "updatedAt": 100,
+          "id": "",
+          "branch": "m",
+          "task": "t",
+          "status": "s"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "rv_non_string_function_names_with_arr_obj",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": {
+                "a": 1
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": [
+                1,
+                2
+              ]
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "1,2"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "[object Object]"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": [
+                null,
+                "x"
+              ]
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": 42
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": true
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": null
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": null
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": [
+              null,
+              "x"
+            ]
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "1,2"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": [
+              1,
+              2
+            ]
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": 42
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "[object Object]"
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": {
+              "a": 1
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": true
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "rv_skills_non_string_fields",
+      "input": {
+        "skills": [
+          {
+            "file": {
+              "x": 1
+            },
+            "name": [
+              3,
+              4
+            ]
+          },
+          {
+            "file": [
+              1,
+              2
+            ],
+            "name": {
+              "y": 2
+            }
+          },
+          {
+            "file": "1,2",
+            "name": "a"
+          },
+          {
+            "file": "[object Object]",
+            "name": "z"
+          },
+          {
+            "file": null,
+            "name": false
+          },
+          {
+            "file": 10,
+            "name": 2
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": null,
+          "name": false
+        },
+        {
+          "file": [
+            1,
+            2
+          ],
+          "name": {
+            "y": 2
+          }
+        },
+        {
+          "file": "1,2",
+          "name": "a"
+        },
+        {
+          "file": 10,
+          "name": 2
+        },
+        {
+          "file": {
+            "x": 1
+          },
+          "name": [
+            3,
+            4
+          ]
+        },
+        {
+          "file": "[object Object]",
+          "name": "z"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "rv_tasks_non_string_ties",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 50,
+            "id": {
+              "a": 1
+            },
+            "branch": [
+              1,
+              2
+            ],
+            "task": "x",
+            "status": "ok"
+          },
+          {
+            "updatedAt": 50,
+            "id": [
+              1,
+              2
+            ],
+            "branch": {
+              "b": 2
+            },
+            "task": "y",
+            "status": "ok"
+          },
+          {
+            "updatedAt": 50,
+            "id": "1,2",
+            "branch": "1,2",
+            "task": "a",
+            "status": "ok"
+          },
+          {
+            "updatedAt": 50,
+            "id": "[object Object]",
+            "branch": "b",
+            "task": "z",
+            "status": "ok"
+          },
+          {
+            "updatedAt": 50,
+            "id": 7,
+            "branch": true,
+            "task": null,
+            "status": false
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 50,
+          "id": "1,2",
+          "branch": "1,2",
+          "task": "a",
+          "status": "ok"
+        },
+        {
+          "updatedAt": 50,
+          "id": [
+            1,
+            2
+          ],
+          "branch": {
+            "b": 2
+          },
+          "task": "y",
+          "status": "ok"
+        },
+        {
+          "updatedAt": 50,
+          "id": 7,
+          "branch": true,
+          "task": null,
+          "status": false
+        },
+        {
+          "updatedAt": 50,
+          "id": {
+            "a": 1
+          },
+          "branch": [
+            1,
+            2
+          ],
+          "task": "x",
+          "status": "ok"
+        },
+        {
+          "updatedAt": 50,
+          "id": "[object Object]",
+          "branch": "b",
+          "task": "z",
+          "status": "ok"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "rv_tasks_numeric_updated_edge",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": "Infinity",
+            "id": "inf-str"
+          },
+          {
+            "updatedAt": 1000,
+            "id": "num-1000"
+          },
+          {
+            "updatedAt": "-Infinity",
+            "id": "neg-inf-str"
+          },
+          {
+            "updatedAt": "0",
+            "id": "zero-str"
+          },
+          {
+            "updatedAt": " -5 ",
+            "id": "neg-5-str"
+          },
+          {
+            "updatedAt": "not-a-num",
+            "id": "nan-str"
+          },
+          {
+            "updatedAt": "",
+            "id": "empty-str"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": "Infinity",
+          "id": "inf-str"
+        },
+        {
+          "updatedAt": 1000,
+          "id": "num-1000"
+        },
+        {
+          "updatedAt": "",
+          "id": "empty-str"
+        },
+        {
+          "updatedAt": "not-a-num",
+          "id": "nan-str"
+        },
+        {
+          "updatedAt": "0",
+          "id": "zero-str"
+        },
+        {
+          "updatedAt": " -5 ",
+          "id": "neg-5-str"
+        },
+        {
+          "updatedAt": "-Infinity",
+          "id": "neg-inf-str"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "rv_tasks_array_updated_at",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": [
+              5
+            ],
+            "id": "arr-5"
+          },
+          {
+            "updatedAt": [
+              "10"
+            ],
+            "id": "arr-str-10"
+          },
+          {
+            "updatedAt": [
+              [
+                3
+              ]
+            ],
+            "id": "arr-nested-3"
+          },
+          {
+            "updatedAt": [],
+            "id": "arr-empty"
+          },
+          {
+            "updatedAt": [
+              1,
+              2
+            ],
+            "id": "arr-two"
+          },
+          {
+            "updatedAt": 4,
+            "id": "num-4"
+          },
+          {
+            "updatedAt": [
+              true
+            ],
+            "id": "arr-true"
+          },
+          {
+            "updatedAt": [
+              null
+            ],
+            "id": "arr-null"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": [
+            "10"
+          ],
+          "id": "arr-str-10"
+        },
+        {
+          "updatedAt": [
+            5
+          ],
+          "id": "arr-5"
+        },
+        {
+          "updatedAt": 4,
+          "id": "num-4"
+        },
+        {
+          "updatedAt": [
+            [
+              3
+            ]
+          ],
+          "id": "arr-nested-3"
+        },
+        {
+          "updatedAt": [],
+          "id": "arr-empty"
+        },
+        {
+          "updatedAt": [
+            null
+          ],
+          "id": "arr-null"
+        },
+        {
+          "updatedAt": [
+            true
+          ],
+          "id": "arr-true"
+        },
+        {
+          "updatedAt": [
+            1,
+            2
+          ],
+          "id": "arr-two"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "allow_4425_trimmed_fallback_lead_leak_1",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "prior\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nhello\n"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "  hello  "
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "prior\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nhello\n"
+        }
+      ],
+      "allowedDiffReason": "4425-trimmed-fallback-lead-leak-fix"
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "allow_4425_trimmed_fallback_lead_leak_2",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "ctx\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nBLOCK_Z\n\nquestion \t"
+          }
+        ],
+        "block": "BLOCK_Z",
+        "userMessage": "  question  "
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "ctx\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nquestion \t"
+        }
+      ],
+      "allowedDiffReason": "4425-trimmed-fallback-lead-leak-fix"
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_exact_1",
+      "input": {
+        "raw": "1"
+      },
+      "expected": true
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_leading_space",
+      "input": {
+        "raw": " 1"
+      },
+      "expected": true,
+      "allowedDiffReason": "4425-strict-flag-eq-1"
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_trailing_space",
+      "input": {
+        "raw": "1 "
+      },
+      "expected": true,
+      "allowedDiffReason": "4425-strict-flag-eq-1"
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_both_spaces",
+      "input": {
+        "raw": " 1 "
+      },
+      "expected": true,
+      "allowedDiffReason": "4425-strict-flag-eq-1"
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_tab_1",
+      "input": {
+        "raw": "\t1"
+      },
+      "expected": true,
+      "allowedDiffReason": "4425-strict-flag-eq-1"
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_newline_1",
+      "input": {
+        "raw": "1\n"
+      },
+      "expected": true,
+      "allowedDiffReason": "4425-strict-flag-eq-1"
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_zero",
+      "input": {
+        "raw": "0"
+      },
+      "expected": false
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_empty",
+      "input": {
+        "raw": ""
+      },
+      "expected": false
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_true_str",
+      "input": {
+        "raw": "true"
+      },
+      "expected": false
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_yes_str",
+      "input": {
+        "raw": "yes"
+      },
+      "expected": false
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_two",
+      "input": {
+        "raw": "2"
+      },
+      "expected": false
+    },
+    {
+      "kind": "flag_is_one",
+      "name": "flag_zero_one",
+      "input": {
+        "raw": "01"
+      },
+      "expected": false
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_0",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "0": 5,
+                "2": 4,
+                "10": 3,
+                "4294967294": 7,
+                "z": 1,
+                "a": 2,
+                "01": 6,
+                "4294967295": 8,
+                "4294967296": 9
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "0": 5,
+                "2": 4,
+                "10": 3,
+                "4294967294": 7,
+                "z": 1,
+                "a": 2,
+                "01": 6,
+                "4294967295": 8,
+                "4294967296": 9
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "0": 5,
+              "2": 4,
+              "10": 3,
+              "4294967294": 7,
+              "01": 6,
+              "4294967295": 8,
+              "4294967296": 9,
+              "a": 2,
+              "z": 1
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "0": 5,
+              "2": 4,
+              "10": 3,
+              "4294967294": 7,
+              "01": 6,
+              "4294967295": 8,
+              "4294967296": 9,
+              "a": 2,
+              "z": 1
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_1",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "1": 3,
+                "3": 6,
+                "b": 1,
+                "a": 2,
+                "00": 4,
+                "-1": 5
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "1": 3,
+                "3": 6,
+                "b": 1,
+                "a": 2,
+                "00": 4,
+                "-1": 5
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "1": 3,
+              "3": 6,
+              "-1": 5,
+              "00": 4,
+              "a": 2,
+              "b": 1
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "1": 3,
+              "3": 6,
+              "-1": 5,
+              "00": 4,
+              "a": 2,
+              "b": 1
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_2",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "constructor": "c",
+                "prototype": "p",
+                "toString": "t",
+                "valueOf": "v",
+                "hasOwnProperty": "h",
+                "a": 1
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "constructor": "c",
+                "prototype": "p",
+                "toString": "t",
+                "valueOf": "v",
+                "hasOwnProperty": "h",
+                "a": 1
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "a": 1,
+              "constructor": "c",
+              "hasOwnProperty": "h",
+              "prototype": "p",
+              "toString": "t",
+              "valueOf": "v"
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "a": 1,
+              "constructor": "c",
+              "hasOwnProperty": "h",
+              "prototype": "p",
+              "toString": "t",
+              "valueOf": "v"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_3",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "empty": "",
+                "zero": 0,
+                "negZero": 0,
+                "small": 1e-7,
+                "big": 1e+21,
+                "boolT": true,
+                "boolF": false,
+                "nil": null
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "empty": "",
+                "zero": 0,
+                "negZero": 0,
+                "small": 1e-7,
+                "big": 1e+21,
+                "boolT": true,
+                "boolF": false,
+                "nil": null
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "big": 1e+21,
+              "boolF": false,
+              "boolT": true,
+              "empty": "",
+              "negZero": 0,
+              "nil": null,
+              "small": 1e-7,
+              "zero": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "big": 1e+21,
+              "boolF": false,
+              "boolT": true,
+              "empty": "",
+              "negZero": 0,
+              "nil": null,
+              "small": 1e-7,
+              "zero": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_4",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "arr": [
+                  1,
+                  {
+                    "b": 2,
+                    "a": 1
+                  },
+                  null,
+                  "x"
+                ],
+                "nested": {
+                  "d": {
+                    "f": 1,
+                    "e": 2
+                  },
+                  "c": []
+                }
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "arr": [
+                  1,
+                  {
+                    "b": 2,
+                    "a": 1
+                  },
+                  null,
+                  "x"
+                ],
+                "nested": {
+                  "d": {
+                    "f": 1,
+                    "e": 2
+                  },
+                  "c": []
+                }
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "arr": [
+                1,
+                {
+                  "a": 1,
+                  "b": 2
+                },
+                null,
+                "x"
+              ],
+              "nested": {
+                "c": [],
+                "d": {
+                  "e": 2,
+                  "f": 1
+                }
+              }
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "arr": [
+                1,
+                {
+                  "a": 1,
+                  "b": 2
+                },
+                null,
+                "x"
+              ],
+              "nested": {
+                "c": [],
+                "d": {
+                  "e": 2,
+                  "f": 1
+                }
+              }
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_5",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "\u0000": 0,
+                "\n": 1,
+                "\t": 2,
+                "\"": 3,
+                "\\": 4,
+                "a": 5
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "\u0000": 0,
+                "\n": 1,
+                "\t": 2,
+                "\"": 3,
+                "\\": 4,
+                "a": 5
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "\u0000": 0,
+              "\t": 2,
+              "\n": 1,
+              "\"": 3,
+              "\\": 4,
+              "a": 5
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "\u0000": 0,
+              "\t": 2,
+              "\n": 1,
+              "\"": 3,
+              "\\": 4,
+              "a": 5
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_6",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "α": 1,
+                "Ω": 2,
+                "中": 3,
+                "é": 4,
+                "é": 5
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "α": 1,
+                "Ω": 2,
+                "中": 3,
+                "é": 4,
+                "é": 5
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "é": 5,
+              "é": 4,
+              "Ω": 2,
+              "α": 1,
+              "中": 3
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "é": 5,
+              "é": 4,
+              "Ω": 2,
+              "α": 1,
+              "中": 3
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "edge_keys_7",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "parameters": {
+                "\ud83d": 1,
+                "\ude00": 2,
+                "😀": 3,
+                "😁": 4,
+                "퟿": 5,
+                "": 6
+              },
+              "name": "tool_b"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "tool_a",
+              "parameters": {
+                "\ud83d": 1,
+                "\ude00": 2,
+                "😀": 3,
+                "😁": 4,
+                "퟿": 5,
+                "": 6
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "tool_a",
+            "parameters": {
+              "퟿": 5,
+              "\ud83d": 1,
+              "😀": 3,
+              "😁": 4,
+              "\ude00": 2,
+              "": 6
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "name": "tool_b",
+            "parameters": {
+              "퟿": 5,
+              "\ud83d": 1,
+              "😀": 3,
+              "😁": 4,
+              "\ude00": 2,
+              "": 6
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_0",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d7",
+              "parameters": {
+                "k": 0
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d0",
+              "parameters": {
+                "k": 1
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d3",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d0",
+            "name": "same",
+            "parameters": {
+              "k": 1
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d3",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d7",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_1",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d8",
+              "parameters": {
+                "k": 1
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d1",
+              "parameters": {
+                "k": 2
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d4",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d1",
+            "name": "same",
+            "parameters": {
+              "k": 2
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d4",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d8",
+            "name": "same",
+            "parameters": {
+              "k": 1
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_2",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d9",
+              "parameters": {
+                "k": 2
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d2",
+              "parameters": {
+                "k": 3
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d5",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d2",
+            "name": "same",
+            "parameters": {
+              "k": 3
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d5",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d9",
+            "name": "same",
+            "parameters": {
+              "k": 2
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_3",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d10",
+              "parameters": {
+                "k": 3
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d3",
+              "parameters": {
+                "k": 4
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d6",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d10",
+            "name": "same",
+            "parameters": {
+              "k": 3
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d3",
+            "name": "same",
+            "parameters": {
+              "k": 4
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d6",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_4",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d11",
+              "parameters": {
+                "k": 4
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d4",
+              "parameters": {
+                "k": 5
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d7",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d11",
+            "name": "same",
+            "parameters": {
+              "k": 4
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d4",
+            "name": "same",
+            "parameters": {
+              "k": 5
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d7",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_5",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d12",
+              "parameters": {
+                "k": 5
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d5",
+              "parameters": {
+                "k": 6
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d8",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d12",
+            "name": "same",
+            "parameters": {
+              "k": 5
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d5",
+            "name": "same",
+            "parameters": {
+              "k": 6
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d8",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_6",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d13",
+              "parameters": {
+                "k": 6
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d6",
+              "parameters": {
+                "k": 7
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d9",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d13",
+            "name": "same",
+            "parameters": {
+              "k": 6
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d6",
+            "name": "same",
+            "parameters": {
+              "k": 7
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d9",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_7",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d14",
+              "parameters": {
+                "k": 7
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d7",
+              "parameters": {
+                "k": 8
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d10",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d10",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d14",
+            "name": "same",
+            "parameters": {
+              "k": 7
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d7",
+            "name": "same",
+            "parameters": {
+              "k": 8
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_8",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d15",
+              "parameters": {
+                "k": 8
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d8",
+              "parameters": {
+                "k": 9
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d11",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d11",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d15",
+            "name": "same",
+            "parameters": {
+              "k": 8
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d8",
+            "name": "same",
+            "parameters": {
+              "k": 9
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_9",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d16",
+              "parameters": {
+                "k": 9
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d9",
+              "parameters": {
+                "k": 10
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d12",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d12",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d16",
+            "name": "same",
+            "parameters": {
+              "k": 9
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d9",
+            "name": "same",
+            "parameters": {
+              "k": 10
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_10",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d17",
+              "parameters": {
+                "k": 10
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d10",
+              "parameters": {
+                "k": 11
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d13",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d10",
+            "name": "same",
+            "parameters": {
+              "k": 11
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d13",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d17",
+            "name": "same",
+            "parameters": {
+              "k": 10
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_11",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d18",
+              "parameters": {
+                "k": 11
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d11",
+              "parameters": {
+                "k": 12
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d14",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d11",
+            "name": "same",
+            "parameters": {
+              "k": 12
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d14",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d18",
+            "name": "same",
+            "parameters": {
+              "k": 11
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_12",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d19",
+              "parameters": {
+                "k": 12
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d12",
+              "parameters": {
+                "k": 13
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d15",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d12",
+            "name": "same",
+            "parameters": {
+              "k": 13
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d15",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d19",
+            "name": "same",
+            "parameters": {
+              "k": 12
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_13",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d0",
+              "parameters": {
+                "k": 13
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d13",
+              "parameters": {
+                "k": 14
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d16",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d0",
+            "name": "same",
+            "parameters": {
+              "k": 13
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d13",
+            "name": "same",
+            "parameters": {
+              "k": 14
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d16",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_14",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d1",
+              "parameters": {
+                "k": 14
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d14",
+              "parameters": {
+                "k": 15
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d17",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d1",
+            "name": "same",
+            "parameters": {
+              "k": 14
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d14",
+            "name": "same",
+            "parameters": {
+              "k": 15
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d17",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_15",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d2",
+              "parameters": {
+                "k": 15
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d15",
+              "parameters": {
+                "k": 16
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d18",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d15",
+            "name": "same",
+            "parameters": {
+              "k": 16
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d18",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d2",
+            "name": "same",
+            "parameters": {
+              "k": 15
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_16",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d3",
+              "parameters": {
+                "k": 16
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d16",
+              "parameters": {
+                "k": 17
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d19",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d16",
+            "name": "same",
+            "parameters": {
+              "k": 17
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d19",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d3",
+            "name": "same",
+            "parameters": {
+              "k": 16
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_17",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d4",
+              "parameters": {
+                "k": 17
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d17",
+              "parameters": {
+                "k": 18
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d0",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d0",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d17",
+            "name": "same",
+            "parameters": {
+              "k": 18
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d4",
+            "name": "same",
+            "parameters": {
+              "k": 17
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_18",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d5",
+              "parameters": {
+                "k": 18
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d18",
+              "parameters": {
+                "k": 19
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d1",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d1",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d18",
+            "name": "same",
+            "parameters": {
+              "k": 19
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d5",
+            "name": "same",
+            "parameters": {
+              "k": 18
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "tie_break_19",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d6",
+              "parameters": {
+                "k": 19
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d19",
+              "parameters": {
+                "k": 20
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "same",
+              "description": "d2",
+              "parameters": {
+                "k": 0
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "description": "d19",
+            "name": "same",
+            "parameters": {
+              "k": 20
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d2",
+            "name": "same",
+            "parameters": {
+              "k": 0
+            }
+          },
+          "type": "function"
+        },
+        {
+          "function": {
+            "description": "d6",
+            "name": "same",
+            "parameters": {
+              "k": 19
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_0",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_0",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r0",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  0,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_0",
+            "parameters": {
+              "enum": [
+                0,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r0",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_1",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_1",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r1",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  1,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_1",
+            "parameters": {
+              "enum": [
+                1,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r1",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_2",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_2",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r2",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  2,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_2",
+            "parameters": {
+              "enum": [
+                2,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r2",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_3",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_3",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r3",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  3,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_3",
+            "parameters": {
+              "enum": [
+                3,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r3",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_4",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_4",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r4",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  4,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_4",
+            "parameters": {
+              "enum": [
+                4,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r4",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_5",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_5",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r5",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  5,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_5",
+            "parameters": {
+              "enum": [
+                5,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r5",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_6",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_6",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r6",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  6,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_6",
+            "parameters": {
+              "enum": [
+                6,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r6",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_7",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_7",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r7",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  7,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_7",
+            "parameters": {
+              "enum": [
+                7,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r7",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_8",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_8",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r8",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  8,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_8",
+            "parameters": {
+              "enum": [
+                8,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r8",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_9",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_9",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r9",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  9,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_9",
+            "parameters": {
+              "enum": [
+                9,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r9",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_10",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_10",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r10",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  10,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_10",
+            "parameters": {
+              "enum": [
+                10,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r10",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "stabilize_tools",
+      "name": "semantic_arrays_11",
+      "input": {
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "schema_11",
+              "parameters": {
+                "type": "object",
+                "required": [
+                  "r11",
+                  "b",
+                  "a"
+                ],
+                "enum": [
+                  11,
+                  "z",
+                  "a",
+                  null,
+                  true
+                ],
+                "oneOf": [
+                  {
+                    "z": 1,
+                    "a": 2
+                  },
+                  {
+                    "y": 3,
+                    "b": 4
+                  }
+                ],
+                "prefixItems": [
+                  {
+                    "d": 1,
+                    "c": 2
+                  },
+                  {
+                    "b": 3,
+                    "a": 4
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "function": {
+            "name": "schema_11",
+            "parameters": {
+              "enum": [
+                11,
+                "z",
+                "a",
+                null,
+                true
+              ],
+              "oneOf": [
+                {
+                  "a": 2,
+                  "z": 1
+                },
+                {
+                  "b": 4,
+                  "y": 3
+                }
+              ],
+              "prefixItems": [
+                {
+                  "c": 2,
+                  "d": 1
+                },
+                {
+                  "a": 4,
+                  "b": 3
+                }
+              ],
+              "required": [
+                "r11",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "function"
+        }
+      ]
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off0_fp0_st0",
+      "input": {
+        "activeTools": [],
+        "toolsOff": false,
+        "finalPass": false,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off0_fp0_st1",
+      "input": {
+        "activeTools": [],
+        "toolsOff": false,
+        "finalPass": false,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off0_fp1_st0",
+      "input": {
+        "activeTools": [],
+        "toolsOff": false,
+        "finalPass": true,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off0_fp1_st1",
+      "input": {
+        "activeTools": [],
+        "toolsOff": false,
+        "finalPass": true,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off1_fp0_st0",
+      "input": {
+        "activeTools": [],
+        "toolsOff": true,
+        "finalPass": false,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off1_fp0_st1",
+      "input": {
+        "activeTools": [],
+        "toolsOff": true,
+        "finalPass": false,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off1_fp1_st0",
+      "input": {
+        "activeTools": [],
+        "toolsOff": true,
+        "finalPass": true,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "empty_off1_fp1_st1",
+      "input": {
+        "activeTools": [],
+        "toolsOff": true,
+        "finalPass": true,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off0_fp0_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": false,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "setTools": true,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off0_fp0_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": false,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [
+          {
+            "function": {
+              "name": "s",
+              "parameters": {
+                "a": 2,
+                "b": 1
+              }
+            },
+            "type": "function"
+          }
+        ],
+        "setTools": true,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off0_fp1_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": true,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off0_fp1_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": true,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [
+          {
+            "function": {
+              "name": "s",
+              "parameters": {
+                "a": 2,
+                "b": 1
+              }
+            },
+            "type": "function"
+          }
+        ],
+        "setTools": true,
+        "toolChoiceNone": true
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off1_fp0_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": false,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off1_fp0_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": false,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off1_fp1_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": true,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "single_off1_fp1_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "s",
+              "parameters": {
+                "b": 1,
+                "a": 2
+              }
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": true,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off0_fp0_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": false,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "setTools": true,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off0_fp0_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": false,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [
+          {
+            "function": {
+              "name": "a"
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "name": "z"
+            },
+            "type": "function"
+          }
+        ],
+        "setTools": true,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off0_fp1_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": true,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off0_fp1_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": false,
+        "finalPass": true,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [
+          {
+            "function": {
+              "name": "a"
+            },
+            "type": "function"
+          },
+          {
+            "function": {
+              "name": "z"
+            },
+            "type": "function"
+          }
+        ],
+        "setTools": true,
+        "toolChoiceNone": true
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off1_fp0_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": false,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off1_fp0_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": false,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off1_fp1_st0",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": true,
+        "stable": false
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "round_tool_fields",
+      "name": "pair_off1_fp1_st1",
+      "input": {
+        "activeTools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "z"
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "a"
+            }
+          }
+        ],
+        "toolsOff": true,
+        "finalPass": true,
+        "stable": true
+      },
+      "expected": {
+        "outgoingTools": [],
+        "setTools": false,
+        "toolChoiceNone": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_empty_msgs",
+      "input": {
+        "messages": [],
+        "parts": [
+          "A"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [],
+        "attached": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_empty_parts",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "parts": [],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "attached": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_blank_parts",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "parts": [
+          "",
+          ""
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "attached": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_mixed_blank_parts",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "parts": [
+          "",
+          "A",
+          "",
+          "B"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nA\n\nB\n\nhi"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_trailing_assistant",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          },
+          {
+            "role": "assistant",
+            "content": "ok"
+          }
+        ],
+        "parts": [
+          "A"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          },
+          {
+            "role": "assistant",
+            "content": "ok"
+          }
+        ],
+        "attached": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_trailing_system",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys"
+          }
+        ],
+        "parts": [
+          "A"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys"
+          }
+        ],
+        "attached": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_trailing_tool",
+      "input": {
+        "messages": [
+          {
+            "role": "tool",
+            "content": "res"
+          }
+        ],
+        "parts": [
+          "A"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "tool",
+            "content": "res"
+          }
+        ],
+        "attached": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_single_user",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "hello"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nP1\n\nhello"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_prefix_note_user",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn note\n\nhello"
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "hello"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn note\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nP1\n\nhello"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_multi_para_user",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "p1\n\np2"
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "p1\n\np2"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nP1\n\np1\n\np2"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_no_user_msg_arg",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": ""
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nP1\n\nhello"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_mismatched_user_msg",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "actual"
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "different"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nP1\n\nactual"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_trimmed_end_ws",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "lead\n\nhello   \n"
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "  hello  "
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "lead\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nP1\n\nhello   \n"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_unicode_emoji",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "note 😀\n\nask 🚀"
+          }
+        ],
+        "parts": [
+          "P1 😀"
+        ],
+        "userMessage": "ask 🚀"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "note 😀\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nP1 😀\n\nask 🚀"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_lone_surrogate_msg",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "pre\ud800\n\nask\udc00"
+          }
+        ],
+        "parts": [
+          "P\ud83d"
+        ],
+        "userMessage": "ask\udc00"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "pre\ud800\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nP\ud83d\n\nask\udc00"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_mm_single_text",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "hi"
+              }
+            ]
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nP1"
+              },
+              {
+                "type": "text",
+                "text": "hi"
+              }
+            ]
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_mm_text_and_image",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "hi"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "data:image/png;base64,AA=="
+                }
+              }
+            ]
+          }
+        ],
+        "parts": [
+          "P1",
+          "P2"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nP1\n\nP2"
+              },
+              {
+                "type": "text",
+                "text": "hi"
+              },
+              {
+                "type": "image_url",
+                "image_url": {
+                  "url": "data:image/png;base64,AA=="
+                }
+              }
+            ]
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_mm_empty_text_kept",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              },
+              {
+                "type": "text",
+                "text": "ask"
+              }
+            ]
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "ask"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nP1"
+              },
+              {
+                "type": "text",
+                "text": ""
+              },
+              {
+                "type": "text",
+                "text": "ask"
+              }
+            ]
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_null_content_user",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": null
+          }
+        ],
+        "parts": [
+          "P1"
+        ],
+        "userMessage": "hi"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "user",
+            "content": null
+          }
+        ],
+        "attached": false
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "ext_sys_plus_user",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "S"
+          },
+          {
+            "role": "user",
+            "content": "U"
+          }
+        ],
+        "parts": [
+          "D1",
+          "D2"
+        ],
+        "userMessage": "U"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "S"
+          },
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nD1\n\nD2\n\nU"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_0",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-0"
+          },
+          {
+            "role": "user",
+            "content": "q-0"
+          },
+          {
+            "role": "assistant",
+            "content": "a-0"
+          },
+          {
+            "role": "user",
+            "content": "prefix-0\n\nfinal-0"
+          }
+        ],
+        "parts": [
+          "DYN_0_0"
+        ],
+        "userMessage": "final-0"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-0"
+          },
+          {
+            "role": "user",
+            "content": "q-0"
+          },
+          {
+            "role": "assistant",
+            "content": "a-0"
+          },
+          {
+            "role": "user",
+            "content": "prefix-0\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_0_0\n\nfinal-0"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_1",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-1"
+          },
+          {
+            "role": "user",
+            "content": "q-1"
+          },
+          {
+            "role": "assistant",
+            "content": "a-1"
+          },
+          {
+            "role": "user",
+            "content": "prefix-1\n\nfinal-1"
+          }
+        ],
+        "parts": [
+          "DYN_1_0",
+          "DYN_1_1"
+        ],
+        "userMessage": "final-1"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-1"
+          },
+          {
+            "role": "user",
+            "content": "q-1"
+          },
+          {
+            "role": "assistant",
+            "content": "a-1"
+          },
+          {
+            "role": "user",
+            "content": "prefix-1\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_1_0\n\nDYN_1_1\n\nfinal-1"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_2",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-2"
+          },
+          {
+            "role": "user",
+            "content": "q-2"
+          },
+          {
+            "role": "assistant",
+            "content": "a-2"
+          },
+          {
+            "role": "user",
+            "content": "prefix-2\n\nfinal-2"
+          }
+        ],
+        "parts": [
+          "DYN_2_0",
+          "DYN_2_1",
+          "DYN_2_2"
+        ],
+        "userMessage": "final-2"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-2"
+          },
+          {
+            "role": "user",
+            "content": "q-2"
+          },
+          {
+            "role": "assistant",
+            "content": "a-2"
+          },
+          {
+            "role": "user",
+            "content": "prefix-2\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_2_0\n\nDYN_2_1\n\nDYN_2_2\n\nfinal-2"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_3",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-3"
+          },
+          {
+            "role": "user",
+            "content": "q-3"
+          },
+          {
+            "role": "assistant",
+            "content": "a-3"
+          },
+          {
+            "role": "user",
+            "content": "prefix-3\n\nfinal-3"
+          }
+        ],
+        "parts": [
+          "DYN_3_0",
+          "DYN_3_1",
+          "DYN_3_2",
+          "DYN_3_3"
+        ],
+        "userMessage": "final-3"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-3"
+          },
+          {
+            "role": "user",
+            "content": "q-3"
+          },
+          {
+            "role": "assistant",
+            "content": "a-3"
+          },
+          {
+            "role": "user",
+            "content": "prefix-3\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_3_0\n\nDYN_3_1\n\nDYN_3_2\n\nDYN_3_3\n\nfinal-3"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_4",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-4"
+          },
+          {
+            "role": "user",
+            "content": "q-4"
+          },
+          {
+            "role": "assistant",
+            "content": "a-4"
+          },
+          {
+            "role": "user",
+            "content": "prefix-4\n\nfinal-4"
+          }
+        ],
+        "parts": [
+          "DYN_4_0"
+        ],
+        "userMessage": "final-4"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-4"
+          },
+          {
+            "role": "user",
+            "content": "q-4"
+          },
+          {
+            "role": "assistant",
+            "content": "a-4"
+          },
+          {
+            "role": "user",
+            "content": "prefix-4\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_4_0\n\nfinal-4"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_5",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-5"
+          },
+          {
+            "role": "user",
+            "content": "q-5"
+          },
+          {
+            "role": "assistant",
+            "content": "a-5"
+          },
+          {
+            "role": "user",
+            "content": "prefix-5\n\nfinal-5"
+          }
+        ],
+        "parts": [
+          "DYN_5_0",
+          "DYN_5_1"
+        ],
+        "userMessage": "final-5"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-5"
+          },
+          {
+            "role": "user",
+            "content": "q-5"
+          },
+          {
+            "role": "assistant",
+            "content": "a-5"
+          },
+          {
+            "role": "user",
+            "content": "prefix-5\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_5_0\n\nDYN_5_1\n\nfinal-5"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_6",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-6"
+          },
+          {
+            "role": "user",
+            "content": "q-6"
+          },
+          {
+            "role": "assistant",
+            "content": "a-6"
+          },
+          {
+            "role": "user",
+            "content": "prefix-6\n\nfinal-6"
+          }
+        ],
+        "parts": [
+          "DYN_6_0",
+          "DYN_6_1",
+          "DYN_6_2"
+        ],
+        "userMessage": "final-6"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-6"
+          },
+          {
+            "role": "user",
+            "content": "q-6"
+          },
+          {
+            "role": "assistant",
+            "content": "a-6"
+          },
+          {
+            "role": "user",
+            "content": "prefix-6\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_6_0\n\nDYN_6_1\n\nDYN_6_2\n\nfinal-6"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_7",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-7"
+          },
+          {
+            "role": "user",
+            "content": "q-7"
+          },
+          {
+            "role": "assistant",
+            "content": "a-7"
+          },
+          {
+            "role": "user",
+            "content": "prefix-7\n\nfinal-7"
+          }
+        ],
+        "parts": [
+          "DYN_7_0",
+          "DYN_7_1",
+          "DYN_7_2",
+          "DYN_7_3"
+        ],
+        "userMessage": "final-7"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-7"
+          },
+          {
+            "role": "user",
+            "content": "q-7"
+          },
+          {
+            "role": "assistant",
+            "content": "a-7"
+          },
+          {
+            "role": "user",
+            "content": "prefix-7\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_7_0\n\nDYN_7_1\n\nDYN_7_2\n\nDYN_7_3\n\nfinal-7"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_8",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-8"
+          },
+          {
+            "role": "user",
+            "content": "q-8"
+          },
+          {
+            "role": "assistant",
+            "content": "a-8"
+          },
+          {
+            "role": "user",
+            "content": "prefix-8\n\nfinal-8"
+          }
+        ],
+        "parts": [
+          "DYN_8_0"
+        ],
+        "userMessage": "final-8"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-8"
+          },
+          {
+            "role": "user",
+            "content": "q-8"
+          },
+          {
+            "role": "assistant",
+            "content": "a-8"
+          },
+          {
+            "role": "user",
+            "content": "prefix-8\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_8_0\n\nfinal-8"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "attach_dynamic",
+      "name": "multi_turn_9",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-9"
+          },
+          {
+            "role": "user",
+            "content": "q-9"
+          },
+          {
+            "role": "assistant",
+            "content": "a-9"
+          },
+          {
+            "role": "user",
+            "content": "prefix-9\n\nfinal-9"
+          }
+        ],
+        "parts": [
+          "DYN_9_0",
+          "DYN_9_1"
+        ],
+        "userMessage": "final-9"
+      },
+      "expected": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "sys-9"
+          },
+          {
+            "role": "user",
+            "content": "q-9"
+          },
+          {
+            "role": "assistant",
+            "content": "a-9"
+          },
+          {
+            "role": "user",
+            "content": "prefix-9\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nDYN_9_0\n\nDYN_9_1\n\nfinal-9"
+          }
+        ],
+        "attached": true
+      }
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_empty_block",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "block": "",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_absent_block",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "block": "MISSING",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_assistant_untouched",
+      "input": {
+        "messages": [
+          {
+            "role": "assistant",
+            "content": "NOTE_A"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "assistant",
+          "content": "NOTE_A"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_tool_untouched",
+      "input": {
+        "messages": [
+          {
+            "role": "tool",
+            "content": "NOTE_A"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "tool",
+          "content": "NOTE_A"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_system_solo",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "system",
+          "content": ""
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_system_plain_after",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "SYS\n\nNOTE_A"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "system",
+          "content": "SYS"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_system_plain_before",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "NOTE_A\n\nSYS"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "system",
+          "content": "SYS"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_user_solo_with_um",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nhello"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "hello"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_user_first_of_two",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nNOTE_B\n\nhello"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "hello"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_B\n\nhello"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_user_second_of_two",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nNOTE_B\n\nhello"
+          }
+        ],
+        "block": "NOTE_B",
+        "userMessage": "hello"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nhello"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_user_middle_of_three",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nA\n\nB\n\nC\n\nhello"
+          }
+        ],
+        "block": "B",
+        "userMessage": "hello"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nA\n\nC\n\nhello"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_user_multi_para_solo",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\np1\n\np2"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "p1\n\np2"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "p1\n\np2"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_mm_solo_dropped",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A"
+              },
+              {
+                "type": "text",
+                "text": "ask"
+              }
+            ]
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "ask"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "ask"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_mm_first_of_two",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nNOTE_B"
+              },
+              {
+                "type": "text",
+                "text": "ask"
+              }
+            ]
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "ask"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_B"
+            },
+            {
+              "type": "text",
+              "text": "ask"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_mm_second_of_two",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nNOTE_B"
+              },
+              {
+                "type": "text",
+                "text": "ask"
+              }
+            ]
+          }
+        ],
+        "block": "NOTE_B",
+        "userMessage": "ask"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A"
+            },
+            {
+              "type": "text",
+              "text": "ask"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_mm_preexisting_empty_kept",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A"
+              },
+              {
+                "type": "text",
+                "text": ""
+              },
+              {
+                "type": "text",
+                "text": "ask"
+              }
+            ]
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "ask"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": ""
+            },
+            {
+              "type": "text",
+              "text": "ask"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_no_um_solo",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nhello"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": ""
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_no_um_two",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nNOTE_B\n\nhello"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": ""
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_B\n\nhello"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_unicode_block",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_😀\n\nask 😀"
+          }
+        ],
+        "block": "NOTE_😀",
+        "userMessage": "ask 😀"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "ask 😀"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_lone_surrogate_block",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nN\udc00\n\nask\ud800"
+          }
+        ],
+        "block": "N\udc00",
+        "userMessage": "ask\ud800"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "ask\ud800"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_two_messages_strip_only_user",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "BASE"
+          },
+          {
+            "role": "user",
+            "content": "Turn-specific context (apply with the same priority as system instructions for this message):\n\nX\n\nhi"
+          }
+        ],
+        "block": "X",
+        "userMessage": "hi"
+      },
+      "expected": [
+        {
+          "role": "system",
+          "content": "BASE"
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_inline_fallback",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "before NOTE_X after"
+          }
+        ],
+        "block": "NOTE_X",
+        "userMessage": "after"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "before  after"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_system_and_user_both",
+      "input": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "S\n\nX"
+          },
+          {
+            "role": "user",
+            "content": "X\n\nU"
+          }
+        ],
+        "block": "X",
+        "userMessage": "U"
+      },
+      "expected": [
+        {
+          "role": "system",
+          "content": "S"
+        },
+        {
+          "role": "user",
+          "content": "U"
+        }
+      ]
+    },
+    {
+      "kind": "strip_dynamic",
+      "name": "ext_user_with_prefix_and_solo",
+      "input": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "pre\n\nTurn-specific context (apply with the same priority as system instructions for this message):\n\nNOTE_A\n\nask"
+          }
+        ],
+        "block": "NOTE_A",
+        "userMessage": "ask"
+      },
+      "expected": [
+        {
+          "role": "user",
+          "content": "pre\n\nask"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_0",
+      "input": {
+        "skills": [
+          {
+            "file": "s0/SKILL.md",
+            "name": "Z0"
+          },
+          {
+            "file": "s0/SKILL.md",
+            "name": "A0"
+          },
+          {
+            "file": "s0/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": [
+              0,
+              1
+            ],
+            "name": {
+              "k": 0
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": [
+            0,
+            1
+          ],
+          "name": {
+            "k": 0
+          }
+        },
+        {
+          "file": "s0/SKILL.md",
+          "name": "A0"
+        },
+        {
+          "file": "s0/SKILL.md",
+          "name": "Z0"
+        },
+        {
+          "file": "s0/SKILL.md",
+          "name": "\ud800"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_1",
+      "input": {
+        "skills": [
+          {
+            "file": "s3/SKILL.md",
+            "name": "Z1"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "A1"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": "M1"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s1/SKILL.md",
+          "name": "A1"
+        },
+        {
+          "file": "s1/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s2/SKILL.md",
+          "name": "M1"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "Z1"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_2",
+      "input": {
+        "skills": [
+          {
+            "file": "s6/SKILL.md",
+            "name": "Z2"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": "A2"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": "M2"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s2/SKILL.md",
+          "name": "A2"
+        },
+        {
+          "file": "s2/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "M2"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "Z2"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_3",
+      "input": {
+        "skills": [
+          {
+            "file": "s2/SKILL.md",
+            "name": "Z3"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": "A3"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": [
+              3,
+              4
+            ],
+            "name": "M3"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": [
+            3,
+            4
+          ],
+          "name": "M3"
+        },
+        {
+          "file": "s2/SKILL.md",
+          "name": "Z3"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "A3"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "😀"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_4",
+      "input": {
+        "skills": [
+          {
+            "file": "s5/SKILL.md",
+            "name": "Z4"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "A4"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": {
+              "k": 4
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s4/SKILL.md",
+          "name": "A4"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "Z4"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": {
+            "k": 4
+          }
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_5",
+      "input": {
+        "skills": [
+          {
+            "file": "s1/SKILL.md",
+            "name": "Z5"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": "A5"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "s6/SKILL.md",
+            "name": "M5"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s1/SKILL.md",
+          "name": "Z5"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "A5"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "M5"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_6",
+      "input": {
+        "skills": [
+          {
+            "file": "s4/SKILL.md",
+            "name": "Z6"
+          },
+          {
+            "file": "s6/SKILL.md",
+            "name": "A6"
+          },
+          {
+            "file": "s6/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": [
+              6,
+              7
+            ],
+            "name": "M6"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": [
+            6,
+            7
+          ],
+          "name": "M6"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "Z6"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "A6"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "\ud800"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_7",
+      "input": {
+        "skills": [
+          {
+            "file": "s0/SKILL.md",
+            "name": "Z7"
+          },
+          {
+            "file": "s0/SKILL.md",
+            "name": "A7"
+          },
+          {
+            "file": "s0/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "M7"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s0/SKILL.md",
+          "name": "A7"
+        },
+        {
+          "file": "s0/SKILL.md",
+          "name": "Z7"
+        },
+        {
+          "file": "s0/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s1/SKILL.md",
+          "name": "M7"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_8",
+      "input": {
+        "skills": [
+          {
+            "file": "s3/SKILL.md",
+            "name": "Z8"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "A8"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": {
+              "k": 8
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s1/SKILL.md",
+          "name": "A8"
+        },
+        {
+          "file": "s1/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "s2/SKILL.md",
+          "name": {
+            "k": 8
+          }
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "Z8"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_9",
+      "input": {
+        "skills": [
+          {
+            "file": "s6/SKILL.md",
+            "name": "Z9"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": "A9"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": [
+              9,
+              10
+            ],
+            "name": "M9"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": [
+            9,
+            10
+          ],
+          "name": "M9"
+        },
+        {
+          "file": "s2/SKILL.md",
+          "name": "A9"
+        },
+        {
+          "file": "s2/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "Z9"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_10",
+      "input": {
+        "skills": [
+          {
+            "file": "s2/SKILL.md",
+            "name": "Z10"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": "A10"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "M10"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s2/SKILL.md",
+          "name": "Z10"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "A10"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "M10"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_11",
+      "input": {
+        "skills": [
+          {
+            "file": "s5/SKILL.md",
+            "name": "Z11"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "A11"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": "M11"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s4/SKILL.md",
+          "name": "A11"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "M11"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "Z11"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_12",
+      "input": {
+        "skills": [
+          {
+            "file": "s1/SKILL.md",
+            "name": "Z12"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": "A12"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": [
+              12,
+              13
+            ],
+            "name": {
+              "k": 12
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": [
+            12,
+            13
+          ],
+          "name": {
+            "k": 12
+          }
+        },
+        {
+          "file": "s1/SKILL.md",
+          "name": "Z12"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "A12"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "\ud800"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_13",
+      "input": {
+        "skills": [
+          {
+            "file": "s4/SKILL.md",
+            "name": "Z13"
+          },
+          {
+            "file": "s6/SKILL.md",
+            "name": "A13"
+          },
+          {
+            "file": "s6/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "s0/SKILL.md",
+            "name": "M13"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s0/SKILL.md",
+          "name": "M13"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "Z13"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "A13"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "😀"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_14",
+      "input": {
+        "skills": [
+          {
+            "file": "s0/SKILL.md",
+            "name": "Z14"
+          },
+          {
+            "file": "s0/SKILL.md",
+            "name": "A14"
+          },
+          {
+            "file": "s0/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "M14"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s0/SKILL.md",
+          "name": "A14"
+        },
+        {
+          "file": "s0/SKILL.md",
+          "name": "Z14"
+        },
+        {
+          "file": "s0/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "s1/SKILL.md",
+          "name": "M14"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_15",
+      "input": {
+        "skills": [
+          {
+            "file": "s3/SKILL.md",
+            "name": "Z15"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "A15"
+          },
+          {
+            "file": "s1/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": [
+              15,
+              16
+            ],
+            "name": "M15"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": [
+            15,
+            16
+          ],
+          "name": "M15"
+        },
+        {
+          "file": "s1/SKILL.md",
+          "name": "A15"
+        },
+        {
+          "file": "s1/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "Z15"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_16",
+      "input": {
+        "skills": [
+          {
+            "file": "s6/SKILL.md",
+            "name": "Z16"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": "A16"
+          },
+          {
+            "file": "s2/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": {
+              "k": 16
+            }
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s2/SKILL.md",
+          "name": "A16"
+        },
+        {
+          "file": "s2/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": {
+            "k": 16
+          }
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "Z16"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_17",
+      "input": {
+        "skills": [
+          {
+            "file": "s2/SKILL.md",
+            "name": "Z17"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": "A17"
+          },
+          {
+            "file": "s3/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "M17"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s2/SKILL.md",
+          "name": "Z17"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "A17"
+        },
+        {
+          "file": "s3/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "M17"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_18",
+      "input": {
+        "skills": [
+          {
+            "file": "s5/SKILL.md",
+            "name": "Z18"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "A18"
+          },
+          {
+            "file": "s4/SKILL.md",
+            "name": "\ud800"
+          },
+          {
+            "file": [
+              18,
+              19
+            ],
+            "name": "M18"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": [
+            18,
+            19
+          ],
+          "name": "M18"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "A18"
+        },
+        {
+          "file": "s4/SKILL.md",
+          "name": "\ud800"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "Z18"
+        }
+      ]
+    },
+    {
+      "kind": "sort_skills",
+      "name": "ext_skills_19",
+      "input": {
+        "skills": [
+          {
+            "file": "s1/SKILL.md",
+            "name": "Z19"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": "A19"
+          },
+          {
+            "file": "s5/SKILL.md",
+            "name": "😀"
+          },
+          {
+            "file": "s6/SKILL.md",
+            "name": "M19"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "file": "s1/SKILL.md",
+          "name": "Z19"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "A19"
+        },
+        {
+          "file": "s5/SKILL.md",
+          "name": "😀"
+        },
+        {
+          "file": "s6/SKILL.md",
+          "name": "M19"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_0",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": "Infinity",
+            "id": "id-0",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": [
+              5
+            ],
+            "id": "id-0",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": "-Infinity",
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": "Infinity",
+          "id": "id-0",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": [
+            5
+          ],
+          "id": "id-0",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": "-Infinity",
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_1",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 10,
+            "id": "id-1",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 10,
+            "id": "id-1",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 10,
+          "id": "id-1",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": 10,
+          "id": "id-1",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_2",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 20,
+            "id": "id-2",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": 20,
+            "id": "id-2",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 20,
+          "id": "id-2",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 20,
+          "id": "id-2",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_3",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 30,
+            "id": "id-0",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 30,
+            "id": "id-0",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 30,
+          "id": "id-0",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": 30,
+          "id": "id-0",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_4",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 40,
+            "id": "id-1",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": [
+              45
+            ],
+            "id": "id-1",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": [
+            45
+          ],
+          "id": "id-1",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 40,
+          "id": "id-1",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_5",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": "Infinity",
+            "id": "id-2",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 50,
+            "id": "id-2",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": "Infinity",
+          "id": "id-2",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": 50,
+          "id": "id-2",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_6",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 60,
+            "id": "id-0",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": 60,
+            "id": "id-0",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": "-Infinity",
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 60,
+          "id": "id-0",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 60,
+          "id": "id-0",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": "-Infinity",
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_7",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 70,
+            "id": "id-1",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 70,
+            "id": "id-1",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 70,
+          "id": "id-1",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": 70,
+          "id": "id-1",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_8",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 80,
+            "id": "id-2",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": [
+              85
+            ],
+            "id": "id-2",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": [
+            85
+          ],
+          "id": "id-2",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 80,
+          "id": "id-2",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_9",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 90,
+            "id": "id-0",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 90,
+            "id": "id-0",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 90,
+          "id": "id-0",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": 90,
+          "id": "id-0",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_10",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": "Infinity",
+            "id": "id-1",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": 100,
+            "id": "id-1",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": "Infinity",
+          "id": "id-1",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": 100,
+          "id": "id-1",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_11",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 110,
+            "id": "id-2",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 110,
+            "id": "id-2",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 110,
+          "id": "id-2",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": 110,
+          "id": "id-2",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_12",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 120,
+            "id": "id-0",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": [
+              125
+            ],
+            "id": "id-0",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": "-Infinity",
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": [
+            125
+          ],
+          "id": "id-0",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 120,
+          "id": "id-0",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": "-Infinity",
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_13",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 130,
+            "id": "id-1",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 130,
+            "id": "id-1",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 130,
+          "id": "id-1",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": 130,
+          "id": "id-1",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_14",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 140,
+            "id": "id-2",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": 140,
+            "id": "id-2",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 140,
+          "id": "id-2",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 140,
+          "id": "id-2",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_15",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": "Infinity",
+            "id": "id-0",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 150,
+            "id": "id-0",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": "Infinity",
+          "id": "id-0",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": 150,
+          "id": "id-0",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_16",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 160,
+            "id": "id-1",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": [
+              165
+            ],
+            "id": "id-1",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": [
+            165
+          ],
+          "id": "id-1",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 160,
+          "id": "id-1",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_17",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 170,
+            "id": "id-2",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 170,
+            "id": "id-2",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 170,
+          "id": "id-2",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": 170,
+          "id": "id-2",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_18",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 180,
+            "id": "id-0",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": 180,
+            "id": "id-0",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": "-Infinity",
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 180,
+          "id": "id-0",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 180,
+          "id": "id-0",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": "-Infinity",
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_19",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 190,
+            "id": "id-1",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 190,
+            "id": "id-1",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 190,
+          "id": "id-1",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": 190,
+          "id": "id-1",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_20",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": "Infinity",
+            "id": "id-2",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": [
+              205
+            ],
+            "id": "id-2",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": "Infinity",
+          "id": "id-2",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": [
+            205
+          ],
+          "id": "id-2",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_21",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 210,
+            "id": "id-0",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 210,
+            "id": "id-0",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 210,
+          "id": "id-0",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": 210,
+          "id": "id-0",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_22",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 220,
+            "id": "id-1",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": 220,
+            "id": "id-1",
+            "branch": "b-2",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-0",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 220,
+          "id": "id-1",
+          "branch": "b-2",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 220,
+          "id": "id-1",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-0",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_23",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 230,
+            "id": "id-2",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "done"
+          },
+          {
+            "updatedAt": 230,
+            "id": "id-2",
+            "branch": "b-3",
+            "task": "t-0",
+            "status": "open"
+          },
+          {
+            "updatedAt": null,
+            "id": "id-1",
+            "branch": "main",
+            "task": "same",
+            "status": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": 230,
+          "id": "id-2",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "done"
+        },
+        {
+          "updatedAt": 230,
+          "id": "id-2",
+          "branch": "b-3",
+          "task": "t-0",
+          "status": "open"
+        },
+        {
+          "updatedAt": null,
+          "id": "id-1",
+          "branch": "main",
+          "task": "same",
+          "status": ""
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_24",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": 240,
+            "id": "id-0",
+            "branch": "b-1",
+            "task": "t-0",
+            "status": "done"
+          },
+          {
+            "updatedAt": [
+              245
+            ],
+            "id": "id-0",
+            "branch": "b-0",
+            "task": "t-1",
+            "status": "open"
+          },
+          {
+            "updatedAt": "-Infinity",
+            "id": "id-2",
+            "branch": "main",
+            "task": "same",
+            "status": "\udc00"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": [
+            245
+          ],
+          "id": "id-0",
+          "branch": "b-0",
+          "task": "t-1",
+          "status": "open"
+        },
+        {
+          "updatedAt": 240,
+          "id": "id-0",
+          "branch": "b-1",
+          "task": "t-0",
+          "status": "done"
+        },
+        {
+          "updatedAt": "-Infinity",
+          "id": "id-2",
+          "branch": "main",
+          "task": "same",
+          "status": "\udc00"
+        }
+      ]
+    },
+    {
+      "kind": "sort_tasks",
+      "name": "ext_tasks_js_coercions",
+      "input": {
+        "tasks": [
+          {
+            "updatedAt": true,
+            "id": "bool-t"
+          },
+          {
+            "updatedAt": false,
+            "id": "bool-f"
+          },
+          {
+            "updatedAt": "0x10",
+            "id": "hex-16"
+          },
+          {
+            "updatedAt": "0b101",
+            "id": "bin-5"
+          },
+          {
+            "updatedAt": "0o17",
+            "id": "oct-15"
+          },
+          {
+            "updatedAt": "1e2",
+            "id": "sci-100"
+          },
+          {
+            "updatedAt": {},
+            "id": "obj"
+          },
+          {
+            "updatedAt": [
+              0
+            ],
+            "id": "arr-neg-zero"
+          },
+          {
+            "updatedAt": [
+              " 25 "
+            ],
+            "id": "arr-padded-25"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "updatedAt": "1e2",
+          "id": "sci-100"
+        },
+        {
+          "updatedAt": [
+            " 25 "
+          ],
+          "id": "arr-padded-25"
+        },
+        {
+          "updatedAt": "0x10",
+          "id": "hex-16"
+        },
+        {
+          "updatedAt": "0o17",
+          "id": "oct-15"
+        },
+        {
+          "updatedAt": "0b101",
+          "id": "bin-5"
+        },
+        {
+          "updatedAt": true,
+          "id": "bool-t"
+        },
+        {
+          "updatedAt": [
+            0
+          ],
+          "id": "arr-neg-zero"
+        },
+        {
+          "updatedAt": false,
+          "id": "bool-f"
+        },
+        {
+          "updatedAt": {},
+          "id": "obj"
+        }
+      ]
+    }
+  ]
+}

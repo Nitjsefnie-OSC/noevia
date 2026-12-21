@@ -201,6 +201,11 @@ enum At {
 pub struct OffBox<'a> {
     t: OffBoxTurn<'a>,
     at: At,
+    /// Whether `prepared.messages` was built with dynamic parts moved out of `system` into the
+    /// trailing user message (`prepare_with_options(..., true)`). Preserved across brain removal
+    /// and off-box replay rebuilds so moved dynamic blocks are never dropped or reverted to
+    /// `role: "system"`.
+    dynamic_moved: bool,
     out: Settled,
 }
 
@@ -208,14 +213,20 @@ fn cloud_ungranted(target: Option<&RouteTarget>) -> bool {
     target.is_some_and(|t| t.route == "cloud" && t.hybrid_ungranted)
 }
 
-/// `system ? [{ role: 'system', content: system }, ...history] : history`.
-fn wire(system: &str, history: &[JValue]) -> Vec<JValue> {
-    let mut out = Vec::with_capacity(history.len() + 1);
-    if !system.is_empty() {
-        out.push(js::message("system", system.to_string()));
+/// Returns `true` when `prepared.messages` holds only the stable system parts while per-turn
+/// dynamic blocks were moved out of `role: "system"` into the trailing user message.
+fn has_moved_dynamic_blocks(p: &Prepared) -> bool {
+    let (stable_sys, dynamic) = crate::split_system_parts(&p.parts);
+    if dynamic.is_empty() {
+        return false;
     }
-    out.extend(history.iter().cloned());
-    out
+    let wire_sys = p
+        .messages
+        .first()
+        .filter(|m| m.get("role").as_str() == Some("system"))
+        .and_then(|m| m.get("content").as_str())
+        .unwrap_or("");
+    wire_sys == stable_sys && wire_sys != p.system
 }
 
 fn content_mut(m: &mut JValue) -> Option<&mut String> {
@@ -247,6 +258,32 @@ fn drop_reader(text: &mut String) {
     }
 }
 
+/// Apply `drop_reader` to a message's content whether it is a string or a multimodal array of
+/// `{ type: "text", text }` parts (fixes #4425 Low d when dynamic blocks sit on multimodal user turns).
+fn drop_reader_in_message(m: &mut JValue) {
+    let JValue::Obj(items) = m else { return };
+    match items.iter_mut().find(|(k, _)| k == "content") {
+        Some((_, JValue::Str(s))) => drop_reader(s),
+        Some((_, JValue::Arr(parts))) => {
+            for part in parts {
+                if let JValue::Obj(pitems) = part {
+                    let is_text = pitems
+                        .iter()
+                        .any(|(k, v)| k == "type" && v.as_str() == Some("text"));
+                    if is_text {
+                        if let Some((_, JValue::Str(t))) =
+                            pitems.iter_mut().find(|(k, _)| k == "text")
+                        {
+                            drop_reader(t);
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl<'a> OffBox<'a> {
     pub fn new(
         t: OffBoxTurn<'a>,
@@ -255,9 +292,11 @@ impl<'a> OffBox<'a> {
         provider: JValue,
         external: bool,
     ) -> Self {
+        let dynamic_moved = has_moved_dynamic_blocks(&prepared);
         OffBox {
             t,
             at: At::Start,
+            dynamic_moved,
             out: Settled {
                 target,
                 provider,
@@ -300,7 +339,14 @@ impl<'a> OffBox<'a> {
             if let Some(brain) = brain {
                 p.parts.parts_mut().retain(|(_, text)| *text != brain);
                 p.system = p.parts.text();
-                p.messages = wire(&p.system, &p.history);
+                let user_msg = (!self.t.compact_only).then_some(self.t.message);
+                p.messages = crate::build_wire_messages(
+                    &p.parts,
+                    &p.system,
+                    &p.history,
+                    user_msg,
+                    self.dynamic_moved,
+                );
                 self.out.brain_dropped = true;
             }
             let holds_time = p.messages.first().is_some_and(|m| {
@@ -433,9 +479,15 @@ impl<'a> OffBox<'a> {
                     *last = current.clone();
                 }
             }
-            let head = p.messages.len().saturating_sub(p.history.len());
-            p.messages.truncate(head);
-            p.messages.extend(filtered.iter().cloned());
+            if self.dynamic_moved {
+                let user_msg = (!self.t.compact_only).then_some(self.t.message);
+                p.messages =
+                    crate::build_wire_messages(&p.parts, &p.system, &filtered, user_msg, true);
+            } else {
+                let head = p.messages.len().saturating_sub(p.history.len());
+                p.messages.truncate(head);
+                p.messages.extend(filtered.iter().cloned());
+            }
             p.history = filtered;
         }
         if cloud_ungranted(self.out.target.as_ref()) {
@@ -457,9 +509,7 @@ impl<'a> OffBox<'a> {
                 }
             }
             for m in &mut p.messages {
-                if let Some(c) = content_mut(m) {
-                    drop_reader(c);
-                }
+                drop_reader_in_message(m);
             }
         }
     }
@@ -481,5 +531,140 @@ pub fn settle(
                 step = machine.step(reply);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod drop_reader_multimodal_tests {
+    use super::*;
+
+    #[test]
+    fn drop_reader_rewrites_hints_inside_multimodal_array_content() {
+        let mut msg = JValue::obj([
+            ("role", JValue::from("user")),
+            (
+                "content",
+                JValue::Arr(vec![
+                    JValue::obj([
+                        ("type", JValue::from("text")),
+                        (
+                            "text",
+                            JValue::from(format!(
+                                "{SKILL_INDEX_LEAD}\n{RAG_READ_FILE_HINT}{}",
+                                crate::sources::READ_FILE_HINT
+                            )),
+                        ),
+                    ]),
+                    JValue::obj([
+                        ("type", JValue::from("image_url")),
+                        (
+                            "image_url",
+                            JValue::obj([("url", JValue::from("data:image/png;base64,AA=="))]),
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        drop_reader_in_message(&mut msg);
+        let parts = match msg.get("content") {
+            JValue::Arr(parts) => parts,
+            other => {
+                assert!(
+                    matches!(other, JValue::Arr(_)),
+                    "expected array, got {other:?}"
+                );
+                return;
+            }
+        };
+        let t = parts[0].get("text").as_str().unwrap();
+        assert!(t.contains(SKILL_INDEX_LEAD_NO_READER), "{t:?}");
+        assert!(!t.contains(RAG_READ_FILE_HINT), "{t:?}");
+        assert!(!t.contains(crate::sources::READ_FILE_HINT), "{t:?}");
+        assert_eq!(parts[1].get("type").as_str(), Some("image_url"));
+    }
+
+    #[test]
+    fn offbox_start_preserves_moved_dynamic_blocks_when_dropping_brain_part() {
+        let instr = crate::account::read(None);
+        let mem = crate::memory::read(None);
+        let proj = js_json::wtf16::parse(
+            r#"{"id":"p-ob","name":"OB","files":[{"id":"f1","name":"a.txt","attachment":{"state":"stored"}}]}"#,
+        )
+        .unwrap();
+        let history = JValue::Arr(Vec::new());
+        let trailing = vec![(BRAIN_PART, "LINKED_BRAIN".to_string())];
+        let prepared = crate::prepare_with_options(
+            &crate::Turn {
+                instructions: &instr,
+                memory: &mem,
+                now_ms: 1_794_571_200_000,
+                time_zone: "UTC",
+                history: &history,
+                history_cap: 40,
+                message: Some("hi"),
+                carry_orphan_tool: &|_| false,
+                known_tool: &|_| false,
+                project: Some(crate::ProjectTurn {
+                    project: &proj,
+                    code_tasks: &[],
+                    files_block: Some("EXCERPT_ONLY_IN_USER"),
+                    not_ready: &[],
+                    partial_reads: &[],
+                    skills: &[],
+                }),
+                trailing: &trailing,
+            },
+            true,
+        )
+        .unwrap();
+        let replay = Vec::new();
+        let provider = JValue::obj([
+            ("id", JValue::from("cloud")),
+            ("external", JValue::Bool(true)),
+        ]);
+        let target = RouteTarget {
+            route: "cloud",
+            reason: JValue::from("auto"),
+            detail: None,
+            cloud: JValue::from("cloud"),
+            row: None,
+            hybrid_ungranted: false,
+        };
+        let mut machine = OffBox::new(
+            OffBoxTurn {
+                wants_auto: true,
+                routed_role: Some("smart"),
+                compact_only: false,
+                default_provider_id: "local",
+                now_ms: 1_794_571_200_000,
+                time_zone: "UTC",
+                replay_source: &replay,
+                message: "hi",
+                carry_orphan_tool: &|_| false,
+                known_tool: &|_| false,
+                project_files: true,
+            },
+            prepared,
+            Some(target),
+            provider,
+            true,
+        );
+        let _ = machine.step(Reply::Start);
+        assert!(machine.out.brain_dropped);
+        let sys_text = machine.out.prepared.messages[0]
+            .get("content")
+            .as_str()
+            .unwrap();
+        let user_text = machine.out.prepared.messages[1]
+            .get("content")
+            .as_str()
+            .unwrap();
+        assert!(!sys_text.contains("LINKED_BRAIN"));
+        assert!(
+            !sys_text.contains("EXCERPT_ONLY_IN_USER"),
+            "start() reverted dynamic block to system: {sys_text:?}"
+        );
+        assert!(user_text.contains("EXCERPT_ONLY_IN_USER"));
     }
 }
