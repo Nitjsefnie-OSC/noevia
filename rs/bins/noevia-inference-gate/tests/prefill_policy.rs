@@ -494,8 +494,10 @@ async fn default_off_leaves_body_headers_and_logs_unchanged() {
     assert!(done[0].get("cache_hit_ratio").is_none());
     assert!(done[0].get("prompt_tokens").is_none());
     assert!(done[0].get("slot_requested").is_none());
-    // Note: gate.start writes to stdout directly (not cfg.log_sink); its exact OFF field set
-    // is asserted by unit test slot_lease_tests::gate_start_fields_omits_prefill_keys_when_all_flags_off.
+    // Note: gate.start writes to stdout directly (not cfg.log_sink); its always-present strict
+    // flag fields are asserted by unit test
+    // slot_lease_tests::gate_start_fields_always_includes_strict_flag_states and the binary test
+    // in tests/strict_flags_bin.rs.
     let _ = &engine.gate_release;
 }
 

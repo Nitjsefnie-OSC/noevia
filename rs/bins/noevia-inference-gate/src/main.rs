@@ -1,9 +1,11 @@
 //! `noevia-inference-gate`: see the library docs. Configuration comes from the environment
-//! (`GATE_*`, see `env.rs`); an invalid value stops the process before it listens.
+//! (`GATE_*` / `INFERENCE_GATE_*`, see `env.rs`); an invalid value — including any value other
+//! than exact `"1"`, `"0"`, `""`, or unset for the four strict persistence/prefix boolean flags,
+//! or non-UTF-8 bytes — stops the process with exit code 2 before it listens.
 
 #[tokio::main]
 async fn main() {
-    let config = match noevia_inference_gate::env::from_env(|key| std::env::var(key).ok()) {
+    let config = match noevia_inference_gate::env::from_env_os(|key| std::env::var_os(key)) {
         Ok(config) => config,
         Err(message) => {
             eprintln!("noevia-inference-gate: {message}");

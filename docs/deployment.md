@@ -420,6 +420,17 @@ The model manager image can stay, since its default command is unchanged.
   key only). Once every caller carries a lane token, set `INFERENCE_GATE_REQUIRE_TOKEN=1` to
   require a valid lane token (or admin token) for model inference/leases/unloads/reloads and the
   admin token only for model downloads (`POST /models`, `GET /models/sse`) (`401`).
+- **Strict persistence/prefix flags:** `INFERENCE_GATE_EMIT_NO_PERSIST`,
+  `INFERENCE_GATE_LANE_SLOT_AFFINITY`, `INFERENCE_GATE_RESERVE_USER_SLOT`, and
+  `INFERENCE_GATE_LOG_CACHE_STATS` accept **only exact `1`** (ON), or unset/empty/`0` (OFF). Any
+  other value (including whitespace such as `"1 "` or `"1\r"`, legacy words such as `true`/`yes`/`on`
+  or `false`/`no`/`off`, or non-UTF-8 bytes) stops startup with exit code `2` before binding the
+  port and logs a content-free line naming the flag, reason, and byte length (never the raw value).
+  `gate.start` always logs the resolved state of all four flags, and configuring
+  `INFERENCE_GATE_LANE_SLOT_MAP` while affinity is OFF logs
+  `noevia-inference-gate: lane_slot_map_ignored_affinity_off`.
+  **Operator note — how to recover:** set the named flag to exactly `1` or `0` (with no trailing
+  spaces, quotes, or CRLF) and restart the gate.
 - As part of this release, add port 18000 to the host's model-port firewall script, beside the
   other model ports it already restricts. The rule is a `DOCKER-USER` rule that rejects new
   connections to that published address and port from any source but the web host. For example,
