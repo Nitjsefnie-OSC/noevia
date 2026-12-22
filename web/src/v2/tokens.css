@@ -152,9 +152,9 @@
   --glass-base: var(--bg);
   --glass-strength: 86%;
   --glass-edge: #ffffffa6;
-  --glass-card: color-mix(in oklab, var(--glass-base) 95%, var(--text));
-  --glass-field: color-mix(in oklab, var(--glass-base) 92%, var(--text));
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 89%, var(--text));
+  --glass-card: color-mix(in oklab, var(--glass-base) 93%, var(--text));
+  --glass-field: color-mix(in oklab, var(--glass-base) 90%, var(--text));
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 86%, var(--text));
   --field: color-mix(in oklab, var(--text) 5.5%, transparent);
   --field-hover: color-mix(in oklab, var(--text) 9%, transparent);
   --shadow-raised: 0 1px 4px #0000000f;
@@ -1825,6 +1825,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
 /* A bottom sheet has no bottom edge. */
 .nv-drawer.nv-glass { border-bottom: 0; }
+/* The account row at the foot of the More sheet lies right over the tab bar: solid, so no tab name shines through. */
+.nv-glass .more-foot { background: var(--glass-base); }
 .nv-glass-scrim { background: var(--glass-scrim); }
 
 .nv-dialog {
