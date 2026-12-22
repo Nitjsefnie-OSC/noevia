@@ -477,7 +477,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.model.findPlaceholder": "Buscar un modelo",
   "chat.model.defaultBadge": "Predeterminado",
   "chat.model.options": "Opciones",
-  "chat.model.scope": "Ámbito",
+  "chat.model.scope": "Aplicar a",
   "chat.model.allModels": "Todos los modelos",
   "chat.model.thinkingLevel": "Nivel de razonamiento",
   "chat.model.favorites": "Favoritos",
