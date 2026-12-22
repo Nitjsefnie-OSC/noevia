@@ -8,7 +8,7 @@
  * dark and a light variant and only changes the canvas, surface, border, text and accent roles. The
  * Theme Studio sets --bg/--surface/--text/--accent inline on :root and :root[data-custom] derives the
  * rest. Font, radius, ambient and density choices are [data-font-*], [data-radius], [data-ambient]
- * and [data-density] on :root. No blur, glass or WebGL.
+ * and [data-density] on :root. One glass recipe (.nv-glass, 2026-12-21, owner) for what floats over a page you came from; no other blur, no WebGL.
  */
 @import "tailwindcss" source("./");
 @import "tw-animate-css";
@@ -70,6 +70,15 @@
   --control-sm: 32px;
   --control-h: 36px;
   --tap: 44px;
+  /* Glass: what is behind shows through .nv-glass at (100% - strength). A phone lets more through. The strengths are the most that keeps every text role
+     at AA over a white page (dark) or a black one (light), on every preset: tests/client/v2-glass.test.cjs. */
+  --glass-base: color-mix(in oklab, var(--bg) 40%, #000000);
+  --glass-strength: 80%;
+  --glass-edge: #ffffff2e;
+  --glass-scrim: #00000044;
+  --danger-lift: color-mix(in oklab, var(--danger) 45%, var(--text));
+  --warning-lift: color-mix(in oklab, var(--warning) 55%, var(--text));
+  --success-lift: color-mix(in oklab, var(--success) 55%, var(--text));
   /* Motion tokens (single source of truth: 120 / 180 / 240 / 320 ms).
      Entries stay <= 240ms; exits are strictly faster than entries. All curves stay in Y=[0,1]. */
   --dur-instant: 60ms;
@@ -136,6 +145,9 @@
   --overlay: #0000004d;
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
+  --glass-base: var(--bg);
+  --glass-strength: 86%;
+  --glass-edge: #ffffffa6;
   --field: color-mix(in oklab, var(--text) 5.5%, transparent);
   --field-hover: color-mix(in oklab, var(--text) 9%, transparent);
   --shadow-raised: 0 1px 4px #0000000f;
@@ -146,6 +158,12 @@
   --seg-dev-4: #1e6626;
   --seg-dev-5: #6d5000;
   --seg-dev-6: #723c7e;
+}
+
+/* Clearer glass on a phone, where the sheet covers most of what is behind it (owner, 2026-12-21). */
+@media (max-width: 767px) {
+  :root, [data-theme="dark"] { --glass-strength: 66%; }
+  [data-theme="light"] { --glass-strength: 78%; }
 }
 
 /* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
@@ -730,14 +748,12 @@
 @utility max-h-sheet { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.85); }
 @utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
 /* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
-@utility w-settings { width: min(74rem, calc(100vw - 3rem)); }
+@utility w-settings { width: min(60rem, calc(100vw - 3rem)); }
 @utility h-settings { height: var(--settings-h); }
 /* Its height follows the screen that is really visible (an on-screen keyboard, the notch), so its heading and Close stay on it. */
-[data-settings-modal] { --settings-h: min(64rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
-/* On a dark theme the dialog is told from the dimmed page by tone, not an outline: its page sits a step up, and its cards a step above that. */
-[data-theme="dark"] [data-settings-modal] { --bg: var(--elevated); --surface: color-mix(in oklab, var(--elevated) 95%, var(--text)); }
+[data-settings-modal] { --settings-h: min(45rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
 /* Taller and wider than other dialogs: the general height and width caps do not apply. */
-[data-slot="dialog-content"][data-settings-modal] { width: min(74rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
+[data-slot="dialog-content"][data-settings-modal] { width: min(60rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
 /* Under the dialog's own header the page needs less room above its search. */
 [data-settings-modal] .settings { padding-top: var(--sp-5); }
 /* The sidebar (search, then one entry per page) stays put while the page scrolls, and a long list scrolls on its own. */
@@ -1768,6 +1784,40 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-overlay[data-state="closed"] {
   animation: nv-fade-out var(--dur-xs) var(--ease-exit) both;
 }
+
+/* Glass, one recipe: sheets and the Settings panel, over the page you came from. Text, not decoration, comes first: inside it the quiet greys step up
+   and every fill is solid, so nothing translucent stacks. Never on approvals, warnings, messages or anything you type into. Solid where the
+   person asked for less transparency, on a device too slow for it (data-glass="solid", shell/glass.ts), without backdrop-filter, and under Theme Studio
+   colours, whose contrast nobody can promise. */
+.nv-glass {
+  --bg: var(--glass-base);
+  --surface: color-mix(in oklab, var(--glass-base) 88%, var(--text));
+  --elevated: color-mix(in oklab, var(--glass-base) 80%, var(--text));
+  --field: color-mix(in oklab, var(--glass-base) 84%, var(--text));
+  --field-hover: color-mix(in oklab, var(--glass-base) 79%, var(--text));
+  --selected: color-mix(in oklab, var(--glass-base) 80%, var(--text));
+  --hover: color-mix(in oklab, var(--glass-base) 85%, var(--text));
+  --border: color-mix(in oklab, var(--text) 15%, transparent);
+  --text-muted: color-mix(in oklab, var(--text) 90%, var(--glass-base));
+  --text-subtle: color-mix(in oklab, var(--text) 85%, var(--glass-base));
+  --danger: var(--danger-lift);
+  --warning: var(--warning-lift);
+  --success: var(--success-lift);
+  background: var(--glass-base);
+  box-shadow: inset 0 0 0 1px var(--glass-edge), var(--shadow-overlay);
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root:not([data-custom], [data-glass="solid"]) .nv-glass {
+    background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
+    -webkit-backdrop-filter: blur(22px) saturate(.76);
+    backdrop-filter: blur(22px) saturate(.76);
+  }
+  @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+}
+@media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
+/* A bottom sheet has no bottom edge. */
+.nv-drawer.nv-glass { box-shadow: inset 0 1px 0 var(--glass-edge), inset 1px 0 0 var(--glass-edge), inset -1px 0 0 var(--glass-edge), var(--shadow-overlay); }
+.nv-glass-scrim { background: var(--glass-scrim); }
 
 .nv-dialog {
   transform-origin: var(--nv-origin, center);

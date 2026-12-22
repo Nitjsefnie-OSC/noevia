@@ -7,7 +7,7 @@
 //   z-index         no z-index / z-<n> utility outside tokens.css (use z-sticky / z-overlay in ui/)
 //   important       no !important outside tokens.css
 //   overlay         no position:fixed / `fixed` utility and no createPortal outside components/ui/
-//   glass           no blur / backdrop-filter / WebGL anywhere
+//   glass           no blur / backdrop-filter / WebGL anywhere but the one .nv-glass recipe in tokens.css (owner, 2026-12-21)
 //   inline-style    no style={{ … }} with colour, z-index or position outside components/ui/
 //   transition-all  no transition: all / `transition-all`
 //   100vh           no 100vh / h-screen (use 100dvh via h-dvh-shell)
@@ -49,7 +49,7 @@ for (const file of walk(root)) {
       if (/!important/.test(text)) report(file, n, 'important', text);
       if (/\b(h|min-h|max-h)-screen\b|100vh/.test(text)) report(file, n, '100vh', text);
     }
-    if (/backdrop-filter|backdrop-blur|\bblur-|filter:\s*blur|WebGL|getContext\(['"]webgl/.test(text)) report(file, n, 'glass', text);
+    if (!isTokens && /backdrop-filter|backdrop-blur|\bblur-|filter:\s*blur|WebGL|getContext\(['"]webgl/.test(text)) report(file, n, 'glass', text);
     if (/transition-all\b|transition:\s*all|transition-property:\s*all/.test(text)) report(file, n, 'transition-all', text);
     if (!isUi && !isTokens) {
       if (/createPortal/.test(text)) report(file, n, 'overlay', text);

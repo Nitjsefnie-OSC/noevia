@@ -54,10 +54,13 @@ test('text tokens meet the contrast floors on the canvas in both themes', () => 
   }
 });
 
-test('exactly three elevation steps and no blur or glass', () => {
+test('exactly three elevation steps, and blur only in the one glass recipe', () => {
   const shadows = new Set([...tokens.matchAll(/--shadow-([a-z]+):/g)].map((m) => m[1]));
   assert.deepEqual([...shadows].sort(), ['overlay', 'raised']); // plus the implicit none
-  assert.doesNotMatch(tokens, /blur\(|backdrop-filter/);
+  const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
+  const blurred = [...plain.matchAll(/([^{}]+)\{([^{}]*(?:blur\(|backdrop-filter)[^{}]*)\}/g)].map((m) => m[1].trim());
+  assert.ok(blurred.length > 0);
+  for (const sel of blurred) assert.match(sel, /\.nv-glass$/, `${sel} may not blur`);
 });
 
 test('lint:v2 passes on the shell', () => {

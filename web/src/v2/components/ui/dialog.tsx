@@ -15,7 +15,7 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
-      className={cn('nv-overlay fixed inset-0 z-overlay bg-overlay', className)}
+      className={cn('nv-overlay fixed inset-0 z-overlay', className)}
       {...props}
     />
   );
@@ -23,8 +23,9 @@ function DialogOverlay({ className, ...props }: React.ComponentProps<typeof Dial
 
 // Dialogs fade and scale .98 -> 1 over --dur-base (C8).
 // A dialog is never taller than the visible screen: it scrolls inside, and its header and Close stay put (a phone held sideways is 320px tall).
+// `glass` is for a dialog over the page you came from (Settings): the page stays in view, blurred, under it.
 // `pinnedClose={false}` is for a dialog that does not scroll itself and places Close in its own header row (the command palette).
-function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, pinnedClose = true, origin, style, ...props }: React.ComponentProps<typeof DialogPrimitive.Content> & { pinnedClose?: boolean; origin?: string }) {
+function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus, pinnedClose = true, glass = false, origin, style, ...props }: React.ComponentProps<typeof DialogPrimitive.Content> & { pinnedClose?: boolean; glass?: boolean; origin?: string }) {
   // Dialogs opened from code (no DialogTrigger) would drop focus on <body> when they close: hand it back to the opener.
   const focus = useFocusReturn(onOpenAutoFocus, onCloseAutoFocus);
   const t = useT();
@@ -36,11 +37,12 @@ function DialogContent({ className, children, onOpenAutoFocus, onCloseAutoFocus,
   );
   return (
     <DialogPrimitive.Portal>
-      <DialogOverlay />
+      <DialogOverlay className={glass ? 'nv-glass-scrim' : 'bg-overlay'} />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          'nv-dialog fixed top-overlay left-1/2 z-overlay flex max-h-overlay w-overlay max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-xl bg-popover p-6 text-fg shadow-overlay *:shrink-0',
+          'nv-dialog fixed top-overlay left-1/2 z-overlay flex max-h-overlay w-overlay max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-xl p-6 text-fg *:shrink-0',
+          glass ? 'nv-glass' : 'bg-popover shadow-overlay',
           className,
         )}
         style={origin ? { ...style, '--nv-origin': origin } as React.CSSProperties : style}
