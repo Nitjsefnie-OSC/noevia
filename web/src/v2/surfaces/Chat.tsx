@@ -469,6 +469,14 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
   );
 }
 
+/** The docked box grows (a long draft, the "engine is down" line): the page keeps its real height, so a starter reached with the keyboard scrolls clear of it. */
+function homeBoxHeight(box: HTMLDivElement | null) {
+  if (!box || typeof ResizeObserver === 'undefined') return undefined;
+  const watch = new ResizeObserver(() => box.parentElement?.style.setProperty('--home-box-h', `${Math.ceil(box.getBoundingClientRect().height)}px`));
+  watch.observe(box);
+  return () => watch.disconnect();
+}
+
 /**
  * The new-chat screen collapses while the message box has focus (#3565). A press on a button there blurred the box first, so the screen
  * jumped back before the tap ended and the click landed on empty space: Send did nothing the first time. A press on a button therefore
@@ -798,7 +806,7 @@ function ChatScreen() {
                     : t('chat.askAdminToAdd')}
                 </p>
               )}
-              <div className="home-box">
+              <div ref={homeBoxHeight} className="home-box">
                 {healthBanner && <div className={isMobile ? 'mb-2' : undefined}>{healthBanner}</div>}
                 <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               </div>
