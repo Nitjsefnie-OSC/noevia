@@ -336,6 +336,29 @@ pub struct Call {
 /// under the account's folder named for the sha256 of the chat's safe id (the id itself when nothing of it is safe).
 /// Present, or not readable for any reason but absence, is yes.
 pub(crate) fn diary_marked(user_dir: &Path, chat: &str) -> bool {
+    match std::fs::metadata(diary_mark(user_dir, chat)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Sets the chat's mark, as core does. It is never taken back: a Diary call that later leaves the history still counts.
+pub(crate) fn mark_diary(user_dir: &Path, chat: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = diary_mark(user_dir, chat);
+    if let Some(dir) = file.parent() {
+        server_projects::store::create_dirs_below(user_dir, dir)?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(file)
+        .map(drop)
+}
+
+fn diary_mark(user_dir: &Path, chat: &str) -> PathBuf {
     use sha2::{Digest, Sha256};
     let safe: String = chat
         .chars()
@@ -345,10 +368,7 @@ pub(crate) fn diary_marked(user_dir: &Path, chat: &str) -> bool {
         "{:x}",
         Sha256::digest(if safe.is_empty() { chat } else { &safe }.as_bytes())
     );
-    match std::fs::metadata(user_dir.join("diary-touched").join(name)) {
-        Ok(_) => true,
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+    user_dir.join("diary-touched").join(name)
 }
 
 /// `diary-scope.cjs` `isDiaryScope` for what a call carries: a chat key (a chat id or a space) that starts `diary`, or the

@@ -1618,6 +1618,9 @@ mod tests {
         ) -> bool {
             false
         }
+        async fn chat_used_diary(&self, _chat: &str) -> bool {
+            false
+        }
         fn title_save(&self, _list: Option<&str>, _chat: &str, _title: &str, _first_message: &str) {
         }
         fn record_usage(&self, _model: &str, _reported: &JValue) {}

@@ -94,6 +94,8 @@ struct Script {
     /// The policy reads past the recording in a redeem-refusal case (D17: exactly one).
     extra_policy_reads: Mutex<u32>,
     leased: Mutex<bool>,
+    /// The chat used the Diary.
+    used_diary: bool,
     /// The turn's lease: the recorder's gate counts the leases taken before the cut (a Vision role's description).
     lease: String,
     loaded: Mutex<bool>,
@@ -225,6 +227,7 @@ impl Script {
             down: Vec::new(),
             revoked_answers: Mutex::new(0),
             busy_yields: false,
+            used_diary: false,
             serving: None,
             stage_lines: Mutex::new(Vec::new()),
             from_prefetch: false,
@@ -619,6 +622,10 @@ impl Host for Script {
             ],
         );
         self.case.get("input").get("titles").get("autoNamed") != &JValue::Bool(false)
+    }
+
+    async fn chat_used_diary(&self, _chat: &str) -> bool {
+        self.used_diary
     }
 
     fn title_save(&self, list: Option<&str>, chat: &str, title: &str, first: &str) {
@@ -1858,6 +1865,42 @@ fn a_title_needs_a_model_and_its_attempts_hold_across_turns_of_one_chat() {
     ));
     assert_eq!(ended, Ended::Done, "{:?}", script.events.lock().unwrap());
     assert_eq!(titles(&script), 0, "no title request without a model");
+    assert!(!named(&script));
+
+    // A chat that used the Diary is named by the person's own first message, and the engine is not asked.
+    let mut script = Script::new(case.clone());
+    script.used_diary = true;
+    block_on(native::run(
+        &script,
+        &Process::default(),
+        &helpers,
+        &prepared,
+    ));
+    assert!(prepared.title.first_reply);
+    assert_eq!(
+        titles(&script),
+        0,
+        "the reply was shown to the title request"
+    );
+    let title = script
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::parse(e).unwrap())
+        .find(|e| e.get("type").as_str() == Some("title"))
+        .expect("a name of its own");
+    assert_eq!(
+        title.get("title").as_str(),
+        Some(chat_turn::title::derived_title(&prepared.title.first_message).as_str())
+    );
+    // On a later reply it keeps the name it has.
+    let mut later = prepared.clone();
+    later.title.first_reply = false;
+    let mut script = Script::new(case.clone());
+    script.used_diary = true;
+    block_on(native::run(&script, &Process::default(), &helpers, &later));
+    assert_eq!(titles(&script), 0);
     assert!(!named(&script));
 
     // Two attempts made, one by an unnamed turn (it still counts), then two turns of the chat at once.

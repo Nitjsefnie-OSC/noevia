@@ -44,7 +44,7 @@ test('#1785: cleanTitle keeps a short title and drops wrappers, thinking and jun
   assert.equal(titles.cleanTitle(null), null);
 });
 
-async function turn(t, { history = [], provider = { id: 'default', baseUrl: 'http://default.invalid' }, project = {}, titleReply = 'Friendly Greeting', titleStatus = 200, wired = true, busy, autoNamed, saveAsync, onEnd, message = FIRST, repeat = 1, userFor = () => 'synthetic-user' } = {}) {
+async function turn(t, { history = [], provider = { id: 'default', baseUrl: 'http://default.invalid' }, project = {}, titleReply = 'Friendly Greeting', titleStatus = 200, wired = true, busy, autoNamed, saveAsync, onEnd, message = FIRST, repeat = 1, userFor = () => 'synthetic-user', beforeTurn } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-1785-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const events = [], requests = [], saved = [], busyCalls = [], autoNamedCalls = [];
   const res = new EventEmitter(); res.writeHead = () => {}; res.end = () => { onEnd?.(); res.writableEnded = true; res.emit('finish'); };
@@ -56,6 +56,7 @@ async function turn(t, { history = [], provider = { id: 'default', baseUrl: 'htt
     return { ok: true, status: 200, body: (async function* () { yield Buffer.from(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Hello there.' } }] })}\n\n`); })() };
   };
   let currentUser = userFor(0);
+  beforeTurn?.(dir);
   const { handleChat } = createChatHandler({
     modelManager: { enabled: true, ...(busy === undefined ? {} : { inferenceBusy: (own) => { busyCalls.push(own); return busy; } }), health: async () => ({ ok: true, body: { all_models_loaded: [{ model_name: 'answer-model', loaded: true, recipe_options: { ctx_size: 32768 } }] } }) },
     reasoningEffort: require('./reasoning-effort.cjs'), authService: { audit() {} }, crypto: require('node:crypto'), path, fs, fetch,
@@ -98,6 +99,15 @@ test('#1785: after the first local reply the model is asked for a title, the cli
   assert.ok(order.indexOf('telemetry') >= 0 && order.lastIndexOf('telemetry') < order.indexOf('done'), 'telemetry complete before done');
   assert.ok(order.indexOf('done') < order.indexOf('title'), 'the title comes after done');
   assert.equal(order[order.length - 1], 'title');
+});
+
+test('a chat that used the Diary is not named after its reply, and its reply is not shown to the title request', async (t) => {
+  const { markDiaryTouched } = require('./diary-scope.cjs');
+  const { events, titleRequests, saved } = await turn(t, { beforeTurn: (dir) => markDiaryTouched(dir, 'fixture-chat') });
+  assert.equal(titleRequests.length, 0);
+  assert.equal(events.some((e) => e.type === 'title'), false);
+  assert.deepEqual(saved, []);
+  assert.ok(events.some((e) => e.type === 'done'));
 });
 
 test('#1785: an off-box turn never sends the conversation anywhere for a title', async (t) => {

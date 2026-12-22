@@ -152,6 +152,49 @@ pub fn lists(projects: &[JValue], free_chats: &[JValue]) -> Lists {
     out
 }
 
+/// The lists with the titles emptied of chats that may not be named ([`crate::chat_graph::may_be_named`], blocking): a title
+/// is sent to the embedding model, and an old one can be made from what was read in the Diary. Such a chat is then not
+/// offered as related; its tags still count. Newest first, until [`suggest`]'s pool is full: it takes no other title.
+pub fn without_diary_titles(
+    data_dir: &Path,
+    user: &str,
+    chat_id: Option<&str>,
+    mut lists: Lists,
+) -> Lists {
+    let mut order: Vec<usize> = (0..lists.chats.len()).collect();
+    order.sort_by(|&a, &b| {
+        let key = |i: usize| lists.chats.get(i).map_or(0.0, updated_key);
+        key(b).total_cmp(&key(a))
+    });
+    let mut pool = 0;
+    for i in order {
+        if pool == RELATED_POOL {
+            break;
+        }
+        let Some(chat) = lists.chats.get_mut(i).filter(|c| related(c, chat_id)) else {
+            continue;
+        };
+        let named = chat
+            .get("id")
+            .as_str()
+            .is_some_and(|id| crate::chat_graph::may_be_named(data_dir, user, id));
+        if named {
+            pool += 1;
+        } else {
+            server_projects::store::set(chat, "title", JValue::Str(String::new()));
+        }
+    }
+    lists
+}
+
+/// Whether `chat` can be offered as related to `chat_id`: another chat, with a title.
+fn related(chat: &JValue, chat_id: Option<&str>) -> bool {
+    chat.get("id")
+        .as_str()
+        .is_some_and(|id| Some(id) != chat_id)
+        && chat.get("title").as_str().is_some_and(js::has_text)
+}
+
 /// chat-framing.cjs `existingTags(chats)`: every tag on the chats' frames, most used first (D2).
 pub fn existing_tags(chats: &[JValue]) -> Vec<String> {
     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -327,14 +370,7 @@ async fn run(
 ) -> Result<Answer, &'static str> {
     let text = js::slice(message, TEXT_CAP);
     let left = || (budget - (clock() - started)).max(1.0);
-    let mut pool: Vec<&JValue> = lists
-        .chats
-        .iter()
-        .filter(|c| {
-            c.get("id").as_str().is_some_and(|id| Some(id) != chat_id)
-                && c.get("title").as_str().is_some_and(js::has_text)
-        })
-        .collect();
+    let mut pool: Vec<&JValue> = lists.chats.iter().filter(|c| related(c, chat_id)).collect();
     pool.sort_by(|a, b| updated_key(b).total_cmp(&updated_key(a)));
     pool.truncate(RELATED_POOL);
     let mut tags = existing_tags(&lists.chats);
@@ -682,16 +718,22 @@ pub async fn answer(app: &Arc<App>, user: &str, bridge_body: &str) -> Option<Str
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "default".to_owned());
-    let uid = user.to_owned();
-    let view = tokio::task::spawn_blocking(move || {
-        server_projects::workspace_view::load(&data_dir, &uid, &default)
+    let (uid, chat) = (user.to_owned(), chat_id.clone());
+    let lists = tokio::task::spawn_blocking(move || {
+        server_projects::workspace_view::load(&data_dir, &uid, &default).map(|view| {
+            without_diary_titles(
+                &data_dir,
+                &uid,
+                chat.as_deref(),
+                lists(&view.projects, &view.free_chats),
+            )
+        })
     })
     .await
     .ok()?;
-    let Ok(view) = view else {
+    let Ok(lists) = lists else {
         return Some(FAILED_OPEN.to_owned());
     };
-    let lists = lists(&view.projects, &view.free_chats);
     let flags_app = Arc::clone(app);
     let flags = tokio::task::spawn_blocking(move || {
         crate::chat_prepare_native::read_chat_flags(&flags_app)

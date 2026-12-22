@@ -3467,7 +3467,9 @@ function createChatHandler({
     if (chatTitles && !paused && roundHasContent && roundContent.trim() && titleChatId
       && !body.compactOnly && !diarySpace && project?.id !== diaryExtras?.PROJECT_ID
       && (provider.id === DEFAULT_PROVIDER_ID || provider.machine) && !offBoxTurn({ externalProvider, routeTarget, provider, DEFAULT_PROVIDER_ID })
-      && titleDue() && titleAttempts.allowed(titleAttemptKey) && (provider.machine || !engineBusy())) {
+      && titleDue() && titleAttempts.allowed(titleAttemptKey) && (provider.machine || !engineBusy())
+      // A reply that used the Diary names nothing: a title is shown where the chat is not. Asked now, not as the turn began.
+      && !(chatWorkspace?.dir && await require('./diary-scope.cjs').diaryTouched({ workspace: chatWorkspace, chatId, spaceId, history: [body.history, mappedHistory] }))) {
       titleAttempts.record(titleAttemptKey);
       const title = await chatTitleLib.generateTitle({ fetch: provider.machine ? providerFetch : turnLease ? turnLease.fetch(fetch) : fetch, url: upstreamUrl, headers: upstreamHeaders, model, message, reply: roundContent,
         signal: chatSignal.signal, readJson: readCappedJson });
