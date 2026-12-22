@@ -104,7 +104,8 @@ fn part(n: &JValue) -> String {
     lines.join("\n")
 }
 
-/// The card in words, at most [`L::FALLBACK`] code points.
+/// The card in words, at most [`L::FALLBACK`] code points. Plain text only: joined parts can spell markup or an address
+/// that no single part may hold, so it must never be drawn as Markdown or HTML.
 pub fn fallback(spec: &Spec) -> String {
     let all = spec
         .nodes()

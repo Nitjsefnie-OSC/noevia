@@ -6,7 +6,8 @@ use js_json::JValue;
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use unicode_normalization::UnicodeNormalization;
+// Marks come from this crate (Unicode 17, as the rule book asks); the regex crate's tables are older.
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 const WORDS_JSON: &str = include_str!("../../../contracts/genui/words.json");
 
@@ -87,7 +88,6 @@ pub(crate) static WORDS: LazyLock<Option<Words>> =
 
 /// The compiled patterns; `None` (never, for these literals) refuses every card.
 pub(crate) struct Patterns {
-    mark: Regex,
     visible: Regex,
     not_alnum: Regex,
     markup: Regex,
@@ -98,7 +98,6 @@ pub(crate) struct Patterns {
 pub(crate) static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| {
     const WS: &str = r"[ \t\r\n\x0c\x0b]*";
     Some(Patterns {
-        mark: Regex::new(r"^\p{M}$").ok()?,
         visible: Regex::new(r"[\p{L}\p{N}\p{P}\p{S}]").ok()?,
         not_alnum: Regex::new(r"[^\p{L}\p{N}]+").ok()?,
         markup: Regex::new(&format!("<{WS}/?{WS}[A-Za-z!?]")).ok()?,
@@ -108,14 +107,10 @@ pub(crate) static PATTERNS: LazyLock<Option<Patterns>> = LazyLock::new(|| {
 });
 
 impl Patterns {
-    fn is_mark(&self, c: char) -> bool {
-        !c.is_ascii() && self.mark.is_match(c.encode_utf8(&mut [0; 4]))
-    }
-
-    pub(crate) fn too_many_marks(&self, s: &str, max: usize) -> bool {
+    pub(crate) fn too_many_marks(s: &str, max: usize) -> bool {
         let mut run = 0;
         s.chars().any(|c| {
-            run = if self.is_mark(c) { run + 1 } else { 0 };
+            run = if is_combining_mark(c) { run + 1 } else { 0 };
             run > max
         })
     }
@@ -179,7 +174,7 @@ impl Words {
     fn fold(&self, p: &Patterns, s: &str) -> Folded {
         let lowered = s.nfkd().collect::<String>().to_lowercase();
         let mut out = String::with_capacity(lowered.len());
-        for ch in lowered.chars().filter(|&c| !p.is_mark(c)) {
+        for ch in lowered.chars().filter(|&c| !is_combining_mark(c)) {
             match self.fold.get(&ch) {
                 Some(to) => out.push_str(to),
                 None => out.push(ch),

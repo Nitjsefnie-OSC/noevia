@@ -306,6 +306,7 @@ test('numbers: finite, and at most 1e15 in size (chart values, min and max)', ()
 test('duplicate keys: refused when the card arrives as JSON text (a parsed object cannot show them)', () => {
   const dup = '{"v":1,"root":{"type":"table","columns":[{"id":"a","label":"A"}],"rows":[["1"]],"rows":[["2"]]}}';
   fails(validateSpecText(dup), 'duplicate_key', 'spec.root');
+  fails(validateSpecText('{"v":1,"root":{"private words":{"a":1,"a":2}}}'), 'duplicate_key', 'spec.root.?');
   fails(validateSpecText('{"v":1,"v":1,"root":{"type":"table","columns":[{"id":"a","label":"A"}],"rows":[["1"]]}}'), 'duplicate_key', 'spec');
   fails(validateSpecText('{"v":1,"nodes":[{"type":"table","columns":[{"id":"a","label":"A","id":"b"}],"rows":[["1"]]}]}'), 'duplicate_key', 'spec.nodes[0].columns[0]');
   assert.equal(validateSpecText(JSON.stringify({ v: 1, root: valid.table })).ok, true);

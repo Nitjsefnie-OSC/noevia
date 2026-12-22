@@ -21,6 +21,16 @@ struct Frame {
     want_key: bool,
 }
 
+/// A key as a path may name it. A key the format does not know is the model's own text: it is shown as `?`.
+fn known(key: &str) -> &str {
+    const KEYS: &str = "v root nodes fallback type id mode options label description prompt submitLabel question rows key value yesLabel noLabel title fields kind required min max maxLength placeholder columns align points xLabel yLabel unit summary steps state items checked edges from to text heading blocks tryIt";
+    if KEYS.split(' ').any(|k| k == key) {
+        key
+    } else {
+        "?"
+    }
+}
+
 /// `text` must already have parsed as JSON.
 pub(crate) fn scan(text: &str, max_depth: usize) -> Scan {
     let b = text.as_bytes();
@@ -36,7 +46,7 @@ pub(crate) fn scan(text: &str, max_depth: usize) -> Scan {
                 let path = match open.last() {
                     None => "spec".to_owned(),
                     Some(t) if t.list => format!("{}[{}]", t.path, t.n),
-                    Some(t) => format!("{}.{}", t.path, t.key),
+                    Some(t) => format!("{}.{}", t.path, known(&t.key)),
                 };
                 open.push(Frame {
                     list: c == b'[',
