@@ -37,7 +37,7 @@ async function open(browser, opts, hash, { rtl = false, prefs = {} } = {}) {
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   await p.goto(`${BASE}/ui-v2.html${hash}`);
-  await p.locator('.composer, main h1').first().waitFor({ state: 'visible', timeout: 15000 });
+  await p.locator('.composer, main h1, header.top').first().waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(700);
   return { ctx, p, errors };
 }

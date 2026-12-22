@@ -170,7 +170,10 @@
 [data-shell="desktop"] .dock [data-context-meter] > div:first-child { justify-content: space-between }
 [data-shell="desktop"] .dock [data-context-meter] > div:first-child > button { min-height: 36px; margin-inline: -6px }
 [data-shell="desktop"] .dock [data-context-meter="ok"] [role="meter"] > span { background: var(--text-muted) }
-@media (pointer: coarse) { [data-shell="desktop"] .composer .comp-row { --control-sm: 44px } }
+@media (pointer: coarse) {
+  [data-shell="desktop"] .composer .comp-row { --control-sm: 44px }
+  [data-shell="desktop"] .dock [data-context-meter] > div:first-child > button { min-height: 44px }
+}
 @media (max-height: 30rem) { [data-shell="desktop"] :is(.dock, [data-home-docked] .home-box) { padding-bottom: var(--sp-2) } }
 
 /* Agents: diffs, feed cards (prototype .diff / .kbd). Approvals are components/ApprovalCard.tsx. */

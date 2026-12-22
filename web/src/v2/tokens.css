@@ -1045,6 +1045,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (hover: hover) and (pointer: fine) { .side .side-archive:hover { background: var(--surface) } }
 [data-shell="desktop"] .side-foot { display: flex; align-items: center; gap: var(--sp-1); margin: 0 var(--sp-3); padding: var(--sp-2) 0 }
 [data-shell="desktop"] .side.collapsed .side-foot { flex-direction: column-reverse; margin: 0; padding-inline: var(--sp-2) }
+@media (pointer: coarse) { [data-shell="desktop"] .side.collapsed :is(.side-head, .side-top, .side-scroll, .side-foot) { padding-inline: var(--sp-1) } }
 [data-shell="desktop"] .profile { flex: 1 1 auto; width: auto; min-width: 0; min-height: var(--row-h); font-size: 14px }
 [data-shell="desktop"] .profile .who { flex: 0 1 auto }
 [data-shell="desktop"] .side.collapsed .profile { flex: none; min-width: var(--control-sm) }
