@@ -4,7 +4,7 @@
 // user-preferences.ts), which are the account's language, Enter behaviour and notification choices. Appearance and the other `noevia:` preferences are
 // per device on purpose and are not touched here.
 import { accountChangedElsewhere, bindTabAccount, releaseTabAccount } from './account-session';
-import { safeSession } from './safe-storage';
+import { safeLocal, safeSession } from './safe-storage';
 import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
 import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view';
 import { claimPreferences, clearPreferences } from './user-preferences';
@@ -33,6 +33,9 @@ function clearDiaryDrafts(): void {
   try { for (const key of safeSession.keys()) if (V2_DIARY_DRAFT_PREFIXES.some((p) => key.startsWith(p)) || key.startsWith(V2_QUEUE_PREFIX)) safeSession.remove(key); } catch { /* nothing to clear */ }
 }
 
+/** The ticks on checklist cards (v2/genui/ticks.ts): card ids and digits, no words. */
+export const CARD_TICKS_KEY = 'noevia.v2.card-ticks';
+
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
  *  account's draft or last chat never shows, not even until the profile loads. */
 export function claimDeviceState(userId: string): void {
@@ -42,7 +45,7 @@ export function claimDeviceState(userId: string): void {
   const place = readLastPlace();
   claimDrafts(userId, place?.user ?? null);
   claimFavoriteModels(userId, place?.user ?? null);
-  if (place && place.user !== userId) clearLastPlace();
+  if (place && place.user !== userId) { clearLastPlace(); safeLocal.remove(CARD_TICKS_KEY); }
   claimPreferences(userId);
   claimQueuedMessages(userId);
 }
@@ -56,5 +59,5 @@ export function clearDeviceState(): void {
   clearLastPlace();
   clearPreferences();
   clearFavoriteModels();
-  try { localStorage.removeItem('noevia.v2.card-ticks'); } catch { /* nothing to clear */ } // v2/genui/ticks.ts
+  safeLocal.remove(CARD_TICKS_KEY);
 }

@@ -1,6 +1,8 @@
 // The ticks a person puts on a checklist card. They stay on this device: only the card's own id (made by the server) and one digit per row are
-// kept, never a word of the card. The newest 200 cards are remembered.
-const KEY = 'noevia.v2.card-ticks';
+// kept, never a word of the card. The newest 200 cards are remembered; signing out or another account signing in forgets them all.
+import { accountChangedElsewhere } from '../../shared/account-session';
+import { CARD_TICKS_KEY as KEY } from '../../shared/account-device-state';
+
 const CARDS = 200;
 
 function load(): [string, string][] {
@@ -17,6 +19,7 @@ export function savedTicks(card: string, count: number): boolean[] | undefined {
 }
 
 export function saveTicks(card: string, on: readonly boolean[]): void {
+  if (accountChangedElsewhere()) return;
   try {
     localStorage.setItem(KEY, JSON.stringify([...load().filter(([k]) => k !== card), [card, on.map((v) => (v ? '1' : '0')).join('')]].slice(-CARDS)));
   } catch { /* storage is full or off: the ticks last as long as the page */ }
