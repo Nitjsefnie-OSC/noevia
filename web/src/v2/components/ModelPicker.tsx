@@ -47,6 +47,7 @@ import { useWorkspace } from '../data/workspace';
 import { go } from '../shell/routes';
 import { openSettingsPage } from '../shell/settings-nav';
 import '../i18n/chat';
+import '../i18n/common';
 import { useT, type V2Key } from '../i18n';
 import { formatCount, formatSizeGB } from '../i18n/format';
 
@@ -227,6 +228,9 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
     </div>
   );
 }
+
+/** The full name for a screen reader. It always holds the word on the button, so saying that word presses it. */
+export const addName = (short: string, full: string): string => (full.toLowerCase().includes(short.toLowerCase()) ? full : `${short}: ${full}`);
 
 function PickerList({ project, chatModel, isMobile, onDone }: { project: Project | null; chatModel?: ChatModelProp; isMobile: boolean; onDone: () => void }) {
   const t = useT();
@@ -1363,11 +1367,12 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             <button
               type="button"
               data-rail-add
-              aria-label={t('chat.model.railAdd')}
+              aria-label={addName(t('chat.model.railAddShort'), t('chat.model.railAdd'))}
               onClick={openAddModelService}
-              className="model-picker-mobile-rail-btn size-11"
+              className="model-picker-mobile-rail-btn w-full min-h-11 flex-col gap-0.5"
             >
               <Plus aria-hidden className="size-5" />
+              <span className="max-w-full truncate text-xs">{t('chat.model.railAddShort')}</span>
             </button>,
           )}
         </div>}
@@ -1398,7 +1403,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               ) : (
                 <ProviderMark icon={paneHeader.icon} label={paneHeader.label} compact className="size-3.5 text-fg-subtle" />
               )}
-              <span className="truncate">{paneHeader.label}</span>
+              <span className="min-w-0 flex-1 truncate">{paneHeader.label}</span>
+              <button type="button" data-picker-close aria-label={t('common.close')} onClick={onDone} className="model-picker-close"><X aria-hidden className="size-4" /></button>
             </div>
             {centerBody}
             {showMobileOptions && (
