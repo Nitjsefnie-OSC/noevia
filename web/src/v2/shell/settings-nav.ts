@@ -1,7 +1,7 @@
 import { cameFromApp } from './came-from-app';
 import { currentRoute, go } from './routes';
 
-// Settings is a page: `#/settings` (a phone shows the list of pages) and `#/settings/<page>`. Opening it from anywhere remembers that the person came in
+// Settings has an address: `#/settings` (a phone shows the list of groups) and `#/settings/<page>`. Opening it from anywhere remembers that the person came in
 // from the app, so Back and Escape return to the page they were on. Switching pages inside Settings replaces the address, so one Back leaves Settings.
 
 /** The address slug of a Settings page: "Your data" is `your-data`. */

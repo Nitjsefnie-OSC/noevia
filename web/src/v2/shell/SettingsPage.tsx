@@ -455,7 +455,7 @@ type PageProps = {
   modal?: boolean;
 };
 
-/** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. A phone shows it as a page, wider screens as a dialog. Its words for the interface language
+/** Settings has addresses (`#/settings` and `#/settings/<page>`), so Back, reload and deep links all work. The app always shows it as a dialog, on a phone as a sheet; without `modal` (tests that mount the page alone) it draws its own frame. Its words for the interface language
  *  are fetched with the page code, so the page waits for them the first time (a moment, never English-then-German). */
 export function SettingsPage(props: PageProps) {
   const ready = useT().ready;
@@ -931,6 +931,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       <SettingsDialog
         onClose={closeSettingsPage}
         onBack={isMobile && !onList ? () => selectSettingsPage(undefined) : undefined}
+        group={isMobile && !onList ? groupLabel(activeGroup) : undefined}
         onEscape={(e) => {
           if (query && e.target instanceof HTMLElement && e.target.hasAttribute('data-settings-search')) { e.preventDefault(); setQuery(''); }
         }}

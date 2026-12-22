@@ -201,9 +201,9 @@ test('a phone has no sidebar: no menu button and no side drawer, in any mode', a
   for (const hash of ['#/agents', '#/chat', '#/diary', '#/settings']) {
     await withDom(server, { role: 'admin', hash, handler }, async (d) => {
       await phoneShell(d, { settled: 500 });
-      assert.equal(d.q('button.menu-btn'), null, `${hash}: no menu button`);
-      assert.equal(d.q('nav[data-rail-mode]'), null, `${hash}: no rail`);
-      assert.equal(d.q('[role="dialog"]'), null, `${hash}: nothing open`);
+      assert.equal(d.qa('button.menu-btn').length, 0, `${hash}: no menu button`);
+      assert.equal(d.qa('nav[data-rail-mode]').length, 0, `${hash}: no rail`);
+      assert.equal(d.qa('[role="dialog"]:not([data-settings-modal])').length, 0, `${hash}: nothing open but Settings itself`);
     });
   }
 });

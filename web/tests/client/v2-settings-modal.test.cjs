@@ -120,14 +120,20 @@ test('closing hands focus back to what opened Settings', async () => {
   });
 });
 
-test('a phone still shows Settings as a page, not a dialog', async () => {
+test('a phone opens the same Settings over the chat, which stays mounted with its draft; Close goes back to it', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     phone(d);
     await shell(d);
+    await d.setValue(composer(d), 'half a message');
     await go(d, '#/settings');
-    await d.waitFor(() => page(d), { what: 'the page' });
-    assert.equal(modal(d), null);
-    assert.equal(composer(d), null, 'the chat is not mounted under a page');
+    await d.waitFor(() => page(d) && modal(d), { what: 'Settings over the chat' });
+    // Compared as yes or no: a failed comparison with an element prints the whole page and runs the test process out of memory.
+    assert.equal(modal(d).contains(page(d)), true, 'the page is inside it');
+    assert.equal(composer(d)?.value, 'half a message', 'the chat and its draft are still under it');
+    await d.click(d.q('[data-settings-modal] [data-slot="dialog-close"]'));
+    await d.waitFor(() => !modal(d), { what: 'Settings closed' });
+    assert.equal(d.w.location.hash.startsWith('#/chat'), true);
+    assert.equal(composer(d)?.value, 'half a message');
   });
 });
 
@@ -162,9 +168,10 @@ test('narrowing the window while the dialog is open keeps the dialog and the dra
     await d.click(modal(d).querySelector('[data-slot="dialog-close"]'));
     await d.waitFor(() => !modal(d), { what: 'closed' });
     assert.equal(composer(d)?.value, 'half a thought');
-    // Opened again at this width it is a page.
+    // Opened again at this width it is the same dialog, drawn as a sheet, over the same chat.
     await openSettings(d);
-    assert.equal(modal(d), null);
+    assert.ok(modal(d)?.contains(page(d)), 'over the chat again');
+    assert.equal(composer(d)?.value, 'half a thought');
   });
 });
 
