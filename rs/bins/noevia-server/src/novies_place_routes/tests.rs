@@ -6,7 +6,7 @@
     clippy::panic
 )]
 
-use super::page::{build, decode, Page, MAX_DEPTH, PART_ELEMENTS};
+use super::page::{build, decode, Page, MAX_DEPTH, PART_BYTES, PART_ELEMENTS};
 use super::secrets::secret_ranges;
 use super::*;
 
@@ -459,6 +459,10 @@ fn parts_are_whole_pages_and_each_is_the_start_of_the_next() {
     let p = build(&html);
     assert!(p.parts() > 10, "{}", p.parts());
     check_parts(&p, "list");
+    // A part ends at the first text step past the bound, not at the later stop for blanks.
+    let word = build(&"x".repeat(300_000));
+    let first = word.body_at(1).0.len();
+    assert!((PART_BYTES..PART_BYTES + 1_024).contains(&first), "{first}");
     // One endless word, and one endless blank.
     check_parts(&build(&"x".repeat(300_000)), "word");
     check_parts(&build(&format!("a{}b", " ".repeat(300_000))), "blank");
