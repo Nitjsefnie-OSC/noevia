@@ -321,7 +321,10 @@ decided on 2026-12-22 that it keeps running. `NOEVIA_DIARY_BACKGROUND_JOBS=block
 four.
 
 Turning the switch off, or revoking its grant, lets the paused jobs go on at once; the token's own lock stays until it
-is cleared, and the next Diary read pauses them again. What fell due in between is not made up for:
+is cleared, and the next Diary read pauses them again. A read that was still running then returns nothing and
+records no lock. Deleting the switch's service token ends the switch as well; its jobs go on the next time the owner's
+screen asks for the switch. If a new lasting unlock replaced the switch's grant, the token still has access, so the
+jobs wait until that unlock is revoked. What fell due in between is not made up for:
 
 | Job | While paused | Afterwards |
 | --- | --- | --- |

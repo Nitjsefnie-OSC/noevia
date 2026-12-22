@@ -626,4 +626,5 @@ async fn approved_facts_are_not_returned_when_the_grant_ends_during_the_call() {
     let r = call.await.unwrap();
     assert_eq!(r.status, 403, "{}", r.body);
     assert_eq!(r.json()["error"], "grant_revoked");
+    assert!(!taint_file(d.path()).exists(), "and it leaves no lock");
 }

@@ -454,6 +454,9 @@ async fn turning_it_off_during_a_read_returns_no_content() {
     let r = read.await.unwrap();
     assert_eq!(r.json()["error"], "grant_revoked", "{}", r.body);
     assert!(!r.body.contains("2026-12"));
+    // Nor does the late read pause the owner's jobs again.
+    assert_eq!(switch(&b).await["jobsPaused"], false);
+    assert_eq!(jobs_run(&b).await, [true; 3]);
 }
 
 #[tokio::test]
@@ -620,6 +623,38 @@ async fn paused_jobs_go_on_when_the_switch_goes_off_and_pause_again_with_the_nex
     );
 }
 
+/// Two ways to end the switch without its own button.
+#[tokio::test]
+async fn a_deleted_token_or_a_replaced_grant_does_not_leave_the_jobs_paused() {
+    let d = tempfile::tempdir().unwrap();
+    let b = started(d.path()).await;
+    let mac = Mac::new(7);
+    let grant = collected(&b, &mac).await;
+    assert_eq!(mac.read(&b, &grant).await.status, 200);
+    // A new lasting unlock takes the switch's place: the token still has access, so they wait for it.
+    let other = unlock_persistent(&b).await;
+    let now = switch(&b).await;
+    assert_eq!(
+        (&now["state"], &now["jobsPaused"]),
+        (&json!("off"), &json!(true))
+    );
+    revoke_grant(&b, other["grantId"].as_str().unwrap()).await;
+    assert_eq!(jobs_run(&b).await, [true; 3]);
+
+    let grant = collected(&b, &mac).await;
+    assert_eq!(mac.read(&b, &grant).await.status, 200);
+    assert_eq!(jobs_run(&b).await, [false; 3]);
+    revoke_token_in_db(d.path(), TOK_A_LOCAL);
+    let now = switch(&b).await;
+    assert_eq!(
+        (&now["state"], &now["jobsPaused"]),
+        (&json!("off"), &json!(false))
+    );
+    assert_eq!(jobs_run(&b).await, [true; 3]);
+    let audit = owner_call(&b, "GET", "audit", COOKIE_A, Value::Null).await;
+    assert!(audit.body.contains("service_token_gone"));
+}
+
 #[tokio::test]
 async fn another_tokens_lock_keeps_the_jobs_paused() {
     let d = tempfile::tempdir().unwrap();
@@ -655,6 +690,9 @@ async fn off_ends_a_timed_read_already_running() {
     let r = read.await.unwrap();
     assert_eq!(r.json()["error"], "grant_revoked", "{}", r.body);
     assert!(!r.body.contains("2026-12"));
+    // Nor does the late read pause the owner's jobs again.
+    assert_eq!(switch(&b).await["jobsPaused"], false);
+    assert_eq!(jobs_run(&b).await, [true; 3]);
 }
 
 #[tokio::test]

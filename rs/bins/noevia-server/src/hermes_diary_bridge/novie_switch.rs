@@ -298,7 +298,7 @@ fn view(app: &App, uid: &str) -> Result<Value, Refused> {
     }))
 }
 
-struct Event {
+pub(super) struct Event {
     kind: &'static str,
     grant_id: Option<String>,
     token_id: Option<String>,
@@ -346,6 +346,7 @@ where
         let Ok(_lock) = app_op.hermes_diary_bridge.io_lock.lock() else {
             return (events, Err(unavailable("state_unavailable")));
         };
+        events.extend(end_without_token(&app_op, &uid_op));
         let done = op(&app_op, &uid_op, &mut events);
         (events, done.and_then(|()| view(&app_op, &uid_op)))
     })
@@ -468,6 +469,29 @@ pub(super) async fn disable(app: &Arc<App>, uid: &str, ip: IpAddr, body: Body) -
         Ok(())
     })
     .await
+}
+
+/// Deleting the switch's service token ends the switch too. This takes it out of the ledger and lets the
+/// paused jobs go on, the next time the owner's screen asks. Callers hold the bridge's I/O lock.
+pub(super) fn end_without_token(app: &App, uid: &str) -> Option<Event> {
+    let mut file = load_persistent_grants(app, uid).ok()?;
+    let token_id = file.novie_switch.as_ref()?.token_id.clone();
+    if check_grant_service_token(app, uid, &token_id, true)
+        .ok()?
+        .is_ok()
+    {
+        return None;
+    }
+    let switch = file.novie_switch.take()?;
+    file.grants.retain(|g| g.token_id != token_id);
+    store_persistent_grants(app, uid, &file).ok()?;
+    release_jobs(app, uid, &token_id);
+    Some(Event {
+        kind: "novie_switch_off",
+        grant_id: switch.grant_id,
+        token_id: Some(token_id),
+        detail: Some("service_token_gone".to_owned()),
+    })
 }
 
 /// Ends the account's timed unlocks: those of `token_id`, or all of them.
