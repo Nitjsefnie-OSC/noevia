@@ -38,6 +38,8 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
             let inner = gate.lock();
             let status = inner.sched.status(now);
             let hold = inner.sched.hold_status(now);
+            let held_for_owner =
+                status.owner_hold && !crate::queue::hold_exempt(&gate, request.headers());
             respond::json(
                 200,
                 &serde_json::json!({
@@ -46,6 +48,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
                     "buffer_free_kib": gate.buffer.available_permits(),
                     "queued_kib": inner.queued_kib,
                     "sessions": inner.sessions.len(),
+                    // For the client that asks (`X-Noevia-Client`): whether the owner hold keeps its
+                    // background requests back. `scheduler.owner_hold` is the hold itself.
+                    "caller": { "held_for_owner": held_for_owner },
                     // The holder's own text for people (never request content) and its times.
                     "maintenance": {
                         "held": hold.is_some(),
@@ -288,8 +293,7 @@ fn arrive_lease(
                         client: client.to_owned(),
                         by_hold: by_hold.is_some(),
                         owner_hold: by_hold.is_none()
-                            && wlog_class != Priority::User
-                            && inner.sched.owner_hold_active(now),
+                            && inner.sched.waits_for_owner_hold(now, *waiter),
                     },
                 );
                 Some(rx)

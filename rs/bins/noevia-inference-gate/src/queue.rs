@@ -307,7 +307,18 @@ pub(crate) fn meta_for(gate: &Gate, headers: &HeaderMap, lane: Lane) -> ArrivalM
     ArrivalMeta {
         class: class_for(headers, gate.cfg.default_class, lane),
         ticket: ticket_of(headers),
+        hold_exempt: hold_exempt(gate, headers),
     }
+}
+
+/// Whether the caller names itself (`X-Noevia-Client`) as one of `GATE_OWNER_HOLD_EXEMPT_CLIENTS`. The
+/// name is the caller's own word. A false one gains only what every client has with the hold switched off:
+/// a free slot that is not the owner's, on the loaded model. A caller without a name is `relay`, which the
+/// setting refuses.
+pub(crate) fn hold_exempt(gate: &Gate, headers: &HeaderMap) -> bool {
+    gate.cfg
+        .hold_exempt_clients
+        .contains(&crate::client_label(headers))
 }
 
 fn not_found() -> Response {
