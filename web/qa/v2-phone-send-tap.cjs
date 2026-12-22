@@ -129,14 +129,22 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
     const down = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(downPort)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', QA_INFERENCE_DOWN: '1' }, stdio: 'ignore' });
     try {
       for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://127.0.0.1:${downPort}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
-      for (const state of ['at rest', 'long draft', 'engine down']) for (const [w, h] of [[390, 844], [390, 460], [320, 640], [320, 400], [568, 320], [667, 375]]) {
-        const { ctx, p } = await phone(browser, 'dark', '', state === 'engine down' ? `http://127.0.0.1:${downPort}` : BASE);
+      for (const state of ['at rest', 'long draft', 'engine down', 'engine down, long draft', 'attachments, long draft']) for (const [w, h] of [[390, 844], [390, 460], [320, 640], [320, 400], [568, 320], [667, 375]]) {
+        const { ctx, p } = await phone(browser, 'dark', '', state.startsWith('engine down') ? `http://127.0.0.1:${downPort}` : BASE);
         await p.setViewportSize({ width: w, height: h });
-        if (state === 'long draft') await p.locator('textarea').fill(Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of a long first message`).join('\n'));
-        if (state === 'engine down') await p.waitForFunction(() => document.querySelector('.home-box').children.length > 1, null, { timeout: 15000 });
+        if (state.startsWith('attachments')) {
+          await p.locator('input[type="file"]').first().setInputFiles([1, 2, 3].map((n) => ({ name: `qa-note-${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from('made-up text') })));
+          await p.waitForFunction(() => /qa-note-1/.test(document.querySelector('.home-box').textContent), null, { timeout: 10000 });
+        }
+        if (state.endsWith('long draft')) await p.locator('textarea').fill(Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of a long first message`).join('\n'));
+        if (state.startsWith('engine down')) await p.waitForFunction(() => document.querySelector('.home-box').children.length > 1, null, { timeout: 15000 });
         await p.waitForTimeout(350);
         const gap = await p.evaluate(() => Math.round(document.querySelector('[data-home-docked]').getBoundingClientRect().bottom - document.querySelector('.composer').getBoundingClientRect().bottom));
         check(gap >= 0 && gap <= 12, `${w}x${h} ${state}: the box sits at the bottom (${gap} px under it)`);
+        if (state.endsWith('long draft')) {
+          const send = await p.evaluate(() => { const b = document.querySelector('[data-control="send"]').getBoundingClientRect(); return { bottom: Math.round(b.bottom), hit: !!document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest('[data-control="send"]') }; });
+          check(send.hit && send.bottom <= h, `${w}x${h} ${state}: Send is in view and answers (${JSON.stringify(send)})`);
+        }
         const n = await p.locator('.suggest button').count(); const seen = [];
         for (let i = 0; i < n; i++) {
           await p.locator('.suggest button').nth(i).focus(); await p.waitForTimeout(120);

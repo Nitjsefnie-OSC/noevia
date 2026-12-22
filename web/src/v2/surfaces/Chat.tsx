@@ -469,10 +469,16 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
   );
 }
 
-/** The docked box grows (a long draft, the "engine is down" line): the page keeps its real height, so a starter reached with the keyboard scrolls clear of it. */
+/** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
+ *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
 function homeBoxHeight(box: HTMLDivElement | null) {
   if (!box || typeof ResizeObserver === 'undefined') return undefined;
-  const watch = new ResizeObserver(() => box.parentElement?.style.setProperty('--home-box-h', `${Math.ceil(box.getBoundingClientRect().height)}px`));
+  const watch = new ResizeObserver(() => {
+    const height = box.getBoundingClientRect().height;
+    const draft = box.querySelector('textarea')?.getBoundingClientRect().height ?? 0;
+    box.parentElement?.style.setProperty('--home-box-h', `${Math.ceil(height)}px`);
+    box.parentElement?.style.setProperty('--home-box-rest', `${Math.ceil(height - draft)}px`);
+  });
   watch.observe(box);
   return () => watch.disconnect();
 }
