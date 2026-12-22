@@ -6,6 +6,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location('v3', ROOT / 'deploy/release-kit/diary-lock-v4-to-v3.py')
@@ -60,6 +61,28 @@ class Convert(unittest.TestCase):
             link = Path(td) / 'link.json'
             link.symlink_to(p)
             self.assertEqual(v3.main([str(link)]), 1)
+
+    def test_a_second_rollback_and_a_failed_one(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'hermes-diary-tainted.json'
+            Path(str(p) + '.v3.tmp').write_text('left by an older copy of this script')
+            for n in range(3):
+                p.write_text(json.dumps(doc(tokens=[rec(True, last=20 + n)])))
+                self.assertEqual(v3.main([str(p)]), 0)
+                self.assertEqual(json.loads(p.read_text())['taint']['lastReadAtMs'], 20 + n)
+            kept = [json.loads((Path(td) / f'hermes-diary-tainted.json{s}').read_text())['tokens']['0']['lastReadAtMs']
+                    for s in ('.v4', '.v4.2', '.v4.3')]
+            self.assertEqual(kept, [20, 21, 22])
+            before = json.dumps(doc(tokens=[rec(True)]))
+            p.write_text(before)
+            names = sorted(os.listdir(td))
+            for call in ('link', 'replace'):
+                with mock.patch.object(v3.os, call, side_effect=OSError('synthetic')):
+                    self.assertEqual(v3.main([str(p)]), 1)
+                self.assertEqual(p.read_text(), before)
+            left = [n for n in os.listdir(td) if n not in names]
+            self.assertEqual(left, ['hermes-diary-tainted.json.v4.4'])
+            self.assertEqual(v3.main([str(p)]), 0)
 
 
 if __name__ == '__main__':

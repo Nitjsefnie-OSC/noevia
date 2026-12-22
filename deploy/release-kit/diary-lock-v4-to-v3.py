@@ -8,11 +8,12 @@ every account. Run this with the web container stopped, right before starting su
 
 No lock is dropped: any active token, session or account lock becomes one whole-account lock with
 the latest clear time. The file holds times and ids, never Diary text; nothing of it is printed.
-The original stays beside it as <file>.v4. A version 3 file is left as it is.
+The original stays beside it as <file>.v4 (.v4.2 and so on after the first time). A version 3 file is left as it is.
 """
 import json
 import os
 import sys
+import tempfile
 
 
 def v3_of(doc: dict) -> dict:
@@ -42,6 +43,16 @@ def v3_of(doc: dict) -> dict:
     }
 
 
+def keep_original(path: str) -> None:
+    """Links the original as <file>.v4, or <file>.v4.2, .v4.3 ... beside the ones of earlier rollbacks."""
+    n = 1
+    while True:
+        try:
+            return os.link(path, path + (".v4" if n == 1 else f".v4.{n}"))
+        except FileExistsError:
+            n += 1
+
+
 def convert(path: str) -> str:
     st = os.lstat(path)
     if not os.path.isfile(path) or os.path.islink(path):
@@ -51,16 +62,19 @@ def convert(path: str) -> str:
     if doc.get("version") == 3:
         return "already version 3"
     out = v3_of(doc)
-    tmp = path + ".v3.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    if os.geteuid() == 0:
-        os.chown(tmp, st.st_uid, st.st_gid)
-    os.link(path, path + ".v4")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".v3.", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:  # mkstemp made it 0600
+            json.dump(out, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.geteuid() == 0:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        keep_original(path)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
     return "locked" if out["taint"]["tainted"] else "not locked"
 
 
