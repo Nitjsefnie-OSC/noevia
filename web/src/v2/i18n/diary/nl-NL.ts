@@ -426,6 +426,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.novie.notReady": "Nog niet beschikbaar op deze server.",
   "diary.novie.needsKey": "Novie heeft eerst een app-toegangssleutel nodig.",
   "diary.novie.confirm": "Novie kan je dagboek lezen en erin schrijven totdat je dit uitzet. De toegang wordt op haar computer bewaard.",
+  "diary.novie.pauses": "Zolang dit aanstaat, pauzeren geplande agenten en briefings, workflows, webhooks, hervatte agentruns en externe embedding. Back-ups lopen door.",
   "diary.novie.which": "Welke sleutel gebruikt Novie?",
   "diary.novie.turnOn": "Aanzetten",
   "diary.novie.onFailed": "Aanzetten is niet gelukt. Probeer het opnieuw.",

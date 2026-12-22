@@ -426,6 +426,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.novie.notReady": "Pas encore disponible sur ce serveur.",
   "diary.novie.needsKey": "Novie a d'abord besoin d'une clé d'accès d'application.",
   "diary.novie.confirm": "Novie pourra lire et écrire dans ton journal jusqu'à ce que tu le désactives. L'accès est conservé sur son ordinateur.",
+  "diary.novie.pauses": "Tant que c'est activé, les agents et briefings programmés, les workflows, les webhooks, les reprises d'agents et l'embedding externe sont en pause. Les sauvegardes continuent.",
   "diary.novie.which": "Quelle clé Novie utilise-t-elle ?",
   "diary.novie.turnOn": "Activer",
   "diary.novie.onFailed": "L'activation a échoué. Réessaie.",

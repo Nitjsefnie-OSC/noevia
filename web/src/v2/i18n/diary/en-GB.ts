@@ -426,6 +426,7 @@ export const EN_GB_DIARY = {
   "diary.novie.notReady": "Not available on this server yet.",
   "diary.novie.needsKey": "Novie needs an app access key first.",
   "diary.novie.confirm": "Novie can read and write your Diary until you turn this off. The access is kept on her computer.",
+  "diary.novie.pauses": "While it's on, scheduled agents and briefs, workflows, webhooks, resumed agent runs and outside embedding pause. Backups keep running.",
   "diary.novie.which": "Which key does Novie use?",
   "diary.novie.turnOn": "Turn on",
   "diary.novie.onFailed": "That didn't turn on. Try again.",

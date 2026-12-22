@@ -426,6 +426,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.novie.notReady": "Inte tillgängligt på den här servern än.",
   "diary.novie.needsKey": "Novie behöver först en appåtkomstnyckel.",
   "diary.novie.confirm": "Novie kan läsa och skriva i din dagbok tills du stänger av det här. Åtkomsten sparas på hennes dator.",
+  "diary.novie.pauses": "Medan det är på pausas schemalagda agenter och sammanfattningar, arbetsflöden, webhooks, återupptagna agentkörningar och extern embedding. Säkerhetskopior fortsätter.",
   "diary.novie.which": "Vilken nyckel använder Novie?",
   "diary.novie.turnOn": "Slå på",
   "diary.novie.onFailed": "Det gick inte att slå på. Försök igen.",

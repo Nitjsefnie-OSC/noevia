@@ -38,6 +38,7 @@ test('off by default; turning it on asks once, then waits for her computer', asy
     await click(d, sw(d));
     assert.deepEqual(posts(d), [], 'nothing is sent before the answer');
     assert.match(d.q('[data-novie-diary-confirm]').textContent, /until you turn this off.*kept on her computer/);
+    assert.match(d.q('[data-novie-diary-pauses]').textContent, /^While it's on, scheduled agents and briefs, workflows, webhooks, resumed agent runs and outside embedding pause\. Backups keep running\.$/, 'what pauses is said before turning it on');
     await click(d, d.byText('button', 'Turn on'));
     assert.deepEqual(posts(d), [['/enable', { confirmed: true }]]);
     assert.equal(sw(d).getAttribute('aria-checked'), 'true');

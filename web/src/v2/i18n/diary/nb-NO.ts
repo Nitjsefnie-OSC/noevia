@@ -426,6 +426,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.novie.notReady": "Ikke tilgjengelig på denne serveren ennå.",
   "diary.novie.needsKey": "Novie trenger en apptilgangsnøkkel først.",
   "diary.novie.confirm": "Novie kan lese og skrive i dagboken din til du slår dette av. Tilgangen lagres på datamaskinen hennes.",
+  "diary.novie.pauses": "Mens det er på, settes planlagte agenter og oppsummeringer, arbeidsflyter, webhooks, gjenopptatte agentkjøringer og ekstern embedding på pause. Sikkerhetskopier fortsetter.",
   "diary.novie.which": "Hvilken nøkkel bruker Novie?",
   "diary.novie.turnOn": "Slå på",
   "diary.novie.onFailed": "Det ble ikke slått på. Prøv igjen.",

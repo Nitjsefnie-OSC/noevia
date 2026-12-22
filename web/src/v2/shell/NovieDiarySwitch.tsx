@@ -89,6 +89,7 @@ function NovieDiaryRow() {
       {asking && !data.enabled && (
         <div role="group" aria-label={label} data-novie-diary-confirm className="mx-3 flex flex-col gap-3 border-t border-border py-3">
           <p className="m-0 text-sm text-fg">{t('diary.novie.confirm')}</p>
+          <p data-novie-diary-pauses className="m-0 text-xs text-fg-muted">{t('diary.novie.pauses')}</p>
           {mustChoose && <Choice label={t('diary.novie.which')} options={tokens.map((x) => [x.id, x.label] as const)} value={token} onChange={setToken} disabled={busy} />}
           <span className="flex flex-wrap gap-2">
             <Button variant="brand" className="max-md:min-h-touch" autoFocus disabled={busy || (mustChoose && !token)}
