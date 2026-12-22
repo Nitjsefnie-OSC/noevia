@@ -132,8 +132,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     if query
                         .as_deref()
                         .is_some_and(|q| q.split('&').any(|p| p == named))
+                        && is_active_alias(&gate, alias).await
                     {
-                        let active = match active_chat_model(&gate, alias).await {
+                        let active = match active_chat_model(&gate) {
                             Ok(active) => active,
                             Err(response) => return *response,
                         };
@@ -173,13 +174,19 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             ..
         } => {
             let mut outgoing = outgoing;
-            // The active-model alias is resolved before leases, lanes and admission, so all of
-            // them see the real model. It never loads: nothing loaded is a refusal.
+            // The active-model alias never loads a model: with none loaded it is a refusal.
+            // - A person's request queues like one that names the model, and gets its model when it
+            //   is admitted (`following`: whether it may wake a sleeping one, a chat only).
+            // - Any other request is resolved here, before leases, lanes and admission, so all of
+            //   them see the real model. It is refused, not queued, while the engine is busy.
+            let mut following: Option<bool> = None;
             let mut alias_rerouted: Option<(String, String)> = None;
-            if gate.cfg.active_model_alias.as_deref() == Some(model.as_str())
-                && matches!(path.as_str(), "/v1/chat/completions" | "/tokenize")
-            {
-                let active = match active_chat_model(&gate, &model).await {
+            let is_alias = matches!(path.as_str(), "/v1/chat/completions" | "/tokenize")
+                && is_active_alias(&gate, &model).await;
+            if is_alias && is_owner_without_lease(&gate, &parts.headers) {
+                following = Some(autoload && path == "/v1/chat/completions");
+            } else if is_alias {
+                let active = match active_chat_model(&gate) {
                     Ok(active) => active,
                     Err(response) => return *response,
                 };
@@ -347,10 +354,26 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 meta.clone(),
                 &client,
                 client_source,
+                following,
             )
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if following.is_some() {
+                        let active = guard.model().unwrap_or_default().to_owned();
+                        let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
+                            guard.mark_upstream_ended();
+                            return refuse(&gate, Refusal::InvalidJson);
+                        };
+                        outgoing = rewritten;
+                        // Without it only a model that was asleep when this was admitted, so that
+                        // the router wakes it.
+                        if gate.is_model_loaded(&active) {
+                            parts.uri = with_autoload_false(&parts.uri);
+                        }
+                        rerouted = Some((model.clone(), active.clone()));
+                        model = active;
+                    }
                     if let Some(wg) = eof_guard.take() {
                         guard.attach_eof_watch(wg);
                     }
@@ -415,6 +438,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         permit,
                     )
                     .await
+                }
+                Err(Refusal::AutomatedLoadDenied) if following.is_some() => {
+                    no_chat_model(&gate, false)
                 }
                 Err(refusal) => refuse(&gate, refusal),
             }
@@ -1856,20 +1882,41 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
     Ok(Outgoing::Buffered(Bytes::from(encoded)))
 }
 
+/// Whether `model` is the configured active-model alias. A model the router really lists under
+/// that name is never hidden: the name then means that model.
+async fn is_active_alias(gate: &Arc<Gate>, model: &str) -> bool {
+    if gate.cfg.active_model_alias.as_deref() != Some(model) {
+        return false;
+    }
+    // The alias itself is never listed, so this also reads a fresh listing.
+    gate.read_listing_for(model).await;
+    let listed = gate.lock().sched.lists(model);
+    if listed {
+        gate.emit_log("gate.active_alias_is_a_model", &[("model", model.into())]);
+    }
+    !listed
+}
+
+/// A person's own request (the `user` lane, proven) that brings no lease of its own.
+fn is_owner_without_lease(gate: &Arc<Gate>, headers: &axum::http::HeaderMap) -> bool {
+    let lane = crate::queue::lane_of_request(gate, headers);
+    crate::queue::meta_for(gate, headers, lane).class == inference_admission::Priority::User
+        && !headers.contains_key("x-noevia-lease")
+}
+
 /// The strictly loaded chat model that stands for the active-model alias, or the refusal to
 /// send: `engine_busy` while a load is in progress, else `automated_load_denied`.
-async fn active_chat_model(gate: &Arc<Gate>, alias: &str) -> Result<String, Box<Response>> {
-    // An alias is never listed, so this also refreshes a stale listing.
-    let _ = gate.known(alias).await;
+fn active_chat_model(gate: &Arc<Gate>) -> Result<String, Box<Response>> {
     let (loaded, transitioning) = gate.with(|inner, _| {
         (
-            inner.sched.strictly_loaded_holder().map(str::to_owned),
+            inner.sched.loaded_chat_model().map(str::to_owned),
             inner.sched.is_transitioning(),
         )
     });
-    if let Some(active) = loaded {
-        return Ok(active);
-    }
+    loaded.ok_or_else(|| Box::new(no_chat_model(gate, transitioning)))
+}
+
+fn no_chat_model(gate: &Arc<Gate>, transitioning: bool) -> Response {
     let refusal = if transitioning {
         Refusal::EngineBusy
     } else {
@@ -1880,12 +1927,12 @@ async fn active_chat_model(gate: &Arc<Gate>, alias: &str) -> Result<String, Box<
         &[("code", refusal.code().into())],
     );
     gate.count_refusal(refusal);
-    Err(Box::new(respond::refusal_with(
+    respond::refusal_with(
         refusal,
         "No model is loaded. Choose a model by name to load one.",
         transitioning,
         None,
-    )))
+    )
 }
 
 /// `uri` with the query pair `named` replaced by `model=<active>`, percent-encoded.

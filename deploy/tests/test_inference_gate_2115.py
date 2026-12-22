@@ -71,7 +71,8 @@ def environment(block):
 
 
 LANE_KEYS = ('INFERENCE_GATE_AGENT_TOKEN', 'INFERENCE_GATE_USER_TOKEN', 'INFERENCE_GATE_DEFAULT_CLASS', 'INFERENCE_GATE_SLOTS',
-             'INFERENCE_GATE_MAX_BACKGROUND_WAIT_S', 'INFERENCE_GATE_REQUIRE_TOKEN')
+             'INFERENCE_GATE_MAX_BACKGROUND_WAIT_S', 'INFERENCE_GATE_REQUIRE_TOKEN', 'INFERENCE_GATE_ACTIVE_MODEL_ALIAS',
+             'INFERENCE_GATE_NON_CHAT_MODELS')
 
 
 PUBLISH_CHECK = ROOT / 'deploy/tools/check-inference-gate-publish.py'
@@ -171,7 +172,8 @@ class GateServiceTests(unittest.TestCase):
 
     def test_env_example_documents_every_key_commented_out(self):
         text = read('.env.example')
-        for key in GATE_LIMITS + ['INFERENCE_GATE_ADMIN_TOKEN', 'INFERENCE_GATE_PUBLISH', 'INFERENCE_GATE_REQUIRE_TOKEN']:
+        for key in GATE_LIMITS + ['INFERENCE_GATE_ADMIN_TOKEN', 'INFERENCE_GATE_PUBLISH', 'INFERENCE_GATE_REQUIRE_TOKEN',
+                                  'INFERENCE_GATE_ACTIVE_MODEL_ALIAS', 'INFERENCE_GATE_NON_CHAT_MODELS']:
             with self.subTest(key=key):
                 self.assertRegex(text, rf'(?m)^# {key}=')
                 self.assertNotRegex(text, rf'(?m)^{key}=')

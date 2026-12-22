@@ -1134,6 +1134,7 @@ pub fn test_config(upstream: String) -> noevia_inference_gate::GateConfig {
     cfg.admin_token = Some(ADMIN.into());
     cfg.admission = inference_admission::Config {
         exempt: Default::default(),
+        not_chat: Default::default(),
         max_waiters: 16,
         max_leases: 16,
         max_wait_ms: 5_000,

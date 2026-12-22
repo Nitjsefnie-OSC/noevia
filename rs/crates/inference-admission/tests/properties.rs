@@ -15,7 +15,9 @@
 //! - nothing without a lease is admitted, and nothing is granted, while a preset reload runs;
 //! - a request that cannot load is passed on only when its model is not the holder;
 //! - a waiter is answered (granted or refused) by the first poll at or after its deadline;
-//! - a group is granted only from the front of the queue, and nothing while an unload is stuck.
+//! - a group is granted only from the front of the queue, and nothing while an unload is stuck;
+//! - a request for "the loaded chat model" runs only on the holder, never starts a model, is never
+//!   what an unload is for, and is answered like any other.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -53,6 +55,7 @@ const RERANK: &str = "rerank";
 fn cfg() -> Config {
     Config {
         exempt: [EMBED.to_owned()].into_iter().collect(),
+        not_chat: Default::default(),
         max_waiters: 6,
         max_leases: 3,
         max_wait_ms: 4_000,
@@ -78,6 +81,11 @@ enum Op {
     ArriveNoAutoload {
         name: usize,
         use_lease: bool,
+    },
+    /// A person's request for whatever chat model is loaded.
+    Follow {
+        may_wake: bool,
+        max_wait: u64,
     },
     Attach(Option<usize>),
     Finish(usize),
@@ -112,6 +120,7 @@ fn op(allow_force: bool) -> impl Strategy<Value = Op> {
     prop_oneof![
         6 => (0..6usize, any::<bool>(), any::<bool>(), 1..6_000u64).prop_map(|(name, lease_request, use_lease, max_wait)| Op::Arrive { name, lease_request, use_lease, max_wait }),
         1 => (0..6usize, any::<bool>()).prop_map(|(name, use_lease)| Op::ArriveNoAutoload { name, use_lease }),
+        3 => (any::<bool>(), 1..6_000u64).prop_map(|(may_wake, max_wait)| Op::Follow { may_wake, max_wait }),
         1 => prop::option::of(0..6usize).prop_map(Op::Attach),
         4 => (0..64usize).prop_map(Op::Finish),
         1 => (0..64usize).prop_map(Op::FinishDetached),
@@ -197,6 +206,7 @@ struct Harness {
     now: u64,
     tickets: Vec<Ticket>,
     leases: Vec<(LeaseKey, String)>,
+    /// Deadline and model; a follower waits for no model (`""`).
     waiters: BTreeMap<WaiterKey, (u64, String)>,
     reads: Vec<(u64, Listing)>,
     forced: bool,
@@ -255,6 +265,16 @@ impl Harness {
             }
             None => {}
         }
+    }
+
+    fn follower_runs(&mut self, t: Ticket) {
+        if (self.s.holder() != Some(t.model.as_str()) || Self::exempt(&t.model))
+            && self.violation.is_none()
+        {
+            self.violation = Some(format!("a follower ran on {}, not the holder", t.model));
+        }
+        self.engine_serves(&t.model, false);
+        self.tickets.push(t);
     }
 
     fn lease_for(&self, name: &str) -> Option<LeaseKey> {
@@ -343,6 +363,24 @@ impl Harness {
                         self.violation = Some("a lease from a plain request".into());
                     }
                     Arrival::Refused(_) => {}
+                }
+            }
+            Op::Follow { may_wake, max_wait } => {
+                let arrival = self
+                    .s
+                    .arrive_following(self.now, *may_wake, *max_wait, None, None);
+                match arrival {
+                    Arrival::Admitted(Admission::Request(t)) => self.follower_runs(t),
+                    Arrival::Queued { waiter, .. } => {
+                        let deadline = self.now + (*max_wait).clamp(1, cfg().max_wait_ms);
+                        self.waiters.insert(waiter, (deadline, String::new()));
+                    }
+                    Arrival::Refused(_) => {}
+                    other => {
+                        if self.violation.is_none() {
+                            self.violation = Some(format!("a follower got {other:?}"));
+                        }
+                    }
                 }
             }
             Op::Attach(name) => {
@@ -519,7 +557,7 @@ impl Harness {
         let _ = &queue_before;
         let effective_front = waiters_before
             .iter()
-            .filter(|(k, _)| !rejected.contains(k))
+            .filter(|(k, (_, m))| !rejected.contains(k) && !m.is_empty())
             .min_by_key(|(k, _)| **k)
             .map(|(_, (_, m))| m);
         let mut granted_models = BTreeSet::new();
@@ -557,8 +595,12 @@ impl Harness {
                 Action::Granted { waiter, grant, .. } => {
                     prop_assert!(!self.s.stuck(), "granted while stuck");
                     prop_assert!(!reloading, "granted during a reload");
-                    self.waiters.remove(waiter);
+                    let follower = self
+                        .waiters
+                        .remove(waiter)
+                        .is_some_and(|(_, m)| m.is_empty());
                     match grant {
+                        Grant::Request(t) if follower => self.follower_runs(t.clone()),
                         Grant::Request(t) => {
                             granted_models.insert(t.model.clone());
                             let model = t.model.clone();

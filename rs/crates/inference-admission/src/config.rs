@@ -8,6 +8,9 @@ pub struct Config {
     /// Models that never take the chat slot (embedding and reranking models served beside the chat
     /// model). Rows whose router arguments carry `--embedding`/`--rerank` are exempt as well.
     pub exempt: BTreeSet<String>,
+    /// Models a request for "the loaded chat model" never stands for
+    /// ([`crate::Scheduler::arrive_following`]), besides the exempt ones. Nothing else changes for them.
+    pub not_chat: BTreeSet<String>,
     /// Most requests and lease requests waiting at once; more are refused (`inference_queue_full`).
     pub max_waiters: usize,
     /// Most live leases at once; more are refused (`inference_queue_full`).
@@ -61,6 +64,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             exempt: BTreeSet::new(),
+            not_chat: BTreeSet::new(),
             max_waiters: 64,
             max_leases: 64,
             max_wait_ms: 600_000,
@@ -118,9 +122,9 @@ impl Config {
                 )));
             }
         }
-        for model in &self.exempt {
+        for model in self.exempt.iter().chain(&self.not_chat) {
             if !valid_model_id(model) {
-                return Err(ConfigError("an exempt model id is not valid".into()));
+                return Err(ConfigError("a listed model id is not valid".into()));
             }
         }
         Ok(())

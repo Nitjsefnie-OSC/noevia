@@ -20,6 +20,7 @@ const EMBED: &str = "embed";
 fn cfg() -> Config {
     Config {
         exempt: [EMBED.to_owned()].into_iter().collect(),
+        not_chat: Default::default(),
         max_waiters: 8,
         max_leases: 4,
         max_wait_ms: 10_000,

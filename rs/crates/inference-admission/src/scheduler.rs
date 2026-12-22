@@ -277,8 +277,20 @@ pub enum UnloadOutcome {
     Failed,
 }
 
+/// What a request for "the loaded chat model" can do now (see [`Scheduler::arrive_following`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Follow {
+    /// This model is loaded (or asleep, when the request may wake it).
+    Run(String),
+    /// A model someone asked for by name is on its way, or an unload or reload is under way.
+    Wait,
+    /// No chat model is loaded and none is coming.
+    Nothing,
+}
+
 #[derive(Clone, Debug)]
 struct Waiter {
+    /// Empty for a waiter in [`Scheduler::followers`]: it has no model until it is admitted.
     model: String,
     kind: WaitKind,
     arrived: u64,
@@ -478,6 +490,9 @@ pub struct Scheduler {
     leases: BTreeMap<LeaseKey, Lease>,
     waiters: BTreeMap<WaiterKey, Waiter>,
     queue: VecDeque<Group>,
+    /// Waiting `user` requests for "the loaded chat model", oldest first, with whether each may
+    /// wake a sleeping one. They are in no group, so they can never cause a switch.
+    followers: Vec<(WaiterKey, bool)>,
     next_key: u64,
     listing: Option<Listing>,
     small: BTreeSet<String>,
@@ -535,6 +550,7 @@ impl Scheduler {
             leases: BTreeMap::new(),
             waiters: BTreeMap::new(),
             queue: VecDeque::new(),
+            followers: Vec::new(),
             next_key: 1,
             listing: None,
             small: BTreeSet::new(),
@@ -622,6 +638,13 @@ impl Scheduler {
             .is_none_or(|l| l.canonical(name).is_some())
     }
 
+    /// Whether the last listing names `name` as a model id or alias (`false` before any listing).
+    pub fn lists(&self, name: &str) -> bool {
+        self.listing
+            .as_ref()
+            .is_some_and(|l| l.canonical(name).is_some())
+    }
+
     /// Whether `model` (an id or alias) never takes the chat slot.
     pub fn exempt(&self, model: &str) -> bool {
         if self.cfg.exempt.contains(model) {
@@ -655,6 +678,12 @@ impl Scheduler {
             return None;
         }
         Some(holder)
+    }
+
+    /// [`Scheduler::strictly_loaded_holder`], unless it is a model that is not for chat
+    /// ([`Config::not_chat`]).
+    pub fn loaded_chat_model(&self) -> Option<&str> {
+        self.strictly_loaded_holder().filter(|h| !self.not_chat(h))
     }
 
     /// Whether `model` (id or alias) is strictly `RowStatus::Loaded` and ready without a load/wake.
@@ -1428,6 +1457,153 @@ impl Scheduler {
         self.admit_request(now, &id, None, meta.class, ticket, true)
     }
 
+    /// A person's request for "whatever chat model is loaded" (the gate's active-model alias)
+    /// arrives. It waits for a slot like a request that names the model, but it never loads a
+    /// model and never causes a switch: when a switch someone else asked for happens while it
+    /// waits, it runs on the new model. With no chat model loaded and none on its way it is
+    /// refused (`automated_load_denied`). `may_wake`: a sleeping model counts as loaded.
+    ///
+    /// The ticket of the admission names the model it was admitted on.
+    pub fn arrive_following(
+        &mut self,
+        now: u64,
+        may_wake: bool,
+        max_wait_ms: u64,
+        hold_key: Option<HoldKey>,
+        ticket: Option<&str>,
+    ) -> Arrival {
+        self.clock = self.clock.max(now);
+        self.counters.arrivals += 1;
+        if self.router_down() {
+            return self.refuse(Refusal::EngineUnavailable);
+        }
+        if self.hold.is_some() {
+            if !self.is_holder(hold_key) {
+                // Not counted, as in `arrive_meta`: the caller waits and asks again.
+                return Arrival::Refused(Refusal::MaintenanceHeld);
+            }
+            self.touch_hold(now);
+        }
+        if self.stuck() {
+            return self.refuse(Refusal::SwitchStuck);
+        }
+        let ticket = self.claimable(ticket, None);
+        match self.follow(now, may_wake) {
+            Follow::Nothing => return self.refuse(Refusal::AutomatedLoadDenied),
+            Follow::Run(model)
+                if self.followers.is_empty()
+                    && self.follower_fits(now, &model, (now, u64::MAX)) =>
+            {
+                return self.admit_request(now, &model, None, Priority::User, ticket, false);
+            }
+            Follow::Run(_) | Follow::Wait => {}
+        }
+        if self.waiters.len() >= self.cfg.max_waiters {
+            return self.refuse(Refusal::QueueFull);
+        }
+        let key = WaiterKey(self.next());
+        self.waiters.insert(
+            key,
+            Waiter {
+                model: String::new(),
+                kind: WaitKind::Request,
+                arrived: now,
+                deadline: now.saturating_add(max_wait_ms.clamp(1, self.cfg.max_wait_ms)),
+                class: Priority::User,
+                ticket,
+            },
+        );
+        self.followers.push((key, may_wake));
+        self.counters.queued += 1;
+        Arrival::Queued {
+            waiter: key,
+            position: self.followers.len(),
+        }
+    }
+
+    fn follow(&self, now: u64, may_wake: bool) -> Follow {
+        if self.switching() {
+            return Follow::Wait;
+        }
+        let named_waits = self.next_eligible_group(now).is_some();
+        let holder = self.holder.as_deref().filter(|h| !self.not_chat(h));
+        let Some(holder) = holder else {
+            return if named_waits {
+                Follow::Wait
+            } else {
+                Follow::Nothing
+            };
+        };
+        let status = self.listing.as_ref().and_then(|l| l.status_of(holder));
+        match status {
+            Some(crate::RowStatus::Loaded) => Follow::Run(holder.to_owned()),
+            Some(crate::RowStatus::Sleeping) if may_wake => Follow::Run(holder.to_owned()),
+            Some(crate::RowStatus::Loading) => Follow::Wait,
+            // A request that names a model is loading or waking it, or did since the last listing.
+            _ if named_waits || self.active(holder) || self.listing_is_older_than(holder) => {
+                Follow::Wait
+            }
+            _ => Follow::Nothing,
+        }
+    }
+
+    /// Whether `model` is one the active-model alias never stands for.
+    fn not_chat(&self, model: &str) -> bool {
+        self.exempt(model)
+            || self
+                .cfg
+                .not_chat
+                .iter()
+                .any(|name| self.canon(name) == model)
+    }
+
+    /// Whether a follower (`age`: its arrival and key) may start on the holder `model`. It is held
+    /// to the rules of a `user` request that names the model: a free slot, people in arrival
+    /// order, and another model's turn when someone ahead of it waits for that one.
+    fn follower_fits(&self, now: u64, model: &str, age: (u64, u64)) -> bool {
+        let slot_cap = self.effective_slots_for(model, Priority::User);
+        if slot_cap > 0 && self.slot_use(model) >= slot_cap {
+            return false;
+        }
+        let hold = self.owner_hold_active(now);
+        let mine = (std::cmp::Reverse(Priority::User), age.0, age.1);
+        let ahead = |group: &Group| {
+            group.waiters.iter().any(|k| {
+                self.waiters
+                    .get(k)
+                    .is_some_and(|w| !hold || w.class == Priority::User)
+                    && self.waiter_key(*k, now) < mine
+            })
+        };
+        if self.queue.iter().any(|g| g.model == model && ahead(g)) {
+            return false;
+        }
+        !self.queue.iter().any(|g| g.model != model && ahead(g))
+            || ((self.active(model) || self.in_grace(model, now)) && !self.draining(now))
+    }
+
+    fn serve_followers(&mut self, now: u64) {
+        for (key, may_wake) in self.followers.clone() {
+            let Some(arrived) = self.waiters.get(&key).map(|w| w.arrived) else {
+                continue;
+            };
+            let model = match self.follow(now, may_wake) {
+                Follow::Run(model) if self.follower_fits(now, &model, (arrived, key.0)) => model,
+                Follow::Run(_) | Follow::Wait => continue,
+                Follow::Nothing => {
+                    self.reject(now, key, Refusal::AutomatedLoadDenied);
+                    continue;
+                }
+            };
+            self.followers.retain(|(k, _)| *k != key);
+            if let Some(waiter) = self.waiters.get_mut(&key) {
+                waiter.model.clone_from(&model);
+            }
+            self.touch(&model);
+            self.grant(now, key);
+        }
+    }
+
     fn has_user_waiter(&self, group: &Group) -> bool {
         group.waiters.iter().any(|k| {
             self.waiters
@@ -1795,6 +1971,7 @@ impl Scheduler {
             group.waiters.retain(|w| *w != waiter);
         }
         self.queue.retain(|g| !g.waiters.is_empty());
+        self.followers.retain(|(k, _)| *k != waiter);
     }
 
     /// A read of the router's listing starts; its answer goes to [`Scheduler::observe_at`] with
@@ -2303,8 +2480,7 @@ impl Scheduler {
             return;
         }
         // Only a listing read after the model's last work can show that it went away.
-        let touched = self.touched_at.get(&holder).copied().unwrap_or(0);
-        if self.listing_ticket <= touched {
+        if self.listing_is_older_than(&holder) {
             return;
         }
         let resident = self
@@ -2317,6 +2493,11 @@ impl Scheduler {
         }
     }
 
+    /// Whether the last listing was asked for before `model`'s last work began or ended.
+    fn listing_is_older_than(&self, model: &str) -> bool {
+        self.listing_ticket <= self.touched_at.get(model).copied().unwrap_or(0)
+    }
+
     fn advance_queue(&mut self, now: u64) {
         // A lease waiter that cannot be granted (the lease cap is full) is refused before it picks the front
         // group: a group chosen for a waiter that is then refused would serve its younger waiters ahead of an
@@ -2324,6 +2505,7 @@ impl Scheduler {
         while let Some(key) = self.unservable_front(now) {
             self.reject(now, key, Refusal::QueueFull);
         }
+        self.serve_followers(now);
         self.advance_front(now);
     }
 
@@ -2422,57 +2604,62 @@ impl Scheduler {
             let _ = self.queue.remove(index);
         }
         for key in served {
-            let Some(waiter) = self.waiters.remove(&key) else {
-                continue;
-            };
-            let waited_ms = now.saturating_sub(waiter.arrived);
-            let grant = match waiter.kind {
-                WaitKind::Request => {
-                    *self.in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
-                    if waiter.class == Priority::User {
-                        *self.user_in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
-                        self.refresh_owner_hold(now, &waiter.model);
-                    }
-                    *self.unleased.entry(waiter.model.clone()).or_insert(0) += 1;
-                    if let Some(ticket) = &waiter.ticket {
-                        self.generation_tickets.insert(ticket.clone());
-                    }
-                    Grant::Request(Ticket {
-                        model: waiter.model.clone(),
-                        lease: None,
-                        read_only: false,
-                        claimed: waiter.ticket.clone(),
-                        class: waiter.class,
-                    })
-                }
-                WaitKind::Lease => {
-                    if self.leases.len() >= self.cfg.max_leases {
-                        self.reject_count(Refusal::QueueFull);
-                        self.actions.push(Action::Rejected {
-                            waiter: key,
-                            refusal: Refusal::QueueFull,
-                            waited_ms,
-                        });
-                        continue;
-                    }
-                    Grant::Lease(self.create_lease(
-                        now,
-                        &waiter.model,
-                        waiter.class,
-                        waiter.ticket.clone(),
-                    ))
-                }
-            };
-            self.counters.granted += 1;
-            self.counters.wait_count += 1;
-            self.counters.wait_total_ms = self.counters.wait_total_ms.saturating_add(waited_ms);
-            self.counters.wait_max_ms = self.counters.wait_max_ms.max(waited_ms);
-            self.actions.push(Action::Granted {
-                waiter: key,
-                grant,
-                waited_ms,
-            });
+            self.grant(now, key);
         }
+    }
+
+    /// Takes a waiter out of the waiting room and grants it a slot on its model.
+    fn grant(&mut self, now: u64, key: WaiterKey) {
+        let Some(waiter) = self.waiters.remove(&key) else {
+            return;
+        };
+        let waited_ms = now.saturating_sub(waiter.arrived);
+        let grant = match waiter.kind {
+            WaitKind::Request => {
+                *self.in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
+                if waiter.class == Priority::User {
+                    *self.user_in_flight.entry(waiter.model.clone()).or_insert(0) += 1;
+                    self.refresh_owner_hold(now, &waiter.model);
+                }
+                *self.unleased.entry(waiter.model.clone()).or_insert(0) += 1;
+                if let Some(ticket) = &waiter.ticket {
+                    self.generation_tickets.insert(ticket.clone());
+                }
+                Grant::Request(Ticket {
+                    model: waiter.model.clone(),
+                    lease: None,
+                    read_only: false,
+                    claimed: waiter.ticket.clone(),
+                    class: waiter.class,
+                })
+            }
+            WaitKind::Lease => {
+                if self.leases.len() >= self.cfg.max_leases {
+                    self.reject_count(Refusal::QueueFull);
+                    self.actions.push(Action::Rejected {
+                        waiter: key,
+                        refusal: Refusal::QueueFull,
+                        waited_ms,
+                    });
+                    return;
+                }
+                Grant::Lease(self.create_lease(
+                    now,
+                    &waiter.model,
+                    waiter.class,
+                    waiter.ticket.clone(),
+                ))
+            }
+        };
+        self.counters.granted += 1;
+        self.counters.wait_count += 1;
+        self.counters.wait_total_ms = self.counters.wait_total_ms.saturating_add(waited_ms);
+        self.counters.wait_max_ms = self.counters.wait_max_ms.max(waited_ms);
+        self.actions.push(Action::Granted {
+            waiter: key,
+            grant,
+            waited_ms,
+        });
     }
 
     fn reject(&mut self, now: u64, key: WaiterKey, refusal: Refusal) {
@@ -2483,6 +2670,7 @@ impl Scheduler {
             group.waiters.retain(|w| *w != key);
         }
         self.queue.retain(|g| !g.waiters.is_empty());
+        self.followers.retain(|(k, _)| *k != key);
         self.reject_count(refusal);
         self.actions.push(Action::Rejected {
             waiter: key,
@@ -2537,13 +2725,22 @@ impl Scheduler {
     /// Every waiter in the order it will be served (group order, then class and arrival within
     /// the group).
     fn service_order(&self, now: u64) -> Vec<WaiterKey> {
-        let mut order = Vec::new();
+        let mut order: Vec<WaiterKey> = self.followers.iter().map(|(k, _)| *k).collect();
         for index in self.group_order(now) {
             if let Some(group) = self.queue.get(index) {
                 order.extend(self.group_waiters(group, now));
             }
         }
         order
+    }
+
+    /// The model a waiter waits for: for a follower, the one that holds the slot now.
+    fn model_waited_for<'a>(&'a self, waiter: &'a Waiter) -> &'a str {
+        if waiter.model.is_empty() {
+            self.holder.as_deref().unwrap_or("")
+        } else {
+            &waiter.model
+        }
     }
 
     /// Milliseconds until the waiter at `at` in `order` starts, estimated from the recent service
@@ -2553,10 +2750,11 @@ impl Scheduler {
     /// measured.
     fn eta_at(&self, order: &[WaiterKey], at: usize) -> Option<u64> {
         let me = order.get(at).and_then(|k| self.waiters.get(k))?;
+        let model = self.model_waited_for(me);
         let mut total: u64 = 0;
-        let resident = self.holder.as_deref() == Some(me.model.as_str());
-        let slot_cap = self.effective_slots_for(&me.model, me.class);
-        let full = slot_cap > 0 && self.slot_use(&me.model) >= slot_cap;
+        let resident = self.holder.as_deref() == Some(model);
+        let slot_cap = self.effective_slots_for(model, me.class);
+        let full = slot_cap > 0 && self.slot_use(model) >= slot_cap;
         if self.running() > 0 && (!resident || full) {
             total = total.saturating_add(self.average_any_ms()?);
         }
@@ -2567,7 +2765,7 @@ impl Scheduler {
             let Some(ahead) = self.waiters.get(key) else {
                 continue;
             };
-            if slot_cap == 0 && ahead.model == me.model {
+            if slot_cap == 0 && self.model_waited_for(ahead) == model {
                 continue;
             }
             total = total.saturating_add(
@@ -2637,6 +2835,16 @@ impl Scheduler {
                     waiters: g.waiters.len(),
                     waited_ms: now.saturating_sub(g.first),
                 })
+                .chain(
+                    self.followers
+                        .first()
+                        .and_then(|(k, _)| self.waiters.get(k))
+                        .map(|oldest| QueuedGroup {
+                            model: self.model_waited_for(oldest).to_owned(),
+                            waiters: self.followers.len(),
+                            waited_ms: now.saturating_sub(oldest.arrived),
+                        }),
+                )
                 .collect(),
             router_up: !self.router_down(),
             session_holds: self.session_holds.len(),
