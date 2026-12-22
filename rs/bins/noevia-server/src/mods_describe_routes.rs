@@ -132,7 +132,9 @@ fn schema() -> Value {
         );
     }
     for (key, values) in CHOICES {
-        let values: Vec<&str> = std::iter::once(KEEP).chain(values.iter().copied()).collect();
+        let values: Vec<&str> = std::iter::once(KEEP)
+            .chain(values.iter().copied())
+            .collect();
         theme.insert(key.into(), json!({"type": "string", "enum": values}));
     }
     // Every key is asked for, so the model decides on each one: with optional keys it left out half of what was asked.
