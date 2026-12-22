@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Playwright check + pictures of the glass recipe (.nv-glass): Settings over a chat (1440x900, 1280x800), and on a phone (390x844, 844x390 touch) the
+// Playwright check + pictures of the glass recipe (.nv-glass): Settings over a chat (1440x900, 1280x800), and on a phone (390x844, 667x375 touch) the
 // More sheet, the model sheet and the tools sheet; dark, true black and light, and one bright picture behind. Synthetic data.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-glass.cjs
 'use strict';
@@ -22,7 +22,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   try {
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
-    for (const [w, h, phone, theme, bright] of [[1440, 900, false, 'black'], [1280, 800, false, 'dark'], [1440, 900, false, 'light'], [1440, 900, false, 'black', true], [390, 844, true, 'black'], [390, 844, true, 'light'], [390, 844, true, 'black', true], [844, 390, true, 'black']]) {
+    for (const [w, h, phone, theme, bright] of [[1440, 900, false, 'black'], [1280, 800, false, 'dark'], [1440, 900, false, 'light'], [1440, 900, false, 'black', true], [390, 844, true, 'black'], [390, 844, true, 'light'], [390, 844, true, 'black', true], [667, 375, true, 'black']]) {
       const at = `${w}-${theme}${bright ? '-bright' : ''}`;
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: theme === 'light' ? 'light' : 'dark', deviceScaleFactor: phone ? 2 : 1, ...(phone ? { isMobile: true, hasTouch: true } : {}) });
       await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
