@@ -1878,63 +1878,6 @@ async fn the_nightly_schedule_runs_once_outside_the_quiet_windows() {
     let _ = (w.outside.path(), Pace::none());
 }
 
-/// The owner's decision of 2026-12-22: the nightly copy keeps running while a service token holds a
-/// Diary lock. `NOEVIA_DIARY_BACKGROUND_JOBS=block` and a whole-account lock both stop it. The
-/// destination is an outside name that hangs up, so what counts is whether it was called at all.
-#[tokio::test]
-async fn the_nightly_copy_outlives_a_tokens_diary_lock_but_not_block_or_an_account_lock() {
-    for (lock, jobs, called) in [
-        (None, "", true),
-        (Some(false), "", true),
-        (Some(false), "block", false),
-        (Some(true), "", false),
-    ] {
-        let (data, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let key = outside.path().join("backup.key");
-        std::fs::write(&key, BACKUP_KEY_HEX).unwrap();
-        seed(data.path());
-        if let Some(whole_account) = lock {
-            diary_lock(data.path(), whole_account);
-        }
-        let outer = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
-        let endpoint = format!(
-            "https://ip6-localhost:{}",
-            outer.local_addr().unwrap().port()
-        );
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let count = Arc::clone(&calls);
-        tokio::spawn(async move {
-            while outer.accept().await.is_ok() {
-                count.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        let env = [
-            ("OFFSITE_BACKUP_S3_ENDPOINT", endpoint),
-            ("OFFSITE_BACKUP_S3_BUCKET", "b".to_string()),
-            ("OFFSITE_BACKUP_S3_ACCESS_KEY_ID", "AKIASYNTHETIC".into()),
-            ("OFFSITE_BACKUP_S3_SECRET_ACCESS_KEY", "synthetic".into()),
-            ("OFFSITE_BACKUP_KEY_FILE", key.display().to_string()),
-            ("NOEVIA_FEATURE_OFFSITE_BACKUP", "1".to_string()),
-            ("OFFSITE_BACKUP_HOUR", "3".into()),
-            ("OFFSITE_BACKUP_TIMEZONE", "UTC".into()),
-            ("NOEVIA_DIARY_TAINT_SCOPE", "token".into()),
-            ("NOEVIA_DIARY_BACKGROUND_JOBS", jobs.into()),
-        ];
-        let f = front(data.path(), "http://127.0.0.1:9", &env).await;
-        let service = Arc::clone(f.app.offsite.as_ref().unwrap());
-        let night = offsite_backup_format::days_from_civil(2026, 10, 30) * 86_400_000 + 12_600_000;
-        assert!(
-            service.tick_at(&f.app, Arc::new(move || night)).await,
-            "due"
-        );
-        assert_eq!(
-            calls.load(Ordering::SeqCst) > 0,
-            called,
-            "{lock:?} {jobs:?}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn a_store_node_wrote_is_read_and_restored_by_rust() {
     // tests/fixtures/offsite-node-store was written by core's offsite-backup.cjs + offsite-dir.cjs

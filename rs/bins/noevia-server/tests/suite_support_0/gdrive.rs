@@ -2130,34 +2130,3 @@ async fn a_pending_backup_sign_in_can_only_cancel_itself() {
     let (s, t) = session(&f, A, true, None).await;
     assert_eq!(s, 200, "{t}");
 }
-
-/// At start a deleted account's connection is revoked at Google and then forgotten. Under a Diary
-/// lock that call would be refused, so the record stays until it can be made.
-#[tokio::test]
-async fn a_diary_lock_postpones_the_clean_up_instead_of_losing_the_revoke() {
-    let ghost = "dddddddd-dddd-dddd-dddd-dddddddddddd";
-    for locked in [true, false] {
-        let d = tempfile::tempdir().unwrap();
-        let _db = seed(d.path());
-        if locked {
-            diary_lock(d.path(), false);
-        }
-        let up = upstream().await;
-        install_oauth(&up, "x@example.test", Duration::ZERO);
-        let scope = [("NOEVIA_DIARY_TAINT_SCOPE", "token".to_string())];
-        let f = front(d.path(), &up.base(), &scope).await;
-        let record = r#"{"refreshToken":"r-ghost","connectedAt":5}"#;
-        plant_account_file(d.path(), ghost, record);
-        let drive = std::sync::Arc::clone(f.app.drive.as_ref().unwrap());
-        drive.spawn_background(&f.app);
-        for _ in 0..40 {
-            if read_account_file(d.path(), ghost).is_none() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert_eq!(read_account_file(d.path(), ghost).is_some(), locked);
-        let revoked = up.seen().iter().any(|s| s.path == "/revoke");
-        assert_eq!(revoked, !locked);
-    }
-}

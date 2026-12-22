@@ -1543,8 +1543,9 @@ impl Drive {
     /// The background work of a start: the orphan sweep once, then the state file's minute-by-
     /// minute check.
     pub fn spawn_background(self: &Arc<Self>, app: &Arc<App>) {
-        let (me, app) = (Arc::clone(self), Arc::clone(app));
-        crate::egress::spawn_in_context(async move {
+        let (me, own) = (Arc::clone(self), Arc::clone(app));
+        crate::egress::spawn_for_app(app, async move {
+            let app = own;
             // Forgetting a connection revokes it at Google first. While a Diary lock would refuse that
             // call the sweep waits, or the record would go and the grant at Google would stay.
             let per_token =
