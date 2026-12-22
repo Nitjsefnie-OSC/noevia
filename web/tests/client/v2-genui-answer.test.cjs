@@ -1,6 +1,6 @@
 'use strict';
 // Generative UI in chat, W4 client (plan agents/plans/2026-12-01-web-generative-ui-in-chat.md §5, §10 "Answer path"): an answer is the next
-// user turn, sent through streamChat with `uiAnswer` beside a readable line; the card shows "Sending…", then "Answered: …" with focus on that
+// user turn, sent through streamChat with `uiAnswer` beside a readable line; the card shows "Sending…", then folds to "You picked …" with focus on that
 // line; a card that is no longer the last turn is locked; the server's 409 and 403 lock it as "Not answered"; a 400 unlocks it with an error.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -20,7 +20,7 @@ async function open(d, kind) {
   await h.until(d, () => h.card(d, kind), `the ${kind} card`);
 }
 
-test('choices: the answer is the next user turn: streamChat carries uiAnswer and the line "Picked: …"; the card shows "Answered: …" and focus moves to it', async () => {
+test('choices: the answer is the next user turn: streamChat carries uiAnswer and the line "Picked: …"; the card folds to "You picked …" and focus moves to it', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: (b, n) => (n === 1 ? cardReply('choices') : thanks()) }) }, async (d) => {
     await open(d, 'choices');
     await d.click(h.buttonText(d, 'choices', 'Spill to RAM'));
@@ -31,10 +31,11 @@ test('choices: the answer is the next user turn: streamChat carries uiAnswer and
     assert.equal(body.chatId, 'c1');
     assert.ok(body.history.some((e) => e.role === 'tool' && e.name === 'render_ui' && e.content === h.FALLBACK.choices), 'the model reads the card back as its fallback text');
     assert.equal(body.history.some((e) => JSON.stringify(e).includes('"nodes"')), false, 'never the spec');
-    await h.until(d, () => h.statusOf(d, 'choices') === 'Answered: Spill to RAM', 'the answered line');
-    assert.equal(d.w.document.activeElement, d.qa('[data-genui="ui_choices"] [data-genui-status]')[0], 'focus on the locked status line');
-    assert.equal(d.qa('[data-genui="ui_choices"] [data-genui-status]')[0].getAttribute('role'), 'status');
-    assert.equal(h.buttonsOf(d, 'choices').every((b) => b.disabled), true, 'locked');
+    await h.until(d, () => h.statusOf(d, 'choices') === 'You picked Spill to RAM', 'the answered line');
+    assert.equal(d.w.document.activeElement, h.foldOf(d, 'choices'), 'focus on the locked status line');
+    await h.unfold(d, 'choices');
+    assert.equal(h.lockedOpen(d, 'choices'), true, 'locked');
+    assert.equal(h.buttonText(d, 'choices', 'Compaction').getAttribute('aria-pressed'), 'false');
     assert.equal(h.buttonText(d, 'choices', 'Spill to RAM').getAttribute('aria-pressed'), 'true');
     const users = d.qa('[data-role="user"]').map((u) => u.textContent);
     assert.ok(users.some((u) => u.includes('Picked: Spill to RAM')), 'the user bubble shows the readable line');
@@ -56,8 +57,11 @@ test('form and confirm: the readable lines are "Label: value" lines and "Answere
     const body = answerPosts(d)[0].body;
     assert.deepEqual(body.uiAnswer, { uiId: 'ui_form', nodeId: 'cfg', event: 'submit', value: { name: 'Night run', model: 'f', kv: true } });
     assert.equal(body.message, 'Run name: Night run\nModel: Synthetic-Flash\nKeep KV in f16: Yes');
-    await h.until(d, () => h.statusOf(d, 'form').startsWith('Answered: '), 'the answered form');
-    assert.equal(c.querySelectorAll('input:not([disabled]), select:not([disabled]), textarea:not([disabled])').length, 0, 'every field locked');
+    await h.until(d, () => h.statusOf(d, 'form') === 'You answered Night run · Synthetic-Flash · Keep KV in f16', 'the folded form: its values, and the ticked box by name');
+    await h.unfold(d, 'form');
+    assert.equal(h.lockedOpen(d, 'form'), true, 'every field locked');
+    assert.equal(c.querySelector('input[type="text"]').value, 'Night run', 'and still holds what was sent');
+    assert.equal(h.buttonText(d, 'form', 'Start run'), undefined, 'nothing left to send');
   });
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: (b, n) => (n === 1 ? cardReply('confirm') : thanks()) }) }, async (d) => {
     await open(d, 'confirm');
@@ -65,7 +69,7 @@ test('form and confirm: the readable lines are "Label: value" lines and "Answere
     await h.until(d, () => answerPosts(d).length === 1, 'the confirm answer');
     assert.equal(answerPosts(d)[0].body.message, 'Answered: yes');
     assert.deepEqual(answerPosts(d)[0].body.uiAnswer, { uiId: 'ui_confirm', nodeId: 'ask', event: 'yes', value: {} });
-    await h.until(d, () => h.statusOf(d, 'confirm') === 'Answered: Go ahead', 'the answered question');
+    await h.until(d, () => h.statusOf(d, 'confirm') === 'You answered Go ahead', 'the answered question');
     assert.equal(h.approvalPosts(d).length, 0);
   });
 });
@@ -87,7 +91,8 @@ test('expiry: once another message follows, the card reads "Not answered" and se
     await open(d, 'choices');
     await h.sendText(d, 'never mind, something else');
     await h.until(d, () => h.statusOf(d, 'choices') === 'Not answered', 'the stale card');
-    assert.equal(h.buttonsOf(d, 'choices').every((b) => b.disabled), true);
+    await h.unfold(d, 'choices');
+    assert.equal(h.lockedOpen(d, 'choices'), true);
     assert.equal(answerPosts(d).length, 0);
   });
 });
@@ -98,8 +103,9 @@ for (const [code, status] of [['uiAnswerUsed', 409], ['uiAnswerStale', 409], ['u
       await open(d, 'choices');
       await d.click(h.buttonText(d, 'choices', 'Compaction'));
       await h.until(d, () => h.statusOf(d, 'choices') === 'Not answered', 'the closed card');
-      assert.equal(h.buttonsOf(d, 'choices').every((b) => b.disabled), true, 'locked');
-      assert.equal(d.w.document.activeElement, d.qa('[data-genui="ui_choices"] [data-genui-status]')[0], 'focus on the status line');
+      assert.equal(d.w.document.activeElement, h.foldOf(d, 'choices'), 'focus on the status line');
+      await h.unfold(d, 'choices');
+      assert.equal(h.lockedOpen(d, 'choices'), true);
       assert.equal(h.errorOf(d, 'choices'), '');
       assert.equal(d.qa('[data-role="user"]').length, 1, 'the refused answer is not in the chat');
       assert.equal(JSON.stringify(h.lastSave(d)).includes('uiAnswer'), false, 'and was never saved');
@@ -116,7 +122,7 @@ test('a 400 uiAnswerInvalid unlocks the card with an error; a later try goes thr
     assert.equal(h.statusOf(d, 'choices'), '');
     assert.equal(h.buttonsOf(d, 'choices').filter((b) => b.disabled).length, 0, 'unlocked');
     await d.click(h.buttonText(d, 'choices', 'f16 on card 2'));
-    await h.until(d, () => h.statusOf(d, 'choices') === 'Answered: f16 on card 2', 'the second answer');
+    await h.until(d, () => h.statusOf(d, 'choices') === 'You picked f16 on card 2', 'the second answer');
     assert.equal(answerPosts(d).length, 2);
   });
 });
@@ -168,8 +174,9 @@ test('#342 a drop after the server took the answer, before its first event: the 
   await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
     await open(d, 'choices');
     await d.click(h.buttonText(d, 'choices', 'Spill to RAM'));
-    await h.until(d, () => h.statusOf(d, 'choices') === 'Answered: Spill to RAM', 'the answered card from the saved chat');
-    assert.equal(h.buttonsOf(d, 'choices').every((b) => b.disabled), true, 'locked');
+    await h.until(d, () => h.statusOf(d, 'choices') === 'You picked Spill to RAM', 'the answered card from the saved chat');
+    await h.unfold(d, 'choices');
+    assert.equal(h.lockedOpen(d, 'choices'), true);
     assert.equal(h.errorOf(d, 'choices'), '', 'no send error');
     assert.ok(d.qa('[data-role="user"]').some((u) => u.textContent.includes('Picked: Spill to RAM')), 'the answer turn is shown');
     assert.equal(answerPosts(d).length, 1, 'no retry was needed');
@@ -214,6 +221,6 @@ test('#338 r4: a card answer on a kept turn is accepted by the `detach` event it
     await d.settle(300);
     const later = d.requests.filter((r) => r.method === 'POST' && r.url === '/api/chats/c1/history').slice(savesBefore);
     assert.equal(later.some((r) => JSON.stringify(r.body).includes('Thanks for the answer.')), false, 'the kept reply is the server\'s to save, never the client\'s');
-    assert.equal(h.statusOf(d, 'choices'), 'Answered: Spill to RAM');
+    assert.equal(h.statusOf(d, 'choices'), 'You picked Spill to RAM');
   });
 });

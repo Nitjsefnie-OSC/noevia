@@ -25,14 +25,14 @@ function tabStops(d, root) {
   return stops;
 }
 
-test('choices: a fieldset named by its prompt, one aria-pressed button per option at 44 px, model text with dir="auto"; Tab reaches every option', async () => {
+test('choices: a fieldset named by its prompt, one aria-pressed button per option at 48 px, model text with dir="auto"; Tab reaches every option', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent('choices')) }) }, async (d) => {
     const c = await cardFor(d, 'choices');
     assert.equal(c.querySelectorAll('fieldset legend').length, 1);
     assert.equal(c.querySelector('fieldset legend').textContent, 'Which layout first?');
     const opts = [...c.querySelectorAll('button[aria-pressed]')];
     assert.deepEqual(opts.map((b) => b.getAttribute('aria-pressed')), ['false', 'false', 'false']);
-    assert.ok(opts.every((b) => /\bmin-h-11\b/.test(b.className)), 'each option is at least 44 px tall');
+    assert.ok(opts.every((b) => /\bmin-h-12\b/.test(b.className)), 'each option is at least 48 px tall');
     assert.equal(c.querySelectorAll('[dir="auto"]').length >= 4, true, 'the prompt and labels keep their own direction');
     assert.equal(tabStops(d, c).length, 3);
     assert.equal(c.querySelectorAll('[data-genui-status]').length, 0, 'an unanswered card says nothing about an answer');
@@ -233,5 +233,53 @@ test('Stop declines the tool card but leaves the confirm card answerable', async
     assert.equal(h.chatPosts(d)[1].body.uiAnswer.event, 'no');
     assert.equal(h.approvalPosts(d).length, 1, 'only the deny Stop sent');
     live.end();
+  });
+});
+
+test('one frame per card: no part of any card brings a surface, field or raised box of its own', async () => {
+  for (const kind of ['choices', 'multi', 'confirm', 'form', 'table', 'chart', 'keyvalue', 'progress']) {
+    await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent(kind)) }) }, async (d) => {
+      const c = await cardFor(d, kind);
+      if (kind === 'chart') await d.click(h.buttonText(d, 'chart', 'Show as table'));
+      assert.equal(c.querySelectorAll('.bg-surface').length, 1, `${kind}: one surface`);
+      const boxes = [...c.querySelectorAll('.bg-elevated, .bg-field, .bg-selected')].filter((e) => !e.matches('button, input, select, textarea'));
+      assert.deepEqual(boxes.map((e) => e.outerHTML.slice(0, 90)), [], `${kind}: no box inside it`);
+      assert.equal(c.querySelectorAll('[class*="warning"], [class*="amber"]').length, 0, `${kind}: never the approval's colour`);
+    });
+  }
+});
+
+test('Send is in the accent colour only where several answers share it: multi choices and a form with several fields, never single choices or a confirm', async () => {
+  for (const [kind, n] of [['choices', 0], ['confirm', 0], ['multi', 1], ['form', 1]]) {
+    await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent(kind)) }) }, async (d) => {
+      const c = await cardFor(d, kind);
+      assert.equal(c.querySelectorAll('button.bg-brand').length, n, kind);
+    });
+  }
+});
+
+test('an answered card that also shows data stays open too, with its answer on the line', async () => {
+  const spec = { v: 1, nodes: [...h.SPECS.table.nodes, ...h.SPECS.choices.nodes] };
+  const q = h.SPECS.choices.nodes.find((n) => n.type === 'choices');
+  const answer = { uiId: 'ui_mixed', nodeId: q.id, event: 'choice', value: { selected: [q.options[0].id] } };
+  const saved = [{ role: 'user', content: 'Which?' }, { role: 'assistant', content: 'Look.', model: 'm', ui: { v: 1, uiId: 'ui_mixed', spec, fallback: 'x' } }, { role: 'user', content: 'Picked', uiAnswer: answer }, { role: 'assistant', content: 'Fine.', model: 'm' }];
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ saved, chat: () => h.json({ error: 'no' }, 500) }) }, async (d) => {
+    await h.mountChat(d);
+    await h.until(d, () => /You picked/.test(h.statusOf(d, 'mixed')), 'the answered card');
+    assert.equal(h.foldOf(d, 'mixed').getAttribute('aria-expanded'), 'true');
+    assert.equal(h.card(d, 'mixed').querySelectorAll('table').length, 1, 'the table is still shown');
+  });
+});
+
+test('a card with a question and data that was never answered stays open, so moving on does not take the data away; the line folds it', async () => {
+  const spec = { v: 1, nodes: [...h.SPECS.table.nodes, ...h.SPECS.choices.nodes] };
+  const saved = [{ role: 'user', content: 'Which?' }, { role: 'assistant', content: 'Look.', model: 'm', ui: { v: 1, uiId: 'ui_mixed', spec, fallback: 'x' } }, { role: 'user', content: 'Later' }, { role: 'assistant', content: 'Fine.', model: 'm' }];
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ saved, chat: () => h.json({ error: 'no' }, 500) }) }, async (d) => {
+    await h.mountChat(d);
+    await h.until(d, () => h.statusOf(d, 'mixed') === 'Not answered', 'the stale card');
+    assert.equal(h.foldOf(d, 'mixed').getAttribute('aria-expanded'), 'true');
+    assert.equal(h.card(d, 'mixed').querySelectorAll('table').length, 1, 'the table is still shown');
+    await d.click(h.foldOf(d, 'mixed'));
+    assert.equal(h.card(d, 'mixed').querySelectorAll('table').length, 0, 'folded on tap');
   });
 });

@@ -82,10 +82,25 @@ const approvalPosts = (d) => d.requests.filter((r) => r.method === 'POST' && r.u
 const card = (d, kind) => d.qa(`[data-genui="ui_${kind}"]`)[0];
 const statusOf = (d, kind) => (d.qa(`[data-genui="ui_${kind}"] [data-genui-status]`)[0] || {}).textContent || '';
 const errorOf = (d, kind) => (d.qa(`[data-genui="ui_${kind}"] [data-genui-error]`)[0] || {}).textContent || '';
-const buttonsOf = (d, kind) => d.qa(`[data-genui="ui_${kind}"] button`);
+/** The card's own controls: never the folded line, which only opens and closes the card. */
+const buttonsOf = (d, kind) => d.qa(`[data-genui="ui_${kind}"] button:not([data-genui-fold])`);
+/** The one line an answered (or no longer answerable) card folds to. */
+const foldOf = (d, kind) => d.qa(`[data-genui="ui_${kind}"] [data-genui-fold]`)[0];
+/** Opens a folded card, after checking that it was folded: no part of the card is drawn. */
+async function unfold(d, kind) {
+  const f = foldOf(d, kind);
+  assert.ok(f, `the ${kind} card has a folded line`);
+  assert.equal(f.getAttribute('aria-expanded'), 'false', 'folded');
+  assert.equal(d.qa(`[data-genui="ui_${kind}"] :is(fieldset, form, section, input)`).length, 0, 'folded: nothing of the card is drawn');
+  await d.click(f);
+  assert.equal(foldOf(d, kind).getAttribute('aria-expanded'), 'true');
+  assert.ok(d.w.document.getElementById(foldOf(d, kind).getAttribute('aria-controls')), 'the line names what it opens');
+}
+/** Every control of the opened card is off, and there is at least one. */
+const lockedOpen = (d, kind) => { const all = d.qa(`[data-genui="ui_${kind}"] :is(button:not([data-genui-fold]), input, select, textarea)`); return all.length > 0 && all.every((b) => b.disabled); };
 /** A card button by its label (an option's description, drawn under its label, is not part of the match). */
 const buttonText = (d, kind, text) => buttonsOf(d, kind).find((b) => b.textContent.trim() === text || (b.querySelector('[dir="auto"]') || {}).textContent === text);
 /** The last history save the page made, as entries. */
 const lastSave = (d) => { const s = d.requests.filter((r) => r.method === 'POST' && r.url === '/api/chats/c1/history'); return s.length ? s[s.length - 1].body.history || s[s.length - 1].body : []; };
 
-module.exports = { PROJECT, SPECS, FALLBACK, sse, liveStream, uiEvent, savedUi, world, mountChat, sendText, until, chatPosts, approvalPosts, card, statusOf, errorOf, buttonsOf, buttonText, lastSave, json };
+module.exports = { PROJECT, SPECS, FALLBACK, sse, liveStream, uiEvent, savedUi, world, mountChat, sendText, until, chatPosts, approvalPosts, card, statusOf, errorOf, buttonsOf, foldOf, unfold, lockedOpen, buttonText, lastSave, json };
