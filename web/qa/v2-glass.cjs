@@ -46,7 +46,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
       await p.locator('[data-role="assistant"]').first().waitFor({ state: 'visible', timeout: 15000 });
       await dress();
       if (!phone) {
-        for (const page of ['account', 'appearance', 'providers']) {
+        for (const page of ['account', 'appearance', 'providers', 'engine']) {
           await p.evaluate((x) => { window.location.hash = `#/settings/${x}`; }, page);
           await p.locator('[data-settings-modal] h1').waitFor({ state: 'visible', timeout: 15000 });
           await p.waitForTimeout(500);
@@ -54,6 +54,10 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
           if (!BEFORE && page === 'providers') {
             const m = await p.evaluate(() => { const box = (s) => document.querySelector(s)?.getBoundingClientRect(); const list = box('.ai-providers-list'); const detail = box('.ai-providers-detail'); const panel = box('[data-settings-modal]'); const rows = [...document.querySelectorAll('.ai-providers-scroll [role="listitem"], .ai-providers-scroll [role="switch"]')].map((e) => e.getBoundingClientRect()); const view = box('.ai-providers-scroll'); return { beside: detail.left >= list.right - 2, rows: rows.length, hidden: rows.filter((r) => r.bottom > view.bottom + 1 || r.top < view.top - 1).length, inPanel: list.bottom <= panel.bottom }; });
             check(m.beside && m.rows > 3 && m.hidden === 0 && m.inPanel, `${at} Providers: the list stands beside the details with every row in view (${JSON.stringify(m)})`);
+          }
+          if (!BEFORE && page === 'engine') {
+            const m = await p.evaluate(() => { const card = document.querySelector('[data-settings-modal] .grid-cols-telemetry, [data-settings-modal] [class*="grid-cols-telemetry"]'); const edge = card?.getBoundingClientRect().right ?? 0; const jump = getComputedStyle(document.querySelector('[data-engine-jump]')); return { card: !!card, over: card ? [...card.querySelectorAll('span, p')].filter((e) => e.getBoundingClientRect().right > edge - 8 || e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline').map((e) => e.textContent).slice(0, 3) : [], strip: jump.position + ' ' + jump.backgroundColor }; });
+            check(m.card && m.over.length === 0 && /^static rgba\(0, 0, 0, 0\)$/.test(m.strip), `${at} Models: the readings fit their card and the chips have no box of their own (${JSON.stringify(m)})`);
           }
           await shot(p, `settings-${page}-${at}`);
         }

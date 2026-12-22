@@ -64,7 +64,7 @@ async function adminRun(browser, base) {
     check(sentence === 'Applying settings for All projects on MODELHOST', `${scheme}: scope sentence names MODELHOST (${sentence})`);
     check((await p.locator('[data-device-tab]').allInnerTexts()).join(',') === 'MODELHOST,Apphost', `${scheme}: device tabs MODELHOST, Apphost`);
     const listBox = await p.locator('.ai-providers-list').boundingBox();
-    check(listBox && Math.abs(listBox.width - 272) <= 2, `${scheme}: provider list is 17rem wide at 1280 (${listBox && listBox.width})`);
+    check(listBox && Math.abs(listBox.width - 232) <= 2, `${scheme}: provider list is 14.5rem wide at 1280 (${listBox && listBox.width})`);
     check(await p.locator('[data-provider-advisory]').isVisible(), `${scheme}: engine advisory shown`);
     check((await p.locator('[data-provider-model="Synthetic-Broken-8B"]').innerText()).includes('Failed to load'), `${scheme}: failed chat model says Failed to load`);
     await shot(p, `s3c-engine-detail-1280-${scheme}`);

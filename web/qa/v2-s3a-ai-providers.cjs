@@ -137,7 +137,7 @@ const PROVIDERS = {
         checked: document.querySelector('[data-providers-checked]')?.textContent?.trim(),
       };
     });
-    check(layout1280.sideBySide && layout1280.listW >= 268 && layout1280.listW <= 276, `1280px side-by-side 17rem list (${layout1280.listW}px)`);
+    check(layout1280.sideBySide && layout1280.listW >= 228 && layout1280.listW <= 236, `1280px side-by-side 14.5rem list (${layout1280.listW}px)`);
     check(!layout1280.overflow, '1280px no horizontal overflow');
     check(layout1280.machine === 'MODELHOST', `detail shows MODELHOST (${layout1280.machine})`);
     check(/Checked 2 minutes ago/.test(layout1280.checked || ''), `shows Checked 2 minutes ago (${layout1280.checked})`);

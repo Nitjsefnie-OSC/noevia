@@ -772,6 +772,8 @@
 [data-settings-modal] .settings { padding-top: var(--sp-5); }
 /* The sidebar (search, then one entry per page) stays put while the page scrolls, and a long list scrolls on its own. */
 .snav-col { position: sticky; top: var(--sp-4); align-self: start; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; max-height: calc(100dvh - 8rem); }
+/* The Models page's chips scroll with it here: stuck to the top they need a ground of their own, and that is a box on the glass. */
+[data-settings-modal] [data-engine-jump] { position: static; background: none; }
 [data-settings-modal] .snav-col { max-height: calc(var(--settings-h) - 3.5rem - var(--sp-4) * 2); }
 .snav-col .snav { position: static; align-self: stretch; overflow-y: auto; overscroll-behavior: contain; min-height: 0; gap: var(--sp-3); grid-auto-rows: max-content; margin: -3px; padding: 3px; }
 .snav-col .snav button { align-items: center; min-height: 2rem; padding-block: var(--sp-1); }
@@ -862,7 +864,7 @@
 @utility grid-cols-fact { grid-template-columns: minmax(0, 1fr) auto; }
 @utility grid-cols-now-anim { grid-template-columns: minmax(0, 1fr) minmax(0, 20rem); }
 /* The Models page's live strip: the status wants the most room, then the memory line, then the load bar. */
-@utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1.3fr); }
+@utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(12rem, 1.3fr); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
 /* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
 @utility fill-spark { fill: var(--logo-spark, var(--accent)); }
@@ -871,7 +873,7 @@
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
 :root[data-layout="mobile"][data-device="desktop"] #root { width: min(100%, 430px); border-inline: 1px solid var(--border); overflow: hidden; }
 
-/* S3a AI Providers card: 17rem list + detail beside it on a tablet or computer window where the card is at least 37.5rem wide (the Settings panel's column is 38.4rem, with a 14.5rem list), stacked otherwise (T3 pattern). */
+/* S3a AI Providers card: 17rem list + detail beside it on a tablet or computer window where the card is at least 36rem wide (in the Settings panel: 38.4rem on Providers, 36.4rem on Models, with a 14.5rem list), stacked otherwise (T3 pattern). */
 .ai-providers-container {
   container-type: inline-size;
   container-name: ai-providers;
@@ -888,7 +890,7 @@
   }
 }
 @media (min-width: 48rem) {
-  @container ai-providers (min-width: 37.5rem) {
+  @container ai-providers (min-width: 36rem) {
     .ai-providers-grid {
       display: grid;
       grid-template-columns: 14.5rem minmax(0, 1fr);
