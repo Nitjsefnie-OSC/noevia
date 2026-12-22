@@ -32,7 +32,5 @@ NOEVIA_RUST_BROWSER
 # #4205: opt-in cutover from build/web-supervisor.sh to /usr/local/bin/noevia-web-supervisor; held until Opus-medium security review, live canary, and owner GO.
 NOEVIA_WEB_SUPERVISOR_RUST
 # docs/spec-hermes-diary-bridge.md (PR #4296): NOEVIA_HERMES_DIARY_BRIDGE RELEASED (row deleted here) at owner direct GO (2026-12-19, after Opus security review); requires private-LAN NOEVIA_HERMES_DIARY_ALLOWED_IPS and owner-only verification.
-# Per-token Diary taint scope (default OFF = whole-account mode); held until independent Neon security review and owner GO.
-NOEVIA_DIARY_TAINT_SCOPE
-# Persistent owner grants for the Diary bridge (default OFF).
-NOEVIA_DIARY_PERSISTENT_GRANT
+# docs/spec-hermes-diary-bridge.md part 8: NOEVIA_DIARY_TAINT_SCOPE and NOEVIA_DIARY_PERSISTENT_GRANT RELEASED (rows deleted here) for the owner's
+# "Novie can use the Diary" switch. ORDER: TAINT_SCOPE=token first, then PERSISTENT_GRANT=1 (lib.sh kit_switch_requires); roll back in reverse.

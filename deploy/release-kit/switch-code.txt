@@ -42,3 +42,6 @@ NOEVIA_FEATURE_AI_PANE rs/bins/noevia-server/src/config.rs pub const AI_PANE: &s
 NOEVIA_FEATURE_MEMORY_SETTINGS rs/bins/noevia-server/src/config.rs pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 NOEVIA_GATEWAY rs/bins/noevia-server/src/gateway.rs pub const SWITCH: &str = "NOEVIA_GATEWAY";
 NOEVIA_HERMES_DIARY_BRIDGE rs/bins/noevia-server/src/config.rs pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
+NOEVIA_DIARY_TAINT_SCOPE rs/bins/noevia-server/src/config.rs pub const DIARY_TAINT_SCOPE: &str = "NOEVIA_DIARY_TAINT_SCOPE";
+NOEVIA_DIARY_PERSISTENT_GRANT rs/bins/noevia-server/src/config.rs pub const DIARY_PERSISTENT_GRANT: &str = "NOEVIA_DIARY_PERSISTENT_GRANT";
+NOEVIA_DIARY_BACKGROUND_JOBS rs/bins/noevia-server/src/config.rs pub const DIARY_BACKGROUND_JOBS: &str = "NOEVIA_DIARY_BACKGROUND_JOBS";
