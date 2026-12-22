@@ -321,7 +321,7 @@ test('whole shell, rendered: the rail offers only what is real, and the one top 
     const { WorkspaceProvider } = await load('/src/v2/data/workspace.tsx');
     const shell = () => React.createElement(WorkspaceProvider, null, React.createElement(AppShell));
     const rail = (html) => { const i = html.indexOf('data-rail-mode'); return i < 0 ? '' : html.slice(i, html.indexOf('</nav>', i)); };
-    const modes = (html) => [...html.matchAll(/<button[^>]*data-mode="(\w+)"/g)].map((m) => m[1]);
+    const modes = (html) => [...html.matchAll(/<a[^>]*data-mode="(\w+)"/g)].map((m) => m[1]).filter((m) => m !== 'settings');
     // Classic mode: this checks which classic surfaces the rail offers. With no address, a person who can open Agents lands in Agent mode, whose rail is checked in v2-agent-rail.test.cjs.
     window.location.hash = '#/chat';
     // A member, no Agents backend, Diary off: only Chat, Projects and Engine, and no switch (one mode only).

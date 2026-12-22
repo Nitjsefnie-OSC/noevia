@@ -84,8 +84,8 @@ test('#3872: clicking classic then agent switches route and pressed state', asyn
   });
 });
 
-const modes = (d) => d.qa('.mode-switch [data-mode]').map((b) => b.getAttribute('data-mode'));
-const pressed = (d) => d.qa('.mode-switch [data-mode][aria-current]').map((b) => b.getAttribute('data-mode'));
+const modes = (d) => d.qa('[data-slim-menu] [data-mode]:not([data-mode="settings"])').map((b) => b.getAttribute('data-mode'));
+const pressed = (d) => d.qa('[data-slim-menu] [data-mode][aria-current]').map((b) => b.getAttribute('data-mode'));
 const go = async (d, hash) => { d.w.location.hash = hash; await d.settle(150); };
 
 test('L38-006/010 + L43: the single top switch is Agents | Chat | Diary | Make, in that order, with no second mode row', async () => {
@@ -93,8 +93,9 @@ test('L38-006/010 + L43: the single top switch is Agents | Chat | Diary | Make, 
     await mountShell(d);
     await d.waitFor(() => modes(d).length === 4, { what: 'four segments' });
     assert.deepEqual(modes(d), ['agent', 'classic', 'diary', 'make']);
-    assert.deepEqual(d.qa('.mode-switch button').map((b) => b.textContent.trim()), ['Agents', 'Chat', 'Diary', 'Make']);
-    assert.equal(d.qa('.mode-switch').length, 1, 'one switch, not two');
+    assert.deepEqual(d.qa('[data-slim-menu] a > span:first-of-type').map((b) => b.textContent.trim()), ['Agents', 'Chat', 'Diary', 'Make', 'Settings']);
+    assert.equal(d.qa('[data-slim-menu]').length, 1, 'one menu');
+    assert.equal(d.q('.mode-switch, .mode-header'), null, 'and no strip across the top');
     assert.equal(d.q('[data-simple-bar]'), null, 'no duplicate second mode bar');
     assert.equal(d.q('[role="tablist"][aria-label="Chat or Agent"]'), null, 'no second Chat | Agent segment in the chat');
   });
@@ -142,12 +143,13 @@ test('L38-048: Engine and Settings keep the mode you came from and show it', asy
     assert.deepEqual(pressed(d), ['classic'], 'Models opened from Chat is in Chat');
     assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-current'), 'true', 'Engine belongs to no mode: Chat is the mode you came from, not the current page');
     await go(d, '#/settings/layout');
-    assert.deepEqual(pressed(d), ['classic'], 'Settings opened from Chat is in Chat');
+    assert.deepEqual(pressed(d), ['settings'], 'Settings is its own entry now');
+    assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'chat', 'over the Chat menu it was opened from');
     await go(d, '#/agents');
     await go(d, '#/engine');
     assert.deepEqual(pressed(d), ['agent'], 'Machines opened from Agents is in Agents');
     await go(d, '#/settings/layout');
-    assert.deepEqual(pressed(d), ['agent']);
+    assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'agents');
     await go(d, '#/diary');
     await go(d, '#/engine');
     assert.deepEqual(pressed(d), ['diary']);
@@ -164,46 +166,26 @@ test('L38-048: every mode has one place; pages that belong to no mode have none'
   for (const s of ['engine', 'assistants', 'settings', 'ai', 'make', 'spaces']) assert.equal(modeOfRoute(s, null), null, `${s} belongs to no mode`);
 });
 
-test('the switch is centred and the same size whatever the width (CSS rules)', () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const css = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'shell', 'mode-switch.css'), 'utf8');
-  assert.match(css, /grid-template-columns: minmax\(0, 1fr\) auto minmax\(0, 1fr\);/, 'equal outer columns put the switch in the middle');
-  assert.doesNotMatch(css, /grid-template-columns: 1fr 10rem auto/, 'the narrow rule no longer pushes the switch sideways');
-  assert.match(css, /width: calc\(var\(--mode-count\) \* 5\.5rem\);/, 'a fixed width per segment');
-  // Hermes + n8n on a phone: the workspace tabs stay on one row, and the two-row layout starts before three tabs and the switch stop fitting side by side.
-  assert.match(css, /@container \(max-width: 47\.9rem\) \{\s*\.mode-header, \.mode-header\[data-workspace-bar\] \{ grid-template-columns: 1fr auto;/, 'one row from an upright tablet (48rem) up; only much larger text makes it two');
-  assert.doesNotMatch(css, /@container \(max-width: 56rem\)/);
-  assert.match(css, /\[dir="rtl"\] \.mode-switch \.mode-track::before \{ transform: translateX\(calc\(var\(--mode-index\) \* -1/, 'the chosen tone slides the other way right-to-left');
-  assert.doesNotMatch(css, /max-width: 23rem/);
-  assert.match(css, /\.mode-header nav:not\(\.mode-switch\) \{[^}]*flex-wrap: nowrap/, 'the workspace tabs never wrap onto a second and third row');
-  assert.match(css, /\.mode-header \[data-workspace\], \.mode-header \[data-workspace-new-tab\] \{[^}]*flex-shrink: 0/, 'a workspace tab never shrinks below its label');
-});
-
-test('the switch is a nav with aria-current, not a group of toggle buttons; it holds its full width, empty, until the Agents check has answered', async () => {
+test('the slim menu is navigation: links with aria-current; until the Agents check has answered its place is kept, empty', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => modes(d).length === 4, { what: 'the switch' });
-    const sw = d.q('.mode-switch');
-    assert.equal(sw.tagName, 'NAV');
-    assert.ok(sw.getAttribute('aria-label'));
-    assert.equal(d.qa('.mode-switch [aria-pressed]').length, 0, 'no toggle semantics');
-    assert.equal(d.q('.mode-switch[role="group"]'), null);
+    await d.waitFor(() => modes(d).length === 4, { what: 'the menu' });
+    const menu = d.q('[data-slim-menu]');
+    assert.equal(menu.tagName, 'NAV');
+    assert.ok(menu.getAttribute('aria-label'));
+    assert.equal(menu.querySelectorAll('[aria-pressed]').length, 0, 'no toggle semantics');
+    assert.deepEqual(d.qa('[data-slim-menu] a').map((a) => a.getAttribute('href')), ['#/agents', '#/chat', '#/diary', '#/make', '#/settings'], 'real links: a modified click opens a new tab');
   });
-  // Before the check answers: one placeholder with all three slots reserved and no buttons, so nothing grows or slides afterwards.
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d, 'admin', { available: false, settled: false });
-    const pending = await d.waitFor(() => d.q('.mode-switch[data-pending]'), { what: 'the placeholder' });
-    assert.equal(pending.style.getPropertyValue('--mode-count'), '4');
-    assert.equal(d.qa('.mode-switch button').length, 0);
-    assert.equal(pending.getAttribute('aria-hidden'), 'true');
+    const waiting = await d.waitFor(() => d.q('[data-slim-menu] [data-waiting]'), { what: 'the empty place' });
+    assert.equal(waiting.getAttribute('aria-hidden'), 'true');
+    assert.equal(d.q('[data-slim-menu]').firstElementChild, waiting, 'where Agents will be');
   });
-  // Answered, Agents on: the real switch has the same three slots the placeholder held.
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d, 'admin', { available: true, settled: true });
-    const real = await d.waitFor(() => d.q('.mode-switch[data-mode-count]'), { what: 'the real switch' });
-    assert.equal(real.getAttribute('data-mode-count'), '4');
-    assert.equal(d.q('.mode-switch[data-pending]'), null);
+    await d.waitFor(() => modes(d)[0] === 'agent', { what: 'Agents' });
+    assert.equal(d.q('[data-slim-menu] [data-waiting]'), null);
   });
 });
 
@@ -241,7 +223,7 @@ test('L38-063: Agents is off for the account: no Agents segment, and a link open
     assert.deepEqual(modes(d), ['classic', 'diary', 'make']);
     assert.deepEqual(pressed(d), ['classic']);
     await go(d, '#/settings/layout');
-    assert.deepEqual(pressed(d), ['classic']);
+    assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'chat');
   });
 });
 

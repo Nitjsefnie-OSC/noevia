@@ -222,7 +222,7 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   assert.doesNotMatch(chat, /ModeSegment|segmentInTopbar|layout\.modeSwitch/, 'one mode switch only (the top one): Chat has no second Chat | Agent segment');
   assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
   assert.match(read('shell', 'SurfaceLayout.tsx'), /\{isMobile && <QuickToggles \/>\}/, 'the Engine pill is always drawn, the one way into Engine: in the page bar on a phone');
-  assert.match(read('shell', 'AppShell.tsx'), /right=\{<><AiBusyPill \/><QuickToggles \/><\/>\}/, 'and in the strip across the window on a computer');
+  assert.match(read('shell', 'SlimMenu.tsx'), /data-engine-light/, 'on a computer its light is on Settings');
   assert.doesNotMatch(read('shell', 'SurfaceLayout.tsx'), /quickPills/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
 });
@@ -232,7 +232,7 @@ test('the rail offers no Daily brief or Spaces entry, one desktop Settings contr
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.doesNotMatch(rail, /brief/i);
   assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
-  assert.match(rail, /<ProfileButton collapsed=\{collapsed\} onSettings=\{onSettings\} sidebar \/>\s*<SettingsButton collapsed=\{collapsed\} onClick=\{onSettings\} \/>/, 'the account, then one Settings button');
+  assert.match(rail, /<ProfileButton collapsed=\{false\} onSettings=\{onSettings\} sidebar \/>/, 'one account button; Settings is in the slim menu');
   assert.doesNotMatch(rail, /TOP_ACTIONS|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedule list (L38-020)');
   // Diary's own list (Journal, Files) is the one place the rail links into Diary, and only while you are in Diary.
   assert.doesNotMatch(rail.replace(/function DiaryList[\s\S]*?\n}\n/, '').replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);

@@ -1,6 +1,6 @@
 'use strict';
-// The desktop frame from the approved mockup (Dec 2026): one strip across the window (home once, the modes, Engine), a sidebar whose first row is Search with the
-// collapse button beside it, and the page head without a second Engine or home link. The phone keeps its own frame. jsdom through Vite SSR with a fetch stub; made-up data.
+// The computer's frame (Dec 2026): one slim menu that is always there, beside it the second menu of the entry you are on, and the page on its reading column.
+// The phone keeps its own frame. jsdom through Vite SSR with a fetch stub; made-up data.
 if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } }; }
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -41,39 +41,93 @@ async function mountShell(d, { mobile = false } = {}) {
 const names = (el) => [...el.querySelectorAll('button')].map((b) => (b.getAttribute('aria-label') || b.textContent).trim());
 const labels = (d) => [...d.q('nav[data-rail-mode]').querySelectorAll('.side-label > :first-child')].map((n) => n.textContent.trim());
 
-test('one strip: home once, the modes, and Engine at its end; the page head has neither', async () => {
-  for (const hash of ['#/chat', '#/diary', '#/make']) {
-    await withDom(server, { role: 'admin', hash, handler: handlerWith(CHATS) }, async (d) => {
-      await mountShell(d);
-      await d.waitFor(() => d.q('.mode-switch [data-mode]'), { what: 'the strip' });
-      assert.equal(d.q('[data-shell]').getAttribute('data-shell'), 'desktop');
-      assert.equal(d.qa('[data-brand-home]').length, 1, `${hash}: one way home`);
-      assert.ok(d.q('.mode-header [data-brand-home]'), 'in the strip, also while no other workspace answers');
-      assert.equal(d.q('[data-workspace-bar]'), null, 'no other workspace is offered');
-      assert.equal(d.qa('[data-engine-entry]').length, 1, `${hash}: one Engine`);
-      assert.equal(d.q('[data-workspace-right]').lastElementChild, d.q('[data-engine-entry]'), 'the last thing in the strip');
-      assert.equal(d.q('header.top [data-engine-entry]'), null);
-    });
-  }
-});
+const second = (d) => d.q('#v2-second-menu');
+const isOut = (d) => second(d)?.hasAttribute('data-open') ?? false;
+const entry = (d, mode) => d.q(`[data-slim-menu] [data-mode="${mode}"]`);
 
-test('the sidebar: Search with collapse on the same row, New chat, Projects, Recent chats, Archived chats, then the account with Settings', async () => {
+test('the slim menu: Agents, Chat, Diary, Make, then Settings; no strip, no second Engine; Make has no second menu', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(CHATS) }, async (d) => {
     await mountShell(d);
-    const rail = await d.waitFor(() => d.q('nav[data-rail-mode="chat"]'), { what: 'the sidebar' });
+    await d.waitFor(() => entry(d, 'agent'), { what: 'the menu' });
+    assert.equal(d.q('[data-shell]').getAttribute('data-shell'), 'desktop');
+    assert.deepEqual(d.qa('[data-slim-menu] a').map((a) => a.getAttribute('data-mode')), ['agent', 'classic', 'diary', 'make', 'settings']);
+    assert.equal(d.q('.mode-header, .mode-switch, header.top [data-engine-entry]'), null);
+    assert.equal(entry(d, 'classic').getAttribute('aria-expanded'), 'true');
+    assert.equal(entry(d, 'classic').getAttribute('aria-controls'), second(d).id);
+    assert.equal(entry(d, 'agent').hasAttribute('aria-expanded'), false, 'only the entry you are on has a menu to open');
+    await d.click(entry(d, 'make'));
+    await d.waitFor(() => d.w.location.hash === '#/make', { what: 'Make' });
+    assert.equal(second(d), null, 'everything Make offers is on its page');
+    assert.equal(entry(d, 'make').getAttribute('aria-current'), 'page');
+  });
+});
+
+test('pressing the entry you are on slides its second menu away and back; each entry remembers its own', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(CHATS) }, async (d) => {
+    await mountShell(d);
+    await d.waitFor(() => entry(d, 'agent') && isOut(d), { what: 'the Chat menu' });
+    await d.click(entry(d, 'classic'));
+    assert.equal(isOut(d), false);
+    assert.equal(second(d).hasAttribute('inert'), true, 'nothing in it can take the focus');
+    assert.equal(d.w.location.hash, '#/chat', 'and the page stays');
+    await d.click(entry(d, 'diary'));
+    await d.waitFor(() => d.q('nav[data-rail-mode="diary"]'), { what: 'the Diary menu' });
+    assert.equal(isOut(d), true, 'Diary has its own answer');
+    await d.click(entry(d, 'classic'));
+    await d.waitFor(() => d.q('nav[data-rail-mode="chat"]'), { what: 'the Chat menu' });
+    assert.equal(isOut(d), false, 'Chat kept its own');
+    assert.deepEqual(JSON.parse(d.w.localStorage.getItem('noevia.v2.secondMenus')), { chat: false });
+    await d.click(entry(d, 'classic'));
+    assert.equal(isOut(d), true);
+  });
+});
+
+test('a click on the page puts the second menu away; one on a control, or in the writing box, does not', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(CHATS) }, async (d) => {
+    await mountShell(d);
+    await d.waitFor(() => d.q('main textarea') && isOut(d), { what: 'a new chat' });
+    await d.click(d.q('main textarea'));
+    await d.click(d.q('main [data-control="model"] button'));
+    assert.equal(isOut(d), true, 'still out while you work');
+    await d.click(d.q('main h1'));
+    assert.equal(isOut(d), false);
+  });
+});
+
+test('the button in the second menu puts it away and hands the focus to its entry', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(CHATS) }, async (d) => {
+    await mountShell(d);
+    const close = await d.waitFor(() => d.q('nav[data-rail-mode="chat"] [aria-label="Collapse sidebar"]'), { what: 'the button' });
+    close.focus();
+    await d.click(close);
+    assert.equal(isOut(d), false);
+    assert.equal(d.w.document.activeElement, entry(d, 'classic'));
+  });
+});
+
+test("Chat's menu: Search with the close button on the same row, New chat, Projects, Recent chats, Archived chats, then the account", async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(CHATS) }, async (d) => {
+    await mountShell(d);
+    const rail = await d.waitFor(() => d.q('nav[data-rail-mode="chat"]'), { what: 'the menu' });
     await d.waitFor(() => rail.querySelector('[data-chat-row="c1"]'), { what: 'the chats' });
     assert.deepEqual(names(rail.querySelector('.side-head')), ['Search chats', 'Collapse sidebar']);
     assert.deepEqual(names(rail.querySelector('.side-top')), ['New chat']);
     assert.deepEqual(labels(d), ['Projects', 'Recent chats']);
     assert.equal(rail.querySelector('.side-archive').textContent, 'Archived chats · 1');
-    assert.deepEqual(names(rail.querySelector('.side-foot')).map((n) => n.split(':')[0]), ['Account', 'Settings']);
+    assert.deepEqual(names(rail.querySelector('.side-foot')).map((n) => n.split(':')[0]), ['Account']);
     await d.click(rail.querySelector('.side-archive'));
     await d.waitFor(() => rail.querySelector('[data-chat-row="c2"]'), { what: 'the archived chat' });
     assert.deepEqual(labels(d), ['Projects', 'Archived']);
-    await d.click(rail.querySelector('[aria-label="Collapse sidebar"]'));
-    assert.equal(rail.getAttribute('data-rail-collapsed'), 'true');
-    assert.deepEqual(names(rail.querySelector('.side-foot')).map((n) => n.split(':')[0]), ['Account', 'Settings'], 'collapsed keeps both');
-    assert.equal(JSON.parse(d.w.localStorage.getItem('noevia.v2.railCollapsed')), true, 'and is remembered');
+  });
+});
+
+test('decisions that wait for you are counted on Agents in the slim menu, where they show with every second menu away', async () => {
+  const base = handlerWith(CHATS);
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel.startsWith('/api/agents/summary') ? { ...base(rel), needsYou: 2 } : base(rel)) }, async (d) => {
+    await mountShell(d);
+    const badge = await d.waitFor(() => entry(d, 'agent')?.querySelector('.slim-badge'), { what: 'the count', timeout: 4000 });
+    assert.equal(badge.textContent, '2');
+    assert.ok(entry(d, 'agent').querySelector('.sr-only').textContent, 'and in words');
   });
 });
 
@@ -99,16 +153,16 @@ test('a page that opens with its own large heading does not get its name twice; 
   });
 });
 
-test('a phone keeps its own frame: no strip, Engine in the page bar as "Models", its own list names', async () => {
+test('a phone keeps its own frame: no slim menu, Engine in the page bar as "Models", its own list names', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(CHATS) }, async (d) => {
     await mountShell(d, { mobile: true });
     assert.equal(d.q('[data-shell]').getAttribute('data-shell'), 'phone');
-    assert.equal(d.q('.mode-header'), null);
     assert.equal(d.q('header.top').lastElementChild.textContent, 'Models');
     await d.click(d.q('[data-phone-tab="more"]'));
     const sheet = await d.waitFor(() => d.q('[data-more-sheet]'), { what: 'More' });
     assert.deepEqual([...sheet.querySelectorAll('.side-label > :first-child')].map((n) => n.textContent.trim()), ['Projects', 'All']);
-    assert.equal(sheet.querySelector('.side-archive, [data-rail-settings]'), null);
+    assert.equal(sheet.querySelector('.side-archive'), null);
+    assert.equal(d.q('[data-slim-menu], #v2-second-menu'), null);
   });
 });
 
@@ -119,5 +173,6 @@ test('every desktop-only rule is scoped to the desktop frame, so a phone cannot 
   assert.match(tokens, /--prose-max: 720px/);
   assert.match(tokens, /--rail-w: 260px/);
   assert.match(read('prototype.css'), /\[data-shell="desktop"\] \.dock \{ padding-bottom: var\(--sp-6\) \}/, '24px above the bottom edge');
+  assert.match(tokens, /--slim-w: 66px/);
   assert.match(tokens, /:root\[data-density="compact"\] \[data-shell="desktop"\] \.side \{ --row-h: 28px/, 'compact rows stay compact');
 });
