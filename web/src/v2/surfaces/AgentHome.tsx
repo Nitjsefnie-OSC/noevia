@@ -1,7 +1,9 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, Workflow, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
-import { AgentApprovalArgs, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { showDirectionControls } from '../../shared/visible-controls';
+import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -130,48 +132,25 @@ function ApprovalHomeRow({
 
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <li data-agent-row="" className="needs-row needs-row-approval">
-      <Lead tone="needs" />
-      <div data-agent-row-main="" className="grow">
-        <h3 data-agent-row-title="" className="t">{item.title}</h3>
-        <p data-agent-row-meta="" className="m">
-          {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
-            agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
-            action: <code>{item.action || item.title}</code>,
-          })}
-          {parsed.reason ? ` · ${parsed.reason}` : ''}
-        </p>
-        <AgentApprovalArgs args={parsed.args} />
-        {item.diff && <div className="mt-2">{renderDiff(item.diff)}</div>}
-        {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
-      </div>
-      <div data-agent-actions="" className="acts">
-        {state === 'open' ? (
-          <>
-            <button
-              type="button"
-              data-agent-action="deny" className="btn sm ghost"
-              disabled={busy}
-              onClick={() => void submit('reject')}
-            >
-              {t('agents.deny')}
-            </button>
-            <button
-              type="button"
-              data-agent-action="approve" className="btn sm ink"
-              disabled={busy}
-              onClick={() => void submit('approve')}
-            >
-              {t('agents.approve')}
-            </button>
-          </>
-        ) : (
-          <span data-agent-row-end="" className="end">
-            {state === 'approved' ? t('agents.approved') : state === 'rejected' ? t('agents.rejected') : t('agents.expired')}
-          </span>
-        )}
-      </div>
-    </li>
+    <ApprovalCard as="li" data-agent-row="" data-agent-approval={item.id} open={state === 'open'}
+      title={<h3 data-agent-row-title="">{showDirectionControls(item.title)}</h3>}
+      actions={state === 'open' ? (
+        <>
+          <ApproveButton data-agent-action="approve" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</ApproveButton>
+          <DenyButton data-agent-action="deny" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</DenyButton>
+        </>
+      ) : <ApprovalOutcome state={state} />}>
+      <p data-agent-row-meta="" className="break-words text-fg-muted">
+        {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
+          agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
+          action: <code>{showDirectionControls(item.action || item.title)}</code>,
+        })}
+        {parsed.reason ? ` · ${showDirectionControls(parsed.reason)}` : ''}
+      </p>
+      <AgentApprovalArgs args={parsed.args} />
+      {item.diff && renderDiff(item.diff)}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+    </ApprovalCard>
   );
 }
 
