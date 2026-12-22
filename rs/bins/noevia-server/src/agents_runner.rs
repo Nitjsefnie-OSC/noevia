@@ -2523,9 +2523,7 @@ impl Service {
                 },
                 "chat_template_kwargs": {"enable_thinking": false},
             });
-            let answer = engine
-                .complete_for_person(body, timeout)
-                .await?;
+            let answer = engine.complete_for_person(body, timeout).await?;
             answer
                 .pointer("/choices/0/message/content")
                 .and_then(Value::as_str)
