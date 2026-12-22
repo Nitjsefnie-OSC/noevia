@@ -3,9 +3,14 @@
 // 1280x800 and 390x844 (touch), light and dark, on the stub with QA_GENUI=1 (the `generativeUi` switch on; qa/v2-stub-server.cjs).
 //   - "/ui six": every v1 node in one card (choices, table, chart, key-value, progress, confirm), the chart's Show as table, nothing
 //     sideways, every control 44 px on a phone.
-//   - "/ui form": filled and submitted; the next user turn holds its "Label: value" lines and the card locks as answered; after a reload
-//     the card is still answered (W3).
-//   - "/ui choices": answered with the keyboard only on desktop (Shift+Tab from the composer, Enter), by tap on a phone.
+//   - One frame per card: nothing inside a card paints a box of its own; choice rows are 48 px or more with thin rules and no outline.
+//   - "/ui form": filled and submitted; the next user turn holds its "Label: value" lines and the card folds to one line; after a reload
+//     it is still folded, and opens again on tap with every answer in place (W3).
+//   - "/ui choices": answered with the keyboard only on desktop (Shift+Tab from the composer, Enter), by tap on a phone; the folded line has
+//     no box, holds focus, and opens the card with the pick marked. Another card, never answered, folds to "Not answered".
+//   - "/ui multi": ticks and one Send in the accent colour.
+//   - "/ui questions": two questions, the recommended option first in each, "Something else…" opened in place, one accent Send that waits for
+//     both; folded, reloaded and opened again. "/ui other": one question, answered in the person's own words.
 //   - "/ui confirm-tool": the card next to a write's approval card in one reply; the approval is answered on its own, then the card;
 //     the card's answer makes no /api/tool-approvals request.
 //   - "/ui confirm" with the next answer refused (POST /api/qa-genui {refuseNext:'used'}): the card locks as "Not answered".
@@ -57,7 +62,16 @@ async function signIn(p, username) {
   if (await later.count()) { await later.click(); await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 }); }
 }
 
+/** The app follows its own saved theme, not the browser's: without this every "light" picture was a dark one. */
+async function setTheme(p, theme) {
+  await p.evaluate((v) => localStorage.setItem('noevia.v2.theme', JSON.stringify(v)), theme);
+  await p.reload();
+  await p.locator('textarea[aria-label="Message"]:visible').waitFor({ state: 'visible', timeout: 15000 });
+  check(await p.evaluate(() => document.documentElement.dataset.theme) === theme, `${theme}: the app shows its ${theme} theme`);
+}
+
 const CARD = '[data-genui^="ui_"]';
+const FOLD = `${CARD} [data-genui-fold]`;
 const STATUS = `${CARD} [data-genui-status]`;
 
 /** A new chat, in Chat mode. */
@@ -84,9 +98,36 @@ async function send(p, tap, text, until, { open = false } = {}) {
 
 /** Controls in the card shorter than 44 px (a checkbox counts by its label). */
 const smallTargets = (card) => card.evaluate((root) => [...root.querySelectorAll('button, select, input, textarea')].filter((e) => !e.disabled).map((e) => {
-  const box = (e.type === 'checkbox' ? e.closest('label') || e : e).getBoundingClientRect();
+  const box = (e.type === 'checkbox' || e.type === 'radio' ? e.closest('label') || e : e).getBoundingClientRect();
   return { name: (e.textContent || e.getAttribute('aria-label') || e.id || e.type).trim().slice(0, 30), h: Math.round(box.height) };
 }).filter((x) => x.h < 44));
+/** What paints a box inside the card's one frame: any element with a background, a shadow or a full outline that is not part of a control. The first
+ *  one found is the frame itself (document order), and there must be one. */
+const innerBoxes = (card) => card.evaluate((root) => {
+  const shown = (c) => c && c !== 'transparent' && !/rgba?\([^)]*,\s*0\)$|\/ 0\)$/.test(c);
+  const all = [root, ...root.querySelectorAll('*')].filter((e) => e instanceof HTMLElement && e.offsetWidth > 40 && e.offsetHeight > 24 && !e.closest('button, label, select, input, textarea')); // a row under the mouse is lit: a control, not a box
+  const boxes = all.filter((e) => { const s = getComputedStyle(e); return shown(s.backgroundColor) || s.boxShadow.replace(/rgba\(0, 0, 0, 0\) 0px 0px 0px 0px,? ?/g, '') !== 'none' && s.boxShadow.replace(/rgba\(0, 0, 0, 0\) 0px 0px 0px 0px,? ?/g, '') !== '' || ['Top', 'Right', 'Bottom', 'Left'].every((k) => parseFloat(s[`border${k}Width`]) > 0); });
+  return (boxes.length ? boxes.slice(1) : [root]).map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`);
+});
+/** The choice rows: height, whether anything outlines the row, and the rule above every row but the first. */
+const choiceRows = (card) => card.evaluate((root) => [...root.querySelectorAll('fieldset button[aria-pressed], fieldset label')].map((e) => {
+  const inner = e.lastElementChild; const s = getComputedStyle(e);
+  return { h: Math.round(e.getBoundingClientRect().height), outline: /(?:^|,)[^,]*\b(?:[1-9]\d*)px(?!.*rgba\(0, 0, 0, 0\))/.test(s.boxShadow === 'none' ? '' : s.boxShadow.replace(/rgba\(0, 0, 0, 0\) 0px 0px 0px 0px,? ?/g, '')), rule: parseFloat(getComputedStyle(inner).borderTopWidth) };
+}));
+/** The folded line, opened: checks it was one quiet line with no box, then that a tap brings the locked card back. */
+async function checkFold(p, tap, tag, name, text) {
+  const line = p.locator(FOLD).last();
+  await line.waitFor({ timeout: 10000 });
+  const look = await line.evaluate((e) => { const s = getComputedStyle(e); const r = e.getBoundingClientRect(); return { h: Math.round(r.height), bg: s.backgroundColor, border: parseFloat(s.borderTopWidth), cut: e.scrollWidth > e.clientWidth + 1, open: e.getAttribute('aria-expanded'), rest: e.parentElement.children.length }; });
+  check(/, 0\)$|transparent/.test(look.bg) && look.border === 0 && look.h >= 44 && look.h <= 52 && !look.cut && look.open === 'false' && look.rest === 1, `${tag}: the ${name} card is one quiet line with no box (${JSON.stringify(look)})`);
+  check((await line.innerText()).trim() === text, `${tag}: it reads "${text}" (${JSON.stringify((await line.innerText()).trim())})`);
+}
+async function openFold(p, tap) {
+  const line = p.locator(FOLD).last();
+  await tap(line);
+  await p.locator(`${FOLD}[aria-expanded="true"]`).last().waitFor({ timeout: 5000 });
+  await line.evaluate((e) => Promise.all(e.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => undefined)))); // the arrow has turned
+}
 const noSideways = (p) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 
 async function runOn(p, opts) {
@@ -98,6 +139,7 @@ async function runOn(p, opts) {
   p.on('pageerror', (e) => fail(`${tag}: page error: ${e.message}`));
   await p.goto(`${BASE}/ui-v2.html`);
   await signIn(p, 'qa-v2');
+  await setTheme(p, opts.colorScheme);
 
   // Every v1 node.
   await newChat(p);
@@ -119,6 +161,8 @@ async function runOn(p, opts) {
   }
   await shot(p, `genui-six-top-${tag}`, six.locator('fieldset').first());
   await shot(p, `genui-six-chart-${tag}`, six.locator('svg[role="img"]'));
+  { const boxes = await innerBoxes(six); check(boxes.length === 0, `${tag}: one frame, no box inside the card (${JSON.stringify(boxes)})`); }
+  { const rows = await choiceRows(six); check(rows.length === 3 && rows.every((x) => x.h >= 48 && !x.outline) && rows.every((x, i) => (i === 0 ? x.rule === 0 : x.rule === 1)), `${tag}: choice rows of 48 px or more, thin rules between, no outline (${JSON.stringify(rows)})`); }
   await tap(six.getByRole('button', { name: 'Show as table' }));
   await six.getByRole('button', { name: 'Hide table' }).waitFor({ timeout: 5000 });
   check(await six.locator('figure table tbody tr').count() === 5, `${tag}: Show as table lists the 5 chart points`);
@@ -139,17 +183,21 @@ async function runOn(p, opts) {
   await tap(form.getByLabel('Keep KV in f16'));
   await tap(form.getByRole('button', { name: 'Start run' }));
   await p.locator('[data-role="user"]', { hasText: 'Run name: Night run' }).waitFor({ timeout: 10000 });
-  await p.locator(STATUS, { hasText: 'Answered:' }).last().waitFor({ timeout: 10000 });
-  check(await form.locator('input:enabled, select:enabled').count() === 0, `${tag}: the answered form is locked`);
-  check(await p.evaluate(() => document.activeElement?.hasAttribute('data-genui-status')), `${tag}: focus moved to the card's status line`);
+  await p.locator(STATUS, { hasText: 'You answered Night run' }).last().waitFor({ timeout: 10000 });
+  await checkFold(p, tap, tag, 'answered form', 'You answered Night run · 32 · Synthetic-Flash · Keep KV in f16');
+  check(await p.evaluate(() => document.activeElement?.hasAttribute('data-genui-fold')), `${tag}: focus moved to the folded line`);
   await p.locator('[data-role="assistant"]', { hasText: 'Thanks, I have your answer (submit).' }).waitFor({ timeout: 15000 });
   await shot(p, `genui-form-answered-${tag}`, form);
   await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash), null, { timeout: 10000 });
   await savedTranscript(p, 'Thanks, I have your answer (submit).'); // the transcript save after the reply
   await p.reload();
-  await p.locator(STATUS, { hasText: 'Answered:' }).last().waitFor({ timeout: 15000 });
-  check(await p.locator(CARD).last().locator('input:enabled, select:enabled').count() === 0, `${tag}: after a reload the form is still answered and locked`);
+  await p.locator(STATUS, { hasText: 'You answered Night run' }).last().waitFor({ timeout: 15000 });
+  check(await p.evaluate(() => !document.activeElement?.hasAttribute('data-genui-fold')), `${tag}: a reload does not move focus to the card`);
   await shot(p, `genui-form-reloaded-${tag}`, p.locator(CARD).last());
+  await openFold(p, tap);
+  const back = p.locator(CARD).last();
+  check(await back.locator('input:disabled').count() === 3 && await back.locator('input:enabled, select:enabled').count() === 0 && await back.getByLabel('Run name').inputValue() === 'Night run', `${tag}: after a reload it opens on tap, locked, with what was sent`);
+  await shot(p, `genui-form-opened-${tag}`, back);
 
   // Choices: keyboard only on desktop, a tap on a phone.
   await newChat(p);
@@ -167,25 +215,119 @@ async function runOn(p, opts) {
   } else {
     await tap(choices.getByRole('button', { name: /Spill to RAM/ }));
   }
-  await p.locator('[data-role="user"]', { hasText: 'Picked: Spill to RAM' }).waitFor({ timeout: 10000 });
-  await p.locator(STATUS, { hasText: 'Answered: Spill to RAM' }).waitFor({ timeout: 10000 });
-  check(await choices.locator('button:enabled').count() === 0, `${tag}: the answered choices are locked`);
+  await p.locator('[data-role="user"] .msg-u', { hasText: /^\s*Spill to RAM\s*$/ }).waitFor({ timeout: 10000 });
+  await p.locator(STATUS, { hasText: 'You picked Spill to RAM' }).waitFor({ timeout: 10000 });
+  await checkFold(p, tap, tag, 'answered choices', 'You picked Spill to RAM');
+  await p.locator('[data-role="assistant"]', { hasText: 'Thanks, I have your answer (choice).' }).waitFor({ timeout: 15000 });
   await shot(p, `genui-choices-answered-${tag}`, choices);
+  if (phone) await openFold(p, tap); else { await choices.locator('[data-genui-fold]').focus(); await p.keyboard.press('Enter'); }
+  await choices.locator('[data-genui-fold][aria-expanded="true"]').waitFor({ timeout: 5000 });
+  check(await choices.locator('fieldset button:enabled').count() === 0 && await choices.locator('fieldset button').count() === 3, `${tag}: the opened card is locked`);
+  check((await choices.locator('fieldset button[aria-pressed="true"]').allInnerTexts()).join('|').startsWith('Spill to RAM'), `${tag}: the pick is marked, and only it`);
+  await shot(p, `genui-choices-opened-${tag}`, choices);
+
+  // Several answers, one Send in the accent colour.
+  await newChat(p);
+  await send(p, tap, '/ui multi', CARD);
+  const multi = p.locator(CARD).last();
+  const run = multi.getByRole('button', { name: 'Run these' });
+  check(await run.isDisabled(), `${tag}: nothing to send before a tick`);
+  await tap(multi.locator('label', { hasText: 'Speed' }));
+  await tap(multi.locator('label', { hasText: 'Accuracy' }));
+  const accent = await run.evaluate((e) => { const probe = document.createElement('i'); probe.style.color = 'var(--accent)'; document.body.append(probe); const want = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(e).backgroundColor === want; });
+  check(accent, `${tag}: the shared Send is in the accent colour`);
+  await shot(p, `genui-multi-${tag}`, multi);
+  // High contrast drops the fill behind the tick: the tick must still show.
+  await p.emulateMedia({ forcedColors: 'active' });
+  const ticks = await multi.evaluate((root) => {
+    const probe = document.createElement('i'); probe.style.cssText = 'background:Canvas;color:CanvasText'; document.body.append(probe);
+    const canvas = getComputedStyle(probe).backgroundColor; const ink = getComputedStyle(probe).color; probe.remove();
+    return [...root.querySelectorAll('input:checked + svg')].map((v) => { const c = getComputedStyle(v); return c.color === ink && c.color !== canvas && c.opacity === '1'; });
+  });
+  check(ticks.length === 2 && ticks.every(Boolean), `${tag}: a ticked box shows its tick in high contrast (${JSON.stringify(ticks)})`);
+  await shot(p, `genui-multi-forced-${tag}`, multi);
+  await p.emulateMedia({ forcedColors: 'none' });
+  await tap(run);
+  await p.locator(STATUS, { hasText: 'You picked Speed · Accuracy' }).waitFor({ timeout: 10000 });
+
+  // Two questions, one Send.
+  await newChat(p);
+  await send(p, tap, '/ui questions', CARD);
+  const ask = p.locator(CARD).last();
+  const rowsOf = async (i) => (await ask.locator('fieldset').nth(i).locator('label, button').allInnerTexts()).map((x) => x.replace(/\s+/g, ' ').trim());
+  check((await rowsOf(0)).join('|') === 'Print Recommended|Digital|Something else…', `${tag}: the recommended option is first, with one quiet word; own answer last (${JSON.stringify(await rowsOf(0))})`);
+  check(await ask.locator('input[type="radio"]').count() === 6 && await ask.locator('fieldset button').count() === 0, `${tag}: with several questions a pick only marks`);
+  const both = ask.getByRole('button', { name: 'Send' });
+  check(await both.count() === 1 && await both.isDisabled(), `${tag}: one Send, off until both are answered`);
+  await shot(p, `genui-questions-${tag}`, ask);
+  if (phone) await tap(ask.locator('label', { hasText: 'Print' }));
+  else { await ask.locator('input[type="radio"]').first().focus(); await p.keyboard.press('Space'); }
+  await tap(ask.locator('fieldset').nth(1).locator('label', { hasText: 'Something else…' }));
+  const mine = ask.getByLabel('Your own answer: How many copies?');
+  await mine.waitFor({ timeout: 5000 });
+  check(await mine.evaluate((e) => document.activeElement === e), `${tag}: the field opens in place with focus in it`);
+  check(await both.isDisabled(), `${tag}: a blank own answer cannot be sent`);
+  await mine.fill('75 copies');
+  if (phone) { const small = await smallTargets(ask); check(small.length === 0, `${tag}: every control is 44 px or more, a mark by its row (${JSON.stringify(small)})`); }
+  check((await choiceRows(ask)).every((x) => x.h >= 44), `${tag}: every row is 44 px or more`);
+  { const boxes = await innerBoxes(ask); check(boxes.length === 0, `${tag}: two questions, still one frame (${JSON.stringify(boxes)})`); }
+  check(await noSideways(p), `${tag}: nothing sideways with two questions`);
+  await shot(p, `genui-questions-filled-${tag}`, both);
+  await tap(both);
+  await p.locator(STATUS, { hasText: 'You picked Print · 75 copies' }).waitFor({ timeout: 10000 });
+  await checkFold(p, tap, tag, 'two-question', 'You picked Print · 75 copies');
+  await p.locator('[data-role="assistant"]', { hasText: 'Thanks, I have your answer (choices).' }).waitFor({ timeout: 15000 });
+  await shot(p, `genui-questions-answered-${tag}`, ask);
+  await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash), null, { timeout: 10000 });
+  await savedTranscript(p, 'Thanks, I have your answer (choices).');
+  await p.reload();
+  await p.locator(STATUS, { hasText: 'You picked Print · 75 copies' }).waitFor({ timeout: 15000 });
+  await openFold(p, tap);
+  check(await p.locator(CARD).last().locator('input:enabled').count() === 0 && (await p.locator(CARD).last().locator('[data-genui-other]').last().innerText()).endsWith('75 copies'), `${tag}: after a reload it opens locked with both answers`);
+  await shot(p, `genui-questions-opened-${tag}`, p.locator(CARD).last());
+
+  // One question, answered in the person's own words.
+  await newChat(p);
+  await send(p, tap, '/ui other', CARD);
+  const other = p.locator(CARD).last();
+  await shot(p, `genui-other-${tag}`, other);
+  await tap(other.getByRole('button', { name: 'Something else…' }));
+  const word = other.getByLabel('Your own answer: What goes on the cover?');
+  await word.waitFor({ timeout: 5000 });
+  await word.fill('A map of the coast');
+  await shot(p, `genui-other-open-${tag}`, other);
+  if (phone) await tap(other.getByRole('button', { name: 'Send' })); else await p.keyboard.press('Enter');
+  await p.locator(STATUS, { hasText: 'You picked A map of the coast' }).waitFor({ timeout: 10000 });
+
+  // Never answered: the person writes something else.
+  await newChat(p);
+  await send(p, tap, '/ui choices', CARD);
+  await shot(p, `genui-choices-${tag}`, p.locator(CARD).last());
+  await send(p, tap, 'Something else first', `${STATUS}:has-text("Not answered")`);
+  await checkFold(p, tap, tag, 'unanswered', 'Not answered');
+  await shot(p, `genui-choices-unanswered-${tag}`, p.locator(CARD).last());
 
   // The card next to a write's approval card.
   await newChat(p);
   await send(p, tap, '/ui confirm-tool', `${CARD} [data-testid="genui-confirm"]`, { open: true });
   const confirm = p.locator(CARD).last();
-  await p.getByRole('button', { name: 'Approve' }).last().waitFor({ timeout: 10000 });
+  await p.getByRole('button', { name: 'Approve', exact: true }).last().waitFor({ timeout: 10000 });
   check(await confirm.locator('.bg-brand').count() === 0 && !/Approve|Allow|Deny/.test(await confirm.innerText()), `${tag}: the card has no brand button and no approval words`);
+  { const boxes = await innerBoxes(confirm); check(boxes.length === 0, `${tag}: the question has no box inside its card (${JSON.stringify(boxes)})`); }
+  { const yesNo = await confirm.locator('[data-testid="genui-confirm"] button').evaluateAll((list) => list.map((e) => { const r = e.getBoundingClientRect(); return { top: Math.round(r.top), w: Math.round(r.width), bg: getComputedStyle(e).backgroundColor }; }));
+    const card = await confirm.locator('[data-testid="genui-confirm"]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
+    check(yesNo.length === 2 && yesNo[1].top > yesNo[0].top && yesNo.every((b) => b.w >= card && /, 0\)$|transparent/.test(b.bg)), `${tag}: yes and no are full-width rows, one under the other, never the approval's filled buttons (${JSON.stringify(yesNo)})`); }
+  { const amber = await confirm.evaluate((root) => { const probe = document.createElement('i'); probe.style.color = 'var(--warning)'; document.body.append(probe); const w = getComputedStyle(probe).color; probe.remove(); return [...root.querySelectorAll('*')].filter((e) => { const s = getComputedStyle(e); return s.color === w || s.backgroundColor === w; }).length; }); check(amber === 0 && await confirm.locator('svg').count() === 0, `${tag}: no amber and no icon on the question`); }
+  { const note = confirm.locator('[data-genui-note]'); check(/^Answer the approval first\. Answering doesn't give the assistant permission/.test((await note.innerText()).trim()) && await note.getAttribute('role') === 'status', `${tag}: while the approval waits, the question says why it is locked`); }
   check(await confirm.getByRole('button', { name: 'Go ahead' }).isDisabled(), `${tag}: the card waits while its reply is open`);
   await shot(p, `genui-confirm-with-approval-${tag}`, confirm);
-  await tap(p.getByRole('button', { name: 'Approve' }).last());
+  await tap(p.getByRole('button', { name: 'Approve', exact: true }).last());
   await confirm.locator('button:enabled', { hasText: 'Go ahead' }).waitFor({ timeout: 10000 });
+  check((await confirm.innerText()).includes("Answering doesn't give the assistant permission to do anything."), `${tag}: the one line that says answering gives no permission`);
   const approvalsBefore = approvalCalls.length;
   await tap(confirm.getByRole('button', { name: 'Go ahead' }));
-  await p.locator(STATUS, { hasText: 'Answered: Go ahead' }).waitFor({ timeout: 10000 });
-  await p.locator('[data-role="user"]', { hasText: 'Answered: yes' }).waitFor({ timeout: 10000 });
+  await p.locator(STATUS, { hasText: 'You answered Go ahead' }).waitFor({ timeout: 10000 });
+  await p.locator('[data-role="user"]', { hasText: 'Go ahead' }).waitFor({ timeout: 10000 });
   check(approvalCalls.length === approvalsBefore, `${tag}: answering the card made no /api/tool-approvals request`);
   await shot(p, `genui-confirm-answered-${tag}`, confirm);
 
@@ -195,10 +337,10 @@ async function runOn(p, opts) {
   await fetch(`${BASE}/api/qa-genui`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refuseNext: 'used' }) });
   await tap(p.locator(CARD).last().getByRole('button', { name: 'Not now' }));
   await p.locator(STATUS, { hasText: 'Not answered' }).waitFor({ timeout: 10000 });
-  check(await p.locator('[data-role="user"]', { hasText: 'Answered: no' }).count() === 0, `${tag}: a refused answer leaves no user turn`);
+  check(await p.locator('[data-role="user"]', { hasText: 'Not now' }).count() === 0, `${tag}: a refused answer leaves no user turn`);
   await shot(p, `genui-confirm-refused-${tag}`, p.locator(CARD).last());
   const got = await (await fetch(`${BASE}/api/qa-genui`)).json();
-  check(got.answers.length === 3 && got.answers.every((a) => a.uiAnswer && /^ui_/.test(a.uiAnswer.uiId)), `${tag}: the stub received 3 answers with uiAnswer (${got.answers.length})`);
+  check(got.answers.length === 6 && got.answers.every((a) => a.uiAnswer && /^ui_/.test(a.uiAnswer.uiId)), `${tag}: the stub received 6 answers with uiAnswer (${got.answers.length})`);
 }
 
 async function runOff(p, opts) {
@@ -207,6 +349,7 @@ async function runOff(p, opts) {
   const tap = (loc) => (phone ? loc.tap() : loc.click());
   await p.goto(`${BASE}/ui-v2.html`);
   await signIn(p, 'qa-v2');
+  await setTheme(p, opts.colorScheme);
   await newChat(p);
   await send(p, tap, '/ui choices', '[data-genui="fallback"]');
   const fb = p.locator('[data-genui="fallback"]').last();

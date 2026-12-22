@@ -9,6 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { openSettingsNav } = require('./settings-nav-helper.cjs');
 const todo = require('../../scripts/v2-i18n-todo.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -344,11 +345,11 @@ test('the shell and the chat home are written in the account language, the langu
       // Settings opens in German on Accounts & AI; Appearance is Darstellung, and the language chooser is under Chat & Assistent.
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Einstellungsseiten"]'), 'Settings in German');
-      const appearanceBtn = d.q('[data-settings-page-btn="appearance"]');
+      const appearanceBtn = d.q('[data-settings-group-btn="appearance"]');
       assert.ok(appearanceBtn && appearanceBtn.textContent.includes('Darstellung'), 'Appearance is Darstellung');
-      await d.click(appearanceBtn);
+      await openSettingsNav(d, 'appearance');
       await until(d, () => d.byText('button', 'Hell'), 'the Light button');
-      await d.click(d.q('[data-settings-page-btn="general"]'));
+      await openSettingsNav(d, 'general');
       await until(d, () => d.q('select[aria-label="Sprache der Oberfläche"]'), 'the language chooser');
       const select = d.q('select[aria-label="Sprache der Oberfläche"]');
       assert.ok(select, 'the language chooser');
@@ -392,7 +393,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await d.settle(300);
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Settings pages"]'), 'Settings');
-      await d.click(d.q('[data-settings-page-btn="general"]'));
+      await openSettingsNav(d, 'general');
       await until(d, () => d.q('select[aria-label="Interface language"]'), 'the language chooser');
       const select = d.q('select[aria-label="Interface language"]');
       await lang.reg.whenReady('fr-FR', 8000);
@@ -560,12 +561,12 @@ const CONVERTED = [
   { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
   // The Unfinished-features switch is an administrator's developer tool (sample data), not translated: its two sentences stay English.
   { file: 'shell/LayoutEditor.tsx' },
-  { file: 'shell/ModsPane.tsx' }, { file: 'shell/ModsPreview.tsx' },
+  { file: 'shell/ModsPane.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
-  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
+  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/NovieDiarySwitch.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/DiaryTaintStatus.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
   { file: 'shell/BackupsPane.tsx' }, { file: 'shell/WebAddressPane.tsx' }, { file: 'shell/StorageSection.tsx' }, { file: 'shell/ProvidersSection.tsx' }, { file: 'shell/ProvidersModelsPane.tsx' },
-  { file: 'shell/AddProviderWizard.tsx' }, { file: 'shell/ChatGptSection.tsx' },
+  { file: 'shell/settings-values.ts' }, { file: 'shell/AddProviderWizard.tsx' }, { file: 'shell/ChatGptSection.tsx' },
   { file: 'shell/ConnectorsSection.tsx', allow: ['Google Drive'] },
   { file: 'lib/connections-model.ts' }, { file: 'lib/devices-model.ts' }, { file: 'data/account-data.ts' }, { file: 'components/RouteBadge.tsx' }, { file: 'components/RouteFallbackNote.tsx' }, { file: 'lib/route-fallback-note.ts' },{ file: 'shell/ErrorBoundary.tsx' }, { file: 'data/backup-api.ts' }, { file: 'data/use-source-sync.ts' }, { file: 'data/connections-api.ts' },
   { file: 'shell/SetupWizard.tsx' }, { file: 'shell/SetupSteps.tsx' }, { file: 'shell/DeviceApprovalPage.tsx' }, { file: 'lib/setup-model.ts' }, { file: 'lib/device-model.ts' },

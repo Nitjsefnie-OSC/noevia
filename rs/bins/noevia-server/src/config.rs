@@ -44,6 +44,14 @@ pub const HERMES_DIARY_ALLOWED_IPS: &str = "NOEVIA_HERMES_DIARY_ALLOWED_IPS";
 pub const HERMES_DIARY_BIND: &str = "NOEVIA_HERMES_DIARY_BIND";
 /// Explicit opt-in (`^1$`) to allow loopback/Docker-bridge CIDRs or loopback bind.
 pub const HERMES_DIARY_ALLOW_LOOPBACK: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK";
+/// Enables persistent owner grants when set to exact 1 (default OFF).
+pub const DIARY_PERSISTENT_GRANT: &str = "NOEVIA_DIARY_PERSISTENT_GRANT";
+/// Per-token Diary taint scope flag (default `account`; exact `token` opts in).
+pub const DIARY_TAINT_SCOPE: &str = "NOEVIA_DIARY_TAINT_SCOPE";
+/// Jobs without a caller while a token is tainted (default `proven`; `block` refuses them all).
+pub const DIARY_BACKGROUND_JOBS: &str = "NOEVIA_DIARY_BACKGROUND_JOBS";
+/// Optional Diary taint minimum clear cooldown in hours (`24..=168`, default `24`).
+pub const DIARY_TAINT_MIN_CLEAR_HOURS: &str = "NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
 pub const CLI_RUNNER_SOCKET: &str = "NOEVIA_CLI_RUNNER_SOCKET";
 /// The runner's capability key file (default: `cap.key` beside the socket).
@@ -205,6 +213,14 @@ pub struct Config {
     /// `NOEVIA_HERMES_DIARY_BRIDGE` (default off, held): owner-explicit local-only read-only
     /// Hermes Diary bridge (`hermes_diary_bridge.rs`, `docs/spec-hermes-diary-bridge.md`).
     pub hermes_diary_bridge: Option<crate::hermes_diary_bridge::BridgeConfig>,
+    /// `NOEVIA_DIARY_PERSISTENT_GRANT=1` permits owner-issued persistent grants.
+    pub diary_persistent_grant: bool,
+    /// `NOEVIA_DIARY_TAINT_SCOPE=token` enables per-token and session-lineage taint tracking.
+    pub diary_taint_scope: crate::hermes_diary_bridge::TaintScopeMode,
+    /// `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (default `24`, range `24..=168`).
+    pub diary_taint_min_clear_hours: u64,
+    /// `NOEVIA_DIARY_BACKGROUND_JOBS` (default `proven`, or `block`); per-token mode only.
+    pub diary_background_jobs: crate::hermes_diary_bridge::BackgroundJobsPolicy,
     /// Key-scrubbed default deployment provider row `(id, row)` from `INFERENCE_BASE_URL` /
     /// `DEFAULT_PROVIDER_ID`, carrying computed `external` for dispatch-time egress classification.
     pub default_provider_row: (String, js_json::JValue),
@@ -233,6 +249,9 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_HERMES_BODY_IDLE_MS` (default 30000, 10..=3600000): per-frame idle read timeout for
     /// non-WS, non-SSE streamed Hermes HTTP responses. Releases the HTTP slot on a stalled upstream.
     pub workspace_hermes_body_idle: std::time::Duration,
+    /// `NOEVIA_WORKSPACE_NOVIE_PLACE=1` + `NOEVIA_WORKSPACE_NOVIE_PLACE_DIR`: read-only static
+    /// workspace directory for `/app/novies-place/` (novies_place_routes.rs). Default off.
+    pub workspace_novies_place: Option<PathBuf>,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -1274,6 +1293,19 @@ impl Config {
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
         let hermes_diary_bridge = crate::hermes_diary_bridge::BridgeConfig::from_lookup(&get)?;
+        let diary_persistent_grant = match get(DIARY_PERSISTENT_GRANT).as_deref() {
+            None | Some("") | Some("0") => false,
+            Some("1") => true,
+            _ => return Err(format!("{DIARY_PERSISTENT_GRANT} must be 0 or 1")),
+        };
+        let diary_taint_scope =
+            crate::hermes_diary_bridge::parse_taint_scope_mode(get(DIARY_TAINT_SCOPE).as_deref())?;
+        let diary_taint_min_clear_hours = crate::hermes_diary_bridge::parse_min_clear_hours(
+            get(DIARY_TAINT_MIN_CLEAR_HOURS).as_deref(),
+        )?;
+        let diary_background_jobs = crate::hermes_diary_bridge::parse_background_jobs(
+            get(DIARY_BACKGROUND_JOBS).as_deref(),
+        )?;
         let default_dep = crate::provider_deployment::deployment_from(&get);
         let default_provider_row = (default_dep.id.clone(), default_dep.row_for_classification());
         let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
@@ -1363,6 +1395,10 @@ impl Config {
                 }
             },
         };
+        let workspace_novies_place = crate::novies_place_routes::parse_config(
+            get(crate::novies_place_routes::ENABLE_ENV).as_deref(),
+            get(crate::novies_place_routes::DIR_ENV).as_deref(),
+        )?;
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1422,6 +1458,10 @@ impl Config {
             native_workflows,
             cli_turns,
             hermes_diary_bridge,
+            diary_persistent_grant,
+            diary_taint_scope,
+            diary_taint_min_clear_hours,
+            diary_background_jobs,
             default_provider_row,
             cli_runner,
             workspace_n8n,
@@ -1431,6 +1471,7 @@ impl Config {
             workspace_hermes_token,
             workspace_ws_recheck,
             workspace_hermes_body_idle,
+            workspace_novies_place,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,

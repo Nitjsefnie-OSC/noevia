@@ -1,0 +1,32 @@
+{
+  "description": "Two recommended options in one part.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A",
+          "recommended": true
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        },
+        {
+          "id": "c",
+          "label": "Option C",
+          "recommended": true
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_recommended",
+    "path": "spec.root.options[2].recommended"
+  }
+}

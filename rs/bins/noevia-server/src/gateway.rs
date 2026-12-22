@@ -606,10 +606,17 @@ pub async fn serve(
     body: bytes::Bytes,
 ) -> Response<Body> {
     let path = path.trim_end_matches('/').to_owned();
-    // R3-1: Tenant-wide Diary taint check (shared `diary_egress_tainted(user_id)` across EVERY
-    // credential of `info.user_id`, zero reliance on voluntary client headers).
+    // Option B per-token Diary taint check (in `account` mode, widens to whole-account).
     crate::egress::set_current_tenant(&info.user_id);
-    let diary_tainted = crate::hermes_diary_bridge::diary_egress_tainted(app, &info.user_id).await;
+    crate::egress::set_current_credential_scope(crate::egress::CredentialScope::ServiceToken {
+        token_id: info.token_id.clone(),
+    });
+    let diary_tainted = crate::hermes_diary_bridge::diary_egress_tainted_for_token(
+        app,
+        &info.user_id,
+        &info.token_id,
+    )
+    .await;
     let default_upstream_local =
         crate::hermes_diary_bridge::verify_app_default_upstream_local(app).is_ok();
     match (method, path.as_str()) {

@@ -1,0 +1,88 @@
+{
+  "results": [
+    {
+      "file": "1280x800-dark-clean.png",
+      "actualState": "clean",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-dark-cooldown.png",
+      "actualState": "per-token-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-dark-ready.png",
+      "actualState": "per-token-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-dark-confirm-dialog.png",
+      "actualState": "confirm-dialog",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-dark-account.png",
+      "actualState": "account-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-dark-corrupt.png",
+      "actualState": "corrupt",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-dark-revoked.png",
+      "actualState": "per-token-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-light-cooldown.png",
+      "actualState": "per-token-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "1280x800-light-account.png",
+      "actualState": "account-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "360x800-dark-cooldown.png",
+      "actualState": "per-token-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "360x800-dark-ready.png",
+      "actualState": "per-token-locked",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    },
+    {
+      "file": "360x800-dark-corrupt.png",
+      "actualState": "corrupt",
+      "overflow": false,
+      "external": [],
+      "pageErrors": []
+    }
+  ]
+}

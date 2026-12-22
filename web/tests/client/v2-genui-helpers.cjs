@@ -34,6 +34,8 @@ const SPECS = {
   bad: { v: 1, nodes: [{ type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true }] },
 };
 const FALLBACK = { choices: 'Which layout first?\n1. f16 on card 2\n2. Spill to RAM\n3. Compaction', confirm: 'Shall I restart the worker? (yes/no)\nContainer: qa-worker', form: 'Run settings\n- Run name', table: 'Card    VRAM\nB50 #1  16 GB', chart: 'Q8: 31 tok/s\nQ4: 52 tok/s', keyvalue: 'Name: qa-worker', progress: '[done] Build', multi: '1. Speed\n2. Memory\n3. Accuracy', bad: 'Plain **text** for a refused card' };
+/** The shared answer fixtures (tests/fixtures/genui/spec-v1/answers): a card and an answer to it, as the server takes or refuses it. */
+const answerFixture = (name) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '../fixtures/genui/spec-v1/answers', `${name}.json`), 'utf8'));
 /** The `ui` event for a card of `kind` (uiId `ui_<kind>`). */
 const uiEvent = (kind, extra = {}) => ({ type: 'ui', uiId: `ui_${kind}`, v: 1, spec: SPECS[kind], fallback: FALLBACK[kind], index: 0, ...extra });
 /** The saved form of the same card. */
@@ -82,10 +84,25 @@ const approvalPosts = (d) => d.requests.filter((r) => r.method === 'POST' && r.u
 const card = (d, kind) => d.qa(`[data-genui="ui_${kind}"]`)[0];
 const statusOf = (d, kind) => (d.qa(`[data-genui="ui_${kind}"] [data-genui-status]`)[0] || {}).textContent || '';
 const errorOf = (d, kind) => (d.qa(`[data-genui="ui_${kind}"] [data-genui-error]`)[0] || {}).textContent || '';
-const buttonsOf = (d, kind) => d.qa(`[data-genui="ui_${kind}"] button`);
+/** The card's own controls: never the folded line, which only opens and closes the card. */
+const buttonsOf = (d, kind) => d.qa(`[data-genui="ui_${kind}"] button:not([data-genui-fold])`);
+/** The one line an answered (or no longer answerable) card folds to. */
+const foldOf = (d, kind) => d.qa(`[data-genui="ui_${kind}"] [data-genui-fold]`)[0];
+/** Opens a folded card, after checking that it was folded: no part of the card is drawn. */
+async function unfold(d, kind) {
+  const f = foldOf(d, kind);
+  assert.ok(f, `the ${kind} card has a folded line`);
+  assert.equal(f.getAttribute('aria-expanded'), 'false', 'folded');
+  assert.equal(d.qa(`[data-genui="ui_${kind}"] :is(fieldset, form, section, input)`).length, 0, 'folded: nothing of the card is drawn');
+  await d.click(f);
+  assert.equal(foldOf(d, kind).getAttribute('aria-expanded'), 'true');
+  assert.ok(d.w.document.getElementById(foldOf(d, kind).getAttribute('aria-controls')), 'the line names what it opens');
+}
+/** Every control of the opened card is off, and there is at least one. */
+const lockedOpen = (d, kind) => { const all = d.qa(`[data-genui="ui_${kind}"] :is(button:not([data-genui-fold]), input, select, textarea)`); return all.length > 0 && all.every((b) => b.disabled); };
 /** A card button by its label (an option's description, drawn under its label, is not part of the match). */
 const buttonText = (d, kind, text) => buttonsOf(d, kind).find((b) => b.textContent.trim() === text || (b.querySelector('[dir="auto"]') || {}).textContent === text);
 /** The last history save the page made, as entries. */
 const lastSave = (d) => { const s = d.requests.filter((r) => r.method === 'POST' && r.url === '/api/chats/c1/history'); return s.length ? s[s.length - 1].body.history || s[s.length - 1].body : []; };
 
-module.exports = { PROJECT, SPECS, FALLBACK, sse, liveStream, uiEvent, savedUi, world, mountChat, sendText, until, chatPosts, approvalPosts, card, statusOf, errorOf, buttonsOf, buttonText, lastSave, json };
+module.exports = { answerFixture, PROJECT, SPECS, FALLBACK, sse, liveStream, uiEvent, savedUi, world, mountChat, sendText, until, chatPosts, approvalPosts, card, statusOf, errorOf, buttonsOf, foldOf, unfold, lockedOpen, buttonText, lastSave, json };

@@ -511,7 +511,9 @@ pub fn spawn(
     }
     let interval = Duration::from_secs(app.config.provider_status_interval_secs.max(15));
     let app_for_ctx = Arc::clone(&app);
-    Some(crate::egress::spawn_for_app(&app_for_ctx, async move {
+    // Each check is a `GET <provider>/models` with no body: nothing of any account is in it.
+    let job = crate::egress::BackgroundJob::ProviderStatus;
+    let poll = async move {
         loop {
             if *stop_rx.borrow() {
                 break;
@@ -527,6 +529,9 @@ pub fn spawn(
             }
         }
         POLLER_ACTIVE.store(false, Ordering::SeqCst);
+    };
+    Some(crate::egress::spawn_in_context(async move {
+        crate::egress::scope_job(&app_for_ctx, job, poll).await
     }))
 }
 

@@ -3,6 +3,7 @@ import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { useIsMobile } from '../lib/use-mobile';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
 import { QueueStrip } from '../components/QueueStrip';
@@ -292,11 +293,14 @@ function ReplyCard({ m, last, live, chat }: { m: Message; last: boolean; live: b
   const fallback = ui.fallback || (m.content ? undefined : t(drawable && !chat.genUi ? 'chat.ui.unavailable' : 'chat.ui.failed'));
   if (drawable && chat.genUi) {
     return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
-      answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live}
+      answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live} held={openApproval(m)}
       onAnswer={(answer, line) => chat.answerUi(m.id, answer, line)} />;
   }
   return fallback ? <div data-genui="fallback" dir="auto" className="whitespace-pre-wrap break-words text-sm text-fg-muted">{fallback}</div> : null;
 }
+
+/** A write tool of this reply still waits for the person: the reply's card cannot be answered before it. */
+const openApproval = (m: Message) => !!m.toolCalls?.some((c) => c.status === 'pending');
 
 /** What the chat's polite announcer says when a card arrives: one line, never the card's content. */
 function cardAnnouncement(t: Translate, spec: unknown): string {
@@ -476,6 +480,20 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
   );
 }
 
+/** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
+ *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
+function homeBoxHeight(box: HTMLDivElement | null) {
+  if (!box || typeof ResizeObserver === 'undefined') return undefined;
+  const watch = new ResizeObserver(() => {
+    const height = box.getBoundingClientRect().height;
+    const draft = box.querySelector('textarea')?.getBoundingClientRect().height ?? 0;
+    box.parentElement?.style.setProperty('--home-box-h', `${Math.ceil(height)}px`);
+    box.parentElement?.style.setProperty('--home-box-rest', `${Math.ceil(height - draft)}px`);
+  });
+  watch.observe(box);
+  return () => watch.disconnect();
+}
+
 /**
  * The new-chat screen collapses while the message box has focus (#3565). A press on a button there blurred the box first, so the screen
  * jumped back before the tap ended and the click landed on empty space: Send did nothing the first time. A press on a button therefore
@@ -502,6 +520,7 @@ export function ChatSurface() {
 function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
+  const isMobile = useIsMobile();
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
@@ -615,7 +634,7 @@ function ChatScreen() {
       if (m.role !== 'assistant' || !m.ui || announced.current.ids.has(m.ui.uiId)) continue;
       announced.current.ids.add(m.ui.uiId);
       const line = m.uiLive ? cardAnnouncement(t, m.ui.spec) : '';
-      if (line) setAnnouncement(line);
+      if (line) setAnnouncement(line === t('chat.genui.announce.question') && openApproval(m) ? `${line}. ${t('chat.genui.heldFirst')}` : line);
     }
   }, [chatId, messages, chat.genUi, t]);
   // C28: a skill pinned to the next message. Reset when the chat or its project changes, after a send, and when the skill is no longer offered.
@@ -787,10 +806,12 @@ function ChatScreen() {
           <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
         </div>
       ) : empty ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
+        // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it on a phone
+        // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending; wider screens keep it under the greeting.
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked={isMobile ? '' : undefined} onMouseDown={keepMessageFocus}>
+          <div className="chat-home">
             <div className="chat-home-body">
-              <Greet className="greet max-md:group-has-[textarea:focus]/home:hidden">
+              <Greet className="greet">
                 <NoeviaMark className="logo" />
                 <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
               </Greet>
@@ -802,8 +823,10 @@ function ChatScreen() {
                     : t('chat.askAdminToAdd')}
                 </p>
               )}
-              {healthBanner}
-              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <div ref={homeBoxHeight} className="home-box">
+                {healthBanner && <div className={isMobile ? 'mb-2' : undefined}>{healthBanner}</div>}
+                <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              </div>
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
                 {STARTERS.map((g) => {
                   const Icon = SUGGESTION_ICON[g.icon];

@@ -15,13 +15,16 @@ fn items<'v>(o: &'v JValue, key: &str) -> &'v [JValue] {
 }
 
 fn numbered(options: &[JValue]) -> impl Iterator<Item = String> + '_ {
-    options
-        .iter()
-        .enumerate()
-        .map(|(i, o)| match text(o, "description") {
-            "" => format!("{}. {}", i + 1, text(o, "label")),
-            d => format!("{}. {} ({d})", i + 1, text(o, "label")),
-        })
+    options.iter().enumerate().map(|(i, o)| {
+        let mut line = format!("{}. {}", i + 1, text(o, "label"));
+        if !text(o, "description").is_empty() {
+            line.push_str(&format!(" ({})", text(o, "description")));
+        }
+        if o.get("recommended").as_bool() == Some(true) {
+            line.push_str(" (recommended)");
+        }
+        line
+    })
 }
 
 fn pairs(rows: &[JValue]) -> impl Iterator<Item = String> + '_ {
@@ -39,7 +42,16 @@ fn part(n: &JValue) -> String {
         lines.push(heading.to_owned());
     }
     match text(n, "type") {
-        "choices" => lines.extend(numbered(items(n, "options"))),
+        "choices" => {
+            let options = items(n, "options");
+            lines.extend(numbered(options));
+            if n.get("other").as_bool() == Some(true) {
+                lines.push(format!(
+                    "{}. Something else (in your own words)",
+                    options.len() + 1
+                ));
+            }
+        }
         "confirm" => {
             lines.push(format!("{} (yes/no)", text(n, "question")));
             lines.extend(pairs(items(n, "rows")));

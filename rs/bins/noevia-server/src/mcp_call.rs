@@ -928,7 +928,7 @@ impl Backend for AppBackend {
             arguments.clone(),
             target.map(str::to_string),
         );
-        match tokio::task::spawn_blocking(move || {
+        match crate::egress::spawn_blocking_in_context(move || {
             crate::inapp_writes::answer(
                 &app,
                 &uid,

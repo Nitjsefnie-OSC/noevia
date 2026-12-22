@@ -356,7 +356,7 @@ fn answer_ok(answer: &JValue, role: Option<&str>) -> bool {
         && valid_id(answer.get("nodeId")).is_some()
         && matches!(
             answer.get("event").as_str(),
-            Some("choice" | "submit" | "yes" | "no")
+            Some("choice" | "choices" | "submit" | "yes" | "no")
         )
         && match answer.get("value") {
             JValue::Undefined => true,
@@ -873,6 +873,16 @@ mod tests {
                 r#"[{{"role":"user","content":"b","uiAnswer":{ok}}},{{"role":"assistant","content":"r"}}]"#
             )
         );
+        // Several questions in one card: six parts, each with a pick and 200 characters of the person's own.
+        let own = "\u{1F600}".repeat(200);
+        let parts = (0..6)
+            .map(|i| format!(r#""q{i}":{{"selected":["a"],"other":"{own}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let several = format!(
+            r#"[{{"role":"user","content":"b","uiAnswer":{{"uiId":"ui_a","nodeId":"q0","event":"choices","value":{{{parts}}}}}}}]"#
+        );
+        assert_eq!(run(&several).0, several);
         for bad in [
             r#"{"uiId":"ui_a","nodeId":"n1","event":"sneaky"}"#,
             r#"{"uiId":"ui_a","nodeId":"n1","event":"yes","extra":1}"#,
