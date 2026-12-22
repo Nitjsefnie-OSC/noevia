@@ -277,7 +277,7 @@ impl Checker<'_> {
             Code::StringTooLong
         } else if w.hidden(s) {
             Code::HiddenCharacter
-        } else if p.too_many_marks(s, L::MARKS) {
+        } else if Patterns::too_many_marks(s, L::MARKS) {
             Code::TooManyMarks
         } else if !o.empty && !p.shows_something(s) {
             Code::EmptyString
