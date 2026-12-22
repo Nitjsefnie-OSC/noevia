@@ -40,6 +40,8 @@ while IFS='=' read -r k v || [ -n "$k" ]; do
   case $k in NOTES_GLOB | APP_DIR | DEST | DEST_MOUNT | KEEP_DAYS | MAX_AGE_H | NOTIFY) printf -v "$k" '%s' "$v" ;; '' | '#'*) ;; *) wrong=true ;; esac
 done <"$CONF"
 ! $wrong || stop 'unknown setting' # after the last line, so NOTIFY is known
+# A slash at the end would hide that a folder is really a link
+for k in NOTES_GLOB APP_DIR DEST DEST_MOUNT; do while [[ ${!k} == ?*/ ]]; do printf -v "$k" '%s' "${!k%/}"; done; done
 [[ $KEEP_DAYS =~ ^[1-9][0-9]?$ && $MAX_AGE_H =~ ^[1-9][0-9]{0,2}$ ]] || stop 'KEEP_DAYS or MAX_AGE_H is not a number'
 [[ $DEST == /*/* && $DEST != *..* && $DEST_MOUNT == /?* && $DEST == "$DEST_MOUNT"/* ]] || stop 'DEST must be a folder below DEST_MOUNT'
 mountpoint -q -- "$DEST_MOUNT" || stop 'the backup drive is not mounted'
@@ -76,8 +78,11 @@ room_for() { # FOLDER: twice its size and 1 GB to spare
 # plausible PART COUNT BYTES: much less than last time is more likely an accident than tidying up. A person has to look.
 plausible() {
   local had_n had_b
+  [ -e "$DEST/last-good-$1" ] || return 0 # the first copy
   read -r had_n had_b <"$DEST/last-good-$1"
-  [[ ${had_n:-} =~ ^[0-9]+$ && ${had_b:-} =~ ^[0-9]+$ ]] || return 0 # the first copy
+  [[ ${had_n:-} =~ ^[0-9]+$ && ${had_b:-} =~ ^[0-9]+$ ]] || { why='the record of the last good copy is damaged'; return 1; }
+  # For the databases it also lists each one with its size
+  [ "$1" != app ] || [ "$(tail -n +2 "$DEST/last-good-app" | grep -cE '^[0-9]+ \./.')" = "$had_n" ] || { why='the record of the last good copy is damaged'; return 1; }
   [ $(($2 * 2)) -ge "$had_n" ] || { why="only $2 files, last time $had_n"; return 1; }
   [ $(($3 * 2)) -ge "$had_b" ] || { why="only $(($3 / 1024)) KB, last time $((had_b / 1024)) KB"; return 1; }
 }
@@ -95,8 +100,9 @@ pack() {
     [ "$(tar -tzf "$new" | grep -vc '/$')" = "$(entries "$src")" ] || continue
     why='the copy could not be saved'
     sync -- "$new" && mv -fT -- "$new" "$goal" && [ -f "$goal" ] && sync -- "$DEST" || return 1
-    { printf '%s %s\n' "$3" "$4"; [ ! -f "$work/databases" ] || [ "$part" != app ] || cat -- "$work/databases"; } >"$DEST/.new-good" &&
-      mv -fT -- "$DEST/.new-good" "$DEST/last-good-$part" || return 1
+    # Without this record the next night could not tell a loss from a first copy, so it has to be on the drive before this counts as good
+    { printf '%s %s\n' "$3" "$4" && { [ "$part" != app ] || cat -- "$work/databases"; }; } >"$DEST/.new-good" && sync -- "$DEST/.new-good" &&
+      mv -fT -- "$DEST/.new-good" "$DEST/last-good-$part" && [ -s "$DEST/last-good-$part" ] && sync -- "$DEST" || return 1
     say "OK $part: $3 files, $(($(stat -c %s -- "$goal") / 1024)) KB"
     return 0
   done
@@ -121,7 +127,8 @@ notes() {
   local n b
   mapfile -t found < <(compgen -G "$NOTES_GLOB")
   [ "${#found[@]}" = 1 ] && [ -d "${found[0]}" ] && [ ! -L "${found[0]}" ] || { why="expected one notes folder, found ${#found[@]}"; return 1; }
-  n=$(entries "${found[0]}"); b=$(bytes "${found[0]}")
+  n=$(find "${found[0]}" ! -type d ! -size 0 -printf x | wc -c) # empty notes hold nothing, so they do not count
+  b=$(bytes "${found[0]}")
   [ "$n" -gt 0 ] && [ "$b" -gt 0 ] || { why='the notes are empty or cannot be read'; return 1; }
   plausible notes "$n" "$b" && pack notes "${found[0]}" "$n" "$b"
 }
@@ -133,11 +140,16 @@ app() {
   [ -z "$(find "$APP_DIR" ! -type d ! -type f -printf x)" ] || { why='the app folder holds a link or a special file'; return 1; }
   room_for "$APP_DIR" || { why='not enough room on the backup drive'; return 1; }
   # Every database of the last good copy must still be there. Other files come and go: entries wait in them only until they are saved.
-  why='a database is missing'
-  (cd -- "$APP_DIR" && find . -type f -name '*.db' -print | sort) >"$work/databases" && [ -s "$work/databases" ] || return 1
-  [ ! -f "$DEST/last-good-app" ] || [ -z "$(tail -n +2 "$DEST/last-good-app" | sort | comm -23 - "$work/databases")" ] || return 1
+  why='there is no database'
+  (cd -- "$APP_DIR" && find . -type f -name '*.db' -printf '%s %p\n' | sort -k2) >"$work/databases" && [ -s "$work/databases" ] || return 1
   n=$(wc -l <"$work/databases"); b=$(bytes "$APP_DIR" -name '*.db')
   plausible app "$n" "$b" || return 1
+  why='a database is missing or less than half as big'
+  [ ! -e "$DEST/last-good-app" ] || awk '
+    {size = $1; sub(/^[0-9]+ /, "")}
+    NR == FNR {now[$0] = size; next}
+    FNR > 1 && (!($0 in now) || now[$0] * 2 < size) {bad = 1}
+    END {exit bad}' "$work/databases" "$DEST/last-good-app" || return 1
   why='a database could not be copied, or its check failed'
   mkdir -- "$work/app" || return 1
   while IFS= read -r -d '' rel; do

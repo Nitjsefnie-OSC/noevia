@@ -77,6 +77,17 @@ fresh; for f in "$N"/2026/*.md; do : >"$f"; done; run; is "only empty notes on t
 fresh; head -c 90000 /dev/urandom >"$N/big.md"; run; rm -f "$N"/2026/*; run; is "most files gone, but the big one is there: refused" "$RC $(sent)" "1 1"
 fresh; for i in 1 2 3; do head -c 90000 /dev/urandom >"$N/big$i.md"; done; run; for i in 1 2 3; do echo x >"$N/big$i.md"; done; run; is "most of the text gone: refused" "$RC $(sent)" "1 1"
 fresh; run; rm -f "$A/index.db"; run; is "a database missing: refused, today's earlier copy kept" "$RC $(sent) $(tar -tzf "$D/app-$T.tar.gz" | grep -c index.db)" "1 1 1"; is "its name does not get out" "$(leak)" 0
+big() { sqlite3 "$1" "create table if not exists big(x); with recursive c(n) as (select 1 union all select n+1 from c where n<$2) insert into big select randomblob(1000) from c"; }
+fresh; big "$A/index.db" 900; big "$A/diary.db" 90; run; : >"$A/diary.db"; run; is "one database emptied, a much bigger one is still there: refused" "$RC $(sent) $(printf '%s' "$OUT" | grep -c 'half as big')" "1 1 1"
+fresh; big "$A/index.db" 900; big "$A/diary.db" 90; run; rm "$A/diary.db"; sqlite3 "$A/diary.db" 'create table big(x)'; run; is "one database made anew: refused" "$RC $(sent)" "1 1"; is "today's earlier copy still has it" "$(tar -xzOf "$D/app-$T.tar.gz" ./diary.db | wc -c)" "$(awk '/diary.db/ {print $1}' "$D/last-good-app")"
+fresh; big "$A/index.db" 90; run; big "$A/index.db" 400; run; is "a database that grows is normal" "$RC" 0
+fresh; run; for i in 1 2 3 4 5; do : >"$N/2026/$NAME $i.md"; done; head -c 9000 /dev/urandom >"$N/2026/$NAME 6.md"; run; is "most notes emptied while one grew: refused" "$RC $(sent)" "1 1"
+for how in ':' 'echo garbage' 'echo 3'; do fresh; run; eval "$how" >"$D/last-good-notes"; run; is "a damaged record ($how): refused, not taken for a first night" "$RC $(sent) $(printf '%s' "$OUT" | grep -c damaged)" "1 1 1"; done
+fresh; run; head -n 1 "$D/last-good-app" >"$B/x"; cat "$B/x" >"$D/last-good-app"; run; is "a record without its list of databases: refused" "$RC $(sent) $(printf '%s' "$OUT" | grep -c damaged)" "1 1 1"
+fresh; bin mv "case \"\$*\" in *new-good*) exit 1 ;; esac; exec $(real mv) \"\$@\""; run; is "the record cannot be put in place: not called good" "$RC $(sent) $(printf '%s' "$OUT" | grep -c OK)" "1 2 0"
+fresh; bin sync "case \"\$*\" in *new-good*) exit 1 ;; esac; exec $(real sync) \"\$@\""; run; is "the record does not reach the drive: not called good" "$RC $(sent) $(printf '%s' "$OUT" | grep -c OK)" "1 2 0"
+fresh; sed -i -E 's#^(DEST|APP_DIR|NOTES_GLOB)=.*#&//#' "$B/conf"; mkdir -p "$D"; : >"$D/notes-$(date -d '-9 days' +%F).tar.gz"; run; is "slashes at the end of the settings change nothing" "$RC $(ls "$D" | grep -c '^notes-')" "0 1"
+fresh; sed -i -E 's#^APP_DIR=.*#&/#' "$B/conf"; mv "$A" "$B/elsewhere"; ln -s "$B/elsewhere" "$A"; run; is "and do not hide a link" "$RC $(ls "$D" | grep -c ^app-)" "1 0"; rm -f "$A"
 fresh; rm -f "$A/index.db" "$A/sub/wal.db"; run; is "no database at all: refused, also the first time" "$RC $(ls "$D" | grep -c ^app-)" "1 0"
 fresh; for i in $(seq 30); do echo x >"$A/waiting-$i"; done; run; rm -f "$A"/waiting-*; run; is "waiting entries that were saved meanwhile are normal" "$RC $(sent)" "0 0"
 fresh; echo x >"$A/a-waiting"; bin cp "rm -f '$A/a-waiting'; exec $(real cp) \"\$@\""; run; is "one that goes while copying, too" "$RC $(ls "$D" | grep -c ^app-)" "0 1"
@@ -120,7 +131,10 @@ P
   m '&& tar -dzf "$new" -C "$src" >/dev/null ||' '||'; m "[ \"\$(tar -tzf \"\$new\" | grep -vc '/\$')\" = \"\$(entries \"\$src\")\" ] ||" 'true ||'; m '[[ $day > $cut ]] && continue' 'true'; m '&& ! -L $f ]]' ']]'
   m 'if "$part"; then prune "$part"; else' 'prune "$part"; if "$part"; then :; else'; m '[ "${#found[@]}" = 1 ] &&' ''; m "= ok ] || return 1" '= ok ] || true'; m '*.lock | *-wal' '*-wal'
   m 'mountpoint -q -- "$DEST_MOUNT" ||' 'true ||'; m 'flock -n 9 ||' 'true ||'; m '*) wrong=true ;;' '*) ;;'; m 'rm -rf -- "$DEST"/.work-* "$DEST"/.new-*' 'true'; m "trap 'rm -rf -- \"\$work\"; " "trap '"
-  m '-le $((MAX_AGE_H * 3600))' '-ge 0'; m '[ "$age" -ge -3600 ] &&' ''; m 'comm -23 - "$work/databases"' 'comm -23 - -'; m '&& [ -s "$work/databases" ] ||' '||'; m '|| [ ! -e "$f" ] || return 1' '|| return 1'
+  m '-le $((MAX_AGE_H * 3600))' '-ge 0'; m '[ "$age" -ge -3600 ] &&' ''; m '!($0 in now) ||' ''; m '|| now[$0] * 2 < size' ''; m '! -size 0 ' ''; m "{ why='the record of the last good copy is damaged'; return 1; }
+  # For" 'return 0
+  # For'; m '[ "$1" != app ] || [ "$(tail' 'true || [ "$(tail'; m '&& sync -- "$DEST/.new-good" &&' '&&'; m '"$DEST/last-good-$part" && [ -s "$DEST/last-good-$part" ] && sync -- "$DEST" || return 1' '"$DEST/last-good-$part"'; m 'while [[ ${!k} == ?*/ ]]' 'while false'
+  m '&& [ -s "$work/databases" ] ||' '||'; m '|| [ ! -e "$f" ] || return 1' '|| return 1'
   m '[ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] ||' '[ -d "$APP_DIR" ] ||'; m '[ ! -L "$DEST" ] && mkdir' 'mkdir'; m '&& chmod 700 -- "$DEST" ||' '||'; m '&& [ "$free" -gt $((kb * 2 + 1048576)) ]' ''; m 'mv -fT -- "$new"' 'mv -f -- "$new"'
   m "sqlite3 -batch -readonly -cmd '.timeout 30000' \"\$f\"" "sqlite3 -batch -cmd '.timeout 30000' \"\$f\""; m "timeout 300 sqlite3 -batch -readonly -cmd '.timeout 30000' \"\$f\" \".backup '\$out'\"" 'cp -- "$f" "$out"'
   m '&& rm -f -- "$out-wal" "$out-shm"' ''; m '! -type d ! -type f -printf' '-name nothing -printf'; m 'NOTIFY=${DIARY_COPY_NOTIFY:-' "NOTIFY='' x=\${DIARY_COPY_NOTIFY:-"; m '&& chmod --reference="$f" -- "$out"' ''
