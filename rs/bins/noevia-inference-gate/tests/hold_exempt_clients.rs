@@ -16,8 +16,10 @@ use support::*;
 
 const CODE: &str = "route-code";
 const OTHER: &str = "route-other";
+const SMALL: &str = "route-small";
 const USER_SECRET: &str = "synthetic-user-secret";
 const BEAT: &str = "novie-heartbeat";
+const ADMIN: &str = "synthetic-admin-secret-0123456789";
 
 type Logs = Arc<Mutex<Vec<serde_json::Value>>>;
 
@@ -28,7 +30,11 @@ async fn setup(exempt: &[&str]) -> (FakeRouter, GateHandle) {
 
 async fn setup_with(exempt: &[&str], no_load: bool) -> (FakeRouter, GateHandle, Logs) {
     let router = FakeRouter::start(
-        &[(CODE, St::Loaded, false), (OTHER, St::Unloaded, false)],
+        &[
+            (CODE, St::Loaded, false),
+            (OTHER, St::Unloaded, false),
+            (SMALL, St::Unloaded, true),
+        ],
         FakeConfig {
             props_total_slots: Some(json!(2)),
             ..FakeConfig::default()
@@ -41,6 +47,7 @@ async fn setup_with(exempt: &[&str], no_load: bool) -> (FakeRouter, GateHandle, 
     cfg.automated_no_load = no_load;
     cfg.admission.owner_hold_ms = 120_000;
     cfg.user_token = Some(USER_SECRET.to_owned());
+    cfg.admin_token = Some(ADMIN.to_owned());
     cfg.hold_exempt_clients = exempt.iter().map(|c| (*c).to_owned()).collect();
     let logs: Logs = Arc::default();
     let sink = Arc::clone(&logs);
@@ -260,4 +267,65 @@ async fn a_model_that_went_away_since_the_listing_is_not_loaded() {
     router.set_status(CODE, St::Unloaded);
     assert_eq!(background(&gate, BEAT, CODE).await.0, 200);
     assert_eq!(router.status(CODE), St::Loaded);
+}
+
+/// Every way a request can load a model: with an old listing, a named client loads nothing in the hold.
+#[tokio::test]
+async fn no_path_loads_a_model_in_the_hold() {
+    for path in [
+        "/v1/chat/completions",
+        "/v1/completions",
+        "/v1/embeddings",
+        "/tokenize",
+        "/models/load",
+    ] {
+        let (router, gate, _) = setup_with(&[BEAT], false).await;
+        assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+        router.configure(|c| c.listing_ms = 3_000);
+        router.set_status(CODE, St::Unloaded);
+        let request = client()
+            .post(gate.url(path))
+            .header("content-type", "application/json")
+            .header("x-noevia-client", BEAT)
+            .header("x-noevia-max-wait-ms", "300")
+            .body(json!({"model": CODE, "content": "a", "input": "a", "prompt": "a", "messages": []}).to_string());
+        assert_ne!(request.send().await.unwrap().status(), 200, "{path}");
+        assert_eq!(router.status(CODE), St::Unloaded, "{path}");
+        let loads = |e: &Event| matches!(e, Event::Autoload(_) | Event::Load(_));
+        assert!(!router.events().iter().any(loads), "{path}");
+    }
+}
+
+/// The hold takes nothing from those it does not hold: a person, the holder of the maintenance hold and a
+/// small model load as before, also when they come from a named client.
+#[tokio::test]
+async fn others_still_load_in_the_hold() {
+    let ask = |gate: &GateHandle, model: &str| {
+        client()
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-client", BEAT)
+            .body(chat_body(model, 1, 10))
+    };
+    let (router, gate, _) = setup_with(&[BEAT], false).await;
+    assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+    assert_eq!(ask(&gate, SMALL).send().await.unwrap().status(), 200);
+    assert_eq!(router.status(SMALL), St::Loaded);
+    let person = ask(&gate, OTHER)
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", USER_SECRET);
+    assert_eq!(person.send().await.unwrap().status(), 200);
+    assert_eq!(router.status(OTHER), St::Loaded);
+
+    let (router, gate, _) = setup_with(&[BEAT], false).await;
+    assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+    let hold = client()
+        .post(gate.url("/gate/v1/maintenance"))
+        .header("x-noevia-gate-admin", ADMIN)
+        .header("content-type", "application/json")
+        .body(json!({"reason": "test"}).to_string());
+    let hold = json_of(hold.send().await.unwrap()).await;
+    let holder = ask(&gate, OTHER).header("x-noevia-maintenance", hold["hold"].as_str().unwrap());
+    assert_eq!(holder.send().await.unwrap().status(), 200);
+    assert_eq!(router.status(OTHER), St::Loaded);
 }
