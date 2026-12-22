@@ -1595,6 +1595,14 @@ impl InflightGuard {
                 .is_some_and(|t| t.class == Priority::User)
     }
 
+    /// Whether this request runs under a person's lease. Only a request with the user token gets such a
+    /// lease, and its id is a secret, so it proves the person like the token does.
+    pub(crate) fn has_user_lease(&self) -> bool {
+        self.ticket
+            .as_ref()
+            .is_some_and(|t| t.lease.is_some() && t.class == Priority::User)
+    }
+
     /// Marks this request as a chat/completion response eligible for the opt-in user-queued soft
     /// decode budget (when enabled and non-user).
     pub(crate) fn enable_decode_budget(&mut self) {

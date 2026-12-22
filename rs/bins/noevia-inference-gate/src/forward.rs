@@ -15,7 +15,7 @@ use bytes::{Bytes, BytesMut};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
-use inference_admission::{classify, Class, Refusal, UnloadOutcome};
+use inference_admission::{classify, Class, Priority, Refusal, UnloadOutcome};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -824,7 +824,14 @@ async fn send_model_request(
 
     let client = crate::client_label(&parts.headers);
     let class = crate::queue::meta_for(gate, &parts.headers, lane).class;
-    let affinity_lane = crate::prefill_policy::AffinityLane::from_request(lane, class, &client);
+    // The web server's chat turns carry only their lease, not the token it was granted for.
+    let leased_by_a_person = guard.as_ref().is_some_and(InflightGuard::has_user_lease)
+        && crate::queue::explicit_class_of(&parts.headers) != Some(Priority::Background);
+    let affinity_lane = if leased_by_a_person {
+        crate::prefill_policy::AffinityLane::User
+    } else {
+        crate::prefill_policy::AffinityLane::from_request(lane, class, &client)
+    };
     if let Some(g) = guard.as_mut() {
         g.set_affinity_lane(affinity_lane);
     }

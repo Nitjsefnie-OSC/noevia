@@ -1341,7 +1341,7 @@ async fn internal_control_probes_emit_no_persist_when_flag_on() {
 }
 
 #[tokio::test]
-async fn leased_user_turn_without_class_token_fails_safe_to_background() {
+async fn user_turn_without_class_token_or_lease_fails_safe_to_background() {
     // Low-3 residual check: unauthenticated requests omitting x-noevia-class-token never
     // escalate to AffinityLane::User.
     let engine = MockEngine::start(Some(2), 0, false).await;
@@ -1879,4 +1879,93 @@ async fn internal_control_probes_respect_emit_no_persist_independently() {
             p.path
         );
     }
+}
+
+/// A lease on [`MODEL`], asked for with this class and token.
+async fn lease(gate: &GateHandle, class: &str, token: &str) -> String {
+    let answer = reqwest::Client::new()
+        .post(gate.url("/gate/v1/leases"))
+        .header("content-type", "application/json")
+        .header("x-noevia-class", class)
+        .header("x-noevia-class-token", token)
+        .body(serde_json::json!({ "model": MODEL, "holder": "test" }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    let text = answer.text().await.unwrap();
+    let granted = text
+        .split("\n\n")
+        .find(|event| event.contains("event: granted"))
+        .and_then(|event| event.lines().find_map(|l| l.strip_prefix("data:")))
+        .unwrap();
+    let granted: serde_json::Value = serde_json::from_str(granted.trim()).unwrap();
+    granted["lease"].as_str().unwrap().to_owned()
+}
+
+/// The web server leases with the user token and then sends the chat turn with only the lease.
+#[tokio::test]
+async fn a_turn_under_a_persons_lease_runs_on_the_persons_slot() {
+    let engine = MockEngine::start(Some(2), 0, false).await;
+    let (gate, logs) = start_with(&engine, |cfg| {
+        cfg.lane_slot_affinity = true;
+        cfg.lane_slot_map =
+            LaneSlotMap::parse("user=0,hermes-agent=1,agent=1,background=1", 2).unwrap();
+        cfg.log_cache_stats = true;
+        cfg.policy.reserve_user_slot = true;
+    })
+    .await;
+    let person = lease(&gate, "user", USER_SECRET).await;
+    let turn = |headers: Vec<(&'static str, String)>| {
+        let mut request = reqwest::Client::new()
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json");
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        request.body(serde_json::json!({ "model": MODEL, "messages": [{ "role": "user", "content": "hi" }] }).to_string())
+    };
+    let mut want = Vec::new();
+    for (headers, lane, slot) in [
+        (vec![("x-noevia-lease", person.clone())], "user", 0),
+        // a tool round of the same turn
+        (vec![("x-noevia-lease", person.clone())], "user", 0),
+        // work the web server itself calls background stays away from the person's slot
+        (
+            vec![
+                ("x-noevia-lease", person.clone()),
+                ("x-noevia-class", "background".to_owned()),
+            ],
+            "background",
+            1,
+        ),
+    ] {
+        let answer = turn(headers).send().await.unwrap();
+        assert_eq!(answer.status(), 200);
+        let _ = answer.text().await.unwrap();
+        want.push((lane, slot));
+    }
+    let release = reqwest::Client::new().delete(gate.url(&format!("/gate/v1/leases/{person}")));
+    assert!(release.send().await.unwrap().status().is_success());
+
+    // an agent's lease, a word without a lease, and a lease that is over prove no person
+    let agent = lease(&gate, "agent", AGENT_SECRET).await;
+    let answer = turn(vec![
+        ("x-noevia-lease", agent),
+        ("x-noevia-class", "user".to_owned()),
+    ]);
+    assert_eq!(answer.send().await.unwrap().status(), 200);
+    want.push(("background", 1));
+    let over = turn(vec![("x-noevia-lease", person)]).send().await.unwrap();
+    assert_eq!(over.status(), 409);
+
+    let seen: Vec<_> = engine
+        .chat_reqs()
+        .iter()
+        .map(|r| r.body["id_slot"].clone())
+        .collect();
+    assert_eq!(seen, want.iter().map(|(_, s)| *s).collect::<Vec<i32>>());
+    let done = wait_done_count(&logs, want.len()).await;
+    let lanes: Vec<_> = done.iter().map(|e| e["lane"].as_str().unwrap()).collect();
+    assert_eq!(lanes, want.iter().map(|(l, _)| *l).collect::<Vec<_>>());
 }
