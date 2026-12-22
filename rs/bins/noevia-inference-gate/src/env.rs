@@ -500,6 +500,14 @@ pub fn from_env_os_with_writer(
     // Explicit opt-in default (false) so existing deployments without lane tokens wired on every
     // user-facing caller are not broken on upgrade.
     let automated_no_load = parse_bool_env("INFERENCE_GATE_AUTOMATED_NO_LOAD", false)?;
+    let active_model_alias = match read("INFERENCE_GATE_ACTIVE_MODEL_ALIAS") {
+        None => None,
+        Some(v) if v.trim().is_empty() => None,
+        Some(v) if inference_admission::config::valid_model_id(v.trim()) => {
+            Some(v.trim().to_owned())
+        }
+        Some(_) => return Err("INFERENCE_GATE_ACTIVE_MODEL_ALIAS must be a model name".into()),
+    };
     let low_reasoning_budget_tokens = match read("GATE_LOW_REASONING_BUDGET_TOKENS") {
         None => None,
         Some(v) => match v.parse::<u32>() {
@@ -614,6 +622,7 @@ pub fn from_env_os_with_writer(
         hermes_agent_token,
         require_token,
         automated_no_load,
+        active_model_alias,
         low_reasoning_budget_tokens,
         low_reasoning_budget_models,
         hermes_preserve_reasoning,

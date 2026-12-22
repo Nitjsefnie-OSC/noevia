@@ -178,6 +178,10 @@ pub struct GateConfig {
     /// Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold) must
     /// never trigger a GPU model load or evict the active GPU model.
     pub automated_no_load: bool,
+    /// Opt-in model name that always means "the chat model loaded right now"
+    /// (`INFERENCE_GATE_ACTIVE_MODEL_ALIAS`, unset = off). A request naming it never loads,
+    /// wakes or swaps a model, whatever its lane.
+    pub active_model_alias: Option<String>,
     /// Optional sampler reasoning token budget applied when original requested effort is `"low"`
     /// on scoped models/lanes and caller did not specify a budget (`GATE_LOW_REASONING_BUDGET_TOKENS`).
     pub low_reasoning_budget_tokens: Option<u32>,
@@ -271,6 +275,7 @@ impl GateConfig {
             hermes_agent_token: None,
             require_token: false,
             automated_no_load: false,
+            active_model_alias: None,
             low_reasoning_budget_tokens: None,
             low_reasoning_budget_models: HashSet::new(),
             hermes_preserve_reasoning: true,
