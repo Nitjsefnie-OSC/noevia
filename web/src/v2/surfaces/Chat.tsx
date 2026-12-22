@@ -24,6 +24,7 @@ import { t as sharedT } from '../../shared/i18n';
 import { replyFooterLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
+import { AllowMoreButton, ApprovalCard, ApproveButton, CallArguments, DenyButton } from '../components/ApprovalCard';
 const PageSaveCard = lazyNamed(() => import('../components/PageSaveCard'), 'PageSaveCard');
 const StoppedPageSaveNote = lazyNamed(() => import('../components/PageSaveCard'), 'StoppedPageSaveNote');
 import { senderLabelText } from '../lib/sender-label';
@@ -131,7 +132,7 @@ function ProvenanceNotes({ provenance }: { provenance: ToolCallView['provenance'
   return (
     <>
       {provenance.map((p, i) => (
-        <p key={i} role="note" data-testid="tool-approval-provenance" className="border-t border-border px-2.5 py-2 text-xs text-warning">
+        <p key={i} role="note" data-testid="tool-approval-provenance" className="text-xs text-warning">
           {p.unchecked ? t('chat.approval.provenanceUnchecked') : t('chat.approval.provenance', { source: showDirectionControls(p.source || ''), field: showDirectionControls(p.field || '') })}
         </p>
       ))}
@@ -192,8 +193,22 @@ export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide
         if (c.name === 'space_page_save' && c.status === 'pending') {
           return (
             <Later key={`${c.name}-${i}`} fallback={null}>
-              <PageSaveCard call={c} onDecide={onDecide} pendingLabel={t(TOOL_STATUS.pending)} provenanceNode={<ProvenanceNotes provenance={c.provenance} />} />
+              <PageSaveCard call={c} onDecide={onDecide} provenanceNode={<ProvenanceNotes provenance={c.provenance} />} />
             </Later>
+          );
+        }
+        if (c.status === 'pending' && c.approvalId && onDecide) {
+          const id = c.approvalId;
+          return (
+            <ApprovalCard key={`${c.name}-${i}`} as="li" title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
+              actions={<>
+                <ApproveButton onClick={() => onDecide(id, 'approve')}>{t('chat.approval.approve')}</ApproveButton>
+                <DenyButton onClick={() => onDecide(id, 'deny')}>{t('chat.approval.deny')}</DenyButton>
+                {!c.once && <AllowMoreButton onClick={() => onDecide(id, 'approve_all')}>{t('chat.approval.allowChat')}</AllowMoreButton>}
+              </>}>
+              <CallArguments args={c.args} />
+              <ProvenanceNotes provenance={c.provenance} />
+            </ApprovalCard>
           );
         }
         const stoppedInFlightPageSave = c.name === 'space_page_save' && c.status === 'stopped' && !c.notRun;
@@ -217,14 +232,7 @@ export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide
                 <StoppedPageSaveNote call={c} />
               </Later>
             )}
-            {c.status === 'pending' && <ProvenanceNotes provenance={c.provenance} />}
-            {c.status === 'pending' && c.approvalId && onDecide && (
-              <div className="flex flex-wrap items-center gap-2 border-t border-border px-2.5 py-2">
-                <Button size="sm" variant="brand" onClick={() => onDecide(c.approvalId!, 'approve')}>{t('chat.approval.approve')}</Button>
-                {!c.once && <Button size="sm" variant="secondary" onClick={() => onDecide(c.approvalId!, 'approve_all')}>{t('chat.approval.allowChat')}</Button>}
-                <Button size="sm" variant="ghost" onClick={() => onDecide(c.approvalId!, 'deny')}>{t('chat.approval.deny')}</Button>
-              </div>
-            )}
+            {c.status === 'pending' && c.provenance?.length ? <div className="flex flex-col gap-2 border-t border-border px-2.5 py-2"><ProvenanceNotes provenance={c.provenance} /></div> : null}
           </li>
         );
       })}

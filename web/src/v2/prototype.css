@@ -71,10 +71,7 @@
 .needs-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .needs-row .m code { color: var(--text-muted) }
 .needs-row .acts, .run-row .acts { display: flex; gap: var(--sp-2); flex: none; align-self: center }
-.needs-row.needs-row-approval { align-items: flex-start }
-.needs-row.needs-row-approval .m { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word }
-.needs-row.needs-row-approval .acts { align-self: flex-start }
-.approval-args { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font: 12px/1.45 var(--mono-font); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: visible; max-width: 100%; text-overflow: clip }
+.approval-args { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); background: var(--bg); font: 12px/1.45 var(--mono-font); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: visible; max-width: 100%; text-overflow: clip }
 .needs-open { position: relative; text-align: left; min-width: 0; border-radius: var(--radius-md) }
 @media (hover: hover) and (pointer: fine) { .needs-open:hover .t { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-subtle) } }
 .resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
@@ -127,17 +124,10 @@
   .chat-home:has(textarea:focus) .greet { display: none }
 }
 
-/* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
-.appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }
-.appr-h { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--row-gap); padding: var(--sp-4) var(--card-pad) var(--sp-2) }
-.appr-h .i { color: var(--warning) }
-.appr-h b { font-weight: 600; font-size: var(--fs-t) }
-.appr-sub { padding: 0 var(--card-pad) var(--sp-3) var(--sp-9); font-size: 13px; color: var(--text-muted) }
+/* Agents: diffs, feed cards (prototype .diff / .kbd). Approvals are components/ApprovalCard.tsx. */
 .diff { margin: 0 var(--card-pad); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: color-mix(in oklab, var(--bg) 55%, transparent); font: var(--fs-meta)/1.65 var(--mono-font); color: var(--text-muted); overflow: auto; max-height: 190px; white-space: pre }
 .diff .a { color: var(--success) }
 .diff .d { color: var(--danger) }
-.appr-f { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--card-pad) var(--sp-4) }
-.appr-f .hint { font-size: var(--fs-meta); color: var(--text-subtle) }
 .kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: var(--radius-sm); background: var(--field); font: 600 11px var(--ui-font); color: var(--text-muted) }
 .appr-done { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-row); color: var(--text-muted) }
 .lede { color: var(--text-muted); max-width: 62ch; margin-top: var(--sp-2) }

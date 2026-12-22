@@ -480,6 +480,8 @@
 /* Forced colours (Windows high contrast): borders carry what background fills lose. */
 @media (forced-colors: active) {
   .forced-outline { border: 1px solid CanvasText; }
+  /* design-lint: allow side-tab — the approval edge the owner approved, drawn in system colours */
+  .nv-approval { border: 1px solid CanvasText; border-left-width: 4px; }
   /* Tone-only fields have no border of their own, and a fill is dropped in this mode: give the shapes back their edge. */
   input, select, textarea, [data-slot="button"], [role="radio"] { border: 1px solid ButtonBorder; }
 }
@@ -1854,6 +1856,52 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 .nv-collapsible-content[data-state="closed"] {
   animation: nv-collapsible-out var(--dur-exit-xs) var(--ease-exit) both;
+}
+
+/* An approval: the app asks before it acts (components/ApprovalCard.tsx, the only user). Its colours are its own and do not follow the preset, Theme
+   Studio or a mod, so it always reads as the same thing and always meets AA: tests/client/v2-approval-card.test.cjs measures them. The roles are
+   set again here, so whatever sits inside (text, code, buttons, notes) takes the warm set without knowing it. Solid, never see-through. */
+.nv-approval {
+  --bg: #17120a;
+  --surface: #2b2315;
+  --elevated: #362c1b;
+  --text: #f5f0e7;
+  --text-muted: #dbccba;
+  --text-subtle: #c9b9a2;
+  --accent: #f6ce8c;
+  --accent-fg: #241705;
+  --warning: #f6ce8c;
+  --danger: #ffa598;
+  --success: #93d9aa;
+  --border: #4a3e2b;
+  --field: #43371f;
+  --field-hover: #524427;
+  --hover: #f5f0e714;
+  --approval-edge: #e9b762;
+  /* design-lint: allow side-tab — the approval edge in the owner's approved mockup; no other box may have one */
+  border-left: 3px solid var(--approval-edge);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--surface);
+  color: var(--text);
+}
+:root[data-oled] .nv-approval { --surface: #211b12; }
+[data-theme="light"] .nv-approval {
+  --bg: #fffaf0;
+  --surface: #fbf0d9;
+  --elevated: #fff8ea;
+  --text: #2a2113;
+  --text-muted: #5c4d33;
+  --text-subtle: #66563a;
+  --accent: #7a4a00;
+  --accent-fg: #ffffff;
+  --warning: #7a4a00;
+  --danger: #a81e16;
+  --success: #19603a;
+  --border: #e6d3ab;
+  --field: #efdcb6;
+  --field-hover: #e6cf9f;
+  --hover: #2a211312;
+  --approval-edge: #a96c06;
 }
 
 .nv-list-item {

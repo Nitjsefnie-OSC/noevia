@@ -1,5 +1,18 @@
+import type { ApprovalState } from '../data/agents-api';
+import '../i18n/agents';
 import '../i18n/projects';
 import { useT } from '../i18n';
+import { Badge } from './ui/badge';
+
+/** What an agent's request ended as, once nobody can answer it any more. */
+export function ApprovalOutcome({ state }: { state: ApprovalState }) {
+  const t = useT();
+  return (
+    <Badge data-agent-row-end="" variant={state === 'approved' ? 'success' : state === 'rejected' ? 'destructive' : 'outline'}>
+      {state === 'approved' ? t('agents.approved') : state === 'rejected' ? t('agents.rejected') : t('agents.expired')}
+    </Badge>
+  );
+}
 
 /**
  * Splits an approval feed item's `detail` and optional structured `arguments` field into a short

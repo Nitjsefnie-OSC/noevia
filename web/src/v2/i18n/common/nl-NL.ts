@@ -27,4 +27,6 @@ export const NL_NL_COMMON: Record<CommonKey, string> = {
   "common.boundary.body": "Deze pagina liep tegen een probleem aan en stopte. Wat je hebt opgeslagen, is niet kwijt. Laad opnieuw om verder te gaan.",
   "common.boundary.reload": "Opnieuw laden",
   "common.preview": "Voorbeeldweergave.",
+  "common.approvalNeeded": "Goedkeuring nodig",
+  "common.details": "Details",
 };
