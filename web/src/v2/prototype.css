@@ -123,10 +123,13 @@
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
 /* Phone new chat: the box is docked (Chat.tsx), so nothing moves when it takes focus. The greeting keeps to the middle of what is left and the
    starters sit just above the box; when the keyboard leaves too little room they scroll. */
-[data-home-docked] .chat-home { justify-content: stretch; padding-block: var(--sp-4) var(--sp-2) }
+[data-home-docked] .chat-home { justify-content: stretch; padding-block: var(--sp-4) 0 }
 [data-home-docked] .chat-home-body { flex: 1 }
 [data-home-docked] .greet { margin-block: auto; padding-block: var(--sp-2) }
-[data-home-docked] .suggest { margin-top: var(--sp-2) }
+[data-home-docked] .suggest { margin-block: var(--sp-2) }
+/* Last on screen and stuck to the bottom of the scroller, though it comes before the starters in the page: moving it with styles alone is what lets a turned
+   phone keep the very same box. */
+[data-home-docked] .home-box { order: 1; position: sticky; bottom: 0; margin-inline: calc(var(--gutter) * -1); padding: var(--sp-2) var(--gutter); background: var(--bg) }
 /* A phone on its side has room for about two lines above the box: one small line of greeting, then the starters. */
 @media (max-height: 30rem) {
   [data-home-docked] .chat-home .greet { margin-block: 0 var(--sp-1); padding-block: 0 }

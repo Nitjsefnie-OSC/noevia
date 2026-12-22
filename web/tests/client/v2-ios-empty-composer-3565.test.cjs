@@ -14,9 +14,9 @@ const chat = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/Chat.ts
 test('#3565: on a phone the empty-state message box is docked under the scrolling greeting, so nothing moves or hides when it takes focus', () => {
   const css = fs.readFileSync(path.join(__dirname, '../../src/v2/prototype.css'), 'utf8');
   const home = chat.slice(chat.indexOf('data-home-docked='), chat.indexOf("<h1 className=\"sr-only\">"));
-  assert.match(home, /<div className="min-h-0 flex-1 overflow-y-auto">\s*<div className="chat-home">/, 'the greeting and starters scroll in what is left');
-  assert.match(home, /\{isMobile && \(\s*<div className="dock print:hidden">[\s\S]*?\{homeComposer\}/, 'the phone draws the box in the dock, the same place a conversation has it');
-  assert.match(home, /\{!isMobile && <>\{healthBanner\}\{homeComposer\}<\/>\}/, 'and only there: a wider screen keeps it under the greeting');
+  assert.equal(home.match(/<Composer /g).length, 1, 'one message box for every width: a turned phone keeps its focus, caret and open sheet');
+  assert.doesNotMatch(home, /isMobile (?:&&|\?)[^\n]*<Composer|!isMobile/, 'and nothing builds it again for a phone');
+  assert.match(css, /\[data-home-docked\] \.home-box \{ order: 1; position: sticky; bottom: 0;/, 'the styles dock it');
   assert.doesNotMatch(css + chat, /textarea:focus\)?\]?[^\n]*(display: none|hidden)/, 'no layout change hangs on the box having focus');
   assert.match(chat, /return <div className=\{className\} data-wake=/, 'Greet puts those classes on its own block');
 });

@@ -474,29 +474,6 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
  * jumped back before the tap ended and the click landed on empty space: Send did nothing the first time. A press on a button therefore
  * leaves focus in the box. Menus and sheets render outside this element and are left alone.
  */
-/** Turning a phone moves the new-chat message box to another place in the page (docked, or under the greeting), which would drop the
- *  focus and close the keyboard mid-sentence. If the box was in use, it is given the focus back in its new place. */
-function useKeepBoxFocus(isMobile: boolean) {
-  const inUse = useRef(false);
-  const was = useRef(isMobile);
-  useEffect(() => {
-    const box = (x: EventTarget | null) => x instanceof HTMLTextAreaElement && !!x.closest('.composer');
-    const enter = (e: FocusEvent) => { inUse.current = box(e.target); };
-    // A box that is taken away also loses focus: only one that is still on the page was really left.
-    const leave = (e: FocusEvent) => { const el = e.target as Element; queueMicrotask(() => { if (el.isConnected && document.activeElement !== el && !box(document.activeElement)) inUse.current = false; }); };
-    document.addEventListener('focusin', enter);
-    document.addEventListener('focusout', leave);
-    return () => { document.removeEventListener('focusin', enter); document.removeEventListener('focusout', leave); };
-  }, []);
-  useLayoutEffect(() => {
-    if (was.current === isMobile) return;
-    was.current = isMobile;
-    if (!inUse.current || (document.activeElement && document.activeElement !== document.body)) return;
-    const el = document.querySelector<HTMLTextAreaElement>('.composer textarea');
-    if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); }
-  }, [isMobile]);
-}
-
 function keepMessageFocus(e: MouseEvent<HTMLDivElement>) {
   const box = document.activeElement;
   if (box?.tagName !== 'TEXTAREA' || !e.currentTarget.contains(box)) return;
@@ -519,7 +496,6 @@ function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
   const isMobile = useIsMobile();
-  useKeepBoxFocus(isMobile);
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
@@ -796,8 +772,6 @@ function ChatScreen() {
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
-  const homeComposer = <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />;
-
   return (
     <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
@@ -807,51 +781,46 @@ function ChatScreen() {
           <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
         </div>
       ) : empty ? (
-        // Phone: the message box is docked at the bottom from the first frame, where it stays while typing and after sending; the greeting and
-        // starters scroll above it. Wider screens keep the box in the middle of the page, under the greeting.
-        <div className="flex min-h-0 flex-1 flex-col" data-home-docked={isMobile ? '' : undefined} onMouseDown={keepMessageFocus}>
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="chat-home">
-              <div className="chat-home-body">
-                <Greet className="greet">
-                  <NoeviaMark className="logo" />
-                  <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
-                </Greet>
-                {noModel && (
-                  <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
-                    {t('chat.noModel')}{' '}
-                    {user.role === 'admin'
-                      ? <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => go('engine')}>{t('chat.openEngineToAdd')}</button>
-                      : t('chat.askAdminToAdd')}
-                  </p>
-                )}
-                {!isMobile && <>{healthBanner}{homeComposer}</>}
-                {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
-                  {STARTERS.map((g) => {
-                    const Icon = SUGGESTION_ICON[g.icon];
-                    const text = t(g.text);
-                    return (
-                      <li key={g.id}>
-                        <button
-                          type="button"
-                          onClick={() => send(text)}
-                        >
-                          <Icon className="i" strokeWidth={1.6} />
-                          <span className="grow">{text}</span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>}
+        // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it on a phone
+        // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending; wider screens keep it under the greeting.
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked={isMobile ? '' : undefined} onMouseDown={keepMessageFocus}>
+          <div className="chat-home">
+            <div className="chat-home-body">
+              <Greet className="greet">
+                <NoeviaMark className="logo" />
+                <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
+              </Greet>
+              {noModel && (
+                <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
+                  {t('chat.noModel')}{' '}
+                  {user.role === 'admin'
+                    ? <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => go('engine')}>{t('chat.openEngineToAdd')}</button>
+                    : t('chat.askAdminToAdd')}
+                </p>
+              )}
+              <div className="home-box">
+                {healthBanner && <div className={isMobile ? 'mb-2' : undefined}>{healthBanner}</div>}
+                <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               </div>
+              {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
+                {STARTERS.map((g) => {
+                  const Icon = SUGGESTION_ICON[g.icon];
+                  const text = t(g.text);
+                  return (
+                    <li key={g.id}>
+                      <button
+                        type="button"
+                        onClick={() => send(text)}
+                      >
+                        <Icon className="i" strokeWidth={1.6} />
+                        <span className="grow">{text}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>}
             </div>
           </div>
-          {isMobile && (
-            <div className="dock print:hidden">
-              {healthBanner && <div className="mb-2">{healthBanner}</div>}
-              {homeComposer}
-            </div>
-          )}
         </div>
       ) : (
         <>

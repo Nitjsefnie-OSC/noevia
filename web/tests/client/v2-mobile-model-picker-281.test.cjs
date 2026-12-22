@@ -55,7 +55,7 @@ test('#281 mobile: tapping Auto opens the model sheet (aria-expanded true, list 
     assert.equal(chip().getAttribute('aria-haspopup'), 'dialog', 'uses mobile Drawer trigger');
 
     // Focusing the chip (as mousedown/pointerdown does before click) must not trigger a greeting collapse
-    // (:focus-within). The message box is docked outside the greeting block, so its own focus moves nothing either (#244/#3565).
+    // (:focus-within). The message box is docked by its styles, whether or not it has focus, so its own focus moves nothing either (#244/#3565).
     await d.act(async () => { chip().focus(); });
     const greeting = d.q('h1');
     const homeWrapper = greeting?.closest('div.chat-home');
@@ -66,8 +66,7 @@ test('#281 mobile: tapping Auto opens the model sheet (aria-expanded true, list 
 
     const box = d.q('textarea');
     await d.act(async () => { box.focus(); });
-    assert.equal(homeWrapper.contains(box), false, 'the message box is docked outside the greeting block');
-    assert.ok(box.closest('[data-home-docked] .dock'), 'in the dock at the bottom');
+    assert.ok(box.closest('[data-home-docked] .home-box'), 'docked at the bottom by its styles');
     await d.act(async () => { box.blur(); });
 
     await d.click(chip());

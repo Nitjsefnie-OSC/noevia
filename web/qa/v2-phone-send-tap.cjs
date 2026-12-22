@@ -136,6 +136,39 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
     }
 
     {
+      // Turning the phone (across the 768 px line both ways): the box in use stays in use with its caret, an unused one is left alone, an open sheet stays.
+      const turn = async (p, w, h) => { await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(400); };
+      const where = (p) => p.evaluate(() => ({ focus: document.activeElement?.tagName, caret: document.activeElement?.selectionStart ?? null, text: document.querySelector('textarea')?.value }));
+      const busy = await phone(browser, 'dark', 'half a thought');
+      await busy.p.evaluate(() => { const b = document.querySelector('textarea'); b.setSelectionRange(4, 4); window.__box = b; });
+      for (const [w, h] of [[844, 390], [390, 844]]) {
+        await turn(busy.p, w, h); const s = await where(busy.p);
+        check(s.focus === 'TEXTAREA' && s.caret === 4 && s.text === 'half a thought' && await busy.p.evaluate(() => window.__box === document.querySelector('textarea')), `turned to ${w}x${h}: the same box keeps focus and caret (${JSON.stringify(s)})`);
+      }
+      await busy.ctx.close();
+
+      const sent = await phone(browser, 'dark', 'QA then turn');
+      await tapOnce(sent.p, sent.p.getByRole('button', { name: 'Send', exact: true }));
+      await sent.p.locator('[data-role="user"]').first().waitFor({ state: 'visible', timeout: 10000 });
+      await sent.p.evaluate(() => document.activeElement?.blur()); await turn(sent.p, 844, 390);
+      check((await where(sent.p)).focus !== 'TEXTAREA', 'after Send, turning the phone does not jump into the reply box');
+      await sent.ctx.close();
+
+      const enter = await phone(browser, 'dark', 'QA by suggestion');
+      await tapOnce(enter.p, enter.p.locator('ul li button').first());
+      await enter.p.locator('[data-role="user"]').first().waitFor({ state: 'visible', timeout: 10000 });
+      const before = (await where(enter.p)).focus; await turn(enter.p, 844, 390);
+      check((await where(enter.p)).focus === before, `after a starter, turning the phone leaves focus where it was (${before})`);
+      await enter.ctx.close();
+
+      const sheet = await phone(browser, 'dark', '');
+      await tapOnce(sheet.p, sheet.p.locator('.composer button[aria-label="Tools"], .composer button:has-text("Tools")').first());
+      await turn(sheet.p, 844, 390);
+      check(await sheet.p.locator('[role="dialog"]').first().isVisible().catch(() => false), 'an open Tools sheet stays open when the phone turns');
+      await sheet.ctx.close();
+    }
+
+    {
       const { ctx, p } = await phone(browser, 'light', '');
       const chooser = p.waitForEvent('filechooser', { timeout: 4000 }).then(() => true, () => false);
       const t = await tapOnce(p, p.locator('button[aria-label^="Attach"]'));
