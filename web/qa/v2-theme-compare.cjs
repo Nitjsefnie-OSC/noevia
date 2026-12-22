@@ -41,11 +41,11 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
       if ((await preset()) !== 'cobalt') await press(tile('cobalt'));
       check((await preset()) === 'cobalt', `${at}: a tap picks`);
       await p.locator('[data-theme-compare]').evaluate((el) => el.scrollIntoView({ block: 'center' })); await shot(p, `picked-${at}`);
-      await press(p.getByRole('button', { name: 'Compare' }));
+      await press(p.locator('[data-theme-compare]').getByRole('button', { name: 'Compare' }));
       check((await preset()) === start, `${at}: Compare shows the one before`); await shot(p, `compare-${at}`);
       const m = await p.evaluate(() => ({ side: document.documentElement.scrollWidth - document.documentElement.clientWidth, small: [...document.querySelectorAll('[data-theme-compare] button, .swatch')].map((b) => Math.round(b.getBoundingClientRect().height)).filter((x) => x < 44) }));
       check(m.side <= 0 && (!phone || m.small.length === 0), `${at}: fits (${JSON.stringify(m)})`);
-      await press(p.getByRole('button', { name: 'Undo' }));
+      await press(p.locator('[data-theme-compare]').getByRole('button', { name: 'Undo' }));
       check((await preset()) === start, `${at}: Undo`);
       await ctx.close();
     }
