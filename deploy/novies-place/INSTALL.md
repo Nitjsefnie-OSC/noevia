@@ -41,9 +41,12 @@ there after a reboot.
 Create the folder **first**: the Compose preflight refuses a volume whose folder is missing.
 
 ```bash
-ssh <server> 'install -d -o 10001 -g 10001 -m 0750 /mnt/user/appdata/novies-place && mkdir -p /boot/config/novies-place'
+ssh <server> 'install -d -o root -g 10001 -m 0750 /mnt/user/appdata/novies-place && mkdir -p /boot/config/novies-place'
 scp deploy/novies-place/receive.sh <server>:/boot/config/novies-place/receive.sh
 ```
+
+The folder belongs to root, and the web container's group `10001` may only read it: the script works in it
+as root, so nobody else may be able to change what is in there.
 
 The flash drive cannot mark files as executable, so the script is always started with `bash`.
 

@@ -709,7 +709,4 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.hermesApp.tokens": "App-Tokens",
   "account.hermesApp.create": "App-Token erstellen",
   "account.hermesApp.validity": "{days} Tage gültig. Hier jederzeit widerrufbar.",
-  "account.serviceTokens.diaryLock.title": "Tagebuch-Lesesperre (24 Stunden)",
-  "account.serviceTokens.diaryLock.body": "Das Lesen deines Tagebuchs sperrt den Serververkehr deines Kontos für 24 Stunden: Alle nvs_*-Diensttokens sowie Cloud- oder externe Anfragen über den Server werden abgelehnt, bis du die Sperre nach 24 Stunden aufhebst.",
-  "account.serviceTokens.diaryLock.followup": "Eine Lösung pro Token ist geplant, damit unbeteiligte Tokens nicht pausiert werden.",
 };

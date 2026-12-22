@@ -709,7 +709,4 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.hermesApp.tokens": "Tokens de app",
   "account.hermesApp.create": "Criar token de app",
   "account.hermesApp.validity": "Vale por {days} dias. Revogue aqui quando quiser.",
-  "account.serviceTokens.diaryLock.title": "Bloqueio de leitura do Diário (24 horas)",
-  "account.serviceTokens.diaryLock.body": "Ler seu Diário aplica um bloqueio de 24 horas ao tráfego de servidor da sua conta: todos os tokens de serviço nvs_* e solicitações na nuvem ou externas pelo servidor são recusados até que você remova o bloqueio após 24 horas.",
-  "account.serviceTokens.diaryLock.followup": "Uma correção por token está prevista para que tokens não relacionados não sejam pausados.",
 };

@@ -709,7 +709,4 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.hermesApp.tokens": "App-tokens",
   "account.hermesApp.create": "App-token maken",
   "account.hermesApp.validity": "{days} dagen geldig. Hier altijd in te trekken.",
-  "account.serviceTokens.diaryLock.title": "Leesvergrendeling voor Dagboek (24 uur)",
-  "account.serviceTokens.diaryLock.body": "Het lezen van je Dagboek plaatst een vergrendeling van 24 uur op het serververkeer van je account: alle nvs_*-servicetokens en cloud- of externe verzoeken via de server worden geweigerd totdat je de vergrendeling na 24 uur opheft.",
-  "account.serviceTokens.diaryLock.followup": "Er staat een oplossing per token gepland zodat niet-gerelateerde tokens niet worden gepauzeerd.",
 };

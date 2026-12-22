@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Playwright browser QA & multi-viewport screenshot capture for PB136 "Novie's Place"
-// and the 24h Diary-read lock note in Settings > Service tokens.
+// Playwright browser QA & multi-viewport screenshot capture for PB136 "Novie's Place".
 //
 // Asserts:
 // - Zero external network requests (every request URL matches same origin).
@@ -11,7 +10,7 @@
 // - Direct /app/novies-place/ response carries sandbox CSP header.
 // - A one-part page has no "Show more"; a long one shows it, lands on the new part, keeps its place, ends, and a new page starts over.
 // - Covered text is not in the page or in any request until the owner taps, and is covered again on a new page.
-// - Captures ok, long, covered, stale, missing, invalid, and Settings > Service tokens across light and dark themes.
+// - Captures ok, long, covered, stale, missing and invalid across light and dark themes.
 'use strict';
 
 const fs = require('node:fs');
@@ -354,19 +353,6 @@ async function checkHeaderNoCollision(page) {
                 await page.waitForTimeout(200);
               }
             }
-
-            await page.goto(`${base}/#/settings/tokens`);
-            await page.waitForSelector('[data-diary-lock-note]', { timeout: 10000 }).catch(async () => {
-              await page.goto(`${base}/#/settings`);
-              await page.waitForTimeout(300);
-              const navBtn = page.getByRole('button', { name: /Service tokens/i }).first();
-              if (await navBtn.count()) await navBtn.click();
-              await page.waitForSelector('[data-diary-lock-note]', { timeout: 15000 });
-            });
-            await page.waitForTimeout(250);
-            const noteOv = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-            check(noteOv <= 1, `${vp.name}/${scheme} settings note no overflow`, { noteOv });
-            await page.screenshot({ path: path.join(OUT, `${vp.name}-${scheme}-settings-note.png`), fullPage: false });
           }
         }
 

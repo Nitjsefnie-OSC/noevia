@@ -157,9 +157,7 @@ test('admin renders existing tokens with scopes, timestamps, owner priority badg
     assert.ok(ownerRow.textContent.includes('inference:local'));
     assert.ok(ownerRow.textContent.includes('inference:owner'));
 
-    const rootClone = d.w.document.getElementById('root').cloneNode(true);
-    rootClone.querySelector('[data-diary-lock-note]')?.remove();
-    assert.ok(!rootClone.textContent.includes('nvs_'), 'list never shows token values');
+    assert.ok(!d.w.document.getElementById('root').textContent.includes('nvs_'), 'list never shows token values');
   });
 });
 
@@ -818,16 +816,5 @@ test('reveal card scroll respects prefers-reduced-motion', async () => {
       d.w.HTMLElement.prototype.scrollIntoView = origScroll;
       d.w.matchMedia = origMatchMedia;
     }
-  });
-});
-
-test('Settings > Service tokens shows the static 3-line Diary-read lock note', async () => {
-  await withDom(server, { hash: '#/settings' }, async (d) => {
-    await mountPane(d, 'admin');
-    const note = await d.waitFor(() => d.q('[data-diary-lock-note]'), { what: 'diary lock note' });
-    assert.equal(note.getAttribute('role'), 'note');
-    assert.ok(note.textContent.includes('Diary-read lock (24 hours)'));
-    assert.ok(note.textContent.includes('nvs_*'));
-    assert.ok(note.textContent.includes('A per-token fix is queued so unrelated tokens will not be paused.'));
   });
 });
