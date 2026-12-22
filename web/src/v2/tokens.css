@@ -1024,7 +1024,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-shell="desktop"] [data-rail-list] { gap: 0 }
 [data-shell="desktop"] [data-rail-list] > section { margin-top: var(--sp-3) }
 [data-shell="desktop"] .side .side-label { min-height: var(--row-h); padding-block: 0; padding-inline: var(--sp-3) 0; font-size: 13px }
-[data-shell="desktop"] .side [data-chat-row] ~ .side-label { margin-top: var(--sp-3) }
+[data-shell="desktop"] .side :is([data-chat-row], [role="group"]) ~ .side-label { margin-top: var(--sp-3) }
+[data-shell="desktop"] .side [role="group"] li .recent { padding-inline-start: 0 }
 [data-shell="desktop"] .side [role="group"] > button { min-height: var(--row-h); padding-inline: var(--sp-3) }
 [data-shell="desktop"] .side .side-link { min-height: var(--row-h) }
 [data-shell="desktop"] .side-label :is(button.size-6), [data-shell="desktop"] .side :is(ul) .size-6 { width: var(--control-xs); height: var(--row-h) }
