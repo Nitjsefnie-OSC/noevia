@@ -787,7 +787,7 @@ test('B1: savedPage ignores malicious link, normalizes /spaces/... to #/spaces/.
   await withDom(server, { hash: '#/assistants/cw1', handler }, async (d) => {
     await mountAssistant(d);
     await sendMsg(d, 'Save pages');
-    await d.waitFor(() => d.text().includes('Normal Page'), { what: 'saved pages rendered' });
+    await d.waitFor(() => d.text().includes('No Page Id'), { what: 'saved pages rendered, the last one too' }); // each arrives on its own (#4462)
     const links = d.qa('a');
     for (const a of links) {
       const href = a.getAttribute('href') || '';
