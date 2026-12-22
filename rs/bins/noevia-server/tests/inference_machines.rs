@@ -989,9 +989,11 @@ fn isolated(case: &str, body: impl FnOnce() + Send + 'static) {
     );
 }
 fn run(f: impl std::future::Future<Output = ()>) {
+    // 2 MiB is what the real server's workers have. An unoptimised build needs over 1 MiB for any
+    // request, however plain, and an optimised one under 128 KiB.
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_stack_size(1 << 20)
+        .thread_stack_size(2 << 20)
         .enable_all()
         .build()
         .unwrap()

@@ -104,18 +104,21 @@ impl Quant<'_> {
         self.c.get(i).is_some_and(|&c| folds(table, c))
     }
 
-    /// `(?:_[A-Z0-9]+)*` from `q`, greedy, then `\b`: the first end Python's backtracking
-    /// accepts, or None.
+    /// `(?:_[A-Z0-9]+)*` from `q`, greedy, then `\b`: the end Python accepts, or None. `q` comes
+    /// after a word character, so giving characters back never helps: every earlier end is between
+    /// two word characters. A loop, because a repository's file list decides how many groups there are.
     fn tail(&self, q: usize) -> Option<usize> {
-        if self.at(q, t::FOLD_UNDERSCORE) {
-            let run = (q + 1..).take_while(|&i| self.at(i, t::CLASS_AZ09)).count();
-            for len in (1..=run).rev() {
-                if let Some(end) = self.tail(q + 1 + len) {
-                    return Some(end);
-                }
+        let mut end = q;
+        while self.at(end, t::FOLD_UNDERSCORE) {
+            let run = (end + 1..)
+                .take_while(|&i| self.at(i, t::CLASS_AZ09))
+                .count();
+            if run == 0 {
+                break;
             }
+            end += 1 + run;
         }
-        self.boundary(q).then_some(q)
+        self.boundary(end).then_some(end)
     }
 
     /// `I?Q\d+(?:_[A-Z0-9]+)*` then `\b`, from `start`.
@@ -274,4 +277,85 @@ pub fn py_int_str(s: &str) -> Option<BigInt> {
         return None;
     }
     Some(BigInt::from_sign_digits(negative, &digits))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// The recursive matcher this replaced, as the reference.
+    fn tail_by_recursion(quant: &Quant<'_>, q: usize) -> Option<usize> {
+        if quant.at(q, t::FOLD_UNDERSCORE) {
+            let run = (q + 1..)
+                .take_while(|&i| quant.at(i, t::CLASS_AZ09))
+                .count();
+            for len in (1..=run).rev() {
+                if let Some(end) = tail_by_recursion(quant, q + 1 + len) {
+                    return Some(end);
+                }
+            }
+        }
+        quant.boundary(q).then_some(q)
+    }
+
+    /// What lets `tail` skip the shorter ends.
+    #[test]
+    fn every_character_of_a_label_is_a_word_character() {
+        for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
+            if decimal_value(c).is_some() || folds(t::CLASS_AZ09, c) || folds(t::FOLD_UNDERSCORE, c)
+            {
+                assert!(is_word(c), "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tail_matches_the_recursive_reference() {
+        // every text of up to seven characters from this alphabet, from every position
+        let alphabet = ['_', 'A', '7', 'k', '-', '\u{e9}'];
+        let mut texts: Vec<Vec<char>> = vec![Vec::new()];
+        let mut from = 0;
+        for _ in 0..7 {
+            let to = texts.len();
+            for i in from..to {
+                for c in alphabet {
+                    let mut next = texts[i].clone();
+                    next.push(c);
+                    texts.push(next);
+                }
+            }
+            from = to;
+        }
+        for text in &texts {
+            let quant = Quant { c: text };
+            // `iq` calls it after a digit, so after a word character
+            for q in (1..=text.len()).filter(|&q| quant.word_at(q - 1)) {
+                assert_eq!(
+                    quant.tail(q),
+                    tail_by_recursion(&quant, q),
+                    "{text:?} from {q}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_with_very_many_groups_needs_no_stack() {
+        let run = |name: String| {
+            std::thread::Builder::new()
+                .stack_size(128 * 1024)
+                .spawn(move || infer_quant(&name))
+                .unwrap()
+                .join()
+                .unwrap()
+        };
+        let groups = "_A".repeat(200_000);
+        assert_eq!(
+            run(format!("model-q4{groups}.gguf")),
+            Some(format!("Q4{groups}"))
+        );
+        // no end is accepted
+        assert_eq!(run(format!("model-q4{groups}_")), None);
+    }
 }
