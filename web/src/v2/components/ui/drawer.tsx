@@ -10,8 +10,13 @@ function Drawer(props: React.ComponentProps<typeof DrawerPrimitive.Root>) {
 const DrawerTrigger = DrawerPrimitive.Trigger;
 const DrawerClose = DrawerPrimitive.Close;
 
-function DrawerContent({ className, children, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
+/** Looks at the frames while a sheet is on screen. It sits inside the sheet, because DrawerContent itself is there with the page, sheet closed. */
+function WatchGlass() {
   useGlass();
+  return null;
+}
+
+function DrawerContent({ className, children, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
   return (
     <DrawerPrimitive.Portal>
       <DrawerPrimitive.Overlay data-slot="drawer-overlay" className="nv-overlay nv-glass-scrim fixed inset-0 z-overlay" />
@@ -20,6 +25,7 @@ function DrawerContent({ className, children, ...props }: React.ComponentProps<t
         className={cn('nv-drawer nv-glass fixed inset-x-0 bottom-0 z-overlay flex max-h-sheet flex-col rounded-t-xl text-fg pb-safe', className)}
         {...props}
       >
+        <WatchGlass />
         <div aria-hidden className="mx-auto mt-3 mb-1 h-1 w-10 shrink-0 rounded-full bg-border-strong" />
         {children}
       </DrawerPrimitive.Content>

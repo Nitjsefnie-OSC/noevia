@@ -16,7 +16,7 @@ export function tooSlow(gaps: readonly number[]): boolean {
 let decided = false;
 const solid = () => { decided = true; document.documentElement.dataset.glass = 'solid'; };
 
-/** Called by whatever draws glass. Looks once. */
+/** Called from inside whatever draws glass, so only while that is on screen: frames of a loading page say nothing about it. Decides once. */
 export function useGlass(): void {
   useEffect(() => {
     if (decided) return undefined;

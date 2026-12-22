@@ -1895,6 +1895,11 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-drawer.nv-glass { border-bottom: 0; }
 /* The account row at the foot of the More sheet lies right over the tab bar: solid, so no tab name shines through. */
 .nv-glass .more-foot { background: var(--glass-base); }
+/* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
+.nv-glass :is(.bg-danger\/10, .bg-danger\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--danger) 12%, var(--surface)); }
+.nv-glass :is(.bg-warning\/10, .bg-warning\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--warning) 12%, var(--surface)); }
+.nv-glass :is(.bg-success\/10, .bg-success\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--success) 12%, var(--surface)); }
+@media (min-width: 768px) { .nv-glass .bg-danger\/10.max-md\:bg-transparent:not(:hover) { background-color: color-mix(in oklab, var(--danger) 12%, var(--surface)); } }
 .nv-glass-scrim { background: var(--glass-scrim); }
 
 .nv-dialog {

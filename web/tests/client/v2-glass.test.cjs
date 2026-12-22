@@ -40,6 +40,13 @@ test('every text role is AA on the glass over a white page (dark) or a black one
       const got = contrastOf(resolve(`var(${role})`, inside), ground);
       assert.ok(got >= 4.5, `${name}: ${role} on the ${where} is ${got.toFixed(2)}:1`);
     }
+    // A tint of the word's own colour ("Restore defaults", a notice) sits on the solid card, not on what is behind.
+    for (const role of ['danger', 'warning', 'success']) {
+      const rule = css.match(new RegExp(`\\.nv-glass :is\\(\\.bg-${role}\\\\/10[^{]*\\{ background-color: ([^;]+);`));
+      assert.ok(rule, `${role}: the tint has its own ground on the glass`);
+      const got = contrastOf(resolve(`var(--${role})`, inside), resolve(rule[1], inside));
+      assert.ok(got >= 4.5, `${name}: --${role} on its own tint is ${got.toFixed(2)}:1`);
+    }
   }
 });
 
@@ -86,5 +93,32 @@ test('the slow-device rule', async () => {
     assert.equal(tooSlow([...Array(6).fill(120), ...Array(18).fill(17)]), false, 'opening the sheet does not count');
     assert.equal(tooSlow(Array(24).fill(50)), true);
     assert.equal(tooSlow([50, 50]), false, 'too few to say');
+  });
+});
+
+test('the frames are counted while a sheet is on screen: a closed one decides nothing, slow frames after opening turn it solid', async () => {
+  await withDom(server, {}, async (d) => {
+    const { Drawer, DrawerContent, DrawerTitle } = await d.ssr('/src/v2/components/ui/drawer.tsx');
+    // Frames under the test's own clock.
+    const queue = new Map(); let id = 0; let now = 0;
+    const real = [global.requestAnimationFrame, global.cancelAnimationFrame];
+    global.requestAnimationFrame = (f) => { queue.set(++id, f); return id; };
+    global.cancelAnimationFrame = (n) => { queue.delete(n); };
+    const frames = (count, ms) => d.act(async () => { for (let i = 0; i < count; i++) { now += ms; const due = [...queue.values()]; queue.clear(); for (const f of due) f(now); } });
+    const glass = () => d.w.document.documentElement.dataset.glass;
+    const h = d.React.createElement;
+    let show;
+    const Host = () => { const [open, setOpen] = d.React.useState(false); show = setOpen; return h(Drawer, { open, onOpenChange: setOpen }, h(DrawerContent, null, h(DrawerTitle, null, 'More'), 'Hello')); };
+    try {
+      await d.mount(h(Host));
+      await frames(60, 120);
+      assert.equal(glass(), undefined, 'a slow page load with every sheet closed decides nothing');
+      await d.act(async () => { show(true); });
+      assert.ok(d.w.document.querySelector('[data-slot="drawer-content"]'), 'the sheet is open');
+      await frames(10, 80);
+      assert.equal(glass(), undefined, 'not after a few frames');
+      await frames(30, 80);
+      assert.equal(glass(), 'solid');
+    } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
   });
 });
