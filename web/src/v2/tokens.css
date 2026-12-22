@@ -768,6 +768,21 @@
 [data-settings-modal] { --settings-h: min(45rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
 /* Taller and wider than other dialogs: the general height and width caps do not apply. */
 [data-slot="dialog-content"][data-settings-modal] { width: min(60rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
+/* A phone: the same dialog as a sheet, edge to edge, a strip of the page left in view above it. It hangs from the top, so an on-screen keyboard
+   shortens it instead of covering its end. */
+[data-slot="dialog-content"][data-settings-modal] {
+  @variant phone {
+    --settings-h: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 1.5rem);
+    top: calc(var(--visible-viewport-top, 0px) + env(safe-area-inset-top, 0px) + 1.5rem);
+    left: 0;
+    width: 100%;
+    translate: none;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    border-bottom: 0;
+  }
+  &[data-state="open"] { @variant phone { animation-name: nv-drawer-in; } }
+  &[data-state="closed"] { @variant phone { animation-name: nv-drawer-out; } }
+}
 /* Under the dialog's own header the page needs less room above its search. */
 [data-settings-modal] .settings { padding-top: var(--sp-5); }
 /* The sidebar (search, then one entry per page) stays put while the page scrolls, and a long list scrolls on its own. */

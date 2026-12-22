@@ -12,7 +12,7 @@ const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'Do
 
 const TYPING = 'input,textarea,select,[contenteditable="true"]';
 
-/** Settings on desktop and tablet: one large dialog over the page you came from. x, Escape, Back and a click on the dimmed page leave it. */
+/** Settings: one large dialog over the page you came from, a sheet from the bottom on a phone. x, Escape, Back and a click on the dimmed page leave it. */
 export function SettingsDialog({ onClose, onEscape, onBack, children }: {
   onClose: () => void;
   /** Set when the content is one group of the narrow layout: goes back to the list of groups. */
