@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog';
 import { ScrollArea } from '../components/ui/scroll-area';
 import '../i18n/common';
 import { useT } from '../i18n';
+import { useGlass } from './glass';
 import { Later, lazyNamed } from './lazy';
 
 const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'DownloadsTray');
@@ -22,6 +23,7 @@ export function SettingsDialog({ onClose, onEscape, onBack, children }: {
 }) {
   const t = useT();
   const title = t('common.settings');
+  useGlass();
   useEffect(() => {
     const before = document.title;
     document.title = `${title} · noevia · v2 preview`;
@@ -34,7 +36,8 @@ export function SettingsDialog({ onClose, onEscape, onBack, children }: {
         data-settings-modal=""
         // Its own header and scroller: Close stays in the header corner, and the height is the one set below.
         pinnedClose={false}
-        className="w-settings h-settings max-w-none gap-0 overflow-clip bg-bg p-0 focus-visible:outline-none [&>[data-slot=dialog-close]]:top-7 [&>[data-slot=dialog-close]]:-translate-y-1/2 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
+        glass
+        className="w-settings h-settings max-w-none gap-0 overflow-clip p-0 focus-visible:outline-none [&>[data-slot=dialog-close]]:top-7 [&>[data-slot=dialog-close]]:-translate-y-1/2 [&>[data-slot=dialog-close]]:bg-transparent [&>[data-slot=dialog-close]:hover]:bg-hover"
         // The page's own heading takes focus, not the close button.
         onOpenAutoFocus={(e) => {
           e.preventDefault();

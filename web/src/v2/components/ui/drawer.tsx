@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Drawer as DrawerPrimitive } from 'vaul';
 import { cn } from '../../lib/utils';
+import { useGlass } from '../../shell/glass';
 
 // Mobile bottom sheets (model picker, inspector, approval mode), shadcn's Vaul Drawer.
 function Drawer(props: React.ComponentProps<typeof DrawerPrimitive.Root>) {
@@ -9,15 +10,22 @@ function Drawer(props: React.ComponentProps<typeof DrawerPrimitive.Root>) {
 const DrawerTrigger = DrawerPrimitive.Trigger;
 const DrawerClose = DrawerPrimitive.Close;
 
+/** Looks at the frames while a sheet is on screen. It sits inside the sheet, because DrawerContent itself is there with the page, sheet closed. */
+function WatchGlass() {
+  useGlass();
+  return null;
+}
+
 function DrawerContent({ className, children, ...props }: React.ComponentProps<typeof DrawerPrimitive.Content>) {
   return (
     <DrawerPrimitive.Portal>
-      <DrawerPrimitive.Overlay data-slot="drawer-overlay" className="nv-overlay fixed inset-0 z-overlay bg-overlay" />
+      <DrawerPrimitive.Overlay data-slot="drawer-overlay" className="nv-overlay nv-glass-scrim fixed inset-0 z-overlay" />
       <DrawerPrimitive.Content
         data-slot="drawer-content"
-        className={cn('nv-drawer fixed inset-x-0 bottom-0 z-overlay flex max-h-sheet flex-col rounded-t-xl bg-popover text-fg shadow-overlay pb-safe', className)}
+        className={cn('nv-drawer nv-glass fixed inset-x-0 bottom-0 z-overlay flex max-h-sheet flex-col rounded-t-xl text-fg pb-safe', className)}
         {...props}
       >
+        <WatchGlass />
         <div aria-hidden className="mx-auto mt-3 mb-1 h-1 w-10 shrink-0 rounded-full bg-border-strong" />
         {children}
       </DrawerPrimitive.Content>

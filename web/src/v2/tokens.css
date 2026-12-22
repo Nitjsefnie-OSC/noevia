@@ -8,7 +8,7 @@
  * dark and a light variant and only changes the canvas, surface, border, text and accent roles. The
  * Theme Studio sets --bg/--surface/--text/--accent inline on :root and :root[data-custom] derives the
  * rest. Font, radius, ambient and density choices are [data-font-*], [data-radius], [data-ambient]
- * and [data-density] on :root. No blur, glass or WebGL.
+ * and [data-density] on :root. One glass recipe (.nv-glass, 2026-12-21, owner) for what floats over a page you came from; no other blur, no WebGL.
  */
 @import "tailwindcss" source("./");
 @import "tw-animate-css";
@@ -70,6 +70,21 @@
   --control-sm: 32px;
   --control-h: 36px;
   --tap: 44px;
+  /* Glass: what is behind shows through .nv-glass at (100% - strength). A phone lets more through. The strengths are the most that keeps every text role
+     at AA over a white page (dark) or a black one (light), on every preset: tests/client/v2-glass.test.cjs. */
+  --glass-base: color-mix(in oklab, var(--bg) 25%, color-mix(in oklab, #000000 71%, var(--text)));
+  --glass-strength: 64%;
+  --glass-blur: 80px;
+  --glass-edge: #ffffff24;
+  --glass-rim: #ffffff47;
+  /* Solid steps on the glass: a card, a field, the chosen row. Black needs bigger steps than paper to read as the same step. */
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, var(--text));
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, var(--text));
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, var(--text));
+  --glass-scrim: #00000059;
+  --danger-lift: color-mix(in oklab, var(--danger) 34%, var(--text));
+  --warning-lift: color-mix(in oklab, var(--warning) 46%, var(--text));
+  --success-lift: color-mix(in oklab, var(--success) 46%, var(--text));
   /* Motion tokens (single source of truth: 120 / 180 / 240 / 320 ms).
      Entries stay <= 240ms; exits are strictly faster than entries. All curves stay in Y=[0,1]. */
   --dur-instant: 60ms;
@@ -136,6 +151,14 @@
   --overlay: #0000004d;
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
+  --glass-base: var(--bg);
+  --glass-strength: 74%;
+  --glass-edge: #ffffffb0;
+  --glass-rim: #ffffff;
+  --glass-scrim: #00000029;
+  --glass-card: color-mix(in oklab, var(--glass-base) 30%, #ffffff);
+  --glass-field: color-mix(in oklab, var(--glass-base) 92%, var(--text));
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 86%, var(--text));
   --field: color-mix(in oklab, var(--text) 5.5%, transparent);
   --field-hover: color-mix(in oklab, var(--text) 9%, transparent);
   --shadow-raised: 0 1px 4px #0000000f;
@@ -146,6 +169,12 @@
   --seg-dev-4: #1e6626;
   --seg-dev-5: #6d5000;
   --seg-dev-6: #723c7e;
+}
+
+/* Clearer glass on a phone, where the sheet covers most of what is behind it (owner, 2026-12-21). */
+@media (max-width: 767px) {
+  :root, [data-theme="dark"] { --glass-strength: 62%; --glass-blur: 64px; }
+  [data-theme="light"] { --glass-strength: 70%; --glass-blur: 64px; }
 }
 
 /* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
@@ -733,18 +762,18 @@
 @utility max-h-sheet { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.85); }
 @utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
 /* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
-@utility w-settings { width: min(74rem, calc(100vw - 3rem)); }
+@utility w-settings { width: min(60rem, calc(100vw - 3rem)); }
 @utility h-settings { height: var(--settings-h); }
 /* Its height follows the screen that is really visible (an on-screen keyboard, the notch), so its heading and Close stay on it. */
-[data-settings-modal] { --settings-h: min(64rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
-/* On a dark theme the dialog is told from the dimmed page by tone, not an outline: its page sits a step up, and its cards a step above that. */
-[data-theme="dark"] [data-settings-modal] { --bg: var(--elevated); --surface: color-mix(in oklab, var(--elevated) 95%, var(--text)); }
+[data-settings-modal] { --settings-h: min(45rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
 /* Taller and wider than other dialogs: the general height and width caps do not apply. */
-[data-slot="dialog-content"][data-settings-modal] { width: min(74rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
+[data-slot="dialog-content"][data-settings-modal] { width: min(60rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
 /* Under the dialog's own header the page needs less room above its search. */
 [data-settings-modal] .settings { padding-top: var(--sp-5); }
 /* The sidebar (search, then one entry per page) stays put while the page scrolls, and a long list scrolls on its own. */
 .snav-col { position: sticky; top: var(--sp-4); align-self: start; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; max-height: calc(100dvh - 8rem); }
+/* The Models page's chips scroll with it here: stuck to the top they need a ground of their own, and that is a box on the glass. */
+[data-settings-modal] [data-engine-jump] { position: static; background: none; }
 [data-settings-modal] .snav-col { max-height: calc(var(--settings-h) - 3.5rem - var(--sp-4) * 2); }
 .snav-col .snav { position: static; align-self: stretch; overflow-y: auto; overscroll-behavior: contain; min-height: 0; gap: var(--sp-3); grid-auto-rows: max-content; margin: -3px; padding: 3px; }
 .snav-col .snav button { align-items: center; min-height: 2rem; padding-block: var(--sp-1); }
@@ -835,7 +864,7 @@
 @utility grid-cols-fact { grid-template-columns: minmax(0, 1fr) auto; }
 @utility grid-cols-now-anim { grid-template-columns: minmax(0, 1fr) minmax(0, 20rem); }
 /* The Models page's live strip: the status wants the most room, then the memory line, then the load bar. */
-@utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1.3fr); }
+@utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(12rem, 1.3fr); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
 /* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
 @utility fill-spark { fill: var(--logo-spark, var(--accent)); }
@@ -844,7 +873,7 @@
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
 :root[data-layout="mobile"][data-device="desktop"] #root { width: min(100%, 430px); border-inline: 1px solid var(--border); overflow: hidden; }
 
-/* S3a AI Providers card: 17rem list + detail beside it on a tablet or computer window where the card is at least 40rem wide (the Settings dialog's column is 41.5rem), stacked otherwise (T3 pattern). */
+/* S3a AI Providers card: 17rem list + detail beside it on a tablet or computer window where the card is at least 36rem wide (in the Settings panel: 38.4rem on Providers, 36.4rem on Models, with a 14.5rem list), stacked otherwise (T3 pattern). */
 .ai-providers-container {
   container-type: inline-size;
   container-name: ai-providers;
@@ -861,12 +890,12 @@
   }
 }
 @media (min-width: 48rem) {
-  @container ai-providers (min-width: 40rem) {
+  @container ai-providers (min-width: 36rem) {
     .ai-providers-grid {
       display: grid;
-      grid-template-columns: 17rem minmax(0, 1fr);
-      /* One scroll region: the grid takes the window's height left under the page heading, so the list and the details scroll on their own and the page does not. */
-      height: min(44rem, calc(100dvh - 17rem));
+      grid-template-columns: 14.5rem minmax(0, 1fr);
+      /* One scroll region: the grid takes the panel's height left under the page heading, so the list and the details scroll on their own and the page does not. */
+      height: min(44rem, calc(var(--settings-h, calc(100dvh - 3rem)) - 14rem));
       min-height: 22rem;
     }
     .ai-providers-list {
@@ -888,6 +917,7 @@
       height: 100%;
     }
   }
+  @container ai-providers (min-width: 42rem) { .ai-providers-grid { grid-template-columns: 17rem minmax(0, 1fr); } }
 }
 /* ===== Prototype port: shell (ui-redesign/2026-12-12/prototype/index.html, AREA: base, shell + sidebar, header toggle, mobile) =====
    Class names and values are the prototype's own. Rail = .side, rail rows = .nav-i / .recent, topbar = .top, tab bar = .tabbar. */
@@ -1839,6 +1869,49 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .nv-overlay[data-state="closed"] {
   animation: nv-fade-out var(--dur-xs) var(--ease-exit) both;
 }
+
+/* Glass, one recipe: sheets and the Settings panel, over the page you came from. The panel has its own even tone; what is behind is blurred so far that only its
+   light and colour come through, never its shape (a sharper blur read as a stain, 2026-12-22). A thin rim catches the light. Text comes first: the quiet greys step up
+   and every fill is solid, so nothing translucent stacks and every card has one tone wherever it sits. Never on approvals, warnings, messages or anything you type
+   into. Solid where the person asked for less transparency, on a device too slow for it (data-glass="solid", shell/glass.ts), without backdrop-filter, and under
+   Theme Studio colours, whose contrast nobody can promise. */
+.nv-glass {
+  --bg: var(--glass-base);
+  --surface: var(--glass-card);
+  --elevated: var(--glass-chosen);
+  --field: var(--glass-field);
+  --field-hover: var(--glass-chosen);
+  --selected: var(--glass-chosen);
+  --hover: var(--glass-card);
+  --border: color-mix(in oklab, var(--text) 15%, transparent);
+  --text-muted: color-mix(in oklab, var(--text) 94%, var(--glass-base));
+  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--glass-base));
+  --danger: var(--danger-lift);
+  --warning: var(--warning-lift);
+  --success: var(--success-lift);
+  background: var(--glass-base);
+  border: 1px solid var(--glass-edge); /* a real border: cards that scroll to the rim must not cover it */
+  box-shadow: inset 0 1px 0 var(--glass-rim), var(--shadow-overlay);
+}
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :root:not([data-custom], [data-glass="solid"]) .nv-glass {
+    background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
+    backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
+  }
+  @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+}
+@media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
+/* A bottom sheet has no bottom edge. */
+.nv-drawer.nv-glass { border-bottom: 0; }
+/* The account row at the foot of the More sheet lies right over the tab bar: solid, so no tab name shines through. */
+.nv-glass .more-foot { background: var(--glass-base); }
+/* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
+.nv-glass :is(.bg-danger\/10, .bg-danger\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--danger) 12%, var(--surface)); }
+.nv-glass :is(.bg-warning\/10, .bg-warning\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--warning) 12%, var(--surface)); }
+.nv-glass :is(.bg-success\/10, .bg-success\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--success) 12%, var(--surface)); }
+@media not (max-width: 767px) { .nv-glass .bg-danger\/10.max-md\:bg-transparent:not(:hover) { background-color: color-mix(in oklab, var(--danger) 12%, var(--surface)); } }
+.nv-glass-scrim { background: var(--glass-scrim); }
 
 .nv-dialog {
   transform-origin: var(--nv-origin, center);
