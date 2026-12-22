@@ -427,7 +427,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.novie.needsKey": "Novie braucht zuerst einen App-Zugriffsschlüssel.",
   "diary.novie.confirm": "Novie kann dein Tagebuch lesen, bis du das ausschaltest. Der Zugriff wird auf ihrem Computer gespeichert.",
   "diary.novie.code": "Code ihres Computers: {code}",
-  "diary.novie.pauses": "Sobald sie darin liest, pausieren geplante Agenten, Briefings, Workflows, Webhooks und Suchindexierung, die externe Dienste nutzen, bis du das ausschaltest. Backups laufen weiter. Verpasste Läufe werden nicht nachgeholt.",
+  "diary.novie.pauses": "Sobald sie darin liest, pausieren geplante Agenten, Briefings, Workflows, Webhooks, Suchindexierung und nach einem Neustart fortgesetzte Agentenläufe, sofern sie externe Dienste nutzen, bis du das ausschaltest. Backups laufen weiter. Verpasste Läufe werden nicht nachgeholt.",
   "diary.novie.paused": "Aufgaben, die externe Dienste nutzen, sind pausiert.",
   "diary.novie.which": "Welchen Schlüssel nutzt Novie?",
   "diary.novie.turnOn": "Einschalten",

@@ -427,7 +427,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.novie.needsKey": "Novie heeft eerst een app-toegangssleutel nodig.",
   "diary.novie.confirm": "Novie kan je dagboek lezen totdat je dit uitzet. De toegang wordt op haar computer bewaard.",
   "diary.novie.code": "Code van haar computer: {code}",
-  "diary.novie.pauses": "Zodra ze erin leest, pauzeren geplande agenten, briefings, workflows, webhooks en zoekindexering die externe diensten gebruiken totdat je dit uitzet. Back-ups lopen door. Gemiste runs worden niet herhaald.",
+  "diary.novie.pauses": "Zodra ze erin leest, pauzeren geplande agenten, briefings, workflows, webhooks, zoekindexering en na een herstart hervatte agentruns die externe diensten gebruiken totdat je dit uitzet. Back-ups lopen door. Gemiste runs worden niet herhaald.",
   "diary.novie.paused": "Taken die externe diensten gebruiken staan op pauze.",
   "diary.novie.which": "Welke sleutel gebruikt Novie?",
   "diary.novie.turnOn": "Aanzetten",
