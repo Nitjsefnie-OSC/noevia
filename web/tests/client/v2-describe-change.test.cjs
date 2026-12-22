@@ -36,7 +36,8 @@ test('a server answer is never trusted: anything off the list is refused, and ea
     const current = { bg: '#000000', surface: '#141414', text: '#f5f5f5', accent: '#d9738f' };
     const ask = async (res) => { next = () => res; const r = await describeLook('x', current, 'My look', new AbortController().signal); return r.ok ? r.mod : r.problem; };
     assert.equal((await ask(answer({ mod: SEA }))).name, 'Deep sea');
-    assert.equal((await ask(answer({ mod: { ...SEA, name: ' ' } }))).name, 'My look');
+    for (const name of [' ', 'keep', ' Keep ']) assert.equal((await ask(answer({ mod: { ...SEA, name } }))).name, 'My look');
+    assert.equal((await ask(answer({ mod: { ...SEA, name: 'Keep it calm' } }))).name, 'Keep it calm');
     for (const theme of [{ bg: 'url(http://x)' }, { css: '*{}' }, { radius: 'huge' }, {}]) assert.equal(await ask(answer({ mod: { ...SEA, theme } })), 'failed', JSON.stringify(theme));
     assert.equal(await ask(new Response('<html>', { status: 200 })), 'failed');
     assert.equal(await ask(answer({ code: 'busy' }, 409)), 'busy');

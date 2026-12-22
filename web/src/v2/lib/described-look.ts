@@ -23,7 +23,8 @@ export async function describeLook(text: string, current: CustomColors, fallback
     }
     const mod = body?.mod;
     if (!mod || typeof mod !== 'object') return failed;
-    const name = typeof mod.name === 'string' && mod.name.trim() ? mod.name : fallbackName;
+    // "keep" is the model's word for "as it was", never a name.
+    const name = typeof mod.name === 'string' && !/^(keep)?$/i.test(mod.name.trim()) ? mod.name : fallbackName;
     const read = parseThemeModJson(JSON.stringify({ ...mod, name }));
     return read.ok ? { ok: true, mod: read.mod } : failed;
   } catch (e) {
