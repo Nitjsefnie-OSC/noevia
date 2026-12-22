@@ -2428,6 +2428,65 @@ impl Service {
             .map(str::to_owned)
     }
 
+    /// One short answer in the shape of `schema` from the chat model that is already loaded, for something a person
+    /// asked for that is not a chat (a look for the app in their own words). Unlike [`Self::complete_short`] it also
+    /// steps aside for chats: it does not start while one is being answered, and one that arrives ends it. It never
+    /// loads a model, and nothing of it is logged. Agent runs step aside for it.
+    /// Exempt from Tier 1 constitution injection for the same reason as [`Self::complete_short`].
+    pub async fn complete_aside(
+        self: &Arc<Self>,
+        system: &str,
+        user: &str,
+        schema: &Value,
+        max_tokens: i64,
+        timeout: Duration,
+    ) -> Result<String, Aside> {
+        let engine = self.engine.as_ref().ok_or(Aside::NoModel)?;
+        // The guard counts this request itself, so any other one makes two.
+        let _guard = self.interactive_guard();
+        let others = || (self.held)() > 0 || self.inflight.load(Ordering::SeqCst) > 1;
+        if others() {
+            return Err(Aside::Busy);
+        }
+        let work = async {
+            let rows = engine.models().await.ok_or(Aside::NoModel)?;
+            let model = pick_model(&rows, engine.preferred().as_deref()).ok_or(Aside::NoModel)?;
+            let body = json!({
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "max_tokens": max_tokens,
+                "temperature": 0.4,
+                "stream": false,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "answer", "strict": true, "schema": schema},
+                },
+                "chat_template_kwargs": {"enable_thinking": false},
+            });
+            let answer = engine
+                .complete(body, timeout)
+                .await
+                .map_err(|()| Aside::NoAnswer)?;
+            answer
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or(Aside::NoAnswer)
+        };
+        let arrives = async {
+            while !others() {
+                tokio::time::sleep(self.timing.poll.min(Duration::from_millis(250))).await;
+            }
+        };
+        tokio::select! {
+            done = work => done,
+            () = arrives => Err(Aside::Busy),
+        }
+    }
+
     /// Whether interactive inference is in flight or was asked for within the quiet window.
     pub fn busy(&self, now_ms: i64) -> bool {
         let quiet = i64::try_from(self.timing.quiet.as_millis()).unwrap_or(i64::MAX);
@@ -5355,6 +5414,17 @@ pub fn try_reconcile_store(data_dir: &std::path::Path, now: i64) -> Result<usize
     };
     let store = Store::open(data_dir).map_err(|e| e.to_string())?;
     store.recover(now).map_err(|e| e.to_string())
+}
+
+/// Why [`Service::complete_aside`] has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aside {
+    /// A reply is being written, or a chat arrived meanwhile.
+    Busy,
+    /// No engine, or no chat model loaded.
+    NoModel,
+    /// The engine failed, took too long or sent no text.
+    NoAnswer,
 }
 
 /// While alive, a model-using request is being answered (see [`Service::interactive_guard`]); on

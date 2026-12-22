@@ -197,6 +197,7 @@ pub mod model_routes;
 pub mod model_sizing;
 pub mod model_state_routes;
 pub mod model_writes_routes;
+pub mod mods_describe_routes;
 pub mod native_retrieval;
 #[cfg(feature = "rust-storage-reads")]
 pub mod nextcloud_routes;
@@ -1700,6 +1701,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::RoutingDefault
                     | routes::Native::Stats
                     | routes::Native::QuotaHub
+                    | routes::Native::ModsDescribe
                     | routes::Native::Brain
                     | routes::Native::BrainHarness
                     | routes::Native::EngineDevices
@@ -1858,6 +1860,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::RoutingDefault
             | routes::Native::Stats
             | routes::Native::QuotaHub
+            | routes::Native::ModsDescribe
             | routes::Native::Brain
             | routes::Native::BrainHarness
             | routes::Native::EngineDevices
@@ -2084,6 +2087,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             quota_hub_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::ModsDescribe) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            mods_describe_routes::serve(&app, req, p).await
         }
         Some(routes::Native::Brain) => {
             let Some(p) = whatwg else {

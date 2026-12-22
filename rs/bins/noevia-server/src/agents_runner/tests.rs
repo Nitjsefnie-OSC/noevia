@@ -2236,3 +2236,67 @@ fn the_load_routes_answer_is_read_as_loaded_busy_or_refused() {
         LoadResult::Refused
     );
 }
+
+#[tokio::test]
+async fn an_aside_answer_uses_the_loaded_model_and_steps_aside_for_a_chat() {
+    let schema = json!({"type": "object"});
+    let wait = Duration::from_secs(5);
+    let held = Arc::new(AtomicUsize::new(0));
+    let engine = Mock::new(
+        chat_rows(),
+        answer("{}", "qa-chat-model", 5, 5),
+        Duration::from_millis(5),
+    );
+    let (_d, svc) = service(Arc::clone(&engine), Arc::clone(&held));
+    let got = svc.complete_aside("sys", "user", &schema, 50, wait).await;
+    assert_eq!(got.as_deref(), Ok("{}"));
+    {
+        let bodies = engine.bodies.lock().unwrap();
+        assert_eq!(bodies[0]["model"], "qa-chat-model");
+        assert_eq!(bodies[0]["max_tokens"], 50);
+        assert_eq!(bodies[0]["response_format"]["json_schema"]["schema"], schema);
+        assert_eq!(bodies[0]["chat_template_kwargs"]["enable_thinking"], false);
+    }
+
+    // A chat in flight, or a held admission lease: the engine is not asked at all.
+    let chat = svc.interactive_guard();
+    let refused = svc.complete_aside("s", "u", &schema, 50, wait).await;
+    assert_eq!(refused, Err(Aside::Busy));
+    drop(chat);
+    held.store(1, Ordering::SeqCst);
+    let refused = svc.complete_aside("s", "u", &schema, 50, wait).await;
+    assert_eq!(refused, Err(Aside::Busy));
+    held.store(0, Ordering::SeqCst);
+    assert_eq!(engine.complete_calls.load(Ordering::SeqCst), 1);
+
+    // Nothing loaded: no answer, and nothing is loaded for it.
+    engine.rows.lock().unwrap().clear();
+    let none = svc.complete_aside("s", "u", &schema, 50, wait).await;
+    assert_eq!(none, Err(Aside::NoModel));
+    assert_eq!(engine.complete_calls.load(Ordering::SeqCst), 1);
+
+    // A chat that arrives while the model works ends the request, and the call is dropped.
+    let slow = Mock::new(
+        chat_rows(),
+        answer("{}", "qa-chat-model", 5, 5),
+        Duration::from_secs(30),
+    );
+    let (_d2, svc) = service(Arc::clone(&slow), held);
+    let asking = {
+        let svc = Arc::clone(&svc);
+        tokio::spawn(async move {
+            svc.complete_aside("s", "u", &json!({}), 50, Duration::from_secs(60))
+                .await
+        })
+    };
+    while slow.complete_calls.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let _chat = svc.interactive_guard();
+    let ended = tokio::time::timeout(Duration::from_secs(5), asking)
+        .await
+        .expect("the chat ends it")
+        .unwrap();
+    assert_eq!(ended, Err(Aside::Busy));
+    assert_eq!(slow.dropped.load(Ordering::SeqCst), 1);
+}
