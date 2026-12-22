@@ -346,6 +346,10 @@ struct Rounds {
     tools: Vec<JValue>,
     /// `more_tools` ran in this turn (chat.cjs `widened`).
     widened: bool,
+    /// render_ui: this reply already shows its one card.
+    card_shown: bool,
+    /// render_ui: cards refused in this reply; the second one ends the offer.
+    cards_refused: u8,
     /// #1456 `roundWrote`: a write was about to run in this round's tools.
     round_wrote: bool,
     /// The tool gate's one retry of a missed required tool was spent (chat.cjs `gateRetried`).
@@ -394,6 +398,11 @@ struct Rounds {
     /// chat.cjs `roundHasContent`, `roundContent`, `roundReasoning`: set by the last round that read a stream.
     last: Round,
 }
+
+/// The built-in tool that shows a card. The name is reserved: prepare drops any other tool that has it.
+pub const RENDER_UI: &str = "render_ui";
+const CARDS_OVER: &str =
+    "ERROR: cards are not available for the rest of this reply; answer in text.";
 
 /// Maximum number of reserve-exhausted upstream `ContextFull` checkpoint -> compact -> resume
 /// recoveries per turn, preventing any infinite retry loop.
@@ -811,6 +820,8 @@ impl<H: Host> Turn<'_, H> {
             messages: fit.messages.clone(),
             tools: initial_tools,
             widened: false,
+            card_shown: false,
+            cards_refused: 0,
             round_wrote: false,
             gate_retried: false,
             spent_chars: 0,
@@ -886,6 +897,10 @@ impl<H: Host> Turn<'_, H> {
             .collect();
         if p.widen.is_some() && allowed.last().map(String::as_str) == Some("more_tools") {
             allowed.pop();
+        }
+        // render_ui never runs as a tool: it is answered in `run_single_call` and has no route, policy or approval.
+        if p.genui {
+            allowed.retain(|n| n != RENDER_UI);
         }
         let mut gate = Tools::new(
             allowed,
@@ -1869,7 +1884,7 @@ impl<H: Host> Turn<'_, H> {
         };
         let segments = parallel::plan_segments(round_calls.len(), effective_concurrency, |idx| {
             let call = round_calls.get(idx)?;
-            if call.name == "more_tools" {
+            if call.name == "more_tools" || (self.p.genui && call.name == RENDER_UI) {
                 return None;
             }
             gate.parallel_key(host, call)
@@ -1925,6 +1940,15 @@ impl<H: Host> Turn<'_, H> {
                 ]));
                 return;
             }
+        }
+        if self.p.genui && call.name == RENDER_UI {
+            let reply = self.card(s, call);
+            s.messages.push(js::obj([
+                ("role", js::s("tool")),
+                ("tool_call_id", call.id.clone()),
+                ("content", js::s(reply)),
+            ]));
+            return;
         }
         let tool_started = host.now_ms();
         let outcome = gate
@@ -2214,6 +2238,70 @@ impl<H: Host> Turn<'_, H> {
         ]));
         s.changed = true;
         true
+    }
+
+    /// Checks and shows the card of a `render_ui` call, and gives back what the model is told. It reaches nothing else: no
+    /// tool gate, approval, grant, audit row or core bridge, and it never counts as a write. A refusal names the rule and
+    /// the place, never text from the card. One card per reply; after a second refused card the tool is taken away.
+    fn card(&self, s: &mut Rounds, call: &Call) -> String {
+        if s.card_shown {
+            return "ERROR: one interactive card per reply.".to_string();
+        }
+        if s.cards_refused >= 2 {
+            return CARDS_OVER.to_string();
+        }
+        let checked = if call.too_large {
+            Err("too_large at spec".to_string())
+        } else {
+            genui_spec::validate(&call.args)
+                .map_err(|r| format!("{} at {}", r.code.as_str(), r.path))
+        };
+        let spec = match checked {
+            Ok(spec) => spec,
+            Err(why) => {
+                s.cards_refused += 1;
+                if s.cards_refused < 2 {
+                    return format!(
+                        "ERROR: render_ui rejected: {why}. Fix it once, or answer in text."
+                    );
+                }
+                s.tools
+                    .retain(|t| t.get("function").get("name").as_str() != Some(RENDER_UI));
+                return CARDS_OVER.to_string();
+            }
+        };
+        s.card_shown = true;
+        // This reply read outside content before the card (a web tool, or a result framed as untrusted): the client says so
+        // on the card. A display note, not a gate.
+        let untrusted =
+            s.messages
+                .iter()
+                .any(|m| match (m.get("role").as_str(), m.get("tool_calls")) {
+                    (Some("tool"), _) => m
+                        .get("content")
+                        .as_str()
+                        .is_some_and(|c| c.contains(crate::taint::OPEN)),
+                    (_, JValue::Arr(calls)) => calls.iter().any(|c| {
+                        c.get("function")
+                            .get("name")
+                            .as_str()
+                            .is_some_and(|n| self.p.public.iter().any(|p| p == n))
+                    }),
+                    _ => false,
+                });
+        let ui_id = format!("ui_{}", self.host.uuid());
+        let mut fields = vec![
+            ("uiId", js::s(ui_id.clone())),
+            ("v", js::n(f64::from(genui_spec::VERSION))),
+            ("spec", spec.to_value()),
+            ("fallback", js::s(genui_spec::fallback(&spec))),
+            ("index", js::n(self.exchange.tool_offset + call.index)),
+        ];
+        if untrusted {
+            fields.push(("untrusted", JValue::Bool(true)));
+        }
+        self.host.emit(&event("ui", fields));
+        format!("Shown to the person ({ui_id}). Their answer will arrive as their next message. Do not assume an answer.")
     }
 
     /// chat.cjs's `more_tools` answer: the first call widens the offered tools to the project's whole selection

@@ -194,6 +194,13 @@ impl<H: Host> Turn<'_, H> {
                             .emit(&event("delta", vec![("text", js::s(shown))]));
                     }
                 }
+                // The card is what the person sees of a render_ui call: no tool row, and its text is not sent twice.
+                Effect::Event(v)
+                    if self.p.genui
+                        && v.get("name").as_str() == Some(super::RENDER_UI)
+                        && v.get("type")
+                            .as_str()
+                            .is_some_and(|t| t.starts_with("tool")) => {}
                 Effect::Event(v) => self.host.emit(&v),
                 Effect::Usage(reported) => self.host.record_usage(&self.p.model, &reported),
                 Effect::PrefillSample {
