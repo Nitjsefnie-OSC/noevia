@@ -43,6 +43,8 @@ const ONCE = [
         if (route.request().method() === 'POST') { answers.push(route.request().postDataJSON()); pending = []; await route.fulfill({ json: { ok: true } }); return; }
         await route.fulfill({ json: { pending } });
       });
+      // Only a chat whose last word is the person's own can be waiting on a question.
+      await p.route(/\/api\/chats\/qa-c[12]\/history/, async (route) => (route.request().method() === 'GET' ? route.fulfill({ json: { history: [{ role: 'user', content: 'Save this for me, please.' }], revision: 'qa-r1' } }) : route.fulfill({ json: { ok: true, revision: 'qa-r1' } })));
       const dress = () => p.evaluate((t) => { const d = document.documentElement.dataset; d.theme = t === 'light' ? 'light' : 'dark'; if (t === 'black') d.oled = 'on'; else delete d.oled; }, theme);
       const look = async (what, scope, name) => {
         await dress();
