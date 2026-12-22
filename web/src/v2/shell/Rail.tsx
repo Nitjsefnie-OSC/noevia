@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
-  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
+  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2, Waves,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
@@ -38,6 +38,7 @@ import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
+import { MODE_LABEL } from './ModeSwitch';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -1008,8 +1009,11 @@ function ChannelsList({
   );
 }
 
+/** Novie's Place in the Agents menu: drawn only while it answers (AppShell). */
+export interface RailPlace { open: boolean; go: () => void }
+
 /** Agents' list: exact 3 top items (Everything in RailPrimary above, then Tasks and Make here), #Channels, Sessions, and Stop all agents. */
-function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean }) {
+function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace }) {
   const t = useT();
   const parts = useHashParts();
   const onAgents = surface === 'agents';
@@ -1047,8 +1051,8 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet }: { 
         <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={(onAgents && parts[0] === 'workflows') || surface === 'workflows'}
           onClick={() => nav('agents', 'workflows')} />
       )}
-      {!sheet && <RailRow icon={LayoutGrid} label={t('shell.make.title')} collapsed={collapsed} active={surface === 'make'}
-        onClick={() => nav('make')} />}
+      {/* Product name, the same in every language. */}
+      {place && <RailRow icon={Waves} label="Novie's Place" collapsed={collapsed} active={place.open} onClick={place.go} />}
       {!collapsed && agentsAvailable && (
         <ChannelsList
           activeChannel={activeChannel}
@@ -1121,15 +1125,15 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
 }
 
 /** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
-export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet }: {
-  mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void;
+export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place }: {
+  mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void; place?: RailPlace;
   /** Drawn in the phone's More sheet: Stop all comes first (seen without scrolling) and pages that are already tiles are left out. */
   sheet?: boolean;
 }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} />
+      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} />}
     </div>
@@ -1138,7 +1142,7 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
 
 /**
  * The one profile button: avatar and name. Its menu holds Settings and Sign out. In the sidebar the engine's light is not drawn here: beside a
- * person it reads as "online", and Engine in the strip above has it. The phone's More sheet keeps it.
+ * person it reads as "online", and the light on Settings in the slim menu has it. The phone's More sheet keeps it.
  */
 export function ProfileButton({ collapsed, onSettings, sidebar }: { collapsed: boolean; onSettings: () => void; sidebar?: boolean }) {
   const { user, signOut } = useSession();
@@ -1166,74 +1170,40 @@ export function ProfileButton({ collapsed, onSettings, sidebar }: { collapsed: b
   );
 }
 
-/** Settings, beside the account at the foot of the sidebar: always in view, in every mode. */
-function SettingsButton({ collapsed, onClick }: { collapsed: boolean; onClick: () => void }) {
-  const t = useT();
-  const button = (
-    <button type="button" data-rail-settings="" className="side-settings" aria-label={collapsed ? t('common.settings') : undefined} onClick={onClick}>
-      <Settings className="i s" strokeWidth={1.6} aria-hidden />
-      {!collapsed && <span>{t('common.settings')}</span>}
-    </button>
-  );
-  if (!collapsed) return button;
-  return <Tooltip><TooltipTrigger asChild>{button}</TooltipTrigger><TooltipContent side="right">{t('common.settings')}</TooltipContent></Tooltip>;
-}
-
 /** The search field, the rail's first row: it is the ⌘K palette's door, the same in every mode. */
-export function RailSearch({ collapsed }: { collapsed: boolean }) {
+export function RailSearch() {
   const t = useT();
-  const field = (
+  return (
     <button type="button" data-rail-search="" className="rail-search" aria-label={t('rail.searchChats')} title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={openPalette}>
       <Search className="i s" strokeWidth={1.6} aria-hidden />
-      {!collapsed && <span className="ell">{t('rail.search')}</span>}
-      {!collapsed && <kbd aria-hidden>⌘K</kbd>}
+      <span className="ell">{t('rail.search')}</span>
+      <kbd aria-hidden>⌘K</kbd>
     </button>
   );
-  if (!collapsed) return field;
-  return <Tooltip><TooltipTrigger asChild>{field}</TooltipTrigger><TooltipContent side="right">{t('rail.searchChats')}</TooltipContent></Tooltip>;
 }
 
 /**
- * The sidebar, one skeleton in every mode (L38 PR 3): Search (⌘K) with the collapse button beside it, the mode's primary action, the mode's list,
- * then the account and Settings. The way home is the mark in the strip above, once (WorkspaceBar).
- * Only the list changes with the mode, and a page that belongs to no mode (Settings, Engine) keeps the mode you were in.
+ * The second menu, one skeleton for every entry: a first row (Chat: Search; elsewhere the entry's name) with the button that puts it away, the primary action, the
+ * list, then the account. Only the list changes with the entry, and a page that belongs to none (Settings, Engine) keeps the one you were in.
  */
 export function Rail({
-  surface, mode, collapsed, rail, onToggle, onSettings, agentNav,
-}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav }) {
+  surface, mode, rail, onClose, onSettings, agentNav, place,
+}: { surface: Surface | null; mode: RailMode; rail: RailEntry[]; onClose: () => void; onSettings: () => void; agentNav: AgentNav; place?: RailPlace }) {
   const t = useT();
-  const prevCollapsed = useRef(collapsed);
-  const [railToggled, setRailToggled] = useState(false);
-  useLayoutEffect(() => {
-    if (prevCollapsed.current !== collapsed) {
-      prevCollapsed.current = collapsed;
-      setRailToggled(true);
-    }
-  }, [collapsed]);
-  const handleToggle = () => { setRailToggled(true); onToggle(); };
   return (
-    <nav
-      aria-label={t('shell.nav.main')}
-      data-rail-mode={mode}
-      data-rail-collapsed={collapsed ? 'true' : 'false'}
-      data-rail-toggled={railToggled ? 'true' : undefined}
-      className={cn('side nv-rail-settle print:hidden', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
-    >
+    <nav aria-label={t('shell.nav.main')} data-rail-mode={mode} className="side print:hidden">
       <div className="side-head">
-        <RailSearch collapsed={collapsed} />
-        <button type="button" className="icon-btn" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} aria-expanded={!collapsed} onClick={handleToggle}>
-          {collapsed ? <PanelLeftOpen className="i" strokeWidth={1.6} /> : <PanelLeftClose className="i" strokeWidth={1.6} />}
-        </button>
+        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' ? surfaceLabel(t, 'diary') : t(MODE_LABEL.agent)}</h2>}
+        <button type="button" className="icon-btn" aria-label={t('rail.collapse')} onClick={onClose}><PanelLeftClose className="i" strokeWidth={1.6} /></button>
       </div>
       <div className="side-top">
-        <RailPrimary mode={mode} collapsed={collapsed} />
+        <RailPrimary mode={mode} collapsed={false} />
       </div>
       <div className="side-scroll">
-        <RailList mode={mode} surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
+        <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} />
       </div>
       <div className="side-foot">
-        <ProfileButton collapsed={collapsed} onSettings={onSettings} sidebar />
-        <SettingsButton collapsed={collapsed} onClick={onSettings} />
+        <ProfileButton collapsed={false} onSettings={onSettings} sidebar />
       </div>
     </nav>
   );

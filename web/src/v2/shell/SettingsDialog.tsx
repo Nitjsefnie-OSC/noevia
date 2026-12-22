@@ -1,10 +1,14 @@
-import { useEffect, type ReactNode } from 'react';
-import { ChevronLeft } from 'lucide-react';
+import { useContext, useEffect, type ReactNode } from 'react';
+import { ChevronLeft, Cpu } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../components/ui/dialog';
 import { ScrollArea } from '../components/ui/scroll-area';
 import '../i18n/common';
+import '../i18n/chat';
 import { useT } from '../i18n';
+import { useEngineStats } from '../data/engine-status';
+import { cn } from '../lib/utils';
+import { ShellContext } from './shell-context';
 import { useGlass } from './glass';
 import { Later, lazyNamed } from './lazy';
 
@@ -25,6 +29,8 @@ export function SettingsDialog({ onClose, onEscape, onBack, group, children }: {
 }) {
   const t = useT();
   const title = t('common.settings');
+  const shell = useContext(ShellContext);
+  const stats = useEngineStats();
   useGlass();
   useEffect(() => {
     const before = document.title;
@@ -66,6 +72,12 @@ export function SettingsDialog({ onClose, onEscape, onBack, group, children }: {
             </Button>
           )}
           <DialogTitle className="min-w-0 truncate text-base">{group ? <><span className="sr-only">{title}: </span>{group}</> : title}</DialogTitle>
+          {shell && !shell.isMobile && shell.setEngineDrawerOpen && (
+            <Button variant="ghost" size="sm" data-settings-engine="" className="ml-auto mr-10 min-h-9 pointer-coarse:min-h-touch" onClick={() => { onClose(); window.setTimeout(() => shell.setEngineDrawerOpen?.(true), 0); }}>
+              <Cpu aria-hidden strokeWidth={1.75} /> {t('chat.engine.name')}
+              <span aria-hidden className={cn('size-2 rounded-full', !stats ? 'bg-fg-subtle' : stats.up === false ? 'bg-danger' : 'bg-success')} />
+            </Button>
+          )}
         </div>
         {/* The viewport is the containing block of what is inside it, so nothing hidden far down stretches the dialog itself. */}
         <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:relative">{children}</ScrollArea>

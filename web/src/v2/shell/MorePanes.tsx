@@ -9,6 +9,7 @@ import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { shortAge, useOptionalWorkspace } from '../data/workspace';
 import { useT } from '../i18n';
+import '../i18n/chat';
 import '../i18n/common';
 import '../i18n/settings';
 import '../i18n/shell';
@@ -95,6 +96,7 @@ export function KeybindingsPane() {
       [t('settings.keys.searchChats'), `${mod}+K`],
       [t('settings.keys.newChat'), `${mod}+${shift}+O`],
       [t('settings.keys.openSettings'), `${mod}+,`],
+      [t('chat.engine.name'), `${mod}+${shift}+E`],
       [t('settings.keys.showShortcuts'), `${mod}+/ · ?`],
       [t('settings.keys.switchWorkspace'), `${alt}+1–3`],
     ] },

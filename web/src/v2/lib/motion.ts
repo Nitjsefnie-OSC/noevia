@@ -16,6 +16,10 @@ export const MOTION_DURATION = {
   lg: 320,
 } as const;
 
+/** The second menu sliding out beside the slim one (owner's sketch, 22 Dec 2026): longer than the rest, as it moves the whole page. Same values as --dur-menu and --ease-menu. */
+export const MOTION_MENU_MS = 420;
+export const MOTION_EASE_MENU = 'cubic-bezier(0.32, 0.72, 0, 1)';
+
 export const MOTION_EXIT_DURATION = {
   xs: 80,
   sm: 110,
