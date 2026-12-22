@@ -768,12 +768,12 @@
 @utility max-h-sheet { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.85); }
 @utility max-h-composer-mobile { max-height: calc(var(--visible-viewport-height, 100dvh) * 0.3); }
 /* The Settings dialog fills the window but for a margin, as far as a comfortable width. */
-@utility w-settings { width: min(60rem, calc(100vw - 3rem)); }
+@utility w-settings { width: min(60rem, calc(100vw - 2 * max(1.5rem, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)))); }
 @utility h-settings { height: var(--settings-h); }
 /* Its height follows the screen that is really visible (an on-screen keyboard, the notch), so its heading and Close stay on it. */
 [data-settings-modal] { --settings-h: min(45rem, calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 3rem)); }
 /* Taller and wider than other dialogs: the general height and width caps do not apply. */
-[data-slot="dialog-content"][data-settings-modal] { width: min(60rem, calc(100vw - 3rem)); max-height: var(--settings-h); }
+[data-slot="dialog-content"][data-settings-modal] { width: min(60rem, calc(100vw - 2 * max(1.5rem, env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)))); max-height: var(--settings-h); }
 /* A phone: the same dialog as a sheet, edge to edge, a strip of the page left in view above it. It hangs from the top, so an on-screen keyboard
    shortens it instead of covering its end. */
 [data-slot="dialog-content"][data-settings-modal] {
