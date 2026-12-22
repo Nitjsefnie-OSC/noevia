@@ -57,7 +57,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
         await press(p.locator('[data-phone-tab="more"]')); await p.locator('[data-more-sheet]').waitFor({ state: 'visible' });
         if (BEFORE) await dress(); else await glassy('[data-slot="drawer-content"]', 'More'); await shot(p, `more-${at}`);
         await p.keyboard.press('Escape'); await p.locator('[data-more-sheet]').waitFor({ state: 'detached', timeout: 5000 });
-        const model = p.locator('button[data-model-trigger], [data-composer] button[aria-haspopup="dialog"]').last();
+        const model = p.locator('button[aria-label^="Model "]:visible').first();
         if (await model.count()) {
           await press(model);
           const sheet = p.locator('[data-slot="drawer-content"]').first();
