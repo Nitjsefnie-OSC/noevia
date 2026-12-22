@@ -21,7 +21,7 @@ export type AnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
 type Submit = (nodeId: string, event: UiAnswerEvent, value: Record<string, unknown>) => void;
 /** `locked`: answered, closed, waiting for its reply to finish (controls disabled). `busy`: the answer is on its way
  *  (controls ignore input but keep focus, so a failed send leaves focus where it was). */
-interface Ctl { locked: boolean; busy: boolean; /** Answered or no longer answerable: nothing left to send. */ closed: boolean; answer?: UiAnswer; submit: Submit; /** The choices parts of a card that asks several things: they share one Send. */ group?: Group }
+interface Ctl { locked: boolean; busy: boolean; /** Answered or no longer answerable: nothing left to send. */ closed: boolean; /** Waiting because a tool approval in the same reply is not answered yet. */ held: boolean; answer?: UiAnswer; submit: Submit; /** The choices parts of a card that asks several things: they share one Send. */ group?: Group }
 /** What is picked but not sent. `other` is null until "Something else…" is opened. */
 interface Draft { selected: string[]; other: string | null }
 interface Group { asked: ChoicesNode[]; draftOf: (id: string) => Draft; setDraft: (id: string, d: Draft) => void }
@@ -361,7 +361,7 @@ function Confirm({ n, ctl }: { n: ConfirmNode; ctl: Ctl }) {
         <TapRow first on={picked === 'yes'} ctl={ctl} label={n.yesLabel || t('chat.genui.yes')} onTap={() => ctl.submit(n.id, 'yes', {})} />
         <TapRow first={false} on={picked === 'no'} ctl={ctl} label={n.noLabel || t('chat.genui.no')} onTap={() => ctl.submit(n.id, 'no', {})} />
       </div>
-      <p className="m-0 text-xs text-fg-muted">{t('chat.genui.confirmFooter')}</p>
+      <p role="status" data-genui-note className="m-0 text-xs text-fg-muted">{t(ctl.held ? 'chat.genui.heldFirst' : 'chat.genui.confirmFooter')}</p>
     </section>
   );
 }
@@ -493,6 +493,8 @@ export interface GenUiProps {
   closed?: boolean;
   /** The reply is still streaming: the controls wait for it to finish. */
   waiting?: boolean;
+  /** Why it waits: a tool approval in the same reply is still open. The card says so in one line. */
+  held?: boolean;
   /** Sends the answer (use-chat answerUi). Without it the card is open but sends nothing. */
   onAnswer?: (answer: UiAnswer, line: string) => Promise<AnswerResult>;
 }
@@ -500,7 +502,7 @@ export interface GenUiProps {
 type Phase = 'idle' | 'sending' | 'failed' | 'invalid' | 'refused';
 
 /** A `ui` message part. An invalid spec renders the plain-text fallback instead (never throws). */
-export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending = false, closed = false, waiting = false, onAnswer }: GenUiProps) {
+export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending = false, closed = false, waiting = false, held = false, onAnswer }: GenUiProps) {
   const result = useMemo(() => validateSpec(spec), [spec]);
   const [phase, setPhase] = useState<Phase>('idle');
   const busyRef = useRef(false);
@@ -536,7 +538,7 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
   const done = !waiting && (answered || shut);
   const questions = asked(s);
   const group: Group | undefined = questions.length > 1 ? { asked: questions, draftOf: (k) => drafts[k] ?? NO_DRAFT, setDraft: (k, d) => setDrafts((p) => withKey(p, k, d)) } : undefined;
-  const ctl: Ctl = { group, locked: waiting || answered || shut, busy: sending, closed: answered || shut, answer: answered ? answer : undefined, submit };
+  const ctl: Ctl = { group, locked: waiting || answered || shut, busy: sending, closed: answered || shut, held: waiting && held, answer: answered ? answer : undefined, submit };
   const problem = answered || sending || shut ? '' : phase === 'failed' ? t('chat.genui.sendFailed') : phase === 'invalid' ? t('chat.genui.answerInvalid') : '';
   // An unanswered card that also shows data (a table, a chart) stays open: moving on must not take the data away.
   const open = !done || (opened ?? (!answered && s.nodes.some((n) => !QUESTIONS.includes(n.type))));
@@ -556,6 +558,8 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
         <div id={bodyId} className={cn(card, 'flex min-w-0 max-w-full flex-col gap-4')}>
           {untrusted && <p role="note" data-genui-untrusted className="m-0 text-xs text-fg-muted">{t('chat.genui.untrustedNote')}</p>}
           {s.nodes.map((n, i) => <div key={i} className={cn('min-w-0', i > 0 && cn(rule, 'pt-4'))}><Node n={n} ctl={ctl} />{group && !ctl.closed && n === questions[questions.length - 1] && <GroupSend group={group} ctl={ctl} />}</div>)}
+          {/* Always there while the card can be answered, so a screen reader hears the line come. A confirm question has it as its own last line. */}
+          {!ctl.closed && s.nodes.some((n) => n.type === 'choices' || n.type === 'form') && !s.nodes.some((n) => n.type === 'confirm') && <p role="status" data-genui-note className={ctl.held ? 'm-0 text-xs text-fg-muted' : 'sr-only'}>{ctl.held ? t('chat.genui.heldFirst') : ''}</p>}
           {sending && <p role="status" data-genui-status className="m-0 text-sm text-fg-muted">{t('chat.genui.sending')}</p>}
           {problem && <p role="alert" data-genui-error className="m-0 text-sm text-danger">{problem}</p>}
         </div>

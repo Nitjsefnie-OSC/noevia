@@ -347,6 +347,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.genui.flowSummary": "Stroomdiagram met {count} stappen: {list}.",
   "chat.genui.confirmHeader": "Vraag van de assistent",
   "chat.genui.confirmFooter": "Je antwoord geeft de assistent geen toestemming om iets te doen.",
+  "chat.genui.heldFirst": "Beantwoord eerst de goedkeuring.",
   "chat.genui.yes": "Ja",
   "chat.genui.no": "Nee",
   "chat.genui.recommended": "Aanbevolen",

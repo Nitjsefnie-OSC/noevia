@@ -347,6 +347,7 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.genui.flowSummary": "Fluxograma com {count} etapas: {list}.",
   "chat.genui.confirmHeader": "Pergunta do assistente",
   "chat.genui.confirmFooter": "Responder não dá ao assistente permissão para fazer nada.",
+  "chat.genui.heldFirst": "Responda primeiro à aprovação.",
   "chat.genui.yes": "Sim",
   "chat.genui.no": "Não",
   "chat.genui.recommended": "Recomendado",

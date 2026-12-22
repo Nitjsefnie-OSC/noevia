@@ -301,18 +301,19 @@ async function runOn(p, opts) {
   await newChat(p);
   await send(p, tap, '/ui confirm-tool', `${CARD} [data-testid="genui-confirm"]`, { open: true });
   const confirm = p.locator(CARD).last();
-  await p.getByRole('button', { name: 'Approve' }).last().waitFor({ timeout: 10000 });
+  await p.getByRole('button', { name: 'Approve', exact: true }).last().waitFor({ timeout: 10000 });
   check(await confirm.locator('.bg-brand').count() === 0 && !/Approve|Allow|Deny/.test(await confirm.innerText()), `${tag}: the card has no brand button and no approval words`);
   { const boxes = await innerBoxes(confirm); check(boxes.length === 0, `${tag}: the question has no box inside its card (${JSON.stringify(boxes)})`); }
   { const yesNo = await confirm.locator('[data-testid="genui-confirm"] button').evaluateAll((list) => list.map((e) => { const r = e.getBoundingClientRect(); return { top: Math.round(r.top), w: Math.round(r.width), bg: getComputedStyle(e).backgroundColor }; }));
     const card = await confirm.locator('[data-testid="genui-confirm"]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
     check(yesNo.length === 2 && yesNo[1].top > yesNo[0].top && yesNo.every((b) => b.w >= card && /, 0\)$|transparent/.test(b.bg)), `${tag}: yes and no are full-width rows, one under the other, never the approval's filled buttons (${JSON.stringify(yesNo)})`); }
   { const amber = await confirm.evaluate((root) => { const probe = document.createElement('i'); probe.style.color = 'var(--warning)'; document.body.append(probe); const w = getComputedStyle(probe).color; probe.remove(); return [...root.querySelectorAll('*')].filter((e) => { const s = getComputedStyle(e); return s.color === w || s.backgroundColor === w; }).length; }); check(amber === 0 && await confirm.locator('svg').count() === 0, `${tag}: no amber and no icon on the question`); }
-  check((await confirm.innerText()).includes("Answering doesn't give the assistant permission to do anything."), `${tag}: the one line that says answering gives no permission`);
+  { const note = confirm.locator('[data-genui-note]'); check((await note.innerText()).trim() === 'Answer the approval first.' && await note.getAttribute('role') === 'status', `${tag}: while the approval waits, the question says why it is locked`); }
   check(await confirm.getByRole('button', { name: 'Go ahead' }).isDisabled(), `${tag}: the card waits while its reply is open`);
   await shot(p, `genui-confirm-with-approval-${tag}`, confirm);
-  await tap(p.getByRole('button', { name: 'Approve' }).last());
+  await tap(p.getByRole('button', { name: 'Approve', exact: true }).last());
   await confirm.locator('button:enabled', { hasText: 'Go ahead' }).waitFor({ timeout: 10000 });
+  check((await confirm.innerText()).includes("Answering doesn't give the assistant permission to do anything."), `${tag}: the one line that says answering gives no permission`);
   const approvalsBefore = approvalCalls.length;
   await tap(confirm.getByRole('button', { name: 'Go ahead' }));
   await p.locator(STATUS, { hasText: 'You answered Go ahead' }).waitFor({ timeout: 10000 });

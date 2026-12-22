@@ -347,6 +347,7 @@ export const FR_FR_CHAT: Record<ChatKey, string> = {
   "chat.genui.flowSummary": "Diagramme de flux en {count} étapes : {list}.",
   "chat.genui.confirmHeader": "Question de l’assistant",
   "chat.genui.confirmFooter": "Répondre ne donne à l’assistant aucune autorisation.",
+  "chat.genui.heldFirst": "Répondez d’abord à l’approbation.",
   "chat.genui.yes": "Oui",
   "chat.genui.no": "Non",
   "chat.genui.recommended": "Recommandé",

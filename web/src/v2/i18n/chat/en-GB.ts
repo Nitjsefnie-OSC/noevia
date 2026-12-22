@@ -346,6 +346,7 @@ export const EN_GB_CHAT = {
   "chat.genui.flowSummary": "Flow diagram with {count} steps: {list}.",
   "chat.genui.confirmHeader": "Question from the assistant",
   "chat.genui.confirmFooter": "Answering doesn't give the assistant permission to do anything.",
+  "chat.genui.heldFirst": "Answer the approval first.",
   "chat.genui.yes": "Yes",
   "chat.genui.no": "No",
   "chat.genui.recommended": "Recommended",

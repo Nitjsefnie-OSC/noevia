@@ -347,6 +347,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.genui.flowSummary": "Flödesschema med {count} steg: {list}.",
   "chat.genui.confirmHeader": "Fråga från assistenten",
   "chat.genui.confirmFooter": "Ditt svar ger inte assistenten någon behörighet att göra något.",
+  "chat.genui.heldFirst": "Svara på godkännandet först.",
   "chat.genui.yes": "Ja",
   "chat.genui.no": "Nej",
   "chat.genui.recommended": "Rekommenderas",

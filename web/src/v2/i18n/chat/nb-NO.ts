@@ -347,6 +347,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.genui.flowSummary": "Flytdiagram med {count} trinn: {list}.",
   "chat.genui.confirmHeader": "Spørsmål fra assistenten",
   "chat.genui.confirmFooter": "Svaret ditt gir ikke assistenten tillatelse til å gjøre noe.",
+  "chat.genui.heldFirst": "Svar på godkjenningen først.",
   "chat.genui.yes": "Ja",
   "chat.genui.no": "Nei",
   "chat.genui.recommended": "Anbefalt",
