@@ -89,8 +89,9 @@ pub trait Engine: Send + Sync {
         &self,
         body: Value,
         timeout: Duration,
-    ) -> BoxFut<'_, Result<Value, ()>> {
-        self.complete(body, timeout)
+    ) -> BoxFut<'_, Result<Value, Aside>> {
+        let answer = self.complete(body, timeout);
+        Box::pin(async move { answer.await.map_err(|()| Aside::NoAnswer) })
     }
     /// The chat model the front last saw loaded, if any.
     fn preferred(&self) -> Option<String> {
@@ -268,13 +269,18 @@ pub struct RouterEngine {
 /// The path of the runner's one completion call: never a load.
 pub const COMPLETION_PATH: &str = "/v1/chat/completions?autoload=false";
 
+/// How long [`Engine::complete_for_person`] may stand in the gate's queue. While somebody in the user lane waits, the gate
+/// cuts a background answer short (after 3 s or 128 tokens of waiting), so this gives up before that: a small wish
+/// never costs Novie her own work.
+const PERSON_MAX_WAIT_MS: &str = "1000";
+
 impl RouterEngine {
     async fn send(
         &self,
         body: Value,
         extra: &[(HeaderName, HeaderValue)],
         timeout: Duration,
-    ) -> Result<Value, ()> {
+    ) -> Result<Value, Aside> {
         let reply = self
             .router
             .send_raw(
@@ -286,11 +292,15 @@ impl RouterEngine {
                 timeout,
             )
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| Aside::NoAnswer)?;
         if !reply.ok {
-            return Err(());
+            // The gate's words for "not now": the engine is taken, or the wait asked for was over.
+            return Err(match reply.status {
+                409 | 429 | 503 => Aside::Busy,
+                _ => Aside::NoAnswer,
+            });
         }
-        serde_json::from_slice(&reply.bytes.ok_or(())?).map_err(|_| ())
+        serde_json::from_slice(&reply.bytes.ok_or(Aside::NoAnswer)?).map_err(|_| Aside::NoAnswer)
     }
 }
 
@@ -305,16 +315,16 @@ impl Engine for RouterEngine {
         })
     }
     fn complete(&self, body: Value, timeout: Duration) -> BoxFut<'_, Result<Value, ()>> {
-        Box::pin(async move { self.send(body, &[], timeout).await })
+        Box::pin(async move { self.send(body, &[], timeout).await.map_err(|_| ()) })
     }
     fn complete_for_person(
         &self,
         body: Value,
         timeout: Duration,
-    ) -> BoxFut<'_, Result<Value, ()>> {
+    ) -> BoxFut<'_, Result<Value, Aside>> {
         Box::pin(async move {
             // The gate is this router's own origin (model_maint/mod.rs), so its user token goes nowhere else.
-            let lane: Vec<(HeaderName, HeaderValue)> = self
+            let mut lane: Vec<(HeaderName, HeaderValue)> = self
                 .maint
                 .gate
                 .as_deref()
@@ -323,6 +333,10 @@ impl Engine for RouterEngine {
                 .into_iter()
                 .map(|(name, value)| (HeaderName::from_static(name), value))
                 .collect();
+            lane.push((
+                HeaderName::from_static("x-noevia-max-wait-ms"),
+                HeaderValue::from_static(PERSON_MAX_WAIT_MS),
+            ));
             self.send(body, &lane, timeout).await
         })
     }
@@ -2511,8 +2525,7 @@ impl Service {
             });
             let answer = engine
                 .complete_for_person(body, timeout)
-                .await
-                .map_err(|()| Aside::NoAnswer)?;
+                .await?;
             answer
                 .pointer("/choices/0/message/content")
                 .and_then(Value::as_str)
