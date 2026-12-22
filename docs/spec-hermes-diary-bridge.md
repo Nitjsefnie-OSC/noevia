@@ -261,3 +261,57 @@ Owner approved Decisions D1–D10 on 2026-12-18 09:35 UTC. Implementation procee
    - Automated negative tests for every threat T1–T7 (mutant-verified): expired/revoked/forged/replayed grants, wrong session ID, public IP, `X-Forwarded-For` spoof, cloud/unknown provider refusal, cross-turn cloud switch refusal, write/export route 404/403, Unicode lookalike tool names, phone-app token rejection, zero Diary text in audit/logs, memory-write refusal while tainted.
    - Disposable synthetic-Diary live-stack canary (never real Diary data).
    - Independent Opus security/privacy review and explicit owner GO before enabling `NOEVIA_HERMES_DIARY_BRIDGE=1`.
+
+---
+
+## Part 8 — Lasting access: the "Novie can use the Diary" switch
+
+Off by default, and offered only when the server runs with both `NOEVIA_DIARY_PERSISTENT_GRANT=1` and
+`NOEVIA_DIARY_TAINT_SCOPE=token` (both held switches).
+
+### 8.1 Owner routes (Surface A: signed-in owner browser session, CSRF)
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/diary/hermes-bridge/novie-switch` | – | the switch (below) |
+| `POST …/novie-switch/enable` | `{"confirmed":true, "serviceTokenId"?}` | the switch; 409 `service_token_choice_required` when several tokens fit |
+| `POST …/novie-switch/disable` | `{}` | the switch, now off |
+
+`{available, unavailableReason, enabled, state: "off"|"waiting_for_mac"|"on", serviceToken, candidateTokens,
+enabledAtMs, collectedAtMs, lastReadAtMs, deviceKeyFingerprint}`. No reply holds a secret.
+
+Off removes the grant from the ledger, ends every timed unlock of the same token, and stops a read already
+running: each read looks at the ledger again, under the same lock, before it answers. Off works even when the
+deployment switches are off.
+
+### 8.2 The pickup (Surface B, internal listener only)
+
+`POST /api/internal/hermes-diary/v1/switch/pickup` with `X-Noevia-Service-Token` and
+`{publicKey, timestampMs, nonce, signature}`. The owner's session never leaves the browser; the client sends
+the service token it already has.
+
+- `publicKey`: a P-256 point (65 bytes, base64url). The private half is made in the client's Secure Enclave
+  and cannot be exported.
+- `signature` (DER, base64url) over `noevia-diary-pickup-v1\n<sha256 of the service token>\n<publicKey>\n<timestampMs>\n<nonce>`.
+- The first key to collect wins; another gets 409 `grant_already_collected`. The same key may collect again
+  (a lost reply), which replaces the previous bearer.
+
+### 8.3 Every read is signed
+
+`X-Noevia-Grant-Proof: v1.<unix ms>.<nonce>.<signature>` over
+`noevia-diary-proof-v1\n<METHOD>\n<path?query>\n<unix ms>\n<nonce>\n<sha256 of the body>\n<sha256 of the grant>`.
+A proof is good for one request within 60 seconds. On `grant_proof_stale` and `pickup_proof_stale` the reply
+carries `X-Noevia-Server-Time-Ms`. `X-Noevia-Caller` is a label for the audit log, never a credential.
+
+### 8.4 What the lock covers
+
+The service token that read the Diary is locked to local use. The owner's browser, phone and other tokens are
+not, and work they start (connectors, sign-in renewal, CLI turns, agents, workflows, connected storage) keeps
+its caller. The switch uses one fixed session id, so the session lineage does not follow a single Hermes
+thread; the token is what carries the lock.
+
+Server jobs without a caller are refused unless a test proves they never carry Diary text
+(`egress::BackgroundJob`): the provider status poll, MCP tool listing and the renewal of stored sign-ins.
+`NOEVIA_DIARY_BACKGROUND_JOBS=block` refuses those too. Everything else without a caller (scheduled agents and
+workflows, webhooks, the off-site copy, external embedding, clean-up of deleted accounts' connections) stays
+refused while any token is locked.
