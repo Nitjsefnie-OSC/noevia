@@ -477,7 +477,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.findPlaceholder": "Zoek een model",
   "chat.model.defaultBadge": "Standaard",
   "chat.model.options": "Opties",
-  "chat.model.scope": "Bereik",
+  "chat.model.scope": "Toepassen op",
   "chat.model.allModels": "Alle modellen",
   "chat.model.thinkingLevel": "Denkniveau",
   "chat.model.favorites": "Favorieten",

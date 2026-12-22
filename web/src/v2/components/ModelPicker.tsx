@@ -438,7 +438,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   );
 
   const canEffort = project ? !busy : Boolean(effort?.admin || memberPlainPerChat);
-  const mobileEffortOpen = canEffort && mobileEffortExpanded;
+  // Little height left (keyboard up, or a phone on its side): the two options share one 44 px line, and the levels open only when asked for.
+  const compactOptions = isMobile && (keyboardOpen || (typeof window !== 'undefined' && window.innerHeight <= 520));
+  const [compactEffortExpanded, setCompactEffortExpanded] = useState(false);
+  const mobileEffortOpen = canEffort && (compactOptions ? compactEffortExpanded : mobileEffortExpanded);
   const effortOptionDisabled = (id: Effort) => !canEffort || Boolean(effort && !effort.admin && !effortAllowed(id, memberMaxEffort));
   const showCapNote = Boolean(effort && !effort.admin && canEffort && memberMaxEffort !== 'high');
   const capLabel = t((EFFORTS.find((e) => e.id === memberMaxEffort) ?? EFFORTS[0]).label);
@@ -914,7 +917,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
         type="button"
         data-picker-add-service=""
         onClick={openAddModelService}
-        className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-10"
+        className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-11"
       >
         <Plus aria-hidden className="size-3.5 shrink-0" />
         <span className="whitespace-nowrap">{t('chat.model.railAdd')}</span>
@@ -1240,6 +1243,11 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               {t('chat.model.showAll')}
             </button>
           )}
+          {isMobile && !!q && (
+            <button type="button" data-picker-add-service="" onClick={openAddModelService} className="inline-flex min-h-11 items-center text-xs font-medium text-brand hover:underline">
+              {t('chat.model.railAdd')}
+            </button>
+          )}
         </div>
       )}
 
@@ -1347,7 +1355,8 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             return <span key={entry.id} className="inline-flex">{wrapRailTip(mobileRail, tip, btn)}</span>;
           })}
         </div>
-        <div className={mobileRail ? 'model-picker-mobile-rail-foot' : 'model-picker-rail-foot'}>
+        {/* One Add per size: the phone's is this +, a wider picker names it in its footer (#4127). */}
+        {mobileRail && <div className="model-picker-mobile-rail-foot">
           {wrapRailTip(
             mobileRail,
             t('chat.model.railAdd'),
@@ -1356,24 +1365,23 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
               data-rail-add
               aria-label={t('chat.model.railAdd')}
               onClick={openAddModelService}
-              className={cn(mobileRail ? 'model-picker-mobile-rail-btn size-11' : 'model-picker-rail-btn')}
+              className="model-picker-mobile-rail-btn size-11"
             >
-              <Plus aria-hidden className={mobileRail ? 'size-5' : 'size-4'} />
+              <Plus aria-hidden className="size-5" />
             </button>,
           )}
-        </div>
+        </div>}
       </>
     );
     return mobileRail ? inner : <TooltipProvider delayDuration={150} disableHoverableContent>{inner}</TooltipProvider>;
   };
 
   if (isMobile) {
-    const isShortViewport = typeof window !== 'undefined' && window.innerHeight <= 520;
-    const showMobileOptions = (showEffort || canToggleScope) && !(q.length > 0 && (keyboardOpen || isShortViewport));
+    const showMobileOptions = showEffort || canToggleScope;
     return (
       <div
         data-model-picker-root
-        data-keyboard-open={keyboardOpen || isShortViewport ? 'true' : undefined}
+        data-keyboard-open={compactOptions ? 'true' : undefined}
         onKeyDown={handleContainerKeyDown}
         className="model-picker-mobile-root flex min-h-0 flex-1 flex-col"
       >
@@ -1394,20 +1402,20 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
             </div>
             {centerBody}
             {showMobileOptions && (
-              <div data-mobile-options className="model-picker-options-wrap">
+              <div data-mobile-options data-compact={compactOptions ? '' : undefined} className="model-picker-options-wrap">
                 <p className="model-picker-options-label">
                   <span>{t('chat.model.options')}</span>
                   {activeModelShortLabel && <span className="truncate text-fg-subtle"> · {activeModelShortLabel}</span>}
                 </p>
                 <div className="model-picker-options-card">
                   {showEffort && (
-                    <div data-effort-column className="flex flex-col">
+                    <div data-effort-column data-open={mobileEffortOpen ? '' : undefined} className="flex flex-col">
                       <button
                         type="button"
                         data-mobile-effort-trigger
                         aria-expanded={mobileEffortOpen}
                         disabled={!canEffort}
-                        onClick={() => setMobileEffortExpanded((v) => !v)}
+                        onClick={() => (compactOptions ? setCompactEffortExpanded : setMobileEffortExpanded)((v) => !v)}
                         className="model-picker-options-row min-h-11"
                       >
                         <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -1476,17 +1484,6 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                 </div>
               </div>
             )}
-            <div className="shrink-0 px-2 pt-2">
-              <button
-                type="button"
-                data-picker-add-service=""
-                onClick={openAddModelService}
-                className="flex min-h-11 w-full items-center gap-2 rounded-lg bg-surface px-3.5 text-sm font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <Plus aria-hidden className="size-4 shrink-0" />
-                <span>{t('chat.model.railAdd')}</span>
-              </button>
-            </div>
           </div>
         </div>
         {mobileSearchPill}
