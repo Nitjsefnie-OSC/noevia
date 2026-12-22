@@ -318,7 +318,7 @@ fn parse_bool_flag(raw: &str) -> Option<bool> {
 }
 
 /// Parses the LAST `--parallel` / `-np` slot count from llama-server args (default 1, min 1).
-fn parse_parallel_from_args(args: &[String]) -> u64 {
+pub(crate) fn parse_parallel_from_args(args: &[String]) -> u64 {
     let mut out: u64 = 1;
     let mut i = 0;
     while i < args.len() {
@@ -346,7 +346,7 @@ fn parse_parallel_from_args(args: &[String]) -> u64 {
 }
 
 /// Parses the LAST `--kv-unified` / `-kvu` / `--no-kv-unified` flag from llama-server args.
-fn parse_kv_unified_from_args(args: &[String]) -> Option<bool> {
+pub(crate) fn parse_kv_unified_from_args(args: &[String]) -> Option<bool> {
     let mut out: Option<bool> = None;
     let mut i = 0;
     while i < args.len() {
@@ -378,7 +378,7 @@ fn parse_kv_unified_from_args(args: &[String]) -> Option<bool> {
 }
 
 /// Reads `kv-unified` for `model_id` from a `models.ini` text (`[*]` default overridden by `[model_id]`).
-fn preset_kv_unified(presets_text: &str, model_id: &str) -> Option<bool> {
+pub(crate) fn preset_kv_unified(presets_text: &str, model_id: &str) -> Option<bool> {
     let mut section = String::new();
     let mut global: Option<bool> = None;
     let mut specific: Option<bool> = None;
@@ -423,7 +423,7 @@ fn preset_kv_unified(presets_text: &str, model_id: &str) -> Option<bool> {
 /// - Reuses `context_fit::parse_ctx_size_from_args` (last flag wins, `--n-ctx`, `0 -> meta.n_ctx_train`).
 /// - Divides by `--parallel`/`-np` ONLY when `kv-unified` is false; when `kv-unified` is true
 ///   (Step B unified KV), each slot can use the full context window.
-fn per_slot_ctx_from_row(
+pub(crate) fn per_slot_ctx_from_row(
     row: &prompt_framing::json::Value,
     args: &[String],
     presets_text: Option<&str>,

@@ -31,6 +31,7 @@ mod budget_calibration_fences;
 mod chat_move_public;
 mod code_harnesses;
 mod code_policy;
+mod brain_mode;
 mod engine_devices;
 mod head_mirrors_get;
 mod lease_coverage;
