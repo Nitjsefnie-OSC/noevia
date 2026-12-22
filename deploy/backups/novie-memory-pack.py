@@ -5,7 +5,7 @@ The server's key may start this and nothing else (authorized_keys: restrict,comm
 Nobody reads anything: no name and no line is printed, only a fixed word when something fails. Her memory is hers.
 
     --skip PATH        a folder or file below the home to leave out (repeat)
-    --skip-name NAME   every folder with this name, wherever it is (repeat): caches and environments that can be built again
+    --skip-name NAME   every folder or file with this name, wherever it is (repeat): caches, and .env files with keys in them
 
 Other drives inside the home are always left out. Name the Mac's folder with --skip as well: when the Mac sleeps, even asking what
 that folder is can hang. Databases are copied by SQLite itself, because a plain copy of a live file can be torn.
@@ -40,7 +40,7 @@ def walk(home, skip, names, drive):
             continue  # gone since the list was made
         for e in entries:
             path = Path(e.path)
-            if path in skip or (folder == home and e.name.startswith(WORK)):
+            if path in skip or e.name in names or (folder == home and e.name.startswith(WORK)):
                 continue
             try:
                 info = e.stat(follow_symlinks=False)
@@ -49,8 +49,6 @@ def walk(home, skip, names, drive):
             if info.st_dev != drive:
                 continue
             if stat.S_ISDIR(info.st_mode):
-                if e.name in names:
-                    continue
                 todo.append(path)
             elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                 continue  # sockets and pipes hold nothing
