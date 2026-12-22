@@ -2346,6 +2346,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_turns_own_chat_is_shown_before_it_is_stored_but_not_once_it_used_the_diary() {
+        let t = data();
+        let u = udir(&t, ALICE);
+        seed_project(&t, &[("c1", "Tomatoes", HISTORY)]);
+        // "new" is on the list, but its first turn is not stored yet.
+        std::fs::write(
+            u.join("projects.json"),
+            r#"{"projects":[{"id":"p1","name":"Garden plan","chats":[{"id":"c1"},{"id":"new"}]}]}"#,
+        )
+        .unwrap();
+        let shows = |current: &str, chat: &str| {
+            shown_chats(&u, current).contains(&chat_graph_writer::chat_hash(chat))
+        };
+        assert!(shows("new", "new") && shows("new", "c1"));
+        // Another chat's turn cannot check it, so it does not see it.
+        assert!(!shows("c1", "new"));
+        crate::tool_runner::mark_diary(&u, "new").unwrap();
+        assert!(!shows("new", "new"));
+        assert!(shows("new", "c1"));
+    }
+
     #[tokio::test]
     async fn a_new_chat_with_no_transcript_still_gets_context_and_an_unreadable_one_does_not() {
         let t = data();
