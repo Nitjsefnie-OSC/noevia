@@ -204,7 +204,7 @@ test('confirm vs tool approval in one reply: each works on its own; a "yes" neve
     await h.until(d, () => h.card(d, 'confirm') && d.byText('button', 'Approve'), 'the card and the approval card');
     assert.equal(h.buttonsOf(d, 'confirm').every((b) => b.disabled), true, 'the card waits while its reply is still open');
     const note = () => h.card(d, 'confirm').querySelector('[data-genui-note]');
-    assert.equal(note().textContent, 'Answer the approval first.', 'and says why');
+    assert.equal(note().textContent, "Answer the approval first. Answering doesn't give the assistant permission to do anything.", 'and says why, and still that answering allows nothing');
     assert.equal(note().getAttribute('role'), 'status', 'a screen reader hears it');
     assert.match(d.qa('[data-chat-announcer]')[0].textContent, /The assistant added a question\. Answer the approval first\./);
     assert.equal(h.card(d, 'confirm').contains(d.byText('button', 'Approve')), false, 'the approval buttons are not part of the card');

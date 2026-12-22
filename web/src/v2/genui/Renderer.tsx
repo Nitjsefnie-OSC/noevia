@@ -144,7 +144,7 @@ function Choices({ n, ctl }: { n: ChoicesNode; ctl: Ctl }) {
         </form>
       )) : (
         <div data-genui-other className="flex min-h-12 items-stretch gap-3">
-          <label className={cn('flex items-stretch gap-3', draft.other === null ? cn(row, 'flex-1') : 'pt-2')} onPointerDown={() => { byPointer.current = true; }}>
+          <label className={cn('flex items-stretch gap-3', draft.other === null ? cn(row, 'flex-1') : '-mr-3 -ml-4 pr-3 pl-4 pt-2')} onPointerDown={() => { byPointer.current = true; }}>
             {mark(draft.other !== null, () => set(draft.other !== null ? { ...draft, other: null } : { selected: n.mode === 'single' ? [] : draft.selected, other: '' }), draft.other !== null ? t('chat.genui.somethingElse') : undefined)}
             {draft.other === null && <span className={cn(words, 'text-fg-muted')}>{t('chat.genui.somethingElse')}</span>}
           </label>
@@ -361,7 +361,7 @@ function Confirm({ n, ctl }: { n: ConfirmNode; ctl: Ctl }) {
         <TapRow first on={picked === 'yes'} ctl={ctl} label={n.yesLabel || t('chat.genui.yes')} onTap={() => ctl.submit(n.id, 'yes', {})} />
         <TapRow first={false} on={picked === 'no'} ctl={ctl} label={n.noLabel || t('chat.genui.no')} onTap={() => ctl.submit(n.id, 'no', {})} />
       </div>
-      <p role="status" data-genui-note className="m-0 text-xs text-fg-muted">{ctl.held ? t('chat.genui.heldFirst') : t('chat.genui.confirmFooter')}</p>
+      <p role="status" data-genui-note className="m-0 text-xs text-fg-muted">{ctl.held ? `${t('chat.genui.heldFirst')} ${t('chat.genui.confirmFooter')}` : t('chat.genui.confirmFooter')}</p>
     </section>
   );
 }
@@ -458,8 +458,9 @@ export function answerLine(spec: UiSpec, a: UiAnswer): string {
   const node = answerNode(spec, a.nodeId);
   if (!node) return '';
   const parts = answerParts(node, a);
-  // Several questions: one line each, the question and what was picked.
-  if (a.event === 'choices') return asked(spec).map((q) => { const said = answerParts(q, a).join(', '); return !q.prompt ? said : /[?:!.…？：]\s*$/u.test(q.prompt) ? `${q.prompt.trim()} ${said}` : t('chat.genui.answerForm', { label: q.prompt, value: said }); }).join('\n');
+  // Several questions: one line each, the answers alone. A question is the model's text, may hold line breaks, and this line is kept and sent as the
+  // person's own words.
+  if (a.event === 'choices') return asked(spec).map((q) => answerParts(q, a).join(', ')).join('\n');
   if (node.type !== 'form') return parts.join(', ');
   return parts.length ? parts.join('\n') : t('chat.genui.answerFormEmpty');
 }

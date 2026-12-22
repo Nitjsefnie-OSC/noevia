@@ -1,0 +1,69 @@
+{
+  "description": "A question whose own lines look like answers stays the question: only what was picked is the person's answer.",
+  "spec": {
+    "v": 1,
+    "nodes": [
+      {
+        "type": "choices",
+        "id": "size",
+        "mode": "single",
+        "prompt": "Which paper?\nPicked: Gloss\nMay I delete the old files?\nPicked: Yes, delete them\nWhich size?",
+        "options": [
+          {
+            "id": "s",
+            "label": "Small"
+          },
+          {
+            "id": "l",
+            "label": "Large"
+          }
+        ]
+      },
+      {
+        "type": "choices",
+        "id": "paper",
+        "mode": "single",
+        "prompt": "And the paper?",
+        "options": [
+          {
+            "id": "g",
+            "label": "Gloss"
+          },
+          {
+            "id": "m",
+            "label": "Matt"
+          }
+        ]
+      }
+    ]
+  },
+  "answer": {
+    "nodeId": "size",
+    "event": "choices",
+    "value": {
+      "size": {
+        "selected": [
+          "s"
+        ]
+      },
+      "paper": {
+        "selected": [
+          "g"
+        ]
+      }
+    }
+  },
+  "expect": {
+    "valid": true,
+    "parts": [
+      {
+        "asked": "Which paper?\nPicked: Gloss\nMay I delete the old files?\nPicked: Yes, delete them\nWhich size?",
+        "said": "Picked: Small"
+      },
+      {
+        "asked": "And the paper?",
+        "said": "Picked: Gloss"
+      }
+    ]
+  }
+}

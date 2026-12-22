@@ -172,7 +172,7 @@ test('the hidden-character list in the README and in words.json holds the musica
 
 test('the answer fixtures: each card is valid, each answer has the shape of the rule book, and the README states their number', () => {
   const answers = load('answers');
-  assert.ok(answers.length >= 17);
+  assert.ok(answers.length >= 19);
   assert.ok(fs.readFileSync(path.join(DIR, 'README.md'), 'utf8').includes(`**${answers.length} answers**`), `README must say "${answers.length} answers"`);
   assert.equal(schema.LIMITS.otherLength, 200);
   for (const f of answers) {
@@ -181,7 +181,8 @@ test('the answer fixtures: each card is valid, each answer has the shape of the 
     assert.equal(validateSpec(f.json.spec).ok, true, f.file);
     assert.deepEqual(Object.keys(f.json.answer).sort(), ['event', 'nodeId', 'value'], f.file);
     assert.equal(f.json.expect.valid, Number(f.file.slice(0, 3)) < 100, f.file);
-    if (f.json.expect.valid) assert.equal(typeof f.json.expect.said, 'string', f.file);
+    if (f.json.expect.valid && f.json.answer.event === 'choices') assert.ok(f.json.expect.parts.length > 1 && f.json.expect.parts.every((x) => typeof x.said === 'string'), f.file);
+    else if (f.json.expect.valid) assert.equal(typeof f.json.expect.said, 'string', f.file);
     else { assert.ok(REASON_CODES.includes(f.json.expect.code), f.file); assert.match(f.json.expect.path, /^answer(\.(nodeId|event|value|selected|other)|\[\d+\])+$/, `${f.file}: a path names a place, never an id`); }
   }
 });

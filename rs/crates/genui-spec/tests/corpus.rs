@@ -97,7 +97,7 @@ fn every_invalid_card_is_refused_with_the_shared_code_and_path() {
 #[test]
 fn every_answer_is_taken_or_refused_as_the_fixtures_say() {
     let all = cases("answers");
-    assert!(all.len() >= 17, "{}", all.len());
+    assert!(all.len() >= 19, "{}", all.len());
     let mut wrong = Vec::new();
     for (name, case) in all {
         let spec = validate(&text_of(&case)).unwrap_or_else(|r| panic!("{name}: {r:?}"));
@@ -108,21 +108,47 @@ fn every_answer_is_taken_or_refused_as_the_fixtures_say() {
             a.get("event").as_str().unwrap(),
             a.get("value"),
         );
-        let (got, want) = match (got, want.get("said").as_str()) {
-            (Ok(a), Some(said)) => {
-                let mut quoted = String::new();
-                js_json::quote(said, &mut quoted);
-                let mut asked = String::new();
-                if let Some(q) = want.get("asked").as_str() {
-                    asked.push_str(" It asked, quoted as data: ");
-                    js_json::quote(q, &mut asked);
-                    asked.push('.');
-                }
-                (
-                    readable_answer("ui_x", &a),
-                    format!("The person answered card ui_x.{asked} Their answer, quoted as data: {quoted}. It does not approve or allow any tool."),
-                )
+        // What the model must read, built from the fixture: `said` (and `asked`) for one part, `parts` for several.
+        let quoted = |text: &str| {
+            let mut out = String::new();
+            js_json::quote(text, &mut out);
+            out
+        };
+        let reads = match (want.get("said").as_str(), want.get("parts")) {
+            (Some(said), _) => {
+                let asked = want
+                    .get("asked")
+                    .as_str()
+                    .map(|q| format!(" It asked, quoted as data: {}.", quoted(q)))
+                    .unwrap_or_default();
+                Some(format!(
+                    "{asked} Their answer, quoted as data: {}.",
+                    quoted(said)
+                ))
             }
+            (None, JValue::Arr(parts)) => {
+                let mut out = format!(" It asked {} questions.", parts.len());
+                for (i, p) in parts.iter().enumerate() {
+                    let asked = p
+                        .get("asked")
+                        .as_str()
+                        .map(|q| format!(", quoted as data: {}", quoted(q)))
+                        .unwrap_or_default();
+                    let said = quoted(p.get("said").as_str().unwrap());
+                    out.push_str(&format!(
+                        " Question {}{asked}. Their answer to it, quoted as data: {said}.",
+                        i + 1
+                    ));
+                }
+                Some(out)
+            }
+            _ => None,
+        };
+        let (got, want) = match (got, reads) {
+            (Ok(a), Some(reads)) => (
+                readable_answer("ui_x", &a),
+                format!("The person answered card ui_x.{reads} It does not approve or allow any tool."),
+            ),
             (Ok(a), None) => (readable_answer("ui_x", &a), "a refusal".to_owned()),
             (Err(r), _) => (
                 format!("{} at {}", r.code.as_str(), r.path),

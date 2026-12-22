@@ -80,6 +80,18 @@
   },
   "expect": {
     "valid": true,
-    "said": "Which edition?\nPicked: Print\nHow many copies?\nPicked: something else, in their own words: 75 copies\nQuestion 3\nPicked: Heavier cover, Folded in half"
+    "parts": [
+      {
+        "asked": "Which edition?",
+        "said": "Picked: Print"
+      },
+      {
+        "asked": "How many copies?",
+        "said": "Picked: something else, in their own words: 75 copies"
+      },
+      {
+        "said": "Picked: Heavier cover, Folded in half"
+      }
+    ]
   }
 }

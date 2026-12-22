@@ -10,7 +10,7 @@ Nothing here depends on a programming language: the cards are JSON, the refusals
 |---|---|
 | `valid/NNN-name.json` | A card that must be accepted. |
 | `invalid/NNN-name.json` | A card that must be refused, with the reason code and the path. |
-| `answers/NNN-name.json` | A card and a person's answer to it, with the words the model reads (`said`, and `asked` when the part had a question) or the refusal. 001 to 099 are taken, 101 and up are refused. Only the server checks answers; the web tests send the same answers from the drawn card. |
+| `answers/NNN-name.json` | A card and a person's answer to it, with the words the model reads (`said`, and `asked` when the part had a question; `parts` with one of each per question when there are several) or the refusal. 001 to 099 are taken, 101 and up are refused. Only the server checks answers; the web tests send the same answers from the drawn card. |
 | `words.json` | The shared data: hidden code-point ranges, the folding table and the word lists. The Rust validator should read this file as it is (for example with `include_str!`). It also lists the reserved ids and the "anywhere" role words. |
 
 Every fixture file is one JSON object:
@@ -31,7 +31,7 @@ Every fixture file is one JSON object:
 - Invisible characters are written as `\uXXXX` escapes, so that they show up in a review. A character outside the basic plane is a surrogate pair of escapes.
 - Each case holds **exactly one fault**. When a card has two faults, which of the two is reported is not part of the contract. The one-fault verdicts are.
 
-This folder holds **172 cases (31 valid, 141 invalid)** and **17 answers**. Files are static. To add a case, add a file with the next number. Names are lower-case words with dashes. Use only synthetic model names (for example `Synthetic-Chat-A`), never real ones.
+This folder holds **172 cases (31 valid, 141 invalid)** and **19 answers**. Files are static. To add a case, add a file with the next number. Names are lower-case words with dashes. Use only synthetic model names (for example `Synthetic-Chat-A`), never real ones.
 
 ## Unicode version
 
@@ -192,11 +192,12 @@ An answer is `{uiId, nodeId, event, value}` beside the text of the person's next
 | `form` | the part | `submit` | `{<fieldId>: value, …}` |
 
 - `selected` is always there and may be empty only when `other` is given. A single choice has exactly one answer: one id **or** `other`. A multiple choice has one or more ids, `other`, or both. No id twice.
-- `other` is allowed only where the part has `other: true` (else `unknown_key`). It is text (`bad_type`), not blank (`empty_string`), at most **200 code points** (`string_too_long`).
+- `other` is allowed only where the part has `other: true` (else `unknown_key`). It is text (`bad_type`), not blank (`empty_string`; U+FEFF alone is blank too), at most **200 code points** (`string_too_long`).
 - `choice` on a card with several `choices` parts, and `choices` on a card with one, are `bad_enum` at `answer.event`. A part left out is `missing_key`.
 - A `confirm` or a `form` beside the questions is answered by its own button. A card is answered once, whichever part it was.
 - A path starts at `answer` and names a part or a field by its **place** in the card (`answer.value[1].selected`), never by its id: a refusal repeats nothing from the card or the answer.
-- What the model reads is written by the server: `Picked: <labels>`, and for `other` `something else, in their own words: <text>`; with several questions, each question on a line and its `Picked:` line under it (`Question 3` when it has no prompt). With one part, the part's own question stands beside the answer, quoted the same way. Each is one JSON-quoted string, so the person's own text cannot close the quote, and it is handed over as data.
+- What the model reads is written by the server: `Picked: <labels>`, and for `other` `something else, in their own words: <text>`. The part's own question stands beside the answer. With several questions they are numbered, and each question and each answer to it is given on its own. Every question and every answer is its own JSON-quoted string, handed over as data: the person's text cannot close the quote, and a question, which may hold line breaks, cannot pass for something the person said.
+- The message shown and saved as the person's own holds their answers alone, one line per question. The question text is never in it.
 - An answer never allows a tool.
 
 ## Duplicate keys

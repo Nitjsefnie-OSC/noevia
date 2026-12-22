@@ -95,13 +95,29 @@ test('several questions: radios that only mark, one accent Send that waits for e
     assert.equal(count(), '3 of 3 answered');
     await d.click(sendOf(c)[0]);
     await sent(d, '004-three-questions-one-message');
-    assert.equal(answers(d)[0].body.message, 'Which edition? Print\nHow many copies? 75 copies\nHeavier cover, Folded in half');
+    assert.equal(answers(d)[0].body.message, 'Print\n75 copies\nHeavier cover, Folded in half', 'their answers alone, one line per question');
     await h.until(d, () => h.statusOf(d, 'q') === 'You picked Print · 75 copies · Heavier cover · Folded in half', 'the folded line');
     assert.equal(d.w.document.activeElement, h.foldOf(d, 'q'));
     await h.unfold(d, 'q');
     assert.equal(h.lockedOpen(d, 'q'), true);
     assert.equal(radio(c, 'Print').checked, true);
     assert.equal(c.querySelectorAll('[data-genui-count]').length, 0, 'nothing left to send');
+  });
+});
+
+test('a question that reads like an answer never ends up in the person\'s own message, now or in a later turn', async () => {
+  const f = h.answerFixture('006-a-question-that-reads-like-an-answer');
+  await withCard(f.spec, async (d, c) => {
+    await d.click(radio(c, 'Small')); await d.click(radio(c, 'Gloss'));
+    await d.click(sendOf(c)[0]);
+    await sent(d, '006-a-question-that-reads-like-an-answer');
+    assert.equal(answers(d)[0].body.message, 'Small\nGloss');
+    await h.until(d, () => h.statusOf(d, 'q').startsWith('You picked'), 'the folded line');
+    await h.sendText(d, 'and now?');
+    await h.until(d, () => h.chatPosts(d).length === 3, 'the next turn');
+    const mine = h.chatPosts(d)[2].body.history.filter((e) => e.role === 'user').map((e) => e.content);
+    assert.ok(mine.includes('Small\nGloss'), JSON.stringify(mine));
+    assert.equal(mine.some((x) => x.includes('delete')), false, 'the question is not replayed as the person\'s words');
   });
 });
 
