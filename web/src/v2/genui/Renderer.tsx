@@ -361,7 +361,7 @@ function Confirm({ n, ctl }: { n: ConfirmNode; ctl: Ctl }) {
         <TapRow first on={picked === 'yes'} ctl={ctl} label={n.yesLabel || t('chat.genui.yes')} onTap={() => ctl.submit(n.id, 'yes', {})} />
         <TapRow first={false} on={picked === 'no'} ctl={ctl} label={n.noLabel || t('chat.genui.no')} onTap={() => ctl.submit(n.id, 'no', {})} />
       </div>
-      <p role="status" data-genui-note className="m-0 text-xs text-fg-muted">{t(ctl.held ? 'chat.genui.heldFirst' : 'chat.genui.confirmFooter')}</p>
+      <p role="status" data-genui-note className="m-0 text-xs text-fg-muted">{ctl.held ? t('chat.genui.heldFirst') : t('chat.genui.confirmFooter')}</p>
     </section>
   );
 }
