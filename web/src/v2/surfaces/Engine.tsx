@@ -1144,7 +1144,7 @@ export function EngineSurface({ defaultTab: routeTab, embedded }: { defaultTab?:
 
   if (embedded) return body;
   return (
-    <SurfaceLayout title={t('engine.page.title')} ownHeading>
+    <SurfaceLayout title={t('engine.page.title')}>
       <Column width="page" className="py-10 max-sm:py-4">{body}</Column>
     </SurfaceLayout>
   );
