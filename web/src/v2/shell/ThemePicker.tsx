@@ -75,14 +75,14 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
       </div>
       {changed && (
         <div data-theme-compare="" className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="secondary" aria-pressed={comparing}
+          <Button type="button" size="sm" variant="secondary" className="pointer-coarse:min-h-touch" aria-pressed={comparing}
             onClick={() => { peek(comparing ? null : before); setComparing(!comparing); }}>
             <ArrowLeftRight aria-hidden strokeWidth={1.75} /> {t('settings.theme.compare')}
           </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => { peek(null); setComparing(false); setAppearance(before); setBefore(null); }}>
+          <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance(before); setBefore(null); }}>
             <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
           </Button>
-          {comparing && <span role="status" className="text-xs text-fg-muted">{t('settings.theme.showingBefore')}</span>}
+          {comparing && <span role="status" className="text-xs text-fg-muted">{before.custom ? t('settings.theme.showingBefore') : t('settings.theme.showing', { name: t(`settings.preset.${before.preset}` as V2Key) })}</span>}
         </div>
       )}
     </div>

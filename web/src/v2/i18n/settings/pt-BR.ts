@@ -45,6 +45,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automático acompanha o tamanho desta janela. O layout de celular mostra uma prévia da tela compacta neste computador.",
   "settings.theme.hint": "Segure um tema para ver.",
   "settings.theme.compare": "Comparar",
+  "settings.theme.showing": "Mostrando {name}",
   "settings.theme.showingBefore": "Mostrando o anterior",
   "settings.preset.burgundy": "Noevia Bordô",
   "settings.preset.cobalt": "Cobalto da meia-noite",
