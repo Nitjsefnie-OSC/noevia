@@ -34,7 +34,7 @@
 .mode-header [data-workspace][aria-current] { background: transparent; font-weight: 600; }
 .mode-header [data-brand-home] { gap: 8px; font-weight: 600; }
 .mode-header .workspace-mark { flex: none; width: 20px; height: 20px; color: var(--text); }
-.mode-header [data-workspace-right] { gap: 4px; min-width: 0; }
+.mode-header [data-workspace-right] { gap: 4px; min-width: 0; margin-inline: auto 0; }
 .mode-header [data-ai-busy] { flex-shrink: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
 .mode-switch {
   --mode-count: 2;

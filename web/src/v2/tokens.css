@@ -1007,7 +1007,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-shell="desktop"] .side { --row-h: 36px; --control-sm: 36px; --control-xs: 36px }
 :root[data-density="compact"] [data-shell="desktop"] .side { --row-h: 28px; --control-sm: 32px; --control-xs: 28px }
 @media (pointer: coarse) { :root [data-shell="desktop"] .side { --row-h: 44px; --control-sm: 44px; --control-xs: 44px } }
-[data-shell="desktop"] .side-top { padding: 0 var(--sp-3) var(--sp-1) }
+[data-shell="desktop"] .side-top { padding: 0 var(--sp-3) }
 [data-shell="desktop"] .side-scroll { display: flex; flex-direction: column; padding: 0 var(--sp-3); scroll-padding-block: calc(var(--row-h) + var(--sp-2)) }
 [data-shell="desktop"] .side.collapsed :is(.side-top, .side-scroll) { padding-inline: var(--sp-2) }
 [data-shell="desktop"] .rail-search { padding: 0 var(--sp-3); font-size: 14px }
