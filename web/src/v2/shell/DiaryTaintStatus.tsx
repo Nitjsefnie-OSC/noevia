@@ -178,7 +178,7 @@ export function DiaryTaintStatus({
         <div
           role="alert"
           data-diary-lock-state="corrupt"
-          className="flex flex-col gap-1.5 rounded-lg border border-danger/40 bg-danger/10 p-3.5"
+          className="flex flex-col gap-1.5 rounded-lg bg-danger/10 p-3.5"
         >
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="destructive">{t('account.diaryLock.badgeCorrupt')}</Badge>
@@ -234,7 +234,7 @@ export function DiaryTaintStatus({
           role="status"
           aria-live="polite"
           data-diary-lock-state="account-locked"
-          className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3.5"
+          className="flex flex-col gap-3 rounded-lg bg-warning/10 p-3.5"
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -271,7 +271,7 @@ export function DiaryTaintStatus({
               disabled={!canClear}
               aria-describedby={floorMs > 0 ? 'diary-lock-account-helper' : undefined}
               data-diary-lock-clear-account=""
-              className="w-full shrink-0 border border-fg/15 sm:w-auto"
+              className="w-full shrink-0 sm:w-auto"
               onClick={() => setConfirmTarget({ kind: 'account' })}
             >
               {t('account.diaryLock.clearAccountButton')}
@@ -313,7 +313,7 @@ export function DiaryTaintStatus({
         role="status"
         aria-live="polite"
         data-diary-lock-state="per-token-locked"
-        className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/10 p-3.5"
+        className="flex flex-col gap-3 rounded-lg bg-warning/10 p-3.5"
       >
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="warning">{t('account.diaryLock.badgePerToken')}</Badge>
@@ -366,7 +366,7 @@ export function DiaryTaintStatus({
                     aria-describedby={`diary-lock-helper-${tok.tokenId}`}
                     data-diary-lock-clear-token={tok.tokenId}
                     aria-label={t('account.diaryLock.clearTokenFor', { label: tok.label })}
-                    className="w-full shrink-0 border border-fg/15 sm:w-auto"
+                    className="w-full shrink-0 sm:w-auto"
                     onClick={() => setConfirmTarget({ kind: 'token', token: tok })}
                   >
                     {t('account.diaryLock.clearButton')}
