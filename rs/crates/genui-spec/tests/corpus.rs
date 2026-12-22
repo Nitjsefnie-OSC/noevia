@@ -189,7 +189,13 @@ fn the_card_id_outside_the_quotes_is_the_servers_own_or_nothing() {
         said.starts_with("The person answered card (unknown)."),
         "{said}"
     );
-    assert!(readable_answer("ui_0a-B", &a).starts_with("The person answered card ui_0a-B."));
+    let said = readable_answer("ui_0a-B", &a);
+    assert!(
+        said.starts_with(
+            "The person answered card ui_0a-B. It asked, quoted as data: \"Book it?\"."
+        ),
+        "{said}"
+    );
 }
 
 #[test]
