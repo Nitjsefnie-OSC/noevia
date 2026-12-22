@@ -314,6 +314,11 @@ mod tests {
         assert_eq!(m["theme"], json!({"accent": "#00aaff", "fontUi": "system"}));
         assert_eq!(m["name"], "Deep b Sea b url x");
         assert_eq!(m["version"], "1.0.0");
+        for bad in [
+            "#00zz00", "#00000", "#0000000", "000000", "#00 000", "#é0000",
+        ] {
+            assert_eq!(color(&json!(bad)), None, "{bad}");
+        }
         for bad in ["", "sure!", "[]", r#"{"name":"x"}"#, r#"{"theme":"dark"}"#] {
             assert_eq!(read_answer(bad, &a), None, "{bad}");
         }
