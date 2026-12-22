@@ -65,7 +65,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
                 // The click that ends a hold comes right after the release, or not at all when it was let go elsewhere.
                 const released = () => {
                   window.removeEventListener('pointerup', released); window.removeEventListener('pointercancel', released);
-                  window.setTimeout(() => { swallowClick.current = false; }, 300);
+                  window.setTimeout(() => { swallowClick.current = false; }, 100);
                 };
                 window.addEventListener('pointerup', released); window.addEventListener('pointercancel', released);
               }, HOLD_MS);
