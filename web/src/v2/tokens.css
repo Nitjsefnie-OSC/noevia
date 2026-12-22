@@ -73,7 +73,7 @@
   /* Glass: what is behind shows through .nv-glass at (100% - strength). A phone lets more through. The strengths are the most that keeps every text role
      at AA over a white page (dark) or a black one (light), on every preset: tests/client/v2-glass.test.cjs. */
   --glass-base: color-mix(in oklab, var(--bg) 40%, #000000);
-  --glass-strength: 80%;
+  --glass-strength: 64%;
   --glass-edge: #ffffff2e;
   /* Solid steps on the glass: a card, a field, the chosen row. Black needs bigger steps than paper to read as the same step. */
   --glass-card: color-mix(in oklab, var(--glass-base) 81%, var(--text));
@@ -150,7 +150,7 @@
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --glass-base: var(--bg);
-  --glass-strength: 86%;
+  --glass-strength: 80%;
   --glass-edge: #ffffffa6;
   --glass-card: color-mix(in oklab, var(--glass-base) 93%, var(--text));
   --glass-field: color-mix(in oklab, var(--glass-base) 90%, var(--text));
@@ -169,8 +169,8 @@
 
 /* Clearer glass on a phone, where the sheet covers most of what is behind it (owner, 2026-12-21). */
 @media (max-width: 767px) {
-  :root, [data-theme="dark"] { --glass-strength: 66%; }
-  [data-theme="light"] { --glass-strength: 78%; }
+  :root, [data-theme="dark"] { --glass-strength: 60%; }
+  [data-theme="light"] { --glass-strength: 74%; }
 }
 
 /* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block

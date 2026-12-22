@@ -45,7 +45,7 @@ test('every text role is AA on the glass over a white page (dark) or a black one
 
 test('a phone lets more of the page through than a desktop', () => {
   const pct = (v) => Number(v.replace('%', ''));
-  assert.deepEqual(desktop.map(pct), [80, 86]);
+  assert.deepEqual(desktop.map(pct), [64, 80]);
   assert.ok(pct(phone[1]) < pct(desktop[0]) && pct(phone[2]) < pct(desktop[1]));
 });
 
