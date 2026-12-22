@@ -16,12 +16,13 @@ import {
   moveRailSection, reorderRail, setRailVisible, type Layout, type RailSectionId, type useLayout,
 } from './layout';
 import {
-  AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, PRESETS, RADII, UI_FONTS,
+  AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, RADII, UI_FONTS,
   contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
 import { Later, lazyNamed } from './lazy';
 import { SurfaceLayout } from './SurfaceLayout';
+import { ThemePicker } from './ThemePicker';
 import { SettingsDialog } from './SettingsDialog';
 import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
@@ -186,16 +187,6 @@ function ColorField({ label, value, onChange }: { label: string; value: string; 
   );
 }
 
-function PresetCard({ id, label, mode, active, onPick }: { id: string; label: string; mode: 'light' | 'dark'; active: boolean; onPick: () => void }) {
-  return (
-    <button type="button" aria-pressed={active} onClick={onPick} className="swatch">
-      {/* The dot resolves the preset's own brand token: tokens.css [data-theme][data-preset] blocks match any element. */}
-      <i data-theme={mode} data-preset={id} aria-hidden />
-      <span className="truncate">{label}</span>
-    </button>
-  );
-}
-
 /** A5: Automatic, Phone layout or Desktop layout, saved in this browser (the same choice classic keeps). */
 function ScreenLayout() {
   const t = useT();
@@ -255,18 +246,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
       <ScreenLayout />
 
       <Section title={t('settings.theme.title')} hint={t('settings.theme.hint')}>
-        <div className="preset-grid">
-          {PRESETS.map((p) => (
-            <PresetCard
-              key={p.id}
-              id={p.id}
-              label={t(`settings.preset.${p.id}` as V2Key)}
-              mode={mode}
-              active={custom === null && appearance.preset === p.id}
-              onPick={() => setAppearance({ ...appearance, preset: p.id, custom: null })}
-            />
-          ))}
-        </div>
+        <ThemePicker themeState={themeState} />
       </Section>
 
       <Section title={t('settings.studio.title')} hint={t('settings.studio.hint')}>

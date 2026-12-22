@@ -1,0 +1,90 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeftRight, RotateCcw } from 'lucide-react';
+import { Button } from '../components/ui/button';
+import { PRESETS, type Appearance, type useTheme } from './theme';
+import '../i18n/settings';
+import { useT, type V2Key } from '../i18n';
+
+const HOLD_MS = 320;
+const SLOP_PX = 8;
+
+/** The themes. A tap picks one. Holding one shows the whole app in it until you let go; Compare does the same for the theme you had before, so there is a way
+ *  that needs no secret gesture. Nothing is saved by looking. */
+export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useTheme> }) {
+  const t = useT();
+  const { appearance, setAppearance, mode, peek } = themeState;
+  const [before, setBefore] = useState<Appearance | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const hold = useRef<{ timer: number; x: number; y: number; showing: boolean } | null>(null);
+  const swallowClick = useRef(false);
+
+  const letGo = () => {
+    const h = hold.current;
+    if (!h) return;
+    window.clearTimeout(h.timer);
+    hold.current = null;
+    if (h.showing) { peek(null); setComparing(false); }
+  };
+  // Leaving the page while looking puts the saved theme back.
+  useEffect(() => () => { if (hold.current) window.clearTimeout(hold.current.timer); peek(null); }, [peek]);
+
+  const pick = (preset: Appearance['preset']) => {
+    if (swallowClick.current) { swallowClick.current = false; return; } // the end of a hold, not a tap
+    peek(null); setComparing(false);
+    if (appearance.custom === null && appearance.preset === preset) return;
+    setBefore(appearance);
+    setAppearance({ ...appearance, preset, custom: null });
+  };
+  const changed = before !== null && (before.preset !== appearance.preset || before.custom !== null) && appearance.custom === null;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="preset-grid">
+        {PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            aria-pressed={appearance.custom === null && appearance.preset === p.id}
+            className="swatch hold-to-see"
+            onClick={() => pick(p.id)}
+            onContextMenu={(e) => { if (hold.current) e.preventDefault(); }}
+            onPointerDown={(e) => {
+              swallowClick.current = false;
+              if (e.button !== 0) return;
+              const timer = window.setTimeout(() => {
+                if (!hold.current) return;
+                hold.current.showing = true;
+                swallowClick.current = true;
+                peek({ ...appearance, preset: p.id, custom: null });
+              }, HOLD_MS);
+              hold.current = { timer, x: e.clientX, y: e.clientY, showing: false };
+            }}
+            onPointerMove={(e) => {
+              const h = hold.current;
+              if (h && !h.showing && Math.hypot(e.clientX - h.x, e.clientY - h.y) > SLOP_PX) letGo(); // scrolling, not holding
+            }}
+            onPointerUp={letGo}
+            onPointerCancel={letGo}
+            onPointerLeave={letGo}
+          >
+            {/* The dot resolves the preset's own brand token: tokens.css [data-theme][data-preset] blocks match any element. */}
+            <i data-theme={mode} data-preset={p.id} aria-hidden />
+            <span className="truncate">{t(`settings.preset.${p.id}` as V2Key)}</span>
+          </button>
+        ))}
+      </div>
+      {changed && (
+        <div data-theme-compare="" className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant="secondary" aria-pressed={comparing}
+            onClick={() => { peek(comparing ? null : before); setComparing(!comparing); }}>
+            <ArrowLeftRight aria-hidden strokeWidth={1.75} /> {t('settings.theme.compare')}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => { peek(null); setComparing(false); setAppearance(before); setBefore(null); }}>
+            <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
+          </Button>
+          {comparing && <span role="status" className="text-xs text-fg-muted">{t('settings.theme.showingBefore')}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
