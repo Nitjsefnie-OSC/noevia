@@ -107,6 +107,6 @@ test('opening Settings from code on a named page lands on that page with its hea
     await d.act(async () => { nav.openSettingsPage('Integrations'); });
     await d.waitFor(() => d.w.location.hash === '#/settings/integrations', { what: 'the Integrations page' });
     await d.waitFor(() => d.q('[data-settings-section="integrations"]'), { what: 'its content' });
-    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Integrations');
+    assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Connected apps');
   });
 });

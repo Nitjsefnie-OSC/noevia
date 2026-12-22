@@ -126,7 +126,7 @@ async function run(browser, base, name, opts) {
     check(small.length === 0, `${name}: every button is touch-sized ${JSON.stringify(small)}`);
   }
 
-  await section.getByRole('button', { name: 'Revoke service token hermes-app-2' }).click();
+  await section.getByRole('button', { name: 'Revoke app access key hermes-app-2' }).click();
   const dialog = p.getByRole('alertdialog');
   await dialog.waitFor({ state: 'visible' });
   await shot('5-revoke');

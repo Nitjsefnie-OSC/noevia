@@ -164,13 +164,13 @@ async function walkAdmin(browser, size, scheme) {
 
   // Revoke flow: open confirm dialog, capture screenshot, confirm, verify removed.
   await newRow.scrollIntoViewIfNeeded();
-  await newRow.getByRole('button', { name: `Revoke service token ${label}` }).click();
+  await newRow.getByRole('button', { name: `Revoke app access key ${label}` }).click();
   const alertDlg = page.getByRole('alertdialog');
   await alertDlg.waitFor({ state: 'visible', timeout: 10000 });
   await page.waitForTimeout(300);
   check((await alertDlg.innerText()).includes(`Revoke ${label}?`), `${at}: revoke confirm dialog names token`);
   await shot(page, `svctok-${size}-${scheme}-revoke-confirm`);
-  await alertDlg.getByRole('button', { name: 'Revoke token', exact: true }).click();
+  await alertDlg.getByRole('button', { name: 'Revoke key', exact: true }).click();
   await newRow.waitFor({ state: 'detached', timeout: 10000 });
   check((await pane.locator(`[data-service-token-row="${label}"]`).count()) === 0, `${at}: revoked token removed from list`);
   await shot(page, `svctok-${size}-${scheme}-revoked`);

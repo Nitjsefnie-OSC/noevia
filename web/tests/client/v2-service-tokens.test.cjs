@@ -289,7 +289,7 @@ test('revoke requires confirmation, sends DELETE with CSRF on confirm, and remov
     await mountPane(d, 'admin');
     assert.equal(d.qa('[data-service-token-row]').length, 2);
 
-    const revokeBtn = d.q('button[aria-label="Revoke service token qa-hermes"]');
+    const revokeBtn = d.q('button[aria-label="Revoke app access key qa-hermes"]');
     assert.ok(revokeBtn);
     await d.click(revokeBtn);
     const alertDlg = d.w.document.querySelector('[role="alertdialog"]');
@@ -299,9 +299,9 @@ test('revoke requires confirmation, sends DELETE with CSRF on confirm, and remov
     await d.click(cancelBtn);
     assert.equal(d.requests.filter((r) => r.method === 'DELETE').length, 0, 'cancel sends no DELETE');
 
-    await d.click(d.q('button[aria-label="Revoke service token qa-hermes"]'));
+    await d.click(d.q('button[aria-label="Revoke app access key qa-hermes"]'));
     const confirmDlg = d.w.document.querySelector('[role="alertdialog"]');
-    const confirmBtn = [...confirmDlg.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Revoke token');
+    const confirmBtn = [...confirmDlg.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Revoke key');
     assert.ok(confirmBtn);
     await d.click(confirmBtn);
     await d.settle();
@@ -330,8 +330,8 @@ test('members do not see Service tokens in Settings and direct pane renders noth
     await d.settle();
 
     const navButtons = d.qa('nav[aria-label="Settings pages"] button').map((b) => b.textContent.trim());
-    assert.ok(!navButtons.includes('Service tokens'), 'the page list hides Service tokens from members');
-    assert.notEqual(d.q('[data-settings-page] h1').textContent.trim(), 'Service tokens', 'falls back from admin page');
+    assert.ok(!navButtons.includes('App access keys'), 'the page list hides App access keys from members');
+    assert.notEqual(d.q('[data-settings-page] h1').textContent.trim(), 'App access keys', 'falls back from admin page');
     assert.equal(d.requests.filter((r) => r.url.includes('service-tokens')).length, 0, 'no API request made');
   });
 
@@ -728,7 +728,7 @@ test('minting the 6th token suppresses limit notice until dismissed, scrolls rev
       assert.equal(d.q('[data-service-token-limit-notice]'), null, 'limit notice suppressed while reveal card open');
       assert.equal(d.q('[data-service-token-form-error]'), null, 'no red form error on successful 6th mint');
       assert.ok(
-        !d.w.document.getElementById('root').textContent.includes('You already have 6 active service tokens'),
+        !d.w.document.getElementById('root').textContent.includes('You already have 6 active app access keys'),
         'limit warning text absent while reveal card open',
       );
 
@@ -749,7 +749,7 @@ test('minting the 6th token suppresses limit notice until dismissed, scrolls rev
       assert.equal(d.q('[data-service-token-once]'), null);
       const notice = d.q('[data-service-token-limit-notice]');
       assert.ok(notice, 'limit notice shown after dismissing reveal card');
-      assert.ok(notice.textContent.includes('You already have 6 active service tokens'));
+      assert.ok(notice.textContent.includes('You already have 6 active app access keys'));
 
       // Trying to submit a 7th token shows the limit form error.
       const form = d.q('form');
@@ -757,7 +757,7 @@ test('minting the 6th token suppresses limit notice until dismissed, scrolls rev
       await d.settle();
       const formErr = d.q('[data-service-token-form-error]');
       assert.ok(formErr, 'limit form error shown when submitting 7th token');
-      assert.ok(formErr.textContent.includes('You already have 6 active service tokens'));
+      assert.ok(formErr.textContent.includes('You already have 6 active app access keys'));
     } finally {
       d.w.HTMLElement.prototype.scrollIntoView = origScroll;
     }

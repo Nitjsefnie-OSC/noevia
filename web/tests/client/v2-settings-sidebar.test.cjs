@@ -125,6 +125,16 @@ test('a value follows a save made beside it; it is blank while the new one is re
   });
 });
 
+test('a page that got a plainer name is found by the new one and by the old one, in any language', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings', handler }, async (d) => {
+    const { searchSettingsPages, SETTINGS_PAGE_LIST } = await d.ssr('/src/v2/lib/settings-search.ts');
+    const names = { Appearance: 'Themes', Keybindings: 'Keyboard shortcuts', Constitution: 'Workspace rules', Integrations: 'Connected apps', Environments: 'Computers', 'Service tokens': 'App access keys', Archive: 'Archived chats' };
+    const old = { Appearance: ['appearance', 'Darstellung'], Keybindings: ['keybindings'], Constitution: ['constitution', 'Verfassung'], Integrations: ['integrations', 'intégrations'], Environments: ['environments', 'Umgebungen'], 'Service tokens': ['service tokens', 'jetons'], Archive: ['archive', 'archief'] };
+    const label = (page) => names[page] ?? page;
+    for (const page of Object.keys(names)) for (const word of [names[page], ...old[page]]) assert.ok(searchSettingsPages(SETTINGS_PAGE_LIST, word, label).some((m) => m.page === page), `"${word}" finds ${page}`);
+  });
+});
+
 test('every page opens from its own address with its own content', async () => {
   const { SETTINGS_PAGE_LIST } = await lib();
   for (const page of SETTINGS_PAGE_LIST) {
