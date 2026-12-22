@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Check, ChevronDown, Circle, CircleDashed, Loader2, MessageCircle, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -7,6 +7,8 @@ import { LIMITS, validateSpec, type ChartNode, type ChecklistNode, type ChoicesN
 import { pickOf, type UiAnswer, type UiAnswerEvent, type UiPick } from '../../shared/genui-answer';
 import { t } from '../i18n';
 import { formatCount } from '../i18n/format';
+import { FLOW_LABEL_H, FLOW_LINE, FLOW_TEXT, layoutFlow } from './flow';
+import { savedTicks, saveTicks } from './ticks';
 import { chartRange, dict, finiteOr, scaleY, withKey, type Dict } from './safe';
 import '../i18n/chat';
 
@@ -231,16 +233,17 @@ function Form({ n, ctl }: { n: FormNode; ctl: Ctl }) {
   );
 }
 
-// Experimental (Show unfinished only): ticks stay on this page and are never sent.
-function Checklist({ n, ctl }: { n: ChecklistNode; ctl: Ctl }) {
-  const [on, setOn] = useState<Dict<boolean>>(() => dict(n.items.map((i) => [i.id, i.checked === true] as const)));
+/** A list to tick off. It asks nothing and sends nothing: the ticks are the person's own, stay on this device, and work on an old card too. */
+function Checklist({ n, card }: { n: ChecklistNode; card: string }) {
+  const [on, setOn] = useState<boolean[]>(() => savedTicks(card, n.items.length) ?? n.items.map((i) => i.checked === true));
+  const tick = (at: number, v: boolean) => { const next = on.map((x, i) => (i === at ? v : x)); setOn(next); saveTicks(card, next); };
   return (
-    <fieldset className="flex flex-col">
-      {n.title && <legend dir="auto" className={heading}>{n.title}</legend>}
-      {n.items.map((i) => (
-        <label key={i.id} className="flex min-h-11 cursor-pointer items-center gap-3 text-base text-fg">
-          <Tick checked={on[i.id]} disabled={ctl.locked} onChange={(e) => setOn((p) => withKey(p, i.id, e.target.checked))} />
-          <span dir="auto" className={cn('break-words', on[i.id] && 'text-fg-muted line-through')}>{i.label}</span>
+    <fieldset className="-mb-2 flex min-w-0 flex-col">
+      {n.title && <legend dir="auto" className={cn(heading, 'mb-1')}>{n.title}</legend>}
+      {n.items.map((it, i) => (
+        <label key={it.id} className={rowLook(false)}>
+          <span className="flex items-center"><Tick checked={on[i]} onChange={(e) => tick(i, e.target.checked)} /></span>
+          <span className={cn('flex min-w-0 flex-1 items-center py-3', i > 0 && rule)}><span dir="auto" className={cn('min-w-0 break-words', on[i] ? 'text-fg-muted line-through' : 'text-fg')}>{it.label}</span></span>
         </label>
       ))}
     </fieldset>
@@ -306,32 +309,50 @@ function Chart({ n }: { n: ChartNode }) {
   );
 }
 
+/** Boxes and arrows, laid out for the width of the card (flow.ts) and grown with the person's text size. */
 function Diagram({ n }: { n: DiagramNode }) {
-  const layout = useMemo(() => {
-    const depth = new Map(n.nodes.map((v) => [v.id, 0]));
-    for (let pass = 0; pass < n.nodes.length; pass++) for (const e of n.edges) if (e.from !== e.to && (depth.get(e.to) ?? 0) <= (depth.get(e.from) ?? 0) && (depth.get(e.from) ?? 0) < n.nodes.length - 1) depth.set(e.to, (depth.get(e.from) ?? 0) + 1);
-    const layers: string[][] = [];
-    for (const v of n.nodes) (layers[depth.get(v.id)!] ||= []).push(v.id);
-    const rows: string[][] = [];
-    for (const l of layers) if (l) for (let i = 0; i < l.length; i += 3) rows.push(l.slice(i, i + 3));
-    const pos = new Map<string, { x: number; y: number }>();
-    rows.forEach((r, ri) => r.forEach((id, ci) => pos.set(id, { x: 250 + (ci - (r.length - 1) / 2) * 160, y: 30 + ri * 80 })));
-    return { pos, h: Math.max(1, rows.length - 1) * 80 + 60 };
-  }, [n]);
-  const lines = (s: string) => { const w = s.split(/\s+/); const out: string[] = ['']; for (const x of w) { if ((out[out.length - 1] + ' ' + x).trim().length > 18 && out[out.length - 1]) out.push(x); else out[out.length - 1] = (out[out.length - 1] + ' ' + x).trim(); } return out.slice(0, 2).map((l, i, a) => (i === 1 && out.length > 2 ? `${l.slice(0, 16)}…` : l.length > 20 ? `${l.slice(0, 19)}…` : l) && a[i].length > 20 ? `${a[i].slice(0, 19)}…` : a[i]); };
+  const frame = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState({ width: 320, scale: 1 });
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const measure = () => {
+      const scale = Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16);
+      if (el.clientWidth > 0) setRoom((r) => (r.width === el.clientWidth && r.scale === scale ? r : { width: el.clientWidth, scale }));
+    };
+    measure();
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    watch?.observe(el);
+    return () => watch?.disconnect();
+  }, []);
+  const flow = useMemo(() => layoutFlow(n.nodes, n.edges, Math.min(640, room.width / room.scale)), [n, room]);
+  const labelOf = (id: string) => n.nodes.find((v) => v.id === id)?.label ?? '';
   const summary = n.summary || t('chat.genui.flowSummary', { count: n.nodes.length, list: n.nodes.map((v) => v.label).join(', ') });
-  const mid = useId();
+  const head = useId();
   return (
-    <figure className="m-0 flex flex-col gap-2">
+    <figure className="m-0 flex min-w-0 flex-col gap-3">
       {n.title && <figcaption dir="auto" className={cn(heading, 'mb-0')}>{n.title}</figcaption>}
-      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.diagram') })}>
-      <svg viewBox={`0 0 500 ${layout.h}`} role="img" aria-label={summary} className="h-auto w-full min-w-diagram max-w-xl text-fg">
-        <defs><marker id={mid} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--border-strong)" /></marker></defs>
-        {n.edges.map((e, i) => { const a = layout.pos.get(e.from)!, b = layout.pos.get(e.to)!; if (e.from === e.to) return null; const down = b.y > a.y; const sx = a.x, sy = down ? a.y + 22 : b.y > a.y - 1 ? a.y : a.y - 22; const ex = b.x, ey = down ? b.y - 22 : b.y + 22; const same = b.y === a.y; return <g key={i}><path d={same ? `M${a.x + (b.x > a.x ? 70 : -70)} ${a.y}L${b.x + (b.x > a.x ? -70 : 70)} ${b.y}` : `M${sx} ${sy}L${ex} ${ey}`} stroke="var(--border-strong)" strokeWidth="1.5" fill="none" markerEnd={`url(#${mid})`} />{e.label && <text x={(sx + ex) / 2 + 4} y={(sy + ey) / 2 - 4} fontSize="12" fill="var(--text-muted)">{e.label.slice(0, 18)}</text>}</g>; })}
-        {n.nodes.map((v) => { const p = layout.pos.get(v.id)!; const ls = lines(v.label); return <g key={v.id}><rect x={p.x - 70} y={p.y - 22} width="140" height="44" rx="8" fill="var(--elevated)" stroke="var(--border-strong)" />{ls.map((l, i) => <text key={i} x={p.x} y={p.y + 4 + (i - (ls.length - 1) / 2) * 14} textAnchor="middle" fontSize="12" fill="currentColor">{l}</text>)}</g>; })}
-      </svg>
+      <div ref={frame} className="min-w-0 max-w-full overflow-x-auto">
+        <svg data-genui-flow width={flow.w * room.scale} height={flow.h * room.scale} viewBox={`0 0 ${flow.w} ${flow.h}`} role="img" aria-label={summary} className="block text-fg">
+          <defs><marker id={head} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--text-subtle)" /></marker></defs>
+          {flow.arrows.map((a, i) => <path key={i} d={a.d} fill="none" stroke="var(--text-subtle)" strokeWidth="1.5" markerEnd={`url(#${head})`} />)}
+          {flow.arrows.map((a, i) => a.label && (
+            <g key={i}>
+              <rect x={a.label.x - a.label.w / 2} y={a.label.y - FLOW_LABEL_H / 2} width={a.label.w} height={FLOW_LABEL_H} fill="var(--surface)" />
+              <text x={a.label.x} y={a.label.y + 4} textAnchor="middle" fontSize="12" fill="var(--text-muted)">{a.label.text}</text>
+            </g>
+          ))}
+          {flow.boxes.map((b) => (
+            <g key={b.id}>
+              <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="8" fill="var(--hover)" />
+              {b.lines.map((l, i) => <text key={i} x={b.x + b.w / 2} y={b.y + b.h / 2 + 4.5 + (i - (b.lines.length - 1) / 2) * FLOW_LINE} textAnchor="middle" fontSize={FLOW_TEXT} fill="currentColor">{l}</text>)}
+            </g>
+          ))}
+        </svg>
       </div>
-      <p dir="auto" className="text-xs text-fg-muted">{summary}</p>
+      {/* The arrows in words, for a screen reader: the picture alone would only name the boxes. */}
+      {n.edges.length > 0 && <ul className="sr-only">{n.edges.map((e, i) => <li key={i} dir="auto">{`${labelOf(e.from)} → ${labelOf(e.to)}${e.label ? `: ${e.label}` : ''}`}</li>)}</ul>}
+      {n.summary && <p dir="auto" className="m-0 break-words text-sm text-fg-muted">{n.summary}</p>}
     </figure>
   );
 }
@@ -403,11 +424,12 @@ function Progress({ n }: { n: Extract<UiNode, { type: 'progress' }> }) {
   );
 }
 
-function Node({ n, ctl }: { n: UiNode; ctl: Ctl }) {
+/** `card` names this part of this card on this device (the checklist's ticks). */
+function Node({ n, ctl, card }: { n: UiNode; ctl: Ctl; card: string }) {
   switch (n.type) {
     case 'choices': return <Choices n={n} ctl={ctl} />;
     case 'form': return <Form n={n} ctl={ctl} />;
-    case 'checklist': return <Checklist n={n} ctl={ctl} />;
+    case 'checklist': return <Checklist n={n} card={card} />;
     case 'table': return <Table n={n} />;
     case 'chart': return <Chart n={n} />;
     case 'diagram': return <Diagram n={n} />;
@@ -536,7 +558,9 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
       if (r !== 'locked') sentHere.current = false; // focus stays on the control that sent it
     }, () => { busyRef.current = false; sentHere.current = false; setPhase('failed'); });
   };
-  const done = !waiting && (answered || shut);
+  // A card that only shows something was never a question: it never reads "Not answered".
+  const asks = s.nodes.some((n) => QUESTIONS.includes(n.type) || (n.type === 'explainer' && !!n.tryIt));
+  const done = asks && !waiting && (answered || shut);
   const questions = asked(s);
   const group: Group | undefined = questions.length > 1 ? { asked: questions, draftOf: (k) => drafts[k] ?? NO_DRAFT, setDraft: (k, d) => setDrafts((p) => withKey(p, k, d)) } : undefined;
   const ctl: Ctl = { group, locked: waiting || answered || shut, busy: sending, closed: answered || shut, held: waiting && held, answer: answered ? answer : undefined, submit };
@@ -558,7 +582,7 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
       {open && (
         <div id={bodyId} className={cn(card, 'flex min-w-0 max-w-full flex-col gap-4')}>
           {untrusted && <p role="note" data-genui-untrusted className="m-0 text-xs text-fg-muted">{t('chat.genui.untrustedNote')}</p>}
-          {s.nodes.map((n, i) => <div key={i} className={cn('min-w-0', i > 0 && cn(rule, 'pt-4'))}><Node n={n} ctl={ctl} />{group && !ctl.closed && n === questions[questions.length - 1] && <GroupSend group={group} ctl={ctl} />}</div>)}
+          {s.nodes.map((n, i) => <div key={i} className={cn('min-w-0', i > 0 && cn(rule, 'pt-4'))}><Node n={n} ctl={ctl} card={`${uiId}:${i}`} />{group && !ctl.closed && n === questions[questions.length - 1] && <GroupSend group={group} ctl={ctl} />}</div>)}
           {/* Always there while the card can be answered, so a screen reader hears the line come. A confirm question has it as its own last line. */}
           {!ctl.closed && s.nodes.some((n) => n.type === 'choices' || n.type === 'form') && !s.nodes.some((n) => n.type === 'confirm') && <p role="status" data-genui-note className={ctl.held ? 'm-0 text-xs text-fg-muted' : 'sr-only'}>{ctl.held ? t('chat.genui.heldFirst') : ''}</p>}
           {sending && <p role="status" data-genui-status className="m-0 text-sm text-fg-muted">{t('chat.genui.sending')}</p>}

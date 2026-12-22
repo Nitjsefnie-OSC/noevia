@@ -56,4 +56,5 @@ export function clearDeviceState(): void {
   clearLastPlace();
   clearPreferences();
   clearFavoriteModels();
+  try { localStorage.removeItem('noevia.v2.card-ticks'); } catch { /* nothing to clear */ } // v2/genui/ticks.ts
 }

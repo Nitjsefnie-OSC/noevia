@@ -54,7 +54,7 @@ fn the_word_lists_are_the_shared_ones() {
 #[test]
 fn every_valid_card_passes_and_has_a_fallback() {
     let all = cases("valid");
-    assert!(all.len() >= 31, "{}", all.len());
+    assert!(all.len() >= 35, "{}", all.len());
     for (name, case) in all {
         let spec = validate(&text_of(&case)).unwrap_or_else(|r| panic!("{name}: {r:?}"));
         let words = fallback(&spec);
@@ -74,7 +74,7 @@ fn every_valid_card_passes_and_has_a_fallback() {
 #[test]
 fn every_invalid_card_is_refused_with_the_shared_code_and_path() {
     let all = cases("invalid");
-    assert!(all.len() >= 141, "{}", all.len());
+    assert!(all.len() >= 165, "{}", all.len());
     let mut wrong = Vec::new();
     for (name, case) in all {
         let want = (
@@ -97,7 +97,7 @@ fn every_invalid_card_is_refused_with_the_shared_code_and_path() {
 #[test]
 fn every_answer_is_taken_or_refused_as_the_fixtures_say() {
     let all = cases("answers");
-    assert!(all.len() >= 19, "{}", all.len());
+    assert!(all.len() >= 20, "{}", all.len());
     let mut wrong = Vec::new();
     for (name, case) in all {
         let spec = validate(&text_of(&case)).unwrap_or_else(|r| panic!("{name}: {r:?}"));
@@ -436,14 +436,36 @@ fn the_fallback_says_what_the_card_says() {
 }
 
 #[test]
+fn the_fallback_of_a_diagram_names_every_arrow_and_every_lonely_box() {
+    let flow = validate(r#"{"v":1,"root":{"type":"diagram","title":"Trip","summary":"By noon","nodes":[{"id":"a","label":"Home"},{"id":"b","label":"Station"},{"id":"c","label":"Plan B"}],"edges":[{"from":"a","to":"b","label":"bus"},{"from":"b","to":"a"}]}}"#).unwrap();
+    assert_eq!(
+        fallback(&flow),
+        "Trip\nHome → Station (bus)\nStation → Home\nPlan B\nBy noon"
+    );
+    let list = validate(r#"{"v":1,"root":{"type":"checklist","id":"l","title":"Pack","items":[{"id":"1","label":"Tent","checked":true},{"id":"2","label":"Stove"}]}}"#).unwrap();
+    assert_eq!(fallback(&list), "Pack\n[x] Tent\n[ ] Stove");
+}
+
+#[test]
 fn the_tool_offers_every_type_the_validator_takes_and_stays_small() {
     let text = js_json::stringify(&tool_definition()).unwrap();
     for t in [
-        "choices", "confirm", "form", "table", "chart", "progress", "keyvalue",
+        "choices",
+        "confirm",
+        "form",
+        "table",
+        "chart",
+        "progress",
+        "keyvalue",
+        "checklist",
+        "diagram",
     ] {
         assert!(text.contains(&format!(r#""enum":["{t}"]"#)), "{t}");
     }
+    for t in ["code", "diff", "explainer"] {
+        assert!(!text.contains(&format!(r#""enum":["{t}"]"#)), "{t}");
+    }
     assert!(text.contains("recommended") && text.contains(r#""other""#));
-    assert!(!text.contains("approval") && !text.contains("diagram"));
-    assert!(text.len() < 5_200, "{} bytes on every turn", text.len());
+    assert!(!text.contains("approval"));
+    assert!(text.len() < 6_200, "{} bytes on every turn", text.len());
 }
