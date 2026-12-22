@@ -180,7 +180,8 @@ async fn a_gate_that_has_no_place_now_reads_as_busy_and_is_asked_once() {
         let r = rig_with(true, "{}", Some(refusal)).await;
         let (status, v) = call(r.addr, "POST", ROUTE, COOKIE_A, &ask("x")).await;
         assert_eq!((status, &v["code"]), (want, &json!(code)), "{refusal}");
-        assert_eq!(completions(&r).len(), 1, "{refusal}");
+        // A refused request is noted by its lane headers only.
+        assert_eq!(r.engine.lanes.lock().unwrap().len(), 1, "{refusal}");
     }
 }
 
