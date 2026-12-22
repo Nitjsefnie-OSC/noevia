@@ -38,8 +38,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
             let inner = gate.lock();
             let status = inner.sched.status(now);
             let hold = inner.sched.hold_status(now);
-            let held_for_owner =
-                status.owner_hold && !crate::queue::hold_exempt(&gate, request.headers());
+            let held_for_owner = inner
+                .sched
+                .owner_hold_stops(now, crate::queue::hold_exempt(&gate, request.headers()));
             respond::json(
                 200,
                 &serde_json::json!({

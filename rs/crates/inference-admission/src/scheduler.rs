@@ -766,11 +766,21 @@ impl Scheduler {
             || self.owner_hold.as_ref().is_some_and(|h| now < h.until)
     }
 
-    /// Whether the owner hold (`hold`: it is active) keeps this waiter back. An exempt request goes on, but
-    /// only on the model that is loaded: it is never a reason to switch.
+    /// Whether the owner hold (`hold`: it is active) stops a request that is not a person's. An exempt one
+    /// goes on, but only on the model that is loaded: it is never a reason to switch.
+    fn hold_stops(&self, hold: bool, hold_exempt: bool, model: &str) -> bool {
+        hold && !(hold_exempt && self.holder.as_deref() == Some(model))
+    }
+
     fn held_back(&self, waiter: &Waiter, hold: bool) -> bool {
-        hold && waiter.class != Priority::User
-            && !(waiter.hold_exempt && self.holder.as_deref() == Some(waiter.model.as_str()))
+        waiter.class != Priority::User && self.hold_stops(hold, waiter.hold_exempt, &waiter.model)
+    }
+
+    /// Whether the owner hold would stop a background request for the loaded model now: the rule for
+    /// arriving requests, for a client that asks first.
+    pub fn owner_hold_stops(&self, now: u64, hold_exempt: bool) -> bool {
+        let model = self.holder.as_deref().unwrap_or_default();
+        self.hold_stops(self.owner_hold_active(now), hold_exempt, model)
     }
 
     /// Whether `waiter` waits for the owner hold at `now`.
@@ -1458,9 +1468,8 @@ impl Scheduler {
         }
         if !by_hold
             && meta.class != Priority::User
-            && !meta.hold_exempt
             && !self.exempt(&id)
-            && self.owner_hold_active(now)
+            && self.hold_stops(self.owner_hold_active(now), meta.hold_exempt, &id)
         {
             return self.refuse(Refusal::EngineBusy);
         }

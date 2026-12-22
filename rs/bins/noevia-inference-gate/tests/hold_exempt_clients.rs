@@ -112,6 +112,27 @@ async fn it_waits_while_the_owner_is_being_answered_and_goes_on_right_after() {
     assert_eq!(last.0, 200, "{}", last.1);
 }
 
+/// The status must not say "go" to a client whose next request is refused for the hold, or the other way.
+#[tokio::test]
+async fn the_status_and_the_requests_follow_one_rule() {
+    let (_router, gate) = setup(&[BEAT]).await;
+    assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+    for name in [
+        BEAT,
+        "",
+        "relay",
+        "web",
+        "novie-heartbeat2",
+        "Novie-Heartbeat",
+    ] {
+        let held = status_for(&gate, name).await["caller"]["held_for_owner"]
+            .as_bool()
+            .unwrap();
+        let (status, body) = background(&gate, name, CODE).await;
+        assert_eq!(held, status != 200, "{name:?}: {status} {body}");
+    }
+}
+
 #[tokio::test]
 async fn it_cannot_load_another_model() {
     let (router, gate) = setup(&[BEAT]).await;

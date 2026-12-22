@@ -312,7 +312,8 @@ pub(crate) fn meta_for(gate: &Gate, headers: &HeaderMap, lane: Lane) -> ArrivalM
 }
 
 /// Whether the caller names itself (`X-Noevia-Client`) as one of `GATE_OWNER_HOLD_EXEMPT_CLIENTS`. The
-/// name is the caller's own word. A false one gains only what every client has with the hold switched off:
+/// name is the caller's own word, and nothing checks it. That is accepted: the request keeps its class, so a
+/// person still goes before it. A false name gains only what every client has with the hold switched off:
 /// a free slot that is not the owner's, on the loaded model. A caller without a name is `relay`, which the
 /// setting refuses.
 pub(crate) fn hold_exempt(gate: &Gate, headers: &HeaderMap) -> bool {

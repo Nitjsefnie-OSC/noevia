@@ -218,6 +218,35 @@ fn it_never_loads_or_switches_a_model() {
     assert!(s.poll(20).is_empty());
 }
 
+/// A client that asks first gets the answer its request would get.
+#[test]
+fn the_answer_for_a_client_that_asks_is_the_rule_for_its_request() {
+    for (name, mut s) in [("hold", after_a_turn(2)), ("no hold", loaded(2))] {
+        for meta in [exempt(), held()] {
+            let stops = s.owner_hold_stops(1_010, meta.hold_exempt);
+            assert_eq!(stops, name == "hold" && !meta.hold_exempt, "{name}");
+            // the holder is known once the model was used
+            if name == "hold" {
+                match no_load(&mut s, 1_010, CHAT, &meta) {
+                    Arrival::Refused(Refusal::EngineBusy) => assert!(stops),
+                    other => {
+                        assert!(!stops);
+                        let t = admitted(other);
+                        s.finish(1_010, &t);
+                    }
+                }
+            }
+        }
+    }
+    // no model is loaded: an exempt request is held like the others, so the answer is yes
+    let mut s = Scheduler::new(Config {
+        owner_hold_ms: HOLD,
+        ..Config::default()
+    });
+    s.set_owner_activity_unknown(true);
+    assert!(s.owner_hold_stops(10, true));
+}
+
 #[test]
 fn leases_are_always_held() {
     let mut s = after_a_turn(2);
