@@ -71,10 +71,7 @@
 .needs-row .m { font-size: var(--fs-meta); color: var(--text-subtle); margin-top: var(--sp-half); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .needs-row .m code { color: var(--text-muted) }
 .needs-row .acts, .run-row .acts { display: flex; gap: var(--sp-2); flex: none; align-self: center }
-.needs-row.needs-row-approval { align-items: flex-start }
-.needs-row.needs-row-approval .m { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word }
-.needs-row.needs-row-approval .acts { align-self: flex-start }
-.approval-args { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font: 12px/1.45 var(--mono-font); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: visible; max-width: 100%; text-overflow: clip }
+.approval-args { margin: var(--sp-2) 0 0; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-sm); background: var(--bg); font: 12px/1.45 var(--mono-font); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow: visible; max-width: 100%; text-overflow: clip }
 .needs-open { position: relative; text-align: left; min-width: 0; border-radius: var(--radius-md) }
 @media (hover: hover) and (pointer: fine) { .needs-open:hover .t { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--text-subtle) } }
 .resolved { font-size: 13px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) }
@@ -89,16 +86,16 @@
   .btn, .chip-btn { min-height: var(--tap) } .icon-btn { width: var(--tap); height: var(--tap) } .send { width: var(--tap); height: var(--tap) }
   /* L31 phone buttons: capsules, the iOS shape at 44 px (an 8 px corner on a 44 px button read as an old web form). */
   .btn { border-radius: var(--radius-full); padding-inline: var(--sp-5) }
-  /* L31 phone composer: the row's controls draw at 36 px on one centre line, each with an invisible 44 px hit area around it (::after), so
-     they sit close like a native toolbar instead of spreading as 44 px boxes. A Send that cannot send yet is a quiet grey disc, not a
-     half-transparent accent (that read as a muddy maroon on black). */
-  .composer .comp-row > div { gap: var(--sp-1) }
-  .composer .comp-row :is(.icon-btn, .chip-btn, .send) { position: relative; height: 36px; min-height: 36px; min-width: 36px; border-radius: var(--radius-full) }
-  .composer .comp-row :is(.icon-btn, .send) { width: 36px }
-  .composer .comp-row .chip-btn { padding: 0 var(--sp-3) }
-  .composer .comp-row :is(.icon-btn, .chip-btn, .send)::after { content: ""; position: absolute; inset: -4px }
-  .composer .send[disabled] { opacity: 1; background: var(--field); color: var(--text-subtle) }
-  .composer { padding: var(--sp-3) var(--sp-2) var(--sp-2) }
+  /* Phone composer row: every control owns its own 44 px box and draws a 36 px face inside it (the 4 px transparent border is part of the
+     button, and the background stops at the padding box). Boxes sit edge to edge, so two neighbours never share a tap: the old invisible
+     ::after areas overlapped by 4 px, also beside Send. A Send that cannot send yet is a quiet grey disc, not a half-transparent accent. */
+  .composer .comp-row > div { gap: 0 }
+  .composer .comp-row :is(.icon-btn, .chip-btn, .send) { height: var(--tap); min-height: var(--tap); min-width: var(--tap); border: 4px solid transparent; background-clip: padding-box; border-radius: var(--radius-full) }
+  .composer .comp-row :is(.icon-btn, .send) { width: var(--tap); margin-left: 0 }
+  .composer .comp-row .chip-btn { padding: 0 var(--sp-2) }
+  .composer .send[disabled] { opacity: 1; background-color: var(--field); color: var(--text-subtle) }
+  .composer { padding: var(--sp-3) var(--sp-2) var(--sp-1) }
+  .composer .comp-row { margin-top: var(--sp-1) }
   .composer textarea { padding-inline: var(--sp-2); min-height: 44px }
 }
 
@@ -121,23 +118,35 @@
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
-@media (max-width: 767px) {
-  .chat-home:has(textarea:focus) { justify-content: flex-start; padding-top: var(--sp-4) }
-  /* #244/#4094: unlayered .greet { display: flex } overrides Tailwind's layered utility, so collapse it here on focus. */
-  .chat-home:has(textarea:focus) .greet { display: none }
+/* Phone new chat: the box is docked (Chat.tsx), so nothing moves when it takes focus. The greeting keeps to the middle of what is left and the
+   starters sit just above the box; when the keyboard leaves too little room they scroll. */
+[data-home-docked] .chat-home { justify-content: stretch; padding-block: var(--sp-4) 0 }
+[data-home-docked] .chat-home-body { flex: 1 }
+[data-home-docked] .greet { margin-block: auto; padding-block: var(--sp-2) }
+[data-home-docked] .suggest { margin-block: var(--sp-2) }
+/* A starter reached with the keyboard scrolls clear of the box stuck over the bottom, however tall it is now (Chat.tsx, homeBoxHeight). */
+[data-home-docked] .suggest button { scroll-margin-block-end: calc(var(--home-box-h, 8rem) + var(--sp-1)) }
+/* Last on screen and stuck to the bottom of the scroller, though it comes before the starters in the page: moving it with styles alone is what lets a turned
+   phone keep the very same box. */
+[data-home-docked] .home-box { order: 1; position: sticky; bottom: 0; margin-inline: calc(var(--gutter) * -1); padding: var(--sp-2) var(--gutter); background: var(--bg) }
+/* A long draft grows until the box fills the space there is (keyboard up, a short screen) and then scrolls inside, so Send never leaves the screen. Whatever
+   else is in the box (attachments, "engine is down") is measured, not guessed (Chat.tsx, homeBoxHeight); --sp-4 is the padding above the greeting. */
+[data-home-docked] { container-type: size }
+[data-home-docked] .home-box textarea { max-height: max(44px, min(220px, calc(100cqh - var(--sp-4) - var(--home-box-rest, 6.5rem)))) }
+/* A phone on its side has room for about two lines above the box: one small line of greeting, then the starters. */
+@media (max-height: 30rem) {
+  [data-home-docked] .chat-home .greet { margin-block: 0 var(--sp-1); padding-block: 0 }
+  [data-home-docked] .chat-home .greet .logo { display: none }
+  [data-home-docked] .chat-home .greet h1 { font-size: var(--text-lg); line-height: 24px }
+  /* The greeting has no spare room to share here, so the box itself takes it: always at the bottom. */
+  [data-home-docked] .home-box { margin-block-start: auto }
 }
+@media (max-width: 767px) { .dock { padding-bottom: var(--sp-2) } }
 
-/* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
-.appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }
-.appr-h { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--row-gap); padding: var(--sp-4) var(--card-pad) var(--sp-2) }
-.appr-h .i { color: var(--warning) }
-.appr-h b { font-weight: 600; font-size: var(--fs-t) }
-.appr-sub { padding: 0 var(--card-pad) var(--sp-3) var(--sp-9); font-size: 13px; color: var(--text-muted) }
+/* Agents: diffs, feed cards (prototype .diff / .kbd). Approvals are components/ApprovalCard.tsx. */
 .diff { margin: 0 var(--card-pad); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: color-mix(in oklab, var(--bg) 55%, transparent); font: var(--fs-meta)/1.65 var(--mono-font); color: var(--text-muted); overflow: auto; max-height: 190px; white-space: pre }
 .diff .a { color: var(--success) }
 .diff .d { color: var(--danger) }
-.appr-f { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--card-pad) var(--sp-4) }
-.appr-f .hint { font-size: var(--fs-meta); color: var(--text-subtle) }
 .kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: var(--radius-sm); background: var(--field); font: 600 11px var(--ui-font); color: var(--text-muted) }
 .appr-done { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); padding: var(--sp-3) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface); font-size: var(--fs-row); color: var(--text-muted) }
 .lede { color: var(--text-muted); max-width: 62ch; margin-top: var(--sp-2) }

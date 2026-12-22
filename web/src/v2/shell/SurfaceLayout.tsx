@@ -110,7 +110,6 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       {center && !isMobile && <div className="row">{center}</div>}
       <AiBusyPill />
       {actions}
-      <QuickToggles />
       {inspector && (
         <button
           type="button"
@@ -127,6 +126,8 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <SquarePen className="i" strokeWidth={1.75} />
         </button>
       )}
+      {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. */}
+      <QuickToggles />
     </header>
   );
 

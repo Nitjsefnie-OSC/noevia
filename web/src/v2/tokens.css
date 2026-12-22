@@ -480,6 +480,8 @@
 /* Forced colours (Windows high contrast): borders carry what background fills lose. */
 @media (forced-colors: active) {
   .forced-outline { border: 1px solid CanvasText; }
+  /* design-lint: allow side-tab — the approval edge the owner approved, drawn in system colours */
+  .nv-approval { border: 1px solid CanvasText; border-left-width: 4px; }
   .forced-mark { color: CanvasText; } /* a mark cut out of a fill: without the fill it would be Canvas on Canvas */
   /* Tone-only fields have no border of their own, and a fill is dropped in this mode: give the shapes back their edge. */
   input, select, textarea, [data-slot="button"], [role="radio"] { border: 1px solid ButtonBorder; }
@@ -1116,15 +1118,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   scrollbar-width: none;
   padding: 2px 0;
 }
-.model-picker-rail-foot {
-  flex: none;
-  width: 100%;
-  display: flex;
-  justify-content: center;
-  padding-top: var(--sp-1);
-  margin-top: var(--sp-1);
-  border-top: 1px solid var(--border);
-}
 .model-picker-rail-btn {
   position: relative;
   display: inline-flex;
@@ -1359,6 +1352,20 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-theme="dark"] .model-picker-mobile-rail-btn[aria-pressed="true"] {
   background: color-mix(in oklab, var(--elevated) 85%, var(--text) 10%);
 }
+/* The way out of the phone sheet: quiet, in the corner, a full 44 px for the thumb. The row is as tall as the
+   button, because the sheet clips whatever reaches outside it and the first model starts right below. */
+.model-picker-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-inline: auto -8px;
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+}
+.model-picker-close:active { background: var(--selected); }
 .model-picker-pane-head {
   display: flex;
   align-items: center;
@@ -1370,6 +1377,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   line-height: 1.2;
   flex: none;
 }
+.model-picker-pane-head[data-mobile-pane-head] { padding-block: 0; }
 .model-picker-options-wrap {
   flex: none;
   padding: 10px 10px 4px;
@@ -1468,15 +1476,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   .model-picker-options-label {
     display: none;
   }
-  .model-picker-options-row {
-    min-height: 32px;
-    padding: 0 12px;
-  }
   .model-picker-options-effort-bar {
     padding-bottom: 4px;
-  }
-  .model-picker-options-effort-bar .model-picker-effort-btn {
-    min-height: 36px;
   }
   .model-picker-options-note {
     padding-bottom: 4px;
@@ -1485,8 +1486,70 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
     padding: 4px 10px 4px;
   }
   .model-picker-mobile-search {
-    min-height: 38px;
+    min-height: 44px;
   }
+}
+/* Both options on one 44 px line: name above value, side by side; an opened thinking level takes the full width under them. */
+.model-picker-options-wrap[data-compact] .model-picker-options-card {
+  display: flex;
+  flex-wrap: wrap;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > * {
+  flex: 1 1 0;
+  min-width: 0;
+  border-top: 0;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > * + * {
+  border-left: 1px solid var(--border);
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > [data-open] {
+  flex-basis: 100%;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > [data-open] + * {
+  border-top: 1px solid var(--border);
+  border-left: 0;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-options-row {
+  position: relative;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 28px 0 12px;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-options-row > span {
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 16px;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-options-row > span:first-child {
+  font-size: 11px;
+  line-height: 13px;
+  font-weight: 400;
+  color: var(--text-subtle);
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-options-row > span:first-child > * {
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-options-row svg {
+  position: absolute;
+  right: 10px;
+  top: calc(50% - 7px);
+}
+/* What the level applies to stays readable, as plain words after the name. */
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-default-badge {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-default-badge::before {
+  content: "·\00a0";
+}
+/* A level that can't be opened keeps its reason in view. */
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]):not([data-locked]) p:not([role="alert"]) {
+  display: none;
 }
 [data-keyboard-open="true"] .model-picker-pane-head {
   padding: 2px 10px 2px;
@@ -1855,6 +1918,52 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 .nv-collapsible-content[data-state="closed"] {
   animation: nv-collapsible-out var(--dur-exit-xs) var(--ease-exit) both;
+}
+
+/* An approval: the app asks before it acts (components/ApprovalCard.tsx, the only user). Its colours are its own and do not follow the preset, Theme
+   Studio or a mod, so it always reads as the same thing and always meets AA: tests/client/v2-approval-card.test.cjs measures them. The roles are
+   set again here, so whatever sits inside (text, code, buttons, notes) takes the warm set without knowing it. Solid, never see-through. */
+.nv-approval {
+  --bg: #17120a;
+  --surface: #2b2315;
+  --elevated: #362c1b;
+  --text: #f5f0e7;
+  --text-muted: #dbccba;
+  --text-subtle: #c9b9a2;
+  --accent: #f6ce8c;
+  --accent-fg: #241705;
+  --warning: #f6ce8c;
+  --danger: #ffa598;
+  --success: #93d9aa;
+  --border: #4a3e2b;
+  --field: #43371f;
+  --field-hover: #524427;
+  --hover: #f5f0e714;
+  --approval-edge: #e9b762;
+  /* design-lint: allow side-tab — the approval edge in the owner's approved mockup; no other box may have one */
+  border-left: 3px solid var(--approval-edge);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--surface);
+  color: var(--text);
+}
+:root[data-oled] .nv-approval { --surface: #211b12; }
+[data-theme="light"] .nv-approval {
+  --bg: #fffaf0;
+  --surface: #fbf0d9;
+  --elevated: #fff8ea;
+  --text: #2a2113;
+  --text-muted: #5c4d33;
+  --text-subtle: #66563a;
+  --accent: #7a4a00;
+  --accent-fg: #ffffff;
+  --warning: #7a4a00;
+  --danger: #a81e16;
+  --success: #19603a;
+  --border: #e6d3ab;
+  --field: #efdcb6;
+  --field-hover: #e6cf9f;
+  --hover: #2a211312;
+  --approval-edge: #a96c06;
 }
 
 .nv-list-item {

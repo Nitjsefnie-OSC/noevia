@@ -27,4 +27,8 @@ export const SV_SE_COMMON: Record<CommonKey, string> = {
   "common.boundary.body": "Den här sidan stötte på ett problem och stannade. Det du har sparat är inte förlorat. Ladda om för att fortsätta.",
   "common.boundary.reload": "Ladda om",
   "common.preview": "Förhandsvisning.",
+  "common.approvalNeeded": "Kräver godkännande",
+  "common.restNotShown": "Resten visas inte.",
+  "common.showAll": "Visa allt",
+  "common.details": "Detaljer",
 };

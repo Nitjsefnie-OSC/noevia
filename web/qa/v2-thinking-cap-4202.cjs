@@ -115,8 +115,16 @@ const VIEWPORTS = [
       const effortCol = p.locator('[data-effort-column]');
       await effortCol.waitFor({ state: 'visible', timeout: 10000 });
 
-      // Strictly <=2 clicks from composer on both desktop and phone: do NOT click any accordion trigger first.
+      // Strictly <=2 clicks from composer on desktop and an upright phone: do NOT click any accordion trigger first. A phone on its
+      // side has room for either the levels or the models: it opens on the models, with the current level named one tap away.
       await p.waitForTimeout(200);
+      if (vp.name.startsWith('568x320')) {
+        const trig = effortCol.locator('[data-mobile-effort-trigger]');
+        const rows = await p.evaluate(() => { const v = window.innerHeight; return [...document.querySelectorAll('[role="dialog"] [role="menuitemradio"]')].filter((e) => { const b = e.getBoundingClientRect(); return b.height > 0 && b.top >= 0 && b.bottom <= v; }).length; });
+        check(rows >= 1 && /Auto/.test(await trig.innerText()) && (await trig.getAttribute('aria-expanded')) === 'false', `${vp.name}: models in view (${rows}) and the current level named on the closed line`);
+        await trig.click();
+        await p.waitForTimeout(200);
+      }
 
       const lowBtn = effortCol.locator('[data-effort-option="low"]');
       const autoBtn = effortCol.locator('[data-effort-option="default"]');
