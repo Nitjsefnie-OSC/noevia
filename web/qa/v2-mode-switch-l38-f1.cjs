@@ -174,6 +174,7 @@ async function workspaces(browser, base) {
     if (width >= 577) {
       const tight = await p.evaluate(() => [...document.querySelectorAll('[data-workspace]')].filter((e) => {
         const n = e.querySelector('.workspace-name') || e;
+        if (n !== e && n.offsetWidth <= 1) return false; // home is its mark alone here: the name is for screen readers
         const r = document.createRange(); r.selectNodeContents(n);
         return r.getBoundingClientRect().width > e.getBoundingClientRect().width - 1;
       }).length);
