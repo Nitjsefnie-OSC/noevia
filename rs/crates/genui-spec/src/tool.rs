@@ -132,11 +132,7 @@ pub fn tool_definition() -> JValue {
     );
     let edge = object(
         &["from", "to"],
-        vec![
-            ("from", id()),
-            ("to", id()),
-            ("label", text(L::EDGE_LABEL)),
-        ],
+        vec![("from", id()), ("to", id()), ("label", text(L::EDGE_LABEL))],
     );
     let parts = vec![
         part(

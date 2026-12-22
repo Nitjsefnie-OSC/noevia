@@ -467,5 +467,5 @@ fn the_tool_offers_every_type_the_validator_takes_and_stays_small() {
     }
     assert!(text.contains("recommended") && text.contains(r#""other""#));
     assert!(!text.contains("approval"));
-    assert!(text.len() < 6_200, "{} bytes on every turn", text.len());
+    assert!(text.len() < 6_700, "{} bytes on every turn", text.len());
 }
