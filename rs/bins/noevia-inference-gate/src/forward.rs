@@ -135,7 +135,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     {
                         let active = match active_chat_model(&gate, alias).await {
                             Ok(active) => active,
-                            Err(response) => return response,
+                            Err(response) => return *response,
                         };
                         parts.uri = with_model_param(&parts.uri, &named, &active);
                     }
@@ -181,7 +181,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             {
                 let active = match active_chat_model(&gate, &model).await {
                     Ok(active) => active,
-                    Err(response) => return response,
+                    Err(response) => return *response,
                 };
                 let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
                     return refuse(&gate, Refusal::InvalidJson);
@@ -1858,7 +1858,7 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
 
 /// The strictly loaded chat model that stands for the active-model alias, or the refusal to
 /// send: `engine_busy` while a load is in progress, else `automated_load_denied`.
-async fn active_chat_model(gate: &Arc<Gate>, alias: &str) -> Result<String, Response> {
+async fn active_chat_model(gate: &Arc<Gate>, alias: &str) -> Result<String, Box<Response>> {
     // An alias is never listed, so this also refreshes a stale listing.
     let _ = gate.known(alias).await;
     let (loaded, transitioning) = gate.with(|inner, _| {
@@ -1880,12 +1880,12 @@ async fn active_chat_model(gate: &Arc<Gate>, alias: &str) -> Result<String, Resp
         &[("code", refusal.code().into())],
     );
     gate.count_refusal(refusal);
-    Err(respond::refusal_with(
+    Err(Box::new(respond::refusal_with(
         refusal,
         "No model is loaded. Choose a model by name to load one.",
         transitioning,
         None,
-    ))
+    )))
 }
 
 /// `uri` with the query pair `named` replaced by `model=<active>`, percent-encoded.
