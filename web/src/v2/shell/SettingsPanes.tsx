@@ -371,9 +371,9 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
             </Row>
           </>
         )}
-        {!mirrorError && (
-          <Row label={t('settings.privacy.mirror')} hint={mirror && !mirror.available ? t('settings.privacy.mirrorNeeds') : t('settings.privacy.mirrorHint')}>
-            <Switch aria-label={t('settings.privacy.mirror')} checked={!!mirror?.enabled} disabled={!mirror?.available}
+        {!mirrorError && mirror && (mirror.available || mirror.enabled) && (
+          <Row label={t('settings.privacy.mirror')} hint={!mirror.available ? t('settings.privacy.mirrorNeeds') : t('settings.privacy.mirrorHint')}>
+            <Switch aria-label={t('settings.privacy.mirror')} checked={!!mirror.enabled} disabled={!mirror.available}
               onCheckedChange={(v) => void saveVaultMirrorPreferences({ enabled: v }).then((r) => setMirror(r)).catch(fail)} />
           </Row>
         )}

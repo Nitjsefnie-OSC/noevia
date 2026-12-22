@@ -3,19 +3,19 @@
 // that matched only by a task word says which word, so a person sees why it is in the list.
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
-export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Constitution', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Service tokens', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
+export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Constitution', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Backups', 'Web address', 'Service tokens', 'General', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
 /** Wide screens: the six groups of the sidebar, in order, and the pages under each. The first three are the person's own, the rest are the workspace's. Every page is
  *  in exactly one group (a page the person is not offered is left out, and a group with none is not drawn). */
 export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
   { id: 'accounts-ai', pages: ['Providers', 'Engine', 'Account'] },
-  { id: 'chat-assistant', pages: ['General', 'Chat', 'Assistant', 'Memory', 'Keybindings'] },
+  { id: 'chat-assistant', pages: ['General', 'Assistant', 'Memory', 'Keybindings'] },
   { id: 'appearance', pages: ['Appearance', 'Layout', 'Mods'] },
   { id: 'agents-automation', pages: ['Agent', 'Environments', 'Integrations'] },
   { id: 'privacy-data', pages: ['Privacy', 'Constitution', 'Your data', 'Archive', 'Backups'] },
-  { id: 'system', pages: ['Devices', 'Web address', 'Members', 'Service tokens', 'Features', 'Advanced', 'About'] },
+  { id: 'system', pages: ['Devices', 'Web address', 'Members', 'Service tokens', 'About'] },
 ];
 export const PERSONAL_GROUPS: readonly SettingsGroupId[] = ['accounts-ai', 'chat-assistant', 'appearance'];
-export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'] as const;
+export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Backups', 'Web address', 'Agent'] as const;
 
 export const SETTINGS_KEYWORDS: Record<string, string> = {
   Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
@@ -24,14 +24,13 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
   Devices: 'app password passwords obsidian webdav sync connect device native apps phone files hermes',
   // The page's id stays "Assistant" (its address, `#/settings/assistant`); its visible name is "Response style" (#187), so "assistant" stays a task word.
-  Assistant: 'response style assistant answer style tone length custom instructions emoji headings lists language reply personalisation personalization',
+  Assistant: 'cards from the model steer queue features switches experimental response style assistant answer style tone length custom instructions emoji headings lists language reply personalisation personalization',
   Memory: 'remember forget facts clear delete project memory lines',
   Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud',
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
   Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions',
   'Your data': 'export import download retention delete archived chats conversations history keep',
-  General: 'language locale region notifications notify alerts sound sidebar order rail time format date',
-  Chat: 'send enter key newline shift response style tone length accessibility screen reader motion reduce tool calls steps',
+  General: 'chat send enter key newline shift accessibility screen reader motion reduce language locale region notifications notify alerts sound sidebar order rail time format date',
   Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
@@ -41,10 +40,8 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download ai',
   Members: 'users people invite invitation recovery link add remove accounts disable',
   'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint',
-  Features: 'switches experimental feature flags server deployment',
   Backups: 'backup backups restore recovery key google drive copy offsite off-site',
   'Web address': 'domain url https public address passkeys origin',
-  Advanced: 'unfinished sample preview testing',
 };
 
 export type SettingsPageName = (typeof SETTINGS_PAGE_LIST)[number];
@@ -108,7 +105,7 @@ export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] 
   {
     id: 'chat-assistant',
     keywords: 'chat assistant response style memory keybindings shortcuts general language notifications',
-    sections: [sec('General'), sec('Chat'), sec('Assistant'), sec('Memory'), sec('Keybindings')],
+    sections: [sec('General'), sec('Assistant'), sec('Memory'), sec('Keybindings')],
   },
   {
     id: 'appearance',
@@ -128,7 +125,7 @@ export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] 
   {
     id: 'system',
     keywords: 'system devices about version licenses',
-    sections: [sec('Devices'), sec('Members'), sec('Web address'), sec('Features'), sec('Advanced'), sec('About')],
+    sections: [sec('Devices'), sec('Members'), sec('Web address'), sec('About')],
   },
 ];
 
@@ -147,6 +144,9 @@ export const SETTINGS_LEGACY_REDIRECTS: Readonly<Record<string, SettingsLegacyRe
     ...SETTINGS_CONSOLIDATED_GROUPS.flatMap((g) =>
       g.sections.map((s) => [s.slug, { group: g.id, section: s.slug, page: s.page, adminOnly: Boolean(s.adminOnly) }] as const),
     ),
+    ['chat', { group: 'chat-assistant' as SettingsGroupId, section: 'general', page: 'General' as SettingsPageName, adminOnly: false }],
+    ['features', { group: 'chat-assistant' as SettingsGroupId, section: 'assistant', page: 'Assistant' as SettingsPageName, adminOnly: false }],
+    ['advanced', { group: 'appearance' as SettingsGroupId, section: 'layout', page: 'Layout' as SettingsPageName, adminOnly: false }],
     ['tokens', { group: 'accounts-ai' as SettingsGroupId, section: 'service-tokens', page: 'Service tokens' as SettingsPageName, adminOnly: true }],
     ['api-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'api-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
     ['agent-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'agent-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
@@ -208,7 +208,9 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
 export const DEFAULT_SETTINGS_PAGE: SettingsPageName = 'Providers';
 
 const ENGINE_PART = /^(models|live|get|downloads|roles|connections|machines|add-service|who|autotune|memory|usage|ai|ai-models|ai-who)$/;
-const PAGE_BY_SLUG = new Map<string, SettingsPageName>(SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p]));
+/** Pages that are gone (Dec 22, 2026): their content moved, and a saved address opens the page it moved to. */
+export const SETTINGS_MOVED: Readonly<Record<string, SettingsPageName>> = { chat: 'General', features: 'Assistant', advanced: 'Layout' };
+const PAGE_BY_SLUG = new Map<string, SettingsPageName>([...SETTINGS_PAGE_LIST.map((p) => [sec(p).slug, p] as const), ...Object.entries(SETTINGS_MOVED)]);
 
 /** Where an old group address lands on a wide screen: the first of these pages the person may open. */
 const GROUP_LANDING: Record<SettingsGroupId, readonly SettingsPageName[]> = {

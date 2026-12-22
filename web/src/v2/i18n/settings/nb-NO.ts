@@ -364,6 +364,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.restoreDefaults": "Gjenopprett standardverdier",
   "settings.resetRow": "Tilbakestill {name} til standard",
   "settings.restored": "Standardverdier gjenopprettet.",
+  "settings.everyone": "For alle på denne serveren",
   "settings.general.hint": "Språk, varsler og plassering.",
   "settings.general.notifyTitle": "Varsler",
   "settings.general.sidebarTitle": "Sidefelt",

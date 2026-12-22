@@ -364,6 +364,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.restoreDefaults": "Standaardwaarden herstellen",
   "settings.resetRow": "{name} terugzetten naar standaard",
   "settings.restored": "Standaardwaarden hersteld.",
+  "settings.everyone": "Voor iedereen op deze server",
   "settings.general.hint": "Taal, meldingen en indeling.",
   "settings.general.notifyTitle": "Meldingen",
   "settings.general.sidebarTitle": "Zijbalk",

@@ -753,8 +753,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
         {cat === 'Devices' ? <DevicesPane />
           : cat === 'Assistant' ? <AssistantPane />
           : cat === 'Memory' ? <MemoryPane />
-          : cat === 'General' ? <GeneralPane onOpenPage={openTargetPage} />
-          : cat === 'Chat' ? <ChatPane appearance={themeState.appearance} setAppearance={themeState.setAppearance} onOpenPage={openTargetPage} />
+          : cat === 'General' ? <GeneralPane appearance={themeState.appearance} setAppearance={themeState.setAppearance} />
           : cat === 'Keybindings' ? <KeybindingsPane />
           : cat === 'About' ? <AboutPane />
           : cat === 'Environments' ? <EnvironmentsPane />
@@ -769,10 +768,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           : cat === 'Account' ? <AccountPane />
           : cat === 'Archive' ? <ArchivedSection />
           : cat === 'Members' ? <MembersPane />
-          : cat === 'Features' ? <FeaturesPane />
           : cat === 'Backups' ? <BackupsPane />
           : cat === 'Web address' ? <WebAddressPane />
-          : cat === 'Advanced' ? <AdvancedPane />
           : null}
       </Later>
     );
@@ -788,11 +785,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const pane = noMatch && !phoneDetail ? noMatchNote : !isMobile ? (
     <section data-settings-section={settingsSlug(view.page)} className="flex flex-col gap-5">
       {renderSectionPane(view.page)}
+      {canSeePage(view.page) && isFeaturePlace(view.page) && <FeatureRows key={view.page} place={view.page} />}
       {view.page === 'Environments' && <WorkspacesJumpSection />}
       {view.page === 'Devices' && <Later><HermesAppPagePane /></Later>}
     </section>
   ) : activeGroup === 'accounts-ai' ? (
-    <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} /></Later>
+    <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} /><div className="mt-5 flex flex-col gap-5"><FeatureRows place="Engine" /><FeatureRows place="Providers" /></div></Later>
   ) : (
     <div className="flex flex-col gap-8">
       {visibleSections.map((s) => (
@@ -803,7 +801,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
         >
           {/* A page named like its group already has that heading above it. */}
           {settingsPageLabel(t, s.page) !== groupLabel(activeGroup) && <h2 className="text-base font-medium text-fg">{settingsPageLabel(t, s.page)}</h2>}
-          <div className="flex flex-col gap-5">{renderSectionPane(s.page)}</div>
+          <div className="flex flex-col gap-5">{renderSectionPane(s.page)}{isFeaturePlace(s.page) && <FeatureRows place={s.page} />}</div>
         </section>
       ))}
       {activeGroup === 'agents-automation' && <WorkspacesJumpSection />}

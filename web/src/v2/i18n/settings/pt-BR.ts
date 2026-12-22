@@ -364,6 +364,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.restoreDefaults": "Restaurar padrões",
   "settings.resetRow": "Redefinir {name} para o padrão",
   "settings.restored": "Padrões restaurados.",
+  "settings.everyone": "Para todos neste servidor",
   "settings.general.hint": "Idioma, notificações e organização.",
   "settings.general.notifyTitle": "Notificações",
   "settings.general.sidebarTitle": "Barra lateral",

@@ -364,6 +364,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.restoreDefaults": "Ripristina predefiniti",
   "settings.resetRow": "Ripristina {name} al predefinito",
   "settings.restored": "Valori predefiniti ripristinati.",
+  "settings.everyone": "Per tutti su questo server",
   "settings.general.hint": "Lingua, notifiche e disposizione.",
   "settings.general.notifyTitle": "Notifiche",
   "settings.general.sidebarTitle": "Barra laterale",

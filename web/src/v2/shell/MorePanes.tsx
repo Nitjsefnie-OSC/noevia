@@ -40,38 +40,17 @@ function Restore({ onRestore }: { onRestore: () => void }) {
   );
 }
 
-export function GeneralPane({ onOpenPage }: { onOpenPage: (page: string) => void }) {
+/** Language, notifications, the send key and motion: what is this person's own and has no page of its own. */
+export function GeneralPane({ appearance, setAppearance }: { appearance: Appearance; setAppearance: (a: Appearance) => void }) {
   const t = useT();
   const { act, line } = useAct();
   return (
     <div data-general-pane="" className="flex flex-col gap-6">
-      <p className="text-sm text-fg-muted">{t('settings.general.hint')}</p>
-      <Restore onRestore={() => void act(() => savePreferences({ locale: 'system', notifications: { replyFinished: true, approvalNeeded: true } }), t('settings.restored'))} />
+      <Restore onRestore={() => { setAppearance({ ...appearance, reduceMotion: false }); void act(() => savePreferences({ locale: 'system', notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter' }), t('settings.restored')); }} />
       {line && <p role="status" className="text-sm text-fg-muted">{line}</p>}
       <LanguageSection act={act} />
       <PreferencesSection act={act} part="notify" />
-      <Section title={t('settings.general.sidebarTitle')}>
-        <Row label={t('settings.general.sidebarRow')} hint={t('settings.general.sidebarHint')}>
-          <Button size="sm" variant="outline" onClick={() => onOpenPage('Layout')}>{t('settings.general.openLayout')}</Button>
-        </Row>
-      </Section>
-    </div>
-  );
-}
-
-export function ChatPane({ appearance, setAppearance, onOpenPage }: { appearance: Appearance; setAppearance: (a: Appearance) => void; onOpenPage: (page: string) => void }) {
-  const t = useT();
-  const { act, line } = useAct();
-  return (
-    <div data-chat-pane="" className="flex flex-col gap-6">
-      <Restore onRestore={() => { setAppearance({ ...appearance, reduceMotion: false }); void act(() => savePreferences({ sendKey: 'enter' }), t('settings.restored')); }} />
-      {line && <p role="status" className="text-sm text-fg-muted">{line}</p>}
       <PreferencesSection act={act} part="send" />
-      <Section title={t('settings.chat.styleTitle')}>
-        <Row label={t('settings.chat.styleRow')} hint={t('settings.chat.styleHint')}>
-          <Button size="sm" variant="outline" onClick={() => onOpenPage('Assistant')}>{t('settings.chat.openStyle')}</Button>
-        </Row>
-      </Section>
       <Section title={t('settings.chat.a11yTitle')}>
         <Row label={t('settings.motion.title')} hint={t('settings.motion.hint')} isDefault={!appearance.reduceMotion} onReset={() => setAppearance({ ...appearance, reduceMotion: false })}>
           <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => setAppearance({ ...appearance, reduceMotion: v })} />

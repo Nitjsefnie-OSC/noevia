@@ -363,6 +363,7 @@ export const EN_GB_SETTINGS = {
   "settings.restoreDefaults": "Restore defaults",
   "settings.resetRow": "Reset {name} to default",
   "settings.restored": "Defaults restored.",
+  "settings.everyone": "For everyone on this server",
   "settings.general.hint": "Language, notifications and where things sit.",
   "settings.general.notifyTitle": "Notifications",
   "settings.general.sidebarTitle": "Sidebar",

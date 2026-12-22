@@ -364,6 +364,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.restoreDefaults": "Standardwerte wiederherstellen",
   "settings.resetRow": "{name} auf Standard zurücksetzen",
   "settings.restored": "Standardwerte wiederhergestellt.",
+  "settings.everyone": "Für alle auf diesem Server",
   "settings.general.hint": "Sprache, Benachrichtigungen und die Anordnung.",
   "settings.general.notifyTitle": "Benachrichtigungen",
   "settings.general.sidebarTitle": "Seitenleiste",

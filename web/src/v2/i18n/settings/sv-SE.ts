@@ -364,6 +364,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.restoreDefaults": "Återställ standardvärden",
   "settings.resetRow": "Återställ {name} till standard",
   "settings.restored": "Standardvärden återställda.",
+  "settings.everyone": "För alla på den här servern",
   "settings.general.hint": "Språk, aviseringar och placering.",
   "settings.general.notifyTitle": "Aviseringar",
   "settings.general.sidebarTitle": "Sidofält",

@@ -364,6 +364,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.restoreDefaults": "Rétablir les valeurs par défaut",
   "settings.resetRow": "Rétablir {name} par défaut",
   "settings.restored": "Valeurs par défaut rétablies.",
+  "settings.everyone": "Pour tout le monde sur ce serveur",
   "settings.general.hint": "Langue, notifications et organisation.",
   "settings.general.notifyTitle": "Notifications",
   "settings.general.sidebarTitle": "Barre latérale",
