@@ -247,7 +247,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
 
       <ScreenLayout />
 
-      <Section title={t('settings.theme.title')} hint={t('settings.theme.hint')}>
+      <Section title={t('settings.theme.title')}>
         <ThemePicker themeState={themeState} />
       </Section>
 

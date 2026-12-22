@@ -44,6 +44,7 @@ export const EN_GB_SETTINGS = {
   "settings.screen.hintDesktop": "Automatic follows the size of this window. Phone layout previews the compact screen on this computer.",
   "settings.theme.hint": "Hold one to see it.",
   "settings.theme.compare": "Compare",
+  "settings.theme.show": "Show {name}",
   "settings.theme.showing": "Showing {name}",
   "settings.theme.showingBefore": "Showing the one before",
   "settings.preset.burgundy": "Noevia Burgundy",

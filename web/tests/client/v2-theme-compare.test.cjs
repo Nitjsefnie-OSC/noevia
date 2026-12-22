@@ -37,10 +37,18 @@ test('a tap picks and saves; Compare shows the one before and back; Undo returns
     await d.click(tile('cobalt'));
     assert.equal(root.dataset.preset, 'cobalt');
     assert.equal(saved(), 'cobalt');
-    const compare = () => d.byText('button', 'Compare');
+    const compare = () => d.q('[data-theme-compare] button');
+    const shown = () => d.qa('.swatch[data-shown]');
+    const line = () => d.q('[data-theme-line]').textContent;
+    assert.equal(line(), 'Hold one to see it.');
+    assert.equal(compare().textContent.trim(), 'Compare');
+    assert.deepEqual(shown(), [tile('cobalt')]);
     await d.click(compare());
     assert.equal(root.dataset.preset, undefined, 'the one before (burgundy) is on screen');
-    assert.equal(compare().getAttribute('aria-pressed'), 'true');
+    assert.equal(compare().textContent.trim(), 'Show Midnight Cobalt', 'the button says what it does next');
+    assert.deepEqual(shown(), [tile('burgundy')], 'the outline is on the theme you see');
+    assert.equal(tile('cobalt').getAttribute('aria-pressed'), 'true', 'the check stays on the saved one');
+    assert.equal(line(), 'Showing Noevia Burgundy');
     assert.equal(saved(), 'cobalt', 'looking saves nothing');
     await d.click(compare());
     assert.equal(root.dataset.preset, 'cobalt');
@@ -59,7 +67,9 @@ test('holding shows a theme until you let go, and the click that ends a hold pic
     await wait(380);
     assert.equal(root.dataset.preset, 'pine');
     assert.deepEqual(d.qa('.swatch[data-held]'), [tile('pine')], 'the held one is marked');
-    assert.equal(tile('burgundy').getAttribute('aria-pressed'), 'true', 'the chosen one keeps its ring');
+    assert.equal(tile('burgundy').getAttribute('aria-pressed'), 'true', 'the chosen one keeps its check');
+    assert.deepEqual(d.qa('.swatch[data-shown]'), [tile('pine')], 'the outline is on the one on screen');
+    assert.equal(d.q('[data-theme-line]').textContent, 'Showing Forest Pine');
     await fire(tile('pine'), 'pointerup');
     assert.equal(d.q('.swatch[data-held]'), null);
     await d.click(tile('pine'));
@@ -102,7 +112,7 @@ test('a setting changed during Compare shows at once, and Compare stays on', asy
     await change({ reduceMotion: true });
     assert.notEqual(shown(), was, 'the page follows the switch');
     assert.equal(root.dataset.preset, undefined, 'still showing the one before');
-    assert.equal(d.byText('button', 'Compare').getAttribute('aria-pressed'), 'true');
+    assert.equal(d.q('[data-theme-compare] button').textContent.trim(), 'Show Midnight Cobalt');
   });
 });
 
@@ -116,7 +126,7 @@ test('a colour of your own during Compare ends it and is on screen', async () =>
     assert.equal(root.style.getPropertyValue('--accent'), '#ff8800');
     await d.click(tile('pine'));
     assert.equal(root.dataset.preset, 'pine');
-    assert.equal(d.byText('button', 'Compare').getAttribute('aria-pressed'), 'false');
+    assert.equal(d.q('[data-theme-compare] button').textContent.trim(), 'Compare');
   });
 });
 

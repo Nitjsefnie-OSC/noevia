@@ -45,6 +45,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automatisk følger størrelsen på dette vinduet. Mobiloppsettet viser en forhåndsvisning av den kompakte skjermen på denne datamaskinen.",
   "settings.theme.hint": "Hold på et tema for å se det.",
   "settings.theme.compare": "Sammenlign",
+  "settings.theme.show": "Vis {name}",
   "settings.theme.showing": "Viser {name}",
   "settings.theme.showingBefore": "Viser det forrige",
   "settings.preset.burgundy": "Noevia Burgunder",
