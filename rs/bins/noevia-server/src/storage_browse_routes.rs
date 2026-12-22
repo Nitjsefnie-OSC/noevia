@@ -200,7 +200,14 @@ pub async fn serve(
         return unavailable();
     };
     let diary_tainted =
-        crate::hermes_diary_bridge::diary_egress_tainted(app, id.user.id.as_str()).await;
+        crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, id.user.id.as_str()).await;
+    let (cred_scope, lineage) = match crate::egress::current_context() {
+        Some(ctx) => (ctx.credential_scope(), ctx.lineage()),
+        None => (
+            crate::egress::CredentialScope::Unbound,
+            crate::hermes_diary_bridge::LineageHeader::Absent,
+        ),
+    };
     let egress_source = Arc::clone(&app.egress_source);
     let data_dir = app.config.data_dir.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -248,9 +255,11 @@ pub async fn serve(
                 return failure_reply(400, &Failure::new(400, protocol::ENDPOINT_REFUSAL));
             }
             // R5-1: Diary-tainted tenant cannot reach external connected storage via ChildTransport.
-            if !crate::egress::url_allowed_for_source(
+            if !crate::egress::url_allowed_for_source_ctx(
                 &egress_source,
                 Some(id.user.id.as_str()),
+                &cred_scope,
+                &lineage,
                 &connection.base_url,
             ) {
                 return crate::hermes_diary_bridge::diary_tainted_refused_response();

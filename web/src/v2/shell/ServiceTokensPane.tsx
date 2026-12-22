@@ -31,6 +31,7 @@ import {
   type ServiceTokenValidationError,
 } from '../lib/service-tokens-model';
 import { Confirm, SecretRow } from './DevicesPane';
+import { DiaryTaintStatus } from './DiaryTaintStatus';
 import { Section } from './settings-ui';
 import '../i18n/common';
 import '../i18n/account';
@@ -69,7 +70,9 @@ export function ServiceTokensPane({ onChanged }: { onChanged?: () => void } = {}
 }
 
 function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
+  const { user } = useSession();
   const t = useT();
+  const [lockedTokenIds, setLockedTokenIds] = useState<Set<string>>(() => new Set());
   const [tokens, setTokens] = useState<ServiceToken[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -213,6 +216,9 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
 
   return (
     <div data-service-tokens-pane="" className="flex flex-col gap-6">
+      {user.diaryEnabled && (
+        <DiaryTaintStatus onLockedTokensChange={setLockedTokenIds} />
+      )}
       {created && (
         <section
           ref={onceRef}
@@ -297,6 +303,11 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                     {isNeverExpiring(tok) && (
                       <Badge variant="warning" data-never-expires-badge="">
                         {t('account.serviceTokens.neverExpiresBadge')}
+                      </Badge>
+                    )}
+                    {lockedTokenIds.has(tok.id) && (
+                      <Badge variant="warning" data-diary-locked-badge="">
+                        {t('account.diaryLock.badgeRowLocked')}
                       </Badge>
                     )}
                   </div>

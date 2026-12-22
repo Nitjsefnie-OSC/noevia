@@ -97,6 +97,8 @@ server-diary = { path = "../../crates/server-diary" }
 server-storage-reads = { path = "../../crates/server-storage-reads", optional = true }
 # sbstndalton/noevia#2190 round 7: the Google Drive broker and the off-site backup (gdrive.rs,
 # offsite_*.rs) are permanent and need these without the storage or ChatGPT features.
+# The key proof of a Diary grant collected through the Novie switch (hermes_diary_bridge/novie_switch.rs).
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 # sbstndalton/noevia#2190: the storage test/folder routes and the Nextcloud sign-in (storage_integration_routes.rs).
 s3-sign = { path = "../../crates/s3-sign" }

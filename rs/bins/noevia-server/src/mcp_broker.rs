@@ -1632,7 +1632,8 @@ impl Mcp {
         // A refresh spends a (rotating) refresh token: it finishes, and is stored, whatever the caller does.
         let app_for_egress = Arc::clone(&app);
         let user_for_egress = user.clone();
-        crate::egress::spawn_for_tenant(&app_for_egress, user_for_egress, async move {
+        let job = crate::egress::BackgroundJob::SignInRefresh;
+        crate::egress::spawn_tenant_job(&app_for_egress, user_for_egress, job, async move {
             me.refresh_task(&app, &user, &server, rejected.as_deref())
                 .await
         })
@@ -3197,6 +3198,135 @@ mod tests {
             hits.load(Ordering::SeqCst) >= 2,
             "untainted member must reach mock MCP discovery & registration"
         );
+        srv.abort();
+    }
+
+    /// The proof for `egress::BackgroundJob::SignInRefresh` (connectors): with nobody signed in and a
+    /// token Diary-tainted, the renewal goes out, and its body is the stored refresh token only.
+    #[tokio::test]
+    async fn a_stored_sign_in_is_renewed_without_a_caller_and_sends_only_its_own_token() {
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let origin = format!(
+            "http://ip6-localhost:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&sent);
+        let router = axum::Router::new().fallback(move |body: String| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.lock().unwrap().push(body);
+                axum::Json(serde_json::json!({ "access_token": "fresh-access",
+                    "refresh_token": "fresh-refresh", "expires_in": 3600 }))
+            }
+        });
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secrets.key"), [0x42u8; 32]).unwrap();
+        let db = server_store::rusqlite::Connection::open(dir.path().join("cowork.db")).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mcp_oauth_clients(server_id TEXT PRIMARY KEY, data_enc TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS mcp_oauth_tokens(user_id TEXT NOT NULL, server_id TEXT NOT NULL, data_enc TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, server_id));",
+        )
+        .unwrap();
+        // One service token read the Diary; the account itself is not locked.
+        let now = now_ms();
+        let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let users = dir.path().join("users").join("owner-a");
+        std::fs::create_dir_all(&users).unwrap();
+        let lock = users.join("hermes-diary-tainted.json");
+        std::fs::write(
+            &lock,
+            serde_json::json!({
+                "version": 4,
+                "accountTaint": { "tainted": false, "firstTaintedAtMs": 0, "lastReadAtMs": 0,
+                    "minClearAtMs": 0, "lastGrantId": null, "lastTokenId": null,
+                    "clearedAtMs": null, "migratedFromV3": false },
+                "tokens": { token: { "tokenId": token, "labelSnapshot": "novie", "tainted": true,
+                    "firstTaintedAtMs": now, "lastReadAtMs": now, "minClearAtMs": now + 86_400_000,
+                    "lastGrantId": null, "readCount": 1, "clearedAtMs": null } },
+                "sessionLineages": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &lock,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+        )
+        .unwrap();
+        for (policy, requests) in [("block", 0), ("proven", 1)] {
+            let env = std::collections::HashMap::from([
+                ("UI_DATA_DIR", dir.path().display().to_string()),
+                ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_owned()),
+                ("PUBLIC_ORIGIN", "http://127.0.0.1:8021".to_owned()),
+                ("NOEVIA_HERMES_DIARY_BRIDGE", "1".to_owned()),
+                ("NOEVIA_HERMES_DIARY_ALLOWED_IPS", "127.0.0.1/32".to_owned()),
+                ("NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK", "1".to_owned()),
+                ("NOEVIA_DIARY_TAINT_SCOPE", "token".to_owned()),
+                ("NOEVIA_DIARY_BACKGROUND_JOBS", policy.to_owned()),
+                ("NOEVIA_RUST_MCP_OAUTH", "1".to_owned()),
+            ]);
+            let cfg = crate::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+            let app = crate::App::new(cfg);
+            let mut mcp = Mcp::new(&app.config).unwrap();
+            mcp.egress = Egress::operator(4).unwrap();
+            let mcp = Arc::new(mcp);
+            let client = Client::from_json(
+                &js_json::parse(
+                    &serde_json::json!({ "resource": format!("{origin}/mcp"), "issuer": origin,
+                        "authorizationEndpoint": format!("{origin}/authorize"),
+                        "tokenEndpoint": format!("{origin}/token"), "secretMethod": "none",
+                        "scopes": [], "clientId": "qa-client",
+                        "redirectUri": "http://127.0.0.1:8021/cb" })
+                    .to_string(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let tokens = Tokens {
+                access: Zeroizing::new("old-access".to_owned()),
+                refresh: Some(Zeroizing::new("old-refresh".to_owned())),
+                expires_at: Some((now - 60_000) as f64),
+            };
+            let sealed_client = mcp.seal(&client.to_json(), None).unwrap();
+            let sealed_tokens = mcp.seal(&tokens.to_json(), Some("owner-a")).unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO mcp_oauth_clients VALUES('qa', ?1, 1)",
+                [&sealed_client],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO mcp_oauth_tokens VALUES('owner-a', 'qa', ?1, 1)",
+                [&sealed_tokens],
+            )
+            .unwrap();
+            let done = mcp.session(&app, "owner-a", "qa", None).await;
+            assert_eq!(done.is_ok(), requests == 1, "{policy}");
+            let bodies = sent.lock().unwrap().clone();
+            assert_eq!(bodies.len(), requests, "{policy}: {bodies:?}");
+            for body in bodies {
+                let mut fields: Vec<(String, String)> =
+                    url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                fields.sort();
+                let resource = format!("{origin}/mcp");
+                let want = [
+                    ("client_id", "qa-client"),
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", "old-refresh"),
+                    ("resource", resource.as_str()),
+                ];
+                assert_eq!(fields, want.map(|(k, v)| (k.to_owned(), v.to_owned())));
+            }
+        }
         srv.abort();
     }
 }

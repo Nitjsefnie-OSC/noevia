@@ -1567,7 +1567,7 @@ impl ToolHost for AppToolHost {
                         let app_b = Arc::clone(&app);
                         let user_b = user.to_owned();
                         let name_b = route.name.clone();
-                        let res = tokio::task::spawn_blocking(move || {
+                        let res = crate::egress::spawn_blocking_in_context(move || {
                             // write = false unconditionally; Diary corpus_root unconditionally skipped.
                             crate::storage_tools_call::answer(
                                 &app_b, &user_b, &name_b, &args, false,

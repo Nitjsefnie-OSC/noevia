@@ -213,7 +213,7 @@ pub async fn serve(
     // R3-1: Refuse starting or driving external browser tasks while this tenant is Diary-tainted.
     if !cancel
         && method == "POST"
-        && crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await
+        && crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user).await
     {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }
