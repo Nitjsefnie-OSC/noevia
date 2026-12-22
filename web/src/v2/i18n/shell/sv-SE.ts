@@ -242,4 +242,12 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.ageDaysAgo": "för {count} d sedan",
   "shell.workspaces.noviesPlace.ageDays.one": "1 dag",
   "shell.workspaces.noviesPlace.ageDays.other": "{count} dagar",
+  "shell.workspaces.noviesPlace.partOf": "Del {shown} av {total}",
+  "shell.workspaces.noviesPlace.showMore": "Visa mer",
+  "shell.workspaces.noviesPlace.allParts": "Alla {count} delar visas",
+  "shell.workspaces.noviesPlace.notShown": "Visas inte: {size} skript eller ramar",
+  "shell.workspaces.noviesPlace.stylesDropped": "Stilar som inte används: {count}",
+  "shell.workspaces.noviesPlace.covered": "Möjliga lösenord eller nycklar: {count}",
+  "shell.workspaces.noviesPlace.showCovered": "Visa dold text",
+  "shell.workspaces.noviesPlace.coverAgain": "Dölj igen",
 };

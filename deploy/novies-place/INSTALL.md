@@ -1,185 +1,71 @@
-# Installing Novie's Place (`tideline-ingest` — Option A1)
+# Installing Novie's Place
 
-This guide sets up the push-only forced-command snapshot receiver on the server so the
-`web` container (`uid 10001:10001`) only mounts the snapshot directory `:ro`. Zero inbound
-HTTP write routes are added, zero `nvs_*` tokens are required, and updates keep working
-during a 24-hour whole-account Diary-read lock.
+Novie sends one JSON file over the server's **existing SSH service**. A small script stores it,
+and Noevia shows it in a read-only, sandboxed tab. There is no extra container, SSH server,
+account or open port, and no HTTP route that writes.
 
-Replace placeholders (`<PRODUCER_ADDRESS>`, `<SERVER_ADDRESS>`, `<PUBLIC_KEY>`,
-`<compose-dir>`, `<env-file>`, `<project>`) during rollout. Never commit real keys,
-addresses, or hostnames.
+Replace `<server>`, `<env-file>`, `<compose-dir>` and `<PUBLIC_KEY>` during rollout. Never commit
+real keys, addresses or host names.
 
-## Choose the path for your server first
+## What gets installed, and how to undo it
 
-| Server | Follow | State |
+| On the server | What it is | Undo |
 |---|---|---|
-| **Unraid** (the live instance named in [DEPLOY.md](../../DEPLOY.md)) | 1, **3**, 4, 6 to 8 | **Not tested on Unraid** |
-| Linux with systemd and a persistent root filesystem (Debian, Ubuntu and similar) | 1, **2**, 4, 5 to 8 | Commands for Debian and Ubuntu |
+| `/boot/config/novies-place/receive.sh` | The receive script, about 30 lines of shell | `rm -r /boot/config/novies-place` |
+| `/mnt/user/appdata/novies-place/` | One folder with one file, `snapshot.json` | `rm -r /mnt/user/appdata/novies-place` (deletes Novie's page) |
+| `web` entry of the Compose override | Two variables and one read-only volume | Remove those three lines, recreate `web` |
+| `<env-file>` | `NOEVIA_WORKSPACE_NOVIE_PLACE=1` | See [Roll back](#roll-back) |
+| *Optional:* root's authorized SSH keys | One line, limited to the script | Remove that line |
 
-Do **not** run section 2 on Unraid. Unraid loads its system into memory at each boot, so
-accounts, `/etc/ssh` and `/usr/local/bin` changes are lost on restart, there is no
-`systemctl`, and its SSH service is set up for `root` only.
+Nothing else on the server changes. The paths are for Unraid, where `/boot` is the persistent flash
+drive. **Not tested on the live server:** that the folder on `/boot` and an added key line are still
+there after a reboot.
 
-## Limits to know
+## What Novie can send
 
-- A snapshot is at most **64 KiB** (65,536 UTF-8 bytes) and 4,000 `<` characters. The
-  receiver and the server enforce the same numbers. Real snapshots are about 1 KB.
-- The secret-shape check is **best effort**. It reads the source and entity-decoded text,
-  not what a browser renders, so a token split by empty elements, zero-width or
-  soft-hyphen characters, non-breaking spaces or CSS `content` still displays. It catches
-  accidents; it is not protection against a producer that is trying to hide a token.
+| Limit | What happens |
+|---|---|
+| 8 MiB for the whole file | A longer one is refused with a clear message, and the old page stays. This only protects the disk |
+| Everything else | Nothing is refused. A long page opens with its first part and a **Show more** button in Noevia |
 
-## 1. Create the producer key
+- Unknown or unsupported tags lose the tag and keep their words. Pictures show their description.
+  A link keeps its words but cannot be clicked, and its address is not shown.
+- Scripts, embedded frames and unsupported style blocks are not shown; Noevia says how much that was.
+  HTML comments are not shown, as in any browser.
+- Text that looks like a password or key is covered. The owner taps **Show covered text** to see it,
+  and until then it is not sent to the browser. It is never logged. This is best effort: a key split
+  by tags or invisible characters is not recognised. The file itself is not changed.
 
-On the producer host, generate a dedicated Ed25519 key pair (do **not** reuse an existing
-SSH key):
+## 1. Install the script and the folder
 
-```bash
-ssh-keygen -t ed25519 -N "" -C "tideline-push" -f ~/.ssh/id_tideline_push
-chmod 600 ~/.ssh/id_tideline_push
-awk '{print $2}' ~/.ssh/id_tideline_push.pub   # this is <PUBLIC_KEY>
-```
-
-## 2. Receiver on a systemd Linux server (not Unraid)
-
-```bash
-# Unprivileged system account with /bin/sh (OpenSSH runs a forced command through the
-# account's shell). The password field "*" allows no password login and, unlike a locked
-# account ("!"), still allows key login when sshd has "UsePAM no".
-useradd --system --create-home --home-dir /var/lib/tideline-push --shell /bin/sh tideline-push
-usermod -p '*' tideline-push
-
-# Setgid 2750 target directory owned by tideline-push:10001 so new snapshot files
-# inherit group 10001 automatically:
-install -d -o tideline-push -g 10001 -m 2750 /srv/novies-place
-
-# Install receiver script (root-owned, read+exec only):
-install -o root -g root -m 0755 deploy/novies-place/tideline-ingest /usr/local/bin/tideline-ingest
-
-# Root-owned AuthorizedKeysFile directory (tideline-push cannot modify its own keys):
-install -d -o root -g root -m 0755 /etc/ssh/authorized_keys.d
-```
-
-Create `/etc/ssh/sshd_config.d/tideline-push.conf` (mode `0644`, owned by `root:root`):
-
-```sshd_config
-Match User tideline-push
-    ForceCommand /usr/local/bin/tideline-ingest --dir /srv/novies-place
-    AuthorizedKeysFile /etc/ssh/authorized_keys.d/tideline-push
-    PasswordAuthentication no
-    KbdInteractiveAuthentication no
-    PermitTTY no
-    AllowTcpForwarding no
-    AllowAgentForwarding no
-    X11Forwarding no
-    ClientAliveInterval 30
-    ClientAliveCountMax 2
-```
-
-Validate, then reload OpenSSH. A rejected file is removed: left in place it would stop
-`sshd` from starting at the next restart or reboot, cutting off all SSH access.
+Create the folder **first**: the Compose preflight refuses a volume whose folder is missing.
 
 ```bash
-if sshd -t; then
-  systemctl reload ssh
-else
-  rm /etc/ssh/sshd_config.d/tideline-push.conf
-  echo "sshd rejected the config; it was removed" >&2
-fi
+ssh <server> 'install -d -o 10001 -g 10001 -m 0750 /mnt/user/appdata/novies-place && mkdir -p /boot/config/novies-place'
+scp deploy/novies-place/receive.sh <server>:/boot/config/novies-place/receive.sh
 ```
 
-Then install the key: copy `deploy/novies-place/authorized_keys.template` to
-`/etc/ssh/authorized_keys.d/tideline-push` (mode `0644`, owned by `root:root`) and
-substitute `<PRODUCER_ADDRESS>` and `<PUBLIC_KEY>`. Keep
-`restrict,from="<PRODUCER_ADDRESS>",command="/usr/local/bin/tideline-ingest --dir /srv/novies-place"`
-verbatim.
+The flash drive cannot mark files as executable, so the script is always started with `bash`.
 
-Confirm `id tideline-push` has no sudo privileges, no Docker group membership, and no read
-access to any Noevia state or Diary directory.
+## 2. Send a page
 
-## 3. Receiver on Unraid (not tested on Unraid)
-
-The receiver runs as a small container with its own `sshd`, so the server's SSH service,
-accounts and system files are not touched and nothing has to survive in memory. Files used:
-[`unraid/Dockerfile`](unraid/Dockerfile), [`unraid/sshd_config`](unraid/sshd_config) and
-[`unraid/compose.override.example.yml`](unraid/compose.override.example.yml).
-
-The image, a push over SSH, the refusals and the dropped capabilities were checked with
-Docker on an ordinary Linux host. **Not tested on Unraid:** Compose Manager, ownership and
-the setgid bit on `/mnt/user` shares, the source address `sshd` sees through Unraid's
-Docker network, and behaviour after a reboot or array stop.
-
-1. Build the image from a checkout of this repository, on the server or on another machine
-   followed by `docker save noevia-tideline-push:local | ssh <server> docker load`. The
-   build fails if `sshd` rejects the config.
-
-   ```bash
-   docker build -f deploy/novies-place/unraid/Dockerfile -t noevia-tideline-push:local deploy/novies-place
-   ```
-
-2. Create the directories. Do not run Unraid's "New Permissions" tool over them.
-
-   ```bash
-   base=/mnt/user/appdata
-   install -d -o root -g root -m 0755 "$base/novies-place-push" "$base/novies-place-push/keys"
-   install -d -o root -g root -m 0700 "$base/novies-place-push/hostkeys"
-   install -d -o 10002 -g 10001 -m 2750 "$base/novies-place"
-   ```
-
-3. Copy `deploy/novies-place/authorized_keys.template` to
-   `/mnt/user/appdata/novies-place-push/keys/authorized_keys` (mode `0644`, `root:root`) and
-   substitute `<PRODUCER_ADDRESS>` and `<PUBLIC_KEY>`. The `--dir /srv/novies-place` in it is
-   the path inside the container; keep it verbatim.
-
-4. Compose Manager keeps a stack's files under `/boot/config/plugins/compose.manager/projects/`,
-   and its override is named **`docker-compose.override.yml`**, not `compose.override.yaml`.
-   Open the stack's editor to confirm which files and environment file it really reads, back
-   them up, then **merge** `unraid/compose.override.example.yml` into that override: add the
-   `tideline-push` service and network, and add the two variables and one volume to the
-   existing `web` entry. Replace `<SERVER_ADDRESS>`. Turn on autostart for the stack.
-
-5. Enable the flag in the stack's environment file (`<env-file>`), then apply through the
-   operator's installed preflight entry point, as [docs/deployment.md](../../docs/deployment.md)
-   requires. Only `tideline-push` and `web` need to be created again.
-
-   ```bash
-   env_file=<env-file>
-   touch "$env_file"
-   sed -i '/^NOEVIA_WORKSPACE_NOVIE_PLACE=/d' "$env_file"
-   # A file without a final newline would otherwise glue the flag onto the last value.
-   [ -z "$(tail -c1 "$env_file")" ] || echo >> "$env_file"
-   echo 'NOEVIA_WORKSPACE_NOVIE_PLACE=1' >> "$env_file"
-   ```
-
-6. `docker logs` for the `tideline-push` container shows each login. If a correct key is
-   refused because of `from=`, the log line names the source address `sshd` saw; put that
-   address (not a wildcard) in `authorized_keys`.
-
-## 4. Smoke-test with a synthetic payload
-
-From the producer host (**on Unraid add `-p 2222` to both `ssh` commands**):
+The first line is the number of bytes, then the file as it is:
 
 ```bash
-printf '{"snapshot_html":"<!doctype html><html><body><p>Hello shore</p></body></html>","caption":"Synthetic test","generated_at":"%s","object_count":1,"cap":60}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  | ssh -i ~/.ssh/id_tideline_push -o IdentitiesOnly=yes -o BatchMode=yes tideline-push@<SERVER_ADDRESS>
+cat > page.json <<'JSON'
+{"snapshot_html": "<h1>Hello shore</h1>", "caption": "Test", "generated_at": "2026-12-21T12:00:00Z", "object_count": 1, "cap": 60}
+JSON
+{ printf '%s\n' "$(($(wc -c < page.json)))"; cat page.json; } \
+  | ssh <server> bash /boot/config/novies-place/receive.sh
 ```
 
-Verify forced-command confinement (must fail closed and never execute `id`):
+It answers `stored 131 bytes`, or an error that ends in `the old page is kept`. Only
+`snapshot_html` is needed. A file that is not valid JSON is shown as if it were the page itself.
 
-```bash
-ssh -i ~/.ssh/id_tideline_push -o IdentitiesOnly=yes -o BatchMode=yes tideline-push@<SERVER_ADDRESS> "id" </dev/null
-```
+## 3. Connect the folder to Noevia
 
-Verify on the server, in `/srv/novies-place` (Unraid: `/mnt/user/appdata/novies-place`):
-
-- `snapshot.html` and `meta.json` exist with mode `0640`, group `10001`, so `uid 10001` can
-  read them. The owner is `tideline-push` (Unraid: uid `10002`).
-- No `.tmp.*` files remain.
-
-## 5. Enable the web feature flag on a systemd server (default OFF, driven by `.env`)
-
-In `<compose-dir>/compose.override.yaml` under `web`, read the flag from `.env` so
-one-command rollback genuinely disables it:
+In the `web` entry of the override file the stack really uses (Compose Manager names it
+`docker-compose.override.yml`; open the stack's editor to check), add:
 
 ```yaml
 services:
@@ -188,50 +74,53 @@ services:
       NOEVIA_WORKSPACE_NOVIE_PLACE: "${NOEVIA_WORKSPACE_NOVIE_PLACE:-0}"
       NOEVIA_WORKSPACE_NOVIE_PLACE_DIR: /srv/novies-place
     volumes:
-      - /srv/novies-place:/srv/novies-place:ro
+      - /mnt/user/appdata/novies-place:/srv/novies-place:ro
 ```
 
-Enable the flag in `<compose-dir>/.env` and recreate only the `web` service:
+The flag without the folder variable stops the web server from starting.
+
+## 4. Turn the tab on
 
 ```bash
-env_file=<compose-dir>/.env
+env_file=<env-file>
 touch "$env_file"
 sed -i '/^NOEVIA_WORKSPACE_NOVIE_PLACE=/d' "$env_file"
 # A file without a final newline would otherwise glue the flag onto the last value.
 [ -z "$(tail -c1 "$env_file")" ] || echo >> "$env_file"
 echo 'NOEVIA_WORKSPACE_NOVIE_PLACE=1' >> "$env_file"
-docker compose -p cowork up -d --no-deps web
 ```
 
-(Unraid: this is done in section 3.)
+Then recreate only `web` through the installed preflight entry point, as
+[docs/deployment.md](../../docs/deployment.md) requires. Check:
 
-## 6. Slot 3 precedence with `n8n`
+- The owner sees **Novie's Place** (`Alt+3`, `#/workspace/novies-place`). A signed-out request to
+  `/app/novies-place/` gets `401`; members and every kind of token get `403`.
+- The answer carries `Content-Security-Policy: sandbox; ...`.
+- While the tab is on it takes the place of `n8n`, which shares `Alt+3`.
 
-`Novie's Place` and `n8n` share `Alt+3`. `Novie's Place` takes precedence whenever
-`workspaceNoviesPlace` is on (or `/app/novies-place/` is up): the UI never offers,
-probes, or renders both tabs at the same time. When `NOEVIA_WORKSPACE_NOVIE_PLACE`
-is off, `n8n` retains its existing fallback visibility.
+## 5. Optional: a key that can only push
 
-## 7. Verification checklist
+Steps 1 to 4 use the SSH access Novie already has. For unattended pushes from another machine,
+make a new key there (`ssh-keygen -t ed25519 -N "" -f ~/.ssh/novies_place`) and add this line to
+root's authorized keys on the server (Unraid: **Users**, **root**, **SSH authorized keys**):
 
-- `python3 deploy/novies-place/test_tideline_ingest.py` passes where `sshd` is installed
-  (it runs `sshd -t` on both SSH configs in this directory).
-- Owner browser session sees **Novie's Place** (`Alt+3`, `#/workspace/novies-place`).
-- Direct navigation to `/app/novies-place/` returns `Content-Security-Policy: sandbox; ...`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store, private`, and `Vary: Cookie`.
-- Anonymous callers receive `401`; non-admin members, `nvs_*` service tokens, `nva_*` device tokens, and legacy tokens receive `403`.
-- Settings > Service tokens displays the 3-line Diary-read lock note (even with the tab flag off).
-- Browser network panel shows zero external requests and zero console errors.
+```text
+restrict,command="/bin/bash /boot/config/novies-place/receive.sh" ssh-ed25519 <PUBLIC_KEY> novies-place
+```
 
-## 8. Rollback
-
-Rollback hides the tab and stops serving `/app/novies-place/*`; snapshot files stay on disk.
-
-**systemd server** — remove the flag (the override falls back to `0`) and recreate `web`:
+`restrict` turns off terminals and forwarding, and `command` runs the script whatever the caller
+asks for. The script runs as root because that is the only SSH user there. It counts and stores its
+input and never runs or interprets it. With this key the remote command is left out:
 
 ```bash
-sed -i '/^NOEVIA_WORKSPACE_NOVIE_PLACE=/d' <compose-dir>/.env && docker compose -p cowork up -d --no-deps web
+{ printf '%s\n' "$(($(wc -c < page.json)))"; cat page.json; } | ssh -i ~/.ssh/novies_place root@<server>
 ```
 
-**Unraid** (not tested on Unraid) — remove the same line from `<env-file>`, stop the receiver
-with `docker compose -p <project> stop tideline-push`, and recreate `web` through the
-installed preflight entry point.
+## Roll back
+
+```bash
+sed -i '/^NOEVIA_WORKSPACE_NOVIE_PLACE=/d' <env-file>
+```
+
+Then recreate `web` as in step 4. The tab is gone and the page stays on disk. To remove everything,
+also undo the rows in the table above.

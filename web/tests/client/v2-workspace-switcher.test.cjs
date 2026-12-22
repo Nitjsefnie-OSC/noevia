@@ -187,7 +187,7 @@ test('the strip shows Noevia and each app that answered, marks the open one, and
   });
 });
 
-test('"Open in a new tab" is only on an open app, points at its own subpath, and never at a raw port', async () => {
+test('"Open in a new tab" is only on an open app, points at its own subpath (a sandboxed page: at its tab in Noevia), and never at a raw port', async () => {
   await withDom(server, {}, async (d) => {
     await bar(d, { health: ALL_UP, active: 'noevia' });
     assert.equal(d.q('[data-workspace-new-tab]'), null, 'Noevia itself has no second tab to open');
@@ -195,10 +195,14 @@ test('"Open in a new tab" is only on an open app, points at its own subpath, and
   await withDom(server, {}, async (d) => {
     await bar(d, { health: ALL_UP, active: 'novies-place' });
     const a = d.q('[data-workspace-new-tab]');
-    assert.equal(a.getAttribute('href'), '/app/novies-place/');
+    assert.equal(a.getAttribute('href'), '#/workspace/novies-place', 'on its own the page has no "Show more"');
     assert.equal(a.getAttribute('target'), '_blank');
     assert.match(a.getAttribute('rel'), /noopener/);
     assert.doesNotMatch(d.w.document.body.innerHTML, /:(18000|11434|18001|5678)\b/);
+  });
+  await withDom(server, {}, async (d) => {
+    await bar(d, { health: ALL_UP, active: 'hermes' });
+    assert.equal(d.q('[data-workspace-new-tab]').getAttribute('href'), '/app/hermes/');
   });
 });
 
@@ -397,5 +401,102 @@ test("Novie's Place iframe reloads when generatedAt changes", async () => {
       d.w.fetch = origFetch;
       global.fetch = origFetch;
     }
+  });
+});
+
+/** Mounts Novie's Place with a stand-in for its meta answer; `asked` collects every address fetched. */
+async function withNovie(first, run) {
+  await withDom(server, {}, async (d) => {
+    const origFetch = d.w.fetch;
+    const place = { meta: { state: 'ok', caption: 'Walk', generatedAt: '2026-12-21T10:00:00Z', ageSeconds: 30, snapshot: 'aaaaaaaaaaaaaaaa', parts: 1, hiddenBytes: 0, stylesDropped: 0, covered: 0, ...first }, asked: [] };
+    global.fetch = d.w.fetch = async (url) => { place.asked.push(String(url)); return { ok: true, status: 200, json: async () => place.meta }; };
+    place.recheck = async () => {
+      await d.act(async () => {
+        Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'visible' });
+        d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
+      });
+    };
+    try {
+      const { WorkspaceFrame } = await d.ssr('/src/v2/shell/WorkspaceBar.tsx');
+      const W = await load();
+      await d.mount(d.React.createElement(WorkspaceFrame, { workspace: W.WORKSPACES.find((w) => w.id === 'novies-place') }));
+      await d.waitFor(() => d.q('iframe'), { what: 'frame' });
+      await run(d, place);
+    } finally {
+      d.w.fetch = origFetch;
+      global.fetch = origFetch;
+    }
+  });
+}
+
+test("Novie's Place shows a one-part page without a button, and says nothing when nothing is left out", async () => {
+  await withNovie({}, async (d) => {
+    assert.equal(d.q('iframe').getAttribute('src'), '/app/novies-place/');
+    assert.equal(d.q('[data-novies-place-parts]'), null);
+    assert.equal(d.q('[data-novies-place-notes]'), null);
+  });
+});
+
+test("Novie's Place loads one more part per press, from the shell, and starts over on a new page", async () => {
+  await withNovie({ parts: 3 }, async (d, place) => {
+    const src = () => d.q('iframe').getAttribute('src');
+    assert.equal(src(), '/app/novies-place/');
+    assert.ok(d.q('[data-novies-place-parts]').textContent.includes('Part 1 of 3'));
+    const first = d.q('iframe');
+    await d.click(d.q('[data-novies-place-more]'));
+    assert.equal(src(), '/app/novies-place/?parts=2#part-2');
+    assert.notEqual(d.q('iframe'), first, 'a new frame, so the Back button gets no extra step');
+    assert.equal(d.q('iframe').getAttribute('sandbox'), '');
+    await place.recheck();
+    assert.equal(src(), '/app/novies-place/?parts=2#part-2', 'a recheck of the same page keeps the place');
+    await d.click(d.q('[data-novies-place-more]'));
+    assert.equal(src(), '/app/novies-place/?parts=3#part-3');
+    assert.equal(d.q('[data-novies-place-more]'), null, 'nothing more to show');
+    assert.ok(d.q('[data-novies-place-parts]').textContent.includes('All 3 parts are shown'));
+    place.meta = { ...place.meta, snapshot: 'bbbbbbbbbbbbbbbb', parts: 5 };
+    await place.recheck();
+    await d.waitFor(() => src() === '/app/novies-place/', { what: 'first part of the new page' });
+    assert.ok(d.q('[data-novies-place-parts]').textContent.includes('Part 1 of 5'));
+  });
+});
+
+test("Novie's Place says what is not shown", async () => {
+  await withNovie({ hiddenBytes: 2500, stylesDropped: 2 }, async (d) => {
+    const notes = d.q('[data-novies-place-notes]').textContent;
+    assert.ok(notes.includes('Not shown: 3 KB of scripts or frames'), notes);
+    assert.ok(notes.includes('Styles not applied: 2'), notes);
+    assert.equal(d.q('[data-novies-place-covered]'), null);
+  });
+});
+
+test("Novie's Place asks for covered text only after the tap, only for that page, and can cover it again", async () => {
+  await withNovie({ covered: 2, parts: 2 }, async (d, place) => {
+    const src = () => d.q('iframe').getAttribute('src');
+    assert.ok(d.q('[data-novies-place-notes]').textContent.includes('Possible passwords or keys: 2'));
+    assert.equal(d.q('[data-novies-place-covered]').textContent, 'Show covered text');
+    await d.click(d.q('[data-novies-place-more]'));
+    assert.ok(place.asked.every((u) => !u.includes('show=')) && !src().includes('show='), 'nothing asks before the tap');
+    await d.click(d.q('[data-novies-place-covered]'));
+    assert.equal(src(), '/app/novies-place/?parts=2&show=aaaaaaaaaaaaaaaa#part-2', 'the place is kept');
+    await d.waitFor(() => place.asked.at(-1) === '/app/novies-place/meta?show=aaaaaaaaaaaaaaaa', { what: 'caption asked for as well' });
+    assert.equal(d.q('[data-novies-place-covered]').textContent, 'Cover again');
+    await d.click(d.q('[data-novies-place-covered]'));
+    assert.equal(src(), '/app/novies-place/?parts=2#part-2');
+    await d.click(d.q('[data-novies-place-covered]'));
+    place.meta = { ...place.meta, snapshot: 'cccccccccccccccc' };
+    await place.recheck();
+    await d.waitFor(() => src() === '/app/novies-place/', { what: 'new page starts covered' });
+    assert.equal(d.q('[data-novies-place-covered]').textContent, 'Show covered text');
+  });
+});
+
+test("Novie's Place keeps a long caption whole behind a press", async () => {
+  const caption = `${'low mist and a pale shell '.repeat(40)}END`;
+  await withNovie({ caption }, async (d) => {
+    const b = d.q('[data-novies-place-caption-toggle]');
+    assert.equal(b.getAttribute('aria-expanded'), 'false');
+    assert.ok(b.textContent.endsWith('END'), 'shortened on screen only');
+    await d.click(b);
+    assert.equal(d.q('[data-novies-place-caption-toggle]').getAttribute('aria-expanded'), 'true');
   });
 });

@@ -242,4 +242,12 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.ageDaysAgo": "{count} g fa",
   "shell.workspaces.noviesPlace.ageDays.one": "1 giorno",
   "shell.workspaces.noviesPlace.ageDays.other": "{count} giorni",
+  "shell.workspaces.noviesPlace.partOf": "Parte {shown} di {total}",
+  "shell.workspaces.noviesPlace.showMore": "Mostra altro",
+  "shell.workspaces.noviesPlace.allParts": "Tutte le {count} parti sono visibili",
+  "shell.workspaces.noviesPlace.notShown": "Non mostrato: {size} di script o frame",
+  "shell.workspaces.noviesPlace.stylesDropped": "Stili non applicati: {count}",
+  "shell.workspaces.noviesPlace.covered": "Possibili password o chiavi: {count}",
+  "shell.workspaces.noviesPlace.showCovered": "Mostra il testo coperto",
+  "shell.workspaces.noviesPlace.coverAgain": "Copri di nuovo",
 };

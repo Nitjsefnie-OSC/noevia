@@ -242,4 +242,12 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.ageDaysAgo": "for {count} d siden",
   "shell.workspaces.noviesPlace.ageDays.one": "1 dag",
   "shell.workspaces.noviesPlace.ageDays.other": "{count} dager",
+  "shell.workspaces.noviesPlace.partOf": "Del {shown} av {total}",
+  "shell.workspaces.noviesPlace.showMore": "Vis mer",
+  "shell.workspaces.noviesPlace.allParts": "Alle {count} deler vises",
+  "shell.workspaces.noviesPlace.notShown": "Ikke vist: {size} med skript eller rammer",
+  "shell.workspaces.noviesPlace.stylesDropped": "Stiler som ikke er brukt: {count}",
+  "shell.workspaces.noviesPlace.covered": "Mulige passord eller nøkler: {count}",
+  "shell.workspaces.noviesPlace.showCovered": "Vis tildekket tekst",
+  "shell.workspaces.noviesPlace.coverAgain": "Dekk til igjen",
 };
