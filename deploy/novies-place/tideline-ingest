@@ -4,11 +4,11 @@
 Install under /usr/local/bin/tideline-ingest (mode 0755, root:root) and invoke
 exclusively from an unprivileged account's SSH authorized_keys with `restrict`:
 
-    restrict,from="<producer-address>",command="/usr/local/bin/tideline-ingest --dir /srv/novies-place" ssh-ed25519 <PUBLIC_KEY_PLACEHOLDER> tideline-push
+    restrict,from="<PRODUCER_ADDRESS>",command="/usr/local/bin/tideline-ingest --dir /srv/novies-place" ssh-ed25519 <PUBLIC_KEY> tideline-push
 
 Protocol: single JSON object on stdin (max 1,048,576 bytes):
     {
-      "snapshot_html": "<!doctype html>...",
+      "snapshot_html": "<!doctype html>...",  (max 65,536 UTF-8 bytes)
       "caption": "single line, <= 240 UTF-8 bytes",
       "generated_at": "2026-12-21T12:00:00Z",
       "object_count": 5,
@@ -37,8 +37,12 @@ import stat
 import sys
 
 MAX_STDIN_BYTES = 1_048_576
-MAX_HTML_BYTES = 1_000_000
+# Same number as the server's MAX_SNAPSHOT_BYTES: parser work grows with attributes, not only tags.
+MAX_HTML_BYTES = 65_536
 MAX_TAG_OPENS = 4_000
+# Same as the server's MAX_ATTR_STARTS: every HTML attribute starts after one of these runs.
+MAX_ATTR_STARTS = 6_000
+ATTR_BOUNDARY_RE = re.compile("[ \\t\\n\\f\\r/\"']+")
 MAX_CAPTION_BYTES = 240
 MAX_COUNT = 1_000
 FUTURE_SKEW_SECS = 5 * 60
@@ -74,7 +78,7 @@ SECRET_CI_LITERALS = (
 
 SK_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])sk-", re.IGNORECASE)
 AWS_KEY_RE = re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")
-JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.")
+JWT_RUN_RE = re.compile(r"[A-Za-z0-9_-]*")
 RFC3339_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})\Z"
 )
@@ -85,6 +89,20 @@ META_NAME = "meta.json"
 
 class RejectError(Exception):
     pass
+
+
+def _has_jwt_shape(text: str) -> bool:
+    """`eyJ<10+>.eyJ<10+>.` in linear time; the obvious regex is quadratic on repeated `eyJ`."""
+    parts = text.split(".")
+    for head, body in zip(parts, parts[1:-1]):
+        if len(body) < 13 or not body.startswith("eyJ") or not JWT_RUN_RE.fullmatch(body):
+            continue
+        # The run of token characters that ends `head`, found by matching it backwards.
+        run = JWT_RUN_RE.match(head[::-1]).end()
+        start = head.find("eyJ", len(head) - run)
+        if start != -1 and len(head) - start >= 13:
+            return True
+    return False
 
 
 def _matches_secret_shape(text: str) -> bool:
@@ -98,14 +116,18 @@ def _matches_secret_shape(text: str) -> bool:
     return (
         SK_TOKEN_RE.search(text) is not None
         or AWS_KEY_RE.search(text) is not None
-        or JWT_RE.search(text) is not None
+        or _has_jwt_shape(text)
     )
 
 
 def contains_secret_shape(text: str) -> bool:
+    """Best effort: reads source and entity-decoded text, not what a browser would render."""
     if _matches_secret_shape(text):
         return True
-    decoded = html_mod.unescape(text)
+    try:
+        decoded = html_mod.unescape(text)
+    except ValueError as exc:  # a numeric character reference with thousands of digits
+        raise RejectError("invalid character reference") from exc
     if decoded != text and _matches_secret_shape(decoded):
         return True
     return False
@@ -198,6 +220,8 @@ def validate_envelope(raw_bytes: bytes, now: dt.datetime | None = None) -> tuple
         raise RejectError("snapshot_html contains NUL byte")
     if html.count("<") > MAX_TAG_OPENS:
         raise RejectError("snapshot_html exceeds tag cap")
+    if sum(1 for _ in ATTR_BOUNDARY_RE.finditer(html)) > MAX_ATTR_STARTS:
+        raise RejectError("snapshot_html exceeds attribute cap")
     if not html.lstrip(" \t\r\n").lower().startswith("<!doctype html>"):
         raise RejectError("snapshot_html must start with <!doctype html>")
     if contains_secret_shape(html):

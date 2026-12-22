@@ -1,3 +1,3 @@
-# TEMPLATE ONLY — replace placeholders on the server during rollout. Never commit real keys or addresses.
-# Install at /etc/ssh/authorized_keys.d/tideline-push (mode 0644, owned by root:root).
-restrict,from="<PRODUCER_ADDRESS>",command="/usr/local/bin/tideline-ingest --dir /srv/novies-place" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDERREPLACEWITHREALPUBLICKEY tideline-push
+# TEMPLATE ONLY — replace <PRODUCER_ADDRESS> and <PUBLIC_KEY> on the server during rollout. Never commit real keys or addresses.
+# <PUBLIC_KEY> is the second field of the producer's .pub file (the base64 text). See INSTALL.md for where this file goes.
+restrict,from="<PRODUCER_ADDRESS>",command="/usr/local/bin/tideline-ingest --dir /srv/novies-place" ssh-ed25519 <PUBLIC_KEY> tideline-push

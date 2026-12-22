@@ -176,14 +176,17 @@ jobs:
       # php-cli: deploy/preflight/test_check.php. rclone (flock is part of util-linux):
       # deploy/tests/test_rclone_sync.py, which skips itself without both and would otherwise
       # pass here without running a single case.
-      - name: Install php-cli, rclone and jq
+      - name: Install php-cli, rclone, jq and sshd
         if: env.RUN_JOB == 'true'
-        run: sudo apt-get update && sudo apt-get install -y php-cli rclone jq
+        run: sudo apt-get update && sudo apt-get install -y php-cli rclone jq openssh-server
       - run: python3 deploy/preflight/test_wrapper.py
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: php deploy/preflight/test_check.php
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: python3 deploy/nextcloud/test_repair_push.py
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
+      # Novie's Place receiver, and `sshd -t` on the SSH configs its install guide ships.
+      - run: python3 deploy/novies-place/test_tideline_ingest.py
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # test_init_managed (the fresh-install initializer), test_overlay_replacement (guards the
       # `rm -rf` inside overlay-release.sh), test_overlay_scripts, test_rclone_sync.

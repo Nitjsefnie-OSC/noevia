@@ -51,10 +51,11 @@ pub const WORKSPACE_ID: &str = "novies-place";
 pub const SNAPSHOT_FILE: &str = "snapshot.html";
 pub const META_FILE: &str = "meta.json";
 
-/// Hard byte cap on `snapshot.html` (1 MiB).
-pub const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
-/// Operator warning threshold for oversized-but-accepted snapshots (256 KiB).
-pub const SOFT_SNAPSHOT_WARN_BYTES: usize = 256 * 1024;
+/// Hard byte cap on `snapshot.html` (64 KiB; real snapshots are about 1 KB).
+/// `deploy/novies-place/tideline-ingest` enforces the same number (`MAX_HTML_BYTES`).
+pub const MAX_SNAPSHOT_BYTES: usize = 65_536;
+/// Operator warning threshold for oversized-but-accepted snapshots (32 KiB).
+pub const SOFT_SNAPSHOT_WARN_BYTES: usize = 32 * 1024;
 /// Hard byte cap on total `<style>` CSS kept after stripping comments (16 KiB).
 pub const MAX_STYLE_BYTES: usize = 16_384;
 /// Hard byte cap on `meta.json` (4 KiB).
@@ -67,8 +68,17 @@ pub const STALE_AFTER_SECS: i64 = 7 * 86_400;
 pub const FUTURE_SKEW_SECS: i64 = 5 * 60;
 /// Maximum `<` bytes accepted before HTML5 parsing (prevents O(N^2) nested-tag DoS).
 const MAX_TAG_OPEN_BYTES: usize = 4_000;
-/// Chunk size fed to `html5ever` so capped parses abort immediately.
-const PARSE_CHUNK_BYTES: usize = 4_096;
+/// Maximum runs of whitespace, `/` and quotes accepted before HTML5 parsing. Every attribute starts
+/// after such a run, so this bounds the attributes on one tag: html5ever compares each new one with
+/// all earlier ones, work the byte, tag and node caps do not bound. Also enforced by the receiver.
+pub const MAX_ATTR_STARTS: usize = 6_000;
+/// Maximum attributes reaching the tree, counting every re-created formatting element. html5ever
+/// compares each new `<b>`, `<i>`, ... with every open one attribute by attribute: 64 KiB of them
+/// took two seconds without this.
+const MAX_PARSE_ATTRS: usize = 2_000;
+/// Chunk size fed to `html5ever`. The node cap is checked between chunks, and one short tag can make
+/// the parser re-create every open formatting element, so a small chunk bounds the overshoot.
+const PARSE_CHUNK_BYTES: usize = 64;
 /// Maximum DOM nodes allocated while parsing a snapshot.
 const MAX_DOM_NODES: usize = 4_000;
 /// Maximum element nesting depth emitted during iterative serialization.
@@ -197,6 +207,11 @@ struct CachedSnapshot {
 }
 
 static SNAPSHOT_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSnapshot>>> = OnceLock::new();
+/// One cold-cache sanitize at a time: the SPA asks for the snapshot and its meta together.
+static SANITIZE_LOCK: Mutex<()> = Mutex::new(());
+/// Directories sanitized, one entry per real parse (tests only).
+#[cfg(test)]
+static SANITIZE_RUNS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static LAST_LOGGED_STATE: OnceLock<Mutex<HashMap<PathBuf, (SnapshotState, &'static str)>>> =
     OnceLock::new();
 
@@ -250,6 +265,34 @@ fn cache_put(
             reason,
         },
     );
+}
+
+/// Cached sanitizer verdict for these bytes, parsing them at most once across concurrent callers.
+fn sanitized_snapshot(
+    dir: &Path,
+    hash: SnapshotHash,
+    bytes: &[u8],
+) -> (Arc<Vec<u8>>, bool, &'static str) {
+    if let Some(hit) = cache_get(dir, hash) {
+        return hit;
+    }
+    let _one_at_a_time = SANITIZE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(hit) = cache_get(dir, hash) {
+        return hit;
+    }
+    #[cfg(test)]
+    SANITIZE_RUNS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(dir.to_path_buf());
+    let result = match validate_and_sanitize_snapshot(bytes) {
+        Ok(out) => (Arc::new(out.into_bytes()), true, "ok"),
+        Err(why) => (Arc::new(INVALID_HTML.as_bytes().to_vec()), false, why),
+    };
+    cache_put(dir, hash, Arc::clone(&result.0), result.1, result.2);
+    result
 }
 
 fn apply_common_headers(h: &mut HeaderMap) {
@@ -638,17 +681,7 @@ fn load_snapshot_view(dir: &Path, now_sec: i64) -> LoadedView {
     }
 
     let snap_hash: SnapshotHash = Sha256::digest(&snap_bytes).into();
-    let (html_bytes, snap_valid, snap_reason) = match cache_get(dir, snap_hash) {
-        Some(hit) => hit,
-        None => {
-            let result = match validate_and_sanitize_snapshot(&snap_bytes) {
-                Ok(out) => (Arc::new(out.into_bytes()), true, "ok"),
-                Err(why) => (Arc::new(INVALID_HTML.as_bytes().to_vec()), false, why),
-            };
-            cache_put(dir, snap_hash, Arc::clone(&result.0), result.1, result.2);
-            result
-        }
-    };
+    let (html_bytes, snap_valid, snap_reason) = sanitized_snapshot(dir, snap_hash, &snap_bytes);
     if !snap_valid {
         return LoadedView {
             html_bytes,
@@ -703,9 +736,7 @@ fn validate_and_sanitize_snapshot(bytes: &[u8]) -> Result<String, &'static str> 
     if text.as_bytes().contains(&0) {
         return Err("nul_byte");
     }
-    if text.as_bytes().iter().filter(|&&b| b == b'<').count() > MAX_TAG_OPEN_BYTES {
-        return Err("too_many_tags");
-    }
+    check_parse_cost(text)?;
     if contains_secret_shape(text) {
         return Err("secret_shape");
     }
@@ -863,6 +894,10 @@ fn contains_jwt_shape(bytes: &[u8]) -> bool {
 /// `ndb1.`, GitHub `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_`, PEM private-key headers,
 /// `Bearer ` (case-insensitive), `sk-`/`SK-` at token boundary, AWS `AKIA`/`ASIA`, JWTs,
 /// Google `AIza`, Slack `xox*`).
+///
+/// Best effort only: it reads source and decoded text, not rendered pixels. A token split by empty
+/// elements, zero-width or soft-hyphen characters, a non-breaking space or CSS `content` still
+/// displays as a token. It catches accidental leaks, not a producer that is trying to hide one.
 pub fn contains_secret_shape(s: &str) -> bool {
     const LITERALS: &[&str] = &[
         "nvs_",
@@ -1062,6 +1097,43 @@ fn sanitize_plain_text_attr(val: &str, max_chars: usize) -> Option<String> {
     }
 }
 
+/// Bounded, emit-ready form of an allowlisted attribute; `None` drops the attribute.
+fn sanitize_attr_value(key: &str, val: &str) -> Option<String> {
+    match key {
+        "lang" => valid_lang(val).then(|| val.trim().to_owned()),
+        "class" => sanitize_class_attr(val),
+        "title" | "aria-label" => sanitize_plain_text_attr(val, MAX_TEXT_ATTR_CHARS),
+        "datetime" => valid_iso_datetime(val).then(|| val.trim().to_owned()),
+        _ => None,
+    }
+}
+
+fn is_attr_boundary(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'"' | b'\''
+    )
+}
+
+/// Cheap pre-parse bounds on the work `html5ever` can be made to do.
+fn check_parse_cost(text: &str) -> Result<(), &'static str> {
+    let bytes = text.as_bytes();
+    if bytes.iter().filter(|&&b| b == b'<').count() > MAX_TAG_OPEN_BYTES {
+        return Err("too_many_tags");
+    }
+    let mut in_run = false;
+    let mut runs = 0usize;
+    for &b in bytes {
+        let boundary = is_attr_boundary(b);
+        runs += usize::from(boundary && !in_run);
+        in_run = boundary;
+    }
+    if runs > MAX_ATTR_STARTS {
+        return Err("too_many_attributes");
+    }
+    Ok(())
+}
+
 fn valid_iso_datetime(s: &str) -> bool {
     let t = s.trim();
     let b = t.as_bytes();
@@ -1249,7 +1321,8 @@ fn sanitize_style_block(raw: &str) -> Option<String> {
 }
 
 const DOCUMENT_NODE_ID: usize = 0;
-const OVERFLOW_NODE_ID: usize = 1;
+/// Detached scratch node: the answer when the parser asks for a node that does not exist.
+const SCRATCH_NODE_ID: usize = 1;
 
 enum NodeKind {
     Document,
@@ -1300,6 +1373,7 @@ impl ElemName for OwnedElemName {
 struct SanitizerSink {
     nodes: RefCell<Vec<ArenaNode>>,
     capped: Rc<Cell<bool>>,
+    attrs_seen: Cell<usize>,
 }
 
 impl SanitizerSink {
@@ -1310,14 +1384,16 @@ impl SanitizerSink {
                 ArenaNode::new(NodeKind::Other),
             ]),
             capped,
+            attrs_seen: Cell::new(0),
         }
     }
 
+    /// Always returns a new node. Handing the parser a shared, nameless placeholder past the cap
+    /// emptied its open-element stack and made it panic; the chunk loop stops the parse instead.
     fn alloc(&self, kind: NodeKind) -> usize {
         let mut nodes = self.nodes.borrow_mut();
         if nodes.len() >= MAX_DOM_NODES {
             self.capped.set(true);
-            return OVERFLOW_NODE_ID;
         }
         let id = nodes.len();
         nodes.push(ArenaNode::new(kind));
@@ -1325,7 +1401,7 @@ impl SanitizerSink {
     }
 
     fn detach_node(nodes: &mut [ArenaNode], node_id: usize) {
-        if node_id <= OVERFLOW_NODE_ID {
+        if node_id <= SCRATCH_NODE_ID {
             return;
         }
         let (parent, prev, next) = match nodes.get_mut(node_id) {
@@ -1357,7 +1433,7 @@ impl SanitizerSink {
     }
 
     fn insert_node_before(nodes: &mut [ArenaNode], sibling_id: usize, new_id: usize) {
-        if sibling_id <= OVERFLOW_NODE_ID || new_id <= OVERFLOW_NODE_ID || sibling_id == new_id {
+        if sibling_id <= SCRATCH_NODE_ID || new_id <= SCRATCH_NODE_ID || sibling_id == new_id {
             return;
         }
         Self::detach_node(nodes, new_id);
@@ -1385,7 +1461,7 @@ impl SanitizerSink {
     }
 
     fn append_child_inner(&self, parent: usize, child: NodeOrText<usize>) {
-        if self.capped.get() || parent == OVERFLOW_NODE_ID {
+        if self.capped.get() || parent == SCRATCH_NODE_ID {
             return;
         }
         match child {
@@ -1413,7 +1489,7 @@ impl SanitizerSink {
                 Self::attach_tail(&mut nodes, parent, text_id);
             }
             NodeOrText::AppendNode(child_id) => {
-                if child_id <= OVERFLOW_NODE_ID || child_id == parent {
+                if child_id <= SCRATCH_NODE_ID || child_id == parent {
                     return;
                 }
                 let mut nodes = self.nodes.borrow_mut();
@@ -1476,20 +1552,21 @@ impl TreeSink for SanitizerSink {
         attrs: Vec<Attribute>,
         flags: ElementFlags,
     ) -> Self::Handle {
-        if self.capped.get() {
-            return OVERFLOW_NODE_ID;
+        let seen = self.attrs_seen.get().saturating_add(attrs.len());
+        self.attrs_seen.set(seen);
+        if seen > MAX_PARSE_ATTRS {
+            self.capped.set(true);
         }
-        // Only keep attributes we may inspect on HTML-namespace elements.
+        // Only keep attributes we may emit on HTML-namespace elements, already cut to their final
+        // form: the parser re-creates formatting elements thousands of times, and a copy of each
+        // raw value per element cost over a gigabyte.
         let kept_attrs = if name.ns == ns!(html) {
             attrs
-                .into_iter()
-                .filter(|a| {
-                    matches!(
-                        a.name.local.as_ref(),
-                        "lang" | "class" | "title" | "aria-label" | "datetime"
-                    )
+                .iter()
+                .filter_map(|a| {
+                    let key = a.name.local.as_ref();
+                    sanitize_attr_value(key, &a.value).map(|v| (key.to_owned(), v))
                 })
-                .map(|a| (a.name.local.to_string(), a.value.to_string()))
                 .collect()
         } else {
             Vec::new()
@@ -1560,7 +1637,7 @@ impl TreeSink for SanitizerSink {
         {
             return *tc;
         }
-        OVERFLOW_NODE_ID
+        SCRATCH_NODE_ID
     }
 
     fn same_node(&self, x: &Self::Handle, y: &Self::Handle) -> bool {
@@ -1570,7 +1647,7 @@ impl TreeSink for SanitizerSink {
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Self::Handle, new_node: NodeOrText<Self::Handle>) {
-        if self.capped.get() || *sibling == OVERFLOW_NODE_ID {
+        if self.capped.get() || *sibling == SCRATCH_NODE_ID {
             return;
         }
         match new_node {
@@ -1617,8 +1694,8 @@ impl TreeSink for SanitizerSink {
     fn reparent_children(&self, node: &Self::Handle, new_parent: &Self::Handle) {
         if self.capped.get()
             || *node == *new_parent
-            || *node <= OVERFLOW_NODE_ID
-            || *new_parent <= OVERFLOW_NODE_ID
+            || *node <= SCRATCH_NODE_ID
+            || *new_parent <= SCRATCH_NODE_ID
         {
             return;
         }
@@ -1715,6 +1792,49 @@ fn collect_plain_text(nodes: &[ArenaNode], root: usize, max_bytes: usize) -> Str
     out
 }
 
+/// How far a parse got before the node or attribute cap stopped it.
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))] // read by the tests, printed by nothing else
+struct ParseAbort {
+    bytes_fed: usize,
+    nodes: usize,
+}
+
+/// Feed `html5ever` in small chunks and stop at the first chunk that reaches a cap.
+fn parse_bounded(input: &str) -> Result<Vec<ArenaNode>, ParseAbort> {
+    let capped = Rc::new(Cell::new(false));
+    let sink = SanitizerSink::new(Rc::clone(&capped));
+    let mut parser = parse_document(sink, Default::default());
+    let mut offset = 0usize;
+    while offset < input.len() {
+        let mut end = offset.saturating_add(PARSE_CHUNK_BYTES).min(input.len());
+        while end > offset && !input.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(chunk) = input.get(offset..end) {
+            parser.process(StrTendril::from_slice(chunk));
+        }
+        offset = end;
+        if capped.get() {
+            break;
+        }
+    }
+    if capped.get() {
+        return Err(ParseAbort {
+            bytes_fed: offset,
+            nodes: parser.tokenizer.sink.sink.nodes.borrow().len(),
+        });
+    }
+    let nodes = parser.finish();
+    if capped.get() {
+        return Err(ParseAbort {
+            bytes_fed: offset,
+            nodes: nodes.len(),
+        });
+    }
+    Ok(nodes)
+}
+
 /// Sanitize untrusted HTML into a safe, self-contained document wrapped in a forced envelope.
 ///
 /// Guarantees:
@@ -1727,38 +1847,8 @@ fn collect_plain_text(nodes: &[ArenaNode], root: usize, max_bytes: usize) -> Str
 /// - Forced `<!doctype html><html lang="..."><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">...</head><body>...</body></html>`.
 pub fn sanitize_html(input: &str) -> Result<String, &'static str> {
     let cleaned_input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    if cleaned_input
-        .as_bytes()
-        .iter()
-        .filter(|&&b| b == b'<')
-        .count()
-        > MAX_TAG_OPEN_BYTES
-    {
-        return Err("too_many_tags");
-    }
-    let capped = Rc::new(Cell::new(false));
-    let sink = SanitizerSink::new(Rc::clone(&capped));
-    let mut parser = parse_document(sink, Default::default());
-    let mut offset = 0usize;
-    while offset < cleaned_input.len() {
-        let mut end = offset
-            .saturating_add(PARSE_CHUNK_BYTES)
-            .min(cleaned_input.len());
-        while end > offset && !cleaned_input.is_char_boundary(end) {
-            end -= 1;
-        }
-        if let Some(chunk) = cleaned_input.get(offset..end) {
-            parser.process(StrTendril::from_slice(chunk));
-        }
-        if capped.get() {
-            return Err("too_complex");
-        }
-        offset = end;
-    }
-    let nodes = parser.finish();
-    if capped.get() {
-        return Err("too_complex");
-    }
+    check_parse_cost(cleaned_input)?;
+    let nodes = parse_bounded(cleaned_input).map_err(|_| "too_complex")?;
 
     let mut html_lang = "en".to_owned();
     let mut title_text: Option<String> = None;
@@ -1782,9 +1872,7 @@ pub fn sanitize_html(input: &str) -> Result<String, &'static str> {
         }) = nodes.get(hid)
         {
             if let Some((_, lang)) = attrs.iter().find(|(k, _)| k == "lang") {
-                if valid_lang(lang) {
-                    html_lang = lang.trim().to_owned();
-                }
+                html_lang = lang.clone();
             }
         }
         for cid in children_of(&nodes, hid) {
@@ -1887,39 +1975,16 @@ pub fn sanitize_html(input: &str) -> Result<String, &'static str> {
                         body_out.push('<');
                         body_out.push_str(tag);
                         for (k, v) in attrs {
-                            match k.as_str() {
-                                "class" => {
-                                    if let Some(clean) = sanitize_class_attr(v) {
-                                        body_out.push_str(" class=\"");
-                                        escape_html_attr(&clean, &mut body_out);
-                                        body_out.push('"');
-                                    }
-                                }
-                                "title" => {
-                                    if let Some(clean) =
-                                        sanitize_plain_text_attr(v, MAX_TEXT_ATTR_CHARS)
-                                    {
-                                        body_out.push_str(" title=\"");
-                                        escape_html_attr(&clean, &mut body_out);
-                                        body_out.push('"');
-                                    }
-                                }
-                                "aria-label" => {
-                                    if let Some(clean) =
-                                        sanitize_plain_text_attr(v, MAX_TEXT_ATTR_CHARS)
-                                    {
-                                        body_out.push_str(" aria-label=\"");
-                                        escape_html_attr(&clean, &mut body_out);
-                                        body_out.push('"');
-                                    }
-                                }
-                                "datetime" if tag == "time" && valid_iso_datetime(v) => {
-                                    body_out.push_str(" datetime=\"");
-                                    escape_html_attr(v.trim(), &mut body_out);
-                                    body_out.push('"');
-                                }
-                                _ => {}
+                            // Values are already sanitized; `lang` belongs to <html> only and
+                            // `datetime` to <time> only.
+                            if k == "lang" || (k == "datetime" && tag != "time") {
+                                continue;
                             }
+                            body_out.push(' ');
+                            body_out.push_str(k);
+                            body_out.push_str("=\"");
+                            escape_html_attr(v, &mut body_out);
+                            body_out.push('"');
                         }
                         body_out.push('>');
                         if !is_void_tag(tag) {
@@ -2408,9 +2473,9 @@ mod tests {
 
     #[test]
     fn h1_tag_flood_rejected_under_100ms_and_chunk_abort() {
-        let mut flood = String::with_capacity(1_000_000);
+        let mut flood = String::with_capacity(MAX_SNAPSHOT_BYTES);
         flood.push_str("<!doctype html>");
-        for _ in 0..199_990 {
+        for _ in 0..13_000 {
             flood.push_str("<div>");
         }
         let start = std::time::Instant::now();
@@ -2419,7 +2484,7 @@ mod tests {
         assert_eq!(res, Err("too_many_tags"));
         assert!(
             elapsed.as_millis() < 100,
-            "1 MB tag flood took {}ms (expected < 100ms)",
+            "64 KiB tag flood took {}ms (expected < 100ms)",
             elapsed.as_millis()
         );
 
@@ -2573,5 +2638,278 @@ mod tests {
             "unclosed CSS comment style block was not dropped: {out}"
         );
         assert!(out.contains("<p>ok</p>"));
+    }
+
+    /// `head`, then `part(i)` while the next one still fits in `size` bytes and `keep` allows it.
+    fn filled(head: &str, size: usize, part: impl Fn(usize) -> String, keep: usize) -> String {
+        let mut out = head.to_owned();
+        for i in 0..keep {
+            let next = part(i);
+            if out.len() + next.len() > size {
+                break;
+            }
+            out.push_str(&next);
+        }
+        out
+    }
+
+    fn attribute_flood(size: usize) -> String {
+        let head = "<!doctype html><html><body><div";
+        let mut out = filled(head, size - 7, |i| format!(" a{i:x}"), usize::MAX);
+        out.push_str(">x</div>");
+        out
+    }
+
+    /// `<b>` tags sharing `shared` attributes, each with one unique one.
+    fn formatting_flood(size: usize, shared: usize, tags: usize) -> String {
+        let common: String = (0..shared).map(|i| format!(" a{i}")).collect();
+        let head = "<!doctype html><html><body>";
+        filled(head, size, |i| format!("<b{common} u{i:x}>"), tags)
+    }
+
+    fn timed_under_500ms(label: &str, html: &str) -> Result<String, &'static str> {
+        let start = std::time::Instant::now();
+        let res = validate_and_sanitize_snapshot(html.as_bytes());
+        let ms = start.elapsed().as_millis();
+        assert!(ms < 500, "{label}: {} bytes took {ms}ms", html.len());
+        res
+    }
+
+    #[test]
+    fn h1_attribute_and_formatting_floods_bounded_under_500ms() {
+        assert_eq!(MAX_SNAPSHOT_BYTES, 64 * 1024);
+        let shapes = [
+            ("attributes", attribute_flood(MAX_SNAPSHOT_BYTES)),
+            ("60 shared", formatting_flood(MAX_SNAPSHOT_BYTES, 60, 3_900)),
+            ("4 shared", formatting_flood(MAX_SNAPSHOT_BYTES, 4, 3_900)),
+        ];
+        for (label, html) in &shapes {
+            assert!(html.len() > MAX_SNAPSHOT_BYTES - 1_000, "{label}");
+            assert_eq!(
+                timed_under_500ms(label, html),
+                Err("too_many_attributes"),
+                "{label}"
+            );
+        }
+        for html in [
+            attribute_flood(1_000_000),
+            formatting_flood(1_000_000, 60, 3_900),
+        ] {
+            assert_eq!(timed_under_500ms("1 MB", &html), Err("oversize"));
+        }
+        // The most expensive inputs that pass the pre-parse bounds: under 70 ms in release. The
+        // ceiling is loose because this unoptimized build is several times slower.
+        let ceiling = |label: &str, html: &str| {
+            let start = std::time::Instant::now();
+            let res = validate_and_sanitize_snapshot(html.as_bytes());
+            let ms = start.elapsed().as_millis();
+            assert!(ms < 3_000, "{label}: took {ms}ms");
+            res
+        };
+        let one_tag = format!(
+            "<!doctype html><div{}>x</div>",
+            (0..5_990).map(|i| format!(" a{i:x}")).collect::<String>()
+        );
+        assert_eq!(ceiling("one tag", &one_tag), Err("too_complex"));
+        for (shared, tags) in [(0, 1_990), (1, 1_990), (4, 1_100), (30, 180)] {
+            let html = formatting_flood(MAX_SNAPSHOT_BYTES, shared, tags);
+            let _ = ceiling(&format!("{shared} shared x {tags}"), &html);
+        }
+    }
+
+    #[test]
+    fn attribute_start_bound_is_exact_and_counts_every_separator() {
+        // " /\"'\t\n\r\x0c" are one run; each ` a` after it is one more.
+        for sep in [" ", "/", "\"", "'", "\t", "\n", "\r", "\x0c", " /\"'"] {
+            let at = format!("x{sep}").repeat(MAX_ATTR_STARTS);
+            assert_eq!(check_parse_cost(&at), Ok(()), "{sep:?}");
+            let over = format!("x{sep}").repeat(MAX_ATTR_STARTS + 1);
+            assert_eq!(
+                check_parse_cost(&over),
+                Err("too_many_attributes"),
+                "{sep:?}"
+            );
+        }
+        let over = format!("<div{}>", "/a".repeat(MAX_ATTR_STARTS + 1));
+        assert_eq!(sanitize_html(&over), Err("too_many_attributes"));
+    }
+
+    #[test]
+    fn parsed_attribute_budget_counts_recreated_elements() {
+        let attrs = |n: usize| (0..n).map(|i| format!(" a{i}")).collect::<String>();
+        let at = format!("<div{}>x</div>", attrs(MAX_PARSE_ATTRS));
+        assert!(sanitize_html(&at).is_ok());
+        let over = format!("<div{}>x</div>", attrs(MAX_PARSE_ATTRS + 1));
+        assert_eq!(sanitize_html(&over), Err("too_complex"));
+        // Six attributes in the source are re-created with every paragraph.
+        let cloned = |n: usize| {
+            "<p><b x=1 y=2><i x=1 y=2><em x=1 y=2>t</p>".to_owned() + &"<p>t</p>".repeat(n)
+        };
+        assert!(sanitize_html(&cloned(300)).is_ok());
+        assert_eq!(sanitize_html(&cloned(400)), Err("too_complex"));
+    }
+
+    #[test]
+    fn recreated_elements_store_only_the_bounded_attribute_value() {
+        let big = "v".repeat(60_000);
+        for key in ["title", "aria-label", "class", "lang", "datetime"] {
+            let html = format!("<p><b {key}=\"{big}\">x</p>{}", "<p>x</p>".repeat(600));
+            let nodes = parse_bounded(&html).unwrap_or_else(|abort| panic!("{key}: {abort:?}"));
+            let stored: usize = nodes
+                .iter()
+                .map(|n| match &n.kind {
+                    NodeKind::Element { attrs, .. } => attrs.iter().map(|(_, v)| v.len()).sum(),
+                    _ => 0,
+                })
+                .sum();
+            assert!(stored <= 601 * MAX_TEXT_ATTR_CHARS, "{key}: {stored}");
+        }
+    }
+
+    #[test]
+    fn node_cap_does_not_panic_and_stops_early() {
+        // Panicked in html5ever ("no current element") when the sink answered with a placeholder.
+        let review = format!(
+            "<!doctype html><html><body><p><b>x</p>{}",
+            "<p>x</p>".repeat(1_340)
+        );
+        assert_eq!(review.len(), 10_758);
+        assert_eq!(
+            validate_and_sanitize_snapshot(review.as_bytes()),
+            Err("too_complex")
+        );
+        for (head, unit) in [
+            ("<p><b><i><a>x</p>", "<p>x</p></a></b>"),
+            ("<template><p><b>x</p>", "<p>x</p></template><template>"),
+            ("<table><p><b>x</p>", "<tr><td><p>x</p></table><table>"),
+            ("<svg></svg><p><nobr><b>x</p>", "<p>x<nobr></b></p>"),
+        ] {
+            let html = format!(
+                "<!doctype html>{head}{}",
+                unit.repeat(1_900 / unit.matches('<').count())
+            );
+            let _ = sanitize_html(&(html.clone() + &"<p>y</p>".repeat(900)));
+        }
+        // 1,000 open formatting elements, re-created by every following paragraph.
+        let open: String = (0..1_000).map(|i| format!("<b u{i}>")).collect();
+        let html = format!("<p>{open}x</p>{}", "<p>x</p>".repeat(2_000));
+        let abort = parse_bounded(&html).err().expect("must hit a cap");
+        assert!(abort.bytes_fed < html.len(), "{abort:?}");
+        assert!(abort.nodes < 20_000, "{abort:?}");
+    }
+
+    #[test]
+    fn node_cap_crossed_only_at_end_of_input_is_still_refused() {
+        // Comments alone; <html>, <head> and <body> are created when the input ends.
+        let html = |comments: usize| format!("<!doctype html>{}", "<!---->".repeat(comments));
+        assert!(sanitize_html(&html(3_995)).is_ok());
+        assert_eq!(sanitize_html(&html(3_996)), Err("too_complex"));
+    }
+
+    #[test]
+    fn multibyte_text_survives_parser_chunk_boundaries() {
+        for pad in 0..4 {
+            let text = format!("{}{}", "a".repeat(pad), "é€😀".repeat(100));
+            let out = sanitize_html(&format!("<p>{text}</p>")).unwrap();
+            assert!(out.contains(&format!("<p>{text}</p>")), "pad {pad}: {out}");
+        }
+    }
+
+    #[test]
+    fn style_blocks_stay_separate_elements() {
+        // Joined, the two halves of a split token become live CSS on the next pass.
+        for html in [
+            "<style>p{color:red}</style><style>div{color:blue}</style>",
+            "<style>p{color:red}</style><body><style>div{color:blue}</style>",
+        ] {
+            let out = sanitize_html(html).unwrap();
+            assert!(
+                out.contains("<style>p{color:red}</style><style>div{color:blue}</style>"),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn total_css_cap_applies_across_head_and_body_blocks() {
+        let block = format!("<style>{}</style>", "p{color:red}".repeat(333));
+        for html in [
+            block.repeat(6),
+            format!("<body><p>x</p>{}", block.repeat(6)),
+            format!("{}<p>x</p>{}", block.repeat(3), block.repeat(3)),
+        ] {
+            let out = sanitize_html(&html).unwrap();
+            assert_eq!(out.matches("<style>").count(), 4, "{}", out.len());
+            assert!(out.len() < MAX_STYLE_BYTES + 1_024);
+        }
+    }
+
+    #[test]
+    fn relative_css_image_function_is_dropped() {
+        let out = sanitize_html("<style>p{background:image('a.png')}</style><p>ok</p>").unwrap();
+        assert!(!out.contains("<style"), "{out}");
+    }
+
+    #[test]
+    fn style_block_line_endings_are_normalised() {
+        assert_eq!(
+            sanitize_style_block("a{color:red}\rb{color:blue}\r\nc{top:0}").as_deref(),
+            Some("a{color:red}\nb{color:blue}\nc{top:0}")
+        );
+    }
+
+    #[test]
+    fn secret_only_in_dropped_content_still_rejects_the_snapshot() {
+        for html in [
+            "<!doctype html><!-- nvs_abc123 --><p>ok</p>",
+            "<!doctype html><script>var t='nvs_abc123'</script><p>ok</p>",
+            "<!doctype html><p data-k=\"nvs_abc123\">ok</p>",
+        ] {
+            assert_eq!(
+                validate_and_sanitize_snapshot(html.as_bytes()),
+                Err("secret_shape"),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn element_specific_attributes_are_emitted_only_there() {
+        let out = sanitize_html(
+            "<div lang=fr datetime=2026-01-01 title='a&quot;<b'>x</div><time datetime=' 2026-01-01 '>y</time>",
+        )
+        .unwrap();
+        assert!(
+            out.contains(
+                "<div title=\"a&quot;&lt;b\">x</div><time datetime=\"2026-01-01\">y</time>"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn concurrent_cold_requests_sanitize_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("once");
+        std::fs::create_dir(&dir).unwrap();
+        let html = formatting_flood(MAX_SNAPSHOT_BYTES, 0, 1_900);
+        std::fs::write(dir.join("snapshot.html"), &html).unwrap();
+        let gate = std::sync::Barrier::new(8);
+        let now = now_secs();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    gate.wait();
+                    assert_eq!(load_snapshot_view(&dir, now).meta.state, SnapshotState::Ok);
+                });
+            }
+        });
+        let runs = SANITIZE_RUNS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| **d == dir)
+            .count();
+        assert_eq!(runs, 1);
     }
 }

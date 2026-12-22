@@ -7,14 +7,22 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import random
+import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import unittest
 from pathlib import Path
 
 SCRIPT_PATH = Path(__file__).with_name("tideline-ingest")
+INSTALL_PATH = SCRIPT_PATH.with_name("INSTALL.md")
+SERVER_SOURCE = SCRIPT_PATH.parents[2] / "rs/bins/noevia-server/src/novies_place_routes.rs"
+SSHD = shutil.which("sshd") or ("/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else None)
 
 
 def load_module():
@@ -43,6 +51,51 @@ def make_envelope(**overrides):
 
 def encode(env) -> bytes:
     return json.dumps(env).encode("utf-8")
+
+
+def attribute_flood(size: int) -> str:
+    """One tag with as many distinct attributes as fit."""
+    head, tail = "<!doctype html><html><body><div", ">x</div>"
+    parts, used, i = [head], len(head) + len(tail), 0
+    while used + len(f" a{i:x}") <= size:
+        parts.append(f" a{i:x}")
+        used += len(parts[-1])
+        i += 1
+    return "".join(parts) + tail
+
+
+def formatting_flood(size: int) -> str:
+    """Many <b> tags sharing 60 attributes, each with one unique one."""
+    head = "<!doctype html><html><body>"
+    shared = "".join(f" a{i}" for i in range(60))
+    parts, used, i = [head], len(head), 0
+    while used + len(f"<b{shared} u{i}>") <= size and i < 3_900:
+        parts.append(f"<b{shared} u{i}>")
+        used += len(parts[-1])
+        i += 1
+    return "".join(parts)
+
+
+def fenced_blocks(language: str) -> list[str]:
+    text = INSTALL_PATH.read_text(encoding="utf-8")
+    pattern = rf"^([ \t]*)```{language}\n(.*?)^\1```"
+    return [textwrap.dedent(m.group(2)) for m in re.finditer(pattern, text, re.M | re.S)]
+
+
+def sshd_test(config: str) -> subprocess.CompletedProcess:
+    """`sshd -t` on a scratch config with a throwaway host key; nothing system-wide is read."""
+    with tempfile.TemporaryDirectory() as d:
+        key = os.path.join(d, "hostkey")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        config = re.sub(r"(?m)^HostKey .*$", "", config)
+        path = Path(d, "sshd_config")
+        path.write_text(f'HostKey "{key}"\n{config}', encoding="utf-8")
+        return subprocess.run([SSHD, "-t", "-f", str(path)], capture_output=True, text=True, check=False)
+
+
+def sshd_config_accepted(proc: subprocess.CompletedProcess) -> bool:
+    # The privilege-separation directory is checked only after the whole config has parsed.
+    return proc.returncode == 0 or proc.stderr.strip().startswith("Missing privilege separation directory")
 
 
 class TidelineIngestTests(unittest.TestCase):
@@ -296,6 +349,179 @@ class TidelineIngestTests(unittest.TestCase):
             meta = json.loads(Path(d, "meta.json").read_text(encoding="utf-8"))
             html = Path(d, "snapshot.html").read_text(encoding="utf-8")
             self.assertIn(meta["caption"], html)
+
+    def assert_fast(self, call):
+        start = time.monotonic()
+        try:
+            return call()
+        finally:
+            self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_html_cap_is_64_kib_and_matches_server(self):
+        self.assertEqual(TI.MAX_HTML_BYTES, 65_536)
+        declared = re.search(
+            r"^pub const MAX_SNAPSHOT_BYTES: usize = ([0-9_]+);",
+            SERVER_SOURCE.read_text(encoding="utf-8"),
+            re.M,
+        )
+        self.assertEqual(int(declared.group(1).replace("_", "")), TI.MAX_HTML_BYTES)
+
+    def test_attribute_and_formatting_floods_are_bounded(self):
+        for build in (attribute_flood, formatting_flood):
+            with self.subTest(shape=build.__name__):
+                at_cap = build(TI.MAX_HTML_BYTES)
+                self.assertGreater(len(at_cap), TI.MAX_HTML_BYTES - 1_000)
+                self.assertLessEqual(len(at_cap), TI.MAX_HTML_BYTES)
+                with self.assertRaisesRegex(TI.RejectError, "attribute cap"):
+                    self.assert_fast(lambda: TI.validate_envelope(encode(make_envelope(snapshot_html=at_cap))))
+                huge = build(1_000_000)
+                self.assertGreater(len(huge), TI.MAX_HTML_BYTES)
+                with self.assertRaisesRegex(TI.RejectError, "byte cap"):
+                    self.assert_fast(lambda: TI.validate_envelope(encode(make_envelope(snapshot_html=huge))))
+
+    def test_attribute_start_cap_matches_server(self):
+        declared = re.search(
+            r"^pub const MAX_ATTR_STARTS: usize = ([0-9_]+);",
+            SERVER_SOURCE.read_text(encoding="utf-8"),
+            re.M,
+        )
+        self.assertEqual(int(declared.group(1).replace("_", "")), TI.MAX_ATTR_STARTS)
+        # "<!doctype html>" holds one run of its own.
+        for sep in (" ", "/", '"', "'", "\t", "\n", "\r", "\f", " /\"'"):
+            with self.subTest(sep=sep):
+                at = "<!doctype html>" + f"x{sep}" * (TI.MAX_ATTR_STARTS - 1)
+                TI.validate_envelope(encode(make_envelope(snapshot_html=at)))
+                with self.assertRaisesRegex(TI.RejectError, "attribute cap"):
+                    TI.validate_envelope(encode(make_envelope(snapshot_html=at + f"x{sep}")))
+
+    def test_jwt_scan_is_linear(self):
+        # The old regex needed about 15 s for this input.
+        self.assertFalse(self.assert_fast(lambda: TI.contains_secret_shape("eyJ" * 80_000)))
+        for flood in ("eyJaaaaaaaaaa." * 20_000, "." * 200_000, "eyJ." * 50_000):
+            self.assert_fast(lambda: TI.contains_secret_shape(flood))
+
+    def test_jwt_scan_matches_the_regex_it_replaced(self):
+        regex = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.")
+        # Whole segments and near misses, so that real matches and off-by-one cases are common.
+        tokens = ["eyJaaaaaaaaaa", "eyJaaaaaaaaa", "eyJ", "aaaaaaaaaa", "Z9_-", ".", ".", ".", " ", "é", "y"]
+        rng = random.Random(4443)
+        hits = 0
+        for _ in range(40_000):
+            text = "".join(rng.choice(tokens) for _ in range(rng.randrange(2, 14)))
+            expected = regex.search(text) is not None
+            hits += expected
+            self.assertEqual(TI._has_jwt_shape(text), expected, repr(text))
+        self.assertGreater(hits, 500)
+        head, body = "eyJ" + "a" * 10, "eyJ" + "b" * 10
+        self.assertTrue(TI._has_jwt_shape(f"x {head}.{body}."))
+        self.assertFalse(TI._has_jwt_shape(f"{head[:-1]}.{body}."))
+        self.assertFalse(TI._has_jwt_shape(f"{head}.{body[:-1]}."))
+        self.assertFalse(TI._has_jwt_shape(f"{head}.{body}"))
+
+    def test_giant_character_reference_rejected_without_traceback(self):
+        html = "<!doctype html><p>&#" + "9" * 6_000 + ";</p>"
+        with tempfile.TemporaryDirectory() as d:
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--dir", d],
+                input=encode(make_envelope(snapshot_html=html)),
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotIn(b"Traceback", proc.stderr)
+            if hasattr(sys, "set_int_max_str_digits"):
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(b"invalid character reference", proc.stderr)
+
+    def test_lone_surrogate_in_caption_rejected(self):
+        raw = (
+            b'{"snapshot_html":"<!doctype html><p>ok</p>","caption":"\\uD800",'
+            b'"generated_at":"2026-12-21T12:00:00Z","object_count":0,"cap":1}'
+        )
+        with self.assertRaisesRegex(TI.RejectError, "caption contains invalid unicode surrogate"):
+            TI.validate_envelope(raw)
+
+    @unittest.skipUnless(hasattr(__import__("signal"), "SIGALRM"), "needs SIGALRM")
+    def test_stalled_stdin_is_rejected(self):
+        runner = (
+            "import importlib.machinery, importlib.util, sys\n"
+            "loader = importlib.machinery.SourceFileLoader('ti', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('ti', loader))\n"
+            "loader.exec_module(mod)\n"
+            "mod.STDIN_TIMEOUT_SECS = 1\n"
+            "raise SystemExit(mod.main(['--dir', sys.argv[2]]))\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", runner, str(SCRIPT_PATH), d],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                # stdin stays open and empty: only the alarm can end this.
+                self.assertEqual(proc.wait(timeout=20), 1)
+                self.assertIn(b"timed out", proc.stderr.read())
+            finally:
+                proc.kill()
+                proc.wait()
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    stream.close()
+
+
+class InstallGuideTests(unittest.TestCase):
+    @unittest.skipUnless(SSHD and shutil.which("ssh-keygen"), "sshd is not installed")
+    def test_sshd_accepts_every_config_in_the_guide(self):
+        blocks = fenced_blocks("sshd_config")
+        self.assertEqual(len(blocks), 1)
+        configs = {
+            "INSTALL.md Match block": blocks[0],
+            "unraid/sshd_config": SCRIPT_PATH.with_name("unraid").joinpath("sshd_config").read_text("utf-8"),
+        }
+        for name, config in configs.items():
+            with self.subTest(config=name):
+                proc = sshd_test(config)
+                self.assertTrue(sshd_config_accepted(proc), proc.stderr)
+        # Proves the check can fail: this directive inside Match stops sshd from starting.
+        broken = sshd_test(blocks[0] + "    PermitUserEnvironment no\n")
+        self.assertFalse(sshd_config_accepted(broken), broken.stderr)
+        self.assertIn("not allowed within a Match block", broken.stderr)
+
+    @unittest.skipUnless(
+        subprocess.run(["sed", "--version"], capture_output=True, check=False).returncode == 0,
+        "needs GNU sed, as on the server",
+    )
+    def test_env_flag_commands_keep_other_values(self):
+        blocks = fenced_blocks("bash")
+        enable = [b for b in blocks if "NOEVIA_WORKSPACE_NOVIE_PLACE=1'" in b]
+        rollback = [b for b in blocks if "sed -i" in b and "NOVIE_PLACE=1'" not in b]
+        self.assertEqual((len(enable), len(rollback)), (2, 1))
+
+        def run(block, env_path):
+            script = block.replace("<compose-dir>/.env", str(env_path)).replace("<env-file>", str(env_path))
+            script = re.sub(r"(&& )?docker compose .*", "", script)
+            subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True)
+
+        for block in enable:
+            for before in ("PREVIOUS=abc123", "PREVIOUS=abc123\n", "PREVIOUS=abc123\nNOEVIA_WORKSPACE_NOVIE_PLACE=0"):
+                with self.subTest(before=before), tempfile.TemporaryDirectory() as d:
+                    env = Path(d, ".env")
+                    env.write_text(before, encoding="utf-8")
+                    run(block, env)
+                    run(block, env)
+                    self.assertEqual(env.read_text("utf-8"), "PREVIOUS=abc123\nNOEVIA_WORKSPACE_NOVIE_PLACE=1\n")
+                    run(rollback[0], env)
+                    self.assertEqual(env.read_text("utf-8"), "PREVIOUS=abc123\n")
+            with tempfile.TemporaryDirectory() as d:
+                env = Path(d, ".env")
+                run(block, env)
+                self.assertEqual(env.read_text("utf-8"), "NOEVIA_WORKSPACE_NOVIE_PLACE=1\n")
+
+    def test_key_template_has_the_tokens_the_guide_substitutes(self):
+        template = SCRIPT_PATH.with_name("authorized_keys.template").read_text("utf-8")
+        line = [ln for ln in template.splitlines() if ln and not ln.startswith("#")]
+        self.assertEqual(len(line), 1)
+        self.assertIn('from="<PRODUCER_ADDRESS>"', line[0])
+        self.assertIn(" ssh-ed25519 <PUBLIC_KEY> ", line[0])
 
 
 if __name__ == "__main__":

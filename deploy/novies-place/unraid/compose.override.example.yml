@@ -1,0 +1,32 @@
+# Unraid example. NOT TESTED ON UNRAID. See ../INSTALL.md section 3.
+# Merge into the override file Compose Manager reads for the stack; do not replace that file.
+# Replace <SERVER_ADDRESS> with the LAN address the producer connects to.
+services:
+  tideline-push:
+    image: noevia-tideline-push:local
+    pull_policy: never
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/run:size=1m,mode=0755"]
+    cap_drop: [ALL]
+    # sshd switches to the unprivileged receiver user and confines its pre-auth process.
+    cap_add: [SETUID, SETGID, SYS_CHROOT]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    ports: ["<SERVER_ADDRESS>:2222:2222"]
+    volumes:
+      - /mnt/user/appdata/novies-place-push/keys:/etc/tideline/keys:ro
+      - /mnt/user/appdata/novies-place-push/hostkeys:/etc/tideline/hostkeys
+      - /mnt/user/appdata/novies-place:/srv/novies-place
+    # Its own network: the receiver has no route to web, Diary or the model services.
+    networks: [tideline-push]
+  web:
+    environment:
+      NOEVIA_WORKSPACE_NOVIE_PLACE: "${NOEVIA_WORKSPACE_NOVIE_PLACE:-0}"
+      NOEVIA_WORKSPACE_NOVIE_PLACE_DIR: /srv/novies-place
+    volumes:
+      - /mnt/user/appdata/novies-place:/srv/novies-place:ro
+networks:
+  tideline-push: {}
