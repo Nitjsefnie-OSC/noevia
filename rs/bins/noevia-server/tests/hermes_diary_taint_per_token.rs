@@ -1909,7 +1909,14 @@ fn grants_file(dir: &Path) -> std::path::PathBuf {
 }
 
 async fn unlock_persistent(b: &Booted) -> Value {
-    let r = owner_call(b, "POST", "unlock", COOKIE_A, persistent_unlock(TOK_A_LOCAL)).await;
+    let r = owner_call(
+        b,
+        "POST",
+        "unlock",
+        COOKIE_A,
+        persistent_unlock(TOK_A_LOCAL),
+    )
+    .await;
     assert_eq!(r.status, 200, "{}", r.body);
     r.json()
 }
@@ -1939,9 +1946,8 @@ async fn persistent_revoke_during_a_read_returns_no_content() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
     let gate = Arc::new(DiaryGate::default());
-    let b = Arc::new(
-        boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await,
-    );
+    let b =
+        Arc::new(boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await);
     let grant = unlock_persistent(&b).await;
     let act_b = Arc::clone(&b);
     let gid = grant["grantId"].clone();
@@ -1964,9 +1970,8 @@ async fn persistent_service_token_delete_during_a_read_returns_no_content() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
     let gate = Arc::new(DiaryGate::default());
-    let b = Arc::new(
-        boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await,
-    );
+    let b =
+        Arc::new(boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await);
     let grant = unlock_persistent(&b).await;
     let act_b = Arc::clone(&b);
     let r = read_around(Arc::clone(&b), &gate, &grant, || async move {
@@ -2014,11 +2019,26 @@ async fn persistent_ledger_that_is_linked_or_loose_fails_closed() {
         }
         let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
         assert_eq!(r.status, 503, "{case}: {}", r.body);
-        assert_eq!(r.json()["error"], "persistent_grant_store_corrupt", "{case}");
+        assert_eq!(
+            r.json()["error"],
+            "persistent_grant_store_corrupt",
+            "{case}"
+        );
         let r = owner_call(&b, "GET", "status", COOKIE_A, Value::Null).await;
         assert_eq!(r.status, 503, "{case}: {}", r.body);
-        let r = owner_call(&b, "POST", "unlock", COOKIE_A, persistent_unlock(TOK_A2_LOCAL)).await;
-        assert_eq!(r.json()["error"], "persistent_grant_store_corrupt", "{case}");
+        let r = owner_call(
+            &b,
+            "POST",
+            "unlock",
+            COOKIE_A,
+            persistent_unlock(TOK_A2_LOCAL),
+        )
+        .await;
+        assert_eq!(
+            r.json()["error"],
+            "persistent_grant_store_corrupt",
+            "{case}"
+        );
         assert_eq!(std::fs::read(&aside).unwrap(), good, "{case}");
         let _ = std::fs::remove_file(&path);
         write_0600(&path, &good);
@@ -2056,11 +2076,19 @@ async fn persistent_ledger_edits_never_widen_a_grant() {
     let mut repeated = good.clone();
     let row = good["grants"][0].clone();
     repeated["grants"].as_array_mut().unwrap().push(row);
-    for (case, edited) in [("version", version), ("unknown", unknown), ("repeat", repeated)] {
+    for (case, edited) in [
+        ("version", version),
+        ("unknown", unknown),
+        ("repeat", repeated),
+    ] {
         write_0600(&path, edited.to_string().as_bytes());
         let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
         assert_eq!(r.status, 503, "{case}: {}", r.body);
-        assert_eq!(r.json()["error"], "persistent_grant_store_corrupt", "{case}");
+        assert_eq!(
+            r.json()["error"],
+            "persistent_grant_store_corrupt",
+            "{case}"
+        );
     }
 }
 
@@ -2119,8 +2147,9 @@ async fn persistent_grant_revoked_while_flag_is_off_stays_revoked() {
     assert!(!audit.body.contains("2026-12\""), "{}", audit.body);
 }
 
-#[tokio::test]
-async fn persistent_flag_accepts_only_0_and_1() {
+#[test]
+fn persistent_flag_accepts_only_0_and_1() {
+    let d = tempfile::tempdir().unwrap();
     for (value, expected) in [
         (None, Some(false)),
         (Some(""), Some(false)),
@@ -2130,10 +2159,11 @@ async fn persistent_flag_accepts_only_0_and_1() {
         (Some(" 1"), None),
         (Some("2"), None),
     ] {
-        let cfg = Config::from_lookup(|k| {
-            (k == "NOEVIA_DIARY_PERSISTENT_GRANT")
-                .then(|| value.map(str::to_owned))
-                .flatten()
+        let cfg = Config::from_lookup(|k| match k {
+            "NOEVIA_DIARY_PERSISTENT_GRANT" => value.map(str::to_owned),
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:1".into()),
+            "UI_DATA_DIR" => Some(d.path().display().to_string()),
+            _ => None,
         });
         assert_eq!(
             cfg.ok().map(|c| c.diary_persistent_grant),
@@ -2158,4 +2188,126 @@ async fn verified_scope_does_not_follow_a_context_to_another_tenant() {
     ctx.set_tenant(OWNER_B);
     assert_eq!(ctx.credential_scope(), CredentialScope::Unbound);
     assert_eq!(ctx.tenant().as_deref(), Some(OWNER_B));
+}
+
+fn rescope_token_in_db(dir: &Path, grant_id: &str, client_name: &str) {
+    let db = Connection::open(server_store::db_path(dir)).unwrap();
+    db.execute(
+        "UPDATE device_grants SET client_name=?2 WHERE id=?1",
+        (grant_id, client_name),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_token_that_gains_a_scope_loses_ttl_and_persistent_diary_access() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    let (_, tok, read) =
+        unlock_and_read_months(&b, "ttl-session", TOK_A2_LOCAL, SVC_A2_LOCAL).await;
+    assert_eq!(read.status, 200, "{}", read.body);
+    let grant = unlock_persistent(&b).await;
+    for id in [TOK_A_LOCAL, TOK_A2_LOCAL] {
+        rescope_token_in_db(d.path(), id, "service:widened:chat+inference:local");
+    }
+    let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(
+        r.json()["error"],
+        "diary_token_not_single_scope",
+        "{}",
+        r.body
+    );
+    let r = send(
+        b.internal_addr,
+        "GET",
+        READ_MONTHS,
+        &bridge_hdrs(&tok, "ttl-session", SVC_A2_LOCAL),
+        "",
+    )
+    .await;
+    assert_eq!(
+        r.json()["error"],
+        "diary_token_not_single_scope",
+        "{}",
+        r.body
+    );
+    let status = owner_call(&b, "GET", "status", COOKIE_A, Value::Null)
+        .await
+        .json();
+    assert!(
+        status["activeGrants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g.get("persistent").is_none()),
+        "{status}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_persistent_unlock_replaces_the_grant_for_that_token() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    let first = unlock_persistent(&b).await;
+    let second = unlock_persistent(&b).await;
+    let r = persistent_read(&b, &first, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(r.json()["error"], "grant_revoked", "{}", r.body);
+    for _ in 0..2 {
+        let r = persistent_read(&b, &second, PERSISTENT_SID, SVC_A_LOCAL).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let status = owner_call(&b, "GET", "status", COOKIE_A, Value::Null)
+        .await
+        .json();
+    assert_eq!(status["activeGrants"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_tenant_bound_task_without_a_credential_is_refused_while_any_token_is_tainted() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let b = boot(d.path(), Some("token"), None).await;
+    let (_, _, read) = unlock_and_read_months(&b, "bg-session", TOK_A_LOCAL, SVC_A_LOCAL).await;
+    assert_eq!(read.status, 200, "{}", read.body);
+    let st = hermes_diary_bridge::BridgeState::new_with_policy(TaintScopeMode::Token, 24);
+    let tainted = |cred: CredentialScope| {
+        st.is_request_tainted_blocking(Some(d.path()), OWNER_A, &cred, &LineageHeader::Absent)
+    };
+    assert!(tainted(CredentialScope::Unbound));
+    assert!(tainted(CredentialScope::Legacy));
+    assert!(!tainted(CredentialScope::BrowserSession));
+}
+
+#[tokio::test]
+async fn a_clock_stepping_back_never_shortens_the_account_wide_lock() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let path = d
+        .path()
+        .join("users")
+        .join(OWNER_A)
+        .join("hermes-diary-tainted.json");
+    // Left by a read made while the clock was two days ahead.
+    let last = now_ms() + 2 * DAY_MS;
+    let floor = now_ms() + 10 * DAY_MS;
+    write_0600(
+        &path,
+        json!({
+            "version": 4,
+            "accountTaint": { "tainted": true, "firstTaintedAtMs": last, "lastReadAtMs": last,
+                "minClearAtMs": floor, "lastGrantId": null, "lastTokenId": null,
+                "clearedAtMs": null, "migratedFromV3": false },
+            "tokens": {}, "sessionLineages": {}
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let b = boot(d.path(), None, None).await;
+    let (_, _, read) = unlock_and_read_months(&b, "clock-session", TOK_A_LOCAL, SVC_A_LOCAL).await;
+    assert_eq!(read.status, 200, "{}", read.body);
+    let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(stored["accountTaint"]["minClearAtMs"], floor);
+    assert_eq!(stored["accountTaint"]["lastReadAtMs"], last);
 }

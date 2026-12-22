@@ -3593,11 +3593,11 @@ async fn owner_unlock(
             "maxBytes": MAX_BYTES_PER_GRANT,
             "diaryTainted": true,
     });
-    if persistent {
-        response["persistent"] = json!(true);
-        response["expMs"] = Value::Null;
-        response["idleMs"] = Value::Null;
-        response["maxCalls"] = Value::Null;
+    if let Some(fields) = response.as_object_mut().filter(|_| persistent) {
+        fields.insert("persistent".into(), json!(true));
+        for key in ["expMs", "idleMs", "maxCalls"] {
+            fields.insert(key.into(), Value::Null);
+        }
     }
     no_store_json(StatusCode::OK, response)
 }
@@ -6841,6 +6841,7 @@ mod tests {
             idle: 0,
             max_calls: MAX_CALLS_PER_GRANT,
             max_bytes: MAX_BYTES_PER_GRANT,
+            nonce: "nonce-1".into(),
         };
         let token = sign_grant(&key, &payload).unwrap();
         assert!(verify_grant_stateless(&key, &token, i64::MAX / 2).is_ok());
