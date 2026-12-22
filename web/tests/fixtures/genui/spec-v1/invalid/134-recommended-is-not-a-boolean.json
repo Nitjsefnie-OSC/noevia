@@ -1,0 +1,27 @@
+{
+  "description": "recommended must be true or false.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A",
+          "recommended": "yes"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_type",
+    "path": "spec.root.options[0].recommended"
+  }
+}

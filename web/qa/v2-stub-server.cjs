@@ -20,7 +20,7 @@
 //   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
 //   saves. POST /api/qa-detach {mode} switches it while running ({holdNextSaveMs} holds the next history save that long, web#340); GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
 //   A message containing 'longreply' streams a long reply slowly.
-//   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, confirm,
+//   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, questions, other, confirm,
 //   form, table, chart, progress, keyvalue, six; diagram and explainer are experimental; bad is refused by the client) streams one `ui` event
 //   {type, uiId: "ui_…", v: 1, spec, fallback, index} with a fallback the stub writes; "/ui <kind> untrusted" adds `untrusted: true` after a public read;
 //   "/ui confirm-tool" also raises a write approval card and keeps the reply open until it is answered or stopped. A `uiAnswer` on /api/chat is
@@ -735,6 +735,9 @@ const GENUI = process.env.QA_GENUI === '1';
 const UI_FIXTURES = {
   choices: { v: 1, nodes: [{ type: 'choices', id: 'pick', mode: 'single', prompt: 'Which KV layout should I test first?', options: [{ id: 'a', label: 'f16 on card 2', description: 'Fastest, needs 12 GB' }, { id: 'b', label: 'Spill to RAM', description: 'Slower, fits anywhere' }, { id: 'c', label: 'Compaction' }] }] },
   multi: { v: 1, nodes: [{ type: 'choices', id: 'many', mode: 'multi', prompt: 'Which checks should I run?', submitLabel: 'Run these', options: [{ id: 'speed', label: 'Speed' }, { id: 'mem', label: 'Memory' }, { id: 'acc', label: 'Accuracy' }] }] },
+  // The approved drawing's card: two questions, a recommended option in each, an own answer in each, one Send. The recommended edition is not the first option.
+  questions: { v: 1, nodes: [{ type: 'choices', id: 'edition', mode: 'single', prompt: 'Which edition?', other: true, options: [{ id: 'digital', label: 'Digital' }, { id: 'print', label: 'Print', recommended: true }] }, { type: 'choices', id: 'copies', mode: 'single', prompt: 'How many copies?', other: true, options: [{ id: 'c50', label: '50 copies', recommended: true }, { id: 'c100', label: '100 copies' }] }] },
+  other: { v: 1, nodes: [{ type: 'choices', id: 'cover', mode: 'single', prompt: 'What goes on the cover?', other: true, options: [{ id: 'photo', label: 'The harbour photo' }, { id: 'drawing', label: 'The line drawing', description: 'Prints best on rough paper', recommended: true }] }] },
   form: { v: 1, nodes: [{ type: 'form', id: 'cfg', title: 'Run settings', submitLabel: 'Start run', fields: [{ id: 'name', kind: 'text', label: 'Run name', required: true }, { id: 'ctx', kind: 'number', label: 'Context (K tokens)', min: 8, max: 262, required: true }, { id: 'model', kind: 'select', label: 'Model', options: [{ id: 'q', label: 'Synthetic-27B' }, { id: 'f', label: 'Synthetic-Flash' }] }, { id: 'kv', kind: 'checkbox', label: 'Keep KV in f16' }] }] },
   table: { v: 1, nodes: [{ type: 'table', title: 'GPU memory', columns: [{ id: 'c', label: 'Card' }, { id: 'v', label: 'VRAM' }, { id: 'u', label: 'Used' }], rows: [['B50 #1', '16 GB', '12.4 GB'], ['B50 #2', '16 GB', '3.1 GB'], ['Link: https://example.com/x', '-', 'plain text only']] }] },
   chart: { v: 1, nodes: [{ type: 'chart', title: 'Tokens per second', kind: 'bar', xLabel: 'Quant', yLabel: 'tok/s', unit: 'tok/s', points: [{ label: 'Q8', value: 31 }, { label: 'Q6', value: 38 }, { label: 'Q5', value: 44 }, { label: 'Q4', value: 52 }, { label: 'Q3', value: 61 }] }] },
@@ -753,7 +756,7 @@ UI_FIXTURES['confirm-tool'] = UI_FIXTURES.confirm;
 function genuiFallback(spec) {
   const out = [];
   for (const n of spec.nodes || []) {
-    if (n.type === 'choices') { if (n.prompt) out.push(n.prompt); (n.options || []).forEach((o, i) => out.push(`${i + 1}. ${o.label}`)); }
+    if (n.type === 'choices') { if (n.prompt) out.push(n.prompt); (n.options || []).forEach((o, i) => out.push(`${i + 1}. ${o.label}${o.recommended ? ' (recommended)' : ''}`)); if (n.other) out.push(`${n.options.length + 1}. Something else (in your own words)`); }
     else if (n.type === 'confirm') { out.push(`${n.question} (yes/no)`); for (const r of n.rows || []) out.push(`${r.key}: ${r.value}`); }
     else if (n.type === 'form') { if (n.title) out.push(n.title); for (const f of n.fields || []) out.push(`- ${f.label}`); }
     else if (n.type === 'table') {
@@ -779,7 +782,13 @@ function genuiCheck(chatId, a) {
   if (genuiState.answered.has(a.uiId)) return 'used';
   const node = card.spec.nodes.find((n) => n.id === a.nodeId) || card.spec.nodes.map((n) => n.tryIt).find((n) => n && n.id === a.nodeId);
   if (!node || !a.value || typeof a.value !== 'object') return 'invalid';
-  if (node.type === 'choices') { const sel = a.value.selected; if (a.event !== 'choice' || !Array.isArray(sel) || !sel.length || (node.mode === 'single' && sel.length !== 1) || sel.some((x) => !node.options.some((o) => o.id === x))) return 'invalid'; }
+  // The answer shape of the rule book (tests/fixtures/genui/spec-v1/README.md, "Answers").
+  const fits = (n, v) => { if (!v || typeof v !== 'object' || !Array.isArray(v.selected) || Object.keys(v).some((k) => k !== 'selected' && !(k === 'other' && n.other))) return false;
+    if (v.selected.some((x) => !n.options.some((o) => o.id === x)) || (v.other !== undefined && (typeof v.other !== 'string' || !v.other.trim() || [...v.other].length > 200))) return false;
+    const count = v.selected.length + (v.other === undefined ? 0 : 1); return n.mode === 'single' ? count === 1 : count > 0; };
+  const asked = card.spec.nodes.filter((n) => n.type === 'choices');
+  if (node.type === 'choices' && asked.length > 1) { if (a.event !== 'choices' || asked[0].id !== a.nodeId || Object.keys(a.value).length !== asked.length || asked.some((q) => !fits(q, a.value[q.id]))) return 'invalid'; }
+  else if (node.type === 'choices') { if (a.event !== 'choice' || !fits(node, a.value)) return 'invalid'; }
   else if (node.type === 'confirm') { if (a.event !== 'yes' && a.event !== 'no') return 'invalid'; }
   else if (node.type === 'form') { if (a.event !== 'submit' || Object.keys(a.value).some((k) => !node.fields.some((f) => f.id === k))) return 'invalid'; }
   else return 'invalid';

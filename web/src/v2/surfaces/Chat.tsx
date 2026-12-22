@@ -293,11 +293,14 @@ function ReplyCard({ m, last, live, chat }: { m: Message; last: boolean; live: b
   const fallback = ui.fallback || (m.content ? undefined : t(drawable && !chat.genUi ? 'chat.ui.unavailable' : 'chat.ui.failed'));
   if (drawable && chat.genUi) {
     return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
-      answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live}
+      answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live} held={openApproval(m)}
       onAnswer={(answer, line) => chat.answerUi(m.id, answer, line)} />;
   }
   return fallback ? <div data-genui="fallback" dir="auto" className="whitespace-pre-wrap break-words text-sm text-fg-muted">{fallback}</div> : null;
 }
+
+/** A write tool of this reply still waits for the person: the reply's card cannot be answered before it. */
+const openApproval = (m: Message) => !!m.toolCalls?.some((c) => c.status === 'pending');
 
 /** What the chat's polite announcer says when a card arrives: one line, never the card's content. */
 function cardAnnouncement(t: Translate, spec: unknown): string {
@@ -631,7 +634,7 @@ function ChatScreen() {
       if (m.role !== 'assistant' || !m.ui || announced.current.ids.has(m.ui.uiId)) continue;
       announced.current.ids.add(m.ui.uiId);
       const line = m.uiLive ? cardAnnouncement(t, m.ui.spec) : '';
-      if (line) setAnnouncement(line);
+      if (line) setAnnouncement(line === t('chat.genui.announce.question') && openApproval(m) ? `${line}. ${t('chat.genui.heldFirst')}` : line);
     }
   }, [chatId, messages, chat.genUi, t]);
   // C28: a skill pinned to the next message. Reset when the chat or its project changes, after a send, and when the skill is no longer offered.

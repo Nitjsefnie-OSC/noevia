@@ -4,7 +4,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { cn } from '../lib/utils';
 import { LIMITS, validateSpec, type ChartNode, type ChecklistNode, type ChoicesNode, type ConfirmNode, type DiagramNode, type FormNode, type KeyValueNode, type TableNode, type UiNode, type UiSpec } from './schema';
-import type { UiAnswer, UiAnswerEvent } from '../../shared/genui-answer';
+import { pickOf, type UiAnswer, type UiAnswerEvent, type UiPick } from '../../shared/genui-answer';
 import { t } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { chartRange, dict, finiteOr, scaleY, withKey, type Dict } from './safe';
@@ -21,7 +21,14 @@ export type AnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
 type Submit = (nodeId: string, event: UiAnswerEvent, value: Record<string, unknown>) => void;
 /** `locked`: answered, closed, waiting for its reply to finish (controls disabled). `busy`: the answer is on its way
  *  (controls ignore input but keep focus, so a failed send leaves focus where it was). */
-interface Ctl { locked: boolean; busy: boolean; /** Answered or no longer answerable: nothing left to send. */ closed: boolean; answer?: UiAnswer; submit: Submit }
+interface Ctl { locked: boolean; busy: boolean; /** Answered or no longer answerable: nothing left to send. */ closed: boolean; /** Waiting because a tool approval in the same reply is not answered yet. */ held: boolean; answer?: UiAnswer; submit: Submit; /** The choices parts of a card that asks several things: they share one Send. */ group?: Group }
+/** What is picked but not sent. `other` is null until "Something else…" is opened. */
+interface Draft { selected: string[]; other: string | null }
+interface Group { asked: ChoicesNode[]; draftOf: (id: string) => Draft; setDraft: (id: string, d: Draft) => void }
+const NO_DRAFT: Draft = { selected: [], other: null };
+/** A draft that can be sent: something picked, and no "Something else…" left blank. */
+const ready = (d: Draft) => (d.other === null ? d.selected.length > 0 : d.other.trim() !== '');
+const pickFrom = (d: Draft): UiPick => ({ selected: d.selected, ...(d.other !== null ? { other: d.other.trim() } : {}) });
 
 const card = 'rounded-lg bg-surface p-4';
 /** The rule between rows and parts: --border is made for the page and all but vanishes on a dark card. */
@@ -37,57 +44,130 @@ function SendButton({ label, ctl, off, shared, onClick }: { label?: string; ctl:
 }
 /** The hollow ring of an unpicked mark: a glyph 18 px across, never a row or a card (tests/client/v2-no-outlines.test.cjs lists it). */
 const hollow = 'border border-border-strong';
-/** A checkbox drawn like the choice rows' round marks. The input itself is the control: only its look is ours. */
-function Tick(props: React.ComponentProps<'input'>) {
+/** A checkbox or radio button drawn as one quiet mark. The input itself is the control: only its look is ours. */
+function Tick({ type = 'checkbox', ...props }: Omit<React.ComponentProps<'input'>, 'type'> & { type?: 'checkbox' | 'radio' }) {
   return (
     <span className="relative flex size-4.5 shrink-0">
-      <input {...props} type="checkbox" className={cn(hollow, 'peer m-0 size-full appearance-none rounded-sm outline-none checked:border-fg checked:bg-fg focus-visible:ring-2 focus-visible:ring-ring')} />
-      <Check aria-hidden strokeWidth={3} className="forced-mark pointer-events-none absolute inset-0 m-auto size-3 text-bg opacity-0 peer-checked:opacity-100" />
+      <input {...props} type={type} className={cn(hollow, 'peer m-0 size-full appearance-none outline-none checked:border-fg focus-visible:ring-2 focus-visible:ring-ring', type === 'radio' ? 'rounded-full' : 'rounded-sm checked:bg-fg')} />
+      {type === 'radio'
+        ? <span aria-hidden className="forced-outline pointer-events-none absolute inset-1 rounded-full bg-fg opacity-0 peer-checked:opacity-100" />
+        : <Check aria-hidden strokeWidth={3} className="forced-mark pointer-events-none absolute inset-0 m-auto size-3 text-bg opacity-0 peer-checked:opacity-100" />}
     </span>
   );
 }
 
-const selectedOf = (a: UiAnswer | undefined): string[] => (Array.isArray(a?.value.selected) ? (a!.value.selected as unknown[]).filter((x): x is string => typeof x === 'string') : []);
 const mineOf = (ctl: Ctl, id: string) => (ctl.answer?.nodeId === id ? ctl.answer : undefined);
 
 function Radio({ on }: { on: boolean }) {
   return <span aria-hidden className={cn(hollow, 'flex size-4.5 shrink-0 items-center justify-center rounded-full', on ? 'border-fg' : 'group-enabled/row:group-hover/row:border-fg')}>{on && <span className="forced-outline size-2.5 rounded-full bg-fg" />}</span>;
 }
 
-function Choices({ n, ctl }: { n: ChoicesNode; ctl: Ctl }) {
-  const [picked, setPicked] = useState<string[]>([]);
-  const mine = mineOf(ctl, n.id);
-  const chosen = mine ? selectedOf(mine) : picked;
-  const off = ctl.locked || ctl.busy;
-  const toggle = (i: string) => { if (!off) setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i])); };
+const rowLook = (off: boolean) => cn('group/row -mx-4 flex min-h-12 items-stretch gap-3 px-4 text-left text-base outline-none transition-colors duration-fast', off ? 'cursor-default' : 'cursor-pointer hover:bg-hover');
+const insetRing = 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';
+
+/** What a row says: its label, a smaller line under it, and the word "Recommended" at the far end. */
+function RowText({ label, description, recommended, first, faded }: { label: string; description?: string; recommended?: boolean; first: boolean; faded: boolean }) {
   return (
-    <fieldset className={cn('flex min-w-0 flex-col', (n.mode === 'single' || ctl.closed) && '-mb-2')}>
+    <span className={cn('flex min-w-0 flex-1 items-center gap-3 py-3', first ? '' : rule)}>
+      <span className="min-w-0 flex-1">
+        <span dir="auto" className={cn('block break-words', faded ? 'text-fg-muted' : 'text-fg')}>{label}</span>
+        {description && <span dir="auto" className="block break-words text-sm text-fg-muted">{description}</span>}
+      </span>
+      {recommended && <span className="shrink-0 text-sm text-fg-muted">{t('chat.genui.recommended')}</span>}
+    </span>
+  );
+}
+
+/** A row that answers on tap: a single choice, and the yes and no of a question. */
+function TapRow({ on, ctl, onTap, ...text }: { on: boolean; ctl: Ctl; onTap: () => void } & Omit<React.ComponentProps<typeof RowText>, 'faded'>) {
+  const off = ctl.locked || ctl.busy;
+  return (
+    <button type="button" className={cn(rowLook(off), insetRing)} aria-pressed={on} disabled={ctl.locked} aria-disabled={ctl.busy || undefined} onClick={() => { if (!off) onTap(); }}>
+      <span className="flex items-center"><Radio on={on} /></span><RowText {...text} faded={ctl.locked && !on} />
+    </button>
+  );
+}
+
+/** The option rows of one question. A single choice that stands alone sends on tap; in every other case the rows only mark, and one Send follows.
+ *  The recommended option is shown first: that is the order on screen only, the ids and the saved card stay as sent. */
+function Choices({ n, ctl }: { n: ChoicesNode; ctl: Ctl }) {
+  const name = useId();
+  const [own, setOwn] = useState<Draft>(NO_DRAFT);
+  const group = ctl.group?.asked.includes(n) ? ctl.group : undefined;
+  const mine = pickOf(ctl.answer, n.id);
+  const draft: Draft = mine ? { selected: mine.selected, other: mine.other ?? null } : group ? group.draftOf(n.id) : own;
+  const set = (d: Draft) => { if (group) group.setDraft(n.id, d); else setOwn(d); };
+  const off = ctl.locked || ctl.busy;
+  const onTap = n.mode === 'single' && !group;
+  const send = (d: Draft) => { if (!off && ready(d)) ctl.submit(n.id, 'choice', { ...pickFrom(d) }); };
+  const byPointer = useRef(false);
+  const backToRow = useRef(false);
+  const shown = useMemo(() => [...n.options].sort((a, b) => Number(b.recommended === true) - Number(a.recommended === true)), [n]);
+  const row = rowLook(off);
+  const mark = (on: boolean, change: () => void, label?: string) => (
+    <span className="flex items-center"><Tick type={n.mode === 'single' ? 'radio' : 'checkbox'} name={n.mode === 'single' ? name : undefined} aria-label={label} checked={on} disabled={ctl.locked} aria-disabled={ctl.busy || undefined} onChange={() => { if (!off) change(); }} /></span>
+  );
+  const words = cn('flex min-w-0 flex-1 flex-col justify-center py-3', rule);
+  const ownLabel = n.prompt ? t('chat.genui.otherFor', { question: n.prompt }) : t('chat.genui.otherLabel');
+  const ownField = draft.other !== null && (
+    <Input dir="auto" autoComplete="off" maxLength={LIMITS.otherLength} aria-label={ownLabel} placeholder={t('chat.genui.somethingElse')} disabled={ctl.locked} readOnly={ctl.busy} className="min-h-11 min-w-0 flex-1 text-base"
+      autoFocus={!mine && (onTap || byPointer.current)} value={draft.other} onChange={(e) => { if (!off) set({ ...draft, other: e.target.value }); }}
+      onKeyDown={(e) => { if (e.key === 'Escape' && onTap && !off) { e.stopPropagation(); backToRow.current = true; set(NO_DRAFT); } }} />
+  );
+  return (
+    <fieldset className={cn('flex min-w-0 flex-col', (ctl.closed || (n.mode === 'single' && draft.other === null)) && '-mb-2')}>
       {n.prompt && <legend dir="auto" className={cn(heading, 'mb-1')}>{n.prompt}</legend>}
-      {n.options.map((o, i) => {
-        const on = chosen.includes(o.id);
-        const passedOver = ctl.locked && !on;
-        const row = cn('group/row -mx-4 flex min-h-12 items-stretch gap-3 px-4 text-left text-base outline-none transition-colors duration-fast', off ? 'cursor-default' : 'cursor-pointer hover:bg-hover');
-        const text = (
-          <span className={cn('flex min-w-0 flex-1 flex-col justify-center py-3', i > 0 && rule)}>
-            <span dir="auto" className={cn('block break-words', passedOver ? 'text-fg-muted' : 'text-fg')}>{o.label}</span>
-            {o.description && <span dir="auto" className="block break-words text-sm text-fg-muted">{o.description}</span>}
-          </span>
-        );
-        return n.mode === 'single' ? (
-          <button key={o.id} type="button" className={cn(row, 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring')} aria-pressed={on} disabled={ctl.locked} aria-disabled={ctl.busy || undefined}
-            onClick={() => { if (off) return; setPicked([o.id]); ctl.submit(n.id, 'choice', { selected: [o.id] }); }}>
-            <span className="flex items-center"><Radio on={on} /></span>{text}
-          </button>
-        ) : (
+      {shown.map((o, i) => {
+        const on = draft.selected.includes(o.id);
+        const text = { label: o.label, description: o.description, recommended: o.recommended, first: i === 0 };
+        return onTap ? <TapRow key={o.id} on={on} ctl={ctl} onTap={() => { const d = { selected: [o.id], other: null }; set(d); send(d); }} {...text} /> : (
           <label key={o.id} className={row}>
-            <span className="flex items-center"><Tick checked={on} disabled={ctl.locked} aria-disabled={ctl.busy || undefined} onChange={() => toggle(o.id)} /></span>{text}
+            {mark(on, () => set(n.mode === 'single' ? { selected: [o.id], other: null } : { ...draft, selected: on ? draft.selected.filter((x) => x !== o.id) : [...draft.selected, o.id] }))}
+            <RowText {...text} faded={ctl.locked && !on} />
           </label>
         );
       })}
-      {n.mode === 'multi' && !mine && !ctl.closed && (
-        <div className="mt-3 flex justify-end"><SendButton shared label={n.submitLabel} ctl={ctl} off={picked.length === 0} onClick={() => { if (!off && picked.length) ctl.submit(n.id, 'choice', { selected: picked }); }} /></div>
+      {n.other && ctl.closed && draft.other ? (
+        <div data-genui-other className="flex min-h-12 items-stretch gap-3">
+          <span className="flex items-center">{n.mode === 'single' ? <Radio on /> : <Tick checked readOnly disabled aria-label={ownLabel} />}</span>
+          <span className={words}><span className="sr-only">{ownLabel}</span><span dir="auto" className="block break-words text-fg">{draft.other}</span></span>
+        </div>
+      ) : n.other && (onTap ? (draft.other === null ? (
+        <button type="button" data-genui-other className={cn(row, insetRing)} disabled={ctl.locked} aria-disabled={ctl.busy || undefined}
+          ref={(e) => { if (e && backToRow.current) { backToRow.current = false; e.focus(); } }} onClick={() => { if (!off) set({ selected: [], other: '' }); }}>
+          <span className="flex items-center"><Radio on={false} /></span><span className={cn(words, 'text-fg-muted')}>{t('chat.genui.somethingElse')}</span>
+        </button>
+      ) : (
+        <form data-genui-other className="flex min-h-12 items-stretch gap-3" onSubmit={(e) => { e.preventDefault(); send(draft); }}>
+          <span className="flex items-center pt-2"><Radio on /></span>
+          <span className={cn('flex min-w-0 flex-1 items-center gap-2 pt-2', rule)}>{ownField}<SendButton shared={false} ctl={ctl} off={!ready(draft)} /></span>
+        </form>
+      )) : (
+        <div data-genui-other className="flex min-h-12 items-stretch gap-3">
+          <label className={cn('flex items-stretch gap-3', draft.other === null ? cn(row, 'flex-1') : '-mr-3 -ml-4 pr-3 pl-4 pt-2')} onPointerDown={() => { byPointer.current = true; }}>
+            {mark(draft.other !== null, () => set(draft.other !== null ? { ...draft, other: null } : { selected: n.mode === 'single' ? [] : draft.selected, other: '' }), draft.other !== null ? t('chat.genui.somethingElse') : undefined)}
+            {draft.other === null && <span className={cn(words, 'text-fg-muted')}>{t('chat.genui.somethingElse')}</span>}
+          </label>
+          {ownField && <span className={cn('flex min-w-0 flex-1 items-center pt-2', rule)}>{ownField}</span>}
+        </div>
+      ))}
+      {n.mode === 'multi' && !group && !ctl.closed && (
+        <div className="mt-3 flex justify-end"><SendButton shared label={n.submitLabel} ctl={ctl} off={!ready(draft)} onClick={() => send(draft)} /></div>
       )}
     </fieldset>
+  );
+}
+
+/** The one Send of a card that asks several things, with how many are answered so far. */
+function GroupSend({ group, ctl }: { group: Group; ctl: Ctl }) {
+  const done = group.asked.filter((q) => ready(group.draftOf(q.id))).length;
+  const all = done === group.asked.length;
+  return (
+    <div className={cn('mt-4 flex items-center justify-between gap-3 pt-4', rule)}>
+      <span data-genui-count className="text-sm text-fg-muted">{t('chat.genui.answeredCount', { done, total: group.asked.length })}</span>
+      <SendButton shared label={group.asked.find((q) => q.submitLabel)?.submitLabel} ctl={ctl} off={!all}
+        onClick={() => { if (all && !ctl.busy && !ctl.locked) ctl.submit(group.asked[0].id, 'choices', Object.fromEntries(group.asked.map((q) => [q.id, pickFrom(group.draftOf(q.id))]))); }} />
+    </div>
   );
 }
 
@@ -267,23 +347,21 @@ function Code({ title, text, diff }: { title?: string; text: string; diff?: bool
   );
 }
 
-// A question in the chat. It is NOT a tool approval: neutral tone, two plain buttons, a fixed header and footer the
-// model cannot change, and no link to /api/tool-approvals. Answering grants nothing (plan §6).
+// A question in the chat. It is NOT a tool approval: neutral tone, yes and no as the same rows every choice has (buttons side by side
+// are the approval's shape), a fixed header and footer the model cannot change, and no link to /api/tool-approvals. Answering grants nothing (plan §6).
 function Confirm({ n, ctl }: { n: ConfirmNode; ctl: Ctl }) {
   const qid = useId();
   const picked = mineOf(ctl, n.id)?.event;
-  const off = ctl.locked || ctl.busy;
-  const answer = (e: 'yes' | 'no') => { if (!off) ctl.submit(n.id, e, {}); };
   return (
     <section data-testid="genui-confirm" aria-labelledby={qid} className="flex flex-col gap-3">
       <p className="m-0 text-xs font-medium text-fg-muted">{t('chat.genui.confirmHeader')}</p>
       <p id={qid} dir="auto" className="m-0 break-words text-base font-medium text-fg">{n.question}</p>
       {n.rows && <Pairs rows={n.rows} />}
-      <div className="flex flex-wrap gap-2">
-        <Button size="lg" variant="secondary" aria-pressed={picked === 'yes'} disabled={ctl.locked} aria-disabled={ctl.busy || undefined} onClick={() => answer('yes')}><span dir="auto">{n.yesLabel || t('chat.genui.yes')}</span></Button>
-        <Button size="lg" variant="secondary" aria-pressed={picked === 'no'} disabled={ctl.locked} aria-disabled={ctl.busy || undefined} onClick={() => answer('no')}><span dir="auto">{n.noLabel || t('chat.genui.no')}</span></Button>
+      <div className="-my-1 flex flex-col">
+        <TapRow first on={picked === 'yes'} ctl={ctl} label={n.yesLabel || t('chat.genui.yes')} onTap={() => ctl.submit(n.id, 'yes', {})} />
+        <TapRow first={false} on={picked === 'no'} ctl={ctl} label={n.noLabel || t('chat.genui.no')} onTap={() => ctl.submit(n.id, 'no', {})} />
       </div>
-      <p className="m-0 text-xs text-fg-muted">{t('chat.genui.confirmFooter')}</p>
+      <p role="status" data-genui-note className="m-0 text-xs text-fg-muted">{ctl.held ? `${t('chat.genui.heldFirst')} ${t('chat.genui.confirmFooter')}` : t('chat.genui.confirmFooter')}</p>
     </section>
   );
 }
@@ -357,9 +435,12 @@ function answerNode(spec: UiSpec, nodeId: string): ChoicesNode | ConfirmNode | F
   return undefined;
 }
 
+/** The choices parts of a card, in its order. Two or more are answered together. */
+const asked = (spec: UiSpec): ChoicesNode[] => spec.nodes.filter((n): n is ChoicesNode => n.type === 'choices');
+
 /** An answer in words: the labels picked, the yes or no label, or a form's "Label: value" lines. Model labels are quoted as written. */
 function answerParts(node: ChoicesNode | ConfirmNode | FormNode, a: UiAnswer): string[] {
-  if (node.type === 'choices') { const sel = selectedOf(a); return node.options.filter((o) => sel.includes(o.id)).map((o) => o.label); }
+  if (node.type === 'choices') { const pick = pickOf(a, node.id); return [...node.options.filter((o) => pick?.selected.includes(o.id)).map((o) => o.label), ...(pick?.other ? [pick.other] : [])]; }
   if (node.type === 'confirm') return [a.event === 'yes' ? node.yesLabel || t('chat.genui.yes') : node.noLabel || t('chat.genui.no')];
   const parts: string[] = [];
   for (const f of node.fields) {
@@ -371,13 +452,16 @@ function answerParts(node: ChoicesNode | ConfirmNode | FormNode, a: UiAnswer): s
   return parts;
 }
 
-/** The readable line an answer is sent as: the user's own bubble ("Picked: …", "Answered: yes", or the form's lines). */
+/** The readable line an answer is sent as: the user's own bubble: the labels picked, the yes or no label, or the form's lines. The folded card
+ *  above it already says "You picked …", so the bubble holds the answer alone. */
 export function answerLine(spec: UiSpec, a: UiAnswer): string {
   const node = answerNode(spec, a.nodeId);
   if (!node) return '';
   const parts = answerParts(node, a);
-  if (node.type === 'choices') return t('chat.genui.answerPicked', { choices: parts.join(', ') });
-  if (node.type === 'confirm') return t(a.event === 'yes' ? 'chat.genui.answerYes' : 'chat.genui.answerNo');
+  // Several questions: one line each, the answers alone. A question is the model's text, may hold line breaks, and this line is kept and sent as the
+  // person's own words.
+  if (a.event === 'choices') return asked(spec).map((q) => answerParts(q, a).join(', ')).join('\n');
+  if (node.type !== 'form') return parts.join(', ');
   return parts.length ? parts.join('\n') : t('chat.genui.answerFormEmpty');
 }
 
@@ -385,7 +469,7 @@ export function answerLine(spec: UiSpec, a: UiAnswer): string {
 function foldedText(spec: UiSpec, a: UiAnswer): string {
   const node = answerNode(spec, a.nodeId);
   if (!node) return t('chat.genui.answerFormEmpty');
-  if (node.type === 'choices') return t('chat.genui.picked', { answer: answerParts(node, a).join(' · ') });
+  if (node.type === 'choices') return t('chat.genui.picked', { answer: (a.event === 'choices' ? asked(spec) : [node]).flatMap((q) => answerParts(q, a)).join(' · ') });
   if (node.type === 'confirm') return t('chat.genui.answered', { answer: answerParts(node, a)[0] });
   const said = node.fields.flatMap((f) => {
     const v = a.value[f.id];
@@ -410,6 +494,8 @@ export interface GenUiProps {
   closed?: boolean;
   /** The reply is still streaming: the controls wait for it to finish. */
   waiting?: boolean;
+  /** Why it waits: a tool approval in the same reply is still open. The card says so in one line. */
+  held?: boolean;
   /** Sends the answer (use-chat answerUi). Without it the card is open but sends nothing. */
   onAnswer?: (answer: UiAnswer, line: string) => Promise<AnswerResult>;
 }
@@ -417,19 +503,20 @@ export interface GenUiProps {
 type Phase = 'idle' | 'sending' | 'failed' | 'invalid' | 'refused';
 
 /** A `ui` message part. An invalid spec renders the plain-text fallback instead (never throws). */
-export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending = false, closed = false, waiting = false, onAnswer }: GenUiProps) {
+export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending = false, closed = false, waiting = false, held = false, onAnswer }: GenUiProps) {
   const result = useMemo(() => validateSpec(spec), [spec]);
   const [phase, setPhase] = useState<Phase>('idle');
   const busyRef = useRef(false);
-  const asked = useRef(false);
+  const sentHere = useRef(false);
   const foldRef = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState<boolean | null>(null);
   const bodyId = useId();
+  const [drafts, setDrafts] = useState<Dict<Draft>>(() => dict());
   const answered = !!answer && !answerPending;
   const shut = closed || phase === 'refused';
   // After an answer (taken, or refused as no longer answerable) focus moves to the folded line. Never on arrival or reload.
   useEffect(() => {
-    if (asked.current && (answered || shut)) { asked.current = false; foldRef.current?.focus(); }
+    if (sentHere.current && (answered || shut)) { sentHere.current = false; foldRef.current?.focus(); }
   }, [answered, shut]);
   if (!result.ok) {
     return fallback ? <div data-genui="fallback" dir="auto" className="whitespace-pre-wrap break-words text-sm text-fg-muted">{fallback}</div> : null;
@@ -439,18 +526,20 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
   const submit: Submit = (nodeId, event, value) => {
     if (busyRef.current || !onAnswer) return; // a second click while the first is on its way is ignored
     busyRef.current = true;
-    asked.current = true;
+    sentHere.current = true;
     setPhase('sending');
     const a: UiAnswer = { uiId, nodeId, event, value };
     void onAnswer(a, answerLine(s, a)).then((r) => {
       if (r === 'sent') return; // the user turn now pairs with this card (answer prop)
       busyRef.current = false;
       setPhase(r === 'locked' ? 'refused' : r === 'invalid' ? 'invalid' : 'failed');
-      if (r !== 'locked') asked.current = false; // focus stays on the control that sent it
-    }, () => { busyRef.current = false; asked.current = false; setPhase('failed'); });
+      if (r !== 'locked') sentHere.current = false; // focus stays on the control that sent it
+    }, () => { busyRef.current = false; sentHere.current = false; setPhase('failed'); });
   };
   const done = !waiting && (answered || shut);
-  const ctl: Ctl = { locked: waiting || answered || shut, busy: sending, closed: answered || shut, answer: answered ? answer : undefined, submit };
+  const questions = asked(s);
+  const group: Group | undefined = questions.length > 1 ? { asked: questions, draftOf: (k) => drafts[k] ?? NO_DRAFT, setDraft: (k, d) => setDrafts((p) => withKey(p, k, d)) } : undefined;
+  const ctl: Ctl = { group, locked: waiting || answered || shut, busy: sending, closed: answered || shut, held: waiting && held, answer: answered ? answer : undefined, submit };
   const problem = answered || sending || shut ? '' : phase === 'failed' ? t('chat.genui.sendFailed') : phase === 'invalid' ? t('chat.genui.answerInvalid') : '';
   // A card that also shows data (a table, a chart) stays open, answered or not: neither answering nor moving on may take the data away.
   const open = !done || (opened ?? s.nodes.some((n) => !QUESTIONS.includes(n.type)));
@@ -469,7 +558,9 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
       {open && (
         <div id={bodyId} className={cn(card, 'flex min-w-0 max-w-full flex-col gap-4')}>
           {untrusted && <p role="note" data-genui-untrusted className="m-0 text-xs text-fg-muted">{t('chat.genui.untrustedNote')}</p>}
-          {s.nodes.map((n, i) => <div key={i} className={cn('min-w-0', i > 0 && cn(rule, 'pt-4'))}><Node n={n} ctl={ctl} /></div>)}
+          {s.nodes.map((n, i) => <div key={i} className={cn('min-w-0', i > 0 && cn(rule, 'pt-4'))}><Node n={n} ctl={ctl} />{group && !ctl.closed && n === questions[questions.length - 1] && <GroupSend group={group} ctl={ctl} />}</div>)}
+          {/* Always there while the card can be answered, so a screen reader hears the line come. A confirm question has it as its own last line. */}
+          {!ctl.closed && s.nodes.some((n) => n.type === 'choices' || n.type === 'form') && !s.nodes.some((n) => n.type === 'confirm') && <p role="status" data-genui-note className={ctl.held ? 'm-0 text-xs text-fg-muted' : 'sr-only'}>{ctl.held ? t('chat.genui.heldFirst') : ''}</p>}
           {sending && <p role="status" data-genui-status className="m-0 text-sm text-fg-muted">{t('chat.genui.sending')}</p>}
           {problem && <p role="alert" data-genui-error className="m-0 text-sm text-danger">{problem}</p>}
         </div>

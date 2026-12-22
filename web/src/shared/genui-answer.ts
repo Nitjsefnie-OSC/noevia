@@ -9,8 +9,9 @@
 
 import type { HistoryEntry, Message } from './types';
 
-export type UiAnswerEvent = 'choice' | 'submit' | 'yes' | 'no';
-/** The answer to a card, as sent in `uiAnswer` and saved on the user turn. `value`: choices `{ selected: [optionId] }`,
+export type UiAnswerEvent = 'choice' | 'choices' | 'submit' | 'yes' | 'no';
+/** The answer to a card, as sent in `uiAnswer` and saved on the user turn. `value`: choices `{ selected: [optionId], other?: text }`,
+ *  several choices parts (`choices`, with the first part as `nodeId`) `{ partId: { selected, other? } }` for every part,
  *  a form `{ fieldId: string | number | boolean }`, a confirm `{}` (the event says yes or no). */
 export interface UiAnswer { uiId: string; nodeId: string; event: UiAnswerEvent; value: Record<string, unknown> }
 /** A card on a reply. `spec` is untrusted; `untrusted` means the reply had read outside content before the card. */
@@ -18,9 +19,19 @@ export interface ReplyUi { v: number; uiId: string; spec?: unknown; fallback: st
 
 const ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const UI_ID = /^ui_[A-Za-z0-9_-]{1,64}$/;
+/** What the person picked in one choices part: option ids, and their own words when the card let them write some. */
+export interface UiPick { selected: string[]; other?: string }
+/** The pick an answer holds for the choices part `nodeId`, or undefined when it holds none. Reads a saved answer, so every shape is checked. */
+export function pickOf(a: UiAnswer | undefined, nodeId: string): UiPick | undefined {
+  if (!a || (a.event === 'choice' ? a.nodeId !== nodeId : a.event !== 'choices' || !Object.prototype.hasOwnProperty.call(a.value, nodeId))) return undefined;
+  const v = (a.event === 'choice' ? a.value : a.value[nodeId]) as Record<string, unknown> | null;
+  if (!v || typeof v !== 'object') return undefined;
+  const selected = Array.isArray(v.selected) ? v.selected.filter((x): x is string => typeof x === 'string') : [];
+  return { selected, ...(typeof v.other === 'string' ? { other: v.other } : {}) };
+}
 /** The longest fallback text kept (the server writes at most 4000). */
 export const FALLBACK_MAX = 4000;
-const EVENTS: readonly UiAnswerEvent[] = ['choice', 'submit', 'yes', 'no'];
+const EVENTS: readonly UiAnswerEvent[] = ['choice', 'choices', 'submit', 'yes', 'no'];
 
 /** A card read from a `ui` stream event or a saved entry, or undefined when its id or text is unusable. */
 export function readUi(x: unknown): ReplyUi | undefined {
