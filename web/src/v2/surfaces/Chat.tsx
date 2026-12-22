@@ -3,6 +3,7 @@ import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { useIsMobile } from '../lib/use-mobile';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
 import { QueueStrip } from '../components/QueueStrip';
@@ -494,6 +495,7 @@ export function ChatSurface() {
 function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
+  const isMobile = useIsMobile();
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
@@ -770,6 +772,8 @@ function ChatScreen() {
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript()} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
+  const homeComposer = <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />;
+
   return (
     <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
@@ -779,42 +783,51 @@ function ChatScreen() {
           <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
         </div>
       ) : empty ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="chat-home group/home" onMouseDown={keepMessageFocus}>
-            <div className="chat-home-body">
-              <Greet className="greet max-md:group-has-[textarea:focus]/home:hidden">
-                <NoeviaMark className="logo" />
-                <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
-              </Greet>
-              {noModel && (
-                <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
-                  {t('chat.noModel')}{' '}
-                  {user.role === 'admin'
-                    ? <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => go('engine')}>{t('chat.openEngineToAdd')}</button>
-                    : t('chat.askAdminToAdd')}
-                </p>
-              )}
-              {healthBanner}
-              <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
-              {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
-                {STARTERS.map((g) => {
-                  const Icon = SUGGESTION_ICON[g.icon];
-                  const text = t(g.text);
-                  return (
-                    <li key={g.id}>
-                      <button
-                        type="button"
-                        onClick={() => send(text)}
-                      >
-                        <Icon className="i" strokeWidth={1.6} />
-                        <span className="grow">{text}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>}
+        // Phone: the message box is docked at the bottom from the first frame, where it stays while typing and after sending; the greeting and
+        // starters scroll above it. Wider screens keep the box in the middle of the page, under the greeting.
+        <div className="flex min-h-0 flex-1 flex-col" data-home-docked={isMobile ? '' : undefined} onMouseDown={keepMessageFocus}>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="chat-home">
+              <div className="chat-home-body">
+                <Greet className="greet">
+                  <NoeviaMark className="logo" />
+                  <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
+                </Greet>
+                {noModel && (
+                  <p role="status" className="-mt-2 text-center text-sm text-fg-muted">
+                    {t('chat.noModel')}{' '}
+                    {user.role === 'admin'
+                      ? <button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => go('engine')}>{t('chat.openEngineToAdd')}</button>
+                      : t('chat.askAdminToAdd')}
+                  </p>
+                )}
+                {!isMobile && <>{healthBanner}{homeComposer}</>}
+                {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
+                  {STARTERS.map((g) => {
+                    const Icon = SUGGESTION_ICON[g.icon];
+                    const text = t(g.text);
+                    return (
+                      <li key={g.id}>
+                        <button
+                          type="button"
+                          onClick={() => send(text)}
+                        >
+                          <Icon className="i" strokeWidth={1.6} />
+                          <span className="grow">{text}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>}
+              </div>
             </div>
           </div>
+          {isMobile && (
+            <div className="dock print:hidden">
+              {healthBanner && <div className="mb-2">{healthBanner}</div>}
+              {homeComposer}
+            </div>
+          )}
         </div>
       ) : (
         <>

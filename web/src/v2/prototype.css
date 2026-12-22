@@ -121,11 +121,19 @@
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
-@media (max-width: 767px) {
-  .chat-home:has(textarea:focus) { justify-content: flex-start; padding-top: var(--sp-4) }
-  /* #244/#4094: unlayered .greet { display: flex } overrides Tailwind's layered utility, so collapse it here on focus. */
-  .chat-home:has(textarea:focus) .greet { display: none }
+/* Phone new chat: the box is docked (Chat.tsx), so nothing moves when it takes focus. The greeting keeps to the middle of what is left and the
+   starters sit just above the box; when the keyboard leaves too little room they scroll. */
+[data-home-docked] .chat-home { justify-content: stretch; padding-block: var(--sp-4) var(--sp-2) }
+[data-home-docked] .chat-home-body { flex: 1 }
+[data-home-docked] .greet { margin-block: auto; padding-block: var(--sp-2) }
+[data-home-docked] .suggest { margin-top: var(--sp-2) }
+/* A phone on its side has room for about two lines above the box: one small line of greeting, then the starters. */
+@media (max-height: 30rem) {
+  [data-home-docked] .chat-home .greet { margin-block: 0 var(--sp-1); padding-block: 0 }
+  [data-home-docked] .chat-home .greet .logo { display: none }
+  [data-home-docked] .chat-home .greet h1 { font-size: var(--text-lg); line-height: 24px }
 }
+@media (max-width: 767px) { .dock { padding-bottom: var(--sp-2) } }
 
 /* Agents: approvals, diffs, feed cards (prototype .appr / .diff / .kbd) */
 .appr { margin-top: var(--sp-3); border-radius: var(--radius-lg); background: var(--warn-soft); overflow: hidden }
