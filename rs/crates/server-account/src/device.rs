@@ -1299,7 +1299,7 @@ mod issuance_tests {
         let writer = Arc::new(Writer::open(dir.path(), RustAuth::owned())?);
         let controller = Arc::new(Controller::new(
             Arc::new(FeatureRuntime::new()?),
-            [None; 26],
+            [None; 27],
         ));
         let snapshot = writer.read(|r| {
             Ok(Snapshot {
@@ -1310,7 +1310,7 @@ mod issuance_tests {
             })
         })?;
         let facts = BootFacts {
-            env: [None; 26],
+            env: [None; 27],
             restart: [false, false],
             browser: BrowserFact::Available,
             code: false,

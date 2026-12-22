@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 server-store = { path = "../server-store" }
 js-json = { path = "../js-json" }
+# A saved card is checked again before its spec is stored (history_bounds.rs).
+genui-spec = { path = "../genui-spec" }
 # Which tools read the person's own data (#4088): a saved assistant conversation keeps none of it.
 chat-egress = { path = "../chat-egress" }
 completeness-report = { path = "../completeness-report" }
