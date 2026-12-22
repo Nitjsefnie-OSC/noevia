@@ -240,3 +240,24 @@ async fn the_log_does_not_say_an_exempt_request_waited_for_the_hold() {
     assert_eq!(grants.len(), 1, "{logs:?}");
     assert_eq!(grants[0]["owner_hold"], false);
 }
+
+/// The gate's listing is some seconds old and the model is gone: the engine is told not to load it.
+#[tokio::test]
+async fn a_model_that_went_away_since_the_listing_is_not_loaded() {
+    let (router, gate, _) = setup_with(&[BEAT], false).await;
+    assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+    assert_eq!(
+        status_for(&gate, BEAT).await["caller"]["held_for_owner"],
+        false
+    );
+    router.configure(|c| c.listing_ms = 3_000);
+    router.set_status(CODE, St::Unloaded);
+    let (status, body) = background(&gate, BEAT, CODE).await;
+    assert_eq!(status, 400, "the engine should have been asked: {body}");
+    assert_eq!(router.status(CODE), St::Unloaded);
+    // with the hold off nothing changes: the client may load, as before
+    let (router, gate, _) = setup_with(&[BEAT], false).await;
+    router.set_status(CODE, St::Unloaded);
+    assert_eq!(background(&gate, BEAT, CODE).await.0, 200);
+    assert_eq!(router.status(CODE), St::Loaded);
+}

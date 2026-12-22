@@ -314,7 +314,7 @@ pub(crate) fn meta_for(gate: &Gate, headers: &HeaderMap, lane: Lane) -> ArrivalM
 /// Whether the caller names itself (`X-Noevia-Client`) as one of `GATE_OWNER_HOLD_EXEMPT_CLIENTS`. The
 /// name is the caller's own word, and nothing checks it. That is accepted: a person who waits still goes
 /// before it. A false name gains only what every client has with the hold switched off: a free slot on the
-/// model that is loaded and awake. The owner's own slot is out of its reach only with
+/// model that is loaded. It is forwarded with `autoload=false`, so it loads nothing. The owner's own slot is out of its reach only with
 /// `INFERENCE_GATE_RESERVE_USER_SLOT` on. A caller without a name is `relay`, which the setting refuses.
 pub(crate) fn hold_exempt(gate: &Gate, headers: &HeaderMap) -> bool {
     gate.cfg

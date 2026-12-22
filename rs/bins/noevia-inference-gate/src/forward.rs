@@ -359,6 +359,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if by_hold.is_none() && goes_on_in_owner_hold(&gate, &meta, guard.model()) {
+                        // The listing behind this can be some seconds old: the model may be gone.
+                        parts.uri = with_autoload_false(&parts.uri);
+                    }
                     if following.is_some() {
                         let active = guard.model().unwrap_or_default().to_owned();
                         let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
@@ -1960,6 +1964,19 @@ fn with_model_param(uri: &axum::http::Uri, named: &str, active: &str) -> axum::h
     format!("{}?{}", uri.path(), pairs.join("&"))
         .parse()
         .unwrap_or_else(|_| uri.clone())
+}
+
+/// Whether this request runs on `model` only because its client is exempt from the owner hold that is on.
+fn goes_on_in_owner_hold(
+    gate: &Arc<Gate>,
+    meta: &inference_admission::ArrivalMeta,
+    model: Option<&str>,
+) -> bool {
+    meta.hold_exempt
+        && meta.class != inference_admission::Priority::User
+        && gate.with(|inner, now| {
+            inner.sched.owner_hold_active(now) && inner.sched.strictly_loaded_holder() == model
+        })
 }
 
 /// H5: Append `autoload=false` to an upstream URI, replacing any existing `autoload=` query

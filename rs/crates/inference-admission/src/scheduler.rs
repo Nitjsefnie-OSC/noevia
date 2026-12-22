@@ -518,6 +518,9 @@ pub struct Scheduler {
     listing_ticket: u64,
     /// The read number current when the running unload was asked for.
     switch_epoch: u64,
+    /// The read number current when the last preset reload ended: an older listing says what was loaded
+    /// before it.
+    reload_epoch: u64,
     touched_at: BTreeMap<String, u64>,
     /// The maintenance hold, if one is held.
     hold: Option<Hold>,
@@ -567,6 +570,7 @@ impl Scheduler {
             epoch: 0,
             listing_ticket: 0,
             switch_epoch: 0,
+            reload_epoch: 0,
             touched_at: BTreeMap::new(),
             hold: None,
             actions: Vec::new(),
@@ -771,11 +775,12 @@ impl Scheduler {
         hold && !(hold_exempt && self.exemption_counts(model))
     }
 
-    /// An exempt request goes on only on a model the router lists as loaded right now (one that sleeps or
-    /// went away would be woken or loaded for it), while no person waits, whatever its class, and while the
-    /// owner's activity is known.
+    /// An exempt request goes on only on a model that is loaded and awake in the last listing (one asked for
+    /// after the last preset reload), while no person waits, whatever its class, and while the owner's
+    /// activity is known.
     fn exemption_counts(&self, model: &str) -> bool {
         self.strictly_loaded_holder() == Some(model)
+            && self.listing_ticket > self.reload_epoch
             && self.user_waiting() == 0
             && !self.owner_activity_unknown()
     }
@@ -2284,6 +2289,7 @@ impl Scheduler {
     pub fn end_maintenance(&mut self) {
         if self.in_maintenance() {
             self.switch = Switch::Idle;
+            self.reload_epoch = self.epoch;
         }
     }
 

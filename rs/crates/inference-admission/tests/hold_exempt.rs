@@ -56,7 +56,11 @@ fn loaded(slots: usize) -> Scheduler {
 }
 
 fn list(s: &mut Scheduler, chat: RowStatus) {
-    s.observe(Listing {
+    s.observe(listing(chat));
+}
+
+fn listing(chat: RowStatus) -> Listing {
+    Listing {
         rows: [
             (CHAT, chat),
             (ALT, RowStatus::Unloaded),
@@ -69,7 +73,7 @@ fn list(s: &mut Scheduler, chat: RowStatus) {
             small: id == SMALL,
         })
         .into(),
-    });
+    }
 }
 
 fn arrive(s: &mut Scheduler, now: u64, model: &str, meta: ArrivalMeta) -> Arrival {
@@ -391,4 +395,27 @@ fn a_request_under_a_lease_is_held_even_when_the_answer_is_go() {
         ),
         Arrival::Refused(Refusal::EngineBusy)
     );
+}
+
+/// A preset reload can restart any model: what was listed before it ended, or asked for before, says nothing.
+#[test]
+fn a_listing_from_before_a_preset_reload_does_not_count() {
+    let mut s = after_a_turn(2);
+    let key = s.begin_hold(1_010, 60_000, "preset").unwrap();
+    s.begin_maintenance_by(1_020, false, Some(key)).unwrap();
+    let asked_before = s.listing_requested();
+    s.end_maintenance();
+    s.end_hold(key);
+    for late in [false, true] {
+        if late {
+            s.observe_at(asked_before, listing(RowStatus::Loaded));
+        }
+        assert!(s.owner_hold_stops(1_030, true), "late answer: {late}");
+        assert_eq!(
+            no_load(&mut s, 1_030, CHAT, &exempt()),
+            Arrival::Refused(Refusal::EngineBusy)
+        );
+    }
+    list(&mut s, RowStatus::Loaded);
+    assert!(!s.owner_hold_stops(1_040, true));
 }
