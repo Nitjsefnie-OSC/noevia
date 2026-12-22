@@ -41,8 +41,10 @@ async fn engine_answer(
             .into_response();
     }
     if line.starts_with("POST /v1/chat/completions") {
-        return Json(json!({"choices": [{"message": {"role": "assistant", "content": engine.says}}]}))
-            .into_response();
+        return Json(
+            json!({"choices": [{"message": {"role": "assistant", "content": engine.says}}]}),
+        )
+        .into_response();
     }
     StatusCode::NOT_FOUND.into_response()
 }
@@ -116,7 +118,14 @@ async fn a_described_look_comes_back_as_listed_values_from_the_loaded_model() {
         r##"{"name":"Deep <i>Sea</i>","theme":{"bg":"#001122","radius":"soft","css":"x","accent":"url(#a)"}}"##,
     )
     .await;
-    let (status, body) = call(r.addr, "POST", ROUTE, COOKIE_A, &ask("deep sea, round corners")).await;
+    let (status, body) = call(
+        r.addr,
+        "POST",
+        ROUTE,
+        COOKIE_A,
+        &ask("deep sea, round corners"),
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body,
@@ -165,7 +174,10 @@ async fn no_loaded_model_no_usable_answer_and_no_agents_feed_each_say_so() {
         let r = rig(true, says).await;
         let (status, v) = call(r.addr, "POST", ROUTE, COOKIE_A, &ask("x")).await;
         assert_eq!((status, &v["code"]), (want, &json!(code)), "{says}");
-        assert!(!v.to_string().contains("Sure"), "the model's text stays here");
+        assert!(
+            !v.to_string().contains("Sure"),
+            "the model's text stays here"
+        );
     }
 
     let dir = tempfile::tempdir().unwrap();
