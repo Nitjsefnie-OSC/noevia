@@ -54,6 +54,7 @@ async fn spawn_configured_app(
     let cfg = web_tools_mcp::config::Config {
         listen: addr,
         auth_token: AuthToken::parse(TEST_TOKEN).unwrap_or_else(|e| unreachable!("{e:?}")),
+        render_token: None,
         searxng_url,
         allowed_hosts,
         allowed_origins,

@@ -42,6 +42,7 @@ async fn spawn_app(searxng_url: Option<String>, search_interval: Duration) -> So
     let cfg = web_tools_mcp::config::Config {
         listen: addr,
         auth_token: AuthToken::parse(TEST_TOKEN).unwrap_or_else(|e| unreachable!("token: {e:?}")),
+        render_token: None,
         searxng_url,
         allowed_hosts,
         allowed_origins: BTreeSet::new(),
@@ -168,6 +169,21 @@ fn auth_rejects_missing_wrong_short_duplicate_and_redacts_debug() {
             .unwrap_or_else(|e| unreachable!("{e}")),
     );
     assert!(auth.verify_headers(&h));
+}
+
+#[test]
+fn render_is_opt_in_and_enabled_renderer_requires_its_own_token_file() {
+    let mut env = pairs(&[
+        ("WEB_TOOLS_ENABLED", "1"),
+        ("WEB_TOOLS_MCP_TOKEN", TEST_TOKEN),
+    ]);
+    assert!(from_pairs(&env).is_ok_and(|cfg| cfg.render_token.is_none()));
+
+    env.push(("WEB_TOOLS_RENDER_ENABLED".into(), "1".into()));
+    let error = from_pairs(&env).err();
+    assert!(error.is_some_and(|err| {
+        err.flag == "WEB_TOOLS_RENDER_TOKEN_FILE" && err.reason == RejectReason::MissingToken
+    }));
 }
 
 #[test]

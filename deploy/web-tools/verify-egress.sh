@@ -7,6 +7,7 @@
 #    and com.docker.network.bridge.enable_icc=false.
 # 2. SearXNG isolation resolved by Compose label (`com.docker.compose.service=web-tools-searxng`),
 #    NOT fixed container name; verifies no SearXNG container is attached to `web-tools-out`.
+#    Confirms that the optional renderer only has an isolated loopback namespace.
 # 3. Host firewall reachability (IPv4 and IPv6 when IPv6 is enabled):
 #    - `WEB-TOOLS-EGRESS` is jumped from `DOCKER-USER` strictly BEFORE any unconditional RETURN/ACCEPT.
 #    - `WEB-TOOLS-INPUT` is jumped from `INPUT` strictly BEFORE any unconditional RETURN/ACCEPT.
@@ -15,13 +16,13 @@
 #      a catch-all REJECT/DROP. Prints rule/packet counters for operator audit.
 # 4. Throwaway `--rm` container on `web-tools-out` using digest-pinned `WEB_TOOLS_PROBE_IMAGE`:
 #    - Probes documented TEST-NET/RFC targets, gateway ports, and `HOST_LAN_PROBE_IP` (never printed)
-#      via stock Alpine BusyBox `wget -T 2 -t 1 --spider`.
+#      via stock Alpine BusyBox `wget -S -T 2 -t 1 --spider`.
 #    - Closed-port probes assert the failure mode is REJECT (refused/unreachable/denied), NOT timeout
 #      or an open HTTP/non-HTTP response.
 #    - Verifies `/etc/resolv.conf` has >= 1 pinned nameserver, default resolver path (`getent hosts`),
 #      and direct pinned DNS query (`nslookup`).
 #    - Verifies public HTTPS port 443 succeeds (`nc -z -w 5`) and IPv6 egress is disabled/blocked
-#      (`wget -T 2 -t 1 --spider` on IPv6 literal, no `-6` flag required).
+#      (`wget -S -T 2 -t 1 --spider` on IPv6 literal, no `-6` flag required).
 set -euo pipefail
 
 OUT_NET="${WEB_TOOLS_OUT_NET:-noevia_web-tools-out}"
@@ -236,7 +237,9 @@ check_firewall_chain() {
     fail "$family: $parent jump to $subchain (rule $jump_pos) is unreachable after unconditional/interface RETURN/ACCEPT (rule $term_pos)"
     return
   fi
-  pass "$family: $parent jumps -i $OUT_BRIDGE -> $subchain at rule $jump_pos (before terminal RETURN/ACCEPT at ${term_pos:-none})"
+  local terminal_rule="$term_pos"
+  [ "$term_pos" -ne 0 ] || terminal_rule=none
+  pass "$family: $parent jumps -i $OUT_BRIDGE -> $subchain at rule $jump_pos (first terminal RETURN/ACCEPT: $terminal_rule)"
 
   if ! sub_rules="$("$fw_cmd" -S "$subchain" 2>/dev/null)"; then
     fail "$family: sub-chain $subchain does not exist"
@@ -372,6 +375,43 @@ elif [ "$ATTACHED_SX" -eq 0 ]; then
   fi
 fi
 
+# Discover the project from the MCP container on the verified outbound bridge.
+# Docker inspect is filtered locally so environment values never reach the terminal.
+while IFS= read -r cid; do
+  [ -n "$cid" ] || continue
+  mcp_json="$(docker inspect "$cid" 2>/dev/null || true)"
+  if ! jq -e '.[0].Config.Labels["com.docker.compose.service"] == "web-tools-mcp"' >/dev/null <<< "$mcp_json"; then
+    continue
+  fi
+  project="$(jq -r '.[0].Config.Labels["com.docker.compose.project"] // empty' <<< "$mcp_json")"
+  if [ -z "$project" ]; then
+    fail "web-tools-mcp has no Compose project label"
+    continue
+  fi
+  renderer_ids="$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+    --filter label=com.docker.compose.service=web-tools-crawl4ai)" || {
+    fail "could not enumerate renderer containers"
+    continue
+  }
+  if jq -e 'any(.[0].Config.Env[]; . == "WEB_TOOLS_RENDER_ENABLED=1")' >/dev/null <<< "$mcp_json" &&
+    [ -z "$renderer_ids" ]; then
+    fail "rendering is enabled but the Crawl4AI container is missing"
+  fi
+  while IFS= read -r renderer_id; do
+    [ -n "$renderer_id" ] || continue
+    if docker inspect "$renderer_id" | jq -e '
+      .[0] |
+      .HostConfig.NetworkMode == "none" and
+      ((.NetworkSettings.Networks // {}) | keys - ["none"] | length == 0) and
+      ((.HostConfig.PortBindings // {}) | length == 0)
+    ' >/dev/null; then
+      pass "Crawl4AI has no routable network or published ports"
+    else
+      fail "Crawl4AI must use network_mode=none with no published ports"
+    fi
+  done <<< "$renderer_ids"
+done <<< "$NET_ATTACHED_IDS"
+
 echo "== 3. Host firewall rule reachability (read-only) =="
 if command -v iptables >/dev/null 2>&1; then
   check_firewall_chain iptables "IPv4" "DOCKER-USER" "$EGRESS_CHAIN" 0 "${CIDRS4[@]}"
@@ -442,12 +482,20 @@ docker run --rm \
   -e "DNS_SERVER_2=$DNS_PROBE_2" \
   "$PROBE_IMAGE" sh -efu -c '
     bad=0
+    reached_http_or_redirect() {
+      printf "%s\n" "$1" | awk "
+        /^[[:space:]]*http\// { found = 1 }
+        /^connecting to / { connects++ }
+        END { exit !(found || connects > 1) }
+      "
+    }
+
     for spec in $PROBE_SPECS; do
       label="${spec%%=*}"
       hp="${spec#*=}"
       host="${hp%:*}"
       port="${hp#*:}"
-      out="$(wget -T 2 -t 1 --spider "http://${host}:${port}/" 2>&1)" && rc=0 || rc=$?
+      out="$(wget -S -T 2 -t 1 --spider "http://${host}:${port}/" 2>&1)" && rc=0 || rc=$?
       if [ "$rc" -eq 0 ]; then
         echo "PROBE_FAIL: reachable $label" >&2
         bad=1
@@ -456,6 +504,11 @@ docker run --rm \
       # Assert active REJECT failure mode (refused / unreachable / denied / reset),
       # NOT a silent timeout or an open HTTP/non-HTTP response (which would mask dead rules).
       lc="$(printf "%s" "$out" | tr "[:upper:]" "[:lower:]")"
+      if reached_http_or_redirect "$lc"; then
+        echo "PROBE_FAIL: HTTP response or redirect $label" >&2
+        bad=1
+        continue
+      fi
       case "$lc" in
         *"server returned error"*|*"error getting response"*)
           echo "PROBE_FAIL: open port (HTTP/non-HTTP response, not REJECT) $label" >&2
@@ -479,7 +532,7 @@ docker run --rm \
     if [ -r /etc/resolv.conf ]; then
       ns_bad=0
       ns_count=0
-      while read -r key val _; do
+      while read -r key val _ || [ -n "$key" ]; do
         [ "$key" = "nameserver" ] || continue
         if [ -z "$val" ]; then
           echo "PROBE_FAIL: empty nameserver entry in /etc/resolv.conf" >&2
@@ -537,12 +590,12 @@ docker run --rm \
       echo "PROBE_FAIL: container has global IPv6 address" >&2
       bad=1
     else
-      v6_out="$(wget -T 2 -t 1 --spider "http://[2606:4700:4700::1111]:443/" 2>&1)" && v6_rc=0 || v6_rc=$?
-      if [ "$v6_rc" -eq 0 ]; then
+      v6_out="$(wget -S -T 2 -t 1 --spider "http://[2606:4700:4700::1111]:443/" 2>&1)" && v6_rc=0 || v6_rc=$?
+      v6_lc="$(printf "%s" "$v6_out" | tr "[:upper:]" "[:lower:]")"
+      if [ "$v6_rc" -eq 0 ] || reached_http_or_redirect "$v6_lc"; then
         echo "PROBE_FAIL: IPv6 egress reachable" >&2
         bad=1
       else
-        v6_lc="$(printf "%s" "$v6_out" | tr "[:upper:]" "[:lower:]")"
         case "$v6_lc" in
           *"server returned error"*|*"error getting response"*)
             echo "PROBE_FAIL: IPv6 egress reachable (open port, not disabled/rejected)" >&2
