@@ -363,18 +363,21 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   return merged;
 }
 
+/** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own. */
+export type Look = Pick<Appearance, 'preset' | 'custom'>;
+
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
 export function useTheme(modOverrides: ThemeModTokens | null = null): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
   appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
-  /** Shows another appearance without saving it (holding a theme, Compare); null shows the saved one again. */
-  peek: (a: Appearance | null) => void;
+  /** Shows another theme over the saved settings without saving it (holding a theme, Compare); null shows the saved one again. */
+  peek: (look: Look | null) => void;
 } {
   const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
   const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
   const saved = resolveAppearance(stored);
-  const [peeked, peek] = useState<Appearance | null>(null);
-  const appearance = peeked ?? saved;
+  const [peeked, peek] = useState<Look | null>(null);
+  const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
   const { custom } = appearance;
   const mode = saved.custom ? (luminance(saved.custom.bg) > 0.4 ? 'light' : 'dark') : resolveMode(theme, prefersLight);

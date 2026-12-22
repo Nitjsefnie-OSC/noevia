@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, RotateCcw } from 'lucide-react';
 import { Button } from '../components/ui/button';
-import { PRESETS, type Appearance, type useTheme } from './theme';
+import { PRESETS, type Appearance, type Look, type useTheme } from './theme';
 import '../i18n/settings';
 import { useT, type V2Key } from '../i18n';
 
@@ -13,7 +13,7 @@ const SLOP_PX = 8;
 export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useTheme> }) {
   const t = useT();
   const { appearance, setAppearance, mode, peek } = themeState;
-  const [before, setBefore] = useState<Appearance | null>(null);
+  const [before, setBefore] = useState<Look | null>(null);
   const [comparing, setComparing] = useState(false);
   const [held, setHeld] = useState<Appearance['preset'] | null>(null);
   const hold = useRef<{ timer: number; x: number; y: number; showing: boolean } | null>(null);
@@ -26,6 +26,9 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
     hold.current = null;
     if (h.showing) { peek(null); setComparing(false); setHeld(null); }
   };
+  // Another theme or colour of your own, from anywhere on the page, is what you want to see now: stop looking.
+  const look = JSON.stringify([appearance.preset, appearance.custom]);
+  useEffect(() => { peek(null); setComparing(false); setHeld(null); }, [look, peek]);
   // Leaving the page while looking puts the saved theme back.
   useEffect(() => () => { if (hold.current) window.clearTimeout(hold.current.timer); peek(null); }, [peek]);
 
@@ -33,7 +36,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
     if (swallowClick.current) { swallowClick.current = false; return; } // the end of a hold, not a tap
     peek(null); setComparing(false);
     if (appearance.custom === null && appearance.preset === preset) return;
-    setBefore(appearance);
+    setBefore({ preset: appearance.preset, custom: appearance.custom });
     setAppearance({ ...appearance, preset, custom: null });
   };
   const changed = before !== null && (before.preset !== appearance.preset || before.custom !== null) && appearance.custom === null;
@@ -58,7 +61,13 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
                 hold.current.showing = true;
                 swallowClick.current = true;
                 setHeld(p.id); // the chosen one keeps its ring; the one on screen gets the fill
-                peek({ ...appearance, preset: p.id, custom: null });
+                peek({ preset: p.id, custom: null });
+                // The click that ends a hold comes right after the release, or not at all when it was let go elsewhere.
+                const released = () => {
+                  window.removeEventListener('pointerup', released); window.removeEventListener('pointercancel', released);
+                  window.setTimeout(() => { swallowClick.current = false; }, 300);
+                };
+                window.addEventListener('pointerup', released); window.addEventListener('pointercancel', released);
               }, HOLD_MS);
               hold.current = { timer, x: e.clientX, y: e.clientY, showing: false };
             }}
@@ -82,7 +91,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
             onClick={() => { peek(comparing ? null : before); setComparing(!comparing); }}>
             <ArrowLeftRight aria-hidden strokeWidth={1.75} /> {t('settings.theme.compare')}
           </Button>
-          <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance(before); setBefore(null); }}>
+          <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance({ ...appearance, ...before }); setBefore(null); }}>
             <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
           </Button>
           {comparing && <span role="status" className="text-xs text-fg-muted">{before.custom ? t('settings.theme.showingBefore') : t('settings.theme.showing', { name: t(`settings.preset.${before.preset}` as V2Key) })}</span>}
