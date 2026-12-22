@@ -195,6 +195,8 @@ pub struct TurnRecord {
     /// kept only when something did.
     route_fallbacks: Option<Vec<JValue>>,
     sources: Option<Vec<JValue>>,
+    /// The card this reply shows (`ui`), as the entry keeps it: `{v, uiId, spec, fallback, untrusted?}`.
+    card: Option<JValue>,
     stats: Option<JValue>,
     paused: Option<Paused>,
     failed: bool,
@@ -222,6 +224,7 @@ impl TurnRecord {
             route_target: None,
             route_fallbacks: None,
             sources: None,
+            card: None,
             stats: None,
             paused: None,
             failed: false,
@@ -251,6 +254,15 @@ impl TurnRecord {
                 if let JValue::Arr(list) = ev.get("sources") {
                     self.sources = Some(list.clone());
                 }
+            }
+            "ui" => {
+                self.card = Some(JValue::Obj(
+                    ["v", "uiId", "spec", "fallback", "untrusted"]
+                        .into_iter()
+                        .filter(|k| *ev.get(k) != JValue::Undefined)
+                        .map(|k| (k.to_owned(), ev.get(k).clone()))
+                        .collect(),
+                ));
             }
             "reasoning" => concat(&mut self.reasoning, text_of(ev, "text")),
             "preamble" => self.preamble(text_of(ev, "text")),
@@ -568,7 +580,8 @@ impl TurnRecord {
             None => (applied > 0).then(stopped_note),
         };
         // No answer and no note: the Stopped placeholder (#634); its unfinished thinking goes.
-        let stopped = js_trim(text).is_empty() && note.is_none();
+        // A reply that is only a card has something to keep.
+        let stopped = js_trim(text).is_empty() && note.is_none() && self.card.is_none();
         entry.push(("content".into(), str_value(if stopped { "" } else { text })));
         let model = if stopped {
             Some(STOPPED_SENDER)
@@ -601,6 +614,9 @@ impl TurnRecord {
             if !stopped {
                 entry.push(("sources".into(), JValue::Arr(sources.clone())));
             }
+        }
+        if let Some(card) = &self.card {
+            entry.push(("ui".into(), card.clone()));
         }
         if let Some(note) = note {
             entry.push(("paused".into(), note));
@@ -656,6 +672,7 @@ impl TurnRecord {
             && !entry_value.get("reasoning").truthy()
             && !has_calls
             && !entry_value.get("paused").truthy()
+            && !entry_value.get("ui").truthy()
         {
             return None;
         }

@@ -477,7 +477,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.findPlaceholder": "Hitta en modell",
   "chat.model.defaultBadge": "Standard",
   "chat.model.options": "Alternativ",
-  "chat.model.scope": "Omfattning",
+  "chat.model.scope": "Gäller för",
   "chat.model.allModels": "Alla modeller",
   "chat.model.thinkingLevel": "Tänkenivå",
   "chat.model.favorites": "Favoriter",

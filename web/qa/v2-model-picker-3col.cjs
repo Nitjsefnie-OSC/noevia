@@ -176,13 +176,13 @@ async function runDesktop(browser, base, viewport, scheme) {
   check((await p.locator('[data-effort-column]').count()) === 1, `${tag}: contextual effort column present`);
   const addVisible = await p.evaluate(() => {
     const pop = document.querySelector('[data-slot="popover-content"]');
-    const add = pop?.querySelector('[data-rail-add]');
+    const add = pop?.querySelector('[data-picker-add-service]');
     if (!pop || !add) return false;
     const pb = pop.getBoundingClientRect();
     const ab = add.getBoundingClientRect();
     return ab.height >= 28 && ab.top >= pb.top && ab.bottom <= pb.bottom + 1;
   });
-  check(addVisible, `${tag}: '+' rail button is always visible inside popover bounds`);
+  check(addVisible, `${tag}: Add a model service is always visible inside popover bounds`);
   const contrast = await p.evaluate(() => {
     const toRgb = (cssColor) => {
       const c = document.createElement('canvas');
@@ -684,8 +684,10 @@ async function runRsiMatrix(browser, base) {
     await shot(r.p, '820x1180-tablet-touch-light');
     await r.ctx.close();
   }
+}
 
-  // 6. Keyboard-open mobile viewport (390x460 simulating iOS software keyboard) dark + light
+async function runKeyboardOpen(browser, base) {
+  // Keyboard-open mobile viewport (390x460 simulating iOS software keyboard) dark + light
   for (const scheme of ['dark', 'light']) {
     const r = await openChat(browser, base, { viewport: { width: 390, height: 460 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
     await r.p.locator('button[aria-label^="Model "]').first().tap();
@@ -718,6 +720,8 @@ async function runRsiMatrix(browser, base) {
     });
     check(kb.sheetTop >= 0 && kb.sheetH > 0 && kb.sheetH <= 460, `keyboard-open 390x460 ${scheme}: sheet fits inside viewport without jumping off-screen (top=${kb.sheetTop}, h=${kb.sheetH})`);
     check(kb.inputVisible && kb.fontPx >= 16, `keyboard-open 390x460 ${scheme}: bottom Find a model pill visible & >= 16px (${JSON.stringify(kb)})`);
+    const opts = await r.p.evaluate(() => [...document.querySelectorAll('[data-mobile-options] button')].map((b) => { const c = b.getBoundingClientRect(); return { h: Math.round(c.height), seen: c.top >= 0 && c.bottom <= 462 }; }));
+    check(opts.length >= 1 && opts.every((o) => o.h >= 44 && o.seen), `keyboard-open 390x460 ${scheme}: the options stay in view while searching, 44px tall (${JSON.stringify(opts)})`);
     check(kb.rows >= 1, `keyboard-open 390x460 ${scheme}: search results remain visible (${kb.rows} rows)`);
     await shot(r.p, `390x460-keyboard-${scheme}`);
     await r.ctx.close();
@@ -745,6 +749,7 @@ async function runRsiMatrix(browser, base) {
     await runUnsignedSignIn5Sizes(browser, base);
     await runComputerUseWalkthrough(browser, base);
     await runShortPopover(browser, base);
+    await runKeyboardOpen(browser, base);
     if (RSI) await runRsiMatrix(browser, base);
   } catch (e) {
     failed++;

@@ -28,10 +28,11 @@ pub enum Feature {
     SteerQueue,
     EngineView,
     AgentMissions,
+    GenerativeUi,
 }
 
 impl Feature {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::StepSupervision,
         Self::SystemOneRouting,
         Self::ToolGate,
@@ -58,6 +59,7 @@ impl Feature {
         Self::SteerQueue,
         Self::EngineView,
         Self::AgentMissions,
+        Self::GenerativeUi,
     ];
 
     pub fn from_name(name: &str) -> Option<Self> {
@@ -88,6 +90,7 @@ impl Feature {
             "steerQueue" => Some(Self::SteerQueue),
             "engineView" => Some(Self::EngineView),
             "agentMissions" => Some(Self::AgentMissions),
+            "generativeUi" => Some(Self::GenerativeUi),
             _ => None,
         }
     }
@@ -412,6 +415,18 @@ pub const fn spec(feature: Feature) -> Spec {
             legacy: None,
             label: "Agent missions",
             description: "Show what agents built, fixed or undid in their sandbox tools, with one-click undo. Administrators only.",
+            availability: AvailabilityKind::Static,
+        },
+        Feature::GenerativeUi => Spec {
+            name: "generativeUi",
+            env: "NOEVIA_FEATURE_GENERATIVE_UI",
+            setting: "feature:generativeUi",
+            default: false,
+            experimental: false,
+            restart: false,
+            legacy: None,
+            label: "Cards from the model",
+            description: "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
             availability: AvailabilityKind::Static,
         },
     }

@@ -57,7 +57,8 @@
           "nativeClientAuth": false,
           "steerQueue": false,
           "engineView": false,
-          "agentMissions": false
+          "agentMissions": false,
+          "generativeUi": false
         }
       }
     }

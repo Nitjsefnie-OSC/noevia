@@ -44,6 +44,7 @@ pub mod store_token;
 pub mod bearer;
 pub mod chat_admission;
 pub mod chat_bridges;
+mod chat_card_answer;
 pub mod chat_classify_native;
 pub mod chat_decision_native;
 pub mod chat_detach;
