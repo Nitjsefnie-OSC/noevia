@@ -615,6 +615,7 @@ dependencies = [
  "chat-template-caps",
  "context-fit",
  "futures-util",
+ "genui-spec",
  "js-json",
  "prompt-framing",
  "provider-error",
@@ -1699,6 +1700,15 @@ dependencies = [
  "typenum",
  "version_check",
  "zeroize",
+]
+
+[[package]]
+name = "genui-spec"
+version = "0.1.0"
+dependencies = [
+ "js-json",
+ "regex",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2883,6 +2893,7 @@ dependencies = [
  "flate2",
  "framing-reasoner",
  "futures-util",
+ "genui-spec",
  "gguf",
  "google-token-seal",
  "harness-client",
@@ -4342,6 +4353,7 @@ dependencies = [
  "chat-egress",
  "completeness-report",
  "document-read",
+ "genui-spec",
  "js-json",
  "libc",
  "project-file-names",

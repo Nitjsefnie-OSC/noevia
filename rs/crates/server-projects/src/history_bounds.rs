@@ -32,12 +32,14 @@
 //! **Cards.** `ui` (an assistant card) and `uiAnswer` (the person's answer, a user turn) are
 //! reserved keys with their own rules, not unknown keys:
 //!
-//! - `ui` is kept only on an assistant entry, an `answers` variant or an assistant `tail` entry, and
-//!   only in its plain-text form `{v: 1, uiId, fallback}`: the spec is dropped and the fallback has
-//!   its control characters removed and is cut to [`FALLBACK_MAX`] UTF-16 units. A `ui` without a
-//!   valid `uiId`, or on any other role, is dropped. (With the `generativeUi` switch off a card is
-//!   stored as text, and no switch exists yet: the validator and the switch land with B2 and B1,
-//!   and the PR that revalidates a spec on save, B5b, keeps it when the switch is on.)
+//! - `ui` is kept only on an assistant entry, an `answers` variant or an assistant `tail` entry. Its spec is
+//!   checked again ([`genui_spec`], the rules the model's call meets); one that passes is stored as
+//!   `{v: 1, uiId, spec, fallback, untrusted?}` with the fallback written here, never the one sent. One that
+//!   fails, or a card saved without a spec (the client sends none while the `generativeUi` switch is off), is
+//!   stored as text: `{v: 1, uiId, fallback, untrusted?}`, the fallback with its control characters removed
+//!   and cut to [`FALLBACK_MAX`] UTF-16 units. A `ui` without a valid `uiId`, or on any other role, is dropped.
+//!   The newest [`CARDS_PER_CHAT`] cards keep their spec; older ones are kept as text. While the switch is off the
+//!   caller sends the chat through [`cards_as_text`] first.
 //! - `uiAnswer` is kept only on a user entry, as `{uiId, nodeId, event, value?}` within
 //!   [`UI_ANSWER_MAX_BYTES`]; anything else is dropped as a whole.
 //!
@@ -59,9 +61,12 @@ pub const FIELDS_PER_ENTRY: usize = 16;
 pub const CHAT_BUDGET_BYTES: usize = 1024 * 1024;
 /// A card's stored fallback text, in UTF-16 units.
 pub const FALLBACK_MAX: usize = 4000;
+/// Cards of one chat stored with their spec; older ones keep their text.
+pub const CARDS_PER_CHAT: usize = 50;
 /// A stored `uiAnswer`, serialised.
-pub const UI_ANSWER_MAX_BYTES: usize = 20 * 1024;
-/// The longest string inside a `uiAnswer` value, in UTF-16 units.
+pub const UI_ANSWER_MAX_BYTES: usize = 72 * 1024;
+/// The longest string inside a `uiAnswer` value, in characters, as `genui_spec::check_answer` counts them. The byte cap
+/// above holds a form of eight such fields in any script.
 const ANSWER_STRING_MAX: usize = 2000;
 /// The most keys a `uiAnswer` value holds.
 const ANSWER_VALUE_KEYS: usize = 8;
@@ -212,6 +217,8 @@ fn collect(v: &JValue, depth: usize, out: &mut HashMap<Vec<u8>, usize>) {
 
 struct Walk<'a> {
     used: usize,
+    /// Cards kept with their spec so far, newest first (second pass).
+    cards: usize,
     /// The known-field caps, applied in the first pass.
     known: Known<'a>,
     report: Report,
@@ -227,6 +234,7 @@ struct Walk<'a> {
 pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
     let mut walk = Walk {
         used: 0,
+        cards: 0,
         known: Known::new(existing),
         report: Report::default(),
         existing: Existing {
@@ -248,6 +256,24 @@ pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
     walk.report
 }
 
+/// Every card in `history` cut to its text form, at every depth: what a save keeps while the `generativeUi` switch is off
+/// (an owner decision, and what a rollback relies on). Call it before the write.
+pub fn cards_as_text(history: &mut [JValue]) {
+    fn walk(v: &mut JValue, depth: usize) {
+        let JValue::Obj(fields) = v else { return };
+        for (key, value) in fields {
+            match (key.as_str(), value) {
+                (CARD, JValue::Obj(card)) => card.retain(|(k, _)| k != "spec"),
+                ("answers" | "branches" | "tail", JValue::Arr(items)) if depth < MAX_NEST => {
+                    items.iter_mut().for_each(|x| walk(x, depth + 1));
+                }
+                _ => {}
+            }
+        }
+    }
+    history.iter_mut().for_each(|e| walk(e, 0));
+}
+
 /// The characters a card's text may not carry: C0 and C1 controls except newline and tab.
 fn control(c: char) -> bool {
     matches!(c, '\u{0}'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{7f}'..='\u{9f}')
@@ -263,25 +289,38 @@ fn valid_id(v: &JValue) -> Option<&str> {
     ok.then_some(s)
 }
 
-/// A card as it is stored while no spec is kept: `{v: 1, uiId, fallback}`; `None` when it may not
-/// be stored at all.
-fn card_text_form(card: &JValue, role: Option<&str>) -> Option<JValue> {
+/// A card as it is stored (module docs), or `None` when it may not be stored at all. `spec`: whether it may keep one.
+fn card_stored(card: &JValue, role: Option<&str>, spec: bool) -> Option<JValue> {
     if role != Some("assistant") || !matches!(card, JValue::Obj(_)) {
         return None;
     }
     let id = valid_id(card.get("uiId"))?;
-    let fallback = match card.get("fallback") {
-        JValue::Str(s) => {
+    let spec = match card.get("spec") {
+        spec_in @ JValue::Obj(_) if spec => {
+            wtf16::stringify(spec_in).and_then(|text| genui_spec::validate(&text).ok())
+        }
+        _ => None,
+    };
+    let fallback = match (&spec, card.get("fallback")) {
+        (Some(spec), _) => genui_spec::fallback(spec),
+        (None, JValue::Str(s)) => {
             let clean: String = s.chars().filter(|c| !control(*c)).collect();
             wtf16::slice(&clean, FALLBACK_MAX)
         }
         _ => String::new(),
     };
-    Some(JValue::obj([
+    let mut fields = vec![
         ("v", JValue::Num(1.0)),
         ("uiId", JValue::Str(id.to_string())),
-        ("fallback", JValue::Str(fallback)),
-    ]))
+    ];
+    if let Some(spec) = spec {
+        fields.push(("spec", spec.to_value()));
+    }
+    fields.push(("fallback", JValue::Str(fallback)));
+    if card.get("untrusted") == &JValue::Bool(true) {
+        fields.push(("untrusted", JValue::Bool(true)));
+    }
+    Some(JValue::obj(fields))
 }
 
 /// Whether every string in `v` (to a shallow depth) is within [`ANSWER_STRING_MAX`] and no object
@@ -291,7 +330,7 @@ fn answer_value_ok(v: &JValue, depth: usize) -> bool {
         return false;
     }
     match v {
-        JValue::Str(s) => wtf16::len(s) <= ANSWER_STRING_MAX,
+        JValue::Str(s) => s.chars().count() <= ANSWER_STRING_MAX,
         JValue::Obj(fields) => {
             fields.len() <= ANSWER_VALUE_KEYS
                 && fields.iter().all(|(_, x)| answer_value_ok(x, depth + 1))
@@ -379,15 +418,23 @@ impl Walk<'_> {
         let mut next = Vec::with_capacity(old.len());
         for (key, value) in old {
             match key.as_str() {
-                CARD => match card_text_form(&value, role) {
-                    Some(card) => {
-                        if card != value {
-                            self.report.cards_rewritten += 1;
+                // Decided in the second pass, newest first: past the cap a card keeps its text and is not checked.
+                CARD if self.reserving => next.push((key, value)),
+                CARD => {
+                    let room = self.cards < CARDS_PER_CHAT;
+                    match card_stored(&value, role, room) {
+                        Some(card) => {
+                            if card.get("spec") != &JValue::Undefined {
+                                self.cards += 1;
+                            }
+                            if card != value {
+                                self.report.cards_rewritten += 1;
+                            }
+                            next.push((key, card));
                         }
-                        next.push((key, card));
+                        None => self.report.cards_dropped += 1,
                     }
-                    None => self.report.cards_dropped += 1,
-                },
+                }
                 CARD_ANSWER => {
                     if answer_ok(&value, role) {
                         next.push((key, value));
@@ -741,6 +788,79 @@ mod tests {
         );
     }
 
+    const SPEC: &str = r#"{"v":1,"nodes":[{"type":"choices","id":"c","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]}]}"#;
+
+    #[test]
+    fn a_checked_card_keeps_its_spec_and_the_fallback_is_written_here() {
+        let given = format!(
+            r#"[{{"role":"assistant","content":"r","ui":{{"v":1,"uiId":"ui_a","spec":{SPEC},"fallback":"forged","untrusted":true,"extra":1}}}}]"#
+        );
+        let (out, _) = run(&given);
+        assert_eq!(
+            out,
+            format!(
+                r#"[{{"role":"assistant","content":"r","ui":{{"v":1,"uiId":"ui_a","spec":{SPEC},"fallback":"1. Tea\n2. Coffee","untrusted":true}}}}]"#
+            )
+        );
+        assert_eq!(run(&out).0, out, "a second save changes nothing");
+        // A card that names a part the format does not have keeps only its text.
+        let bad = given.replace("choices", "approval");
+        assert_eq!(
+            run(&bad).0,
+            r#"[{"role":"assistant","content":"r","ui":{"v":1,"uiId":"ui_a","fallback":"forged","untrusted":true}}]"#
+        );
+        let user = given.replace(r#""assistant""#, r#""user""#);
+        assert_eq!(run(&user).0, r#"[{"role":"user","content":"r"}]"#);
+    }
+
+    #[test]
+    fn with_the_switch_off_every_card_is_text_at_every_depth() {
+        let ui = format!(r#""ui":{{"v":1,"uiId":"ui_a","spec":{SPEC},"fallback":"1. Tea"}}"#);
+        let mut history = parse(&format!(
+            r#"[{{"role":"assistant","content":"r",{ui}}},{{"role":"user","content":"q","answers":[{{"content":"a",{ui}}}],"branches":[{{"content":"v","tail":[{{"role":"assistant","content":"t",{ui}}}]}}]}}]"#
+        ));
+        cards_as_text(&mut history);
+        let text = wtf16::stringify(&JValue::Arr(history)).unwrap();
+        assert!(!text.contains("spec"), "{text}");
+        assert_eq!(text.matches(r#""fallback":"1. Tea""#).count(), 3);
+    }
+
+    #[test]
+    fn a_long_answer_in_any_script_is_kept() {
+        for c in ["\u{8bf4}", "\u{1f600}"] {
+            let v = c.repeat(1900);
+            let entry = format!(
+                r#"[{{"role":"user","content":"x","uiAnswer":{{"uiId":"ui_a","nodeId":"f","event":"submit","value":{{"a":"{v}","b":"{v}","c":"{v}","d":"{v}"}}}}}}]"#
+            );
+            assert_eq!(run(&entry).0, entry);
+        }
+    }
+
+    #[test]
+    fn the_newest_50_cards_keep_their_spec() {
+        let card = |i: usize| {
+            format!(
+                r#"{{"role":"assistant","content":"r","ui":{{"v":1,"uiId":"ui_{i}","spec":{SPEC},"fallback":"1. Tea\n2. Coffee"}}}}"#
+            )
+        };
+        for (n, text_only) in [(CARDS_PER_CHAT, 0), (CARDS_PER_CHAT + 2, 2)] {
+            let (out, _) = run(&format!(
+                "[{}]",
+                (0..n).map(card).collect::<Vec<_>>().join(",")
+            ));
+            let kept = parse(&out);
+            for (i, entry) in kept.iter().enumerate() {
+                let spec = matches!(entry.get("ui").get("spec"), JValue::Obj(_));
+                assert_eq!(spec, i >= text_only, "{n}/{i}");
+                assert_eq!(
+                    entry.get("ui").get("fallback").as_str(),
+                    Some("1. Tea\n2. Coffee")
+                );
+            }
+            assert_eq!(run(&out).0, out);
+        }
+    }
+
     #[test]
     fn a_ui_answer_is_kept_on_user_turns_only_and_within_its_shape() {
         let ok = r#"{"uiId":"ui_a","nodeId":"n1","event":"choice","value":{"picked":"b"}}"#;
@@ -771,21 +891,21 @@ mod tests {
             r#"[{{"role":"user","content":"b","uiAnswer":{{"uiId":"u","nodeId":"n","event":"submit","value":{{"t":"{long}"}}}}}}]"#
         ));
         assert_eq!(out, r#"[{"role":"user","content":"b"}]"#);
-        // Three keys, each an object of eight 1,000-unit strings: every string and object is within its own
-        // bound, the whole is 24 KB, over the 20 KiB a stored answer may take.
-        let fat = "q".repeat(1000);
+        // Five keys, each an object of eight 2,000-character strings: every string and object is within its own
+        // bound, the whole is 80 KB, over the 72 KiB a stored answer may take.
+        let fat = "q".repeat(2000);
         let inner = (0..8)
             .map(|i| format!(r#""s{i}":"{fat}""#))
             .collect::<Vec<_>>()
             .join(",");
-        let value = (0..3)
+        let value = (0..5)
             .map(|i| format!(r#""k{i}":{{{inner}}}"#))
             .collect::<Vec<_>>()
             .join(",");
         let (out, _) = run(&format!(
             r#"[{{"role":"user","content":"b","uiAnswer":{{"uiId":"u","nodeId":"n","event":"submit","value":{{{value}}}}}}}]"#
         ));
-        assert_eq!(out, r#"[{"role":"user","content":"b"}]"#, "over 20 KiB");
+        assert_eq!(out, r#"[{"role":"user","content":"b"}]"#, "over 72 KiB");
     }
 
     #[test]
