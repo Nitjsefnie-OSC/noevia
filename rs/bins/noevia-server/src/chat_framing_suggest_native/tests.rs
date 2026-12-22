@@ -361,30 +361,61 @@ async fn the_message_is_cut_to_1000_units_and_a_tiny_budget_still_runs() {
 }
 
 #[test]
-fn the_title_of_a_diary_chat_is_not_offered_and_its_tags_still_count() {
+fn the_title_of_a_diary_chat_is_not_offered_and_only_the_pool_is_checked() {
     const USER: &str = "11111111-1111-1111-1111-111111111111";
     let data = tempfile::tempdir().unwrap();
     let dir = data.path().join("users").join(USER);
     std::fs::create_dir_all(&dir).unwrap();
-    crate::tool_runner::mark_diary(&dir, "c2").unwrap();
-    let chat = |id: &str, title: &str| {
+    let stored = |id: &str| {
+        std::fs::write(
+            dir.join(format!("history-{id}.json")),
+            r#"{"history":[{"role":"user","content":"hi"}]}"#,
+        )
+        .unwrap();
+    };
+    let chat = |id: &str, updated: usize| {
         wtf16::parse(&format!(
-            r#"{{"id":"{id}","title":"{title}","frame":{{"kind":"search","tags":["{id}"]}}}}"#
+            r#"{{"id":"{id}","title":"Title of {id}","updatedAt":{updated},"frame":{{"kind":"search","tags":["{id}"]}}}}"#
         ))
         .unwrap()
     };
-    let all = lists(
-        &[],
-        &[chat("c1", "Tomatoes"), chat("c2", "Walk by the lake")],
-    );
+    // Newest first: this chat, one that used the Diary, one with nothing stored, then more than the pool takes. The last
+    // one used the Diary too, and is past the pool.
+    let mut chats = vec![
+        chat("old-diary", 1),
+        chat("self", 900),
+        chat("diary", 800),
+        chat("unsaved", 700),
+    ];
+    for i in 0..RELATED_POOL {
+        let id = format!("n{i}");
+        stored(&id);
+        chats.push(chat(&id, 600 - i));
+    }
+    for id in ["old-diary", "self", "diary"] {
+        stored(id);
+    }
+    for id in ["old-diary", "diary"] {
+        crate::tool_runner::mark_diary(&dir, id).unwrap();
+    }
+    let all = lists(&[], &chats);
     let tags = existing_tags(&all.chats);
-    assert_eq!(tags.len(), 2);
-    let kept = without_diary_titles(data.path(), USER, all);
-    let titles: Vec<&str> = kept
+    assert_eq!(tags.len(), chats.len());
+    let kept = without_diary_titles(data.path(), USER, Some("self"), all);
+    assert_eq!(existing_tags(&kept.chats), tags);
+    // What `suggest` takes: the newest that may be named, and no other.
+    let mut pool: Vec<&JValue> = kept
         .chats
         .iter()
-        .filter_map(|c| c.get("title").as_str())
+        .filter(|c| related(c, Some("self")))
         .collect();
-    assert_eq!(titles, ["Tomatoes", ""]);
-    assert_eq!(existing_tags(&kept.chats), tags);
+    pool.sort_by(|a, b| updated_key(b).total_cmp(&updated_key(a)));
+    pool.truncate(RELATED_POOL);
+    assert_eq!(pool.len(), RELATED_POOL);
+    assert!(pool
+        .iter()
+        .all(|c| c.get("id").as_str().unwrap().starts_with('n')));
+    // The rest was not looked at.
+    let old = kept.chats.first().unwrap();
+    assert_eq!(old.get("title").as_str(), Some("Title of old-diary"));
 }

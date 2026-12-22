@@ -105,7 +105,8 @@ async function diaryTouched({ workspace, chatId, spaceId, history }) {
 }
 
 /** Whether this chat ever used the Diary, from what is on disk: its mark, its stored transcript, or the archive its oldest
- *  entries move to. The Rust front's `chat_graph::used_diary` answers the same. Anything that cannot be read is yes. */
+ *  entries move to. A call found there sets the mark, so it still counts once it is cut from the history. The Rust front's
+ *  `chat_graph::used_diary` answers the same. Anything that cannot be read is yes. */
 function everUsedDiary(dir, chatId) {
   const safe = require('./chat-lists.cjs').safeChatId(chatId);
   if (!dir || !safe || isDiarySpace(chatId) || isDiaryChatId(chatId) || diaryMarked(dir, chatId)) return true;
@@ -115,7 +116,9 @@ function everUsedDiary(dir, chatId) {
   try {
     const stored = read(`history-${safe}.json`);
     const archived = read(`history-${safe}.archive.jsonl`).split('\n').filter((line) => line.trim());
-    return (!!stored && diaryToolIn(JSON.parse(stored))) || archived.some((line) => diaryToolIn(JSON.parse(line)));
+    const used = (!!stored && diaryToolIn(JSON.parse(stored))) || archived.some((line) => diaryToolIn(JSON.parse(line)));
+    if (used) markDiaryTouched(dir, chatId);
+    return used;
   } catch { return true; }
 }
 

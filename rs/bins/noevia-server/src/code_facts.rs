@@ -329,7 +329,7 @@ fn leave_out_diary_chats(data_dir: &std::path::Path, user: &str, mut project: JV
         chats.retain(|c| {
             c.get("id")
                 .as_str()
-                .is_some_and(|id| !crate::chat_graph::used_diary(data_dir, user, id))
+                .is_some_and(|id| crate::chat_graph::may_be_named(data_dir, user, id))
         });
         server_projects::store::set(&mut project, "chats", JValue::Arr(chats));
     }
@@ -411,7 +411,7 @@ mod tests {
         );
         save("marked", r#"[{"role":"assistant","content":"quote"}]"#);
         crate::tool_runner::mark_diary(&dir, "marked").unwrap();
-        let chats: Vec<String> = ["plain", "stored", "marked"]
+        let chats: Vec<String> = ["plain", "stored", "marked", "unsaved"]
             .iter()
             .map(|id| format!(r#"{{"id":"{id}","title":"Title of {id}","preview":"Last line of {id}","updatedAt":1}}"#))
             .collect();
@@ -428,7 +428,8 @@ mod tests {
         assert!(told(&project).contains("Last line of marked"));
         let text = told(&leave_out_diary_chats(data.path(), USER, project));
         assert!(text.contains("Title of plain") && text.contains("Last line of plain"));
-        assert!(!text.contains("stored") && !text.contains("marked") && !text.contains("no id"));
+        assert!(!text.contains("stored") && !text.contains("marked"));
+        assert!(!text.contains("unsaved") && !text.contains("no id"));
     }
 
     #[test]

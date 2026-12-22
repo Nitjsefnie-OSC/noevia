@@ -360,6 +360,15 @@ pub fn used_diary(data_dir: &Path, user: &str, chat: &str) -> bool {
     }
 }
 
+/// Whether another chat may be named or quoted where a model reads it (blocking): its stored transcript was looked at and it
+/// never used the Diary. One with a title and no transcript cannot be checked. The turn's own chat, which may not be stored
+/// yet, is asked with [`used_diary`].
+pub fn may_be_named(data_dir: &Path, user: &str, chat: &str) -> bool {
+    let stored = server_projects::transcript::stamp(data_dir, user, chat)
+        .is_ok_and(|[transcript, _]| transcript.is_some());
+    stored && !used_diary(data_dir, user, chat)
+}
+
 /// [`used_diary`] off the async runtime: the graph is only used when the chat is known clean.
 pub async fn history_tainted(data_dir: &Path, user: &str, chat: &str) -> bool {
     let (d, u, c) = (data_dir.to_path_buf(), user.to_owned(), chat.to_owned());
@@ -370,8 +379,8 @@ pub async fn history_tainted(data_dir: &Path, user: &str, chat: &str) -> bool {
 
 /// The hashes of the account's listed chats that never used the Diary: the only chats whose page or title a model is
 /// shown. Older notes can hold a Diary chat's title or text; a chat in no list cannot be checked, so it is left out too.
-/// Lists that cannot be read show no chat.
-fn shown_chats(user_dir: &Path) -> HashSet<String> {
+/// Lists that cannot be read show no chat. `current` is the turn's own chat ([`may_be_named`]).
+fn shown_chats(user_dir: &Path, current: &str) -> HashSet<String> {
     let (Some(user), Some(data_dir)) = (
         user_dir.file_name().and_then(|n| n.to_str()),
         user_dir.parent().and_then(Path::parent),
@@ -396,7 +405,13 @@ fn shown_chats(user_dir: &Path) -> HashSet<String> {
         take(p.get("chats"));
     }
     ids.into_iter()
-        .filter(|id| !used_diary(data_dir, user, id))
+        .filter(|id| {
+            if id == current {
+                !used_diary(data_dir, user, id)
+            } else {
+                may_be_named(data_dir, user, id)
+            }
+        })
         .map(|id| chat_graph_writer::chat_hash(&id))
         .collect()
 }
@@ -815,7 +830,7 @@ pub fn read_block_pages_with(
     let hide = |p: &chat_graph_writer::PageDump, b: &chat_graph_writer::PageBlock| {
         hidden.as_ref().is_some_and(|h| h.hides(p, b))
     };
-    let chats = shown_chats(user_dir);
+    let chats = shown_chats(user_dir, chat);
     let shows = |hash: &str| chats.contains(hash);
     let ctx = reader
         .read_context_shown(
@@ -1136,7 +1151,8 @@ pub fn write_chat_with(
     // The project's page lists its chats by title, and a Diary chat is named after a reply that used the Diary. Checked after
     // the list was read: a chat is marked before the Diary tool runs, so before it can get such a title.
     if let Some(p) = &mut listed.project {
-        p.chats.retain(|c| !used_diary(data_dir, user, &c.id));
+        p.chats
+            .retain(|c| c.id == chat || may_be_named(data_dir, user, &c.id));
     }
     let (messages, without_id) = messages_of(&current.history);
     if messages.is_empty() {
@@ -1645,22 +1661,25 @@ mod tests {
             format!(
                 r#"{{"projects":[{{"id":"p1","name":"Garden plan","chats":[
                   {{"id":"c1","title":"Tomatoes","createdAt":{NOW},"updatedAt":{NOW}}},
-                  {{"id":"c2","title":"Beans","createdAt":{NOW},"updatedAt":{NOW}}}]}}]}}"#
+                  {{"id":"c2","title":"Beans","createdAt":{NOW},"updatedAt":{NOW}}},
+                  {{"id":"c3","title":"Nothing stored","createdAt":{NOW},"updatedAt":{NOW}}}]}}]}}"#
             ),
         )
         .unwrap();
-        server_projects::transcript::write(
-            t.path(),
-            ALICE,
-            "c1",
-            &match json(HISTORY) {
-                JValue::Arr(h) => h,
-                _ => panic!(),
-            },
-            &server_projects::transcript::Base::Any,
-            None,
-        )
-        .unwrap();
+        for id in ["c1", "c2"] {
+            server_projects::transcript::write(
+                t.path(),
+                ALICE,
+                id,
+                &match json(HISTORY) {
+                    JValue::Arr(h) => h,
+                    _ => panic!(),
+                },
+                &server_projects::transcript::Base::Any,
+                None,
+            )
+            .unwrap();
+        }
         let done = write_chat(
             t.path(),
             ALICE,
@@ -1677,6 +1696,8 @@ mod tests {
             proj.contains("[[Tomatoes]]") && proj.contains("[[Beans]]"),
             "{proj}"
         );
+        // A title without a transcript cannot be checked for the Diary.
+        assert!(!proj.contains("Nothing stored"), "{proj}");
         let chat = std::fs::read_to_string(root.join("pages/Tomatoes.md")).unwrap();
         assert!(chat.contains("[[Garden plan]]"), "{chat}");
     }
@@ -2321,7 +2342,7 @@ mod tests {
             assert!(!left.contains("Beans"), "{left}");
             // Lists that cannot be read show no chat at all.
             std::fs::write(u.join("projects.json"), "{broken").unwrap();
-            assert!(shown_chats(&u).is_empty());
+            assert!(shown_chats(&u, "c1").is_empty());
         }
     }
 
