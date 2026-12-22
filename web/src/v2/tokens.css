@@ -863,7 +863,7 @@
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
 :root[data-layout="mobile"][data-device="desktop"] #root { width: min(100%, 430px); border-inline: 1px solid var(--border); overflow: hidden; }
 
-/* S3a AI Providers card: 17rem list + detail beside it on a tablet or computer window where the card is at least 40rem wide (the Settings dialog's column is 41.5rem), stacked otherwise (T3 pattern). */
+/* S3a AI Providers card: 17rem list + detail beside it on a tablet or computer window where the card is at least 37.5rem wide (the Settings panel's column is 38.4rem, with a 14.5rem list), stacked otherwise (T3 pattern). */
 .ai-providers-container {
   container-type: inline-size;
   container-name: ai-providers;
@@ -880,12 +880,12 @@
   }
 }
 @media (min-width: 48rem) {
-  @container ai-providers (min-width: 40rem) {
+  @container ai-providers (min-width: 37.5rem) {
     .ai-providers-grid {
       display: grid;
-      grid-template-columns: 17rem minmax(0, 1fr);
-      /* One scroll region: the grid takes the window's height left under the page heading, so the list and the details scroll on their own and the page does not. */
-      height: min(44rem, calc(100dvh - 17rem));
+      grid-template-columns: 14.5rem minmax(0, 1fr);
+      /* One scroll region: the grid takes the panel's height left under the page heading, so the list and the details scroll on their own and the page does not. */
+      height: min(44rem, calc(var(--settings-h, calc(100dvh - 3rem)) - 14rem));
       min-height: 22rem;
     }
     .ai-providers-list {
@@ -907,6 +907,7 @@
       height: 100%;
     }
   }
+  @container ai-providers (min-width: 42rem) { .ai-providers-grid { grid-template-columns: 17rem minmax(0, 1fr); } }
 }
 /* ===== Prototype port: shell (ui-redesign/2026-12-12/prototype/index.html, AREA: base, shell + sidebar, header toggle, mobile) =====
    Class names and values are the prototype's own. Rail = .side, rail rows = .nav-i / .recent, topbar = .top, tab bar = .tabbar. */
