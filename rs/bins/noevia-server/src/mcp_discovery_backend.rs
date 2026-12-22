@@ -610,7 +610,11 @@ impl Backend for AppBackend {
     }
 
     async fn url_public(&self, url: &str) -> bool {
-        self.guarded.url_allowed(url).await
+        let Some(app) = self.app() else {
+            return false;
+        };
+        let job = crate::egress::BackgroundJob::ToolDiscovery;
+        crate::egress::scope_job(&app, job, self.guarded.url_allowed(url)).await
     }
 
     async fn list_tools(
@@ -632,14 +636,21 @@ impl Backend for AppBackend {
         // millisecond that `first` fails with ECONNREFUSED still triggers the immediate retry
         // (wait_bound returns true immediately once Ready; post-bind failures keep pending_before=false).
         let pending_before = expect_internal && crate::mcp_internal_server::bind_pending();
-        let first = crate::mcp_egress::list_tools(egress, &server.url, headers, &mcp.rpc_id).await;
+        // A listing sends fixed `initialize` / `tools/list` requests and nothing of any account.
+        let list = || {
+            crate::egress::scope_job(
+                &app,
+                crate::egress::BackgroundJob::ToolDiscovery,
+                crate::mcp_egress::list_tools(egress, &server.url, headers, &mcp.rpc_id),
+            )
+        };
+        let first = list().await;
         if first.is_err() && pending_before {
             // #3240/#3284: discovery fired before 127.0.0.1:MCP_INTERNAL_PORT was bound.
             // Wait briefly for the local bind signal and retry once so the very first snapshot has
             // noevia's in-app tools with no 30–90 s gap.
             if crate::mcp_internal_server::wait_bound(std::time::Duration::from_secs(5)).await {
-                return crate::mcp_egress::list_tools(egress, &server.url, headers, &mcp.rpc_id)
-                    .await;
+                return list().await;
             }
         }
         first

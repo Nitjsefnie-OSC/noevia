@@ -163,7 +163,7 @@ async fn object(body: Body) -> Result<Map<String, Value>, Fail> {
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, server_agents::Error> + Send + 'static,
 ) -> Result<T, Fail> {
-    match tokio::task::spawn_blocking(f).await {
+    match crate::egress::spawn_blocking_in_context(f).await {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(server_agents::Error::Conflict)) => Err(Box::new(reply::json(
             StatusCode::CONFLICT,

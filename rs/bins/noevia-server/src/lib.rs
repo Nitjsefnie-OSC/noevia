@@ -1077,10 +1077,13 @@ impl App {
         });
         let agents = agents_runner::Service::from_config(&config);
         let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
-        let hermes_diary_bridge = Arc::new(hermes_diary_bridge::BridgeState::new_with_policy(
-            config.diary_taint_scope,
-            config.diary_taint_min_clear_hours,
-        ));
+        let hermes_diary_bridge = Arc::new(
+            hermes_diary_bridge::BridgeState::new_with_policy(
+                config.diary_taint_scope,
+                config.diary_taint_min_clear_hours,
+            )
+            .with_background_jobs(config.diary_background_jobs),
+        );
         let mut allowed_local_hosts: Vec<String> = Vec::new();
         let def_id = config.default_provider_row.0.as_str();
         if let Some(u) = config.default_provider_row.1.get("baseUrl").as_str() {

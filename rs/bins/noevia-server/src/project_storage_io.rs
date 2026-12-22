@@ -33,6 +33,9 @@ pub struct RemoteStorage {
     program: PathBuf,
     egress_source: std::sync::Arc<crate::egress::TaintSource>,
     user: String,
+    /// Who opened it: every operation is checked for this caller, not for the whole account.
+    cred_scope: crate::egress::CredentialScope,
+    lineage: crate::hermes_diary_bridge::LineageHeader,
     cancelled: AtomicBool,
     _permit: Permit,
 }
@@ -89,10 +92,14 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         eprintln!("noevia-server: project storage write skipped: the storage endpoint is not approved for this account");
         return Opened::Refused(400, protocol::ENDPOINT_REFUSAL);
     }
-    // R5-1: Diary-tainted tenant cannot write/read external connected storage via ChildTransport.
-    if !crate::egress::url_allowed_for_source(
+    // R5-1: a Diary-tainted caller cannot write/read external connected storage via ChildTransport.
+    let (cred_scope, lineage) =
+        crate::egress::caller_scope(&app.egress_source, Some(authn.user.id.as_str()));
+    if !crate::egress::url_allowed_for_source_ctx(
         &app.egress_source,
         Some(authn.user.id.as_str()),
+        &cred_scope,
+        &lineage,
         &connection.base_url,
     ) {
         return Opened::Refused(403, crate::egress::TAINTED_ERR_CODE);
@@ -116,6 +123,8 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         program,
         egress_source: std::sync::Arc::clone(&app.egress_source),
         user: authn.user.id.as_str().to_owned(),
+        cred_scope,
+        lineage,
         cancelled: AtomicBool::new(false),
         _permit: permit,
     }))
@@ -128,16 +137,20 @@ impl RemoteStorage {
     /// Re-checks tenant Diary taint on EVERY operation (R6-5(1): prevents mid-session bypass).
     fn checked_transport(&self) -> Result<ChildTransport<'_>, &'static str> {
         let conn = self.connection();
-        if !crate::egress::url_allowed_for_source(
+        if !crate::egress::url_allowed_for_source_ctx(
             &self.egress_source,
             Some(self.user.as_str()),
+            &self.cred_scope,
+            &self.lineage,
             &conn.base_url,
         ) {
             return Err(crate::egress::TAINTED_ERR_CODE);
         }
-        let allow_external = !self
-            .egress_source
-            .is_tainted_blocking(Some(self.user.as_str()));
+        let allow_external = !self.egress_source.is_context_tainted_blocking(
+            Some(self.user.as_str()),
+            &self.cred_scope,
+            &self.lineage,
+        );
         Ok(
             ChildTransport::new(self.program.clone(), &[CHILD_ARG], &self.cancelled)
                 .with_external_egress(allow_external),

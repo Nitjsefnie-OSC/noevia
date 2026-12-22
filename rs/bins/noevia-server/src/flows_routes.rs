@@ -416,9 +416,11 @@ async fn hook(
     let source = hook_source(peer, &parts.headers, app.config.trust_proxy);
     let id = id.to_owned();
     // SQLite, off the async threads; `start` still finds the runtime from here.
-    tokio::task::spawn_blocking(move || start_from_hook(&svc, &user, &id, &request, &source))
-        .await
-        .unwrap_or_else(|_| unavailable(store::Error::Unavailable))
+    crate::egress::spawn_blocking_in_context(move || {
+        start_from_hook(&svc, &user, &id, &request, &source)
+    })
+    .await
+    .unwrap_or_else(|_| unavailable(store::Error::Unavailable))
 }
 
 /// The address a webhook call came from, as the audit line records it.

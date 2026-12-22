@@ -136,7 +136,7 @@ pub fn with_blocking_egress_context<R>(
     f()
 }
 
-fn current_blocking_egress_context() -> Option<crate::egress::EgressContext> {
+pub(crate) fn current_blocking_egress_context() -> Option<crate::egress::EgressContext> {
     BLOCKING_EGRESS_CTX.with(|cell| cell.borrow().clone())
 }
 

@@ -1160,7 +1160,7 @@ impl Account {
             self.user.clone(),
         );
         let catalogue = catalogue.clone();
-        let done = tokio::task::spawn_blocking(move || {
+        let done = crate::egress::spawn_blocking_in_context(move || {
             let Some(engine) = app.extraction.clone() else {
                 return Err(files::Failure {
                     status: 503,

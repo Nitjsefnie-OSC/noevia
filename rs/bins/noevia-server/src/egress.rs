@@ -104,9 +104,29 @@ pub enum CredentialScope {
     DeviceToken { grant_id: String },
     /// `UI_AUTH_TOKEN` legacy compatibility credential (always fails closed if any taint exists).
     Legacy,
+    /// Server work nobody is signed in for, of a kind a test proves never carries Diary text
+    /// ([`BackgroundJob`]). Not held up by one token's taint; a whole-account lock still stops it.
+    Background { job: BackgroundJob },
     /// Anonymous or unbound background task (always fails closed if any taint exists).
     #[default]
     Unbound,
+}
+
+/// Background work that keeps running while a service token is Diary-tainted, unless
+/// `NOEVIA_DIARY_BACKGROUND_JOBS=block`.
+///
+/// Every entry needs a test that reads a marked Diary through the bridge, runs the job against an
+/// external-classified server and finds no marker in what was sent
+/// (`tests/hermes_diary/background_jobs.rs`; sign-in renewal: the two brokers' own tests). Anything without that proof stays
+/// [`CredentialScope::Unbound`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundJob {
+    /// The provider status poll: `GET <provider>/models`, no body (provider_status.rs).
+    ProviderStatus,
+    /// MCP tool listing: fixed `initialize` / `tools/list` requests (mcp_discovery_backend.rs).
+    ToolDiscovery,
+    /// Renewing a stored sign-in: the request holds only the stored refresh token.
+    SignInRefresh,
 }
 
 impl TaintSource {
@@ -164,7 +184,7 @@ impl TaintSource {
             ),
             _ => self
                 .bridge
-                .is_any_tenant_tainted_blocking(self.data_dir.as_deref()),
+                .is_any_tenant_request_tainted_blocking(self.data_dir.as_deref(), cred),
         }
     }
 
@@ -186,7 +206,7 @@ impl TaintSource {
             Some(uid) if !uid.is_empty() => {
                 self.bridge.is_request_tainted_ram_only(uid, cred, lineage)
             }
-            _ => self.bridge.is_any_tenant_tainted_ram_only(),
+            _ => self.bridge.is_any_tenant_request_tainted_ram_only(cred),
         }
     }
 
@@ -221,7 +241,7 @@ impl TaintSource {
             }
             _ => {
                 self.bridge
-                    .is_any_tenant_tainted_async(self.data_dir.clone())
+                    .is_any_tenant_request_tainted_async(self.data_dir.clone(), cred)
                     .await
             }
         }
@@ -285,27 +305,17 @@ impl EgressContext {
         }
     }
 
+    /// Work for `user_id`. Started inside a request of the same account it keeps that request's
+    /// credential and lineage ([`caller_scope`]), so a tainted token stays blocked and the owner's
+    /// own work is not; anywhere else it is `Unbound`.
     pub fn for_tenant(app: &App, user_id: impl Into<String>) -> Self {
-        let uid = user_id.into();
-        let opt = (!uid.trim().is_empty()).then_some(uid);
-        Self {
-            tenant_id: Arc::new(RwLock::new(opt)),
-            credential_scope: Arc::new(RwLock::new(CredentialScope::Unbound)),
-            lineage: Arc::new(RwLock::new(LineageHeader::Absent)),
-            source: Arc::clone(&app.egress_source),
-            refused_external: Arc::new(AtomicBool::new(false)),
-        }
+        Self::for_source(Arc::clone(&app.egress_source), Some(user_id.into()))
     }
 
+    /// [`EgressContext::for_tenant`] for code that holds only the [`TaintSource`].
     pub fn for_source(source: Arc<TaintSource>, user_id: Option<String>) -> Self {
-        let opt = user_id.filter(|s| !s.trim().is_empty());
-        Self {
-            tenant_id: Arc::new(RwLock::new(opt)),
-            credential_scope: Arc::new(RwLock::new(CredentialScope::Unbound)),
-            lineage: Arc::new(RwLock::new(LineageHeader::Absent)),
-            source,
-            refused_external: Arc::new(AtomicBool::new(false)),
-        }
+        let (scope, lineage) = caller_scope(&source, user_id.as_deref());
+        Self::for_source_with_scope(source, user_id, scope, lineage)
     }
 
     pub fn for_source_with_scope(
@@ -411,6 +421,30 @@ tokio::task_local! {
     static EGRESS_CTX: EgressContext;
 }
 
+/// The context of the running task, or the one handed to this blocking-pool thread
+/// ([`spawn_blocking_in_context`]).
+fn ambient_context() -> Option<EgressContext> {
+    current_context().or_else(crate::extraction::current_blocking_egress_context)
+}
+
+/// The verified credential and lineage of the request this code runs in, when that request belongs
+/// to `tenant_id` on the same server state. Anything else (no request, another account, no
+/// account) is `Unbound`: a credential never speaks for an account it was not verified for.
+pub fn caller_scope(
+    source: &TaintSource,
+    tenant_id: Option<&str>,
+) -> (CredentialScope, LineageHeader) {
+    match (ambient_context(), tenant_id) {
+        (Some(ctx), Some(uid))
+            if Arc::ptr_eq(&ctx.source.bridge, &source.bridge)
+                && ctx.tenant().as_deref() == Some(uid) =>
+        {
+            (ctx.credential_scope(), ctx.lineage())
+        }
+        _ => (CredentialScope::Unbound, LineageHeader::Absent),
+    }
+}
+
 /// Runs `fut` inside an explicit [`EgressContext`].
 pub async fn scope_context<F: Future>(ctx: EgressContext, fut: F) -> F::Output {
     EGRESS_CTX.scope(ctx, fut).await
@@ -491,6 +525,43 @@ where
 {
     let ctx = EgressContext::for_tenant(app, user_id);
     tokio::spawn(EGRESS_CTX.scope(ctx, fut))
+}
+
+/// Runs `f` on the blocking pool with the caller's [`EgressContext`] still reachable: a task-local
+/// does not cross `spawn_blocking`, so work started from there would otherwise lose its caller.
+pub fn spawn_blocking_in_context<F, R>(f: F) -> tokio::task::JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let ctx = ambient_context().map(|ctx| ctx.detached_clone());
+    tokio::task::spawn_blocking(move || crate::extraction::with_blocking_egress_context(ctx, f))
+}
+
+/// Like [`spawn_for_tenant`] for one of the proven [`BackgroundJob`]s: a verified caller is kept
+/// (so a tainted token cannot use the job as a way out), and without one the job runs as itself.
+pub fn spawn_tenant_job<F>(
+    app: &App,
+    user_id: impl Into<String>,
+    job: BackgroundJob,
+    fut: F,
+) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let ctx = EgressContext::for_tenant(app, user_id);
+    if ctx.credential_scope() == CredentialScope::Unbound {
+        ctx.set_credential_scope(CredentialScope::Background { job });
+    }
+    tokio::spawn(EGRESS_CTX.scope(ctx, fut))
+}
+
+/// Runs `fut` as one of the proven [`BackgroundJob`]s, with no account and no caller.
+pub async fn scope_job<F: Future>(app: &App, job: BackgroundJob, fut: F) -> F::Output {
+    let ctx = EgressContext::for_app(app);
+    ctx.set_credential_scope(CredentialScope::Background { job });
+    EGRESS_CTX.scope(ctx, fut).await
 }
 
 /// Spawns a Tokio background task bound to `app` (no tenant -> fail-closed if any tenant is tainted).

@@ -48,6 +48,8 @@ pub const HERMES_DIARY_ALLOW_LOOPBACK: &str = "NOEVIA_HERMES_DIARY_ALLOW_LOOPBAC
 pub const DIARY_PERSISTENT_GRANT: &str = "NOEVIA_DIARY_PERSISTENT_GRANT";
 /// Per-token Diary taint scope flag (default `account`; exact `token` opts in).
 pub const DIARY_TAINT_SCOPE: &str = "NOEVIA_DIARY_TAINT_SCOPE";
+/// Jobs without a caller while a token is tainted (default `proven`; `block` refuses them all).
+pub const DIARY_BACKGROUND_JOBS: &str = "NOEVIA_DIARY_BACKGROUND_JOBS";
 /// Optional Diary taint minimum clear cooldown in hours (`24..=168`, default `24`).
 pub const DIARY_TAINT_MIN_CLEAR_HOURS: &str = "NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS";
 /// The CLI runner's Unix socket (cli_provider_routes.rs); unset: the routes answer 503.
@@ -217,6 +219,8 @@ pub struct Config {
     pub diary_taint_scope: crate::hermes_diary_bridge::TaintScopeMode,
     /// `NOEVIA_DIARY_TAINT_MIN_CLEAR_HOURS` (default `24`, range `24..=168`).
     pub diary_taint_min_clear_hours: u64,
+    /// `NOEVIA_DIARY_BACKGROUND_JOBS` (default `proven`, or `block`); per-token mode only.
+    pub diary_background_jobs: crate::hermes_diary_bridge::BackgroundJobsPolicy,
     /// Key-scrubbed default deployment provider row `(id, row)` from `INFERENCE_BASE_URL` /
     /// `DEFAULT_PROVIDER_ID`, carrying computed `external` for dispatch-time egress classification.
     pub default_provider_row: (String, js_json::JValue),
@@ -1296,6 +1300,9 @@ impl Config {
         let diary_taint_min_clear_hours = crate::hermes_diary_bridge::parse_min_clear_hours(
             get(DIARY_TAINT_MIN_CLEAR_HOURS).as_deref(),
         )?;
+        let diary_background_jobs = crate::hermes_diary_bridge::parse_background_jobs(
+            get(DIARY_BACKGROUND_JOBS).as_deref(),
+        )?;
         let default_dep = crate::provider_deployment::deployment_from(&get);
         let default_provider_row = (default_dep.id.clone(), default_dep.row_for_classification());
         let cli_runner = crate::cli_provider_routes::RunnerPaths::from_env(
@@ -1447,6 +1454,7 @@ impl Config {
             diary_persistent_grant,
             diary_taint_scope,
             diary_taint_min_clear_hours,
+            diary_background_jobs,
             default_provider_row,
             cli_runner,
             workspace_n8n,

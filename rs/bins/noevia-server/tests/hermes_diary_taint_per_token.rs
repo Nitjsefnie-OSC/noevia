@@ -328,6 +328,13 @@ async fn mock_months() -> Json<Value> {
     Json(json!({ "months": ["2026-12"] }))
 }
 
+/// Stands in for private Diary text: nothing the server sends out may ever contain it.
+const DIARY_MARKER: &str = "synthetic-diary-marker-7f3a91";
+
+async fn mock_day() -> Json<Value> {
+    Json(json!({ "day": "2026-12-20", "today_log": format!("## 2026-12-20\n{DIARY_MARKER}") }))
+}
+
 async fn mock_inference_models() -> Json<Value> {
     Json(json!({ "data": [{ "id": "local-qwen" }] }))
 }
@@ -375,7 +382,7 @@ async fn boot_with_grants(
     min_clear_hours: Option<&str>,
     persistent: bool,
 ) -> Booted {
-    boot_inner(dir, scope_mode, min_clear_hours, persistent, None).await
+    boot_inner(dir, scope_mode, min_clear_hours, persistent, None, &[]).await
 }
 
 async fn boot_inner(
@@ -384,6 +391,7 @@ async fn boot_inner(
     min_clear_hours: Option<&str>,
     persistent: bool,
     gate: Option<Arc<DiaryGate>>,
+    extra_env: &[(&str, String)],
 ) -> Booted {
     let mock_diary_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock_diary_addr = mock_diary_l.local_addr().unwrap();
@@ -399,7 +407,13 @@ async fn boot_inner(
         }),
     };
     tokio::spawn(async move {
-        let _ = axum::serve(mock_diary_l, Router::new().route("/api/months", months)).await;
+        let _ = axum::serve(
+            mock_diary_l,
+            Router::new()
+                .route("/api/months", months)
+                .route("/api/day", get(mock_day)),
+        )
+        .await;
     });
 
     let mock_inf_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -485,6 +499,9 @@ async fn boot_inner(
 
     if persistent {
         env.insert("NOEVIA_DIARY_PERSISTENT_GRANT".into(), "1".into());
+    }
+    for (k, v) in extra_env {
+        env.insert((*k).to_owned(), v.clone());
     }
     let cfg = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = App::new(cfg);
@@ -1946,8 +1963,17 @@ async fn persistent_revoke_during_a_read_returns_no_content() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
     let gate = Arc::new(DiaryGate::default());
-    let b =
-        Arc::new(boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await);
+    let b = Arc::new(
+        boot_inner(
+            d.path(),
+            Some("token"),
+            None,
+            true,
+            Some(Arc::clone(&gate)),
+            &[],
+        )
+        .await,
+    );
     let grant = unlock_persistent(&b).await;
     let act_b = Arc::clone(&b);
     let gid = grant["grantId"].clone();
@@ -1970,8 +1996,17 @@ async fn persistent_service_token_delete_during_a_read_returns_no_content() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
     let gate = Arc::new(DiaryGate::default());
-    let b =
-        Arc::new(boot_inner(d.path(), Some("token"), None, true, Some(Arc::clone(&gate))).await);
+    let b = Arc::new(
+        boot_inner(
+            d.path(),
+            Some("token"),
+            None,
+            true,
+            Some(Arc::clone(&gate)),
+            &[],
+        )
+        .await,
+    );
     let grant = unlock_persistent(&b).await;
     let act_b = Arc::clone(&b);
     let r = read_around(Arc::clone(&b), &gate, &grant, || async move {
@@ -2311,3 +2346,10 @@ async fn a_clock_stepping_back_never_shortens_the_account_wide_lock() {
     assert_eq!(stored["accountTaint"]["minClearAtMs"], floor);
     assert_eq!(stored["accountTaint"]["lastReadAtMs"], last);
 }
+
+#[path = "hermes_diary/background_jobs.rs"]
+mod background_jobs;
+#[path = "hermes_diary/novie_switch.rs"]
+mod novie_switch;
+#[path = "hermes_diary/review_fixes.rs"]
+mod review_fixes;
