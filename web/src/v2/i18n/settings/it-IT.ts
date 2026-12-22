@@ -45,6 +45,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automatico segue la dimensione di questa finestra. Il layout telefono mostra in anteprima lo schermo compatto su questo computer.",
   "settings.theme.hint": "Tienine premuto uno per vederlo.",
   "settings.theme.compare": "Confronta",
+  "settings.theme.show": "Mostra {name}",
   "settings.theme.showing": "Mostra {name}",
   "settings.theme.showingBefore": "Mostra il precedente",
   "settings.preset.burgundy": "Noevia Bordeaux",

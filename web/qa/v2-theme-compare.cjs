@@ -35,7 +35,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
       const down = (type) => tile('pine').dispatchEvent(type, { bubbles: true, button: 0, clientX: 20, clientY: 20, pointerType: phone ? 'touch' : 'mouse' });
       await down('pointerdown'); await p.waitForTimeout(420);
       check((await preset()) === 'pine', `${at}: holding shows the theme`);
-      { const look = (id) => tile(id).evaluate((el) => getComputedStyle(el).backgroundColor); await p.waitForTimeout(250); check((await look('pine')) !== (await look('slate')), `${at}: the held theme is marked`); } await shot(p, `hold-${at}`);
+      { const look = (id) => tile(id).evaluate((el) => getComputedStyle(el).backgroundColor); await p.waitForTimeout(250); check((await look('pine')) !== (await look('slate')), `${at}: the held theme is marked`); const ring = (id) => tile(id).evaluate((el) => getComputedStyle(el).boxShadow !== 'none'); check(await ring('pine') && !(await ring('burgundy')), `${at}: the outline is on the theme you see`); } await shot(p, `hold-${at}`);
       await down('pointerup'); await p.waitForTimeout(80);
       check((await preset()) === start, `${at}: letting go puts it back`); check((await p.locator('.swatch[data-held]').count()) === 0, `${at}: and nothing stays marked`);
       const press = (l) => (phone ? l.tap() : l.click());
@@ -44,7 +44,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
       check((await preset()) === 'cobalt', `${at}: a tap picks`);
       await p.locator('[data-theme-compare]').evaluate((el) => el.scrollIntoView({ block: 'center' })); await shot(p, `picked-${at}`);
       await press(p.locator('[data-theme-compare]').getByRole('button', { name: 'Compare' }));
-      check((await preset()) === start, `${at}: Compare shows the one before`); check((await p.locator('[data-theme-compare] [role="status"]').innerText()) === 'Showing Noevia Burgundy', `${at}: and names it`); await shot(p, `compare-${at}`);
+      check((await preset()) === start, `${at}: Compare shows the one before`); check((await p.locator('[data-theme-line]').innerText()) === 'Showing Noevia Burgundy' && await p.locator('[data-theme-compare]').getByRole('button', { name: 'Show Midnight Cobalt' }).count() === 1, `${at}: and names it, and the button offers the way back`); await shot(p, `compare-${at}`);
       const m = await p.evaluate(() => ({ side: document.documentElement.scrollWidth - document.documentElement.clientWidth, small: [...document.querySelectorAll('[data-theme-compare] button, .swatch')].map((b) => Math.round(b.getBoundingClientRect().height)).filter((x) => x < 44) }));
       check(m.side <= 0 && (!phone || m.small.length === 0), `${at}: fits (${JSON.stringify(m)})`);
       await press(p.locator('[data-theme-compare]').getByRole('button', { name: 'Undo' }));

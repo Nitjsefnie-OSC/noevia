@@ -45,6 +45,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automatique suit la taille de cette fenêtre. La disposition mobile affiche un aperçu de l’écran compact sur cet ordinateur.",
   "settings.theme.hint": "Maintiens un thème pour le voir.",
   "settings.theme.compare": "Comparer",
+  "settings.theme.show": "Afficher {name}",
   "settings.theme.showing": "Affiche {name}",
   "settings.theme.showingBefore": "Affiche le précédent",
   "settings.preset.burgundy": "Noevia Bordeaux",
