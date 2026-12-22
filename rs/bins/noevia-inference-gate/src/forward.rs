@@ -126,6 +126,22 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
     match class {
         Class::Invalid(refusal) => refuse(&gate, refusal),
         Class::Passthrough => {
+            if path == "/props" {
+                if let Some(alias) = gate.cfg.active_model_alias.as_deref() {
+                    let named = format!("model={alias}");
+                    if query
+                        .as_deref()
+                        .is_some_and(|q| q.split('&').any(|p| p == named))
+                        && is_active_alias(&gate, alias).await
+                    {
+                        let active = match active_chat_model(&gate) {
+                            Ok(active) => active,
+                            Err(response) => return *response,
+                        };
+                        parts.uri = with_model_param(&parts.uri, &named, &active);
+                    }
+                }
+            }
             let outgoing = if gate.cfg.lane_slot_affinity {
                 match sanitize_outgoing_json(outgoing) {
                     Ok(o) => o,
@@ -158,6 +174,31 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             ..
         } => {
             let mut outgoing = outgoing;
+            // The active-model alias never loads a model: with none loaded it is a refusal.
+            // - A person's request queues like one that names the model, and gets its model when it
+            //   is admitted (`following`: whether it may wake a sleeping one, a chat only).
+            // - Any other request is resolved here, before leases, lanes and admission, so all of
+            //   them see the real model. It is refused, not queued, while the engine is busy.
+            let mut following: Option<bool> = None;
+            let mut alias_rerouted: Option<(String, String)> = None;
+            let is_alias = matches!(path.as_str(), "/v1/chat/completions" | "/tokenize")
+                && is_active_alias(&gate, &model).await;
+            if is_alias && is_owner_without_lease(&gate, &parts.headers) {
+                following = Some(autoload && path == "/v1/chat/completions");
+            } else if is_alias {
+                let active = match active_chat_model(&gate) {
+                    Ok(active) => active,
+                    Err(response) => return *response,
+                };
+                let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
+                    return refuse(&gate, Refusal::InvalidJson);
+                };
+                outgoing = rewritten;
+                alias_rerouted = Some((model.clone(), active.clone()));
+                model = active;
+                autoload = false;
+                parts.uri = with_autoload_false(&parts.uri);
+            }
             let lease = match lease_from_headers(&gate, &parts.headers) {
                 Ok(lease) => lease,
                 Err(refusal) => return refuse(&gate, refusal),
@@ -206,8 +247,8 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 && by_hold.is_none()
                 && autoload
                 && crate::queue::is_automated_no_load_caller(lane, explicit_class, lease_class);
-            let mut rerouted: Option<(String, String)> = None;
-            let mut forced_no_autoload = false;
+            let mut forced_no_autoload = alias_rerouted.is_some();
+            let mut rerouted: Option<(String, String)> = alias_rerouted;
             if automated_no_load {
                 // Ensure the router listing has been observed before inspecting exemptions / active holder.
                 let _ = gate.known(&model).await;
@@ -313,10 +354,24 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 meta.clone(),
                 &client,
                 client_source,
+                following,
             )
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if following.is_some() {
+                        let active = guard.model().unwrap_or_default().to_owned();
+                        let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
+                            guard.mark_upstream_ended();
+                            return refuse(&gate, Refusal::InvalidJson);
+                        };
+                        outgoing = rewritten;
+                        // Never a load, also when the model stopped since. One that is asleep still
+                        // wakes: the router counts it as running and passes the request on.
+                        parts.uri = with_autoload_false(&parts.uri);
+                        rerouted = Some((model.clone(), active.clone()));
+                        model = active;
+                    }
                     if let Some(wg) = eof_guard.take() {
                         guard.attach_eof_watch(wg);
                     }
@@ -381,6 +436,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         permit,
                     )
                     .await
+                }
+                Err(Refusal::AutomatedLoadDenied) if following.is_some() => {
+                    no_chat_model(&gate, false)
                 }
                 Err(refusal) => refuse(&gate, refusal),
             }
@@ -1820,6 +1878,88 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
     );
     let encoded = serde_json::to_vec(&val).map_err(|_| ())?;
     Ok(Outgoing::Buffered(Bytes::from(encoded)))
+}
+
+/// Whether `model` is the configured active-model alias. A model the router really lists under
+/// that name is never hidden: the name then means that model.
+async fn is_active_alias(gate: &Arc<Gate>, model: &str) -> bool {
+    if gate.cfg.active_model_alias.as_deref() != Some(model) {
+        return false;
+    }
+    // The alias itself is never listed, so this also reads a fresh listing.
+    gate.read_listing_for(model).await;
+    let listed = gate.lock().sched.lists(model);
+    if listed {
+        gate.emit_log("gate.active_alias_is_a_model", &[("model", model.into())]);
+    }
+    !listed
+}
+
+/// A person's own request (the `user` lane, proven) that brings no lease of its own.
+fn is_owner_without_lease(gate: &Arc<Gate>, headers: &axum::http::HeaderMap) -> bool {
+    let lane = crate::queue::lane_of_request(gate, headers);
+    crate::queue::meta_for(gate, headers, lane).class == inference_admission::Priority::User
+        && !headers.contains_key("x-noevia-lease")
+}
+
+/// The strictly loaded chat model that stands for the active-model alias, or the refusal to
+/// send: `engine_busy` while a load is in progress, else `automated_load_denied`.
+fn active_chat_model(gate: &Arc<Gate>) -> Result<String, Box<Response>> {
+    let (loaded, transitioning) = gate.with(|inner, _| {
+        (
+            inner.sched.loaded_chat_model().map(str::to_owned),
+            inner.sched.is_transitioning(),
+        )
+    });
+    loaded.ok_or_else(|| Box::new(no_chat_model(gate, transitioning)))
+}
+
+fn no_chat_model(gate: &Arc<Gate>, transitioning: bool) -> Response {
+    let refusal = if transitioning {
+        Refusal::EngineBusy
+    } else {
+        Refusal::AutomatedLoadDenied
+    };
+    gate.emit_log(
+        "gate.active_alias_unavailable",
+        &[("code", refusal.code().into())],
+    );
+    gate.count_refusal(refusal);
+    respond::refusal_with(
+        refusal,
+        "No model is loaded. Choose a model by name to load one.",
+        transitioning,
+        None,
+    )
+}
+
+/// `uri` with the query pair `named` replaced by `model=<active>`, percent-encoded.
+fn with_model_param(uri: &axum::http::Uri, named: &str, active: &str) -> axum::http::Uri {
+    let encoded: String = active
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let pairs: Vec<String> = uri
+        .query()
+        .unwrap_or("")
+        .split('&')
+        .map(|p| {
+            if p == named {
+                format!("model={encoded}")
+            } else {
+                p.to_owned()
+            }
+        })
+        .collect();
+    format!("{}?{}", uri.path(), pairs.join("&"))
+        .parse()
+        .unwrap_or_else(|_| uri.clone())
 }
 
 /// H5: Append `autoload=false` to an upstream URI, replacing any existing `autoload=` query

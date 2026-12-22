@@ -45,6 +45,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automatisch richtet sich nach der Größe dieses Fensters. Das Smartphone-Layout zeigt die kompakte Ansicht als Vorschau auf diesem Computer.",
   "settings.theme.hint": "Gedrückt halten zum Ansehen.",
   "settings.theme.compare": "Vergleichen",
+  "settings.theme.show": "{name} zeigen",
   "settings.theme.showing": "{name} wird gezeigt",
   "settings.theme.showingBefore": "Zeigt das vorherige Design",
   "settings.preset.burgundy": "Noevia Bordeaux",

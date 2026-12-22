@@ -323,6 +323,9 @@ impl<H: Host, R: Rows> Host for ProviderHost<'_, H, R> {
     ) -> impl Future<Output = bool> + Send {
         self.inner.title_auto_named(list, chat, first_message)
     }
+    async fn chat_used_diary(&self, chat: &str) -> bool {
+        self.inner.chat_used_diary(chat).await
+    }
     fn title_save(&self, list: Option<&str>, chat: &str, title: &str, first_message: &str) {
         self.inner.title_save(list, chat, title, first_message);
     }

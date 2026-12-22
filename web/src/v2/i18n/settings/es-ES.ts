@@ -45,6 +45,7 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automático sigue el tamaño de esta ventana. El diseño de móvil muestra una vista previa de la pantalla compacta en este ordenador.",
   "settings.theme.hint": "Mantén pulsado uno para verlo.",
   "settings.theme.compare": "Comparar",
+  "settings.theme.show": "Mostrar {name}",
   "settings.theme.showing": "Mostrando {name}",
   "settings.theme.showingBefore": "Mostrando el anterior",
   "settings.preset.burgundy": "Noevia Borgoña",

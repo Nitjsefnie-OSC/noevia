@@ -345,15 +345,19 @@ pub fn from_env_os_with_writer(
         }
     };
     let count = |key: &str, default: u64, max: u64| seconds(key, default, max);
-    let exempt = read("GATE_EXEMPT_MODELS")
-        .map(|v| {
-            v.split(',')
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let models = |key: &str| -> std::collections::BTreeSet<String> {
+        read(key)
+            .map(|v| {
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let exempt = models("GATE_EXEMPT_MODELS");
+    let not_chat = models("INFERENCE_GATE_NON_CHAT_MODELS");
     let grace = match read("GATE_RESIDENCY_GRACE_SECONDS") {
         None => 20,
         Some(v) => v
@@ -383,6 +387,7 @@ pub fn from_env_os_with_writer(
     }
     let admission = Config {
         exempt,
+        not_chat: not_chat.clone(),
         max_waiters: usize::try_from(count("GATE_MAX_WAITERS", 64, 10_000)?).unwrap_or(64),
         max_leases: usize::try_from(count("GATE_MAX_LEASES", 64, 10_000)?).unwrap_or(64),
         max_wait_ms: seconds("GATE_MAX_WAIT_SECONDS", 600, 3600)? * 1000,
@@ -500,6 +505,28 @@ pub fn from_env_os_with_writer(
     // Explicit opt-in default (false) so existing deployments without lane tokens wired on every
     // user-facing caller are not broken on upgrade.
     let automated_no_load = parse_bool_env("INFERENCE_GATE_AUTOMATED_NO_LOAD", false)?;
+    let active_model_alias = match read("INFERENCE_GATE_ACTIVE_MODEL_ALIAS") {
+        None => None,
+        Some(v) if v.trim().is_empty() => None,
+        Some(v) if inference_admission::config::valid_model_id(v.trim()) => {
+            let alias = v.trim().to_owned();
+            // An embedding model in the listing often looks just like a chat model, so the alias
+            // needs to be told which ones to leave out.
+            if not_chat.is_empty() {
+                return Err(
+                    "INFERENCE_GATE_ACTIVE_MODEL_ALIAS needs INFERENCE_GATE_NON_CHAT_MODELS (the embedding and reranking models)"
+                        .into(),
+                );
+            }
+            if not_chat.contains(&alias) || admission.exempt.contains(&alias) {
+                return Err(
+                    "INFERENCE_GATE_ACTIVE_MODEL_ALIAS must not be the name of a real model".into(),
+                );
+            }
+            Some(alias)
+        }
+        Some(_) => return Err("INFERENCE_GATE_ACTIVE_MODEL_ALIAS must be a model name".into()),
+    };
     let low_reasoning_budget_tokens = match read("GATE_LOW_REASONING_BUDGET_TOKENS") {
         None => None,
         Some(v) => match v.parse::<u32>() {
@@ -614,6 +641,7 @@ pub fn from_env_os_with_writer(
         hermes_agent_token,
         require_token,
         automated_no_load,
+        active_model_alias,
         low_reasoning_budget_tokens,
         low_reasoning_budget_models,
         hermes_preserve_reasoning,
@@ -940,6 +968,42 @@ mod tests {
             let err = from_env(env(&[base, bad])).unwrap_err();
             assert!(err.contains(bad.0), "{err}");
             assert!(!err.contains(bad.1), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_active_model_alias_needs_the_non_chat_models_and_must_not_be_one() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let alias = ("INFERENCE_GATE_ACTIVE_MODEL_ALIAS", " noevia-active ");
+        let not_chat = ("INFERENCE_GATE_NON_CHAT_MODELS", " embed-a, embed-b ,");
+        let ok = from_env(env(&[base, alias, not_chat])).unwrap();
+        assert_eq!(ok.active_model_alias.as_deref(), Some("noevia-active"));
+        assert_eq!(
+            ok.admission.not_chat.iter().collect::<Vec<_>>(),
+            ["embed-a", "embed-b"]
+        );
+        assert!(ok.admission.exempt.is_empty(), "the list exempts nothing");
+        assert_eq!(from_env(env(&[base])).unwrap().active_model_alias, None);
+
+        let missing = from_env(env(&[base, alias])).unwrap_err();
+        assert!(
+            missing.contains("INFERENCE_GATE_NON_CHAT_MODELS"),
+            "{missing}"
+        );
+        for taken in [
+            vec![
+                base,
+                ("INFERENCE_GATE_ACTIVE_MODEL_ALIAS", "embed-a"),
+                not_chat,
+            ],
+            vec![
+                base,
+                alias,
+                not_chat,
+                ("GATE_EXEMPT_MODELS", "noevia-active"),
+            ],
+        ] {
+            assert!(from_env(env(&taken)).is_err());
         }
     }
 

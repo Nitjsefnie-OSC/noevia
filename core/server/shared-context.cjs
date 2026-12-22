@@ -34,6 +34,14 @@ const cap = (text, max = MAX_BLOCK) => text.length > max ? text.slice(0, max - 1
 // Bound the body, not the frame, so the closing marker always survives the cap.
 const framed = (kind, label, body) => frameUntrusted(kind, label, cap(body, MAX_BLOCK - frameUntrusted(kind, label, '').length));
 
+/** The chats a Code task may be told about: it can run on a cloud model, so one that ever used the Diary gives neither its
+ *  title nor its last line, nor does one with no stored transcript, which cannot be checked. `dir` is the account's workspace directory. */
+function shareableChats(dir, chats = []) {
+  const { everUsedDiary } = require('./diary-scope.cjs'), { safeChatId } = require('./chat-lists.cjs');
+  const stored = (id) => require('node:fs').existsSync(require('node:path').join(dir, `history-${safeChatId(id)}.json`));
+  return chats.filter((c) => c?.id && stored(c.id) && !everUsedDiary(dir, c.id));
+}
+
 /** What a Code task is told about its project; '' when sharing into Code is off. */
 function forCode(project, chats = []) {
   if (!read(project).code) return '';
@@ -62,4 +70,4 @@ function forChat(project, tasks = []) {
   return framed('recent Code tasks', 'diffs not visible', recent.map(line).join('\n'));
 }
 
-module.exports = { RECEIVERS, read, sanitize, forCode, forChat };
+module.exports = { RECEIVERS, read, sanitize, shareableChats, forCode, forChat };

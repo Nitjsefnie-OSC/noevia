@@ -227,3 +227,40 @@ Note: `verify-egress.sh` checks `web-tools-searxng` isolation by Compose label (
    fi
    ```
 4. Disable/remove the systemd persistence unit if installed. No changes to `compose.yaml`, `compose.local-search.yaml`, Diary profiles, or existing data are required.
+
+
+## Optional offline Crawl4AI renderer
+
+The base Compose files keep the PR1 HTTP reader. The additional
+`compose.web-tools-render.yaml` overlay mounts a separate renderer token and
+Unix socket. Enable the `web-tools-render` profile and set
+`WEB_TOOLS_RENDER_ENABLED=1` together. Follow the existing pre-enable
+dependency audit and egress checks before starting the enabled MCP service.
+
+1. Provision an independent random renderer bearer token. Set
+   `WEB_TOOLS_RENDER_TOKEN_FILE_PATH` to the secret file with mode `0440`
+   and make it readable by UID or GID 65532. The file accepts 32–512 printable
+   ASCII bytes and an optional trailing newline.
+2. Add `-f compose.web-tools-render.yaml` to the existing Compose invocation.
+   Start `web-tools-crawl4ai` with `--profile web-tools-render` first so its
+   image initializes the socket volume. The renderer is limited to two
+   active jobs, 4 GiB of memory and 1 GiB of shared memory.
+3. Set `WEB_TOOLS_RENDER_ENABLED=1` and recreate `web-tools-mcp` using the
+   two web-tools profiles. Run `deploy/web-tools/verify-egress.sh` to verify
+   the shared firewall for the MCP HTTP fetcher and the renderer's separate
+   `network_mode: none` namespace. Check that a synthetic HTML shell with
+   inline JavaScript returns rendered text in the usual untrusted envelope.
+
+The MCP fetcher applies its existing DNS pinning, per-hop redirect, robots,
+MIME and size checks before sending eligible HTML through the authenticated
+Unix socket. Crawl4AI takes only the already-fetched HTML. Chromium can run
+inline page JavaScript, while the container's network namespace blocks
+all network subresources and redirects, including private IPv4,
+link-local metadata and IPv4-mapped IPv6. External scripts and API calls
+are therefore unavailable. Pages requiring them fall back to the HTTP
+reader. The upstream general-purpose HTTP API and its hooks, stealth
+options, external model calls, and other crawl modes are unavailable.
+
+To roll back, set `WEB_TOOLS_RENDER_ENABLED=0`, recreate the MCP service,
+then stop `web-tools-crawl4ai`. To remove the token and socket mounts from
+MCP, recreate it again using only the base Compose files.

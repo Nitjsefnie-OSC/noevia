@@ -45,6 +45,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automatisch volgt de grootte van dit venster. De telefoonindeling toont een voorbeeld van het compacte scherm op deze computer.",
   "settings.theme.hint": "Houd er een ingedrukt om het te zien.",
   "settings.theme.compare": "Vergelijken",
+  "settings.theme.show": "{name} tonen",
   "settings.theme.showing": "Toont {name}",
   "settings.theme.showingBefore": "Toont het vorige thema",
   "settings.preset.burgundy": "Noevia Bordeaux",

@@ -312,6 +312,19 @@ model-manager restart never touches it. Its contract is in the pinned Rust
 - Every `GATE_*` limit is optional (`.env.example` lists them with their defaults). An invalid
   value stops the gate before it listens, and the error names the variable, never its value.
 
+**Active-model alias.** `INFERENCE_GATE_ACTIVE_MODEL_ALIAS` (off when unset) is a model name that
+always means the chat model that is loaded now, so a client's default never has to name one.
+
+- It never loads or swaps a model. With none loaded the answer is `409 automated_load_denied`.
+- A chat on the `user` lane waits for a slot like one that names the model. If the model is
+  switched meanwhile, it runs on the new one. It may wake a model that is asleep.
+- Any other caller is refused while the engine is busy or the model is asleep.
+- `INFERENCE_GATE_NON_CHAT_MODELS` is required with it: the embedding and reranking models it must
+  never mean. The router's listing often does not tell them apart. The list changes nothing else;
+  in particular it is not `GATE_EXEMPT_MODELS`.
+- The name must not be a real model's. If the router lists a model with that name, the name means
+  that model and the gate logs `gate.active_alias_is_a_model`.
+
 **Client auth headers.**
 
 Interactive clients talking directly to the inference gate must identify their lane using the

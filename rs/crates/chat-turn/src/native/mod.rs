@@ -2478,6 +2478,14 @@ impl<H: Host> Turn<'_, H> {
         {
             return;
         }
+        // Diary: named by the person's own words. The engine is not asked, so the reply is not shown to it either.
+        if host.chat_used_diary(&t.chat_id).await {
+            let name = title::derived_title(t.first_message.trim());
+            if t.first_reply && !name.is_empty() {
+                self.named(t, &name);
+            }
+            return;
+        }
         if !self.process.titles.lock().is_ok_and(|a| a.allowed(&key)) {
             return;
         }
@@ -2519,15 +2527,17 @@ impl<H: Host> Turn<'_, H> {
             return;
         }
         if let Some(name) = title::title_from_reply_text(&text) {
-            host.emit(&event(
-                "title",
-                vec![
-                    ("chatId", js::s(t.chat_id.clone())),
-                    ("title", js::s(name.clone())),
-                ],
-            ));
-            host.title_save(t.list_id.as_deref(), &t.chat_id, &name, &t.first_message);
+            self.named(t, &name);
         }
+    }
+
+    fn named(&self, t: &crate::prepared::Title, name: &str) {
+        self.host.emit(&event(
+            "title",
+            vec![("chatId", js::s(t.chat_id.clone())), ("title", js::s(name))],
+        ));
+        self.host
+            .title_save(t.list_id.as_deref(), &t.chat_id, name, &t.first_message);
     }
 }
 

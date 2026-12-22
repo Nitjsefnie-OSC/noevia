@@ -41,8 +41,15 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
   };
   const changed = before !== null && (before.preset !== appearance.preset || before.custom !== null) && appearance.custom === null;
 
+  const nameOf = (preset: Appearance['preset']) => t(`settings.preset.${preset}` as V2Key);
+  // The outline is on the theme you see, the check on the one that is saved.
+  const looking: Look | null = held ? { preset: held, custom: null } : comparing ? before : null;
+  const seen = looking ?? appearance;
+  const line = !looking ? t('settings.theme.hint') : looking.custom ? t('settings.theme.showingBefore') : t('settings.theme.showing', { name: nameOf(looking.preset) });
+
   return (
     <div className="flex flex-col gap-3">
+      <p role="status" data-theme-line="" className="-mt-2 help">{line}</p>
       <div className="preset-grid">
         {PRESETS.map((p) => (
           <button
@@ -50,6 +57,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
             type="button"
             aria-pressed={appearance.custom === null && appearance.preset === p.id}
             data-held={held === p.id || undefined}
+            data-shown={(seen.custom === null && seen.preset === p.id) || undefined}
             className="swatch hold-to-see"
             onClick={() => pick(p.id)}
             onContextMenu={(e) => { if (hold.current) e.preventDefault(); }}
@@ -60,7 +68,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
                 if (!hold.current) return;
                 hold.current.showing = true;
                 swallowClick.current = true;
-                setHeld(p.id); // the chosen one keeps its ring; the one on screen gets the fill
+                setHeld(p.id);
                 peek({ preset: p.id, custom: null });
                 // The click that ends a hold comes right after the release, or not at all when it was let go elsewhere.
                 const released = () => {
@@ -81,20 +89,19 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
           >
             {/* The dot resolves the preset's own brand token: tokens.css [data-theme][data-preset] blocks match any element. */}
             <i data-theme={mode} data-preset={p.id} aria-hidden />
-            <span className="truncate">{t(`settings.preset.${p.id}` as V2Key)}</span>
+            <span className="truncate">{nameOf(p.id)}</span>
           </button>
         ))}
       </div>
       {changed && (
         <div data-theme-compare="" className="flex flex-wrap items-center gap-2">
-          <Button type="button" size="sm" variant="secondary" className="pointer-coarse:min-h-touch" aria-pressed={comparing}
+          <Button type="button" size="sm" variant="secondary" className="pointer-coarse:min-h-touch" data-comparing={comparing || undefined}
             onClick={() => { peek(comparing ? null : before); setComparing(!comparing); }}>
-            <ArrowLeftRight aria-hidden strokeWidth={1.75} /> {t('settings.theme.compare')}
+            <ArrowLeftRight aria-hidden strokeWidth={1.75} /> {comparing ? t('settings.theme.show', { name: nameOf(appearance.preset) }) : t('settings.theme.compare')}
           </Button>
           <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={() => { peek(null); setComparing(false); setAppearance({ ...appearance, ...before }); setBefore(null); }}>
             <RotateCcw aria-hidden strokeWidth={1.75} /> {t('settings.mods.undo')}
           </Button>
-          {comparing && <span role="status" className="text-xs text-fg-muted">{before.custom ? t('settings.theme.showingBefore') : t('settings.theme.showing', { name: t(`settings.preset.${before.preset}` as V2Key) })}</span>}
         </div>
       )}
     </div>

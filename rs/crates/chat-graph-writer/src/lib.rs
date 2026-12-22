@@ -110,7 +110,8 @@ pub use doc::OWNED_PROP;
 pub use fs::MAX_EXISTING_BYTES;
 pub use reader::{
     ContextPage, Enumeration, GraphContext, GraphReader, HideFn, PageBlock, PageDump, ReadLimits,
-    Relation, Target, DEFAULT_MAX_PAGES, DEFAULT_MAX_PAGE_BYTES, DEFAULT_MAX_TOTAL_BYTES,
+    Relation, Shown, ShowsChatFn, Target, DEFAULT_MAX_PAGES, DEFAULT_MAX_PAGE_BYTES,
+    DEFAULT_MAX_TOTAL_BYTES,
 };
 pub use text::MAX_MESSAGE_BYTES;
 
@@ -307,8 +308,16 @@ pub struct GraphWriter {
 /// otherwise.
 pub const DEFAULT_LOCK_WAIT: Duration = Duration::from_secs(5);
 
+/// What starts the key of a block that links to a chat.
+const CHAT_KEY: &str = "c-";
+
 fn chat_key(id: &str) -> String {
-    format!("c-{}", names::hash_hex(id))
+    format!("{CHAT_KEY}{}", chat_hash(id))
+}
+
+/// The hash a chat goes by in the graph (its page's `noevia-chat::`, and the key of the links to it).
+pub fn chat_hash(id: &str) -> String {
+    names::hash_hex(id)
 }
 
 fn prop_value(s: &str) -> String {
