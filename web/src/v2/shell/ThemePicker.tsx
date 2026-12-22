@@ -15,6 +15,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
   const { appearance, setAppearance, mode, peek } = themeState;
   const [before, setBefore] = useState<Appearance | null>(null);
   const [comparing, setComparing] = useState(false);
+  const [held, setHeld] = useState<Appearance['preset'] | null>(null);
   const hold = useRef<{ timer: number; x: number; y: number; showing: boolean } | null>(null);
   const swallowClick = useRef(false);
 
@@ -23,7 +24,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
     if (!h) return;
     window.clearTimeout(h.timer);
     hold.current = null;
-    if (h.showing) { peek(null); setComparing(false); }
+    if (h.showing) { peek(null); setComparing(false); setHeld(null); }
   };
   // Leaving the page while looking puts the saved theme back.
   useEffect(() => () => { if (hold.current) window.clearTimeout(hold.current.timer); peek(null); }, [peek]);
@@ -45,6 +46,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
             key={p.id}
             type="button"
             aria-pressed={appearance.custom === null && appearance.preset === p.id}
+            data-held={held === p.id || undefined}
             className="swatch hold-to-see"
             onClick={() => pick(p.id)}
             onContextMenu={(e) => { if (hold.current) e.preventDefault(); }}
@@ -55,6 +57,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
                 if (!hold.current) return;
                 hold.current.showing = true;
                 swallowClick.current = true;
+                setHeld(p.id); // the chosen one keeps its ring; the one on screen gets the fill
                 peek({ ...appearance, preset: p.id, custom: null });
               }, HOLD_MS);
               hold.current = { timer, x: e.clientX, y: e.clientY, showing: false };

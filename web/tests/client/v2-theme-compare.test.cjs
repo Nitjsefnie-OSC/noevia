@@ -55,7 +55,10 @@ test('holding shows a theme until you let go, and the click that ends a hold pic
     assert.equal(root.dataset.preset, undefined, 'not at once');
     await wait(380);
     assert.equal(root.dataset.preset, 'pine');
+    assert.deepEqual(d.qa('.swatch[data-held]'), [tile('pine')], 'the held one is marked');
+    assert.equal(tile('burgundy').getAttribute('aria-pressed'), 'true', 'the chosen one keeps its ring');
     await fire(tile('pine'), 'pointerup');
+    assert.equal(d.q('.swatch[data-held]'), null);
     await d.click(tile('pine'));
     assert.equal(root.dataset.preset, undefined, 'back');
     assert.equal(saved(), 'burgundy');
