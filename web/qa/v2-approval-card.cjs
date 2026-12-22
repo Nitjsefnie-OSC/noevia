@@ -74,6 +74,13 @@ const ONCE = [
         await p.locator('[data-approval="open"]').first().waitFor({ state: 'detached', timeout: 5000 });
         check(answers.length === 1 && answers[0].decision === 'deny', `${at} chat: Deny sends one answer and the amber goes`);
       }
+      pending = [{ ...ONCE[0], id: 'qa-ap-3', card: { ...ONCE[0].card, id: 'qa-ap-3', provenance: undefined, args: JSON.stringify({ path: 'Notes/long.md', content: Array.from({ length: 120 }, (_, i) => `Line ${i + 1} of a long note`).join('\n'), overwrite: 'true', append: true, tag: '' }) } }];
+      await p.goto(`${BASE}/ui-v2.html#/chat/qa-c2`); await look('chat, long', CHAT, 'chat-long');
+      if (!BEFORE) {
+        const rest = p.locator('[data-approval-show-all]').first(); await rest.evaluate((el) => el.scrollIntoView({ block: 'center' })); await shot(p, `chat-rest-${at}`);
+        await (phone ? rest.tap() : rest.click()); check((await p.locator('[data-approval-call]').innerText()).includes('Line 120 of a long note'), `${at} chat, long: Show all shows the last line`);
+        await p.goto(`${BASE}/ui-v2.html#/agents`);
+      }
       pending = ONCE;
       await p.goto(`${BASE}/ui-v2.html#/chat/qa-c2`); await look('chat, asked every time', CHAT, 'chat-once');
       await p.goto(`${BASE}/ui-v2.html#/agents`); await look('agents', { now: '[data-approval="open"]', before: '[data-feed-card="approval"], .needs-row-approval' }, 'agents');

@@ -28,5 +28,7 @@ export const SV_SE_COMMON: Record<CommonKey, string> = {
   "common.boundary.reload": "Ladda om",
   "common.preview": "Förhandsvisning.",
   "common.approvalNeeded": "Kräver godkännande",
+  "common.restNotShown": "Resten visas inte.",
+  "common.showAll": "Visa allt",
   "common.details": "Detaljer",
 };

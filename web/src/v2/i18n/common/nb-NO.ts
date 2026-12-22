@@ -28,5 +28,7 @@ export const NB_NO_COMMON: Record<CommonKey, string> = {
   "common.boundary.reload": "Last inn på nytt",
   "common.preview": "Forhåndsvisning.",
   "common.approvalNeeded": "Trenger godkjenning",
+  "common.restNotShown": "Resten vises ikke.",
+  "common.showAll": "Vis alt",
   "common.details": "Detaljer",
 };

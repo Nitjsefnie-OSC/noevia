@@ -90,11 +90,57 @@ test('hidden direction marks show themselves, and arguments that rows could miss
   await withDom(server, {}, async (d) => {
     const { argRows } = await d.ssr('/src/v2/components/ApprovalCard.tsx');
     assert.deepEqual(argRows('{"a":1,"b":"x"}'), [['a', '1'], ['b', 'x']]);
+    // The text "true" and the value true, an empty text, and outer spaces never look like something else.
+    assert.deepEqual(argRows('{"a":"true","b":true,"c":"1","d":1,"e":"null","f":null,"g":"","h":" x","i":"[1]"}').map((r) => r[1]), ['"true"', 'true', '"1"', '1', '"null"', 'null', '""', '" x"', '"[1]"']);
     assert.equal(argRows('{"path":"safe.md","path":"other.md"}'), null, 'a name used twice');
     for (const raw of ['[1]', 'not json', '"text"', '', undefined]) assert.equal(argRows(raw), null);
     await mount(d, [call({ target: 'a\u202Eb', args: '{"path":"a\u202Eb"}' })]);
     const text = d.q('[data-approval]').textContent;
     assert.equal(text.split('<U+202E>').length - 1, 2);
     assert.ok(!text.includes('\u202E'));
+  });
+});
+
+test('the end of what is approved is never out of sight without saying so', async () => {
+  const lines = (n) => `start${'\n'.repeat(n)}delete everything`;
+  await withDom(server, {}, async (d) => {
+    await mount(d, [call({ args: JSON.stringify({ content: lines(60) }) })]);
+    const box = () => d.q('[data-approval-call]');
+    assert.match(box().textContent, /delete everything/, '60 blank lines: all of it is there');
+    assert.doesNotMatch(d.q('[data-approval]').outerHTML, /max-h-|overflow-(?:auto|hidden|y)/, 'and nothing scrolls out of view');
+  });
+  await withDom(server, {}, async (d) => {
+    await mount(d, [call({ args: JSON.stringify({ content: lines(300) }) })]);
+    assert.doesNotMatch(d.q('[data-approval-call]').textContent, /delete everything/);
+    assert.match(d.q('[data-approval-call]').textContent, /The rest is not shown\./, 'a cut is said out loud');
+    await d.click(d.q('[data-approval-show-all]'));
+    assert.match(d.q('[data-approval-call]').textContent, /delete everything/);
+  });
+});
+
+test('a page draft and raw arguments follow the same rule', async () => {
+  const long = `start${'\n'.repeat(300)}last line`;
+  await withDom(server, { role: 'member', handler: () => undefined }, async (d) => {
+    await mount(d, [call({ name: 'space_page_save', once: true, args: JSON.stringify({ spaceId: 's', title: 'T', content: long }) }), call({ args: long })]);
+    await d.waitFor(() => d.qa('[data-approval-show-all]').length === 2, { what: 'both say the rest is not shown' });
+    for (const b of d.qa('[data-approval-show-all]')) await d.click(b);
+    assert.equal(d.text().split('last line').length - 1, 2);
+  });
+});
+
+test('where text came from is said in normal size with a mark, not in small print', async () => {
+  await withDom(server, {}, async (d) => {
+    await mount(d, [call({ provenance: [{ source: 'a web page', field: 'content' }] })]);
+    const note = d.q('[data-testid="tool-approval-provenance"]');
+    assert.ok(note.querySelector('svg'));
+    assert.match(note.className, /\btext-sm\b/); assert.match(note.className, /\bfont-medium\b/);
+  });
+});
+
+test('a request nobody answered yet has no outcome', async () => {
+  await withDom(server, {}, async (d) => {
+    const { ApprovalOutcome } = await d.ssr('/src/v2/components/AgentApprovalArgs.tsx');
+    await d.mount(d.React.createElement(ApprovalOutcome, { state: 'open' }));
+    assert.doesNotMatch(d.text(), /Expired|Approved|Rejected/);
   });
 });

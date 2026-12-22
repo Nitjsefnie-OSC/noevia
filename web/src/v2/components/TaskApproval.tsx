@@ -1,5 +1,6 @@
 import { Button } from './ui/button';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton } from './ApprovalCard';
+import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText } from './ApprovalCard';
+import { showDirectionControls } from '../../shared/visible-controls';
 import type { CodeApproval } from '../../shared/code/api';
 import { KNOWN_ACTIONS, actionLabel, hasStandingAnswer, isNoChange } from '../lib/task-model';
 import '../i18n/common';
@@ -8,7 +9,6 @@ import { useT } from '../i18n';
 import { acceptLabel, isPipelineCard, planView } from '../lib/pipeline-model';
 import { AcceptSummary, AcceptWhat, ReviewVerdict } from './PipelineCards';
 
-const PRE = 'max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg p-2 font-mono text-xs';
 const hasDetails = (a: unknown) => a !== null && a !== undefined && !(typeof a === 'object' && Object.keys(a as object).length === 0);
 export type Decide = (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => void;
 const SHOWN_PATHS = 5;
@@ -19,7 +19,7 @@ function TargetFiles({ paths }: { paths: string[] }) {
   return (
     <div role="group" aria-label={t('projects.approval.files')} data-approval-files className="flex min-w-0 flex-col gap-1">
       <p className="text-xs font-medium text-fg-muted">{t('projects.approval.files')}</p>
-      <ul className="flex min-w-0 flex-col gap-0.5">{paths.slice(0, SHOWN_PATHS).map((p, i) => <li key={`${i}:${p}`} className="break-all font-mono text-xs">{p}</li>)}</ul>
+      <ul className="flex min-w-0 flex-col gap-0.5">{paths.slice(0, SHOWN_PATHS).map((p, i) => <li key={`${i}:${p}`} className="break-all font-mono text-xs">{showDirectionControls(p)}</li>)}</ul>
       {paths.length > SHOWN_PATHS && <p className="text-xs text-fg-muted">{t('projects.approval.morePaths', { n: paths.length - SHOWN_PATHS })}</p>}
     </div>
   );
@@ -78,7 +78,7 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
   const note = !onDecide || noChange ? null : review ? t('projects.approval.advice') : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
     <ApprovalCard role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
-      open={!noChange} title={<>{label}{more ? ` — ${approval.title}` : ''}</>} note={note}
+      open={!noChange} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
       actions={!onDecide ? null : noChange
         ? <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button>
         : <>
@@ -92,12 +92,12 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {approval.command && <pre aria-label={t('projects.approval.command')} className={PRE}>{approval.command}</pre>}
+      {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
       {permission && paths.length > 0 && <TargetFiles paths={paths} />}
-      {approval.diff && <pre aria-label={t('projects.approval.changesTo', { path: approval.diff.path })} className={PRE}>{approval.diff.newText ?? ''}</pre>}
+      {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
       {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
-        ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><pre tabIndex={0} aria-label={t('projects.approval.details')} className={PRE}>{JSON.stringify(approval.arguments, null, 2)}</pre></details>
-        : <pre aria-label={t('projects.approval.details')} className={PRE}>{JSON.stringify(approval.arguments, null, 2)}</pre>)}
+        ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
+        : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}
       {noChange && <p className="text-fg-muted">{t('projects.approval.noChange')}</p>}
       {onDecide && permission && !noChange && <AnswerScope standing={standing} />}
     </ApprovalCard>

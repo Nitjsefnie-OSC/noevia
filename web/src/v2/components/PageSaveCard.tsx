@@ -3,7 +3,8 @@ import '../../shared/i18n/assistants';
 import { t as sharedT } from '../../shared/i18n';
 import { listSpaces, type Space } from '../../shared/spaces-api';
 import type { ToolCallView } from '../../shared/types';
-import { ApprovalCard, ApproveButton, DenyButton } from './ApprovalCard';
+import { ApprovalCard, ApproveButton, DenyButton, WholeText } from './ApprovalCard';
+import { showDirectionControls } from '../../shared/visible-controls';
 
 function parsePageSaveArgs(args: string, target?: string): { spaceId: string; title: string; draft: string } {
   try {
@@ -69,13 +70,13 @@ export function PageSaveCard({
       {title && (
         <p>
           <span className="text-fg-muted">{sharedT('pageSave.titleLabel')}: </span>
-          <span className="font-medium">{title}</span>
+          <span className="font-medium">{showDirectionControls(title)}</span>
         </p>
       )}
       {draft && (
         <div className="flex flex-col gap-1">
           <span className="text-xs text-fg-muted">{sharedT('pageSave.draftLabel')}</span>
-          <pre tabIndex={0} aria-label={sharedT('pageSave.draftLabel')} className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bg px-3 py-2 font-mono text-xs">{draft}</pre>
+          <WholeText text={draft} label={sharedT('pageSave.draftLabel')} />
         </div>
       )}
       {provenanceNode}

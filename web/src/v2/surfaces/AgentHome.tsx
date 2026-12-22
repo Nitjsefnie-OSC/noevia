@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, Workflow, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import {
   AlertDialog,
@@ -132,7 +133,7 @@ function ApprovalHomeRow({
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
     <ApprovalCard as="li" data-agent-row="" data-agent-approval={item.id} open={state === 'open'}
-      title={<h3 data-agent-row-title="">{item.title}</h3>}
+      title={<h3 data-agent-row-title="">{showDirectionControls(item.title)}</h3>}
       actions={state === 'open' ? (
         <>
           <ApproveButton data-agent-action="approve" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</ApproveButton>
@@ -142,9 +143,9 @@ function ApprovalHomeRow({
       <p data-agent-row-meta="" className="break-words text-fg-muted">
         {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
           agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
-          action: <code>{item.action || item.title}</code>,
+          action: <code>{showDirectionControls(item.action || item.title)}</code>,
         })}
-        {parsed.reason ? ` · ${parsed.reason}` : ''}
+        {parsed.reason ? ` · ${showDirectionControls(parsed.reason)}` : ''}
       </p>
       <AgentApprovalArgs args={parsed.args} />
       {item.diff && renderDiff(item.diff)}

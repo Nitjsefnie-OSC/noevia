@@ -20,7 +20,8 @@ import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 
 import { Badge } from '../components/ui/badge';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
+import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText } from '../components/ApprovalCard';
+import { showDirectionControls } from '../../shared/visible-controls';
 import { hasStandingAnswer } from '../lib/task-model';
 import { plainError } from '../lib/errors';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
@@ -410,17 +411,15 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">{t('agents.code.loading')}</p>;
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
-    <ApprovalCard title={approval.title} actions={<>
+    <ApprovalCard title={showDirectionControls(approval.title)} actions={<>
       <ApproveButton disabled={busy} onClick={() => void decide('approve')}>{t('agents.approve')}</ApproveButton>
       <DenyButton disabled={busy} onClick={() => void decide('deny')}>{t('agents.deny')}</DenyButton>
       {hasStandingAnswer(approval) && <AllowMoreButton disabled={busy} onClick={() => void decide('approve_all')}>{t('agents.code.allowTask')}</AllowMoreButton>}
     </>}>
-      {approval.command && <code className="block whitespace-pre-wrap break-words rounded-md bg-bg px-3 py-2 font-mono text-xs">{approval.command}</code>}
-      {approval.paths.length > 0 && <div className="break-words font-mono text-xs">{approval.paths.join(', ')}</div>}
+      {approval.command && <WholeText text={approval.command} />}
+      {approval.paths.length > 0 && <div className="break-words font-mono text-xs">{showDirectionControls(approval.paths.join(', '))}</div>}
       {approval.reason && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {approval.diff && (
-        <pre tabIndex={0} aria-label={approval.diff.path} className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md bg-bg px-3 py-2 font-mono text-xs">{`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`}</pre>
-      )}
+      {approval.diff && <WholeText label={approval.diff.path} text={`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`} />}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </ApprovalCard>
   );

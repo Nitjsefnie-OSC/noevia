@@ -38,6 +38,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { Badge } from '../components/ui/badge';
 import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
@@ -209,7 +210,7 @@ function FeedApprovalCard({
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
     <ApprovalCard as="article" data-feed-card="approval" data-feed-id={item.id} open={state === 'open'}
-      title={<h3>{item.title}</h3>}
+      title={<h3>{showDirectionControls(item.title)}</h3>}
       actions={<>
         {state === 'open' ? (
           <>
@@ -231,9 +232,9 @@ function FeedApprovalCard({
       <p className="break-words text-fg-muted">
         {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
           agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
-          action: <code className="font-mono text-fg">{item.action || item.title}</code>,
+          action: <code className="font-mono text-fg">{showDirectionControls(item.action || item.title)}</code>,
         })}
-        {parsed.reason ? ` · ${parsed.reason}` : ''}
+        {parsed.reason ? ` · ${showDirectionControls(parsed.reason)}` : ''}
       </p>
       <AgentApprovalArgs args={parsed.args} />
       {item.diff && renderDiff(item.diff)}

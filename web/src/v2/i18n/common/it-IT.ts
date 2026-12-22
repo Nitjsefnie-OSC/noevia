@@ -28,5 +28,7 @@ export const IT_IT_COMMON: Record<CommonKey, string> = {
   "common.boundary.reload": "Ricarica",
   "common.preview": "Anteprima.",
   "common.approvalNeeded": "Serve la tua approvazione",
+  "common.restNotShown": "Il resto non è mostrato.",
+  "common.showAll": "Mostra tutto",
   "common.details": "Dettagli",
 };

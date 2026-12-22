@@ -28,5 +28,7 @@ export const NL_NL_COMMON: Record<CommonKey, string> = {
   "common.boundary.reload": "Opnieuw laden",
   "common.preview": "Voorbeeldweergave.",
   "common.approvalNeeded": "Goedkeuring nodig",
+  "common.restNotShown": "De rest wordt niet getoond.",
+  "common.showAll": "Alles tonen",
   "common.details": "Details",
 };

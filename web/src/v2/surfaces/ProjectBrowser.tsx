@@ -4,7 +4,7 @@ import { cancelBrowserTask, decideBrowserTask, fetchBrowser, isUnreadableBrowser
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import type { Project } from '../../shared/types';
 import { Badge } from '../components/ui/badge';
-import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
+import { ApprovalCard, ApproveButton, DenyButton, WholeText } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
@@ -20,8 +20,6 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
-const PRE = 'max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg p-2 font-mono text-xs';
-
 /** The gate, drawn from the same card data classic draws: where it happens, the element as it is, the text that would be typed (the server masks it),
  *  the page's picture. Only Allow once and Decline: every action is asked again, so there is no standing answer. */
 function BrowserApprovalCard({ approval, busy, onDecide }: { approval: BrowserApproval; busy: boolean; onDecide: (d: 'approve' | 'deny', approvalId: string) => void }) {
@@ -35,9 +33,9 @@ function BrowserApprovalCard({ approval, busy, onDecide }: { approval: BrowserAp
         <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
       </>}>
       {approval.reason && <p className="break-words text-fg-muted">{plainError(new Error(approval.reason), t('projects.browser.wantsNext'))}</p>}
-      {approval.element?.text && <><span className="text-xs text-fg-muted">{t('projects.browser.actOn')}</span><pre aria-label={t('projects.browser.actOn')} className={PRE}>{approval.element.text}</pre></>}
-      {approval.typed !== null && approval.typed !== undefined && <><span className="text-xs text-fg-muted">{t('projects.browser.typed')}</span><pre aria-label={t('projects.browser.typed')} className={PRE}>{approval.typed}</pre></>}
-      {approval.url && <><span className="text-xs text-fg-muted">{t('projects.browser.goTo')}</span><pre aria-label={t('projects.browser.goTo')} className={PRE}>{approval.url}</pre></>}
+      {approval.element?.text && <><span className="text-xs text-fg-muted">{t('projects.browser.actOn')}</span><WholeText label={t('projects.browser.actOn')} text={approval.element.text} /></>}
+      {approval.typed !== null && approval.typed !== undefined && <><span className="text-xs text-fg-muted">{t('projects.browser.typed')}</span><WholeText label={t('projects.browser.typed')} text={approval.typed} /></>}
+      {approval.url && <><span className="text-xs text-fg-muted">{t('projects.browser.goTo')}</span><WholeText label={t('projects.browser.goTo')} text={approval.url} /></>}
       {approval.file && <p className="break-all text-xs text-fg-muted">{t('projects.browser.file', { file: approval.file })}</p>}
       {approval.screenshotOmitted
         ? <p className="text-xs text-fg-muted">{t('projects.browser.noPicture')}</p>

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
 import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { showDirectionControls } from '../../shared/visible-controls';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -112,14 +113,14 @@ function RunDetailApprovalCard({
 
   return (
     <ApprovalCard data-run-approval-card={item.id} open={state === 'open'}
-      title={[item.agent, item.action].filter(Boolean).join(' · ') || t('agents.agentFallback')}
+      title={showDirectionControls([item.agent, item.action].filter(Boolean).join(' · ')) || t('agents.agentFallback')}
       actions={!item.approval ? null : state === 'open' && onDecide ? (
         <>
           <ApproveButton data-agent-action="approve" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</ApproveButton>
           <DenyButton data-agent-action="deny" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</DenyButton>
         </>
       ) : <ApprovalOutcome state={state} />}>
-      {parsed.reason && <p className="whitespace-pre-wrap break-words text-fg-muted">{parsed.reason}</p>}
+      {parsed.reason && <p className="whitespace-pre-wrap break-words text-fg-muted">{showDirectionControls(parsed.reason)}</p>}
       <AgentApprovalArgs args={parsed.args} />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </ApprovalCard>
