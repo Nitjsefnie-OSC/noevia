@@ -11,6 +11,7 @@
 //   - "/ui multi": ticks and one Send in the accent colour.
 //   - "/ui questions": two questions, the recommended option first in each, "Something else…" opened in place, one accent Send that waits for
 //     both; folded, reloaded and opened again. "/ui other": one question, answered in the person's own words.
+//   - "/ui diagram", "/ui bigflow": boxes and arrows at full size inside the card. "/ui checklist": ticks stay on the device, nothing is sent.
 //   - "/ui confirm-tool": the card next to a write's approval card in one reply; the approval is answered on its own, then the card;
 //     the card's answer makes no /api/tool-approvals request.
 //   - "/ui confirm" with the next answer refused (POST /api/qa-genui {refuseNext:'used'}): the card locks as "Not answered".
@@ -298,6 +299,38 @@ async function runOn(p, opts) {
   await shot(p, `genui-other-open-${tag}`, other);
   if (phone) await tap(other.getByRole('button', { name: 'Send' })); else await p.keyboard.press('Enter');
   await p.locator(STATUS, { hasText: 'You picked A map of the coast' }).waitFor({ timeout: 10000 });
+
+  // Diagrams: drawn for the card's width, never scaled down, never sideways, nothing cut.
+  for (const kind of ['diagram', 'bigflow']) {
+    await newChat(p);
+    await send(p, tap, `/ui ${kind}`, CARD);
+    const drawn = p.locator(CARD).last();
+    const flow = await drawn.locator('svg[data-genui-flow]').evaluate((svg) => {
+      const frame = svg.parentElement; const r = svg.getBoundingClientRect();
+      const text = [...svg.querySelectorAll('text')].map((x) => x.getBoundingClientRect());
+      return { scale: r.width / svg.viewBox.baseVal.width, spare: frame.clientWidth - r.width, sideways: frame.scrollWidth > frame.clientWidth, cut: text.some((x) => x.left < r.left - 1 || x.right > r.right + 1 || x.top < r.top - 1 || x.bottom > r.bottom + 1), boxes: svg.querySelectorAll('rect[rx]').length, arrows: svg.querySelectorAll('path[marker-end]').length };
+    });
+    check(Math.abs(flow.scale - 1) < 0.01 && flow.spare >= 0 && !flow.sideways && !flow.cut, `${tag}: the ${kind} is drawn at full size inside its card (${JSON.stringify(flow)})`);
+    check(flow.boxes === (kind === 'diagram' ? 6 : 8) && flow.arrows === (kind === 'diagram' ? 6 : 11) && await drawn.locator('ul.sr-only li').count() === flow.arrows, `${tag}: every box and arrow of the ${kind}, and the arrows in words`);
+    { const over = await drawn.locator('svg[data-genui-flow]').evaluate((svg) => [...svg.querySelectorAll('g')].filter((g) => g.querySelector('rect[rx]')).some((g) => { const b = g.querySelector('rect').getBoundingClientRect(); return [...g.querySelectorAll('text')].some((x) => { const r = x.getBoundingClientRect(); return r.left < b.left || r.right > b.right; }); })); check(!over, `${tag}: every label of the ${kind} stays in its box`); }
+    check(await noSideways(p), `${tag}: nothing sideways with the ${kind}`);
+    await shot(p, `genui-${kind}-${tag}`, drawn);
+  }
+  // A checklist: ticks at once, sends nothing, keeps its ticks over a reload, and is never "Not answered".
+  await newChat(p);
+  await send(p, tap, '/ui checklist', CARD);
+  const list = p.locator(CARD).last();
+  await tap(list.locator('label', { hasText: 'Map' }));
+  check(await list.locator('input:checked').count() === 2, `${tag}: a row is ticked on tap`);
+  if (phone) { const small = await smallTargets(list); check(small.length === 0, `${tag}: every row to tick is 44 px or more (${JSON.stringify(small)})`); }
+  await shot(p, `genui-checklist-${tag}`, list);
+  await send(p, tap, 'Thanks for the list', '[data-role="user"]:has-text("Thanks for the list")');
+  check(await list.locator(STATUS).count() === 0 && await list.locator(FOLD).count() === 0, `${tag}: the list is not a question nobody answered`);
+  await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash), null, { timeout: 10000 });
+  await p.waitForTimeout(500);
+  await p.reload();
+  await p.locator(CARD).last().waitFor({ timeout: 15000 });
+  check(await p.locator(CARD).last().locator('input:checked').count() === 2, `${tag}: the ticks are still there after a reload`);
 
   // Never answered: the person writes something else.
   await newChat(p);
