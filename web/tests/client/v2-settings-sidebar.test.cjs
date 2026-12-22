@@ -140,6 +140,7 @@ const RENAMED = {
 test('a page that got a plainer name is found by its whole old name and its new one, in all nine languages, and says which word matched', async () => {
   const { searchSettingsPages, searchConsolidatedSettings, SETTINGS_PAGE_LIST } = await lib();
   const { destinationHits } = await server.ssrLoadModule('/src/v2/lib/rail-search.ts');
+  const { SETTINGS_PAGES } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts'); // the pages the sidebar search offers; Environments and Archive are not among them
   assert.equal(Object.keys(RENAMED).length, 9);
   for (const [lang, names] of Object.entries(RENAMED)) {
     const label = (page) => names[page]?.[1] ?? page;
@@ -151,7 +152,7 @@ test('a page that got a plainer name is found by its whole old name and its new 
         if (!now.toLowerCase().includes(word.toLowerCase())) assert.equal(hit(word).via, word, `${lang}: "${word}" is named in the result`);
         const slug = page.toLowerCase().replace(/ /g, '-');
         assert.ok(searchConsolidatedSettings(true, word, (id) => id, label).some((m) => m.sectionId === slug || m.groupId === slug), `${lang}: "${word}" finds ${page} on a phone`);
-        assert.ok(destinationHits(word, [], SETTINGS_PAGE_LIST, { place: (id) => id, settings: label, page: label }).some((m) => m.id === page), `${lang}: "${word}" finds ${page} from the sidebar search`);
+        if (Object.values(SETTINGS_PAGES).includes(page)) assert.ok(destinationHits(word, [], SETTINGS_PAGE_LIST, { place: (id) => id, settings: label, page: label }).some((m) => m.id === page), `${lang}: "${word}" finds ${page} from the sidebar search`);
       }
     }
   }
