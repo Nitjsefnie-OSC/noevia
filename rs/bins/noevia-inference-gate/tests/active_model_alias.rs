@@ -118,7 +118,7 @@ async fn props_for_the_alias_reads_the_loaded_model() {
 }
 
 #[tokio::test]
-async fn background_with_the_user_token_waits_and_the_user_slot_stays_free() {
+async fn background_with_the_user_token_is_refused_the_last_slot() {
     let fcfg = FakeConfig {
         props_total_slots: Some(serde_json::json!(2)),
         ..FakeConfig::default()
@@ -141,16 +141,37 @@ async fn background_with_the_user_token_waits_and_the_user_slot_stays_free() {
     };
     let first = spawn("background", 12);
     tokio::time::sleep(Duration::from_millis(80)).await;
-    let second = spawn("background", 1);
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // One slot is left and it is the user's. A request that may not load a model is
+    // refused at once rather than queued; the client retries.
+    assert_eq!(send(&gate, "background", A, 1, 40).await, 409);
     let owner = spawn("user", 1);
     let (owner_status, owner_end) = owner.await.unwrap();
     let (first_status, first_end) = first.await.unwrap();
-    let (second_status, second_end) = second.await.unwrap();
-    assert_eq!((owner_status, first_status, second_status), (200, 200, 200));
+    assert_eq!((owner_status, first_status), (200, 200));
     assert!(owner_end < first_end, "the owner did not get the free slot");
-    assert!(
-        second_end > first_end,
-        "a second background job took the last slot"
-    );
+    assert_eq!(send(&gate, "background", A, 1, 1).await, 200);
+}
+
+#[tokio::test]
+async fn background_is_refused_while_the_user_holds_the_only_slot_it_may_not_take() {
+    let fcfg = FakeConfig {
+        props_total_slots: Some(serde_json::json!(2)),
+        ..FakeConfig::default()
+    };
+    let router = FakeRouter::start(&[(A, St::Loaded, false)], fcfg).await;
+    let mut cfg = test_config(router.url());
+    cfg.user_token = Some(USER_SECRET.to_owned());
+    cfg.automated_no_load = true;
+    cfg.policy.reserve_user_slot = true;
+    cfg.admission.owner_hold_ms = 0;
+    let gate = Arc::new(start_gate(cfg).await);
+
+    let chat = {
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move { send(&gate, "user", A, 12, 40).await })
+    };
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(send(&gate, "background", A, 1, 1).await, 409);
+    assert_eq!(chat.await.unwrap(), 200);
+    assert_eq!(send(&gate, "background", A, 1, 1).await, 200);
 }
