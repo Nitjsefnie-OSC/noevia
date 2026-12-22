@@ -9,6 +9,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { openSettingsNav } = require('./settings-nav-helper.cjs');
 const todo = require('../../scripts/v2-i18n-todo.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -344,11 +345,11 @@ test('the shell and the chat home are written in the account language, the langu
       // Settings opens in German on Accounts & AI; Appearance is Darstellung, and the language chooser is under Chat & Assistent.
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Einstellungsseiten"]'), 'Settings in German');
-      const appearanceBtn = d.q('[data-settings-page-btn="appearance"]');
+      const appearanceBtn = d.q('[data-settings-group-btn="appearance"]');
       assert.ok(appearanceBtn && appearanceBtn.textContent.includes('Darstellung'), 'Appearance is Darstellung');
-      await d.click(appearanceBtn);
+      await openSettingsNav(d, 'appearance');
       await until(d, () => d.byText('button', 'Hell'), 'the Light button');
-      await d.click(d.q('[data-settings-page-btn="general"]'));
+      await openSettingsNav(d, 'general');
       await until(d, () => d.q('select[aria-label="Sprache der Oberfläche"]'), 'the language chooser');
       const select = d.q('select[aria-label="Sprache der Oberfläche"]');
       assert.ok(select, 'the language chooser');
@@ -392,7 +393,7 @@ test('a language that cannot be saved goes back to the previous one', async () =
       await d.settle(300);
       await openSettings(d);
       await until(d, () => d.q('nav[aria-label="Settings pages"]'), 'Settings');
-      await d.click(d.q('[data-settings-page-btn="general"]'));
+      await openSettingsNav(d, 'general');
       await until(d, () => d.q('select[aria-label="Interface language"]'), 'the language chooser');
       const select = d.q('select[aria-label="Interface language"]');
       await lang.reg.whenReady('fr-FR', 8000);

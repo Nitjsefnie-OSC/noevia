@@ -60,6 +60,7 @@ import { useNavFacts } from './nav-facts';
 import { useFeature } from '../data/features';
 import {
   DEFAULT_SETTINGS_GROUP,
+  PERSONAL_GROUPS,
   SETTINGS_ADMIN_ONLY,
   SETTINGS_CONSOLIDATED_GROUPS,
   SETTINGS_GROUPS,
@@ -71,6 +72,7 @@ import {
   type SettingsPageName,
 } from '../lib/settings-search';
 import { SettingCard, SettingRow } from './settings-ui';
+import { useSettingsValues } from './settings-values';
 import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
@@ -629,6 +631,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
   const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel);
+  const searching = Boolean(query.trim());
+  const values = useSettingsValues(themeState, !isMobile || onList);
   const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
   const bestPage = (found: typeof pageMatches) => (found.find((m) => m.byName) ?? found[0])?.page;
 
@@ -843,19 +847,32 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     <div className="snav-col">
       {searchBar}
       <nav ref={revealCurrent} aria-label={t('settings.pagesNav')} className="snav">
-        {SETTINGS_GROUPS.map((g) => {
-          const shown = pageMatches.filter((m) => g.pages.includes(m.page));
-          if (!shown.length) return null;
+        {SETTINGS_GROUPS.map((g, i) => {
+          const found = pageMatches.filter((m) => g.pages.includes(m.page));
+          if (!found.length) return null;
+          const { Icon: GroupIcon } = GROUP_META[g.id];
+          const here = g.pages.includes(view.page);
+          const value = values[g.id];
+          // At rest: six rows, each with what it is set to, and the open group's pages under it. A search lists every page it finds.
+          const shown = searching || here ? found : [];
+          const caption = searching ? null : i === 0 ? t('settings.nav.personal') : i === PERSONAL_GROUPS.length ? t('settings.nav.workspace') : null;
           return (
             <div key={g.id} role="group" aria-labelledby={`settings-group-${g.id}`} data-settings-group={g.id} className="snav-group">
-              <p id={`settings-group-${g.id}`} className={cn('grp', g.id === 'general' && 'sr-only')}>{t(`settings.group.${g.id}` as V2Key)}</p>
+              {caption && <p aria-hidden className="grp">{caption}</p>}
+              {searching ? <p id={`settings-group-${g.id}`} className="grp">{groupLabel(g.id)}</p> : (
+                <button type="button" data-settings-group-btn={g.id} aria-expanded={here} onClick={() => { if (!here) openPage(found[0].page); }} className="snav-top">
+                  <GroupIcon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0', here ? 'text-fg' : 'text-fg-subtle')} />
+                  <span id={`settings-group-${g.id}`} className="min-w-0 flex-1 truncate">{groupLabel(g.id)}</span>
+                  {value && <span data-settings-value={g.id} className={cn('max-w-half shrink-0 truncate text-xs', value.warn ? 'text-warning' : 'text-fg-muted')}>{value.text}</span>}
+                </button>
+              )}
               {shown.map(({ page, via }) => {
                 const Icon = PAGE_ICONS[page];
                 const id = settingsSlug(page);
                 const active = view.page === page;
                 return (
-                  <button key={page} type="button" data-settings-page-btn={id} onClick={() => openPage(page)} aria-current={active ? 'page' : undefined} aria-describedby={via ? `settings-match-${id}` : undefined}>
-                    <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />
+                  <button key={page} type="button" data-settings-page-btn={id} onClick={() => openPage(page)} aria-current={active ? 'page' : undefined} aria-describedby={via ? `settings-match-${id}` : undefined} className={searching ? undefined : 'snav-sub'}>
+                    {searching && <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />}
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate">{pageLabel(page)}</span>
                       {via && <span id={`settings-match-${id}`} className="truncate text-xs text-fg-muted">{t('rail.matchesWord', { word: via })}</span>}
@@ -898,6 +915,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                       <span className="truncate text-xs font-normal text-fg-subtle">{t(subtitle)}</span>
                     )}
                   </span>
+                  {values[m.groupId] && <span data-settings-value={m.groupId} className={cn('max-w-half shrink-0 truncate text-xs font-normal', values[m.groupId]?.warn ? 'text-warning' : 'text-fg-muted')}>{values[m.groupId]?.text}</span>}
                 </button>
               );
             })}

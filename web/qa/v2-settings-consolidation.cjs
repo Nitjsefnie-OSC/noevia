@@ -114,8 +114,8 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       await p.locator('[data-settings-page]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-accounts-ai-pane]').waitFor({ state: 'visible', timeout: 15000 });
       const pageCount = await p.locator('[data-settings-page-btn]').count();
-      const headings = await p.locator('[data-settings-group] .grp').count();
-      check(pageCount >= 20 && headings >= 5, `desktop 1440: every page is listed under its group heading (${pageCount} pages, ${headings} groups)`);
+      const headings = await p.locator('[data-settings-group-btn]').count();
+      check(pageCount === 3 && headings === 6, `desktop 1440: six groups, the open one with its pages (${pageCount} pages, ${headings} groups)`);
       const h1 = (await p.locator('[data-settings-page] h1').innerText()).trim();
       check(h1 === 'Providers', `desktop 1440: default landing page is Providers (${h1})`);
       const cardIds = await p.locator('[data-cli-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-cli-card')));

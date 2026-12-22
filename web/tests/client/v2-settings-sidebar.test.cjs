@@ -27,21 +27,49 @@ const entries = (d) => d.qa('[data-settings-page-btn]').map((b) => b.getAttribut
 const current = (d) => d.q('nav[aria-label="Settings pages"] [aria-current="page"]')?.getAttribute('data-settings-page-btn');
 const adminCalls = (d) => d.requests.filter((r) => /^\/api\/(admin\/|models\/machines)/.test(r.url)).map((r) => r.url);
 
-test('an administrator sees every page once, under its group heading; a member sees no administrator page', async () => {
+test('six groups, the open one with its pages under it: an administrator reaches every page once, a member no administrator page', async () => {
   const { SETTINGS_GROUPS, SETTINGS_PAGE_LIST, SETTINGS_ADMIN_ONLY } = await lib();
   for (const role of ['admin', 'member']) {
     await withDom(server, { role, hash: '#/settings', handler }, async (d) => {
       await mount(d);
       const allowed = (p) => role === 'admin' || !SETTINGS_ADMIN_ONLY.includes(p);
-      const wanted = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(allowed).map(slugOf);
-      assert.deepEqual(entries(d), wanted);
-      assert.deepEqual([...wanted].sort(), SETTINGS_PAGE_LIST.filter(allowed).map(slugOf).sort(), 'no page is left out of the sidebar');
-      for (const g of d.qa('[data-settings-group]')) assert.ok(g.querySelector('.grp').textContent.trim(), g.getAttribute('data-settings-group'));
-      assert.equal(d.qa('[data-settings-group-btn]').length, 0, 'no group level to open first');
+      const groups = () => d.qa('[data-settings-group-btn]');
+      assert.deepEqual(groups().map((b) => b.getAttribute('data-settings-group-btn')), SETTINGS_GROUPS.map((g) => g.id));
       assert.equal(current(d), 'providers', 'no page named: Providers, where signing in starts');
       assert.equal(d.w.location.hash, '#/settings', 'and the address is left alone');
+      const seen = [];
+      for (const g of SETTINGS_GROUPS) {
+        const btn = d.q(`[data-settings-group-btn="${g.id}"]`);
+        await d.click(btn);
+        await d.waitFor(() => d.q(`[data-settings-group-btn="${g.id}"]`).getAttribute('aria-expanded') === 'true', { what: `${g.id} open` });
+        assert.equal(d.qa('[data-settings-group-btn][aria-expanded="true"]').length, 1, 'one group is open at a time');
+        assert.deepEqual(entries(d), g.pages.filter(allowed).map(slugOf), g.id);
+        assert.equal(current(d), entries(d)[0], 'opening a group shows its first page');
+        seen.push(...entries(d));
+      }
+      assert.deepEqual([...seen].sort(), SETTINGS_PAGE_LIST.filter(allowed).map(slugOf).sort(), 'no page is left out, none is there twice');
     });
   }
+});
+
+test('each group says what it is set to; a value that cannot be read is left out', async () => {
+  const answers = {
+    '/api/features': { flags: { cliSignIn: true } },
+    '/api/account/instructions': { instructions: '', style: 'concise' },
+    '/api/auth/devices': { devices: [{ id: 'a' }, { id: 'b' }] },
+  };
+  await withDom(server, { role: 'member', hash: '#/settings', handler: (rel) => answers[rel] ?? json({}, 404) }, async (d) => {
+    await mount(d);
+    const value = (g) => d.q(`[data-settings-value="${g}"]`)?.textContent ?? null;
+    await d.waitFor(() => value('system'), { what: 'the values' });
+    assert.equal(value('system'), '2 devices');
+    assert.equal(value('chat-assistant'), 'Concise');
+    assert.ok(value('appearance'));
+    assert.equal(value('accounts-ai'), null, 'the sign-ins did not answer');
+    assert.equal(value('privacy-data'), null);
+    assert.equal(value('agents-automation'), null, 'a member is not told about the agent');
+    assert.deepEqual(adminCalls(d), []);
+  });
 });
 
 test('every page opens from its own address with its own content', async () => {
@@ -135,10 +163,10 @@ test('older group and section addresses land on the page that holds what they na
 test('search narrows the sidebar, keeps the page while it still matches, and Enter opens the best match', async () => {
   await withDom(server, { role: 'member', hash: '#/settings/appearance', handler }, async (d) => {
     await mount(d);
-    const all = entries(d).length;
+    const rest = entries(d);
     const box = () => d.q('[data-settings-search]');
     await d.setValue(box(), 'theme');
-    assert.ok(entries(d).includes('appearance') && entries(d).length < all, entries(d).join());
+    assert.ok(entries(d).includes('appearance') && d.qa('[data-settings-group-btn]').length === 0, entries(d).join());
     assert.equal(current(d), 'appearance', 'the open page matches, so it stays');
     await d.setValue(box(), 'memory');
     await d.waitFor(() => current(d) === 'memory', { what: 'the page named by the search' });
@@ -148,7 +176,8 @@ test('search narrows the sidebar, keeps the page while it still matches, and Ent
     assert.deepEqual(entries(d), [], 'a member never finds an administrator page');
     assert.ok(d.q('[data-testid="settings-no-match"]'));
     await d.click(d.byText('[data-testid="settings-no-match"] button', 'Clear search'));
-    assert.equal(entries(d).length, all);
+    assert.equal(d.qa('[data-settings-group-btn]').length, 6, 'the six groups are back');
+    assert.ok(entries(d).length > 0 && rest.length > 0);
     assert.deepEqual(adminCalls(d), []);
   });
 });

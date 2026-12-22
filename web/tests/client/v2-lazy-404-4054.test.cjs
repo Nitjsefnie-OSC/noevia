@@ -12,6 +12,7 @@ if (!globalThis.DOMRect) {
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { openSettingsNav } = require('./settings-nav-helper.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -49,7 +50,7 @@ test('a wide screen asks for the coding agents on the Providers page, where the 
   await withDom(server, { hash: '#/settings/general', handler }, async (d) => {
     await mountSettings(d);
     assert.equal(asked(d), 0);
-    await d.click(d.q('[data-settings-page-btn="providers"]'));
+    await openSettingsNav(d, 'providers');
     await d.waitFor(() => asked(d) === 1, { what: 'the list asked for once' });
   });
 });

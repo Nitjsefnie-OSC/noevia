@@ -79,7 +79,7 @@ async function run(browser, base, name, opts) {
   await p.goto(`${base}/ui-v2.html#/settings`);
   let clicks = 0;
   // A phone lists groups (the section is under Accounts & AI); a wider screen lists pages (it is on Devices).
-  const entry = p.locator(opts.isMobile ? '[data-settings-group-btn="accounts-ai"]' : '[data-settings-page-btn="devices"]');
+  const entry = p.locator(opts.isMobile ? '[data-settings-group-btn="accounts-ai"]' : '[data-settings-group-btn="system"]');
   await entry.waitFor({ state: 'visible', timeout: 20000 });
   if (!(await toggle.isVisible().catch(() => false))) {
     await p.waitForTimeout(600);

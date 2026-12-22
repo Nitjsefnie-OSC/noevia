@@ -406,8 +406,7 @@ const navButtons = (d) => d.qa('nav[aria-label="Settings pages"] button').map((b
 test('the Settings dialog search narrows the page list by task word, shows why, selects the first match with Enter, and clears', async () => {
   await withDom(server, { role: 'admin', handler: () => undefined }, async (d) => {
     await openDialog(d);
-    const all = d.qa('[data-settings-page-btn]').length;
-    assert.ok(all >= 20, `every page is listed (${all})`);
+    assert.equal(d.qa('[data-settings-group-btn]').length, 6, 'at rest: the six groups');
     const box = d.q('[data-settings-search]');
     await d.setValue(box, 'export');
     const hits = d.qa('[data-settings-page-btn]').map((b) => b.getAttribute('data-settings-page-btn'));
@@ -422,7 +421,7 @@ test('the Settings dialog search narrows the page list by task word, shows why, 
     assert.match(d.q('[data-testid="settings-no-match"][role="status"]').textContent, /No page matches that/);
     assert.equal(d.qa('[role="status"]').length, 1, 'exactly one status region announces the no-match state');
     await d.click(d.byText('[data-testid="settings-no-match"] button', 'Clear search'));
-    assert.equal(d.qa('[data-settings-page-btn]').length, all, 'every page is back');
+    assert.equal(d.qa('[data-settings-group-btn]').length, 6, 'the six groups are back');
   });
 });
 
