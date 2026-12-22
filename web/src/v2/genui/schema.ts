@@ -515,6 +515,8 @@ interface Frame { arr: boolean; path: string; seen: Set<string>; key: string; n:
  * first key given twice in one object, as a path ("spec.root"). It uses a list of open objects instead of calling itself,
  * so a deeply nested text cannot overflow the stack, and it stops as soon as the depth limit is passed.
  */
+/** The keys a path may name. Any other key is the model's own text, so a path shows it as `?` (the server does the same). */
+const PATH_KEYS = new Set('v root nodes fallback type id mode options label description prompt submitLabel question rows key value yesLabel noLabel title fields kind required min max maxLength placeholder columns align points xLabel yLabel unit summary steps state items checked edges from to text heading blocks tryIt'.split(' '));
 function scanText(text: string): { tooDeep: boolean; dup: string | null } {
   const open: Frame[] = [];
   let dup: string | null = null;
@@ -525,7 +527,7 @@ function scanText(text: string): { tooDeep: boolean; dup: string | null } {
     if (c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === ':') { i++; continue; }
     if (c === '{' || c === '[') {
       if (open.length + 1 > LIMITS.depth) return { tooDeep: true, dup: null };
-      const path = top ? (top.arr ? `${top.path}[${top.n}]` : `${top.path}.${top.key}`) : 'spec';
+      const path = top ? (top.arr ? `${top.path}[${top.n}]` : `${top.path}.${PATH_KEYS.has(top.key) ? top.key : '?'}`) : 'spec';
       open.push({ arr: c === '[', path, seen: new Set<string>(), key: '', n: 0, wantKey: c === '{' });
       i++; continue;
     }
