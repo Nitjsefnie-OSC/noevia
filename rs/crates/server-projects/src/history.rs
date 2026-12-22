@@ -194,6 +194,18 @@ const UNSUPPORTED_BODY: &str = "This chat has content that cannot be saved.";
 /// - A body this port cannot hold (see `UNSUPPORTED_BODY`) is 400 with that reason
 ///   (sbstndalton/noevia#2156), not a 500.
 pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &str) -> Reply {
+    post_with(ctx, raw_chat, body, over, start_id, false)
+}
+
+/// [`post`], with `cards` saying whether a saved card may keep its spec (the `generativeUi` switch); off, it is text.
+pub fn post_with(
+    ctx: Ctx<'_>,
+    raw_chat: &str,
+    body: &[u8],
+    over: bool,
+    start_id: &str,
+    cards: bool,
+) -> Reply {
     let Some(id) = js::decode_uri_component(raw_chat) else {
         return Reply::error(400, "invalid chat id");
     };
@@ -233,12 +245,16 @@ pub fn post(ctx: Ctx<'_>, raw_chat: &str, body: &[u8], over: bool, start_id: &st
     let JValue::Arr(history) = parsed.get("history") else {
         return Reply::error(400, "history must be a list");
     };
+    let mut history = history.clone();
+    if !cards {
+        crate::history_bounds::cards_as_text(&mut history);
+    }
     use crate::transcript::{Saved, TranscriptError};
     match crate::transcript::write_as(
         ctx.data_dir,
         ctx.user_id,
         &safe,
-        history,
+        &history,
         &base,
         Some(start_id),
         crate::transcript::Origin::History,

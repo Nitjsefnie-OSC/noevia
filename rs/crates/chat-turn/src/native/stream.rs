@@ -174,6 +174,18 @@ impl<H: Host> Turn<'_, H> {
         })
     }
 
+    /// `render_ui`, or its start while the name still streams in (unless an offered tool is called just that).
+    fn card_name(&self, name: &str) -> bool {
+        name == super::RENDER_UI
+            || (!name.is_empty()
+                && super::RENDER_UI.starts_with(name)
+                && !self
+                    .p
+                    .tools
+                    .iter()
+                    .any(|t| t.get("function").get("name").as_str() == Some(name)))
+    }
+
     fn effects(&mut self, out: Vec<Effect>) {
         for e in out {
             match e {
@@ -197,7 +209,7 @@ impl<H: Host> Turn<'_, H> {
                 // The card is what the person sees of a render_ui call: no tool row, and its text is not sent twice.
                 Effect::Event(v)
                     if self.p.genui
-                        && v.get("name").as_str() == Some(super::RENDER_UI)
+                        && v.get("name").as_str().is_some_and(|n| self.card_name(n))
                         && v.get("type")
                             .as_str()
                             .is_some_and(|t| t.starts_with("tool")) => {}

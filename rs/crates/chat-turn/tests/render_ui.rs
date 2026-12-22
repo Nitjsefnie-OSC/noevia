@@ -521,3 +521,30 @@ fn with_the_switch_off_the_name_is_an_unknown_tool() {
     assert_eq!(told.len(), 1);
     assert!(!told[0].contains("Shown to the person"), "{told:?}");
 }
+
+#[test]
+fn after_two_refusals_even_a_good_card_is_not_shown() {
+    let host = turn(
+        true,
+        vec![
+            vec![sse_tool_call("c1", "render_ui", BAD), done()],
+            vec![sse_tool_call("c2", "render_ui", BAD), done()],
+            vec![sse_tool_call("c3", "render_ui", GOOD), done()],
+            answer("In words, then."),
+        ],
+    );
+    assert!(of(&host.events(), "ui").is_empty());
+    assert!(told(&host, 3)[2].contains("not available for the rest of this reply"));
+}
+
+#[test]
+fn a_name_that_streams_in_pieces_leaves_no_row() {
+    let first = sse_tool_call("c1", "render_", "");
+    let rest = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"ui\",\"arguments\":".to_owned()
+        + &js::stringify(&js::s(GOOD))
+        + "}}]}}]}\n\n";
+    let host = turn(true, vec![vec![first, rest, done()], answer("Pick one.")]);
+    let events = host.events();
+    assert_eq!(of(&events, "ui").len(), 1, "{events:?}");
+    assert!(of(&events, "tool").is_empty(), "{events:?}");
+}

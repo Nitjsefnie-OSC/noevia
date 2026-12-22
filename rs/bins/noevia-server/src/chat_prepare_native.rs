@@ -2279,19 +2279,10 @@ async fn serve(
     // The answer to a card (chat_card_answer.rs): checked against the saved chat, and what the model reads is written from
     // the stored card. With the switch off it is ignored and the person's line goes through as any message does.
     let answered = if generative_ui && !compact && !body.get("uiAnswer").is_nullish() {
-        let (Some(data), Some(chat)) = (app.config.data_dir.clone(), raw_chat_id.as_str()) else {
-            return Outcome::Response(card_answer_refusal(crate::chat_card_answer::Refused::Stale));
-        };
-        let (user, chat) = (authn.user.id.clone(), chat.to_owned());
-        let read = tokio::task::spawn_blocking(move || {
-            server_projects::transcript::read(&data, &user, &chat).ok()
-        });
-        let history = match read.await {
-            Ok(Some(current)) => current.history,
-            _ => JValue::Null,
-        };
-        match crate::chat_card_answer::check(&history, body.get("uiAnswer")) {
-            Ok(text) => Some(text),
+        let chat = raw_chat_id.as_str().unwrap_or("");
+        match crate::chat_card_answer::claim(app, &authn.user.id, chat, body.get("uiAnswer")).await
+        {
+            Ok(answered) => Some(answered),
             Err(refused) => return Outcome::Response(card_answer_refusal(refused)),
         }
     } else {
@@ -3512,7 +3503,7 @@ async fn serve(
             history: &stamped_history,
             history_cap: HISTORY_CAP,
             // A compaction's replay gets no new user turn.
-            message: (!compact).then_some(answered.as_deref().unwrap_or(message)),
+            message: (!compact).then_some(answered.as_ref().map_or(message, |a| a.text.as_str())),
             carry_orphan_tool: &carry_orphan,
             known_tool: &known_tool,
             project: project_for_prep.map(|p| ProjectTurn {
@@ -3894,12 +3885,7 @@ async fn serve(
     for (k, mut v) in offered.frame_fields(route_note) {
         if k == "tools" {
             if let JValue::Arr(mut tools) = v {
-                tools.retain(|t| {
-                    t.get("function").get("name").as_str() != Some(chat_turn::native::RENDER_UI)
-                });
-                if cards {
-                    tools.push(genui_spec::tool_definition());
-                }
+                offer_card(&mut tools, cards);
                 v = JValue::Arr(if stable_tool_schema {
                     chat_prepare::prompt_prefix::stabilize_tools(&tools)
                 } else {
@@ -4057,6 +4043,10 @@ async fn serve(
         }
     }
     let res = staged.start();
+    // The turn runs: its card is answered for good (every return above gave the claim back).
+    if let Some(a) = answered {
+        a.keep();
+    }
     for line in &pending_lines {
         println!("{line}");
     }
@@ -4299,6 +4289,14 @@ fn with_effective_role(decision: JValue, role: Role) -> JValue {
                 .collect(),
         ),
         other => other,
+    }
+}
+
+/// The offered tools with `render_ui` as the server's own: any other tool of that name is left out, whatever the switch says.
+fn offer_card(tools: &mut Vec<JValue>, cards: bool) {
+    tools.retain(|t| t.get("function").get("name").as_str() != Some(chat_turn::native::RENDER_UI));
+    if cards {
+        tools.push(genui_spec::tool_definition());
     }
 }
 
@@ -5094,6 +5092,29 @@ mod tests {
         assert_eq!(route_source_for(false, false), "default");
         assert_eq!(route_source_for(true, true), "default");
         assert_eq!(route_source_for(false, true), "default");
+    }
+
+    #[test]
+    fn the_name_render_ui_is_the_servers_own() {
+        let tool = |n: &str| JValue::obj([("function", JValue::obj([("name", JValue::from(n))]))]);
+        let names = |t: &[JValue]| -> Vec<String> {
+            t.iter()
+                .filter_map(|t| t.get("function").get("name").as_str().map(str::to_owned))
+                .collect()
+        };
+        for on in [false, true] {
+            let mut tools = vec![tool("render_ui"), tool("web_search")];
+            super::offer_card(&mut tools, on);
+            let want: &[&str] = if on {
+                &["web_search", "render_ui"]
+            } else {
+                &["web_search"]
+            };
+            assert_eq!(names(&tools), want);
+            if on {
+                assert_eq!(tools.last(), Some(&genui_spec::tool_definition()));
+            }
+        }
     }
 
     #[test]
