@@ -31,7 +31,8 @@ export function useSettingsValues(theme: ReturnType<typeof useTheme>, on: boolea
     const put = (part: Read) => { if (live) setRead((r) => ({ ...r, ...part })); };
     const skip = () => undefined;
     void fetchInstructions().then((v) => put({ style: v.style })).catch(skip);
-    void fetchRoutingMode().then((v) => put({ routing: (v.enabled ? v.storedMode ?? v.mode : 'local') ?? undefined })).catch(skip);
+    // Only the mode the server says is in force. Switched off or not chosen says nothing about where a reply runs, so it stays blank.
+    void fetchRoutingMode().then((v) => put({ routing: v.enabled === true ? v.mode ?? undefined : undefined })).catch(skip);
     void listDevices().then((v) => put({ devices: v.length })).catch(skip);
     if (isAdmin) void fetchAgentStatus().then((v) => { if (v.kind === 'status') put({ agent: v.status.state }); }).catch(skip);
     return () => { live = false; };
@@ -52,7 +53,9 @@ export function useSettingsValues(theme: ReturnType<typeof useTheme>, on: boolea
   if (read.signIn) out['accounts-ai'] = read.signIn === 'attention' ? { text: t('settings.value.signInAgain'), warn: true } : { text: t(read.signIn === 'in' ? 'ai.cli.status.signedIn' : 'ai.cli.status.signedOut') };
   if (read.style === 'default' || read.style === 'concise' || read.style === 'detailed') out['chat-assistant'] = { text: t(`account.assistant.preset.${read.style}`) };
   if (read.agent === 'idle' || read.agent === 'working' || read.agent === 'paused') out['agents-automation'] = { text: t(`settings.agent.state.${read.agent}`) };
-  if (read.routing === 'local' || read.routing === 'hybrid' || read.routing === 'cloud') out['privacy-data'] = { text: t(read.routing === 'local' ? 'settings.privacy.modeLocal' : read.routing === 'hybrid' ? 'settings.privacy.modeHybrid' : 'settings.privacy.modeCloud') };
+  // A setting of Auto, never a promise about every reply: a project can have its own, and a cloud model or agent picked by hand still uses the cloud.
+  const auto = read.routing === 'local' ? t('settings.privacy.modeLocal') : read.routing === 'hybrid' ? t('settings.privacy.modeHybrid') : read.routing === 'cloud' ? t('settings.privacy.modeCloud') : '';
+  if (auto) out['privacy-data'] = { text: t('settings.value.auto', { mode: auto }) };
   if (read.devices) out.system = { text: t.plural('settings.value.devices', read.devices) };
   return out;
 }

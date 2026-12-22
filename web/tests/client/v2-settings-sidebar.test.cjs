@@ -72,6 +72,30 @@ test('each group says what it is set to; a value that cannot be read is left out
   });
 });
 
+test('Privacy & Data names the Auto setting the server confirms, and never says everything is local', async () => {
+  const cases = [
+    [{ enabled: true, mode: 'local', storedMode: 'local' }, 'Auto: Local'],
+    [{ enabled: true, mode: 'hybrid', storedMode: 'hybrid' }, 'Auto: Hybrid'],
+    [{ enabled: true, mode: 'local', storedMode: 'cloud' }, 'Auto: Local'], // an administrator does not allow the saved choice: the one in force
+    [{ enabled: true, mode: null, storedMode: null }, null],
+    [{ enabled: false }, null], // switched off, while a chat may still use a cloud model picked by hand
+    [{ enabled: false, mode: 'local', storedMode: 'local' }, null],
+    [{}, null],
+  ];
+  const cloudChat = { id: 'c1', title: 'Hand-picked', routing: 'manual', source: 'openai', model: 'cloud-model' };
+  for (const [routing, shown] of cases) {
+    const answers = { '/api/routing-mode': routing, '/api/workspace': { projects: [], freeChats: [cloudChat] }, '/api/auth/devices': { devices: [{ id: 'a' }] } };
+    await withDom(server, { role: 'member', hash: '#/settings', handler: (rel) => answers[rel] ?? json({}, 404) }, async (d) => {
+      await mount(d);
+      const value = (g) => d.q(`[data-settings-value="${g}"]`)?.textContent ?? null;
+      await d.waitFor(() => value('system') && (shown === null || value('privacy-data')), { what: 'the values' });
+      await d.settle(50);
+      assert.equal(value('privacy-data'), shown, JSON.stringify(routing));
+      assert.doesNotMatch(d.q('[data-settings-page]').textContent, /Local only/);
+    });
+  }
+});
+
 test('every page opens from its own address with its own content', async () => {
   const { SETTINGS_PAGE_LIST } = await lib();
   for (const page of SETTINGS_PAGE_LIST) {
