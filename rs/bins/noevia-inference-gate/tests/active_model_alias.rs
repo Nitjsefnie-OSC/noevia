@@ -59,7 +59,11 @@ fn switched(router: &FakeRouter) -> bool {
     router.events().iter().any(|event| {
         matches!(
             event,
-            Event::Load(_) | Event::Autoload(_) | Event::Wake(_) | Event::Unload { .. } | Event::Evict(_)
+            Event::Load(_)
+                | Event::Autoload(_)
+                | Event::Wake(_)
+                | Event::Unload { .. }
+                | Event::Evict(_)
         )
     })
 }
@@ -145,5 +149,8 @@ async fn background_with_the_user_token_waits_and_the_user_slot_stays_free() {
     let (second_status, second_end) = second.await.unwrap();
     assert_eq!((owner_status, first_status, second_status), (200, 200, 200));
     assert!(owner_end < first_end, "the owner did not get the free slot");
-    assert!(second_end > first_end, "a second background job took the last slot");
+    assert!(
+        second_end > first_end,
+        "a second background job took the last slot"
+    );
 }

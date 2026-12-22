@@ -129,7 +129,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             if path == "/props" {
                 if let Some(alias) = gate.cfg.active_model_alias.as_deref() {
                     let named = format!("model={alias}");
-                    if query.as_deref().is_some_and(|q| q.split('&').any(|p| p == named)) {
+                    if query
+                        .as_deref()
+                        .is_some_and(|q| q.split('&').any(|p| p == named))
+                    {
                         let active = match active_chat_model(&gate, alias).await {
                             Ok(active) => active,
                             Err(response) => return response,
