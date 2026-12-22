@@ -460,6 +460,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.mods.describe.nothing": "Um mod pode mudar cores, cantos e fontes. Não havia nada disso na descrição.",
   "settings.mods.describe.notAvailable": "Este servidor ainda não consegue fazer isso.",
   "settings.mods.describe.failed": "Não deu certo. Tente de novo ou diga de outro jeito.",
+  "settings.mods.describe.full": "Você já tem {max} mods. Remova um primeiro e depois mantenha este estilo.",
   "settings.mods.describe.part.bg": "cor da página",
   "settings.mods.describe.part.surface": "cor dos cartões",
   "settings.mods.describe.part.text": "cor do texto",

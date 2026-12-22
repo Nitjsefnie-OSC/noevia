@@ -460,6 +460,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.mods.describe.nothing": "Een mod kan kleuren, hoeken en lettertypen wijzigen. Daar stond niets van in de beschrijving.",
   "settings.mods.describe.notAvailable": "Deze server kan dit nog niet.",
   "settings.mods.describe.failed": "Dat lukte niet. Probeer het opnieuw of zeg het anders.",
+  "settings.mods.describe.full": "Je hebt al {max} mods. Verwijder er eerst een en houd dan deze stijl.",
   "settings.mods.describe.part.bg": "paginakleur",
   "settings.mods.describe.part.surface": "kaartkleur",
   "settings.mods.describe.part.text": "tekstkleur",

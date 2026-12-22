@@ -42,6 +42,26 @@ const freePort = () => new Promise((r) => { const s = net.createServer(); s.list
       check(await bg() === '#04141f', `${name}: Keep applies it (${await bg()})`); await shot(p, `${name}-3-kept`);
       await p.locator('[data-mods-undo-btn]').click(); await p.waitForTimeout(400);
       check(await bg() === before, `${name}: Undo brings the old look back`);
+      // Every line of text on the page, quiet ones included, against what is really behind it: a light look on the dark theme and the other way round.
+      const worst = () => p.evaluate(() => {
+        const cv = document.createElement('canvas'); cv.width = cv.height = 1; const cx = cv.getContext('2d', { willReadFrequently: true });
+        const over = (layers) => { cx.clearRect(0, 0, 1, 1); for (const c of layers) { cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); } return [...cx.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        const lum = (c) => { const [r, g, b] = c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const out = [];
+        for (const e of document.querySelectorAll('[data-settings-page] :is(p,span,h2,h3,h4,label)')) {
+          if (!e.textContent.trim() || e.children.length || e.closest('svg,[disabled],.sr-only') || !e.getClientRects().length) continue;
+          const back = []; for (let x = e; x; x = x.parentElement) back.unshift(getComputedStyle(x).backgroundColor);
+          const under = over(['white', ...back]), ink = over(['white', ...back, getComputedStyle(e).color]); const [a, b] = [lum(under), lum(ink)].sort((x, y) => y - x);
+          out.push([Math.round((a + 0.05) / (b + 0.05) * 100) / 100, e.textContent.trim().slice(0, 40)]);
+        }
+        return out.sort((a, b) => a[0] - b[0]).slice(0, 3);
+      });
+      for (const words of ['paper look', 'deep sea']) {
+        await say(words); await p.locator('[data-mods-described-keep]').click(); await p.waitForTimeout(500);
+        const low = await worst(); check(low.length > 0 && low[0][0] >= 4.5, `${name}: after keeping "${words}" all text can be read ${JSON.stringify(low)}`);
+        await shot(p, `${name}-7-${words.replace(' ', '-')}`); await p.locator('[data-mods-undo-btn]').click(); await p.waitForTimeout(300);
+      }
+      check(await bg() === before && !(await p.evaluate(() => 'custom' in document.documentElement.dataset)), `${name}: Undo leaves nothing of the look behind`);
       await say('unreadable greys'); await p.locator('[data-mods-described-adjusted]').waitFor(); await p.waitForTimeout(200); await shot(p, `${name}-4-adjusted`); await fits('the adjusted look');
       for (const words of ['busy', 'model', 'nothing', 'broken']) {
         await say(words); await p.waitForFunction(() => document.querySelector('[data-mods-describe-cancel]') === null && document.querySelector('[data-mods-describe-status]').textContent.trim() !== '');

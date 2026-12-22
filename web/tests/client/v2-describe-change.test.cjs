@@ -97,7 +97,7 @@ test('a refusal is said in words, Don’t keep changes nothing, and Cancel ends 
     res = () => answer({ mod: SEA });
     await d.click(d.q('[data-mods-describe-show]'));
     await d.waitFor(() => d.q('[data-mods-described]'), { what: 'the look' });
-    assert.equal(d.q('[data-mods-describe-status]').textContent.trim(), '', 'the old problem is gone');
+    assert.doesNotMatch(d.q('[data-mods-describe-status]').textContent, /busy/, 'the old problem is gone');
     await d.click(d.q('[data-mods-described-drop]'));
     assert.equal(d.qa('[data-mods-described]').length, 0);
     assert.equal(d.qa('[data-mods-item]').length, 0);
@@ -111,5 +111,52 @@ test('a refusal is said in words, Don’t keep changes nothing, and Cancel ends 
     await d.settle(50);
     assert.equal(d.qa('[data-mods-described]').length, 0, 'an answer after Cancel is not shown');
     assert.equal(d.q('[data-mods-describe-show]').disabled, false);
+  });
+});
+
+test('a mod that changes the page is a palette of its own: light or dark and the quiet greys follow it', async () => {
+  const { moddedColors, customRootState } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  const base = { bg: '#000000', surface: '#141414', text: '#f5f5f5', accent: '#d9738f' };
+  assert.equal(moddedColors({ accent: '#00aaff', radius: 'soft' }, base), null, 'an accent or corners alone leave the theme as it is');
+  assert.deepEqual(moddedColors({ bg: '#faf7ef', text: '#23201a' }, base), { ...base, bg: '#faf7ef', text: '#23201a' });
+  assert.equal(moddedColors({ bg: '#faf7ef' }, null), null);
+  assert.equal(customRootState(moddedColors({ bg: '#faf7ef', surface: '#efe9db', text: '#23201a' }, base), false).mode, 'light');
+  await withDom(server, {}, async (d) => {
+    const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+    const E = d.React.createElement; const root = d.w.document.documentElement;
+    let setMod;
+    const Host = () => { const [mod, set] = d.React.useState(null); setMod = set; useTheme(mod); return null; };
+    await d.mount(E(Host));
+    const now = () => [root.dataset.theme, root.dataset.custom ?? null, root.dataset.oled ?? null, root.style.getPropertyValue('--bg')];
+    const before = now();
+    assert.equal(before[1], null);
+    const paper = { bg: '#faf7ef', surface: '#efe9db', text: '#23201a', accent: '#8a3b12' };
+    await d.act(async () => setMod(paper));
+    assert.deepEqual(now(), ['light', 'on', null, '#faf7ef']);
+    await d.act(async () => setMod({ ...paper, bg: '#04141f', surface: '#0b2230', text: '#e6f3f7' }));
+    assert.deepEqual(now(), ['dark', 'on', null, '#04141f']);
+    await d.act(async () => setMod(null));
+    assert.deepEqual(now(), before, 'without the mod everything is as it was');
+  });
+});
+
+test('Try again asks for the same words, and a full list keeps every mod it has', async () => {
+  const asked = [];
+  await withDom(server, { handler: (rel, _m, body) => { if (rel !== '/api/mods/describe') return undefined; asked.push((typeof body === 'string' ? JSON.parse(body) : body).text); return answer({ mod: SEA }); } }, async (d) => {
+    const { DescribeChange } = await d.ssr('/src/v2/shell/DescribeChange.tsx');
+    const kept = [];
+    await d.mount(d.React.createElement(DescribeChange, { taken: Array.from({ length: 32 }, (_, i) => `mod ${i}`), onKeep: (m) => kept.push(m) }));
+    await d.setValue(d.q('[data-mods-describe-text]'), 'deep sea');
+    await d.click(d.q('[data-mods-describe-show]'));
+    await d.waitFor(() => d.q('[data-mods-described]'), { what: 'the look' });
+    assert.match(d.q('[data-mods-describe-status]').textContent, /Deep sea/, 'the status line says it is there');
+    await d.setValue(d.q('[data-mods-describe-text]'), '');
+    await d.click(d.q('[data-mods-described-again]'));
+    await d.waitFor(() => asked.length === 2 && d.q('[data-mods-described]'), { what: 'asked again' });
+    assert.deepEqual(asked, ['deep sea', 'deep sea']);
+    await d.click(d.q('[data-mods-described-keep]'));
+    assert.equal(kept.length, 0);
+    assert.match(d.q('[data-mods-describe-status]').textContent, /32 mods already/);
+    assert.ok(d.q('[data-mods-described]'), 'the look stays, to keep it after removing one');
   });
 });

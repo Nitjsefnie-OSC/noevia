@@ -460,6 +460,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.mods.describe.nothing": "Eine Mod kann Farben, Ecken und Schriften ändern. Davon stand nichts in der Beschreibung.",
   "settings.mods.describe.notAvailable": "Dieser Server kann das noch nicht.",
   "settings.mods.describe.failed": "Das hat nicht geklappt. Versuche es noch einmal oder beschreibe es anders.",
+  "settings.mods.describe.full": "Du hast schon {max} Mods. Entferne zuerst eine und behalte dann diesen Look.",
   "settings.mods.describe.part.bg": "Seitenfarbe",
   "settings.mods.describe.part.surface": "Kartenfarbe",
   "settings.mods.describe.part.text": "Textfarbe",

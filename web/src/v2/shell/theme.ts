@@ -370,6 +370,13 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   return merged;
 }
 
+/** The page's four colours with a mod's over them, or null when the mod leaves the page, the cards and the text alone (or a colour is not known). */
+export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): CustomColors | null {
+  if (!mod.bg && !mod.surface && !mod.text) return null;
+  const out = CUSTOM_KEYS.map((k) => [k, mod[k] ?? base?.[k]] as const);
+  return out.every(([, v]) => v) ? (Object.fromEntries(out) as CustomColors) : null;
+}
+
 /** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own. */
 export type Look = Pick<Appearance, 'preset' | 'custom'>;
 
@@ -394,9 +401,12 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const ds = root.dataset;
-      const state = custom ? customRootState(custom, appearance.trueBlack) : null;
+      // A mod that changes the page, the cards or the text is a palette of its own: light or dark, the quiet greys, the lines and the warnings follow
+      // it, as they do for the person's own colours. Otherwise a light look on the dark theme would keep the dark theme's light greys.
+      const modded = modOverrides && moddedColors(modOverrides, custom ?? readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
+      const state = modded ? customRootState(modded, false) : custom ? customRootState(custom, appearance.trueBlack) : null;
       const resolved = state ? state.mode : resolveMode(theme, mql.matches);
-      const oled = appearance.trueBlack && resolved === 'dark';
+      const oled = !modded && appearance.trueBlack && resolved === 'dark';
       if (oled) ds.oled = 'on'; else delete ds.oled;
       if (state) {
         ds.theme = state.mode;

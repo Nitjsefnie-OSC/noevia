@@ -459,6 +459,7 @@ export const EN_GB_SETTINGS = {
   "settings.mods.describe.nothing": "A mod can change colours, corners and fonts. There was nothing like that in the description.",
   "settings.mods.describe.notAvailable": "This server can’t do this yet.",
   "settings.mods.describe.failed": "That didn’t work. Try again, or say it another way.",
+  "settings.mods.describe.full": "You have {max} mods already. Remove one first, then keep this look.",
   "settings.mods.describe.part.bg": "page colour",
   "settings.mods.describe.part.surface": "card colour",
   "settings.mods.describe.part.text": "text colour",

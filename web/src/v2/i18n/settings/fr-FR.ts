@@ -460,6 +460,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.mods.describe.nothing": "Un mod peut changer les couleurs, les coins et les polices. La description ne contenait rien de tel.",
   "settings.mods.describe.notAvailable": "Ce serveur ne sait pas encore le faire.",
   "settings.mods.describe.failed": "Cela n’a pas marché. Réessayez ou dites-le autrement.",
+  "settings.mods.describe.full": "Vous avez déjà {max} mods. Supprimez-en un, puis gardez ce style.",
   "settings.mods.describe.part.bg": "couleur de la page",
   "settings.mods.describe.part.surface": "couleur des cartes",
   "settings.mods.describe.part.text": "couleur du texte",

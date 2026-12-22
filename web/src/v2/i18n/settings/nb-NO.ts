@@ -460,6 +460,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.mods.describe.nothing": "En mod kan endre farger, hjørner og skrifter. Det var ikke noe slikt i beskrivelsen.",
   "settings.mods.describe.notAvailable": "Denne serveren kan ikke gjøre dette ennå.",
   "settings.mods.describe.failed": "Det gikk ikke. Prøv igjen, eller si det på en annen måte.",
+  "settings.mods.describe.full": "Du har allerede {max} moder. Fjern én først, og behold så denne stilen.",
   "settings.mods.describe.part.bg": "sidefarge",
   "settings.mods.describe.part.surface": "kortfarge",
   "settings.mods.describe.part.text": "tekstfarge",

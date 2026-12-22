@@ -460,6 +460,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.mods.describe.nothing": "En mod kan ändra färger, hörn och typsnitt. Det fanns inget sådant i beskrivningen.",
   "settings.mods.describe.notAvailable": "Den här servern kan inte göra det än.",
   "settings.mods.describe.failed": "Det gick inte. Försök igen eller säg det på ett annat sätt.",
+  "settings.mods.describe.full": "Du har redan {max} moddar. Ta bort en först och behåll sedan stilen.",
   "settings.mods.describe.part.bg": "sidans färg",
   "settings.mods.describe.part.surface": "kortens färg",
   "settings.mods.describe.part.text": "textens färg",

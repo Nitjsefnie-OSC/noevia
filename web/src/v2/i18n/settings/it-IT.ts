@@ -460,6 +460,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.mods.describe.nothing": "Una mod può cambiare colori, angoli e caratteri. Nella descrizione non c’era niente del genere.",
   "settings.mods.describe.notAvailable": "Questo server non può ancora farlo.",
   "settings.mods.describe.failed": "Non ha funzionato. Riprova o dillo in un altro modo.",
+  "settings.mods.describe.full": "Hai già {max} mod. Rimuovine una, poi tieni questo stile.",
   "settings.mods.describe.part.bg": "colore della pagina",
   "settings.mods.describe.part.surface": "colore delle schede",
   "settings.mods.describe.part.text": "colore del testo",
