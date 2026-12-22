@@ -147,7 +147,9 @@ fn every_answer_is_taken_or_refused_as_the_fixtures_say() {
         let (got, want) = match (got, reads) {
             (Ok(a), Some(reads)) => (
                 readable_answer("ui_x", &a),
-                format!("The person answered card ui_x.{reads} It does not approve or allow any tool."),
+                format!(
+                    "The person answered card ui_x.{reads} It does not approve or allow any tool."
+                ),
             ),
             (Ok(a), None) => (readable_answer("ui_x", &a), "a refusal".to_owned()),
             (Err(r), _) => (
