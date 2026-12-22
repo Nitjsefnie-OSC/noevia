@@ -134,7 +134,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             } else {
                 outgoing
             };
-            send(&gate, &parts, outgoing, None, None, permit).await
+            send(&gate, &parts, outgoing, None, None, None, permit).await
         }
         Class::Download { model } => {
             // Rebuild a canonical `{"model":...}` body so no extra fields can ever reach the router.
@@ -145,6 +145,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 &gate,
                 &parts,
                 Outgoing::Buffered(Bytes::from(canonical)),
+                None,
                 None,
                 None,
                 permit,
@@ -294,6 +295,13 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                     parts.uri = with_autoload_false(&parts.uri);
                 }
             }
+            // Activate peer EOF/RST watching (when INFERENCE_GATE_EOF_WATCH_MS > 0) after request
+            // body consumption and admission pre-checks, spanning WaitGuard, HoldWaiter, header
+            // wait, 400 retry, and GuardedBody streaming.
+            let mut eof_guard = parts
+                .extensions
+                .get::<crate::eof_watch::EofWatchHandle>()
+                .map(crate::eof_watch::EofWatchHandle::enter);
             match admit_request(
                 &gate,
                 &model,
@@ -309,6 +317,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if let Some(wg) = eof_guard.take() {
+                        guard.attach_eof_watch(wg);
+                    }
                     if let Some((ref req_model, ref active_model)) = rerouted {
                         gate.emit_log(
                             "gate.automated_reroute",
@@ -337,6 +348,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         rerouted,
                         outgoing,
                         Some(guard),
+                        None,
                         permit,
                     )
                     .await
@@ -357,7 +369,16 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         return refuse(&gate, Refusal::AutomatedLoadDenied);
                     }
                     send_model_request(
-                        &gate, &parts, &path, &model, lane, rerouted, outgoing, None, permit,
+                        &gate,
+                        &parts,
+                        &path,
+                        &model,
+                        lane,
+                        rerouted,
+                        outgoing,
+                        None,
+                        eof_guard.take(),
+                        permit,
                     )
                     .await
                 }
@@ -383,7 +404,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 }
                 guard
             });
-            send(&gate, &parts, outgoing, guard, None, permit).await
+            send(&gate, &parts, outgoing, guard, None, None, permit).await
         }
         Class::Stop { conv_id } => {
             // The router cancels the session's generation. Its 2xx answer accepts the stop but
@@ -397,7 +418,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                         let conv_id = conv_id.clone();
                         tokio::spawn(async move { gate.confirm_stopped(&conv_id).await });
                     }
-                    respond_with(upstream, None, gate.cfg.emit_no_persist, None)
+                    respond_with(upstream, None, gate.cfg.emit_no_persist, None, None)
                 }
                 Err(refusal) => refuse(&gate, refusal),
             }
@@ -462,7 +483,7 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 task_gate.kick();
                 let response = match answer {
                     Ok(upstream) => {
-                        respond_with(upstream, None, task_gate.cfg.emit_no_persist, None)
+                        respond_with(upstream, None, task_gate.cfg.emit_no_persist, None, None)
                     }
                     Err(refusal) => refuse(&task_gate, refusal),
                 };
@@ -729,6 +750,7 @@ async fn send_model_request(
     rerouted: Option<(String, String)>,
     outgoing: Outgoing,
     mut guard: Option<InflightGuard>,
+    eof_watch: Option<crate::eof_watch::EofWatchGuard>,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Response {
     use axum::http::HeaderValue;
@@ -762,7 +784,7 @@ async fn send_model_request(
         } else {
             outgoing
         };
-        let mut resp = send(gate, parts, outgoing, guard, None, permit).await;
+        let mut resp = send(gate, parts, outgoing, guard, None, eof_watch, permit).await;
         attach_reroute_headers(&mut resp, rerouted.as_ref());
         return resp;
     }
@@ -773,7 +795,7 @@ async fn send_model_request(
             }
             return refuse(gate, Refusal::InvalidJson);
         }
-        let mut resp = send(gate, parts, outgoing, guard, None, permit).await;
+        let mut resp = send(gate, parts, outgoing, guard, None, eof_watch, permit).await;
         attach_reroute_headers(&mut resp, rerouted.as_ref());
         return resp;
     };
@@ -795,6 +817,7 @@ async fn send_model_request(
                 Outgoing::Buffered(raw_bytes),
                 guard,
                 None,
+                eof_watch,
                 permit,
             )
             .await;
@@ -904,6 +927,7 @@ async fn send_model_request(
             Outgoing::Buffered(out_bytes),
             guard,
             slot_lease,
+            eof_watch,
             permit,
         )
         .await;
@@ -1089,7 +1113,7 @@ async fn send_model_request(
             )
             .await
             {
-                Ok(u2) => respond_with(u2, guard, gate.cfg.emit_no_persist, slot_lease),
+                Ok(u2) => respond_with(u2, guard, gate.cfg.emit_no_persist, slot_lease, eof_watch),
                 Err(refusal) => {
                     if let Some(mut guard) = guard {
                         guard.mark_upstream_ended();
@@ -1116,7 +1140,13 @@ async fn send_model_request(
             resp
         }
     } else {
-        respond_with(upstream, guard, gate.cfg.emit_no_persist, slot_lease)
+        respond_with(
+            upstream,
+            guard,
+            gate.cfg.emit_no_persist,
+            slot_lease,
+            eof_watch,
+        )
     };
 
     if let Some(hdr) = effort_header {
@@ -1136,10 +1166,17 @@ async fn send(
     outgoing: Outgoing,
     guard: Option<InflightGuard>,
     slot_lease: Option<crate::SlotLease>,
+    eof_watch: Option<crate::eof_watch::EofWatchGuard>,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Response {
     match forward(gate, parts, outgoing, permit, gate.cfg.header_timeout).await {
-        Ok(upstream) => respond_with(upstream, guard, gate.cfg.emit_no_persist, slot_lease),
+        Ok(upstream) => respond_with(
+            upstream,
+            guard,
+            gate.cfg.emit_no_persist,
+            slot_lease,
+            eof_watch,
+        ),
         Err(refusal) => {
             if let Some(mut guard) = guard {
                 guard.mark_upstream_ended();
@@ -1224,6 +1261,7 @@ fn respond_with(
     guard: Option<InflightGuard>,
     strip_no_persist: bool,
     slot_lease: Option<crate::SlotLease>,
+    eof_watch: Option<crate::eof_watch::EofWatchGuard>,
 ) -> Response {
     let (up_parts, up_body) = upstream.into_parts();
     let event_stream = up_parts
@@ -1282,11 +1320,14 @@ fn respond_with(
                 guard: Some(guard),
             })
         }
-        None if strip_no_persist || slot_lease.is_some() => Body::new(ProxyBody {
-            inner: up_body,
-            strip_no_persist,
-            _slot_lease: slot_lease,
-        }),
+        None if strip_no_persist || slot_lease.is_some() || eof_watch.is_some() => {
+            Body::new(ProxyBody {
+                inner: up_body,
+                strip_no_persist,
+                _slot_lease: slot_lease,
+                _eof_watch: eof_watch,
+            })
+        }
         None => Body::new(up_body),
     };
     let mut response = Response::new(body);
@@ -1559,6 +1600,7 @@ struct ProxyBody {
     inner: Incoming,
     strip_no_persist: bool,
     _slot_lease: Option<crate::SlotLease>,
+    _eof_watch: Option<crate::eof_watch::EofWatchGuard>,
 }
 
 fn strip_no_persist_from_frame(frame: &mut Frame<Bytes>) {
@@ -2024,6 +2066,7 @@ mod trailer_tests {
             inner: fetch_incoming_with_trailer().await,
             strip_no_persist: true,
             _slot_lease: None,
+            _eof_watch: None,
         };
         let mut saw_keep = false;
         while let Some(Ok(frame)) = body_on.frame().await {
@@ -2040,6 +2083,7 @@ mod trailer_tests {
             inner: fetch_incoming_with_trailer().await,
             strip_no_persist: false,
             _slot_lease: None,
+            _eof_watch: None,
         };
         let mut saw_np_off = false;
         while let Some(Ok(frame)) = body_off.frame().await {
@@ -2189,7 +2233,7 @@ mod trailer_tests {
                 .header("content-type", "text/event-stream")
                 .body(incoming)
                 .unwrap();
-            let mut resp = respond_with(upstream, None, strip, lease);
+            let mut resp = respond_with(upstream, None, strip, lease, None);
             // Lease must STILL be held after headers arrive (body not yet polled).
             assert_eq!(
                 gate.slot_busy_count("route-chat", 0),
@@ -2231,7 +2275,7 @@ mod trailer_tests {
             .header("content-type", "text/event-stream")
             .body(incoming)
             .unwrap();
-        let resp = respond_with(upstream, None, false, lease);
+        let resp = respond_with(upstream, None, false, lease, None);
         assert_eq!(gate.slot_busy_count("route-chat", 0), 1);
         drop(resp);
         assert_eq!(gate.slot_busy_count("route-chat", 0), 0);
@@ -2320,6 +2364,7 @@ mod trailer_tests {
             None,
             Outgoing::Buffered(body),
             None, // Arrival::Pass
+            None,
             None,
         )
         .await;
@@ -2468,6 +2513,7 @@ mod trailer_tests {
                 Outgoing::Buffered(body),
                 Some(guard1),
                 None,
+                None,
             );
             tokio::pin!(fut);
             tokio::select! {
@@ -2520,6 +2566,7 @@ mod trailer_tests {
             Outgoing::Buffered(body2),
             Some(guard2),
             None,
+            None,
         )
         .await;
         assert_eq!(resp.status(), 200);
@@ -2562,6 +2609,29 @@ mod trailer_tests {
         assert_eq!(done_sse["finish"], "client_gone");
         assert_eq!(done_sse["client_gone"], true);
         assert_eq!(done_sse["client_source"], "header");
+    }
+
+    #[tokio::test]
+    async fn respond_with_keeps_eof_watch_guard_alive_for_arrival_pass_proxy_body() {
+        let handle = crate::eof_watch::EofWatchHandle::new();
+        assert!(!handle.is_active());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let incoming = fetch_gated_sse_incoming(Arc::clone(&release)).await;
+        let upstream = axum::http::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(incoming)
+            .unwrap();
+        let watch_guard = handle.enter();
+        assert!(handle.is_active());
+        let mut resp = respond_with(upstream, None, false, None, Some(watch_guard));
+        // Must remain active past headers until the response body finishes or drops.
+        assert!(handle.is_active());
+        let first = resp.body_mut().frame().await.unwrap().unwrap();
+        assert!(first.data_ref().is_some());
+        assert!(handle.is_active());
+        drop(resp);
+        assert!(!handle.is_active());
     }
 
     type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
