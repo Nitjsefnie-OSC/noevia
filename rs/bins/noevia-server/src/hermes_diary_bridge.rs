@@ -601,7 +601,8 @@ pub fn parse_taint_scope_mode(raw: Option<&str>) -> Result<TaintScopeMode, Strin
 /// (`NOEVIA_DIARY_BACKGROUND_JOBS`, per-token mode only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackgroundJobsPolicy {
-    /// The proven jobs ([`crate::egress::BackgroundJob`]) keep working; every other one is refused.
+    /// The jobs named in [`crate::egress::BackgroundJob`] keep working (proven to send no Diary text,
+    /// plus the owner's own backup); every other one is refused.
     #[default]
     Proven,
     /// Every job without a caller is refused.
@@ -1226,6 +1227,10 @@ pub struct TokenTaintRecord {
     pub last_grant_id: Option<String>,
     pub read_count: u64,
     pub cleared_at_ms: Option<i64>,
+    /// Set when the owner turned the Novie switch off: this lock still holds for the token itself,
+    /// but no longer pauses jobs that have no caller. The next read takes it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs_released_at_ms: Option<i64>,
 }
 
 /// Additive session-lineage taint entry inside v4 `hermes-diary-tainted.json`.
@@ -1241,6 +1246,9 @@ pub struct SessionLineageRecord {
     pub last_read_at_ms: i64,
     pub min_clear_at_ms: i64,
     pub cleared_at_ms: Option<i64>,
+    /// As [`TokenTaintRecord::jobs_released_at_ms`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs_released_at_ms: Option<i64>,
 }
 
 /// Persisted v4 taint store (`users/<uid>/hermes-diary-tainted.json`).
@@ -1277,6 +1285,39 @@ impl LoadedTaintStore {
         self.account_taint.tainted
             || self.tokens.values().any(|t| t.tainted)
             || self.session_lineages.values().any(|s| s.tainted)
+    }
+
+    /// Whether jobs without a caller are paused: any lock the owner has not released them from.
+    fn pauses_jobs(&self) -> bool {
+        self.account_taint.tainted
+            || self
+                .tokens
+                .values()
+                .any(|t| t.tainted && t.jobs_released_at_ms.is_none())
+            || self
+                .session_lineages
+                .values()
+                .any(|l| l.tainted && l.jobs_released_at_ms.is_none())
+    }
+
+    /// The owner ended `token_id`'s access: jobs without a caller go on. Every lock itself stays.
+    fn release_jobs(&mut self, token_id: &str, now_ms: i64) {
+        if let Some(token) = self.tokens.get_mut(token_id) {
+            token.jobs_released_at_ms = Some(now_ms);
+        }
+        let tokens = &self.tokens;
+        let still_pausing = |id: &String| {
+            tokens
+                .get(id)
+                .is_some_and(|t| t.tainted && t.jobs_released_at_ms.is_none())
+        };
+        for lineage in self.session_lineages.values_mut() {
+            if lineage.token_ids.iter().any(|id| id == token_id)
+                && !lineage.token_ids.iter().any(still_pausing)
+            {
+                lineage.jobs_released_at_ms = Some(now_ms);
+            }
+        }
     }
 
     fn summary_record(&self) -> TenantTaintRecord {
@@ -1398,6 +1439,7 @@ impl LoadedTaintStore {
                     last_grant_id: grant.clone(),
                     read_count: 1,
                     cleared_at_ms: None,
+                    jobs_released_at_ms: None,
                 },
             );
         }
@@ -1602,12 +1644,11 @@ impl BridgeState {
         }
         let any_active = store.has_any_active_taint();
         match cred {
-            crate::egress::CredentialScope::Unbound | crate::egress::CredentialScope::Legacy => {
-                return any_active;
-            }
+            crate::egress::CredentialScope::Legacy => return any_active,
+            crate::egress::CredentialScope::Unbound => return store.pauses_jobs(),
             crate::egress::CredentialScope::Background { .. } => {
                 if self.background_jobs == BackgroundJobsPolicy::Block {
-                    return any_active;
+                    return store.pauses_jobs();
                 }
             }
             crate::egress::CredentialScope::ServiceToken { token_id } => {
@@ -3142,32 +3183,65 @@ fn get_persistent_grant(
         }))
 }
 
+/// A timed unlock the owner ended while its read was running gives no content either. With both
+/// deployment switches off that read still answers, as it did before they existed.
+fn check_timed_grant_current(app: &App, gid: &str) -> Result<(), (StatusCode, &'static str)> {
+    if app.hermes_diary_bridge.scope_mode() == TaintScopeMode::Account
+        && !app.config.diary_persistent_grant
+    {
+        return Ok(());
+    }
+    let guard = app
+        .hermes_diary_bridge
+        .inner
+        .lock()
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "state_unavailable"))?;
+    match guard.grants.get(gid) {
+        Some(g) if g.revoked_at_ms.is_none() => Ok(()),
+        _ => Err((StatusCode::FORBIDDEN, "grant_revoked")),
+    }
+}
+
+/// Whether the grant behind a request still stands, asked again right before anything is returned.
 async fn check_persistent_grant_current(
     app: &Arc<App>,
     payload: &GrantPayload,
     token_hash: [u8; 32],
 ) -> Result<(), (StatusCode, &'static str)> {
     if !payload.persistent() {
-        return Ok(());
+        return check_timed_grant_current(app, &payload.gid);
     }
     let app = Arc::clone(app);
     let payload = payload.clone();
     tokio::task::spawn_blocking(move || {
-        let unavailable = |code| (StatusCode::SERVICE_UNAVAILABLE, code);
         let _lock = app
             .hermes_diary_bridge
             .io_lock
             .lock()
-            .map_err(|_| unavailable("state_unavailable"))?;
-        let grant = get_persistent_grant(&app, &payload, token_hash)
-            .map_err(unavailable)?
-            .ok_or((StatusCode::FORBIDDEN, "grant_revoked"))?;
-        check_grant_service_token(&app, &payload.uid, &grant.token_id, true)
-            .map_err(|_| unavailable("auth_store_unavailable"))?
-            .map_err(|_| (StatusCode::FORBIDDEN, "service_token_invalid"))
+            .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "state_unavailable"))?;
+        grant_stands(&app, &payload, token_hash)
     })
     .await
     .unwrap_or(Err((StatusCode::SERVICE_UNAVAILABLE, "state_unavailable")))
+}
+
+/// Whether the grant behind a request, lasting or timed, still stands. Callers hold the bridge's I/O
+/// lock, under which every grant ends.
+fn grant_stands(
+    app: &App,
+    payload: &GrantPayload,
+    token_hash: [u8; 32],
+) -> Result<(), (StatusCode, &'static str)> {
+    if !payload.persistent() {
+        return check_timed_grant_current(app, &payload.gid);
+    }
+    let unavailable = |code| (StatusCode::SERVICE_UNAVAILABLE, code);
+    let grant = get_persistent_grant(app, payload, token_hash)
+        .map_err(unavailable)?
+        .ok_or((StatusCode::FORBIDDEN, "grant_revoked"))?;
+    check_grant_service_token(app, &payload.uid, &grant.token_id, true)
+        .map_err(|()| unavailable("auth_store_unavailable"))?
+        .map_err(|_| (StatusCode::FORBIDDEN, "service_token_invalid"))
 }
 
 /// Loads and strictly validates `users/<uid>/hermes-diary-tainted.json` (schema v3 or v4):
@@ -3207,18 +3281,24 @@ fn load_persisted_taint_store(
 /// - In `Token` mode: always writes v4 atomically (one-way migration), keyed by 32-hex `token_id`
 ///   plus additive SHA-256 `sessionLineages`, failing closed (`507 taint_store_full`) if full.
 ///
-/// Never overwrites a corrupt taint file (`500 taint_store_corrupt`).
-#[allow(clippy::too_many_arguments)]
+/// Never overwrites a corrupt taint file (`500 taint_store_corrupt`), and records nothing for a grant
+/// that ended while its read was running: that read returns nothing, and its lock would pause the
+/// owner's jobs again after they turned the switch off.
 async fn record_tenant_taint(
     app: &Arc<App>,
+    payload: &GrantPayload,
+    token_hash: [u8; 32],
     data_dir: PathBuf,
-    user_id: String,
-    grant_id: String,
     token_id: String,
     label_snapshot: String,
-    hermes_session_id: String,
     now_ms: i64,
 ) -> Result<(), (StatusCode, &'static str)> {
+    let (app_io, payload) = (Arc::clone(app), payload.clone());
+    let (user_id, grant_id, hermes_session_id) = (
+        payload.uid.clone(),
+        payload.gid.clone(),
+        payload.sid.clone(),
+    );
     let state = Arc::clone(&app.hermes_diary_bridge);
     let mode = state.scope_mode();
     let min_wait_ms = state.min_clear_wait_ms();
@@ -3234,6 +3314,7 @@ async fn record_tenant_taint(
                 .io_lock
                 .lock()
                 .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "taint_persist_failed"))?;
+            grant_stands(&app_io, &payload, token_hash)?;
 
             // 1. Read existing disk store; fail closed on corruption (never silently overwrite).
             let existing_disk = match load_persisted_taint_store(&data_dir, &user_id, mode) {
@@ -3296,6 +3377,7 @@ async fn record_tenant_taint(
                             last_grant_id: None,
                             read_count: 0,
                             cleared_at_ms: None,
+                            jobs_released_at_ms: None,
                         });
                 tok_entry.label_snapshot = label_clean;
                 tok_entry.first_tainted_at_ms =
@@ -3314,6 +3396,7 @@ async fn record_tenant_taint(
                 tok_entry.read_count = tok_entry.read_count.saturating_add(1);
                 tok_entry.tainted = true;
                 tok_entry.cleared_at_ms = None;
+                tok_entry.jobs_released_at_ms = None;
 
                 let lin_prefix = session_id_prefix(&hermes_session_id);
                 let lin_entry = store
@@ -3328,6 +3411,7 @@ async fn record_tenant_taint(
                         last_read_at_ms: now_ms,
                         min_clear_at_ms: floor_ms,
                         cleared_at_ms: None,
+                        jobs_released_at_ms: None,
                     });
                 if !lin_entry.token_ids.iter().any(|t| t == &token_id) {
                     if lin_entry.token_ids.len() >= MAX_TAINTED_TOKENS {
@@ -3350,6 +3434,7 @@ async fn record_tenant_taint(
                 };
                 lin_entry.tainted = true;
                 lin_entry.cleared_at_ms = None;
+                lin_entry.jobs_released_at_ms = None;
                 Some(lhash)
             } else {
                 None
@@ -3832,6 +3917,8 @@ async fn owner_unlock(
             .lock()
             .map_err(|_| "state_unavailable")?;
         if persistent {
+            // The write below drops a switch whose token is gone; its jobs must not stay paused.
+            novie_switch::end_without_token(&app_unlock, &record.user_id);
             return insert_persistent_grant(&app_unlock, &record).map(|replaced| (true, replaced));
         }
         let mut guard = state_unlock.inner.lock().map_err(|_| "state_unavailable")?;
@@ -4014,15 +4101,16 @@ async fn owner_revoke(
                 }
                 !hit
             });
-            if file.novie_switch.as_ref().is_some_and(|s| {
+            let _ = file.novie_switch.take_if(|s| {
                 removed
                     .iter()
                     .any(|(gid, _, _)| s.grant_id.as_ref() == Some(gid))
-            }) {
-                file.novie_switch = None;
-            }
+            });
             if !removed.is_empty() {
                 store_persistent_grants(&app_revoke, &uid, &file)?;
+            }
+            for token in removed.iter().filter_map(|(_, _, token)| token.as_deref()) {
+                novie_switch::release_jobs(&app_revoke, &uid, token);
             }
             Ok(removed)
         });
@@ -5537,7 +5625,9 @@ async fn serve_internal(
             if required_scope.is_some_and(|scope| !grant.scope.iter().any(|s| s == scope)) {
                 Err((StatusCode::FORBIDDEN, "route_forbidden"))
             } else if guard.persistent_in_flight.contains(&grant.token_id)
-                || (if is_quota_op {
+                // No limit for a grant of the owner's Novie switch (owner, 2026-12-22): neither on
+                // reads nor on the policy check her bridge makes before each of them.
+                || (grant.device_key.is_none() && if is_quota_op {
                     !check_sliding_limit(
                         &mut guard.read_hits_by_grant,
                         &grant.token_id,
@@ -6005,12 +6095,11 @@ async fn serve_internal(
             let count = u32::try_from(bounded.len()).unwrap_or(u32::MAX);
             if let Err((st, code)) = record_tenant_taint(
                 app,
+                &payload,
+                token_hash,
                 data_dir.clone(),
-                payload.uid.clone(),
-                payload.gid.clone(),
                 svc_info.token_id.clone(),
                 svc_info.name.clone(),
-                payload.sid.clone(),
                 now_ms,
             )
             .await
@@ -6602,12 +6691,11 @@ async fn serve_internal(
     // 13. Persist Diary taint BEFORE returning a single byte of Diary content!
     if let Err((st, code)) = record_tenant_taint(
         app,
+        &payload,
+        token_hash,
         data_dir,
-        payload.uid.clone(),
-        payload.gid.clone(),
         svc_info.token_id.clone(),
         svc_info.name,
-        payload.sid.clone(),
         now_ms,
     )
     .await

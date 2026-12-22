@@ -27,7 +27,6 @@ const SERVER_TIME_HEADER: &str = "x-noevia-server-time-ms";
 pub const PROOF_WINDOW_MS: i64 = 60_000;
 /// An uncompressed P-256 point.
 const PUBLIC_KEY_BYTES: usize = 65;
-const MAX_NONCES_PER_GRANT: usize = 1024;
 
 /// The switch as stored beside the grants it hands out (`hermes-diary-owner-grants.json`).
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -124,14 +123,15 @@ pub fn pickup_message(service_token: &str, public_key: &str, at_ms: i64, nonce: 
     )
 }
 
-/// Takes a nonce once. The signature is checked first, so nobody else can fill the list.
+/// Takes a nonce once. The signature is checked first, so only the grant's own key can add to the
+/// list, one request at a time, and an entry goes when its time has passed.
 fn take_nonce(app: &App, scope: &str, at_ms: i64, nonce: &str, now_ms: i64) -> bool {
     let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() else {
         return false;
     };
     let seen = guard.proof_nonces.entry(scope.to_owned()).or_default();
     seen.retain(|(at, _)| (now_ms - at).abs() <= PROOF_WINDOW_MS);
-    if seen.len() >= MAX_NONCES_PER_GRANT || seen.iter().any(|(_, n)| n == nonce) {
+    if seen.iter().any(|(_, n)| n == nonce) {
         return false;
     }
     seen.push_back((at_ms, nonce.to_owned()));
@@ -260,18 +260,22 @@ fn view(app: &App, uid: &str) -> Result<Value, Refused> {
         let id = s.grant_id.as_deref()?;
         file.grants.iter().find(|g| g.grant_id == id)
     });
-    let last_read = match (on, app.config.data_dir.as_deref()) {
-        (Some((s, _)), Some(dir)) => {
-            load_persisted_taint_store(dir, uid, app.hermes_diary_bridge.scope_mode())
-                .ok()
-                .flatten()
-                .and_then(|store| {
-                    let read = store.tokens.get(&s.token_id)?.last_read_at_ms;
-                    (read >= s.enabled_at_ms).then_some(read)
-                })
-        }
-        _ => None,
+    let locks = app.config.data_dir.as_deref().map_or(Ok(None), |dir| {
+        load_persisted_taint_store(dir, uid, app.hermes_diary_bridge.scope_mode())
+    });
+    let jobs_paused = match &locks {
+        Ok(store) => store.as_ref().is_some_and(LoadedTaintStore::pauses_jobs),
+        Err(()) => true,
     };
+    let last_read = on.and_then(|(s, _)| {
+        let read = locks
+            .ok()
+            .flatten()?
+            .tokens
+            .get(&s.token_id)?
+            .last_read_at_ms;
+        (read >= s.enabled_at_ms).then_some(read)
+    });
     let named = |t: &Candidate| json!({ "id": t.id, "label": t.label });
     Ok(json!({
         "available": why.is_none(),
@@ -287,13 +291,14 @@ fn view(app: &App, uid: &str) -> Result<Value, Refused> {
         "enabledAtMs": on.map(|(s, _)| s.enabled_at_ms),
         "collectedAtMs": grant.and(on).and_then(|(s, _)| s.collected_at_ms),
         "lastReadAtMs": last_read,
+        "jobsPaused": jobs_paused,
         "deviceKeyFingerprint": grant
             .and_then(|g| g.device_key.as_deref())
             .and_then(fingerprint),
     }))
 }
 
-struct Event {
+pub(super) struct Event {
     kind: &'static str,
     grant_id: Option<String>,
     token_id: Option<String>,
@@ -330,36 +335,32 @@ fn write_events(app: &App, uid: &str, ip: IpAddr, class: &str, events: Vec<Event
 }
 
 /// Runs one locked ledger operation off the async threads and answers with the switch as it is now.
+/// What `op` did is logged also when it then failed.
 async fn locked<F>(app: &Arc<App>, uid: &str, ip: IpAddr, op: F) -> Response<Body>
 where
-    F: FnOnce(&App, &str) -> Result<Vec<Event>, Refused> + Send + 'static,
+    F: FnOnce(&App, &str, &mut Vec<Event>) -> Result<(), Refused> + Send + 'static,
 {
     let (app_op, uid_op) = (Arc::clone(app), uid.to_owned());
-    let done = tokio::task::spawn_blocking(move || {
-        let _lock = app_op
-            .hermes_diary_bridge
-            .io_lock
-            .lock()
-            .map_err(|_| unavailable("state_unavailable"))?;
-        let events = op(&app_op, &uid_op)?;
-        Ok((events, view(&app_op, &uid_op)))
+    let (events, shown) = tokio::task::spawn_blocking(move || {
+        let mut events = Vec::new();
+        let Ok(_lock) = app_op.hermes_diary_bridge.io_lock.lock() else {
+            return (events, Err(unavailable("state_unavailable")));
+        };
+        events.extend(end_without_token(&app_op, &uid_op));
+        let done = op(&app_op, &uid_op, &mut events);
+        (events, done.and_then(|()| view(&app_op, &uid_op)))
     })
     .await
-    .unwrap_or(Err(unavailable("state_unavailable")));
-    match done {
-        Ok((events, shown)) => {
-            write_events(app, uid, ip, "owner", events);
-            match shown {
-                Ok(body) => no_store_json(StatusCode::OK, body),
-                Err((status, code)) => error(status, code),
-            }
-        }
+    .unwrap_or((Vec::new(), Err(unavailable("state_unavailable"))));
+    write_events(app, uid, ip, "owner", events);
+    match shown {
+        Ok(body) => no_store_json(StatusCode::OK, body),
         Err((status, code)) => error(status, code),
     }
 }
 
 pub(super) async fn status(app: &Arc<App>, uid: &str, ip: IpAddr) -> Response<Body> {
-    locked(app, uid, ip, |_, _| Ok(Vec::new())).await
+    locked(app, uid, ip, |_, _, _| Ok(())).await
 }
 
 #[derive(Deserialize)]
@@ -387,7 +388,7 @@ pub(super) async fn enable(app: &Arc<App>, uid: &str, ip: IpAddr, body: Body) ->
     {
         return error(StatusCode::BAD_REQUEST, "invalid_service_token_id");
     }
-    locked(app, uid, ip, move |app, uid| {
+    locked(app, uid, ip, move |app, uid, events| {
         let tokens = candidates(app, uid)?;
         match not_offered(app, &tokens) {
             Some("no_service_token") if req.service_token_id.is_none() => {
@@ -398,7 +399,7 @@ pub(super) async fn enable(app: &Arc<App>, uid: &str, ip: IpAddr, body: Body) ->
         }
         let mut file = live_persistent_grants(app, uid).map_err(unavailable)?;
         if file.novie_switch.is_some() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let token_id = match (req.service_token_id, tokens.as_slice()) {
             (Some(id), _) => {
@@ -417,70 +418,141 @@ pub(super) async fn enable(app: &Arc<App>, uid: &str, ip: IpAddr, body: Body) ->
             collected_at_ms: None,
         });
         store_persistent_grants(app, uid, &file).map_err(unavailable)?;
-        Ok(vec![Event {
+        events.push(Event {
             kind: "novie_switch_on",
             grant_id: None,
             token_id: Some(token_id),
             detail: None,
-        }])
+        });
+        Ok(())
     })
     .await
 }
 
-/// Off, at once, whatever the deployment switches say: the grant leaves the ledger and every timed
-/// unlock of the same token ends too.
+/// Off, at once, whatever the deployment switches say: every timed unlock of the switch's token ends,
+/// then the grant leaves the ledger. A ledger that cannot be read names no token, so then every timed
+/// unlock of the account ends; its lasting grants cannot be used in that state anyway.
 pub(super) async fn disable(app: &Arc<App>, uid: &str, ip: IpAddr, body: Body) -> Response<Body> {
     if let Err(r) = read_bounded_body(body).await {
         return *r;
     }
-    locked(app, uid, ip, |app, uid| {
-        let mut file = load_persistent_grants(app, uid).map_err(unavailable)?;
-        let Some(switch) = file.novie_switch.take() else {
-            return Ok(Vec::new());
+    locked(app, uid, ip, |app, uid, events| {
+        let loaded = load_persistent_grants(app, uid);
+        let token = match &loaded {
+            Ok(file) => match &file.novie_switch {
+                Some(switch) => Some(switch.token_id.clone()),
+                None => return Ok(()),
+            },
+            Err(_) => None,
         };
-        let mut events = vec![Event {
-            kind: "novie_switch_off",
-            grant_id: switch.grant_id.clone(),
+        end_timed_unlocks(app, uid, token.as_deref(), events)?;
+        let mut file = loaded.map_err(unavailable)?;
+        let Some(switch) = file.novie_switch.take() else {
+            return Ok(());
+        };
+        let (ended, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut file.grants)
+            .into_iter()
+            .partition(|g| g.token_id == switch.token_id);
+        file.grants = kept;
+        store_persistent_grants(app, uid, &file).map_err(unavailable)?;
+        let event = |kind, grant_id| Event {
+            kind,
+            grant_id,
             token_id: Some(switch.token_id.clone()),
             detail: None,
-        }];
-        {
-            let mut guard = app
-                .hermes_diary_bridge
-                .inner
-                .lock()
-                .map_err(|_| unavailable("state_unavailable"))?;
-            let now_ms = identity::now_ms();
-            for g in guard.grants.values_mut().filter(|g| {
-                g.user_id == uid
-                    && g.revoked_at_ms.is_none()
-                    && g.service_token_id.as_deref() == Some(switch.token_id.as_str())
-            }) {
-                g.revoked_at_ms = Some(now_ms);
-                events.push(Event {
-                    kind: "revoke",
-                    grant_id: Some(g.gid.clone()),
-                    token_id: Some(switch.token_id.clone()),
-                    detail: None,
-                });
-            }
+        };
+        events.push(event("novie_switch_off", switch.grant_id.clone()));
+        for grant in ended {
+            events.push(event("persistent_revoke", Some(grant.grant_id)));
         }
-        file.grants.retain(|g| {
-            let hit = g.token_id == switch.token_id;
-            if hit {
-                events.push(Event {
-                    kind: "persistent_revoke",
-                    grant_id: Some(g.grant_id.clone()),
-                    token_id: Some(g.token_id.clone()),
-                    detail: None,
-                });
-            }
-            !hit
-        });
-        store_persistent_grants(app, uid, &file).map_err(unavailable)?;
-        Ok(events)
+        release_jobs(app, uid, &switch.token_id);
+        Ok(())
     })
     .await
+}
+
+/// Deleting the switch's service token ends the switch too. This takes it out of the ledger and lets the
+/// paused jobs go on, the next time the owner's screen asks. Callers hold the bridge's I/O lock.
+pub(super) fn end_without_token(app: &App, uid: &str) -> Option<Event> {
+    let mut file = load_persistent_grants(app, uid).ok()?;
+    let token_id = file.novie_switch.as_ref()?.token_id.clone();
+    if check_grant_service_token(app, uid, &token_id, true)
+        .ok()?
+        .is_ok()
+    {
+        return None;
+    }
+    let switch = file.novie_switch.take()?;
+    file.grants.retain(|g| g.token_id != token_id);
+    store_persistent_grants(app, uid, &file).ok()?;
+    release_jobs(app, uid, &token_id);
+    Some(Event {
+        kind: "novie_switch_off",
+        grant_id: switch.grant_id,
+        token_id: Some(token_id),
+        detail: Some("service_token_gone".to_owned()),
+    })
+}
+
+/// Ends the account's timed unlocks: those of `token_id`, or all of them.
+fn end_timed_unlocks(
+    app: &App,
+    uid: &str,
+    token_id: Option<&str>,
+    events: &mut Vec<Event>,
+) -> Result<(), Refused> {
+    let mut guard = app
+        .hermes_diary_bridge
+        .inner
+        .lock()
+        .map_err(|_| unavailable("state_unavailable"))?;
+    let now_ms = identity::now_ms();
+    for g in guard.grants.values_mut().filter(|g| {
+        g.user_id == uid
+            && g.revoked_at_ms.is_none()
+            && token_id.is_none_or(|id| g.service_token_id.as_deref() == Some(id))
+    }) {
+        g.revoked_at_ms = Some(now_ms);
+        events.push(Event {
+            kind: "revoke",
+            grant_id: Some(g.gid.clone()),
+            token_id: g.service_token_id.clone(),
+            detail: None,
+        });
+    }
+    Ok(())
+}
+
+/// Lets jobs without a caller go on once the owner has turned the switch off. The token keeps its
+/// own lock. Callers hold the bridge's I/O lock and have ended the access already; if the lock
+/// file cannot be written the jobs stay paused, which `jobsPaused` says, until the lock is cleared.
+pub(super) fn release_jobs(app: &App, uid: &str, token_id: &str) {
+    let (Some(dir), mode) = (
+        app.config.data_dir.as_deref(),
+        app.hermes_diary_bridge.scope_mode(),
+    ) else {
+        return;
+    };
+    let Ok(Some(mut store)) = load_persisted_taint_store(dir, uid, mode) else {
+        return;
+    };
+    if store.source_version != Some(4) {
+        return;
+    }
+    store.release_jobs(token_id, identity::now_ms());
+    let written = store
+        .file_bytes(true)
+        .is_ok_and(|(_, bytes)| write_taint_file(dir, uid, mode, &bytes).is_ok());
+    if !written {
+        eprintln!("noevia-server: Diary switch off, but background jobs stay paused (lock file not written)");
+        return;
+    }
+    if let Ok(mut guard) = app.hermes_diary_bridge.inner.lock() {
+        guard
+            .tainted_tenants
+            .insert(uid.to_owned(), store.summary_record());
+        guard.tainted_stores.insert(uid.to_owned(), store);
+    }
 }
 
 // ── the pickup (Surface B) ──

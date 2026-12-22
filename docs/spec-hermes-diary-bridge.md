@@ -278,11 +278,11 @@ Off by default, and offered only when the server runs with both `NOEVIA_DIARY_PE
 | `POST …/novie-switch/disable` | `{}` | the switch, now off |
 
 `{available, unavailableReason, enabled, state: "off"|"waiting_for_mac"|"on", serviceToken, candidateTokens,
-enabledAtMs, collectedAtMs, lastReadAtMs, deviceKeyFingerprint}`. No reply holds a secret.
+enabledAtMs, collectedAtMs, lastReadAtMs, jobsPaused, deviceKeyFingerprint}`. No reply holds a secret.
 
 Off removes the grant from the ledger, ends every timed unlock of the same token, and stops a read already
-running: each read looks at the ledger again, under the same lock, before it answers. Off works even when the
-deployment switches are off.
+running: each read looks at its grant again before it answers. Off works even when the deployment switches are
+off. With a ledger that cannot be read it answers 503 and still ends every timed unlock of the account.
 
 ### 8.2 The pickup (Surface B, internal listener only)
 
@@ -310,8 +310,24 @@ not, and work they start (connectors, sign-in renewal, CLI turns, agents, workfl
 its caller. The switch uses one fixed session id, so the session lineage does not follow a single Hermes
 thread; the token is what carries the lock.
 
-Server jobs without a caller are refused unless a test proves they never carry Diary text
-(`egress::BackgroundJob`): the provider status poll, MCP tool listing and the renewal of stored sign-ins.
-`NOEVIA_DIARY_BACKGROUND_JOBS=block` refuses those too. Everything else without a caller (scheduled agents and
-workflows, webhooks, the off-site copy, external embedding, clean-up of deleted accounts' connections) stays
-refused while any token is locked.
+Reads through the switch have no rate limit (owner, 2026-12-22), and neither has the policy check before each of
+them. They are answered one at a time. Every other grant keeps the limits of 4.2.
+
+Server jobs without a caller pause while a token is locked: they are refused every outside service
+(`jobsPaused`). Four go on (`egress::BackgroundJob`). A test proves of three that they send no Diary text: the
+provider status poll, MCP tool listing and the renewal of stored sign-ins. The fourth is the nightly off-site backup
+with its copy to Drive or S3: its archive does hold the Diary, encrypted with the owner's backup key, and the owner
+decided on 2026-12-22 that it keeps running. `NOEVIA_DIARY_BACKGROUND_JOBS=block` and a whole-account lock stop all
+four.
+
+Turning the switch off, or revoking its grant, lets the paused jobs go on at once; the token's own lock stays until it
+is cleared, and the next Diary read pauses them again. A read that was still running then returns nothing and
+records no lock. Deleting the switch's service token ends the switch as well; its jobs go on the next time the owner's
+screen asks for the switch. If a new lasting unlock replaced the switch's grant, the token still has access, so the
+jobs wait until that unlock is revoked. What fell due in between is not made up for:
+
+| Job | While paused | Afterwards |
+| --- | --- | --- |
+| Scheduled agents, briefs and workflows, and workflows a webhook starts | a run that needs an outside service fails at its time | the next run is normal; the failed one is not repeated |
+| Search index with an external embedding service | a change is tried five times, then kept as failed | that source has to be synced again |
+| Clean-up of deleted accounts' Google connections | waits | done within a minute |

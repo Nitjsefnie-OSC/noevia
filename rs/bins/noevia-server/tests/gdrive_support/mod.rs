@@ -305,6 +305,30 @@ pub struct Front {
     pub app: Arc<App>,
 }
 
+/// A Diary lock of account A: on one service token, or on the whole account.
+pub fn diary_lock(dir: &std::path::Path, whole_account: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (now, token) = (noevia_server::identity::now_ms(), "a".repeat(32));
+    let times = |tainted: bool, at: i64| {
+        serde_json::json!({ "tainted": tainted, "firstTaintedAtMs": at, "lastReadAtMs": at,
+            "minClearAtMs": at, "lastGrantId": null, "clearedAtMs": null })
+    };
+    let mut account = times(whole_account, if whole_account { now } else { 0 });
+    account["lastTokenId"] = serde_json::Value::Null;
+    account["migratedFromV3"] = false.into();
+    let mut lock = times(true, now);
+    lock["tokenId"] = token.clone().into();
+    lock["labelSnapshot"] = "novie".into();
+    lock["readCount"] = 1.into();
+    let user = dir.join("users").join(A);
+    std::fs::create_dir_all(&user).unwrap();
+    let file = user.join("hermes-diary-tainted.json");
+    let doc = serde_json::json!({ "version": 4, "accountTaint": account,
+        "tokens": { token: lock }, "sessionLineages": {} });
+    std::fs::write(&file, doc.to_string()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
 pub fn seed(dir: &std::path::Path) -> Connection {
     std::fs::write(dir.join("secrets.key"), SECRETS_KEY).unwrap();
     let db = Connection::open(dir.join("cowork.db")).unwrap();
