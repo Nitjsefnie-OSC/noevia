@@ -439,6 +439,8 @@ pub struct Service {
     timing: Timing,
     /// The last chat turn or Diary exchange this front saw arrive (epoch ms).
     last_interactive: AtomicI64,
+    /// One [`Service::complete_aside`] at a time.
+    aside: tokio::sync::Semaphore,
     interactive: Notify,
     /// How many model-using requests are being answered right now (see [`InflightGuard`]).
     inflight: std::sync::atomic::AtomicUsize,
@@ -950,6 +952,7 @@ impl Service {
             engine,
             timing,
             last_interactive: AtomicI64::new(0),
+            aside: tokio::sync::Semaphore::new(1),
             interactive: Notify::new(),
             inflight: std::sync::atomic::AtomicUsize::new(0),
             loader: std::sync::OnceLock::new(),
@@ -2430,7 +2433,8 @@ impl Service {
 
     /// One short answer in the shape of `schema` from the chat model that is already loaded, for something a person
     /// asked for that is not a chat (a look for the app in their own words). Unlike [`Self::complete_short`] it also
-    /// steps aside for chats: it does not start while one is being answered, and one that arrives ends it. It never
+    /// steps aside for chats: it does not start while one is being answered, and one that arrives ends it. Only one
+    /// runs at a time (a second is told `Busy` and does not disturb the first). It never
     /// loads a model, and nothing of it is logged. Agent runs step aside for it.
     /// Exempt from Tier 1 constitution injection for the same reason as [`Self::complete_short`].
     pub async fn complete_aside(
@@ -2442,6 +2446,7 @@ impl Service {
         timeout: Duration,
     ) -> Result<String, Aside> {
         let engine = self.engine.as_ref().ok_or(Aside::NoModel)?;
+        let _one = self.aside.try_acquire().map_err(|_| Aside::Busy)?;
         // The guard counts this request itself, so any other one makes two.
         let _guard = self.interactive_guard();
         let others = || (self.held)() > 0 || self.inflight.load(Ordering::SeqCst) > 1;
