@@ -622,3 +622,78 @@ test('an address that is not http(s) is refused before anything is sent', async 
     assert.deepEqual(calls, []);
   });
 });
+
+// ── Plan usage (GET /api/admin/quota-hub) ──
+const HOUR = 3600e3;
+const hub = (now = Date.now()) => {
+  const at = (h) => new Date(now + h * HOUR).toISOString();
+  return { available: true, checked_at: now, thresholds: { soft: 0.78, stop: 0.97 }, providers: [
+    { provider: 'claude', meters: [
+      { window_minutes: 10080, scope: null, state: 'OK', used_pct: 99.72, resets_at: at(50), age_s: 600 },
+      { window_minutes: 300, scope: null, state: 'OK', used_pct: 12.4, resets_at: at(3), age_s: 60 },
+      { window_minutes: 10080, scope: 'scope:a', state: 'OK', used_pct: 0, resets_at: at(50), age_s: 60 },
+      { window_minutes: 10080, scope: 'scope:b', state: 'OK', used_pct: 61, resets_at: at(20), age_s: 60 },
+      { window_minutes: 10080, scope: 'scope:c', state: 'OK', used_pct: 40, resets_at: at(20), age_s: 60 },
+    ] },
+    { provider: 'codex', meters: [{ window_minutes: 300, scope: null, state: 'UNKNOWN', used_pct: null, resets_at: at(2), age_s: 9000 }, { window_minutes: 10080, scope: null, state: 'OK', used_pct: 70, resets_at: at(-1), age_s: 9000 }] },
+    { provider: 'colab_gpu', meters: [{ window_minutes: 43200, scope: null, state: 'OK', used_pct: 5, resets_at: at(90), age_s: 1 }] },
+    { provider: 'constructor', meters: [{ window_minutes: 300, scope: null, state: 'OK', used_pct: 5, resets_at: at(1), age_s: 1 }] },
+  ] };
+};
+
+test('plan usage: unknown is never 0, an ended window is unknown, and only the tightest limit on some models counts', async () => {
+  const { parsePlanUsage, windowLength } = await server.ssrLoadModule('/src/v2/lib/plan-usage.ts');
+  const now = Date.now();
+  const read = parsePlanUsage(hub(now), now);
+  assert.deepEqual(Object.keys(read.plans).sort(), ['claude', 'codex'], 'plans that are not a sign-in here are left out');
+  assert.deepEqual(read.plans.claude.windows.map((w) => [w.minutes, w.some, w.used]), [[300, false, 12.4], [10080, false, 99.72], [10080, true, 61]]);
+  assert.equal(read.plans.claude.readAt, now - 600e3, 'the oldest number says when it was measured');
+  assert.deepEqual(read.plans.codex.windows.map((w) => [w.minutes, w.used]), [[300, null], [10080, null]]);
+  assert.equal(read.plans.codex.windows[1].resetsAt, null, 'an ended window has no start to wait for');
+  assert.equal(read.plans.codex.readAt, null);
+  for (const bad of [null, [], {}, { available: false, error: 'unreachable' }, { available: 'yes' }]) assert.deepEqual(parsePlanUsage(bad, now), { ok: false });
+  assert.deepEqual(parsePlanUsage({ available: true, providers: [null, 7, { provider: 'claude', meters: 'x' }] }, now), { ok: true, soft: 80, plans: {} });
+  assert.deepEqual([windowLength(300, 'en-GB'), windowLength(10080, 'en-GB'), windowLength(10080, 'de-DE')], ['5 hours', '7 days', '7 Tage']);
+});
+
+const withHub = (answer, opts) => { const inner = makeHandler([], opts); return (rel, method, body) => (rel === '/api/admin/quota-hub' ? answer() : inner(rel, method, body)); };
+
+test('a sign-in shows how much of its plan is used; Freebuff, which the hub does not know, shows nothing', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: withHub(hub) }, async (d) => {
+    await mount(d);
+    const card = await d.waitFor(() => d.q('[data-pm-detail="cli:claude"] [data-plan-usage="claude"]'), { what: 'the usage card' });
+    const text = card.textContent;
+    for (const part of ['5 hours', '12% used', '7 days', '99% used', '7 days, some models', '61% used', 'Measured']) assert.ok(text.includes(part), `${part} in ${text}`);
+    assert.ok(!text.includes('100%'), 'a plan with a little left never reads as used up');
+    assert.deepEqual([...card.querySelectorAll('[role="progressbar"]')].map((b) => [b.getAttribute('aria-label'), b.getAttribute('aria-valuenow')]), [['5 hours', '12'], ['7 days', '99'], ['7 days, some models', '61']]);
+    await d.click(d.q('[data-pm-row="cli:codex"] button'));
+    const codex = await d.waitFor(() => d.q('[data-plan-usage="codex"]'), { what: 'the ChatGPT card' });
+    assert.equal(codex.querySelectorAll('[data-plan-usage-unknown]').length, 2);
+    assert.equal(codex.querySelectorAll('[role="progressbar"]').length, 0, 'no bar for a number nobody knows');
+    await d.click(d.q('[data-pm-row="cli:agy"] button'));
+    assert.ok(await d.waitFor(() => d.q('[data-plan-usage="agy"] [data-plan-usage-none]'), { what: 'a plan without numbers says so' }));
+    await d.click(d.q('[data-pm-row="cli:freebuff"] button'));
+    await d.waitFor(() => d.q('[data-pm-detail="cli:freebuff"]'), { what: 'Freebuff' });
+    assert.equal(d.qa('[data-plan-usage]').length, 0);
+  });
+});
+
+test('no hub on the server: no usage card; a hub that cannot be read says so; a member never asks', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: withHub(() => refuse(404, 'The quota hub is not configured')) }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => d.q('[data-pm-detail="cli:claude"]'), { what: 'Claude' });
+    assert.ok(d.requests.some((q) => q.url.includes('/api/admin/quota-hub')));
+    assert.equal(d.qa('[data-plan-usage]').length, 0);
+  });
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: withHub(() => ({ available: false, error: 'unreachable', checked_at: 1 })) }, async (d) => {
+    await mount(d);
+    const none = await d.waitFor(() => d.q('[data-plan-usage="claude"] [data-plan-usage-none]'), { what: 'the line' });
+    assert.match(none.textContent, /can’t be read right now/);
+  });
+  await withDom(server, { role: 'member', hash: '#/settings/providers', handler: withHub(hub, { role: 'member' }) }, async (d) => {
+    await mount(d);
+    await d.waitFor(() => d.q('[data-pm-detail="cli:claude"]'), { what: 'Claude for a member' });
+    assert.equal(d.requests.filter((q) => q.url.includes('/api/admin/')).length, 0);
+    assert.equal(d.qa('[data-plan-usage]').length, 0);
+  });
+});

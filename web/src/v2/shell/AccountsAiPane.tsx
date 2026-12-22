@@ -23,6 +23,7 @@ import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
 import { Later, lazyNamed } from './lazy';
+import { PlanUsageCard, usePlanUsage } from './PlanUsage';
 import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
@@ -150,6 +151,7 @@ export function LocalEngineCard({ view, failed, hideManage = false }: { view: Ma
 function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck: () => Promise<unknown> }) {
   const t = useT();
   const cli = useCliProviders(true);
+  const usage = usePlanUsage(checkedAt);
   const [triggerSignIn, setTriggerSignIn] = useState<CliName | null>(null);
   const [quickNote, setQuickNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -260,6 +262,7 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
           {t('settings.accountsAi.noSignIns')}
         </p>
       ) : null}
+      {settled && <PlanUsageCard read={usage} />}
     </section>
   );
 }
