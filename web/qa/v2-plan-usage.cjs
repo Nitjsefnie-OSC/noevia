@@ -35,15 +35,16 @@ const measure = (p) => p.evaluate(() => {
       const phone = w < 768;
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, locale: lang, deviceScaleFactor: phone ? 2 : 1, ...(phone ? { isMobile: true, hasTouch: true } : {}) });
       await ctx.request.post(`${on.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
-      const p = await ctx.newPage(); const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await ctx.addInitScript((v) => { if (!localStorage.getItem('noevia.v2.theme')) localStorage.setItem('noevia.v2.theme', JSON.stringify(v)); }, scheme); const p = await ctx.newPage(); const errors = []; p.on('pageerror', (e) => errors.push(e.message));
       await p.goto(`${on.base}/ui-v2.html#/settings/providers`);
       for (const cli of phone ? ['all'] : ['claude', 'agy', 'codex']) {
         if (!phone) await p.locator(`[data-pm-row="cli:${cli}"] button`).first().click({ timeout: 20000 });
-        const card = p.locator(`[data-plan-usage="${cli}"]`); await card.waitFor({ timeout: 20000 }); await p.waitForTimeout(phone ? 3000 : 300); /* a page opened at a section holds it in place for a moment */ await card.evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(400);
+        const card = p.locator(`[data-plan-usage="${cli}"]`); await card.waitFor({ timeout: 20000 }); await p.waitForTimeout(600); /* a page opened at a section holds it in place until the person touches it */ await p.evaluate(() => window.dispatchEvent(new Event('wheel'))); await card.evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(400);
         const m = await measure(p); const name = `${w} ${lang} ${scheme} ${cli}`;
         check(m && m.out.length === 0 && !m.wide, `${name}: nothing cut or outside the card ${JSON.stringify(m && m.out)}`);
         const want = { all: [5, 2], claude: [2, 0], agy: [3, 0], codex: [0, 2] }[cli];
         check(m && m.bars === want[0] && m.unknown === want[1], `${name}: ${want[0]} bars, ${want[1]} unknown (${m && m.bars}, ${m && m.unknown})`);
+        check(await card.evaluate((e) => { const b = e.getBoundingClientRect(); return b.top < innerHeight - 60 && b.bottom > 60; }), `${name}: the picture shows the card`);
         if (lang === 'en-GB') console.log(`INFO: ${name}: ${m && m.text}`);
         if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `usage-${w}-${lang}-${scheme}-${cli}.png`) }); }
       }
