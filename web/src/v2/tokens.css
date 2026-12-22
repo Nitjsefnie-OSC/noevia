@@ -72,17 +72,19 @@
   --tap: 44px;
   /* Glass: what is behind shows through .nv-glass at (100% - strength). A phone lets more through. The strengths are the most that keeps every text role
      at AA over a white page (dark) or a black one (light), on every preset: tests/client/v2-glass.test.cjs. */
-  --glass-base: color-mix(in oklab, var(--bg) 40%, #000000);
+  --glass-base: color-mix(in oklab, var(--bg) 25%, color-mix(in oklab, #000000 71%, var(--text)));
   --glass-strength: 64%;
-  --glass-edge: #ffffff2e;
+  --glass-blur: 80px;
+  --glass-edge: #ffffff24;
+  --glass-rim: #ffffff47;
   /* Solid steps on the glass: a card, a field, the chosen row. Black needs bigger steps than paper to read as the same step. */
-  --glass-card: color-mix(in oklab, var(--glass-base) 81%, var(--text));
-  --glass-field: color-mix(in oklab, var(--glass-base) 76%, var(--text));
-  --glass-chosen: color-mix(in oklab, var(--glass-base) 72%, var(--text));
-  --glass-scrim: #00000044;
-  --danger-lift: color-mix(in oklab, var(--danger) 45%, var(--text));
-  --warning-lift: color-mix(in oklab, var(--warning) 55%, var(--text));
-  --success-lift: color-mix(in oklab, var(--success) 55%, var(--text));
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, var(--text));
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, var(--text));
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, var(--text));
+  --glass-scrim: #00000059;
+  --danger-lift: color-mix(in oklab, var(--danger) 34%, var(--text));
+  --warning-lift: color-mix(in oklab, var(--warning) 46%, var(--text));
+  --success-lift: color-mix(in oklab, var(--success) 46%, var(--text));
   /* Motion tokens (single source of truth: 120 / 180 / 240 / 320 ms).
      Entries stay <= 240ms; exits are strictly faster than entries. All curves stay in Y=[0,1]. */
   --dur-instant: 60ms;
@@ -150,10 +152,12 @@
   --ambient-pct: 9%;
   --ambient: color-mix(in oklab, var(--accent) var(--ambient-pct), transparent);
   --glass-base: var(--bg);
-  --glass-strength: 80%;
-  --glass-edge: #ffffffa6;
-  --glass-card: color-mix(in oklab, var(--glass-base) 93%, var(--text));
-  --glass-field: color-mix(in oklab, var(--glass-base) 90%, var(--text));
+  --glass-strength: 74%;
+  --glass-edge: #ffffffb0;
+  --glass-rim: #ffffff;
+  --glass-scrim: #00000029;
+  --glass-card: color-mix(in oklab, var(--glass-base) 30%, #ffffff);
+  --glass-field: color-mix(in oklab, var(--glass-base) 92%, var(--text));
   --glass-chosen: color-mix(in oklab, var(--glass-base) 86%, var(--text));
   --field: color-mix(in oklab, var(--text) 5.5%, transparent);
   --field-hover: color-mix(in oklab, var(--text) 9%, transparent);
@@ -169,8 +173,8 @@
 
 /* Clearer glass on a phone, where the sheet covers most of what is behind it (owner, 2026-12-21). */
 @media (max-width: 767px) {
-  :root, [data-theme="dark"] { --glass-strength: 60%; }
-  [data-theme="light"] { --glass-strength: 74%; }
+  :root, [data-theme="dark"] { --glass-strength: 62%; --glass-blur: 64px; }
+  [data-theme="light"] { --glass-strength: 70%; --glass-blur: 64px; }
 }
 
 /* Curated presets. "burgundy" (the default) is the two blocks above. Contrast floors for every block
@@ -1838,10 +1842,11 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   animation: nv-fade-out var(--dur-xs) var(--ease-exit) both;
 }
 
-/* Glass, one recipe: sheets and the Settings panel, over the page you came from. Text, not decoration, comes first: inside it the quiet greys step up
-   and every fill is solid, so nothing translucent stacks. Never on approvals, warnings, messages or anything you type into. Solid where the
-   person asked for less transparency, on a device too slow for it (data-glass="solid", shell/glass.ts), without backdrop-filter, and under Theme Studio
-   colours, whose contrast nobody can promise. */
+/* Glass, one recipe: sheets and the Settings panel, over the page you came from. The panel has its own even tone; what is behind is blurred so far that only its
+   light and colour come through, never its shape (a sharper blur read as a stain, 2026-12-22). A thin rim catches the light. Text comes first: the quiet greys step up
+   and every fill is solid, so nothing translucent stacks and every card has one tone wherever it sits. Never on approvals, warnings, messages or anything you type
+   into. Solid where the person asked for less transparency, on a device too slow for it (data-glass="solid", shell/glass.ts), without backdrop-filter, and under
+   Theme Studio colours, whose contrast nobody can promise. */
 .nv-glass {
   --bg: var(--glass-base);
   --surface: var(--glass-card);
@@ -1851,20 +1856,20 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --selected: var(--glass-chosen);
   --hover: var(--glass-card);
   --border: color-mix(in oklab, var(--text) 15%, transparent);
-  --text-muted: color-mix(in oklab, var(--text) 90%, var(--glass-base));
-  --text-subtle: color-mix(in oklab, var(--text) 85%, var(--glass-base));
+  --text-muted: color-mix(in oklab, var(--text) 94%, var(--glass-base));
+  --text-subtle: color-mix(in oklab, var(--text) 90%, var(--glass-base));
   --danger: var(--danger-lift);
   --warning: var(--warning-lift);
   --success: var(--success-lift);
   background: var(--glass-base);
   border: 1px solid var(--glass-edge); /* a real border: cards that scroll to the rim must not cover it */
-  box-shadow: var(--shadow-overlay);
+  box-shadow: inset 0 1px 0 var(--glass-rim), var(--shadow-overlay);
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root:not([data-custom], [data-glass="solid"]) .nv-glass {
     background: color-mix(in oklab, var(--glass-base) var(--glass-strength), transparent);
-    -webkit-backdrop-filter: blur(22px) saturate(.76);
-    backdrop-filter: blur(22px) saturate(.76);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
+    backdrop-filter: blur(var(--glass-blur)) saturate(2.6);
   }
   @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }

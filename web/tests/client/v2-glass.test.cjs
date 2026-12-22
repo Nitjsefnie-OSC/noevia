@@ -18,7 +18,7 @@ const presets = () => {
 };
 // The evaluator reads rules without their media query, so the desktop strengths are taken from their own blocks: the first of each theme.
 const desktop = ['dark', 'light'].map((m) => css.slice(css.indexOf(`\n[data-theme="${m}"] {`)).match(/--glass-strength: (\d+%)/)[1]);
-const phone = css.match(/@media \(max-width: 767px\) \{\s*:root, \[data-theme="dark"\] \{ --glass-strength: (\d+%); \}\s*\[data-theme="light"\] \{ --glass-strength: (\d+%); \}/);
+const phone = css.match(/@media \(max-width: 767px\) \{\s*:root, \[data-theme="dark"\] \{ --glass-strength: (\d+%);[^}]*\}\s*\[data-theme="light"\] \{ --glass-strength: (\d+%);/);
 
 test('every text role is AA on the glass over a white page (dark) or a black one (light), and on its solid fills, on every preset, desktop and phone', () => {
   assert.ok(phone, 'the phone strengths are set');
@@ -45,8 +45,15 @@ test('every text role is AA on the glass over a white page (dark) or a black one
 
 test('a phone lets more of the page through than a desktop', () => {
   const pct = (v) => Number(v.replace('%', ''));
-  assert.deepEqual(desktop.map(pct), [64, 80]);
+  assert.deepEqual(desktop.map(pct), [64, 74]);
   assert.ok(pct(phone[1]) < pct(desktop[0]) && pct(phone[2]) < pct(desktop[1]));
+});
+
+test('what is behind is blurred past recognition: only its light and colour come through', () => {
+  const px = [...css.matchAll(/--glass-blur: (\d+)px/g)].map((m) => Number(m[1]));
+  assert.equal(px.length, 3, 'desktop, and a phone in dark and light');
+  assert.ok(px.every((x) => x >= 60), `${px}: a sharper blur shows the edge of a picture as a stain`);
+  assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(2\.6\)/);
 });
 
 test('solid without support, when less transparency is asked for, on a slow device, under own colours and in forced colours', () => {
