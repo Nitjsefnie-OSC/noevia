@@ -249,6 +249,7 @@ impl Page {
     }
 
     #[cfg(test)]
+    #[allow(clippy::indexing_slicing)]
     pub fn body_at(&self, parts: usize) -> (&str, &str) {
         let c = &self.cuts[parts - 1];
         (&self.body[..c.at], &c.close)
