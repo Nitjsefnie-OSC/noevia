@@ -109,7 +109,7 @@ test('a card whose ids only LOOK like prototype names renders normally: open, no
       assert.match(single, /Red SENTINEL/, id);
       assert.doesNotMatch(single, /PLAIN FALLBACK TEXT/, id);
       assert.doesNotMatch(single, / disabled=""/, `${id}: a card nobody has answered must not be locked`);
-      assert.doesNotMatch(single, /role="status"/, `${id}: and must not say that it was answered`);
+      assert.doesNotMatch(single, /data-genui-(?:status|fold)/, `${id}: and must not say that it was answered`);
       const multi = html({ v: 1, root: { type: 'choices', id: 'c', mode: 'multi', options: [{ id, label: 'Red SENTINEL' }, { id: 'b', label: 'Blue SENTINEL' }] } });
       assert.match(multi, /Red SENTINEL/, id);
       assert.doesNotMatch(multi, /checked=""/, `${id}: no option may start out ticked`);
@@ -117,17 +117,17 @@ test('a card whose ids only LOOK like prototype names renders normally: open, no
       assert.match(confirm, /data-testid="genui-confirm"/, id);
       assert.match(confirm, /Go on SENTINEL\?/, id);
       assert.match(confirm, /<button/, id);
-      assert.doesNotMatch(confirm, /role="status"/, `${id}: a question nobody answered must not read as answered`);
+      assert.doesNotMatch(confirm, /data-genui-(?:status|fold)/, `${id}: a question nobody answered must not read as answered`);
       const form = html({ v: 1, root: { type: 'form', id: 'f', fields: [{ id, kind: 'text', label: 'Name SENTINEL' }, { id: 'ok', kind: 'checkbox', label: 'Tick SENTINEL' }] } });
       assert.match(form, /Name SENTINEL/, id);
       assert.doesNotMatch(form, / disabled=""/, `${id}: an unanswered form is open`);
-      assert.doesNotMatch(form, /role="status"/, id);
+      assert.doesNotMatch(form, /data-genui-(?:status|fold)/, id);
     }
     // two cards in one message, the second with a name that looks like a prototype name: both open
     const two = html({ v: 1, nodes: [{ type: 'confirm', id: 'one', question: 'First SENTINEL?' }, { type: 'confirm', id: 'constructors', question: 'Second SENTINEL?' }] });
     assert.match(two, /First SENTINEL/); assert.match(two, /Second SENTINEL/);
     assert.equal((two.match(/<button/g) || []).length, 4);
-    assert.doesNotMatch(two, /role="status"/);
+    assert.doesNotMatch(two, /data-genui-(?:status|fold)/);
     // labels and values may say anything, even "constructor": text is not an id
     const words = html({ v: 1, root: { type: 'keyvalue', rows: [{ key: 'constructor', value: '__proto__' }, { key: 'toString', value: 'valueOf' }] } });
     assert.match(words, /constructor/); assert.match(words, /__proto__/);

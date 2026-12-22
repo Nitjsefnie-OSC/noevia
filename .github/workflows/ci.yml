@@ -185,6 +185,8 @@ jobs:
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       - run: python3 deploy/nextcloud/test_repair_push.py
         if: env.RUN_JOB == 'true' && matrix.group == 'rest'
+      - run: python3 deploy/novies-place/test_receive.py
+        if: env.RUN_JOB == 'true' && matrix.group == 'rest'
       # test_init_managed (the fresh-install initializer), test_overlay_replacement (guards the
       # `rm -rf` inside overlay-release.sh), test_overlay_scripts, test_rclone_sync.
       - run: python3 -m unittest discover -v -s deploy/tests -p 'test_*.py'

@@ -503,11 +503,19 @@ HV=qa-held-value-9
 # PB22: the shipped table releases SUPERVISOR and ACK and keeps NODE held. The mechanism tests below run on the historical three-key
 # table (held3) so they keep proving what a held key does; the shipped table has its own checks (setup h0).
 held3() { printf '%s\n' '# fixture: the three-key table of the #3200 release (tests the mechanism, not the shipped table)' NOEVIA_RUST_SUPERVISOR NOEVIA_RUST_SUPERVISOR_ACK NOEVIA_RUST_SUPERVISOR_NODE >"$K/held-switches.txt"; }
-setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps NODE held, plus BROWSER (#3754) and WEB_SUPERVISOR_RUST (#4205, held until live canary + owner GO); CLI_SIGN_IN released at the L40 GO; the two Diary switches (TAINT_SCOPE, PERSISTENT_GRANT) held until security review + owner GO" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_DIARY_PERSISTENT_GRANT NOEVIA_DIARY_TAINT_SCOPE NOEVIA_RUST_BROWSER NOEVIA_RUST_SUPERVISOR_NODE NOEVIA_WEB_SUPERVISOR_RUST " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
-for line in "NOEVIA_DIARY_TAINT_SCOPE=token" "NOEVIA_DIARY_PERSISTENT_GRANT=1"; do
-  cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
-  check "Diary: with the shipped table [${line%%=*}] is refused as held" '[ $rc = 1 ] && grep -qF "env_held=REFUSED keys=[${line%%=*}]" <<<"$out"'; cp "$S/env.keep" "$A/config/.env"
-done
+setup h0; check "PB22/PB24/unhold: the shipped held table releases SUPERVISOR, ACK, MAINT_AUTHORITY, TOOL_EXEC, CHAT_GRANTS, MODEL_ASSIGNMENTS_FACTS, MACHINE_PROBES, DOWNLOAD_TRACKER, CHAT_FENCE, ADMISSION_AUTHORITY, MODEL_STATE_FORGET; keeps NODE held, plus BROWSER (#3754) and WEB_SUPERVISOR_RUST (#4205, held until live canary + owner GO); CLI_SIGN_IN released at the L40 GO; the two Diary switches (TAINT_SCOPE, PERSISTENT_GRANT) released for the Novie switch" '[ "$(grep -vE "^#|^$" "$K/held-switches.txt" | sort | tr "\n" " ")" = "NOEVIA_RUST_BROWSER NOEVIA_RUST_SUPERVISOR_NODE NOEVIA_WEB_SUPERVISOR_RUST " ] && ! grep -qx NOEVIA_RUST_SUPERVISOR "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_SUPERVISOR_ACK "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MAINT_AUTHORITY "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_TOOL_EXEC "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_CHAT_GRANTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MODEL_ASSIGNMENTS_FACTS "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_MACHINE_PROBES "$K/held-switches.txt" && ! grep -qx NOEVIA_RUST_DOWNLOAD_TRACKER "$K/held-switches.txt" && [ -x "$kit/check-env-held.sh" ]'
+# The Novie switch's two keys: free to set, in order, with their one value each.
+diary_env() { cp "$S/env.keep" "$A/config/.env"; printf '%s\n' "$@" >>"$A/config/.env"; run bash "$K/check-env-values.sh" "$A/config/.env"; }
+cp "$A/config/.env" "$S/env.keep"
+printf '%s\n' NOEVIA_DIARY_TAINT_SCOPE=token NOEVIA_DIARY_PERSISTENT_GRANT=1 >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
+check "Diary: with the shipped table the two Diary keys are no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'
+diary_env NOEVIA_HERMES_DIARY_BRIDGE=1 NOEVIA_DIARY_TAINT_SCOPE=token NOEVIA_DIARY_PERSISTENT_GRANT=1
+check "Diary: bridge, token scope and lasting grants together are accepted" '[ $rc = 0 ] && grep -qx env_values=ok <<<"$out"'
+diary_env NOEVIA_HERMES_DIARY_BRIDGE=1 NOEVIA_DIARY_PERSISTENT_GRANT=1
+check "Diary: lasting grants without the token scope are refused" '[ $rc = 1 ] && grep -qF "NOEVIA_DIARY_PERSISTENT_GRANT>NOEVIA_DIARY_TAINT_SCOPE" <<<"$out"'
+diary_env NOEVIA_HERMES_DIARY_BRIDGE=1 NOEVIA_DIARY_TAINT_SCOPE=Token
+check "Diary: a misspelt scope is refused" '[ $rc = 1 ] && grep -qF "keys=[NOEVIA_DIARY_TAINT_SCOPE]" <<<"$out"'
+cp "$S/env.keep" "$A/config/.env"
 for line in "NOEVIA_RUST_SUPERVISOR=1" "NOEVIA_RUST_SUPERVISOR_ACK=1"; do
   cp "$A/config/.env" "$S/env.keep"; printf '%s\n' "$line" >>"$A/config/.env"; run bash "$K/check-env-held.sh" "$A/config/.env"
   check "PB22: with the shipped table [${line%%=*}] is no longer held" '[ $rc = 0 ] && grep -qx env_held=ok <<<"$out"'; run bash "$K/check-env-values.sh" "$A/config/.env"

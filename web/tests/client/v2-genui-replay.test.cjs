@@ -14,7 +14,7 @@ test.after(async () => { await server.close(); });
 
 const ask = { role: 'user', content: 'Which layout?' };
 const withCard = (kind, extra = {}) => ({ role: 'assistant', content: 'Pick one.', model: 'm', ui: h.savedUi(kind), ...extra });
-const answered = { role: 'user', content: 'Picked: Spill to RAM', uiAnswer: { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } } };
+const answered = { role: 'user', content: 'Spill to RAM', uiAnswer: { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } } };
 const after = { role: 'assistant', content: 'Spill it is.', model: 'm' };
 const noChat = () => h.json({ error: 'not in this test' }, 500);
 /** A module of the client, or null when this build has none (fail-before reads that as an assertion, not a crash). */
@@ -24,10 +24,11 @@ test('an answered card comes back answered and locked after a reload, from the u
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ saved: [ask, withCard('choices'), answered, after], chat: noChat }) }, async (d) => {
     await h.mountChat(d);
     await h.until(d, () => h.card(d, 'choices'), 'the saved card');
-    assert.equal(h.statusOf(d, 'choices'), 'Answered: Spill to RAM');
-    assert.equal(h.buttonsOf(d, 'choices').every((b) => b.disabled), true);
+    assert.equal(h.statusOf(d, 'choices'), 'You picked Spill to RAM');
+    assert.notEqual(d.w.document.activeElement, h.foldOf(d, 'choices'), 'a reload never moves focus to the card');
+    await h.unfold(d, 'choices');
+    assert.equal(h.lockedOpen(d, 'choices'), true);
     assert.equal(h.buttonText(d, 'choices', 'Spill to RAM').getAttribute('aria-pressed'), 'true');
-    assert.notEqual(d.w.document.activeElement, d.qa('[data-genui="ui_choices"] [data-genui-status]')[0], 'a reload never moves focus to the card');
     assert.equal(d.qa('[data-chat-announcer]')[0].textContent, '', 'a loaded card is not announced');
     assert.equal(h.chatPosts(d).length, 0);
   });
@@ -43,7 +44,8 @@ test('an unanswered card on the last reply stays answerable after a reload; one 
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ saved: [ask, withCard('choices'), { role: 'user', content: 'Something else' }, after], chat: noChat }) }, async (d) => {
     await h.mountChat(d);
     await h.until(d, () => h.statusOf(d, 'choices') === 'Not answered', 'the stale card');
-    assert.equal(h.buttonsOf(d, 'choices').every((b) => b.disabled), true);
+    await h.unfold(d, 'choices');
+    assert.equal(h.lockedOpen(d, 'choices'), true);
   });
 });
 

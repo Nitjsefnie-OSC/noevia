@@ -2898,6 +2898,7 @@ dependencies = [
  "google-token-seal",
  "harness-client",
  "hmac",
+ "html5ever",
  "http-body",
  "http-body-util",
  "hyper",

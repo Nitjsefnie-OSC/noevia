@@ -20,7 +20,7 @@
 //   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
 //   saves. POST /api/qa-detach {mode} switches it while running ({holdNextSaveMs} holds the next history save that long, web#340); GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
 //   A message containing 'longreply' streams a long reply slowly.
-//   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, confirm,
+//   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, questions, other, confirm,
 //   form, table, chart, progress, keyvalue, six; diagram and explainer are experimental; bad is refused by the client) streams one `ui` event
 //   {type, uiId: "ui_…", v: 1, spec, fallback, index} with a fallback the stub writes; "/ui <kind> untrusted" adds `untrusted: true` after a public read;
 //   "/ui confirm-tool" also raises a write approval card and keeps the reply open until it is answered or stopped. A `uiAnswer` on /api/chat is
@@ -735,6 +735,9 @@ const GENUI = process.env.QA_GENUI === '1';
 const UI_FIXTURES = {
   choices: { v: 1, nodes: [{ type: 'choices', id: 'pick', mode: 'single', prompt: 'Which KV layout should I test first?', options: [{ id: 'a', label: 'f16 on card 2', description: 'Fastest, needs 12 GB' }, { id: 'b', label: 'Spill to RAM', description: 'Slower, fits anywhere' }, { id: 'c', label: 'Compaction' }] }] },
   multi: { v: 1, nodes: [{ type: 'choices', id: 'many', mode: 'multi', prompt: 'Which checks should I run?', submitLabel: 'Run these', options: [{ id: 'speed', label: 'Speed' }, { id: 'mem', label: 'Memory' }, { id: 'acc', label: 'Accuracy' }] }] },
+  // The approved drawing's card: two questions, a recommended option in each, an own answer in each, one Send. The recommended edition is not the first option.
+  questions: { v: 1, nodes: [{ type: 'choices', id: 'edition', mode: 'single', prompt: 'Which edition?', other: true, options: [{ id: 'digital', label: 'Digital' }, { id: 'print', label: 'Print', recommended: true }] }, { type: 'choices', id: 'copies', mode: 'single', prompt: 'How many copies?', other: true, options: [{ id: 'c50', label: '50 copies', recommended: true }, { id: 'c100', label: '100 copies' }] }] },
+  other: { v: 1, nodes: [{ type: 'choices', id: 'cover', mode: 'single', prompt: 'What goes on the cover?', other: true, options: [{ id: 'photo', label: 'The harbour photo' }, { id: 'drawing', label: 'The line drawing', description: 'Prints best on rough paper', recommended: true }] }] },
   form: { v: 1, nodes: [{ type: 'form', id: 'cfg', title: 'Run settings', submitLabel: 'Start run', fields: [{ id: 'name', kind: 'text', label: 'Run name', required: true }, { id: 'ctx', kind: 'number', label: 'Context (K tokens)', min: 8, max: 262, required: true }, { id: 'model', kind: 'select', label: 'Model', options: [{ id: 'q', label: 'Synthetic-27B' }, { id: 'f', label: 'Synthetic-Flash' }] }, { id: 'kv', kind: 'checkbox', label: 'Keep KV in f16' }] }] },
   table: { v: 1, nodes: [{ type: 'table', title: 'GPU memory', columns: [{ id: 'c', label: 'Card' }, { id: 'v', label: 'VRAM' }, { id: 'u', label: 'Used' }], rows: [['B50 #1', '16 GB', '12.4 GB'], ['B50 #2', '16 GB', '3.1 GB'], ['Link: https://example.com/x', '-', 'plain text only']] }] },
   chart: { v: 1, nodes: [{ type: 'chart', title: 'Tokens per second', kind: 'bar', xLabel: 'Quant', yLabel: 'tok/s', unit: 'tok/s', points: [{ label: 'Q8', value: 31 }, { label: 'Q6', value: 38 }, { label: 'Q5', value: 44 }, { label: 'Q4', value: 52 }, { label: 'Q3', value: 61 }] }] },
@@ -753,7 +756,7 @@ UI_FIXTURES['confirm-tool'] = UI_FIXTURES.confirm;
 function genuiFallback(spec) {
   const out = [];
   for (const n of spec.nodes || []) {
-    if (n.type === 'choices') { if (n.prompt) out.push(n.prompt); (n.options || []).forEach((o, i) => out.push(`${i + 1}. ${o.label}`)); }
+    if (n.type === 'choices') { if (n.prompt) out.push(n.prompt); (n.options || []).forEach((o, i) => out.push(`${i + 1}. ${o.label}${o.recommended ? ' (recommended)' : ''}`)); if (n.other) out.push(`${n.options.length + 1}. Something else (in your own words)`); }
     else if (n.type === 'confirm') { out.push(`${n.question} (yes/no)`); for (const r of n.rows || []) out.push(`${r.key}: ${r.value}`); }
     else if (n.type === 'form') { if (n.title) out.push(n.title); for (const f of n.fields || []) out.push(`- ${f.label}`); }
     else if (n.type === 'table') {
@@ -779,7 +782,13 @@ function genuiCheck(chatId, a) {
   if (genuiState.answered.has(a.uiId)) return 'used';
   const node = card.spec.nodes.find((n) => n.id === a.nodeId) || card.spec.nodes.map((n) => n.tryIt).find((n) => n && n.id === a.nodeId);
   if (!node || !a.value || typeof a.value !== 'object') return 'invalid';
-  if (node.type === 'choices') { const sel = a.value.selected; if (a.event !== 'choice' || !Array.isArray(sel) || !sel.length || (node.mode === 'single' && sel.length !== 1) || sel.some((x) => !node.options.some((o) => o.id === x))) return 'invalid'; }
+  // The answer shape of the rule book (tests/fixtures/genui/spec-v1/README.md, "Answers").
+  const fits = (n, v) => { if (!v || typeof v !== 'object' || !Array.isArray(v.selected) || Object.keys(v).some((k) => k !== 'selected' && !(k === 'other' && n.other))) return false;
+    if (v.selected.some((x) => !n.options.some((o) => o.id === x)) || (v.other !== undefined && (typeof v.other !== 'string' || !v.other.trim() || [...v.other].length > 200))) return false;
+    const count = v.selected.length + (v.other === undefined ? 0 : 1); return n.mode === 'single' ? count === 1 : count > 0; };
+  const asked = card.spec.nodes.filter((n) => n.type === 'choices');
+  if (node.type === 'choices' && asked.length > 1) { if (a.event !== 'choices' || asked[0].id !== a.nodeId || Object.keys(a.value).length !== asked.length || asked.some((q) => !fits(q, a.value[q.id]))) return 'invalid'; }
+  else if (node.type === 'choices') { if (a.event !== 'choice' || !fits(node, a.value)) return 'invalid'; }
   else if (node.type === 'confirm') { if (a.event !== 'yes' && a.event !== 'no') return 'invalid'; }
   else if (node.type === 'form') { if (a.event !== 'submit' || Object.keys(a.value).some((k) => !node.fields.some((f) => f.id === k))) return 'invalid'; }
   else return 'invalid';
@@ -1119,7 +1128,7 @@ function cliRoute(req, res, p, url, b, user, json) {
 
 // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (see the route).
 // QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
-const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'n8n'].includes(x)));
+const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'novies-place', 'n8n'].includes(x)));
 const qaWorkflows = {
   mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
   nextExec: 100,
@@ -1135,6 +1144,77 @@ const qaWorkflows = {
 
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
+const HOSTILE_TEST_HTML = `<!doctype html><html><body><p>safe</p><script>window.__pwned=1;</script><img src="https://evil.invalid/x.png" onerror="window.__pwned=2;"></body></html>`;
+const noviesPlace = {
+  state: process.env.QA_NOVIES_PLACE_STATE || 'ok',
+  caption: 'Morning walk - clear tide, smooth stones by the jetty',
+  generatedAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+  objectCount: 5,
+  cap: 60,
+  ageSeconds: process.env.QA_NOVIES_PLACE_STATE === 'stale' ? 9 * 86400 : 2 * 3600,
+  snapshot: 'qa00000000000001',
+  parts: 1,
+  hiddenBytes: 0,
+  stylesDropped: 0,
+  covered: 0,
+};
+// A long page the way the server sends it: parts 1 to N, each part after the first behind its own marker.
+const noviesPart = (n) => `${n > 1 ? `<span id="part-${n}"></span>` : `<h1>A long walk</h1>${noviesPlace.covered ? '<p>The gate key is <span class="np-covered" data-covered="">NP_COVERED</span>.</p>' : ''}`}${Array.from({ length: 40 }, (_, i) => `<p>Part ${n}, line ${i + 1}. The tide went out before breakfast and left a line of small shells along the wall.</p>`).join('')}`;
+const SYNTHETIC_SHORE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Novie's Place</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 24px; font-family: Georgia, "Times New Roman", serif; background: #f5f2eb; color: #2b2f33; line-height: 1.6; }
+  .np-covered { padding: 0 .35em; border-radius: .35em; background: rgba(127,127,127,.22); }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 1.5rem; font-weight: 500; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .muted { color: #5b636b; font-size: 0.9rem; margin: 0 0 20px; font-family: system-ui, -apple-system, sans-serif; }
+  .card { background: #ffffff; border: 1px solid #dfd9cd; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+  .shore { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+  .obj { background: #f0ece2; border-left: 3px solid #6b8190; border-radius: 6px; padding: 8px 12px; font-family: system-ui, -apple-system, sans-serif; font-size: 0.85rem; }
+  .chronicle { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+  .chronicle li { border-bottom: 1px solid rgba(128,128,128,0.18); padding-bottom: 10px; font-size: 0.95rem; }
+  .chronicle li:last-child { border-bottom: 0; padding-bottom: 0; }
+  .ts { font-family: system-ui, -apple-system, sans-serif; font-size: 0.78rem; color: #6b7280; display: block; margin-bottom: 2px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #191c1f; color: #e6e8ea; }
+    .card { background: #22262a; border-color: #343a40; }
+    .obj { background: #2a2f34; border-left-color: #7c93a3; color: #e6e8ea; }
+    .muted { color: #a4acb3; }
+    .ts { color: #9ea6ad; }
+  }
+</style>
+</head>
+<body>
+<main aria-label="Synthetic shore snapshot">
+  <h1>Quiet shore</h1>
+  <p class="muted">Synthetic fixture snapshot (zero external resources, zero scripts).</p>
+  <section class="card">
+    <h2 style="font-size:1rem;margin:0;font-family:system-ui,-apple-system,sans-serif;font-weight:600;">Along the tideline (5 of 60)</h2>
+    <div class="shore">
+      <div class="obj stone">stone</div>
+      <div class="obj shell">shell</div>
+      <div class="obj light">light</div>
+      <div class="obj driftwood">driftwood</div>
+      <div class="obj glass">sea glass</div>
+    </div>
+  </section>
+  <section class="card">
+    <h2 style="font-size:1rem;margin:0 0 12px;font-family:system-ui,-apple-system,sans-serif;font-weight:600;">Recent visits</h2>
+    <ul class="chronicle">
+      <li><span class="ts">2026-12-21 · tended</span>Morning walk — clear tide, smooth stones by the jetty.</li>
+      <li><span class="ts">2026-12-19 · tended</span>Low mist cleared before noon; left a pale shell near the bend.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>`;
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -1143,6 +1223,37 @@ http.createServer(async (req, res) => {
   // The workspace switcher's apps (QA_WORKSPACES=hermes,n8n): the gateway's same-origin subpaths. One that is not served answers like the real gateway does, 404 JSON, never the page.
   if (p.startsWith('/app/')) {
     const id = p.split('/')[2] || '';
+    if (id === 'novies-place' && workspaces.has(id)) {
+      const common = {
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'cache-control': 'no-store, private',
+        'vary': 'Cookie',
+        'x-noevia-workspace': 'novies-place',
+      };
+      if (p === '/app/novies-place/meta') {
+        res.writeHead(200, { ...common, 'content-type': 'application/json; charset=utf-8', 'content-security-policy': "default-src 'none'; frame-ancestors 'none'", 'x-frame-options': 'DENY' });
+        const payload = (noviesPlace.state === 'missing' || noviesPlace.state === 'invalid')
+          ? { state: noviesPlace.state, caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null }
+          : noviesPlace;
+        return res.end(JSON.stringify(payload));
+      }
+      if (p === '/app/novies-place/' || p === '/app/novies-place') {
+        res.writeHead(200, {
+          ...common,
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+          'x-frame-options': 'SAMEORIGIN',
+          'x-noevia-snapshot-state': noviesPlace.state,
+        });
+        if (noviesPlace.state === 'hostile') return res.end(HOSTILE_TEST_HTML);
+        if (noviesPlace.parts === 1 && !noviesPlace.covered) return res.end(SYNTHETIC_SHORE_HTML);
+        const upTo = Math.min(Math.max(Number(url.searchParams.get('parts')) || 1, 1), noviesPlace.parts);
+        const shown = url.searchParams.get('show') === noviesPlace.snapshot;
+        const parts = Array.from({ length: upTo }, (_, i) => noviesPart(i + 1)).join('').replace('NP_COVERED', shown ? 'synthetic-key-0001' : '•••• covered');
+        return res.end(SYNTHETIC_SHORE_HTML.replace(/<main[\s\S]*<\/main>/, () => `<main>${parts}</main>`));
+      }
+    }
     if (workspaces.has(id)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<!doctype html><title>Synthetic ${id}</title><body style="font:16px system-ui;padding:24px;background:#fff;color:#111"><h1 data-synthetic-app="${id}">Synthetic ${id} workspace</h1><p>Sample page served by the QA stub for the switcher check.</p></body>`); }
     res.writeHead(404, { 'content-type': 'application/json' });
     return res.end('{"error":"not found"}');
@@ -1159,7 +1270,14 @@ http.createServer(async (req, res) => {
   }
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
-  if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
+  if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
+  if (p === '/api/qa-novies-place' && req.method === 'POST') {
+    if (typeof b.state === 'string') noviesPlace.state = b.state;
+    if (typeof b.caption === 'string') noviesPlace.caption = b.caption;
+    if (typeof b.snapshot === 'string') noviesPlace.snapshot = b.snapshot;
+    for (const k of ['ageSeconds', 'parts', 'hiddenBytes', 'stylesDropped', 'covered']) if (typeof b[k] === 'number') noviesPlace[k] = b[k];
+    return json(noviesPlace);
+  }
   if (p === '/api/qa-workflows' && req.method === 'POST') {
     if (typeof b.mode === 'string') qaWorkflows.mode = b.mode;
     return json({ mode: qaWorkflows.mode });
@@ -1262,7 +1380,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }

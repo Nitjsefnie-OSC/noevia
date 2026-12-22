@@ -276,6 +276,7 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
+pub mod novies_place_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
@@ -1513,8 +1514,13 @@ async fn handle_request_inner(
         || identity::whatwg_pathname_of(req.uri())
             .as_deref()
             .is_some_and(hermes_diary_bridge::owns);
+    let is_novies_place = novies_place_routes::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(novies_place_routes::owns);
     if req.method() == Method::HEAD
         && !is_diary_bridge
+        && !is_novies_place
         && routes::head_is_get(req.uri().path())
         && identity::whatwg_pathname_of(req.uri())
             .as_deref()
@@ -1540,7 +1546,14 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 == Some(routes::Native::ProviderTest))
         || (top_raw_path.starts_with("/api/diary/")
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
-                == Some(routes::Native::Diary));
+                == Some(routes::Native::Diary))
+        || (app.config.workspace_novies_place.is_some()
+            && matches!(
+                top_raw_path,
+                novies_place_routes::PREFIX
+                    | novies_place_routes::SNAPSHOT_PATH
+                    | novies_place_routes::META_PATH
+            ));
     if !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
         && egress::check_external_egress_allowed_async().await.is_err()
     {
@@ -1634,6 +1647,17 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 conn.peer,
             )
             .await;
+        }
+    }
+    // Read-only static workspace ("Novie's Place", `/app/novies-place/`): owner session only,
+    // zero egress, zero writes, default OFF unless NOEVIA_WORKSPACE_NOVIE_PLACE=1.
+    if let Some(dir) = app.config.workspace_novies_place.as_ref() {
+        if novies_place_routes::owns(req.uri().path())
+            || identity::whatwg_pathname_of(req.uri())
+                .as_deref()
+                .is_some_and(novies_place_routes::owns)
+        {
+            return novies_place_routes::serve(&app, dir, req).await;
         }
     }
     let path = req.uri().path().to_string();

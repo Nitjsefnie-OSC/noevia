@@ -1,0 +1,9 @@
+{
+  "description": "recommended given twice in one option (raw text).",
+  "spec_text": "{\"v\":1,\"root\":{\"type\":\"choices\",\"id\":\"pick\",\"mode\":\"single\",\"options\":[{\"id\":\"a\",\"label\":\"A\",\"recommended\":false,\"recommended\":true},{\"id\":\"b\",\"label\":\"B\"}]}}",
+  "expect": {
+    "valid": false,
+    "code": "duplicate_key",
+    "path": "spec.root.options[0]"
+  }
+}
