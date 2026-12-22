@@ -32,7 +32,7 @@
         {
           "from": "order",
           "to": "stock",
-          "label": "go‮og"
+          "label": "go\u202eog"
         }
       ]
     }
