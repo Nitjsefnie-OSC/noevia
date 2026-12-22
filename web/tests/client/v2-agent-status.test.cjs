@@ -66,7 +66,7 @@ test('fetch: 404/401/403 mean the route is missing; 500 and a bad body fail; a v
 test('Agent is a registered, admin-only page in the agents group with search words', () => {
   const s = fs.readFileSync(path.join(__dirname, '../../src/v2/lib/settings-search.ts'), 'utf8');
   assert.match(s, /'Archive', 'Agent'\] as const/);
-  assert.match(s, /pages: \['Providers', 'Engine', 'Agent', 'Integrations'\]/);
+  assert.match(s, /id: 'agents-automation', pages: \['Agent', 'Environments', 'Integrations'\]/);
   assert.match(s, /SETTINGS_ADMIN_ONLY = \[.*'Agent'\] as const/);
   assert.match(s, /\n  Agent: '/);
 });

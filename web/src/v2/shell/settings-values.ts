@@ -8,6 +8,7 @@ import { useFeature } from '../data/features';
 import { useSession } from '../data/session';
 import { useT } from '../i18n';
 import '../i18n/account';
+import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/settings';
 import type { SettingsGroupId } from '../lib/settings-search';
@@ -30,7 +31,7 @@ export function useSettingsValues(theme: ReturnType<typeof useTheme>, on: boolea
     const put = (part: Read) => { if (live) setRead((r) => ({ ...r, ...part })); };
     const skip = () => undefined;
     void fetchInstructions().then((v) => put({ style: v.style })).catch(skip);
-    void fetchRoutingMode().then((v) => put({ routing: v.enabled ? v.storedMode ?? v.mode : 'local' })).catch(skip);
+    void fetchRoutingMode().then((v) => put({ routing: (v.enabled ? v.storedMode ?? v.mode : 'local') ?? undefined })).catch(skip);
     void listDevices().then((v) => put({ devices: v.length })).catch(skip);
     if (isAdmin) void fetchAgentStatus().then((v) => { if (v.kind === 'status') put({ agent: v.status.state }); }).catch(skip);
     return () => { live = false; };

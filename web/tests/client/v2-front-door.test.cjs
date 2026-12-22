@@ -301,8 +301,8 @@ test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, s
     await d.click([...group.querySelectorAll('[role="radio"]')].find((b) => b.textContent === 'Phone layout'));
     assert.equal(d.w.localStorage.getItem('noevia-layout-mode'), 'mobile');
     assert.equal(d.q('[role="radiogroup"][aria-label="Screen layout"] [aria-checked="true"]').textContent, 'Phone layout');
-    // The page header (shared by every surface) reads the model queue and the Engine pill reads the engine state; the choice itself sends nothing.
-    assert.deepEqual(d.requests.filter((r) => r.url !== '/api/inference/queue' && r.url !== '/api/stats').map((r) => r.method + ' ' + r.url), [], 'a per-browser choice sends nothing to the server');
+    // The page header (shared by every surface) reads the model queue and the Engine pill reads the engine state, and the sidebar reads what each group is set to; the choice itself sends nothing.
+    assert.deepEqual(d.requests.filter((r) => r.method !== 'GET').map((r) => r.method + ' ' + r.url), [], 'a per-browser choice sends nothing to the server');
   });
 });
 
@@ -329,7 +329,7 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     await d.click(sw());
     await d.settle();
     assert.equal(d.w.document.documentElement.dataset.oled, 'on', 'and back to black');
-    const sent = d.requests.filter((r) => r.url !== '/api/stats'); // the Engine pill in the page header reads the engine state
+    const sent = d.requests.filter((r) => r.method !== 'GET'); // reading the engine state and the groups' values is not sending
     assert.equal(sent.length, 0, `a per-browser choice sends nothing to the server (${JSON.stringify(sent.map((r) => r.method + ' ' + r.url))})`);
   });
 });

@@ -634,7 +634,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const searching = Boolean(query.trim());
   const values = useSettingsValues(themeState, !isMobile || onList);
   const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
-  const bestPage = (found: typeof pageMatches) => (found.find((m) => m.byName) ?? found[0])?.page;
+  // Two pages answer to "sign out": Enter opens the one that signs you out of Noevia, not of an AI account.
+  const bestPage = (found: typeof pageMatches, typed: string) => (found.find((m) => m.byName) ?? (/^(sign|log) ?out$/i.test(typed.trim()) ? found.find((m) => m.page === 'Account') : undefined) ?? found[0])?.page;
 
   // Typing switches groups on desktop when the current group is filtered out, without leaving collapsible sub-sections expanded mid-typing.
   const searchFor = (next: string) => {
@@ -642,7 +643,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     if (isMobile || !next.trim()) return;
     // The page on screen stays while it still matches; otherwise the best match opens.
     const found = searchSettingsPages(sidebarPages, next, pageLabel);
-    const best = bestPage(found);
+    const best = bestPage(found, next);
     if (best && !found.some((m) => m.page === view.page)) openPage(best);
   };
 
@@ -721,7 +722,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           onKeyDown={(e) => {
             if (e.key !== 'Enter') return;
             if (!isMobile) {
-              const best = bestPage(pageMatches);
+              const best = bestPage(pageMatches, query);
               if (best) { e.preventDefault(); openPage(best); }
             } else if (matches[0]) {
               e.preventDefault();
