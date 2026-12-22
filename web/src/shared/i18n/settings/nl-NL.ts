@@ -55,6 +55,8 @@ export const NL_NL_SETTINGS: SettingsCatalogue = {
   'decision.msg.invalidModel': "Kies een beslissingsmodel uit de lijst, of automatisch.",
   'features.item.stepSupervision.label': "Stapcontroles",
   'features.item.stepSupervision.description': "Laat een beslissingsprovider adviseren of er moet worden doorgegaan, toolresultaten moeten worden gecontroleerd of er tussen chatstappen moet worden gepauzeerd voor nazicht. Behoudt het bestaande gedrag als die niet beschikbaar is. Goedkeuringen en uitvoeringslimieten blijven gelden.",
+  'features.item.generativeUi.label': "Kaarten van het model",
+  'features.item.generativeUi.description': "Laat het model een vraag, een keuze, een kort formulier of een kleine tabel als kaart in de chat tonen. Je antwoordt met één tik.",
   'features.item.systemOneRouting.label': "Routeringsbeslissingen",
   'features.item.systemOneRouting.description': "Gebruikt de geconfigureerde beslissingsdienst om Fast, Smart of Code te kiezen voor nieuwe automatisch gerouteerde berichten. Valt terug op de huidige router als die niet beschikbaar is. Handmatige modelkeuzes blijven ongewijzigd.",
   'features.item.toolGate.label': "Toolcontroles",

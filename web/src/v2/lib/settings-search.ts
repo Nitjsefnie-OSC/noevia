@@ -17,8 +17,9 @@ export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (t
 export const PERSONAL_GROUPS: readonly SettingsGroupId[] = ['accounts-ai', 'chat-assistant', 'appearance'];
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'] as const;
 
+/** Task words, and the names some pages had before Dec 22, 2026 in every language, so a person who knows the old name still finds the page. */
 export const SETTINGS_KEYWORDS: Record<string, string> = {
-  Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
+  Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet appearance darstellung apariencia apparence aspetto utseende weergave aparência',
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
   Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
@@ -26,21 +27,21 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   // The page's id stays "Assistant" (its address, `#/settings/assistant`); its visible name is "Response style" (#187), so "assistant" stays a task word.
   Assistant: 'response style assistant answer style tone length custom instructions emoji headings lists language reply personalisation personalization',
   Memory: 'remember forget facts clear delete project memory lines',
-  Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud',
+  Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud integrations integrationen integraciones intégrations integrazioni integrasjoner integraties integrações integrationer',
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
-  Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions',
+  Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions verfassung constitución costituzione grunnlov grondwet constituição konstitution',
   'Your data': 'export import download retention delete archived chats conversations history keep',
   General: 'language locale region notifications notify alerts sound sidebar order rail time format date',
   Chat: 'send enter key newline shift response style tone length accessibility screen reader motion reduce tool calls steps',
-  Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',
+  Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search keybindings',
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
-  Archive: 'archived chats restore unarchive threads old',
+  Archive: 'archived chats restore unarchive threads old archive archiv archivo archives archivio arkiv archief arquivo',
   Providers: 'provider providers account accounts sign in login sign out subscription claude gemini google chatgpt codex local engine binary runtime status api key agent providers ai coding agents permissions what agents may do always ask never approve commands',
-  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh workspaces automation hermes n8n',
+  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh workspaces automation hermes n8n umgebungen entornos environnements ambienti miljøer omgevingen ambientes miljöer',
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download ai',
   Members: 'users people invite invitation recovery link add remove accounts disable',
-  'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint',
+  'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint dienst-tokens servicio jetons servizio tjenestetokener servicetokens serviço tjänstetokens',
   Features: 'switches experimental feature flags server deployment',
   Backups: 'backup backups restore recovery key google drive copy offsite off-site',
   'Web address': 'domain url https public address passkeys origin',

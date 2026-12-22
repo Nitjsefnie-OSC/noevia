@@ -55,6 +55,8 @@ export const FR_FR_SETTINGS: SettingsCatalogue = {
   'decision.msg.invalidModel': "Choisissez un modèle de décision dans la liste, ou automatique.",
   'features.item.stepSupervision.label': "Contrôles par étape",
   'features.item.stepSupervision.description': "Laisse un fournisseur de décision conseiller de continuer, de vérifier les résultats d’outils ou de faire une pause pour relecture entre les étapes de la discussion. Conserve le comportement existant s’il est indisponible. Les approbations et les limites d’exécution restent appliquées.",
+  'features.item.generativeUi.label': "Cartes du modèle",
+  'features.item.generativeUi.description': "Le modèle peut afficher une question, un choix, un court formulaire ou un petit tableau sous forme de carte dans la discussion ; une simple pression suffit pour répondre.",
   'features.item.systemOneRouting.label': "Décisions de routage",
   'features.item.systemOneRouting.description': "Utilise le service de décision configuré pour choisir Fast, Smart ou Code pour les nouveaux messages routés automatiquement. Revient au routeur actuel s’il est indisponible. Les choix de modèle manuels ne changent pas.",
   'features.item.toolGate.label': "Contrôles d’outils",

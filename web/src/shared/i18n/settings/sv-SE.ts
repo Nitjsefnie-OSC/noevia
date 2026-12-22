@@ -55,6 +55,8 @@ export const SV_SE_SETTINGS: SettingsCatalogue = {
   'decision.msg.invalidModel': "Välj en beslutsmodell i listan, eller automatiskt.",
   'features.item.stepSupervision.label': "Stegkontroller",
   'features.item.stepSupervision.description': "Låter en beslutsleverantör ge råd om att fortsätta, verifiera verktygsresultat eller pausa för granskning mellan chattstegen. Behåller det befintliga beteendet om den inte är tillgänglig. Godkännanden och körgränser gäller fortfarande.",
+  'features.item.generativeUi.label': "Kort från modellen",
+  'features.item.generativeUi.description': "Låt modellen visa en fråga, ett val, ett kort formulär eller en liten tabell som ett kort i chatten. Du svarar med ett tryck.",
   'features.item.systemOneRouting.label': "Routningsbeslut",
   'features.item.systemOneRouting.description': "Använder den konfigurerade beslutstjänsten för att välja Snabb, Avancerad eller Kod för nya automatiskt dirigerade meddelanden. Faller tillbaka på den nuvarande routern om den inte är tillgänglig. Manuella modellval påverkas inte.",
   'features.item.toolGate.label': "Verktygskontroller",

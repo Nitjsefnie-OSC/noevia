@@ -54,7 +54,7 @@ export const DE_DE_SETUP: Record<SetupKey, string> = {
   "setup.diary.where": "Wo sollen deine Tagebuchdateien liegen?",
   "setup.diary.stored": "Gespeichert. Dein Tagebuch bleibt auf diesem Server.",
   "setup.diary.keepHere": "Mein Tagebuch auf diesem Server behalten",
-  "setup.diary.elsewhere": "Um stattdessen Nextcloud, WebDAV oder S3 zu nutzen, schließe zuerst die Einrichtung ab und wähle es unter Einstellungen, dann Integrationen. Eine spätere Änderung verschiebt oder löscht nie bestehende Dateien.",
+  "setup.diary.elsewhere": "Um stattdessen Nextcloud, WebDAV oder S3 zu nutzen, schließe zuerst die Einrichtung ab und wähle es unter Einstellungen, dann Verbundene Apps. Eine spätere Änderung verschiebt oder löscht nie bestehende Dateien.",
   "setup.diary.off": "Das Tagebuch ist für dein Konto aus. Du kannst es später in den Einstellungen einschalten.",
   "setup.backup.intro": "Jede Nacht erstellt Noevia eine verschlüsselte Kopie von allem auf diesem Server: Konten, Projekte, Chats, Einstellungen und das Tagebuch. Verbinde Google Drive, damit eine Kopie auch woanders liegt, falls dieser Server ausfällt. Google sieht nur verschlüsselte Dateien.",
   "setup.backup.connectedAs": "Google Drive ist verbunden als {email}. Kopien gehen dort jede Nacht hin.",

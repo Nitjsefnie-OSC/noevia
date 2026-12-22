@@ -55,6 +55,8 @@ export const IT_IT_SETTINGS: SettingsCatalogue = {
   'decision.msg.invalidModel': "Scegli un modello di decisione dall’elenco oppure automatico.",
   'features.item.stepSupervision.label': "Controlli dei passaggi",
   'features.item.stepSupervision.description': "Permette a un provider di decisioni di consigliare se proseguire, verificare i risultati degli strumenti o fare una pausa per la revisione tra i passaggi della chat. Mantiene il comportamento esistente se non disponibile. Approvazioni e limiti di esecuzione restano validi.",
+  'features.item.generativeUi.label': "Schede dal modello",
+  'features.item.generativeUi.description': "Il modello può mostrare una domanda, una scelta, un breve modulo o una piccola tabella come scheda nella chat; rispondi con un tocco.",
   'features.item.systemOneRouting.label': "Decisioni di instradamento",
   'features.item.systemOneRouting.description': "Usa il servizio di decisione configurato per scegliere Fast, Smart o Code per i nuovi messaggi instradati automaticamente. Torna al router attuale se non disponibile. Le scelte manuali del modello restano invariate.",
   'features.item.toolGate.label': "Controlli degli strumenti",

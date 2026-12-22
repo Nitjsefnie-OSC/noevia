@@ -47,6 +47,8 @@ export const EN_GB_SETTINGS = {
   'decision.msg.invalidModel': "Choose a decision model from the list, or automatic.",
   'features.item.stepSupervision.label': "Step checks",
   'features.item.stepSupervision.description': "Let a decision provider advise whether to continue, verify tool results or pause for review between chat steps. Keeps existing behaviour if unavailable. Approvals and execution limits still apply.",
+  'features.item.generativeUi.label': "Cards from the model",
+  'features.item.generativeUi.description': "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
   'features.item.systemOneRouting.label': "Routing decisions",
   'features.item.systemOneRouting.description': "Use the configured decision service to choose Fast, Smart or Code for new Auto-routed messages. Falls back to the current router when unavailable. Manual model choices are unchanged.",
   'features.item.toolGate.label': "Tool checks",
