@@ -24,7 +24,7 @@ const freePort = () => new Promise((r) => { const s = net.createServer(); s.list
       const phone = w < 768; const name = `${w}-${lang}-${scheme}`;
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, locale: lang, deviceScaleFactor: phone ? 2 : 1, ...(phone ? { isMobile: true, hasTouch: true } : {}) });
       await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
-      const p = await ctx.newPage(); const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await ctx.addInitScript((v) => { if (!localStorage.getItem('noevia.v2.theme')) localStorage.setItem('noevia.v2.theme', JSON.stringify(v)); }, scheme); const p = await ctx.newPage(); const errors = []; p.on('pageerror', (e) => errors.push(e.message));
       await p.goto(`${base}/ui-v2.html#/settings/mods`);
       const box = p.locator('[data-mods-describe]'); await box.waitFor({ timeout: 20000 }); await box.scrollIntoViewIfNeeded(); await p.waitForTimeout(600);
       const fits = async (what) => { const out = await p.evaluate(() => { const s = document.querySelector('[data-mods-describe]'); const r = s.getBoundingClientRect(); return [...s.querySelectorAll('*')].filter((e) => { const b = e.getBoundingClientRect(); const card = e.tagName === 'text' && e.closest('svg').getBoundingClientRect(); if (card) return b.right > card.right - 8; return b.width > 0 && !e.closest('svg') && (b.right > r.right + 1 || b.left < r.left - 1); }).map((e) => e.outerHTML.slice(0, 80)); }); check(out.length === 0, `${name} ${what}: everything inside ${JSON.stringify(out)}`); };
