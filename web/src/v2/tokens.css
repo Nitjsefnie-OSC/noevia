@@ -459,7 +459,7 @@
   --inspector-min: 320px;
   --inspector-max: 520px;
   --topbar-h: 48px;
-  --tabbar-h: 64px;
+  --tabbar-h: 56px;
   --row-h: 32px;
   --control-h: 36px;
   --canvas-split: 420px;
@@ -475,7 +475,7 @@
 :root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
 :root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
 /* Settings → Layout → Interface density: tighter rows, topbar and controls. */
-:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 60px; }
+:root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 54px; }
 
 /* Font choices. */
 :root[data-font-ui="system"] { --ui-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
@@ -1058,15 +1058,14 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .more-foot .profile { min-height: 44px; font-size: 16px }
 @media (hover: hover) and (pointer: fine) { .more-row:hover { background: var(--hover) } }
 
-/* L31 phone tab bar: a floating capsule on the page colour instead of a flat strip with a hairline. The capsule is a tone step up (--elevated)
-   with a soft edge; the current tab sits on its own --selected capsule, so where you are no longer rests on grey-versus-white text alone.
-   --tabbar-h is the whole bar above the home indicator (capsule + its margin); the corner tray (bottom-tabbar) still clears it. */
-.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-4) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
-.tabbar::before { content: ""; position: absolute; inset: 6px var(--sp-3) calc(6px + env(safe-area-inset-bottom, 0px)); border-radius: var(--radius-full); background: var(--elevated); box-shadow: inset 0 0 0 1px var(--border), 0 10px 30px -14px rgb(0 0 0 / .55); pointer-events: none }
-.tabbar button { position: relative; z-index: var(--z-raise); display: grid; justify-items: center; align-content: center; gap: 2px; border-radius: var(--radius-full); font-size: 11px; font-weight: 500; letter-spacing: .01em; color: var(--text-subtle); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
+/* The phone's tab bar: flat on the page, no capsule, a short line above the tab you are in (approved drawing, 2026-12-21). --tabbar-h is the whole bar above the
+   home indicator; the corner tray (bottom-tabbar) and the message box still clear it. */
+.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
+.tabbar button { position: relative; display: grid; justify-items: center; align-content: center; gap: 2px; border-radius: var(--radius-lg); font-size: 12px; font-weight: 500; color: var(--text-subtle); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; transition: transform var(--dur-fast) var(--ease-out), color var(--dur-fast) ease }
 .tabbar button:active { transform: scale(.95) }
 .tabbar button[aria-current="page"], .tabbar button.cur { color: var(--text) }
-.tabbar button[aria-current="page"]::after, .tabbar button.cur::after { content: ""; position: absolute; inset: 4px 0; z-index: -1; border-radius: var(--radius-full); background: var(--selected) }
+.tabbar button[aria-current="page"]::after, .tabbar button.cur::after { content: ""; position: absolute; top: -6px; left: 50%; width: 24px; height: 2px; translate: -50% 0; border-radius: var(--radius-full); background: var(--text) }
+@media (forced-colors: active) { .tabbar button.cur::after { forced-color-adjust: none; background: CanvasText } }
 .tabbar .i { width: 22px; height: 22px }
 .tbadge { position: absolute; top: 2px; left: calc(50% + var(--sp-2)); min-width: 16px; height: 16px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; text-align: center }
 @media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .tabbar button:active, :root:not([data-motion="full"]) .back-btn:active { transform: none } }
@@ -1076,7 +1075,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (max-width: 767px) and (max-height: 30rem) {
   :root:root { --tabbar-h: 48px }
   .tabbar { padding-block: 2px calc(2px + env(safe-area-inset-bottom, 0px)) }
-  .tabbar::before { inset-block: 2px calc(2px + env(safe-area-inset-bottom, 0px)) }
+  .tabbar button.cur::after { top: -2px }
   .tabbar button { grid-auto-flow: column; justify-content: center; align-items: center; gap: var(--sp-2) }
   .chat-home { padding-block: var(--sp-2) }
   .chat-home .greet { flex-direction: row; justify-content: center; gap: var(--sp-3); margin-bottom: var(--sp-3) }
