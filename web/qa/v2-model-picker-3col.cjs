@@ -684,8 +684,10 @@ async function runRsiMatrix(browser, base) {
     await shot(r.p, '820x1180-tablet-touch-light');
     await r.ctx.close();
   }
+}
 
-  // 6. Keyboard-open mobile viewport (390x460 simulating iOS software keyboard) dark + light
+async function runKeyboardOpen(browser, base) {
+  // Keyboard-open mobile viewport (390x460 simulating iOS software keyboard) dark + light
   for (const scheme of ['dark', 'light']) {
     const r = await openChat(browser, base, { viewport: { width: 390, height: 460 }, isMobile: true, hasTouch: true, colorScheme: scheme }, true);
     await r.p.locator('button[aria-label^="Model "]').first().tap();
@@ -747,6 +749,7 @@ async function runRsiMatrix(browser, base) {
     await runUnsignedSignIn5Sizes(browser, base);
     await runComputerUseWalkthrough(browser, base);
     await runShortPopover(browser, base);
+    await runKeyboardOpen(browser, base);
     if (RSI) await runRsiMatrix(browser, base);
   } catch (e) {
     failed++;

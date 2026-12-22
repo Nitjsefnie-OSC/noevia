@@ -1529,7 +1529,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) .model-picker-default-badge::before {
   content: "·\00a0";
 }
-.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]) p:not([role="alert"]) {
+/* A level that can't be opened keeps its reason in view. */
+.model-picker-options-wrap[data-compact] .model-picker-options-card > :not([data-open]):not([data-locked]) p:not([role="alert"]) {
   display: none;
 }
 [data-keyboard-open="true"] .model-picker-pane-head {

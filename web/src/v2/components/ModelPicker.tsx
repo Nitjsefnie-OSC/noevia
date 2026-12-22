@@ -1409,7 +1409,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                 </p>
                 <div className="model-picker-options-card">
                   {showEffort && (
-                    <div data-effort-column data-open={mobileEffortOpen ? '' : undefined} className="flex flex-col">
+                    <div data-effort-column data-open={mobileEffortOpen ? '' : undefined} data-locked={canEffort ? undefined : ''} className="flex flex-col">
                       <button
                         type="button"
                         data-mobile-effort-trigger
