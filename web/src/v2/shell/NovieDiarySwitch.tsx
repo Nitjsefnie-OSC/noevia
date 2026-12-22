@@ -79,15 +79,15 @@ function NovieDiaryRow() {
   const tokens = data.candidateTokens;
   const mustChoose = tokens.length > 1;
   return (
-    <div data-novie-diary={data.state} className="flex flex-col gap-2">
-      <Row label={label} hint={hint}>
+    <div data-novie-diary={data.state} className="flex flex-col rounded-lg bg-surface">
+      <Row label={label} hint={asking && !data.enabled ? undefined : hint}>
         <span ref={switchRef} className="flex min-h-touch items-center">
           <Switch aria-label={label} checked={data.enabled} disabled={busy || blocked}
             onCheckedChange={(v) => { setProblem(''); if (v) { setToken(''); setAsking(true); } else { setAsking(false); void change(disableNovieDiary, 'diary.novie.offFailed'); } }} />
         </span>
       </Row>
       {asking && !data.enabled && (
-        <div role="group" aria-label={label} data-novie-diary-confirm className="flex flex-col gap-3 rounded-lg bg-surface p-3">
+        <div role="group" aria-label={label} data-novie-diary-confirm className="mx-3 flex flex-col gap-3 border-t border-border py-3">
           <p className="m-0 text-sm text-fg">{t('diary.novie.confirm')}</p>
           {mustChoose && <Choice label={t('diary.novie.which')} options={tokens.map((x) => [x.id, x.label] as const)} value={token} onChange={setToken} disabled={busy} />}
           <span className="flex flex-wrap gap-2">
@@ -98,7 +98,7 @@ function NovieDiaryRow() {
           </span>
         </div>
       )}
-      {problem && <p role="alert" className="m-0 text-xs text-danger">{problem}</p>}
+      {problem && <p role="alert" className="m-0 px-3 pb-3 text-xs text-danger">{problem}</p>}
     </div>
   );
 }
