@@ -145,7 +145,7 @@ home; run; old9; bin ssh "cat $B/x; exit 1"; run; is "a whole copy with a failur
 home; run; old9; mkdir "$B/elsewhere"; bin ssh "tar -czf - -C $H/memories ."; run; is "an archive without a record, too" "$RC $(her)" "1 2"
 rec() { home; mkdir -p "$B/elsewhere/a"; echo 123456789 >"$B/elsewhere/a/f"; printf "$1" >"$B/elsewhere/.copy-record"; bin ssh "tar -czf - -C $B/elsewhere ./a .copy-record"; run; is "$2" "$RC $(her)" "$3"; }
 rec '1 10 0\n' "a true record is taken" "0 1"; rec '2 10 0\n' "a file too few is refused" "1 0"; rec '1 11 0\n' "a byte too few is refused" "1 0"; rec '1 10 1\n' "a database that is not listed is refused" "1 0"
-rec '1 10 0\nrubbish\n' "a line too many is refused" "1 0"; rec '' "an empty record is refused" "1 0"; rec '0 0 0\n' "an empty home is refused" "1 0"; rec '1 10 0 $(touch x)\n' "nothing in a record is ever run" "0 1"
+rec '1 10 0\nrubbish\n' "a line too many is refused" "1 0"; rec '' "an empty record is refused" "1 0"; rec '0 0 0\n' "an empty home is refused" "1 0"; rec "1 10 0 \$(touch $B/ran) \`touch $B/ran\`\\n" "a record with more in it is refused" "1 0"; is "and nothing in it is ever run" "$([ -e "$B/ran" ] && echo ran || echo no)" no
 home; echo NOVIE_MAX_MB=1 >>"$B/conf"; head -c 1500000 /dev/urandom >"$H/huge"; run; is "too much is refused, with the reason" "$RC $(her) $(printf '%s' "$OUT" | grep -c 'more than 1 MB')" "1 0 1"
 home; bin df 'echo h; echo "x 1 1 5000 1% /"'; run; is "no room: she is not even asked" "$RC $([ -e "$B/asked" ] && echo asked || echo no)" "1 no"
 home; run; rm "$H/state.db" "$H/second"; for i in 1 2; do head -c 60000 /dev/urandom >"$H/f$i"; done; run; is "all databases gone while the rest grew: refused" "$RC $(sent) $(printf '%s' "$OUT" | grep -c 'half as big')" "1 1 1"
