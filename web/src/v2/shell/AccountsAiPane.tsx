@@ -262,7 +262,7 @@ function SignInsSection({ checkedAt, onRecheck }: { checkedAt: number; onRecheck
           {t('settings.accountsAi.noSignIns')}
         </p>
       ) : null}
-      {settled && <PlanUsageCard read={usage} />}
+      {settled && <PlanUsageCard usage={usage} />}
     </section>
   );
 }

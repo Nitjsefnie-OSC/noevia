@@ -517,6 +517,7 @@
   .forced-outline { border: 1px solid CanvasText; }
   /* design-lint: allow side-tab — the approval edge the owner approved, drawn in system colours */
   .nv-approval { border: 1px solid CanvasText; border-left-width: 4px; }
+  .forced-fill { forced-color-adjust: none; background: CanvasText; } /* a bar's filled part: its colour is what it says */
   .forced-mark { color: CanvasText; } /* a mark cut out of a fill: without the fill it would be Canvas on Canvas */
   /* Tone-only fields have no border of their own, and a fill is dropped in this mode: give the shapes back their edge. */
   input, select, textarea, [data-slot="button"], [role="radio"] { border: 1px solid ButtonBorder; }

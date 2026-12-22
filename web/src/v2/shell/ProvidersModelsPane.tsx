@@ -342,7 +342,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
             </SettingRow>
           </SettingCard>
         )}
-        <PlanUsageCard read={usage} cli={selCli.cli} />
+        <PlanUsageCard usage={usage} cli={selCli.cli} />
         <SettingCard title={t('settings.pm.setup')}>
           <SettingRow label={t('settings.prov.runtime')} hint={t('settings.prov.runtimeHint')}>
             <span className="text-sm text-fg-muted">{selCli.installed ? [t('settings.prov.installed'), selCli.version].filter(Boolean).join(' · ') : t('settings.prov.notInstalled')}</span>

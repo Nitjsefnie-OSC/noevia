@@ -51,6 +51,14 @@ const measure = (p) => p.evaluate(() => {
       check(errors.length === 0, `${w} ${lang} ${scheme}: no page errors ${errors.join('; ')}`);
       await ctx.close();
     }
+    { // Forced colours: the filled part and the edge of a bar must both be there.
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, forcedColors: 'active' });
+      await ctx.request.post(`${on.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      const p = await ctx.newPage(); await p.goto(`${on.base}/ui-v2.html#/settings/providers`); const card = p.locator('[data-plan-usage="claude"]'); await card.waitFor({ timeout: 20000 }); await card.evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(400);
+      const c = await card.evaluate((e) => { const b = e.querySelector('[role="progressbar"]'); const f = getComputedStyle(b.firstElementChild).backgroundColor, t = getComputedStyle(b); return { fill: f, track: t.backgroundColor, edge: t.borderTopWidth }; });
+      check(c.fill !== c.track && c.edge === '1px', `high contrast: the bar has an edge and a fill ${JSON.stringify(c)}`);
+      if (SHOTS) await p.screenshot({ path: path.join(SHOTS, 'usage-high-contrast.png') }); await ctx.close();
+    }
     const off = await start({}); servers.push(off.child);
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await ctx.request.post(`${off.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });

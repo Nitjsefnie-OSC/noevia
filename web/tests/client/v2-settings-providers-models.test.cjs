@@ -630,7 +630,7 @@ const hub = (now = Date.now()) => {
   return { available: true, checked_at: now, thresholds: { soft: 0.78, stop: 0.97 }, providers: [
     { provider: 'claude', meters: [
       { window_minutes: 10080, scope: null, state: 'OK', used_pct: 99.72, resets_at: at(50), age_s: 600 },
-      { window_minutes: 300, scope: null, state: 'OK', used_pct: 12.4, resets_at: at(3), age_s: 60 },
+      { window_minutes: 300, scope: null, state: 'OK', used_pct: 12.4, resets_at: at(2), age_s: 60 },
       { window_minutes: 10080, scope: 'scope:a', state: 'OK', used_pct: 0, resets_at: at(50), age_s: 60 },
       { window_minutes: 10080, scope: 'scope:b', state: 'OK', used_pct: 61, resets_at: at(20), age_s: 60 },
       { window_minutes: 10080, scope: 'scope:c', state: 'OK', used_pct: 40, resets_at: at(20), age_s: 60 },
@@ -641,18 +641,42 @@ const hub = (now = Date.now()) => {
   ] };
 };
 
-test('plan usage: unknown is never 0, an ended window is unknown, and only the tightest limit on some models counts', async () => {
-  const { parsePlanUsage, windowLength } = await server.ssrLoadModule('/src/v2/lib/plan-usage.ts');
+test('plan usage: only a good number is a number, and nothing is guessed around an unknown one', async () => {
+  const { parsePlanUsage, planAt, nextReset, windowLength } = await server.ssrLoadModule('/src/v2/lib/plan-usage.ts');
   const now = Date.now();
-  const read = parsePlanUsage(hub(now), now);
-  assert.deepEqual(Object.keys(read.plans).sort(), ['claude', 'codex'], 'plans that are not a sign-in here are left out');
-  assert.deepEqual(read.plans.claude.windows.map((w) => [w.minutes, w.some, w.used]), [[300, false, 12.4], [10080, false, 99.72], [10080, true, 61]]);
-  assert.equal(read.plans.claude.readAt, now - 600e3, 'the oldest number says when it was measured');
-  assert.deepEqual(read.plans.codex.windows.map((w) => [w.minutes, w.used]), [[300, null], [10080, null]]);
-  assert.equal(read.plans.codex.windows[1].resetsAt, null, 'an ended window has no start to wait for');
-  assert.equal(read.plans.codex.readAt, null);
-  for (const bad of [null, [], {}, { available: false, error: 'unreachable' }, { available: 'yes' }]) assert.deepEqual(parsePlanUsage(bad, now), { ok: false });
-  assert.deepEqual(parsePlanUsage({ available: true, providers: [null, 7, { provider: 'claude', meters: 'x' }] }, now), { ok: true, soft: 80, plans: {} });
+  const read = parsePlanUsage(hub(now));
+  assert.deepEqual(Object.keys(read.meters).sort(), ['claude', 'codex'], 'plans that are not a sign-in here are left out');
+  const claude = planAt(read, 'claude', now);
+  assert.deepEqual(claude.windows.map((w) => [w.minutes, w.some, w.used, w.atLeast]), [[300, false, 12.4, false], [10080, false, 99.72, false], [10080, true, 61, false]]);
+  assert.equal(claude.readAt, now - 600e3, 'the oldest number says when it was measured');
+  assert.equal(nextReset(read, now), now + 2 * HOUR);
+  // Three hours later the 5-hour window has ended: its number is gone, the others stay.
+  assert.deepEqual(planAt(read, 'claude', now + 3 * HOUR).windows.map((w) => [w.used, w.resetsAt === null]), [[null, true], [99.72, false], [61, false]]);
+  const codex = planAt(read, 'codex', now);
+  assert.deepEqual(codex.windows.map((w) => [w.minutes, w.used]), [[300, null], [10080, null]]);
+  assert.equal(codex.windows[1].resetsAt, null, 'an ended window has no start to wait for');
+  assert.equal(codex.readAt, null);
+
+  const at = new Date(now + HOUR).toISOString();
+  const of = (...meters) => planAt(parsePlanUsage({ available: true, checked_at: now, providers: [{ provider: 'claude', meters: meters.map((m) => ({ window_minutes: 300, scope: null, state: 'OK', used_pct: 40, resets_at: at, age_s: 60, ...m })) }] }), 'claude', now);
+  const one = (m) => of(m).windows[0].used;
+  assert.equal(one({}), 40);
+  for (const bad of [{ used_pct: -1 }, { used_pct: 250 }, { used_pct: '12' }, { used_pct: null }, { state: 'STALE' }, { state: undefined }]) assert.equal(one(bad), null, JSON.stringify(bad));
+  assert.deepEqual([one({ used_pct: 0 }), one({ used_pct: 100 })], [0, 100]);
+  assert.equal(of({ used_pct: 0 }).windows[0].resetsAt, null, 'a window nobody has used has no end yet');
+  for (const minutes of [0, -5, 1.5, 1e300, null]) assert.equal(of({ window_minutes: minutes }), null, `a window of ${minutes} minutes is no window`);
+  const said = (...m) => of(...m).windows.map((w) => [w.some, w.used, w.atLeast]);
+  assert.deepEqual(said({ used_pct: 12 }, { used_pct: null }), [[false, 12, true]], 'one of two unknown: at least');
+  assert.deepEqual(said({ used_pct: 0 }, { used_pct: null }), [[false, null, false]], 'at least nothing is not known');
+  assert.deepEqual(said({}, { scope: 'a', used_pct: 0 }), [[false, 40, false]], 'an unused limit on some models is no news');
+  assert.deepEqual(said({}, { scope: 'a', used_pct: null }), [[false, 40, false], [true, null, false]], 'one that cannot be read is said');
+  assert.equal(of({ age_s: null }).readAt, null);
+  assert.equal(of({}, { window_minutes: 600, age_s: null }).readAt, null, 'an unknown age is not passed over');
+  assert.equal(of({ age_s: 1e300 }).readAt, null);
+
+  for (const bad of [null, [], {}, { available: false, error: 'unreachable' }, { available: 'yes' }]) assert.deepEqual(parsePlanUsage(bad), { ok: false });
+  const empty = parsePlanUsage({ available: true, providers: [null, 7, { provider: 'claude', meters: 'x' }] });
+  assert.deepEqual([empty.soft, planAt(empty, 'claude', now), nextReset(empty, now)], [80, null, null]);
   assert.deepEqual([windowLength(300, 'en-GB'), windowLength(10080, 'en-GB'), windowLength(10080, 'de-DE')], ['5 hours', '7 days', '7 Tage']);
 });
 
@@ -695,5 +719,22 @@ test('no hub on the server: no usage card; a hub that cannot be read says so; a 
     await d.waitFor(() => d.q('[data-pm-detail="cli:claude"]'), { what: 'Claude for a member' });
     assert.equal(d.requests.filter((q) => q.url.includes('/api/admin/')).length, 0);
     assert.equal(d.qa('[data-plan-usage]').length, 0);
+  });
+});
+
+test('a card left open drops a window when it ends, and asks again then and when the page comes back into view', async () => {
+  let asked = 0;
+  const soon = () => { asked += 1; return { available: true, checked_at: Date.now(), providers: [{ provider: 'claude', meters: [
+    { window_minutes: 300, scope: null, state: 'OK', used_pct: asked === 1 ? 97 : 3, resets_at: new Date(Date.now() + (asked === 1 ? 1500 : HOUR)).toISOString(), age_s: 60 }] }] }; };
+  await withDom(server, { role: 'admin', hash: '#/settings/providers', handler: withHub(soon) }, async (d) => {
+    await mount(d);
+    const text = () => d.q('[data-plan-usage="claude"]')?.textContent ?? '';
+    await d.waitFor(() => /97% used/.test(text()), { what: '97%' });
+    assert.equal(asked, 1);
+    await d.settle(1800);
+    await d.waitFor(() => /3% used/.test(text()) && !/97%/.test(text()), { what: `the new window (asked ${asked}, ${text()})` });
+    assert.equal(asked, 2);
+    d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
+    await d.waitFor(() => asked === 3, { what: 'asked again on return' });
   });
 });
