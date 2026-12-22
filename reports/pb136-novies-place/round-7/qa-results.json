@@ -1,0 +1,1610 @@
+{
+  "failed": 0,
+  "results": [
+    {
+      "ok": true,
+      "msg": "direct /app/novies-place/ CSP includes sandbox;",
+      "detail": {
+        "directCsp": "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light ok: header tabs do not collide with mode switch",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1280,
+        "navRect": {
+          "l": 8,
+          "r": 500,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 508,
+          "r": 772,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1048,
+          "r": 1272,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light shows novies-place and not n8n",
+      "detail": {
+        "tabIds": [
+          "noevia",
+          "hermes",
+          "novies-place"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light Open in a new tab opens the Noevia page"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 656.5,
+        "y": 682,
+        "width": 95,
+        "height": 32
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 549,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light exactly one stale badge node in DOM",
+      "detail": {
+        "staleCount": 1
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light stale badge reads 9 days",
+      "detail": {
+        "staleText": "Snapshot is 9 days old"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/light settings note no overflow",
+      "detail": {
+        "noteOv": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark ok: header tabs do not collide with mode switch",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1280,
+        "navRect": {
+          "l": 8,
+          "r": 500,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 508,
+          "r": 772,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1048,
+          "r": 1272,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark shows novies-place and not n8n",
+      "detail": {
+        "tabIds": [
+          "noevia",
+          "hermes",
+          "novies-place"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark Open in a new tab opens the Noevia page"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 656.5,
+        "y": 682,
+        "width": 95,
+        "height": 32
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 549,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark exactly one stale badge node in DOM",
+      "detail": {
+        "staleCount": 1
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark stale badge reads 9 days",
+      "detail": {
+        "staleText": "Snapshot is 9 days old"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/dark settings note no overflow",
+      "detail": {
+        "noteOv": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light ok: header tabs do not collide with mode switch",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1440,
+        "navRect": {
+          "l": 8,
+          "r": 580,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 588,
+          "r": 852,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1208,
+          "r": 1432,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light shows novies-place and not n8n",
+      "detail": {
+        "tabIds": [
+          "noevia",
+          "hermes",
+          "novies-place"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light Open in a new tab opens the Noevia page"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 736.5,
+        "y": 862,
+        "width": 95,
+        "height": 32
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 729,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/light long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark ok: header tabs do not collide with mode switch",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1440,
+        "navRect": {
+          "l": 8,
+          "r": 580,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 588,
+          "r": 852,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1208,
+          "r": 1432,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark shows novies-place and not n8n",
+      "detail": {
+        "tabIds": [
+          "noevia",
+          "hermes",
+          "novies-place"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark Open in a new tab opens the Noevia page"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 736.5,
+        "y": 862,
+        "width": 95,
+        "height": 32
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 729,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/dark long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 183.5,
+        "y": 730,
+        "width": 95,
+        "height": 44
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 593,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: lands on the new part",
+      "detail": {
+        "top": 0.234375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light exactly one stale badge node in DOM",
+      "detail": {
+        "staleCount": 1
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light stale badge reads 9 days",
+      "detail": {
+        "staleText": "Snapshot is 9 days old"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light phone More sheet includes Novie's Place tile"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light phone More tile >= 44x44px",
+      "detail": {
+        "x": 199,
+        "y": 457.21875,
+        "width": 83.5,
+        "height": 68.78125
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/light settings note no overflow",
+      "detail": {
+        "noteOv": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 183.5,
+        "y": 730,
+        "width": 95,
+        "height": 44
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 593,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: lands on the new part",
+      "detail": {
+        "top": 0.234375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark exactly one stale badge node in DOM",
+      "detail": {
+        "staleCount": 1
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/dark stale badge reads 9 days",
+      "detail": {
+        "staleText": "Snapshot is 9 days old"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 272.5,
+        "y": 228,
+        "width": 95,
+        "height": 44
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 153,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/light long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 272.5,
+        "y": 228,
+        "width": 95,
+        "height": 44
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 153,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "568x320/dark long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light ok: header tabs do not collide with mode switch",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 820,
+        "navRect": {
+          "l": 8,
+          "r": 673,
+          "t": 44,
+          "b": 88
+        },
+        "swRect": {
+          "l": 278,
+          "r": 542,
+          "t": 0,
+          "b": 44
+        },
+        "rightRect": {
+          "l": 681,
+          "r": 812,
+          "t": 44,
+          "b": 88
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light shows novies-place and not n8n",
+      "detail": {
+        "tabIds": [
+          "noevia",
+          "hermes",
+          "novies-place"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light Open in a new tab opens the Noevia page"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 426.5,
+        "y": 1142,
+        "width": 95,
+        "height": 32
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 968,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light exactly one stale badge node in DOM",
+      "detail": {
+        "staleCount": 1
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/light stale badge reads 9 days",
+      "detail": {
+        "staleText": "Snapshot is 9 days old"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark ok: no horizontal overflow",
+      "detail": {
+        "ov": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark ok: header tabs do not collide with mode switch",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 820,
+        "navRect": {
+          "l": 8,
+          "r": 673,
+          "t": 44,
+          "b": 88
+        },
+        "swRect": {
+          "l": 278,
+          "r": 542,
+          "t": 0,
+          "b": 44
+        },
+        "rightRect": {
+          "l": 681,
+          "r": 812,
+          "t": 44,
+          "b": 88
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark shows novies-place and not n8n",
+      "detail": {
+        "tabIds": [
+          "noevia",
+          "hermes",
+          "novies-place"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark Open in a new tab opens the Noevia page"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark iframe strictly sandboxed",
+      "detail": {
+        "sandbox": "",
+        "referrerPolicy": "no-referrer"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark one-part page has no footer and no notes"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: opens with the first part only"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: covered text is not sent before the tap"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: \"Show more\" is on screen and big enough",
+      "detail": {
+        "x": 426.5,
+        "y": 1142,
+        "width": 95,
+        "height": 32
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: no overflow, and the page keeps its room",
+      "detail": {
+        "frame": 968,
+        "over": 0
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: one press adds the next part",
+      "detail": {
+        "url": "http://127.0.0.1:43577/app/novies-place/?parts=2#part-2"
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: lands on the new part",
+      "detail": {
+        "top": 0.484375
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: the Back button gets no extra step"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: the tap shows the covered text and keeps the parts"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: the button goes away at the end"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: a new page starts at part 1 and covered"
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/dark long page: a long caption opens"
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/de-DE header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1280,
+        "navRect": {
+          "l": 8,
+          "r": 500,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 508,
+          "r": 772,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1030,
+          "r": 1272,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/de-DE header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1440,
+        "navRect": {
+          "l": 8,
+          "r": 580,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 588,
+          "r": 852,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1190,
+          "r": 1432,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/de-DE header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 820,
+        "navRect": {
+          "l": 8,
+          "r": 669,
+          "t": 44,
+          "b": 88
+        },
+        "swRect": {
+          "l": 278,
+          "r": 542,
+          "t": 0,
+          "b": 44
+        },
+        "rightRect": {
+          "l": 677,
+          "r": 812,
+          "t": 44,
+          "b": 88
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/fr-FR header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1280,
+        "navRect": {
+          "l": 8,
+          "r": 500,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 508,
+          "r": 772,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 980,
+          "r": 1272,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/fr-FR header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1440,
+        "navRect": {
+          "l": 8,
+          "r": 580,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 588,
+          "r": 852,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1140,
+          "r": 1432,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/fr-FR header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 820,
+        "navRect": {
+          "l": 8,
+          "r": 666,
+          "t": 44,
+          "b": 88
+        },
+        "swRect": {
+          "l": 278,
+          "r": 542,
+          "t": 0,
+          "b": 44
+        },
+        "rightRect": {
+          "l": 674,
+          "r": 812,
+          "t": 44,
+          "b": 88
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/es-ES header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1280,
+        "navRect": {
+          "l": 8,
+          "r": 500,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 508,
+          "r": 772,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 987,
+          "r": 1272,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/es-ES header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1440,
+        "navRect": {
+          "l": 8,
+          "r": 580,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 588,
+          "r": 852,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1147,
+          "r": 1432,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/es-ES header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 820,
+        "navRect": {
+          "l": 8,
+          "r": 666,
+          "t": 44,
+          "b": 88
+        },
+        "swRect": {
+          "l": 278,
+          "r": 542,
+          "t": 0,
+          "b": 44
+        },
+        "rightRect": {
+          "l": 674,
+          "r": 812,
+          "t": 44,
+          "b": 88
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1280x720/nl-NL header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1280,
+        "navRect": {
+          "l": 8,
+          "r": 500,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 508,
+          "r": 772,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 975,
+          "r": 1272,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "1440x900/nl-NL header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 1440,
+        "navRect": {
+          "l": 8,
+          "r": 580,
+          "t": 2,
+          "b": 46
+        },
+        "swRect": {
+          "l": 588,
+          "r": 852,
+          "t": 2,
+          "b": 46
+        },
+        "rightRect": {
+          "l": 1135,
+          "r": 1432,
+          "t": 2,
+          "b": 46
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "820x1180/nl-NL header no collision",
+      "detail": {
+        "ok": true,
+        "overlapLeft": false,
+        "overlapRight": false,
+        "navOutOfBounds": false,
+        "swOutOfBounds": false,
+        "barW": 820,
+        "navRect": {
+          "l": 8,
+          "r": 662,
+          "t": 44,
+          "b": 88
+        },
+        "swRect": {
+          "l": 278,
+          "r": 542,
+          "t": 0,
+          "b": 44
+        },
+        "rightRect": {
+          "l": 670,
+          "r": 812,
+          "t": 44,
+          "b": 88
+        }
+      }
+    },
+    {
+      "ok": true,
+      "msg": "390x844/de-DE long page: labels fit and the page keeps its room",
+      "detail": {
+        "over": 0,
+        "more": true,
+        "covered": true,
+        "frame": 573
+      }
+    },
+    {
+      "ok": true,
+      "msg": "568x320/de-DE long page: labels fit and the page keeps its room",
+      "detail": {
+        "over": 0,
+        "more": true,
+        "covered": true,
+        "frame": 153
+      }
+    },
+    {
+      "ok": true,
+      "msg": "hostile HTML script blocked by direct CSP sandbox;",
+      "detail": {
+        "pwned": null
+      }
+    },
+    {
+      "ok": true,
+      "msg": "hostile HTML receives zero external responses under CSP sandbox;",
+      "detail": []
+    },
+    {
+      "ok": true,
+      "msg": "hostile external image actively blocked by CSP",
+      "detail": [
+        {
+          "url": "https://evil.invalid/x.png",
+          "reason": "csp"
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "msg": "zero external network requests",
+      "detail": []
+    },
+    {
+      "ok": true,
+      "msg": "zero page errors",
+      "detail": []
+    },
+    {
+      "ok": true,
+      "msg": "zero unexpected console errors",
+      "detail": []
+    }
+  ],
+  "externalRequests": [],
+  "pageErrors": [],
+  "consoleErrors": [
+    "1280x720/light: Failed to load resource: the server responded with a status of 401 (Unauthorized) [last=401 /api/auth/session]",
+    "1280x720/light: Failed to load resource: the server responded with a status of 401 (Unauthorized) [last=401 /api/auth/session]",
+    "1280x720/light: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "1280x720/dark: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "1440x900/light: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "1440x900/dark: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "390x844/light: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "390x844/dark: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "568x320/light: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "568x320/dark: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "820x1180/light: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]",
+    "820x1180/dark: Failed to load resource: the server responded with a status of 404 (Not Found) [last=404 /api/inference/queue]"
+  ]
+}
