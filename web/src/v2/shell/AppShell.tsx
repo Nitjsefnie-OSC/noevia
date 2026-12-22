@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Workflow, X } from 'lucide-react';
+import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Waves, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -228,7 +228,7 @@ export function AppShell() {
     return () => window.removeEventListener('hashchange', run);
   }, [isMobile, setRailCollapsed]);
 
-  // The Noevia | Hermes | n8n strip at the very top. An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
+  // The Noevia | Hermes | Novie's Place strip at the very top (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
   const lastNoevia = useRef('#/chat');
   const pickWorkspace = useCallback((id: WorkspaceId) => {
     if (id === 'noevia') { if (activeApp) window.location.hash = lastNoevia.current; return; }
@@ -244,7 +244,7 @@ export function AppShell() {
   // Alt + 1/2/3 opens the first, second or third tab, for the ones that are showing. The same handler is given to the app frame, because a key pressed
   // inside the app never reaches this window. Where Option types a character (a Mac), a text field keeps its own keys.
   const onWorkspaceKey = useCallback((e: KeyboardEvent) => {
-    const id = workspaceForKey(e);
+    const id = workspaceForKey(e, health);
     if (!id || !visibleWorkspaces(health).some((w) => w.id === id)) return;
     const target = e.target as HTMLElement | null;
     const editable = !!target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -298,7 +298,7 @@ export function AppShell() {
     safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 
-  // Embedded workspaces (Hermes, n8n) auto-collapse the Noevia left sidebar so they get full width with no double sidebars;
+  // Embedded workspaces (Hermes, Novie's Place, or fallback n8n) auto-collapse the Noevia left sidebar so they get full width with no double sidebars;
   // returning to Noevia restores the remembered rail state. On a tablet the rail also starts collapsed.
   const [tabletRailOpen, setTabletRailOpen] = useState(false);
   const [workspaceRailOpen, setWorkspaceRailOpen] = useState(false);
@@ -459,7 +459,7 @@ export function AppShell() {
               <div className="more-sheet" data-more-sheet="">
                 <div className="more-scroll">
                   <div className="more-tiles">
-                  {/* The workspace row (Noevia | Hermes | n8n) lives here on a phone, where the top of the screen has no room for it (E-9). */}
+                  {/* The workspace row (Noevia | Hermes | Novie's Place) lives here on a phone, where the top of the screen has no room for it (E-9). */}
                   {visibleWorkspaces(health).length > 0 && (
                     <>
                       <div className="contents" data-more-workspaces="">
@@ -474,7 +474,7 @@ export function AppShell() {
                         ) : (
                           <button key={w.id} type="button" data-more-workspace={w.id} aria-current={(activeApp ?? 'noevia') === w.id ? 'page' : undefined} className="more-row more-tile"
                             onClick={() => { pickWorkspace(w.id); setMoreOpen(false); }}>
-                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} <span>{w.name}</span>
+                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : w.id === 'novies-place' ? <Waves className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} <span>{w.name}</span>
                           </button>
                         )))}
                       </div>

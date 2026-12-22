@@ -560,10 +560,10 @@ const CONVERTED = [
   { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
   // The Unfinished-features switch is an administrator's developer tool (sample data), not translated: its two sentences stay English.
   { file: 'shell/LayoutEditor.tsx' },
-  { file: 'shell/ModsPane.tsx' }, { file: 'shell/ModsPreview.tsx' },
+  { file: 'shell/ModsPane.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
-  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
+  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/NovieDiarySwitch.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/DiaryTaintStatus.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
   { file: 'shell/BackupsPane.tsx' }, { file: 'shell/WebAddressPane.tsx' }, { file: 'shell/StorageSection.tsx' }, { file: 'shell/ProvidersSection.tsx' }, { file: 'shell/ProvidersModelsPane.tsx' },
   { file: 'shell/AddProviderWizard.tsx' }, { file: 'shell/ChatGptSection.tsx' },
   { file: 'shell/ConnectorsSection.tsx', allow: ['Google Drive'] },

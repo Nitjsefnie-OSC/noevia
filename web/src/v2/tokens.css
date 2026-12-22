@@ -1378,6 +1378,20 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-theme="dark"] .model-picker-mobile-rail-btn[aria-pressed="true"] {
   background: color-mix(in oklab, var(--elevated) 85%, var(--text) 10%);
 }
+/* The way out of the phone sheet: quiet, in the corner, a full 44 px for the thumb. The row is as tall as the
+   button, because the sheet clips whatever reaches outside it and the first model starts right below. */
+.model-picker-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-inline: auto -8px;
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+}
+.model-picker-close:active { background: var(--selected); }
 .model-picker-pane-head {
   display: flex;
   align-items: center;
@@ -1389,6 +1403,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   line-height: 1.2;
   flex: none;
 }
+.model-picker-pane-head[data-mobile-pane-head] { padding-block: 0; }
 .model-picker-options-wrap {
   flex: none;
   padding: 10px 10px 4px;

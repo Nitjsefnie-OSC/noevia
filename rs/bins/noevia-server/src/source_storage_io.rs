@@ -47,6 +47,9 @@ pub struct Session {
     program: PathBuf,
     app: Arc<App>,
     user: String,
+    /// Who opened it: every request is checked for this caller, not for the whole account.
+    cred_scope: crate::egress::CredentialScope,
+    lineage: crate::hermes_diary_bridge::LineageHeader,
     cancelled: AtomicBool,
 }
 
@@ -100,10 +103,14 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         eprintln!("noevia-server: a source operation skipped storage: the endpoint is not approved for this account");
         return Opened::Refused(400, protocol::ENDPOINT_REFUSAL);
     }
-    // R5-1: Diary-tainted tenant cannot access external connected storage via ChildTransport.
-    if !crate::egress::url_allowed_for_source(
+    // R5-1: a Diary-tainted caller cannot access external connected storage via ChildTransport.
+    let (cred_scope, lineage) =
+        crate::egress::caller_scope(&app.egress_source, Some(authn.user.id.as_str()));
+    if !crate::egress::url_allowed_for_source_ctx(
         &app.egress_source,
         Some(authn.user.id.as_str()),
+        &cred_scope,
+        &lineage,
         &connection.base_url,
     ) {
         return Opened::Refused(403, crate::egress::TAINTED_ERR_CODE);
@@ -116,6 +123,8 @@ pub fn open(app: &Arc<App>, authn: &server_auth::Identity) -> Opened {
         program,
         app: Arc::clone(app),
         user: authn.user.id.as_str().to_owned(),
+        cred_scope,
+        lineage,
         cancelled: AtomicBool::new(false),
     }))
 }
@@ -176,6 +185,8 @@ struct TaintCheckedTransport<'a> {
     cancelled: &'a AtomicBool,
     egress_source: Arc<crate::egress::TaintSource>,
     user: String,
+    cred_scope: crate::egress::CredentialScope,
+    lineage: crate::hermes_diary_bridge::LineageHeader,
     base_url: String,
     start: Instant,
     taint_refused: bool,
@@ -183,17 +194,21 @@ struct TaintCheckedTransport<'a> {
 
 impl TaintCheckedTransport<'_> {
     fn child(&mut self) -> Result<ChildTransport<'_>, TransportFailure> {
-        if !crate::egress::url_allowed_for_source(
+        if !crate::egress::url_allowed_for_source_ctx(
             &self.egress_source,
             Some(self.user.as_str()),
+            &self.cred_scope,
+            &self.lineage,
             &self.base_url,
         ) {
             self.taint_refused = true;
             return Err(TransportFailure::Dns);
         }
-        let allow_external = !self
-            .egress_source
-            .is_tainted_blocking(Some(self.user.as_str()));
+        let allow_external = !self.egress_source.is_context_tainted_blocking(
+            Some(self.user.as_str()),
+            &self.cred_scope,
+            &self.lineage,
+        );
         Ok(
             ChildTransport::new(self.program.clone(), &[CHILD_ARG], self.cancelled)
                 .with_external_egress(allow_external),
@@ -283,6 +298,8 @@ impl Session {
             cancelled: &self.cancelled,
             egress_source: Arc::clone(&self.app.egress_source),
             user: self.user.clone(),
+            cred_scope: self.cred_scope.clone(),
+            lineage: self.lineage.clone(),
             base_url: self.connection().base_url.clone(),
             start: Instant::now(),
             taint_refused: false,

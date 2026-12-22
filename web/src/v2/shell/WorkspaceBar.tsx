@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { ExternalLink, ShieldAlert, Waves } from 'lucide-react';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
-import { WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { EMBEDDED, WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
 import { useT } from '../i18n';
 import '../i18n/shell';
 
@@ -25,7 +27,7 @@ export function useWorkspaceHealth(
   const offeredKey = offered === undefined ? '*' : offered === null ? '?' : offered.join(',');
   useEffect(() => {
     if (offeredKey === '?') return undefined;
-    if (offeredKey === '') { setHealth((was) => (was.hermes || was.n8n ? NO_APPS_UP : was)); setSettled(true); return undefined; }
+    if (offeredKey === '') { setHealth((was) => (EMBEDDED.some((w) => was[w.id]) ? NO_APPS_UP : was)); setSettled(true); return undefined; }
     let alive = true;
     let running = false;
     let timer: number | undefined;
@@ -38,7 +40,7 @@ export function useWorkspaceHealth(
       try {
         const next = await probeRef.current(offeredRef.current ?? undefined);
         if (!alive) return;
-        setHealth((was) => (was.hermes === next.hermes && was.n8n === next.n8n ? was : next));
+        setHealth((was) => (EMBEDDED.every((w) => Boolean(was[w.id]) === Boolean(next[w.id])) ? was : next));
         setSettled(true);
       } finally {
         running = false;
@@ -124,7 +126,8 @@ export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, rig
           {!!tabs.length && current.id !== 'noevia' && (
             <a
               data-workspace-new-tab
-              href={current.path}
+              // A sandboxed page opens inside Noevia in the new tab too: on its own it has no caption, no "Show more" and no way to ask for either.
+              href={current.sandboxed ? workspaceHash(current.id) : current.path}
               target="_blank"
               rel="noopener"
               title={t('shell.workspaces.newTab')}
@@ -146,11 +149,273 @@ export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, rig
  *  The frame is deliberately NOT sandboxed: the apps need their own scripts, storage and cookies, and a sandbox that allows them is no sandbox. They run with
  *  Noevia's origin, so the gateway must serve only apps the owner trusts, with their own cookie path and a strict CSP (deployment contract, rs#1040 R1-R3).
  *  A key pressed inside the app never reaches the shell's window, so the shell's shortcut handler is attached to the frame's window as well (same origin). */
+type SnapshotState = 'ok' | 'stale' | 'missing' | 'invalid';
+
+interface SnapshotMeta {
+  state: SnapshotState;
+  caption: string | null;
+  generatedAt: string | null;
+  objectCount: number | null;
+  cap: number | null;
+  ageSeconds: number | null;
+  /** Names this snapshot; a new one has a new name. */
+  snapshot: string | null;
+  parts: number;
+  hiddenBytes: number;
+  stylesDropped: number;
+  covered: number;
+}
+
+const NO_SNAPSHOT: SnapshotMeta = { state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null, snapshot: null, parts: 1, hiddenBytes: 0, stylesDropped: 0, covered: 0 };
+
+/** What the owner asked to see of one snapshot. It does not carry over to the next one, which starts at part 1 with its keys covered. */
+interface SnapshotView { of: string; parts: number; showCovered: boolean }
+
+function formatAgeShort(ageSeconds: number, t: ReturnType<typeof useT>): string {
+  const secs = Math.max(0, Math.floor(ageSeconds));
+  if (secs < 60) return t('shell.workspaces.noviesPlace.ageJustNow');
+  if (secs < 3600) return t('shell.workspaces.noviesPlace.ageMinutesAgo', { count: Math.floor(secs / 60) });
+  if (secs < 86400) return t('shell.workspaces.noviesPlace.ageHoursAgo', { count: Math.floor(secs / 3600) });
+  return t('shell.workspaces.noviesPlace.ageDaysAgo', { count: Math.floor(secs / 86400) });
+}
+
+function formatAgeWords(ageSeconds: number, t: ReturnType<typeof useT>): string {
+  const days = Math.max(1, Math.floor(Math.max(0, ageSeconds) / 86400));
+  return days === 1
+    ? t('shell.workspaces.noviesPlace.ageDays.one')
+    : t('shell.workspaces.noviesPlace.ageDays.other', { count: days });
+}
+
+function formatSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
+  const t = useT();
+  const [meta, setMeta] = useState<SnapshotMeta | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState<SnapshotView>({ of: '', parts: 1, showCovered: false });
+  const [captionOpen, setCaptionOpen] = useState(false);
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const snapshotKey = meta?.snapshot ?? meta?.generatedAt ?? '';
+  const mine = view.of === snapshotKey;
+  const total = meta?.parts ?? 1;
+  const shown = mine ? Math.min(view.parts, total) : 1;
+  const showQuery = mine && view.showCovered ? `show=${view.of}` : '';
+  // The tap names the snapshot it was made on, so the server covers the next one again even before this page has heard of it. The address asked depends on
+  // the tap alone, never on the last answer: otherwise an answer that fails would change the address and be asked again at once.
+  const metaPath = `${workspace.path}meta${view.showCovered ? `?show=${view.of}` : ''}`;
+
+  useEffect(() => {
+    let alive = true;
+    let timer: number | undefined;
+    const load = async () => {
+      if (document.visibilityState === 'hidden') {
+        timer = window.setTimeout(load, RECHECK_MS);
+        return;
+      }
+      const ctl = new AbortController();
+      const timeout = window.setTimeout(() => ctl.abort(), 15_000);
+      try {
+        const res = await fetch(metaPath, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: ctl.signal,
+        });
+        if (!alive) return;
+        if (!res.ok) {
+          setMeta(NO_SNAPSHOT);
+          return;
+        }
+        const data = (await res.json()) as Partial<SnapshotMeta>;
+        const state: SnapshotState = data.state === 'ok' || data.state === 'stale' || data.state === 'missing' ? data.state : 'invalid';
+        setMeta({
+          state,
+          caption: typeof data.caption === 'string' ? data.caption : null,
+          generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : null,
+          objectCount: typeof data.objectCount === 'number' ? data.objectCount : null,
+          cap: typeof data.cap === 'number' ? data.cap : null,
+          ageSeconds: typeof data.ageSeconds === 'number' ? data.ageSeconds : null,
+          snapshot: typeof data.snapshot === 'string' ? data.snapshot : null,
+          parts: typeof data.parts === 'number' && data.parts > 1 ? data.parts : 1,
+          hiddenBytes: typeof data.hiddenBytes === 'number' ? data.hiddenBytes : 0,
+          stylesDropped: typeof data.stylesDropped === 'number' ? data.stylesDropped : 0,
+          covered: typeof data.covered === 'number' ? data.covered : 0,
+        });
+      } catch {
+        if (!alive) return;
+        setMeta(NO_SNAPSHOT);
+      } finally {
+        window.clearTimeout(timeout);
+        if (alive) {
+          setLoading(false);
+          window.clearTimeout(timer);
+          timer = window.setTimeout(load, RECHECK_MS);
+        }
+      }
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') void load(); };
+    void load();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [metaPath]);
+
+  if (loading && !meta) {
+    return (
+      <div data-workspace-sandbox={workspace.id} data-snapshot-state="loading" className="flex min-h-0 flex-1 flex-col bg-bg">
+        <div className="flex h-10 shrink-0 items-center border-b border-border bg-surface px-4">
+          <span className="h-3 w-48 rounded bg-hover" aria-hidden="true" />
+        </div>
+        <div className="flex flex-1 items-center justify-center p-6 text-sm text-fg-muted">
+          {t('shell.workspaces.noviesPlace.loading')}
+        </div>
+      </div>
+    );
+  }
+
+  const state = meta?.state ?? 'invalid';
+  if (state === 'missing' || state === 'invalid') {
+    return (
+      <div
+        data-workspace-sandbox={workspace.id}
+        data-snapshot-state={state}
+        className="flex min-h-0 flex-1 items-center justify-center bg-bg p-6"
+      >
+        <div className="max-w-sm rounded-lg bg-surface p-6 text-center">
+          {state === 'missing'
+            ? <Waves className="mx-auto mb-2.5 size-5 text-fg-muted" strokeWidth={1.75} aria-hidden="true" />
+            : <ShieldAlert className="mx-auto mb-2.5 size-5 text-warning" strokeWidth={1.75} aria-hidden="true" />}
+          <p className="text-sm font-medium text-fg">{workspace.name}</p>
+          <p className="mt-1.5 text-sm leading-relaxed text-fg-muted">
+            {t(state === 'missing' ? 'shell.workspaces.noviesPlace.empty' : 'shell.workspaces.noviesPlace.invalid')}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const captionText = meta?.caption?.trim() || t('shell.workspaces.noviesPlace.captionFallback');
+  const ageShort = meta?.ageSeconds != null ? formatAgeShort(meta.ageSeconds, t) : null;
+  const staleLabel = state === 'stale' && meta?.ageSeconds != null
+    ? t('shell.workspaces.noviesPlace.stale', { age: formatAgeWords(meta.ageSeconds, t) })
+    : null;
+
+  const query = [shown > 1 ? `parts=${shown}` : '', showQuery].filter(Boolean).join('&');
+  const src = `${workspace.path}${query ? `?${query}` : ''}${shown > 1 ? `#part-${shown}` : ''}`;
+  const longCaption = captionText.length > 80;
+  const showMore = () => {
+    setView({ of: snapshotKey, parts: shown + 1, showCovered: !!showQuery });
+    if (shown + 1 >= total) statusRef.current?.focus(); // the button is about to go away
+  };
+  const notes = [
+    meta && meta.hiddenBytes > 0 && t('shell.workspaces.noviesPlace.notShown', { size: formatSize(meta.hiddenBytes) }),
+    meta && meta.stylesDropped > 0 && t('shell.workspaces.noviesPlace.stylesDropped', { count: meta.stylesDropped }),
+  ].filter((n): n is string => !!n);
+  const covered = meta?.snapshot ? meta.covered : 0;
+
+  return (
+    <div
+      data-workspace-sandbox={workspace.id}
+      data-snapshot-state={state}
+      className="flex min-h-0 flex-1 flex-col bg-bg"
+    >
+      <header
+        data-novies-place-caption=""
+        className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-surface px-4 py-2 text-xs text-fg-muted sm:flex-nowrap sm:gap-x-3 [@media(max-height:480px)]:flex-nowrap [@media(max-height:480px)]:py-1.5"
+      >
+        <span className="order-1 shrink-0 font-medium text-fg">
+          {t('shell.workspaces.noviesPlace.captionLabel')}<span className="hidden sm:inline">:</span>
+        </span>
+        <div className="order-2 ml-auto flex shrink-0 items-center gap-2 sm:order-3 [@media(max-height:480px)]:order-3">
+          {ageShort && <span className="whitespace-nowrap tabular-nums">{ageShort}</span>}
+          {staleLabel && (
+            <Badge variant="warning" data-novies-place-stale="">
+              {staleLabel}
+            </Badge>
+          )}
+        </div>
+        {longCaption ? (
+          <button
+            type="button"
+            data-novies-place-caption-toggle=""
+            aria-expanded={captionOpen}
+            onClick={() => setCaptionOpen((open) => !open)}
+            className={cn(
+              'order-3 basis-full rounded text-left text-fg/90 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:order-2 sm:min-w-0 sm:flex-1 sm:basis-auto [@media(max-height:480px)]:order-2 [@media(max-height:480px)]:min-w-0 [@media(max-height:480px)]:flex-1 [@media(max-height:480px)]:basis-auto',
+              captionOpen ? 'max-h-40 overflow-y-auto break-words [@media(max-height:480px)]:max-h-16' : 'line-clamp-2 sm:line-clamp-1 [@media(max-height:480px)]:line-clamp-1',
+            )}
+          >
+            {captionText}
+          </button>
+        ) : (
+          <span
+            className="order-3 basis-full line-clamp-2 text-fg/90 sm:order-2 sm:min-w-0 sm:flex-1 sm:basis-auto sm:truncate [@media(max-height:480px)]:order-2 [@media(max-height:480px)]:min-w-0 [@media(max-height:480px)]:flex-1 [@media(max-height:480px)]:basis-auto [@media(max-height:480px)]:line-clamp-1"
+            title={captionText}
+          >
+            {captionText}
+          </span>
+        )}
+      </header>
+      {(notes.length > 0 || covered > 0) && (
+        // On a short screen (a phone on its side) this is one line that scrolls sideways: Novie's page needs the height more.
+        <div data-novies-place-notes="" role="note" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border bg-surface px-4 py-1.5 text-xs text-fg-muted [@media(max-height:480px)]:flex-nowrap [@media(max-height:480px)]:overflow-x-auto [@media(max-height:480px)]:whitespace-nowrap [@media(max-height:480px)]:py-0">
+          {covered > 0 && (
+            <span className="flex basis-full items-center justify-between gap-3 sm:order-last sm:ml-auto sm:basis-auto [@media(max-height:480px)]:basis-auto">
+              {t('shell.workspaces.noviesPlace.covered', { count: covered })}
+              <Button
+                variant="secondary"
+                size="sm"
+                data-novies-place-covered=""
+                onClick={() => setView({ of: snapshotKey, parts: shown, showCovered: !showQuery })}
+              >
+                {t(showQuery ? 'shell.workspaces.noviesPlace.coverAgain' : 'shell.workspaces.noviesPlace.showCovered')}
+              </Button>
+            </span>
+          )}
+          {notes.map((n) => <span key={n}>{n}</span>)}
+        </div>
+      )}
+      <iframe
+        // A new element for each step, not a new address in the old one: that would add an entry to the Back button's history every time.
+        key={`${workspace.id}:${snapshotKey}:${shown}:${showQuery}`}
+        data-workspace-frame={workspace.id}
+        title={t('shell.workspaces.frameTitle', { name: workspace.name })}
+        src={src}
+        sandbox=""
+        referrerPolicy="no-referrer"
+        className="min-h-0 w-full flex-1 border-0 bg-bg"
+      />
+      {total > 1 && (
+        <footer data-novies-place-parts="" className="flex shrink-0 items-center justify-center gap-3 border-t border-border bg-surface px-4 py-1.5 text-xs text-fg-muted [@media(max-height:480px)]:py-0">
+          <span ref={statusRef} role="status" tabIndex={-1} className="tabular-nums outline-none">
+            {shown < total
+              ? t('shell.workspaces.noviesPlace.partOf', { shown, total })
+              : t('shell.workspaces.noviesPlace.allParts', { count: total })}
+          </span>
+          {shown < total && (
+            <Button variant="secondary" size="sm" data-novies-place-more="" onClick={showMore}>
+              {t('shell.workspaces.noviesPlace.showMore')}
+            </Button>
+          )}
+        </footer>
+      )}
+    </div>
+  );
+}
+
 export function WorkspaceFrame({ workspace, onKey }: { workspace: Workspace; onKey?: (e: KeyboardEvent) => void }) {
   const t = useT();
   const frame = useRef<HTMLIFrameElement>(null);
   const keyRef = useRef(onKey);
   keyRef.current = onKey;
+  if (workspace.sandboxed) {
+    return <SandboxedWorkspaceFrame workspace={workspace} />;
+  }
   return (
     <iframe
       key={workspace.id}

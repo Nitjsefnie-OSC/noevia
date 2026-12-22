@@ -776,7 +776,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
         Target::Turn(cli) => {
             // R3-1: Refuse frontier cloud CLI turns while this tenant is Diary-tainted.
-            if crate::hermes_diary_bridge::diary_egress_tainted(app, &user).await {
+            if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user).await {
                 return crate::hermes_diary_bridge::diary_tainted_refused_response();
             }
             let v = match json_body_within(body, TURN_BODY_LIMIT).await {
@@ -1098,10 +1098,19 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if b.user_id.is_empty() || b.user_id.len() > 200 || b.user_id.chars().any(char::is_control) {
         return refused(Refusal::BadRequest);
     }
-    // R5-2: Refuse CLI subscription turns for Diary-tainted tenants before touching the runner.
+    // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
+    // only when that is a browser session of exactly this account. A device or service token's turn carries none.
+    let session_role = browser_session_of(app, headers, &b.user_id).await;
+    // R5-2: Refuse CLI subscription turns for a Diary-tainted caller before touching the runner. The verified browser
+    // session is the caller here; without one nobody is, and any taint of the account refuses.
+    let caller = match session_role {
+        Some(_) => crate::egress::CredentialScope::BrowserSession,
+        None => crate::egress::CredentialScope::Unbound,
+    };
+    let lineage = crate::hermes_diary_bridge::extract_lineage_header(headers);
     if app
         .egress_source
-        .is_tainted_async(Some(b.user_id.clone()))
+        .is_context_tainted_async(Some(b.user_id.clone()), caller.clone(), lineage.clone())
         .await
     {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
@@ -1109,9 +1118,7 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     let Some(paths) = app.config.cli_runner.clone() else {
         return unavailable();
     };
-    // Owner-started only (T2 #3997 H1): Node forwards the browser's own session cookie and nothing else; the turn runs
-    // only when that is a browser session of exactly this account. A device or service token's turn carries none.
-    let Some(role) = browser_session_of(app, headers, &b.user_id).await else {
+    let Some(role) = session_role else {
         return identity::Rejection::Refused(server_auth::Refusal::BrowserOnly).into_response();
     };
     let cli = match b.cli.as_deref() {
@@ -1137,7 +1144,13 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if switches(app, &b.user_id).is_off(cli.as_str()) {
         return switched_off();
     }
-    turn_stream(&paths, &b.user_id, cli, turn).await
+    let ctx = crate::egress::EgressContext::for_source_with_scope(
+        std::sync::Arc::clone(&app.egress_source),
+        Some(b.user_id.clone()),
+        caller,
+        lineage,
+    );
+    crate::egress::scope_context(ctx, turn_stream(&paths, &b.user_id, cli, turn)).await
 }
 
 /// Whether `headers` carry a browser session (a `cowork_session` cookie, never a device or service token) of `user`.

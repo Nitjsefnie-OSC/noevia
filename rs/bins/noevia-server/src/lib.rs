@@ -276,6 +276,7 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
+pub mod novies_place_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
@@ -1078,7 +1079,13 @@ impl App {
         });
         let agents = agents_runner::Service::from_config(&config);
         let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
-        let hermes_diary_bridge = Arc::new(hermes_diary_bridge::BridgeState::new());
+        let hermes_diary_bridge = Arc::new(
+            hermes_diary_bridge::BridgeState::new_with_policy(
+                config.diary_taint_scope,
+                config.diary_taint_min_clear_hours,
+            )
+            .with_background_jobs(config.diary_background_jobs),
+        );
         let mut allowed_local_hosts: Vec<String> = Vec::new();
         let def_id = config.default_provider_row.0.as_str();
         if let Some(u) = config.default_provider_row.1.get("baseUrl").as_str() {
@@ -1402,9 +1409,12 @@ async fn handle_request(
     req: Request<Body>,
 ) -> Response<Body> {
     let egress_ctx = egress::EgressContext::for_app(&app);
-    // Lightweight read-only auth peek so EGRESS_CTX knows the active tenant on line 1 (members and
-    // untainted owners stay unaffected; legacy / anonymous stay None -> fail closed if any tenant
-    // is tainted).
+    // Extract optional additive session-lineage header (never exempts a tainted token; malformed
+    // values fail closed when any taint exists).
+    let lineage_hdr = hermes_diary_bridge::extract_lineage_header(req.headers());
+    egress_ctx.set_lineage(lineage_hdr);
+    // Lightweight read-only auth peek so EGRESS_CTX knows the active tenant AND verified
+    // `CredentialScope` on line 1. `Legacy` and anonymous remain fail-closed when any taint exists.
     let has_auth_hdr = req.headers().contains_key(axum::http::header::COOKIE)
         || req
             .headers()
@@ -1428,19 +1438,39 @@ async fn handle_request(
         };
         let layer = Arc::clone(&app.identity);
         let now = identity::now_ms();
-        if let Ok(Some(uid)) = tokio::task::spawn_blocking(move || {
+        if let Ok(Some((uid, scope))) = tokio::task::spawn_blocking(move || {
             let auth = layer.authenticator()?;
             let store = layer.store_blocking().ok()?;
             let who = auth.authenticate(&store, &peek_creds, now).ok()??;
-            if matches!(who.credential, server_auth::Credential::Legacy) {
-                None
-            } else {
-                Some(who.user.id)
-            }
+            let scope = match &who.credential {
+                server_auth::Credential::Session { .. } => egress::CredentialScope::BrowserSession,
+                server_auth::Credential::Device {
+                    grant_id,
+                    client_name,
+                    ..
+                } => {
+                    if server_auth::service::parse_client_name(client_name).is_some() {
+                        egress::CredentialScope::ServiceToken {
+                            token_id: grant_id.clone(),
+                        }
+                    } else {
+                        egress::CredentialScope::DeviceToken {
+                            grant_id: grant_id.clone(),
+                        }
+                    }
+                }
+                server_auth::Credential::Legacy => egress::CredentialScope::Legacy,
+            };
+            Some((who.user.id, scope))
         })
         .await
         {
-            egress_ctx.set_tenant(&uid);
+            if matches!(scope, egress::CredentialScope::Legacy) {
+                egress_ctx.set_credential_scope(egress::CredentialScope::Legacy);
+            } else {
+                egress_ctx.set_tenant(&uid);
+                egress_ctx.set_credential_scope(scope);
+            }
         }
     }
     let ctx_check = egress_ctx.clone();
@@ -1484,8 +1514,13 @@ async fn handle_request_inner(
         || identity::whatwg_pathname_of(req.uri())
             .as_deref()
             .is_some_and(hermes_diary_bridge::owns);
+    let is_novies_place = novies_place_routes::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(novies_place_routes::owns);
     if req.method() == Method::HEAD
         && !is_diary_bridge
+        && !is_novies_place
         && routes::head_is_get(req.uri().path())
         && identity::whatwg_pathname_of(req.uri())
             .as_deref()
@@ -1511,7 +1546,14 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 == Some(routes::Native::ProviderTest))
         || (top_raw_path.starts_with("/api/diary/")
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
-                == Some(routes::Native::Diary));
+                == Some(routes::Native::Diary))
+        || (app.config.workspace_novies_place.is_some()
+            && matches!(
+                top_raw_path,
+                novies_place_routes::PREFIX
+                    | novies_place_routes::SNAPSHOT_PATH
+                    | novies_place_routes::META_PATH
+            ));
     if !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
         && egress::check_external_egress_allowed_async().await.is_err()
     {
@@ -1605,6 +1647,17 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 conn.peer,
             )
             .await;
+        }
+    }
+    // Read-only static workspace ("Novie's Place", `/app/novies-place/`): owner session only,
+    // zero egress, zero writes, default OFF unless NOEVIA_WORKSPACE_NOVIE_PLACE=1.
+    if let Some(dir) = app.config.workspace_novies_place.as_ref() {
+        if novies_place_routes::owns(req.uri().path())
+            || identity::whatwg_pathname_of(req.uri())
+                .as_deref()
+                .is_some_and(novies_place_routes::owns)
+        {
+            return novies_place_routes::serve(&app, dir, req).await;
         }
     }
     let path = req.uri().path().to_string();

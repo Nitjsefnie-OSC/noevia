@@ -118,11 +118,30 @@
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
-@media (max-width: 767px) {
-  .chat-home:has(textarea:focus) { justify-content: flex-start; padding-top: var(--sp-4) }
-  /* #244/#4094: unlayered .greet { display: flex } overrides Tailwind's layered utility, so collapse it here on focus. */
-  .chat-home:has(textarea:focus) .greet { display: none }
+/* Phone new chat: the box is docked (Chat.tsx), so nothing moves when it takes focus. The greeting keeps to the middle of what is left and the
+   starters sit just above the box; when the keyboard leaves too little room they scroll. */
+[data-home-docked] .chat-home { justify-content: stretch; padding-block: var(--sp-4) 0 }
+[data-home-docked] .chat-home-body { flex: 1 }
+[data-home-docked] .greet { margin-block: auto; padding-block: var(--sp-2) }
+[data-home-docked] .suggest { margin-block: var(--sp-2) }
+/* A starter reached with the keyboard scrolls clear of the box stuck over the bottom, however tall it is now (Chat.tsx, homeBoxHeight). */
+[data-home-docked] .suggest button { scroll-margin-block-end: calc(var(--home-box-h, 8rem) + var(--sp-1)) }
+/* Last on screen and stuck to the bottom of the scroller, though it comes before the starters in the page: moving it with styles alone is what lets a turned
+   phone keep the very same box. */
+[data-home-docked] .home-box { order: 1; position: sticky; bottom: 0; margin-inline: calc(var(--gutter) * -1); padding: var(--sp-2) var(--gutter); background: var(--bg) }
+/* A long draft grows until the box fills the space there is (keyboard up, a short screen) and then scrolls inside, so Send never leaves the screen. Whatever
+   else is in the box (attachments, "engine is down") is measured, not guessed (Chat.tsx, homeBoxHeight); --sp-4 is the padding above the greeting. */
+[data-home-docked] { container-type: size }
+[data-home-docked] .home-box textarea { max-height: max(44px, min(220px, calc(100cqh - var(--sp-4) - var(--home-box-rest, 6.5rem)))) }
+/* A phone on its side has room for about two lines above the box: one small line of greeting, then the starters. */
+@media (max-height: 30rem) {
+  [data-home-docked] .chat-home .greet { margin-block: 0 var(--sp-1); padding-block: 0 }
+  [data-home-docked] .chat-home .greet .logo { display: none }
+  [data-home-docked] .chat-home .greet h1 { font-size: var(--text-lg); line-height: 24px }
+  /* The greeting has no spare room to share here, so the box itself takes it: always at the bottom. */
+  [data-home-docked] .home-box { margin-block-start: auto }
 }
+@media (max-width: 767px) { .dock { padding-bottom: var(--sp-2) } }
 
 /* Agents: diffs, feed cards (prototype .diff / .kbd). Approvals are components/ApprovalCard.tsx. */
 .diff { margin: 0 var(--card-pad); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: color-mix(in oklab, var(--bg) 55%, transparent); font: var(--fs-meta)/1.65 var(--mono-font); color: var(--text-muted); overflow: auto; max-height: 190px; white-space: pre }
@@ -225,6 +244,8 @@
 
 /* Theme presets: compact two-column rows, dot + name, a check on the chosen one (prototype .swatch / .preset-grid). */
 .swatch { display: flex; align-items: center; gap: var(--row-gap); min-height: var(--tap); padding: var(--sp-2) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; text-align: left }
+.hold-to-see { touch-action: pan-y; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none }
+.swatch[data-held] { background: var(--selected); box-shadow: inset 0 0 0 1.5px var(--text-subtle) }
 .swatch[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--accent) }
 .swatch i { width: 12px; height: 12px; flex: none; border-radius: var(--radius-full); background: var(--accent) }
 .swatch[aria-pressed="true"]::after { content: ""; flex: none; margin-left: auto; width: 9px; height: 5px; border: solid var(--accent); border-width: 0 0 1.5px 1.5px; transform: translateY(-2px) rotate(-45deg) }

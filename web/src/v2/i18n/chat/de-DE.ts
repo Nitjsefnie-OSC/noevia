@@ -484,6 +484,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.railAll": "Alle",
   "chat.model.railLocal": "Lokal",
   "chat.model.railAdd": "Modelldienst hinzufügen",
+  "chat.model.railAddShort": "Neu",
   "chat.model.railAria": "Nach Anbieter filtern",
   "chat.model.starAdd": "{name} zu Favoriten hinzufügen",
   "chat.model.starRemove": "{name} aus Favoriten entfernen",

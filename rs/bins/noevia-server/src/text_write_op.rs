@@ -160,7 +160,7 @@ async fn serve(
         return error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     }
     // The body (up to ~150 MB) is parsed off the async runtime.
-    let done = tokio::task::spawn_blocking(move || {
+    let done = crate::egress::spawn_blocking_in_context(move || {
         let body = match wtf16::parse(&String::from_utf8_lossy(&raw)) {
             Ok(b @ JValue::Obj(_)) => b,
             _ => return error(StatusCode::BAD_REQUEST, "invalid JSON"),
