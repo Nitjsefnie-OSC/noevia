@@ -35,6 +35,13 @@ function clearDiaryDrafts(): void {
 
 /** The ticks on checklist cards (v2/genui/ticks.ts): card ids and digits, no words. */
 export const CARD_TICKS_KEY = 'noevia.v2.card-ticks';
+/** Whose ticks they are, written at every sign-in: an expired session leaves no sign-out behind. */
+const CARD_TICKS_OWNER_KEY = 'noevia.v2.card-ticks-owner';
+function claimCardTicks(userId: string): void {
+  if (safeLocal.get(CARD_TICKS_OWNER_KEY) === userId) return;
+  safeLocal.remove(CARD_TICKS_KEY);
+  safeLocal.set(CARD_TICKS_OWNER_KEY, userId);
+}
 
 /** Sign-in: called by AuthGate with the session's account before the app renders, so a different
  *  account's draft or last chat never shows, not even until the profile loads. */
@@ -45,7 +52,8 @@ export function claimDeviceState(userId: string): void {
   const place = readLastPlace();
   claimDrafts(userId, place?.user ?? null);
   claimFavoriteModels(userId, place?.user ?? null);
-  if (place && place.user !== userId) { clearLastPlace(); safeLocal.remove(CARD_TICKS_KEY); }
+  if (place && place.user !== userId) clearLastPlace();
+  claimCardTicks(userId);
   claimPreferences(userId);
   claimQueuedMessages(userId);
 }
@@ -60,4 +68,5 @@ export function clearDeviceState(): void {
   clearPreferences();
   clearFavoriteModels();
   safeLocal.remove(CARD_TICKS_KEY);
+  safeLocal.remove(CARD_TICKS_OWNER_KEY);
 }
