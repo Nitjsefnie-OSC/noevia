@@ -39,7 +39,7 @@ export function destinationHits(query: string, visible: readonly Place[], pages:
   const byTask = searchSettings(pages, q);
   const byName = pages.filter((id) => names.page(id).toLowerCase().includes(q) && !byTask.some((m) => m.id === id)).map<{ id: string; via: string | null }>((id) => ({ id, via: null }));
   const matched = pages.flatMap((id) => [...byTask, ...byName].filter((m) => m.id === id));
-  const settings: DestinationHit[] = matched.filter((m) => SLUG_FOR[m.id]).map((m) => ({ kind: 'settings', id: m.id, label: names.settings(m.id), slug: SLUG_FOR[m.id], via: m.via }));
+  const settings: DestinationHit[] = matched.filter((m) => SLUG_FOR[m.id]).map((m) => ({ kind: 'settings', id: m.id, label: names.settings(m.id), slug: SLUG_FOR[m.id], via: m.via ?? (names.page(m.id).toLowerCase().includes(q) ? null : m.id) }));
   return [...places, ...settings].slice(0, MAX_DESTINATIONS);
 }
 

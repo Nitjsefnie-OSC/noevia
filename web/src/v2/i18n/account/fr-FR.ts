@@ -724,7 +724,7 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.diaryLock.perTokenHeading.other": "Verrou de lecture du Journal actif — {count} jetons verrouillés",
   "account.diaryLock.perTokenExplanation": "Seuls les jetons verrouillés et les lignées de session associées sont bloqués vers le cloud ou l’externe. Les autres jetons et votre session web restent utilisables.",
   "account.diaryLock.accountLockedTitle": "Compte entier verrouillé après une lecture du Journal",
-  "account.diaryLock.accountLockedBody": "Tous les jetons de service et routes externes ou cloud via Noevia sont refusés jusqu’à la levée manuelle après {hours} h.",
+  "account.diaryLock.accountLockedBody": "Toutes les clés pour les apps et les routes externes ou cloud via Noevia sont refusées jusqu’à la levée manuelle après {hours} h.",
   "account.diaryLock.lastReadLine": "Dernière lecture du Journal : {when}.",
   "account.diaryLock.cooldownActive": "Les routes cloud et externes sont refusées jusqu’à la levée. Déblocable après {when} ({remaining} restant).",
   "account.diaryLock.readyToClear": "Prêt à lever — attente de {hours} h terminée.",

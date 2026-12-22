@@ -17,9 +17,8 @@ export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (t
 export const PERSONAL_GROUPS: readonly SettingsGroupId[] = ['accounts-ai', 'chat-assistant', 'appearance'];
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'] as const;
 
-/** Task words, and the names some pages had before Dec 22, 2026 in every language, so a person who knows the old name still finds the page. */
 export const SETTINGS_KEYWORDS: Record<string, string> = {
-  Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet appearance darstellung apariencia apparence aspetto utseende weergave aparência',
+  Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
   Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',
@@ -27,21 +26,21 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
   // The page's id stays "Assistant" (its address, `#/settings/assistant`); its visible name is "Response style" (#187), so "assistant" stays a task word.
   Assistant: 'response style assistant answer style tone length custom instructions emoji headings lists language reply personalisation personalization',
   Memory: 'remember forget facts clear delete project memory lines',
-  Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud integrations integrationen integraciones intégrations integrazioni integrasjoner integraties integrações integrationer',
+  Integrations: 'google drive nextcloud storage webdav s3 chatgpt openai provider providers api key connectors connect tools permissions cloud',
   Privacy: 'cloud local routing sensitive tags organising organizing mirror diary thinking reasoning',
-  Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions verfassung constitución costituzione grunnlov grondwet constituição konstitution',
+  Constitution: 'constitution core rules principles governance policy tier hash sha256 rollback version history readonly read-only additive instructions',
   'Your data': 'export import download retention delete archived chats conversations history keep',
   General: 'language locale region notifications notify alerts sound sidebar order rail time format date',
   Chat: 'send enter key newline shift response style tone length accessibility screen reader motion reduce tool calls steps',
-  Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search keybindings',
+  Keybindings: 'keyboard shortcuts keys hotkeys bindings enter escape slash search',
   About: 'version build licence license licenses open source notices credits mit third party attribution',
   Agent: 'agent always online mind loop status wake tick queue memory memories tools methods actions recent hermes autonomous background',
-  Archive: 'archived chats restore unarchive threads old archive archiv archivo archives archivio arkiv archief arquivo',
+  Archive: 'archived chats restore unarchive threads old',
   Providers: 'provider providers account accounts sign in login sign out subscription claude gemini google chatgpt codex local engine binary runtime status api key agent providers ai coding agents permissions what agents may do always ask never approve commands',
-  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh workspaces automation hermes n8n umgebungen entornos environnements ambienti miljøer omgevingen ambientes miljöer',
+  Environments: 'environment environments machine machines map list link online offline standby host server inference ssh workspaces automation hermes n8n',
   Engine: 'model models roles automatic auto fast smart code creative vision thinking effort sampling mtp memory budget idle unload speed gpu download ai',
   Members: 'users people invite invitation recovery link add remove accounts disable',
-  'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint dienst-tokens servicio jetons servizio tjenestetokener servicetokens serviço tjänstetokens',
+  'Service tokens': 'service token tokens api key bearer n8n hermes gateway inference owner scope revoke mint',
   Features: 'switches experimental feature flags server deployment',
   Backups: 'backup backups restore recovery key google drive copy offsite off-site',
   'Web address': 'domain url https public address passkeys origin',
@@ -49,6 +48,24 @@ export const SETTINGS_KEYWORDS: Record<string, string> = {
 };
 
 export type SettingsPageName = (typeof SETTINGS_PAGE_LIST)[number];
+
+/** What seven pages were called before Dec 22, 2026, in every language where the name changed (the English one is the page's id), so a person who knows the old name still finds the page. */
+export const SETTINGS_OLD_NAMES: Partial<Record<string, readonly string[]>> = {
+  Appearance: ['Darstellung', 'Apariencia', 'Apparence', 'Aspetto', 'Utseende', 'Weergave', 'Aparência'],
+  Integrations: ['Integrationen', 'Integraciones', 'Intégrations', 'Integrazioni', 'Integrasjoner', 'Integraties', 'Integrações', 'Integrationer'],
+  Constitution: ['Verfassung', 'Constitución', 'Costituzione', 'Grunnlov', 'Grondwet', 'Constituição', 'Konstitution'],
+  Environments: ['Umgebungen', 'Entornos', 'Environnements', 'Ambienti', 'Miljøer', 'Omgevingen', 'Ambientes', 'Miljöer'],
+  'Service tokens': ['Dienst-Tokens', 'Tokens de servicio', 'Jetons de service', 'Token di servizio', 'Tjenestetokener', 'Servicetokens', 'Tokens de serviço', 'Tjänstetokens'],
+  Archive: ['Archiv', 'Archivo', 'Archives', 'Archivio', 'Arkiv', 'Archief', 'Arquivo'],
+};
+
+/** The old name or task word of a page that holds the typed text (lower case), or null. Text that spans several task words is given back as typed. */
+function otherWord(page: string, q: string, keywords: Record<string, string> = SETTINGS_KEYWORDS): string | null {
+  const words = (keywords[page] ?? '').toLowerCase();
+  const old = SETTINGS_OLD_NAMES[page] ?? [];
+  return old.find((n) => n.toLowerCase() === q)
+    ?? (words.includes(q) ? words.split(/\s+/).find((w) => w.includes(q)) ?? q : old.find((n) => n.toLowerCase().includes(q)) ?? null);
+}
 
 export type SettingsGroupId =
   | 'accounts-ai'
@@ -256,18 +273,19 @@ export interface SettingsPageMatch {
   page: SettingsPageName;
   /** True when the page's name holds the text (or nothing was typed). */
   byName: boolean;
-  /** The task word that put this page in the list when its name does not hold the text. */
+  /** The word that put this page in the list when the name on screen does not hold the text: its English name, an old name or a task word. */
   via: string | null;
 }
 
-/** Sidebar search: the pages, in the order given, whose name (interface language or English) or task words hold the text. */
+/** Sidebar search: the pages, in the order given, whose name (interface language or English), old name or task words hold the text. */
 export function searchSettingsPages(pages: readonly SettingsPageName[], query: string, pageLabel: (page: SettingsPageName) => string): SettingsPageMatch[] {
   const q = query.trim().toLowerCase();
   return pages.flatMap<SettingsPageMatch>((page) => {
-    if (!q || pageLabel(page).toLowerCase().includes(q) || page.toLowerCase().includes(q)) return [{ page, byName: true, via: null }];
-    const words = (SETTINGS_KEYWORDS[page] ?? '').toLowerCase();
-    if (!words.includes(q)) return [];
-    return [{ page, byName: false, via: words.split(/\s+/).find((w) => w.includes(q)) ?? q }];
+    if (!q || pageLabel(page).toLowerCase().includes(q)) return [{ page, byName: true, via: null }];
+    // The English name is not on screen here (another language, or a page that got a new name), so the result says it.
+    if (page.toLowerCase().includes(q)) return [{ page, byName: true, via: page }];
+    const via = otherWord(page, q);
+    return via === null ? [] : [{ page, byName: false, via }];
   });
 }
 
@@ -300,8 +318,9 @@ export function searchConsolidatedSettings(
     let nameHit: { slug: string; via: string } | null = null;
     for (const s of visibleSections) {
       const label = pageLabel(s.page);
-      if (label.toLowerCase().includes(q) || s.page.toLowerCase().includes(q) || s.slug.includes(q)) {
-        nameHit = { slug: s.slug, via: label };
+      const shown = label.toLowerCase().includes(q);
+      if (shown || s.page.toLowerCase().includes(q) || s.slug.includes(q)) {
+        nameHit = { slug: s.slug, via: shown ? label : `${label} · ${s.page}` };
         break;
       }
     }
@@ -319,9 +338,8 @@ export function searchConsolidatedSettings(
 
     let kwHit: { slug: string; via: string } | null = null;
     for (const s of visibleSections) {
-      const words = (SETTINGS_KEYWORDS[s.page] ?? '').toLowerCase();
-      if (words.includes(q)) {
-        const word = words.split(/\s+/).find((w) => w.includes(q)) ?? q;
+      const word = otherWord(s.page, q);
+      if (word !== null) {
         kwHit = { slug: s.slug, via: `${pageLabel(s.page)} · ${word}` };
         break;
       }
@@ -348,9 +366,7 @@ export function searchSettings(pages: readonly string[], query: string, keywords
   if (!q) return pages.map((id) => ({ id, via: null }));
   return pages.flatMap<SettingsMatch>((id) => {
     if (id.toLowerCase().includes(q)) return [{ id, via: null }];
-    const words = (keywords[id] ?? '').toLowerCase();
-    if (!words.includes(q)) return [];
-    // A single word that holds the text is shown as is; text that spans several words is shown as typed.
-    return [{ id, via: words.split(/\s+/).find((w) => w.includes(q)) ?? q }];
+    const via = otherWord(id, q, keywords);
+    return via === null ? [] : [{ id, via }];
   });
 }
