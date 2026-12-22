@@ -17,9 +17,10 @@ struct Sent {
 }
 
 type Seen = Arc<Mutex<Vec<Sent>>>;
+type Answer = fn(&str) -> Value;
 
 async fn answer(
-    State((seen, reply)): State<(Seen, fn(&str) -> Value)>,
+    State((seen, reply)): State<(Seen, Answer)>,
     req: HttpRequest<axum::body::Body>,
 ) -> Json<Value> {
     let (parts, body) = req.into_parts();
@@ -40,7 +41,7 @@ async fn answer(
 }
 
 /// A server reached as `ip6-localhost`: a name the egress rules treat as external.
-async fn external(reply: fn(&str) -> Value) -> (Seen, String) {
+async fn external(reply: Answer) -> (Seen, String) {
     let seen = Seen::default();
     let l = TcpListener::bind("[::1]:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
