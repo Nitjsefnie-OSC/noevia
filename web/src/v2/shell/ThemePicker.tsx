@@ -49,7 +49,7 @@ export function ThemePicker({ themeState }: { themeState: ReturnType<typeof useT
 
   return (
     <div className="flex flex-col gap-3">
-      <p role="status" data-theme-line="" className="-mt-2 text-xs text-fg-subtle">{line}</p>
+      <p role="status" data-theme-line="" className="-mt-2 help">{line}</p>
       <div className="preset-grid">
         {PRESETS.map((p) => (
           <button
