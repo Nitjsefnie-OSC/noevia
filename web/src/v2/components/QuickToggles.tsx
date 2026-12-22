@@ -8,7 +8,7 @@ import { useT } from '../i18n';
 
 /**
  * Top-right Engine control: a status light and its name, on a phone too, as quiet text until it is touched or open.
- * It sits in the topbar's flex row (no overlay or stacking value), always last, with a 44 px target on a phone.
+ * On a computer it is the last thing in the strip across the window; on a phone the last thing in the page bar, with a 44 px target.
  */
 function TogglePill({ label, hint, on, expanded, controls, onChange, compact, plain }: {
   label: string; hint: string; on: boolean; expanded?: boolean; controls?: string; onChange: (v: boolean) => void; compact: boolean;
@@ -26,7 +26,7 @@ function TogglePill({ label, hint, on, expanded, controls, onChange, compact, pl
       onClick={() => onChange(!on)}
       className={cn(
         'inline-flex shrink-0 items-center gap-2 rounded-full text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg',
-        compact ? 'min-h-touch px-3 text-sm' : 'h-8 px-3 text-xs',
+        compact ? 'min-h-touch px-3 text-sm' : 'min-h-9 px-3 text-sm font-medium pointer-coarse:min-h-touch',
         expanded && 'bg-selected text-fg',
       )}
     >
@@ -61,7 +61,7 @@ export function QuickToggles() {
     <div role="group" aria-label={t('chat.engine.togglesGroup')} className="flex items-center gap-1.5" data-engine-entry="">
       {/* The single Engine entry: shows the server's real status light and opens the right-side Engine drawer (bottom sheet on phone). */}
       <TogglePill
-        label={t('chat.engine.label')}
+        label={t(isMobile ? 'chat.engine.label' : 'chat.engine.name')}
         hint={stats ? (stats.up ? t('chat.engine.hintUp') : t('chat.engine.hintDown')) : t('chat.engine.hintOpen')}
         on={!!stats?.up}
         expanded={toggleEngineDrawer ? !!engineDrawerOpen : undefined}

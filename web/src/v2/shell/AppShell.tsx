@@ -29,6 +29,7 @@ import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
+import { AiBusyPill } from '../components/AiBusyPill';
 import { QuickToggles } from '../components/QuickToggles';
 const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
 import { MODE_LABEL, ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
@@ -322,7 +323,7 @@ export function AppShell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
+        <div data-shell={isMobile ? 'phone' : 'desktop'} className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
           {/* On a phone the bottom bar is the one mode control and the workspace row lives in More (L38 PR 4), so the header row is not drawn at all. */}
           {!isMobile && <div className="mode-container print:hidden">
             <WorkspaceBar
@@ -331,7 +332,7 @@ export function AppShell() {
               onPick={pickWorkspace}
               isMobile={isMobile}
               homeHref={homeHref}
-              right={activeApp ? <QuickToggles /> : undefined}
+              right={<><AiBusyPill /><QuickToggles /></>}
               modeSwitch={!agentsProbed ? <ModeSwitchPending /> : <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} includeMake onMake={() => go('make')} onMakePage={navSurface === 'make'} />}
             />
           </div>}
@@ -345,7 +346,6 @@ export function AppShell() {
               onToggle={() => (activeApp ? setWorkspaceRailOpen((v) => !v) : isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
               onSettings={() => openSettingsPage()}
               agentNav={{ recent: layout.agentRecent }}
-              homeHref={homeHref}
             />
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">

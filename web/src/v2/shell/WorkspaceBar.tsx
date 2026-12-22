@@ -70,12 +70,14 @@ export function useActiveWorkspace(): Exclude<WorkspaceId, 'noevia'> | null {
  */
 export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, right, homeHref = '#/agents' }: { modeSwitch?: ReactNode; right?: ReactNode; health: Health; active: WorkspaceId; onPick: (id: WorkspaceId) => void; isMobile: boolean; homeHref?: string }) {
   const t = useT();
-  const tabs = visibleWorkspaces(health);
-  if (!tabs.length && !modeSwitch) return null;
+  const apps = visibleWorkspaces(health);
+  if (!apps.length && !modeSwitch) return null;
+  // The shell's strip always holds the way home, the only one on the page, also while no app answers.
+  const tabs = apps.length ? apps : WORKSPACES.slice(0, 1);
   const current = WORKSPACES.find((w) => w.id === active) ?? WORKSPACES[0];
   return (
-    <div data-workspace-bar={tabs.length ? '' : undefined} className={modeSwitch ? 'mode-header' : 'flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2'}>
-      {!!tabs.length && <nav aria-label={t('shell.workspaces.label')} className={cn('flex items-center gap-0.5 py-1', isMobile ? 'min-h-touch' : 'h-10')}>
+    <div data-workspace-bar={apps.length ? '' : undefined} className={modeSwitch ? 'mode-header' : 'flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2'}>
+      <nav aria-label={t('shell.workspaces.label')} className={cn('flex items-center gap-0.5 py-1', isMobile ? 'min-h-touch' : 'h-10')}>
         {tabs.map((w) => {
           const cls = cn(
             'inline-flex h-8 items-center rounded-md px-3 text-sm font-medium transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -119,11 +121,11 @@ export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, rig
             </button>
           );
         })}
-      </nav>}
+      </nav>
       {modeSwitch}
-      {((!!tabs.length && current.id !== 'noevia') || right) && (
+      {(current.id !== 'noevia' || right) && (
         <div data-workspace-right="" className="ml-auto flex items-center justify-end gap-2">
-          {!!tabs.length && current.id !== 'noevia' && (
+          {current.id !== 'noevia' && (
             <a
               data-workspace-new-tab
               // A sandboxed page opens inside Noevia in the new tab too: on its own it has no caption, no "Show more" and no way to ask for either.

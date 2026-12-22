@@ -29,6 +29,10 @@ interface Props {
   back?: { label: string; onClick: () => void; testId?: string };
   /** Phone: a New chat button at the right end of the bar (an open conversation). */
   compose?: () => void;
+  /** Computer: the page opens with its own large heading and has no controls of its own, so the head would only say its name twice and is not drawn. */
+  ownHeading?: boolean;
+  /** Computer: the column the head lines up with. The reading column (720 px) unless the page is a wide one. */
+  headWidth?: 'prose' | 'page';
   children: ReactNode;
 }
 
@@ -78,10 +82,10 @@ function usePhoneBar(enabled: boolean) {
 
 /**
  * One layout for every surface: topbar + canvas + optional inspector.
- * Desktop: the inspector is a resizable panel in the same flex row (no overlay, no z-index).
+ * Desktop: the head sits on the page's own column, and the inspector is a resizable panel beside both (no overlay, no z-index).
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
-export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, children }: Props) {
+export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, ownHeading, headWidth = 'prose', children }: Props) {
   const t = useT();
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
   const bar = usePhoneBar(isMobile);
@@ -92,9 +96,19 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
     document.title = typeof title === 'string' && title ? `${title} · ${base}` : base;
   }, [title]);
 
-  const topbar = (
+  // Opening or closing the panel moves the page into another layout, which draws the head again: the button that was pressed keeps the focus.
+  const panelButton = useRef<HTMLButtonElement>(null);
+  const refocusPanelButton = useRef(false);
+  useLayoutEffect(() => {
+    if (!refocusPanelButton.current) return;
+    refocusPanelButton.current = false;
+    if (!isMobile && !isTablet) panelButton.current?.focus();
+  }, [inspectorOpen, isMobile, isTablet]);
+
+  const topbar = !isMobile && ownHeading ? null : (
     <header
       className="top print:hidden"
+      data-head-width={isMobile ? undefined : headWidth}
       data-mobile={isMobile ? '' : undefined}
       data-title-shown={isMobile && !bar.headingVisible ? '' : undefined}
       data-scrolled={isMobile && (bar.scrolled || !bar.headingVisible) ? '' : undefined}
@@ -108,15 +122,16 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       <div className="title">{title}</div>
       <span className="sp" />
       {center && !isMobile && <div className="row">{center}</div>}
-      <AiBusyPill />
+      {isMobile && <AiBusyPill />}
       {actions}
       {inspector && (
         <button
           type="button"
+          ref={panelButton}
           className="icon-btn"
           aria-label={t(inspectorOpen ? 'shell.hidePanel' : 'shell.showPanel', { name: inspectorTitle ?? t('shell.panel') })}
           aria-expanded={inspectorOpen}
-          onClick={() => setInspectorOpen(!inspectorOpen)}
+          onClick={() => { refocusPanelButton.current = true; setInspectorOpen(!inspectorOpen); }}
         >
           <PanelRight className="i" strokeWidth={1.6} />
         </button>
@@ -126,8 +141,8 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <SquarePen className="i" strokeWidth={1.75} />
         </button>
       )}
-      {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. */}
-      <QuickToggles />
+      {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer it is in the strip above (AppShell). */}
+      {isMobile && <QuickToggles />}
     </header>
   );
 
@@ -139,12 +154,12 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
 
   return (
     <div ref={bar.canvas} onScrollCapture={bar.onScrollCapture} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {topbar}
+      {!desktopInspector && topbar}
       {preview && <PreviewNote>{preview}</PreviewNote>}
       {desktopInspector ? (
         <ResizablePanelGroup orientation="horizontal" id="noevia-inspector">
           <ResizablePanel id="canvas" minSize="40%">
-            <div className="flex size-full min-h-0 flex-col">{canvas}</div>
+            <div className="flex size-full min-h-0 flex-col">{topbar}{canvas}</div>
           </ResizablePanel>
           <ResizableHandle />
           <ResizablePanel id="inspector" defaultSize="360px" minSize="320px" maxSize="520px">
@@ -184,5 +199,5 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
 export function Column({ width = 'prose', className, children }: { width?: 'prose' | 'diary' | 'page' | 'composer'; className?: string; children: ReactNode }) {
   const max = { prose: 'max-w-chat', diary: 'max-w-diary', page: 'max-w-page', composer: 'max-w-composer' }[width];
   // Phone: the page starts one step under the bar (16 px), not 40: the bar already names the page once its heading scrolls away (L31).
-  return <div className={cn('mx-auto w-full px-4 md:px-6', max, className, 'max-md:pt-4')}>{children}</div>;
+  return <div data-column={width} className={cn('mx-auto w-full px-4 md:px-6', max, className, 'max-md:pt-4')}>{children}</div>;
 }

@@ -33,7 +33,7 @@ export function AssistantsSurface() {
   const t = useT();
   const [id] = useHashParts();
   return (
-    <SurfaceLayout title={t('spaces.asst.title')}>
+    <SurfaceLayout title={t('spaces.asst.title')} ownHeading>
       <Column width="page" className="flex min-w-0 flex-col gap-6 py-10">
         {id ? (validId(id) ? <AssistantPage key={id} id={id} /> : <Missing />) : <AssistantList />}
       </Column>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
-  MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
+  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
@@ -36,7 +36,6 @@ import { parseSidebarQuery } from '../../shared/sidebar-search';
 import { useFeature } from '../data/features';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
-import { NoeviaMark } from '../components/NoeviaMark';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
@@ -116,21 +115,23 @@ const LIST_ROW_BASE = 'recent group';
 const LIST_ROW = LIST_ROW_BASE;
 
 /** The one Projects entry in the rail: its heading opens the Projects surface, the rows are the person's projects. */
-function ProjectsList({ nav, active }: { nav: Nav; active: boolean }) {
+function ProjectsList({ nav, active, sheet }: { nav: Nav; active: boolean; sheet?: boolean }) {
   const { projects } = useWorkspace();
   const t = useT();
+  const openId = useSubroute();
   const shown = projects.filter((p) => !p.archived).sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned)).slice(0, 8);
   return (
-    <section aria-label={surfaceLabel(t, 'projects')} className="flex flex-col">
+    <section aria-label={surfaceLabel(t, 'projects')} data-rail-section="projects" className="flex flex-col">
       <div className="side-label">
-        <button type="button" onClick={() => nav('projects')} aria-current={active ? 'page' : undefined} className="row side-link">
-          <FolderKanban className="i s" strokeWidth={1.6} />
+        <button type="button" onClick={() => nav('projects')} aria-current={active && (sheet || !openId) ? 'page' : undefined} className="row side-link">
+          {sheet && <FolderKanban className="i s" strokeWidth={1.6} />}
           {surfaceLabel(t, 'projects')}
         </button>
         <button type="button" className="icon-btn xs" aria-label={t('rail.newProject')} onClick={() => nav('projects', 'new')}><Plus className="i s" strokeWidth={1.6} /></button>
       </div>
       {shown.map((p) => (
-        <button key={p.id} type="button" onClick={() => nav('projects', p.id)} className="recent sub">
+        <button key={p.id} type="button" onClick={() => nav('projects', p.id)} aria-current={!sheet && active && openId === p.id ? 'page' : undefined} className={sheet ? 'recent sub' : 'recent'}>
+          {!sheet && <Folder className="i s" strokeWidth={1.6} aria-hidden />}
           <span className="ell">{p.name}</span>
         </button>
       ))}
@@ -154,6 +155,7 @@ function ChatRowMenu({
           type="button"
           aria-label={t('rail.chatActions', { title: chat.title })}
           title={t('rail.moreActions')}
+          data-row-menu=""
           className="flex size-6 phone:min-h-touch phone:min-w-touch shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-hover hover:text-fg focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100"
         >
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
@@ -259,7 +261,9 @@ function VirtualChatRows({
     const listTop = scrollerRect.height > 0
       ? Math.max(0, Math.round(boxRect.top - scrollerRect.top + scroller.scrollTop))
       : 0;
-    const viewportHeight = scroller.clientHeight || 600;
+    // The Archived chats row stays at the bottom of the sidebar over the list (.side-archive), so what it covers is not on view.
+    const covered = scroller.querySelector<HTMLElement>('.side-archive')?.offsetHeight ?? 0;
+    const viewportHeight = (scroller.clientHeight || 600) - covered;
     return {
       scrollTop: scroller.scrollTop,
       listTop,
@@ -473,7 +477,7 @@ function VirtualChatRows({
   );
 }
 
-function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
+function RecentsList({ onOpen, sheet }: { onOpen: (id: string) => void; sheet?: boolean }) {
   const { chats: rows, projects, loaded, error, patchChat, deleteChat, moveChat } = useWorkspace();
   const t = useT();
   const surface = useSurface();
@@ -661,8 +665,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
     </div>
   );
 
-  return (
-    <section ref={listRef} aria-label={t('rail.allChats')} className="flex flex-col">
+  const heading = (
       <SectionLabel
         trailing={
           <span className="flex items-center gap-0.5">
@@ -683,8 +686,14 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
           </span>
         }
       >
-        {showArchived ? t('rail.headingArchived') : t('rail.headingAll')}
+        {showArchived ? t('rail.headingArchived') : t(sheet ? 'rail.headingAll' : 'rail.recentChats')}
       </SectionLabel>
+  );
+
+  return (
+    <section ref={listRef} aria-label={t('rail.allChats')} data-rail-section="chats" className="flex flex-col">
+      {/* The sidebar's list is Pinned, then Recent chats: with pinned chats the heading comes after them, not above both. */}
+      {(sheet || pinned.length === 0) && heading}
       {query !== null && (
         <label className="mx-1 mb-1 flex h-8 items-center gap-2 rounded-md bg-bg px-2 focus-within:ring-2 focus-within:ring-brand">
           <Search className="size-3.5 shrink-0 text-fg-subtle" strokeWidth={1.75} />
@@ -710,7 +719,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
 
       {pinned.length > 0 && <div className="side-label"><span>{t('rail.pinned')}</span></div>}
       {pinned.map(row)}
-      {pinned.length > 0 && rest.length > 0 && <div className="side-label"><span>{t('rail.recent')}</span></div>}
+      {pinned.length > 0 && (sheet ? rest.length > 0 && <div className="side-label"><span>{t('rail.recent')}</span></div> : heading)}
       {rest.length >= VIRTUAL_CHAT_THRESHOLD ? (
         <VirtualChatRows
           items={rest}
@@ -725,7 +734,7 @@ function RecentsList({ onOpen }: { onOpen: (id: string) => void }) {
       {visible.length === 0 && !error && (
         <span className="px-2 py-1.5 text-xs text-fg-subtle">{!loaded ? t('rail.loadingChats') : q ? t('rail.noMatch', { query: query ?? '' }) : showArchived ? t('rail.nothingArchived') : t('rail.noChats')}</span>
       )}
-      <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, 'text-xs text-fg-subtle')}>
+      <button type="button" onClick={() => setShowArchived(!showArchived)} className={cn(LIST_ROW, sheet ? 'text-xs text-fg-subtle' : 'side-archive')}>
         {showArchived ? <ArrowLeft className="size-3.5" strokeWidth={1.75} /> : <Archive className="size-3.5" strokeWidth={1.75} />}
         <span className="flex-1 truncate text-left">{showArchived ? t('rail.backToChats') : archivedCount ? t('rail.archivedChatsCount', { count: archivedCount }) : t('rail.archivedChats')}</span>
       </button>
@@ -762,14 +771,14 @@ export interface AgentNav {
 }
 
 /** Chat's list: projects, then chats, in the order Settings > Layout saved. Collapsed, only the Projects icon is drawn. */
-function ChatList({ surface, collapsed, rail, nav }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; nav: Nav }) {
+function ChatList({ surface, collapsed, rail, nav, sheet }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; nav: Nav; sheet?: boolean }) {
   const t = useT();
   if (collapsed) return <RailRow icon={FolderKanban} label={surfaceLabel(t, 'projects')} collapsed active={surface === 'projects'} onClick={() => nav('projects')} />;
   return (
     <>
       {visibleRailSections(rail).map((id) => id === 'projects'
-        ? <ProjectsList key={id} nav={nav} active={surface === 'projects'} />
-        : <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} />)}
+        ? <ProjectsList key={id} nav={nav} active={surface === 'projects'} sheet={sheet} />
+        : <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} sheet={sheet} />)}
     </>
   );
 }
@@ -1121,16 +1130,16 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
       {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
-        : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} />}
+        : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} />}
     </div>
   );
 }
 
 /**
- * The one profile button (it replaces the separate Settings row and account row): avatar, name and a small engine status dot. Its menu holds
- * Settings and Sign out, so exactly one control in the rail opens Settings.
+ * The one profile button: avatar and name. Its menu holds Settings and Sign out. In the sidebar the engine's light is not drawn here: beside a
+ * person it reads as "online", and Engine in the strip above has it. The phone's More sheet keeps it.
  */
-export function ProfileButton({ collapsed, onSettings }: { collapsed: boolean; onSettings: () => void }) {
+export function ProfileButton({ collapsed, onSettings, sidebar }: { collapsed: boolean; onSettings: () => void; sidebar?: boolean }) {
   const { user, signOut } = useSession();
   const stats = useEngineStats();
   const t = useT();
@@ -1142,7 +1151,8 @@ export function ProfileButton({ collapsed, onSettings }: { collapsed: boolean; o
         <button type="button" data-profile-button="" aria-label={t('rail.account', { name })} className="profile">
           <span aria-hidden className="avatar">{name.slice(0, 1).toUpperCase()}</span>
           {!collapsed && <span className="who ell">{name}</span>}
-          {!collapsed && status && <span aria-label={status === 'err' ? t('rail.engineDown') : t('rail.engineIdle')} className={cn('dot ml-auto', status)} />}
+          {sidebar && !collapsed && <ChevronDown className="i s" strokeWidth={1.6} aria-hidden />}
+          {!sidebar && !collapsed && status && <span aria-label={status === 'err' ? t('rail.engineDown') : t('rail.engineIdle')} className={cn('dot ml-auto', status)} />}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top">
@@ -1155,13 +1165,26 @@ export function ProfileButton({ collapsed, onSettings }: { collapsed: boolean; o
   );
 }
 
-/** The search field at the top of the rail: it is the ⌘K palette's door, the same in every mode. */
+/** Settings, beside the account at the foot of the sidebar: always in view, in every mode. */
+function SettingsButton({ collapsed, onClick }: { collapsed: boolean; onClick: () => void }) {
+  const t = useT();
+  const button = (
+    <button type="button" data-rail-settings="" className="side-settings" aria-label={collapsed ? t('common.settings') : undefined} onClick={onClick}>
+      <Settings className="i s" strokeWidth={1.6} aria-hidden />
+      {!collapsed && <span>{t('common.settings')}</span>}
+    </button>
+  );
+  if (!collapsed) return button;
+  return <Tooltip><TooltipTrigger asChild>{button}</TooltipTrigger><TooltipContent side="right">{t('common.settings')}</TooltipContent></Tooltip>;
+}
+
+/** The search field, the rail's first row: it is the ⌘K palette's door, the same in every mode. */
 export function RailSearch({ collapsed }: { collapsed: boolean }) {
   const t = useT();
   const field = (
     <button type="button" data-rail-search="" className="rail-search" aria-label={t('rail.searchChats')} title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={openPalette}>
       <Search className="i s" strokeWidth={1.6} aria-hidden />
-      {!collapsed && <span className="ell">{t('rail.searchChats')}</span>}
+      {!collapsed && <span className="ell">{t('rail.search')}</span>}
       {!collapsed && <kbd aria-hidden>⌘K</kbd>}
     </button>
   );
@@ -1170,12 +1193,13 @@ export function RailSearch({ collapsed }: { collapsed: boolean }) {
 }
 
 /**
- * The sidebar, one skeleton in every mode (L38 PR 3): header, Search (⌘K), the mode's primary action, the mode's list, one profile button.
+ * The sidebar, one skeleton in every mode (L38 PR 3): Search (⌘K) with the collapse button beside it, the mode's primary action, the mode's list,
+ * then the account and Settings. The way home is the mark in the strip above, once (WorkspaceBar).
  * Only the list changes with the mode, and a page that belongs to no mode (Settings, Engine) keeps the mode you were in.
  */
 export function Rail({
-  surface, mode, collapsed, rail, onToggle, onSettings, agentNav, homeHref = '#/agents',
-}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav; /** Where the top-left brand link opens (default landing: Agents home, or Chat when Agents is off). */ homeHref?: string }) {
+  surface, mode, collapsed, rail, onToggle, onSettings, agentNav,
+}: { surface: Surface | null; mode: RailMode; collapsed: boolean; rail: RailEntry[]; onToggle: () => void; onSettings: () => void; agentNav: AgentNav }) {
   const t = useT();
   const prevCollapsed = useRef(collapsed);
   const [railToggled, setRailToggled] = useState(false);
@@ -1195,21 +1219,20 @@ export function Rail({
       className={cn('side nv-rail-settle print:hidden', collapsed ? 'collapsed w-rail-collapsed' : 'w-rail')}
     >
       <div className="side-head">
-        {!collapsed && <a href={homeHref} data-brand-home="" aria-label={t('shell.nav.homeLink')} className="brand"><NoeviaMark className="logo" />Noevia</a>}
-        {!collapsed && <span className="sp" />}
+        <RailSearch collapsed={collapsed} />
         <button type="button" className="icon-btn" aria-label={collapsed ? t('rail.expand') : t('rail.collapse')} aria-expanded={!collapsed} onClick={handleToggle}>
           {collapsed ? <PanelLeftOpen className="i" strokeWidth={1.6} /> : <PanelLeftClose className="i" strokeWidth={1.6} />}
         </button>
       </div>
       <div className="side-top">
-        <RailSearch collapsed={collapsed} />
         <RailPrimary mode={mode} collapsed={collapsed} />
       </div>
       <div className="side-scroll">
         <RailList mode={mode} surface={surface} collapsed={collapsed} rail={rail} agentNav={agentNav} />
       </div>
       <div className="side-foot">
-        <ProfileButton collapsed={collapsed} onSettings={onSettings} />
+        <ProfileButton collapsed={collapsed} onSettings={onSettings} sidebar />
+        <SettingsButton collapsed={collapsed} onClick={onSettings} />
       </div>
     </nav>
   );
