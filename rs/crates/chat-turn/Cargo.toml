@@ -23,6 +23,8 @@ prompt-framing = { path = "../prompt-framing" }
 chat-template-caps = { path = "../chat-template-caps" }
 # #844 PR-B: the per-call egress gate and the cloud hold (workspace crate).
 chat-egress = { path = "../chat-egress" }
+# render_ui: the check of a card the model sends, and its plain text.
+genui-spec = { path = "../genui-spec" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { version = "1", default-features = false, features = ["sync", "time", "rt", "macros"] }
 

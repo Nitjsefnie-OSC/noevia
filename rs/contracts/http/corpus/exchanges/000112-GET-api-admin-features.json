@@ -360,6 +360,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       }
