@@ -766,10 +766,18 @@ impl Scheduler {
             || self.owner_hold.as_ref().is_some_and(|h| now < h.until)
     }
 
-    /// Whether the owner hold (`hold`: it is active) stops a request that is not a person's. An exempt one
-    /// goes on, but only on the model that is loaded: it is never a reason to switch.
+    /// Whether the owner hold (`hold`: it is active) stops a request that is not a person's.
     fn hold_stops(&self, hold: bool, hold_exempt: bool, model: &str) -> bool {
-        hold && !(hold_exempt && self.holder.as_deref() == Some(model))
+        hold && !(hold_exempt && self.exemption_counts(model))
+    }
+
+    /// An exempt request goes on only on a model the router lists as loaded right now (one that sleeps or
+    /// went away would be woken or loaded for it), while no person waits, whatever its class, and while the
+    /// owner's activity is known.
+    fn exemption_counts(&self, model: &str) -> bool {
+        self.strictly_loaded_holder() == Some(model)
+            && self.user_waiting() == 0
+            && !self.owner_activity_unknown()
     }
 
     fn held_back(&self, waiter: &Waiter, hold: bool) -> bool {
@@ -777,7 +785,8 @@ impl Scheduler {
     }
 
     /// Whether the owner hold would stop a background request for the loaded model now: the rule for
-    /// arriving requests, for a client that asks first.
+    /// arriving requests, for a client that asks first. It is about the hold only: `false` is no promise of
+    /// a slot, and a request under a lease is always stopped by the hold.
     pub fn owner_hold_stops(&self, now: u64, hold_exempt: bool) -> bool {
         let model = self.holder.as_deref().unwrap_or_default();
         self.hold_stops(self.owner_hold_active(now), hold_exempt, model)

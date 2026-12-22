@@ -14,6 +14,7 @@ use inference_admission::{
 
 const CHAT: &str = "route-chat";
 const ALT: &str = "route-alt";
+const SMALL: &str = "route-small";
 const HOLD: u64 = 120_000;
 
 fn exempt() -> ArrivalMeta {
@@ -50,17 +51,25 @@ fn loaded(slots: usize) -> Scheduler {
         reserve_user_slot: true,
     });
     s.set_model_total_slots(CHAT, slots);
-    s.observe(Listing {
-        rows: [(CHAT, RowStatus::Loaded), (ALT, RowStatus::Unloaded)]
-            .map(|(id, status)| ModelRow {
-                id: id.to_owned(),
-                status,
-                aliases: Vec::new(),
-                small: false,
-            })
-            .into(),
-    });
+    list(&mut s, RowStatus::Loaded);
     s
+}
+
+fn list(s: &mut Scheduler, chat: RowStatus) {
+    s.observe(Listing {
+        rows: [
+            (CHAT, chat),
+            (ALT, RowStatus::Unloaded),
+            (SMALL, RowStatus::Loaded),
+        ]
+        .map(|(id, status)| ModelRow {
+            id: id.to_owned(),
+            status,
+            aliases: Vec::new(),
+            small: id == SMALL,
+        })
+        .into(),
+    });
 }
 
 fn arrive(s: &mut Scheduler, now: u64, model: &str, meta: ArrivalMeta) -> Arrival {
@@ -256,6 +265,130 @@ fn leases_are_always_held() {
     assert!(s.poll(1_010).is_empty());
     assert_eq!(
         s.arrive_lease_no_load(1_020, CHAT, None, exempt()),
+        Arrival::Refused(Refusal::EngineBusy)
+    );
+}
+
+/// Within the residency grace the holder can be asleep or gone: a request would wake or load it.
+#[test]
+fn a_model_that_sleeps_or_went_away_is_not_woken_or_loaded() {
+    for status in [RowStatus::Sleeping, RowStatus::Unloaded, RowStatus::Loading] {
+        let mut s = after_a_turn(2);
+        list(&mut s, status);
+        assert_eq!(s.holder(), Some(CHAT));
+        assert!(s.owner_hold_stops(1_010, true), "{status:?}");
+        assert_eq!(
+            no_load(&mut s, 1_010, CHAT, &exempt()),
+            Arrival::Refused(Refusal::EngineBusy)
+        );
+        let waits = queued(arrive(&mut s, 1_020, CHAT, exempt()));
+        assert!(s.poll(1_020).is_empty(), "{status:?}");
+        // loaded again: it goes on
+        list(&mut s, RowStatus::Loaded);
+        let served = granted(s.poll(1_030));
+        assert_eq!(served.iter().map(|(w, _)| *w).collect::<Vec<_>>(), [waits]);
+    }
+}
+
+/// A failed listing says nothing about the model, and unknown activity counts as the owner's.
+#[test]
+fn it_waits_while_the_state_is_unknown() {
+    let mut s = after_a_turn(2);
+    s.listing_failed(1_010);
+    assert!(s.owner_hold_stops(1_010, true));
+    assert_eq!(
+        no_load(&mut s, 1_010, CHAT, &exempt()),
+        Arrival::Refused(Refusal::EngineBusy)
+    );
+    list(&mut s, RowStatus::Loaded);
+    assert!(!s.owner_hold_stops(1_020, true));
+}
+
+/// A person waits for another model while there is a free slot: no exempt request of any class goes past,
+/// so the switch comes when the running work has ended.
+#[test]
+fn no_class_passes_a_person_who_waits_for_another_model() {
+    for class in [Priority::Background, Priority::Agent] {
+        let meta = ArrivalMeta { class, ..exempt() };
+        let mut s = after_a_turn(2);
+        queued(arrive(&mut s, 2_000, ALT, user()));
+        assert!(s.owner_hold_stops(2_010, true));
+        assert_eq!(
+            no_load(&mut s, 2_010, CHAT, &meta),
+            Arrival::Refused(Refusal::EngineBusy),
+            "{class:?}"
+        );
+        queued(arrive(&mut s, 2_020, CHAT, meta));
+        let mut switched = false;
+        for now in (2_020..60_000).step_by(1_000) {
+            for action in s.poll(now) {
+                match action {
+                    Action::Unload { model } => switched = model == CHAT,
+                    other => panic!("{class:?} at {now}: {other:?}"),
+                }
+            }
+        }
+        assert!(switched, "{class:?}");
+    }
+}
+
+/// Background work that waited long enough counts as a person's age-wise; an exempt request does not use that
+/// to go before one.
+#[test]
+fn a_long_wait_does_not_put_it_before_a_person() {
+    let mut s = loaded(1);
+    let turn = admitted(arrive(&mut s, 0, CHAT, user()));
+    queued(arrive(&mut s, 10, CHAT, exempt()));
+    let person = queued(arrive(&mut s, 250_000, CHAT, user()));
+    s.finish(250_100, &turn);
+    let served = granted(s.poll(250_100));
+    assert_eq!(served.iter().map(|(w, _)| *w).collect::<Vec<_>>(), [person]);
+}
+
+/// A lease that waits for the hold is not turned away because an exempt request behind it is served.
+#[test]
+fn a_held_lease_keeps_its_place_when_the_lease_limit_is_reached() {
+    let mut s = Scheduler::new(Config {
+        owner_hold_ms: HOLD,
+        max_leases: 1,
+        ..Config::default()
+    });
+    list(&mut s, RowStatus::Loaded);
+    s.set_model_total_slots(CHAT, 2);
+    let t = admitted(arrive(&mut s, 0, CHAT, user()));
+    s.finish(1_000, &t);
+    let lease = s.arrive_meta(1_010, CHAT, WaitKind::Lease, None, 300_000, None, held());
+    let lease = queued(lease);
+    // a lease on a small model does not wait and does not count the ones in the queue
+    let small = s.arrive_meta(1_020, SMALL, WaitKind::Lease, None, 300_000, None, held());
+    assert!(matches!(small, Arrival::Admitted(Admission::Lease(_))));
+    let beat = queued(arrive(&mut s, 1_030, CHAT, exempt()));
+    let served = granted(s.poll(1_040));
+    assert_eq!(served.iter().map(|(w, _)| *w).collect::<Vec<_>>(), [beat]);
+    assert!(s.waits_for_owner_hold(1_050, lease));
+}
+
+/// The answer to a client that asks is about the hold only.
+#[test]
+fn a_request_under_a_lease_is_held_even_when_the_answer_is_go() {
+    let mut s = loaded(2);
+    let lease = match s.arrive_meta(0, CHAT, WaitKind::Lease, None, 1_000, None, exempt()) {
+        Arrival::Admitted(Admission::Lease(key)) => key,
+        other => panic!("{other:?}"),
+    };
+    let t = admitted(arrive(&mut s, 10, CHAT, user()));
+    s.finish(20, &t);
+    assert!(!s.owner_hold_stops(30, true));
+    assert_eq!(
+        s.arrive_meta(
+            30,
+            CHAT,
+            WaitKind::Request,
+            Some(lease),
+            1_000,
+            None,
+            exempt()
+        ),
         Arrival::Refused(Refusal::EngineBusy)
     );
 }

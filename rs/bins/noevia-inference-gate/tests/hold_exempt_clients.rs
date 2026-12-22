@@ -10,6 +10,7 @@
 mod support;
 
 use serde_json::json;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use support::*;
 
@@ -18,7 +19,14 @@ const OTHER: &str = "route-other";
 const USER_SECRET: &str = "synthetic-user-secret";
 const BEAT: &str = "novie-heartbeat";
 
+type Logs = Arc<Mutex<Vec<serde_json::Value>>>;
+
 async fn setup(exempt: &[&str]) -> (FakeRouter, GateHandle) {
+    let (router, gate, _) = setup_with(exempt, true).await;
+    (router, gate)
+}
+
+async fn setup_with(exempt: &[&str], no_load: bool) -> (FakeRouter, GateHandle, Logs) {
     let router = FakeRouter::start(
         &[(CODE, St::Loaded, false), (OTHER, St::Unloaded, false)],
         FakeConfig {
@@ -30,11 +38,14 @@ async fn setup(exempt: &[&str]) -> (FakeRouter, GateHandle) {
     let mut cfg = test_config(router.url());
     cfg.policy.slots = 0;
     cfg.policy.reserve_user_slot = true;
-    cfg.automated_no_load = true;
+    cfg.automated_no_load = no_load;
     cfg.admission.owner_hold_ms = 120_000;
     cfg.user_token = Some(USER_SECRET.to_owned());
     cfg.hold_exempt_clients = exempt.iter().map(|c| (*c).to_owned()).collect();
-    (router, start_gate(cfg).await)
+    let logs: Logs = Arc::default();
+    let sink = Arc::clone(&logs);
+    cfg.log_sink = Some(Arc::new(move |ev| sink.lock().unwrap().push(ev.clone())));
+    (router, start_gate(cfg).await, logs)
 }
 
 /// A background request from `client` (no name when empty).
@@ -154,4 +165,78 @@ async fn the_status_answers_for_the_client_that_asks() {
         assert_eq!(status["scheduler"]["owner_hold"], true, "{name:?}");
         assert_eq!(status["caller"]["held_for_owner"], held, "{name:?}");
     }
+}
+
+/// Without the switch that keeps automated callers from loading (it is off by default), a copied name still
+/// wakes and loads nothing while the model that was just used is asleep or gone.
+#[tokio::test]
+async fn a_copied_name_does_not_wake_or_load_the_model() {
+    for state in [St::Sleeping, St::Unloaded] {
+        let (router, gate, _) = setup_with(&[BEAT], false).await;
+        assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+        router.set_status(CODE, state);
+        let started = std::time::Instant::now();
+        while status_for(&gate, BEAT).await["caller"]["held_for_owner"] != true {
+            assert!(started.elapsed() < Duration::from_secs(5), "{state:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_ne!(background(&gate, BEAT, CODE).await.0, 200, "{state:?}");
+        assert_eq!(router.status(CODE), state);
+        assert!(!router
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Autoload(_) | Event::Wake(_) | Event::Load(_))));
+    }
+}
+
+/// Two names in one request are no name.
+#[tokio::test]
+async fn a_doubled_name_is_not_the_named_client() {
+    let (_router, gate) = setup(&[BEAT]).await;
+    assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+    for second in [BEAT, "web"] {
+        let names = |r: reqwest::RequestBuilder| {
+            r.header("x-noevia-client", BEAT)
+                .header("x-noevia-client", second)
+        };
+        let status = names(client().get(gate.url("/gate/v1/status")));
+        let status = json_of(status.send().await.unwrap()).await;
+        assert_eq!(status["caller"]["held_for_owner"], true, "{second}");
+        let request = client()
+            .post(gate.url("/v1/chat/completions"))
+            .header("content-type", "application/json")
+            .header("x-noevia-class", "background")
+            .body(chat_body(CODE, 1, 10));
+        assert_eq!(names(request).send().await.unwrap().status(), 409);
+    }
+}
+
+/// The log says "waited for the owner hold" only of requests that did.
+#[tokio::test]
+async fn the_log_does_not_say_an_exempt_request_waited_for_the_hold() {
+    let (_router, gate, logs) = setup_with(&[BEAT], false).await;
+    let reply = turn(&gate, 10).send().await.unwrap();
+    assert_eq!(reply.status(), 200);
+    // both wait in the queue, one for a free slot and one for the hold
+    let (beat, _, _) = tokio::join!(
+        async {
+            let request = client()
+                .post(gate.url("/v1/chat/completions"))
+                .header("content-type", "application/json")
+                .header("x-noevia-class", "background")
+                .header("x-noevia-client", BEAT)
+                .body(chat_body(CODE, 1, 10));
+            request.send().await.unwrap().status().as_u16()
+        },
+        background(&gate, "web", CODE),
+        reply.text(),
+    );
+    assert_eq!(beat, 200);
+    let logs = logs.lock().unwrap();
+    let grants: Vec<_> = logs
+        .iter()
+        .filter(|e| e["event"] == "gate.grant" && e["client"] == BEAT)
+        .collect();
+    assert_eq!(grants.len(), 1, "{logs:?}");
+    assert_eq!(grants[0]["owner_hold"], false);
 }

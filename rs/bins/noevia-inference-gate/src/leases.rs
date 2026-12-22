@@ -50,7 +50,8 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
                     "queued_kib": inner.queued_kib,
                     "sessions": inner.sessions.len(),
                     // For the client that asks (`X-Noevia-Client`): whether the owner hold keeps its
-                    // background requests back. `scheduler.owner_hold` is the hold itself.
+                    // background requests back. `scheduler.owner_hold` is the hold itself. `false` is no
+                    // promise: the slots or the queue can be full, and requests under a lease are held.
                     "caller": { "held_for_owner": held_for_owner },
                     // The holder's own text for people (never request content) and its times.
                     "maintenance": {

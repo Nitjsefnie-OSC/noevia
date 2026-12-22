@@ -77,9 +77,10 @@ pub fn valid_ticket(ticket: &str) -> bool {
 pub struct ArrivalMeta {
     pub class: Priority,
     pub ticket: Option<String>,
-    /// The request does not wait for the timed owner hold, on the model that is loaded. It still gives way
-    /// to a person who waits, keeps out of the reserved slot, and never loads or switches a model. Leases
-    /// are always held.
+    /// The request does not wait for the timed owner hold, on the model that is loaded and awake. During
+    /// the hold it gives way to a person who waits, whatever its class, keeps out of the reserved slot (when
+    /// [`QueuePolicy::reserve_user_slot`] is on), and never loads, wakes or switches a model. Leases, and
+    /// requests under one, are always held.
     pub hold_exempt: bool,
 }
 
