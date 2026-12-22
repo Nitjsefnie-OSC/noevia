@@ -89,16 +89,16 @@
   .btn, .chip-btn { min-height: var(--tap) } .icon-btn { width: var(--tap); height: var(--tap) } .send { width: var(--tap); height: var(--tap) }
   /* L31 phone buttons: capsules, the iOS shape at 44 px (an 8 px corner on a 44 px button read as an old web form). */
   .btn { border-radius: var(--radius-full); padding-inline: var(--sp-5) }
-  /* L31 phone composer: the row's controls draw at 36 px on one centre line, each with an invisible 44 px hit area around it (::after), so
-     they sit close like a native toolbar instead of spreading as 44 px boxes. A Send that cannot send yet is a quiet grey disc, not a
-     half-transparent accent (that read as a muddy maroon on black). */
-  .composer .comp-row > div { gap: var(--sp-1) }
-  .composer .comp-row :is(.icon-btn, .chip-btn, .send) { position: relative; height: 36px; min-height: 36px; min-width: 36px; border-radius: var(--radius-full) }
-  .composer .comp-row :is(.icon-btn, .send) { width: 36px }
-  .composer .comp-row .chip-btn { padding: 0 var(--sp-3) }
-  .composer .comp-row :is(.icon-btn, .chip-btn, .send)::after { content: ""; position: absolute; inset: -4px }
-  .composer .send[disabled] { opacity: 1; background: var(--field); color: var(--text-subtle) }
-  .composer { padding: var(--sp-3) var(--sp-2) var(--sp-2) }
+  /* Phone composer row: every control owns its own 44 px box and draws a 36 px face inside it (the 4 px transparent border is part of the
+     button, and the background stops at the padding box). Boxes sit edge to edge, so two neighbours never share a tap: the old invisible
+     ::after areas overlapped by 4 px, also beside Send. A Send that cannot send yet is a quiet grey disc, not a half-transparent accent. */
+  .composer .comp-row > div { gap: 0 }
+  .composer .comp-row :is(.icon-btn, .chip-btn, .send) { height: var(--tap); min-height: var(--tap); min-width: var(--tap); border: 4px solid transparent; background-clip: padding-box; border-radius: var(--radius-full) }
+  .composer .comp-row :is(.icon-btn, .send) { width: var(--tap); margin-left: 0 }
+  .composer .comp-row .chip-btn { padding: 0 var(--sp-2) }
+  .composer .send[disabled] { opacity: 1; background-color: var(--field); color: var(--text-subtle) }
+  .composer { padding: var(--sp-3) var(--sp-2) var(--sp-1) }
+  .composer .comp-row { margin-top: var(--sp-1) }
   .composer textarea { padding-inline: var(--sp-2); min-height: 44px }
 }
 
