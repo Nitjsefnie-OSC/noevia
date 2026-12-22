@@ -364,6 +364,8 @@ test('reattach: a row with loginId reattaches without a new login; a replay clea
     assert.equal(r.st.eventUrls[1], `${EVENTS}?after=3`, 'resumes after the highest id seen');
 
     // A server that no longer holds that position replays the whole buffer: the terminal is cleared, not doubled.
+    // The request is counted a moment before its stream is open, and dropping a stream that is not open yet drops nothing (#4462).
+    await soon(d, () => r.st.streams.length === 1, 'the second stream is open');
     r.st.forgetPosition = true;
     const resetsBefore = globalThis.__fakeXterm.resets;
     r.drop();
