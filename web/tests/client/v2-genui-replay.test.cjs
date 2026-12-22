@@ -14,7 +14,7 @@ test.after(async () => { await server.close(); });
 
 const ask = { role: 'user', content: 'Which layout?' };
 const withCard = (kind, extra = {}) => ({ role: 'assistant', content: 'Pick one.', model: 'm', ui: h.savedUi(kind), ...extra });
-const answered = { role: 'user', content: 'Picked: Spill to RAM', uiAnswer: { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } } };
+const answered = { role: 'user', content: 'Spill to RAM', uiAnswer: { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } } };
 const after = { role: 'assistant', content: 'Spill it is.', model: 'm' };
 const noChat = () => h.json({ error: 'not in this test' }, 500);
 /** A module of the client, or null when this build has none (fail-before reads that as an assertion, not a crash). */

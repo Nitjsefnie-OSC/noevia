@@ -40,7 +40,7 @@ test('choices: a fieldset named by its prompt, one aria-pressed button per optio
   });
 });
 
-test('confirm: neutral card with the fixed header and footer, the question names the section, two secondary 44 px buttons', async () => {
+test('confirm: neutral card with the fixed header and footer, the question names the section, yes and no as two plain 48 px rows', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent('confirm')) }) }, async (d) => {
     const c = await cardFor(d, 'confirm');
     const sec = c.querySelectorAll('section[data-testid="genui-confirm"]');
@@ -50,7 +50,7 @@ test('confirm: neutral card with the fixed header and footer, the question names
     assert.match(sec[0].textContent, /Answering doesn't give the assistant permission to do anything\.$/);
     const btns = [...sec[0].querySelectorAll('button')];
     assert.deepEqual(btns.map((b) => b.textContent), ['Go ahead', 'Not now']);
-    assert.ok(btns.every((b) => /\bh-11\b/.test(b.className) && /\bbg-field\b/.test(b.className) && !/\bbg-brand\b/.test(b.className)), 'secondary, never brand');
+    assert.ok(btns.every((b) => /\bmin-h-12\b/.test(b.className) && !/\bbg-(?:field|brand|primary)\b/.test(b.className)), 'rows, never filled buttons like an approval has');
     assert.equal(/Approve|Allow|Deny/.test(c.textContent), false);
     assert.equal(c.querySelectorAll('[data-testid^="tool-approval"]').length, 0);
     assert.ok(c.closest('[data-role="assistant"]'), 'drawn inside the reply');

@@ -14,12 +14,14 @@ export const LIMITS = {
   // the whole card
   nodes: 6, bytes: 16384, string: 500, fallback: 4000,
   // per type (v1)
-  options: 8, optionLabel: 80, selectOptions: 12, buttonLabel: 30, confirmRows: 8, kvRows: 16, keyLabel: 80,
+  options: 8, otherLength: 200, optionLabel: 80, selectOptions: 12, buttonLabel: 30, confirmRows: 8, kvRows: 16, keyLabel: 80,
   fields: 8, fieldLabel: 80, textLength: 200, longtextLength: 2000, placeholder: 100,
   columns: 6, columnLabel: 80, tableRows: 30, points: 40, pointLabel: 80, axisLabel: 80, unit: 20, steps: 12,
   // experimental types (only with `experimental: true`)
   longText: 2000, diagramNodes: 20, diagramEdges: 40, items: 30, blocks: 8,
   idLen: 64,
+  // a text with a cap of this or less (a label, key, button, unit or hint) is one line: it may not hold a line feed
+  oneLine: 100,
   // numbers and combining marks
   numberAbs: 1e15, maxMarks: 4,
   // JSON nesting: `{` and `[` inside each other, counted from 1 for the card itself (a real card is under 8 deep)
@@ -33,12 +35,14 @@ export const REASON_CODES = [
   'string_too_long', 'empty_string', 'html_markup', 'hidden_character', 'mixed_script',
   'bad_id', 'duplicate_id', 'list_too_long', 'list_too_short', 'bad_number', 'bad_enum',
   'secret_label', 'role_word', 'bad_field_options', 'bad_field_range', 'unknown_reference', 'row_width',
-  'duplicate_key', 'bad_json', 'too_many_marks', 'number_out_of_range', 'too_deep',
+  'duplicate_key', 'bad_json', 'too_many_marks', 'number_out_of_range', 'too_deep', 'bad_recommended',
 ] as const;
 export type ReasonCode = typeof REASON_CODES[number];
 
-export interface Option { id: string; label: string; description?: string }
-export interface ChoicesNode { type: 'choices'; id: string; prompt?: string; mode: 'single' | 'multi'; options: Option[]; submitLabel?: string }
+/** `recommended`: the one option the assistant would pick (single choice only). It changes the order on screen, never the ids or the saved card. */
+export interface Option { id: string; label: string; description?: string; recommended?: boolean }
+/** `other`: a last row "Something else…" where the person writes their own answer (at most 200 characters). */
+export interface ChoicesNode { type: 'choices'; id: string; prompt?: string; mode: 'single' | 'multi'; options: Option[]; submitLabel?: string; other?: boolean }
 /** `confirm` is a question in the chat. Answering it grants nothing: the only way to allow a tool is a tool approval card. */
 export interface ConfirmNode { type: 'confirm'; id: string; question: string; rows?: { key: string; value: string }[]; yesLabel?: string; noLabel?: string }
 export type FieldKind = 'text' | 'longtext' | 'number' | 'select' | 'checkbox' | 'date';
@@ -283,7 +287,7 @@ function str(v: unknown, path: string, o: StrOpts = {}): string {
   if (typeof v !== 'string') return bad('bad_type', path, 'must be a string');
   const cap = o.cap ?? LIMITS.string;
   if (cpLen(v) > cap) bad('string_too_long', path, `longer than ${cap} characters`);
-  if (hidden(v, !!o.raw)) bad('hidden_character', path, 'holds a hidden or direction-control character');
+  if (hidden(v, !!o.raw) || (cap <= LIMITS.oneLine && v.includes('\n'))) bad('hidden_character', path, 'holds a hidden or direction-control character');
   if (tooManyMarks(v)) bad('too_many_marks', path, `more than ${LIMITS.maxMarks} combining marks in a row`);
   if (!o.empty && !VISIBLE.test(v)) bad('empty_string', path, 'must hold a letter, digit, punctuation mark or symbol');
   if (!o.raw) {
@@ -321,10 +325,11 @@ function bool(v: unknown, path: string): boolean {
 function unique(ids: string[], path: string) {
   if (new Set(ids).size !== ids.length) bad('duplicate_id', path, 'ids must be unique');
 }
-function options(v: unknown, path: string, max: number): Option[] {
+function options(v: unknown, path: string, max: number, choice = false): Option[] {
   const list = arr(v, path, max, 2).map((x, i) => {
-    const o = rec(x, `${path}[${i}]`, ['id', 'label'], ['description']);
-    return { id: id(o.id, `${path}[${i}].id`), label: str(o.label, `${path}[${i}].label`, { cap: LIMITS.optionLabel }), ...(o.description !== undefined ? { description: str(o.description, `${path}[${i}].description`) } : {}) };
+    const o = rec(x, `${path}[${i}]`, ['id', 'label'], choice ? ['description', 'recommended'] : ['description']);
+    return { id: id(o.id, `${path}[${i}].id`), label: str(o.label, `${path}[${i}].label`, { cap: LIMITS.optionLabel }), ...(o.description !== undefined ? { description: str(o.description, `${path}[${i}].description`) } : {}),
+      ...(o.recommended !== undefined ? { recommended: bool(o.recommended, `${path}[${i}].recommended`) } : {}) };
   });
   unique(list.map((x) => x.id), path);
   return list;
@@ -334,11 +339,16 @@ function pairs(v: unknown, path: string, max: number): { key: string; value: str
 }
 
 function choices(v: unknown, path: string): ChoicesNode {
-  const o = rec(v, path, ['type', 'id', 'mode', 'options'], ['prompt', 'submitLabel']);
+  const o = rec(v, path, ['type', 'id', 'mode', 'options'], ['prompt', 'submitLabel', 'other']);
   oneOf(o.type, `${path}.type`, ['choices']);
-  return { type: 'choices', id: id(o.id, `${path}.id`), mode: oneOf(o.mode, `${path}.mode`, ['single', 'multi']), options: options(o.options, `${path}.options`, LIMITS.options),
+  const nid = id(o.id, `${path}.id`); const mode = oneOf(o.mode, `${path}.mode`, ['single', 'multi']);
+  const list = options(o.options, `${path}.options`, LIMITS.options, true);
+  let one = false;
+  list.forEach((x, i) => { if (!x.recommended) return; if (one || mode !== 'single') bad('bad_recommended', `${path}.options[${i}].recommended`, 'only one option may be recommended, and only where one is picked'); one = true; });
+  return { type: 'choices', id: nid, mode, options: list,
     ...(o.prompt !== undefined ? { prompt: str(o.prompt, `${path}.prompt`, { title: true }) } : {}),
-    ...(o.submitLabel !== undefined ? { submitLabel: str(o.submitLabel, `${path}.submitLabel`, { cap: LIMITS.buttonLabel, button: true }) } : {}) };
+    ...(o.submitLabel !== undefined ? { submitLabel: str(o.submitLabel, `${path}.submitLabel`, { cap: LIMITS.buttonLabel, button: true }) } : {}),
+    ...(o.other !== undefined ? { other: bool(o.other, `${path}.other`) } : {}) };
 }
 
 function field(x: unknown, p: string): Field {
@@ -516,7 +526,7 @@ interface Frame { arr: boolean; path: string; seen: Set<string>; key: string; n:
  * so a deeply nested text cannot overflow the stack, and it stops as soon as the depth limit is passed.
  */
 /** The keys a path may name. Any other key is the model's own text, so a path shows it as `?` (the server does the same). */
-const PATH_KEYS = new Set('v root nodes fallback type id mode options label description prompt submitLabel question rows key value yesLabel noLabel title fields kind required min max maxLength placeholder columns align points xLabel yLabel unit summary steps state items checked edges from to text heading blocks tryIt'.split(' '));
+const PATH_KEYS = new Set('v root nodes fallback type id mode options label description recommended prompt submitLabel other question rows key value yesLabel noLabel title fields kind required min max maxLength placeholder columns align points xLabel yLabel unit summary steps state items checked edges from to text heading blocks tryIt'.split(' '));
 function scanText(text: string): { tooDeep: boolean; dup: string | null } {
   const open: Frame[] = [];
   let dup: string | null = null;

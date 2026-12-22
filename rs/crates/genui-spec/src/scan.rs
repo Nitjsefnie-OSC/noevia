@@ -23,7 +23,7 @@ struct Frame {
 
 /// A key as a path may name it. A key the format does not know is the model's own text: it is shown as `?`.
 fn known(key: &str) -> &str {
-    const KEYS: &str = "v root nodes fallback type id mode options label description prompt submitLabel question rows key value yesLabel noLabel title fields kind required min max maxLength placeholder columns align points xLabel yLabel unit summary steps state items checked edges from to text heading blocks tryIt";
+    const KEYS: &str = "v root nodes fallback type id mode options label description recommended prompt submitLabel other question rows key value yesLabel noLabel title fields kind required min max maxLength placeholder columns align points xLabel yLabel unit summary steps state items checked edges from to text heading blocks tryIt";
     if KEYS.split(' ').any(|k| k == key) {
         key
     } else {

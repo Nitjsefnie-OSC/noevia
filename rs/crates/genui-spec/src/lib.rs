@@ -34,6 +34,8 @@ pub mod limits {
     pub const STRING: usize = 500;
     pub const FALLBACK: usize = 4_000;
     pub const OPTIONS: usize = 8;
+    /// A person's own answer in "Something else".
+    pub const OTHER: usize = 200;
     pub const SELECT_OPTIONS: usize = 12;
     pub const LABEL: usize = 80;
     pub const BUTTON: usize = 30;
@@ -48,6 +50,8 @@ pub mod limits {
     pub const POINTS: usize = 40;
     pub const UNIT: usize = 20;
     pub const STEPS: usize = 12;
+    /// A text with a cap of this or less (a label, key, button, unit or hint) holds no line feed.
+    pub const ONE_LINE: usize = 100;
     pub const MARKS: usize = 4;
     pub const NUMBER: f64 = 1e15;
 }
@@ -73,6 +77,7 @@ codes! {
     SecretLabel = "secret_label", RoleWord = "role_word", BadFieldOptions = "bad_field_options",
     BadFieldRange = "bad_field_range", RowWidth = "row_width", DuplicateKey = "duplicate_key", BadJson = "bad_json",
     TooManyMarks = "too_many_marks", NumberOutOfRange = "number_out_of_range", TooDeep = "too_deep",
+    BadRecommended = "bad_recommended",
 }
 
 /// A refused card: what rule, and where. Safe to log and to send back to the model.
@@ -258,6 +263,14 @@ fn one_of<'v>(v: &'v JValue, path: &str, allowed: &[&str]) -> Check<&'v str> {
         .map_or_else(|| refuse(Code::BadEnum, path), Ok)
 }
 
+/// An optional `true`/`false`; missing is `false`.
+fn flag(o: &JValue, path: &str, key: &str) -> Check<bool> {
+    given(o, key).map_or(Ok(false), |v| {
+        v.as_bool()
+            .map_or_else(|| refuse(Code::BadType, format!("{path}.{key}")), Ok)
+    })
+}
+
 fn unique(ids: &[&str], path: &str) -> Check<()> {
     let mut seen = std::collections::HashSet::new();
     if ids.iter().all(|id| seen.insert(*id)) {
@@ -273,9 +286,10 @@ impl Checker<'_> {
             return refuse(Code::BadType, path);
         };
         let (w, p) = (self.words, self.patterns);
-        let code = if s.chars().count() > o.cap.unwrap_or(L::STRING) {
+        let cap = o.cap.unwrap_or(L::STRING);
+        let code = if s.chars().count() > cap {
             Code::StringTooLong
-        } else if w.hidden(s) {
+        } else if w.hidden(s) || (cap <= L::ONE_LINE && s.contains('\n')) {
             Code::HiddenCharacter
         } else if Patterns::too_many_marks(s, L::MARKS) {
             Code::TooManyMarks
@@ -339,16 +353,31 @@ impl Checker<'_> {
             .map_or_else(|| refuse(Code::BadId, path), Ok)
     }
 
-    fn options(&self, v: &JValue, path: &str, max: usize) -> Check<()> {
+    /// `choice` is the mode of a `choices` part, whose options may be recommended; a select's may not.
+    fn options(&self, v: &JValue, path: &str, max: usize, choice: Option<&str>) -> Check<()> {
         let mut ids = Vec::new();
+        let mut recommended = Vec::new();
+        let optional: &[&str] = if choice.is_some() {
+            &["description", "recommended"]
+        } else {
+            &["description"]
+        };
         for (i, x) in list(v, path, max, 2, Code::ListTooLong)?.iter().enumerate() {
             let at = format!("{path}[{i}]");
-            let o = rec(x, &at, &["id", "label"], &["description"])?;
+            let o = rec(x, &at, &["id", "label"], optional)?;
             ids.push(self.id(o.get("id"), &format!("{at}.id"))?);
             self.text(o.get("label"), &format!("{at}.label"), Text::cap(L::LABEL))?;
             self.maybe(o, &at, "description", Text::default())?;
+            if flag(o, &at, "recommended")? {
+                recommended.push(format!("{at}.recommended"));
+            }
         }
-        unique(&ids, path)
+        unique(&ids, path)?;
+        let allowed = usize::from(choice == Some("single"));
+        match recommended.into_iter().nth(allowed) {
+            Some(at) => refuse(Code::BadRecommended, at),
+            None => Ok(()),
+        }
     }
 
     fn pairs(&self, v: &JValue, path: &str, max: usize) -> Check<()> {
@@ -419,11 +448,11 @@ impl Checker<'_> {
                     v,
                     path,
                     &["type", "id", "mode", "options"],
-                    &["prompt", "submitLabel"],
+                    &["prompt", "submitLabel", "other"],
                 )?;
                 let id = self.id(o.get("id"), &at("id"))?;
-                one_of(o.get("mode"), &at("mode"), &["single", "multi"])?;
-                self.options(o.get("options"), &at("options"), L::OPTIONS)?;
+                let mode = one_of(o.get("mode"), &at("mode"), &["single", "multi"])?;
+                self.options(o.get("options"), &at("options"), L::OPTIONS, Some(mode))?;
                 self.maybe(
                     o,
                     path,
@@ -434,6 +463,7 @@ impl Checker<'_> {
                     },
                 )?;
                 self.button(o, path, "submitLabel")?;
+                flag(o, path, "other")?;
                 Ok(Some(id))
             }
             "confirm" => {
@@ -658,7 +688,7 @@ impl Checker<'_> {
             return refuse(Code::BadType, at("required"));
         }
         if let Some(options) = given(f, "options") {
-            self.options(options, &at("options"), L::SELECT_OPTIONS)?;
+            self.options(options, &at("options"), L::SELECT_OPTIONS, None)?;
         }
         self.maybe(
             f,

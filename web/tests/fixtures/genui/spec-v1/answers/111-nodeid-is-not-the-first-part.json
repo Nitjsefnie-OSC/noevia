@@ -1,0 +1,86 @@
+{
+  "description": "nodeId is always the first choices part.",
+  "spec": {
+    "v": 1,
+    "nodes": [
+      {
+        "type": "choices",
+        "id": "edition",
+        "mode": "single",
+        "prompt": "Which edition?",
+        "options": [
+          {
+            "id": "print",
+            "label": "Print",
+            "recommended": true
+          },
+          {
+            "id": "digital",
+            "label": "Digital"
+          }
+        ],
+        "other": true
+      },
+      {
+        "type": "choices",
+        "id": "copies",
+        "mode": "single",
+        "prompt": "How many copies?",
+        "options": [
+          {
+            "id": "c50",
+            "label": "50 copies",
+            "recommended": true
+          },
+          {
+            "id": "c100",
+            "label": "100 copies"
+          }
+        ],
+        "other": true
+      },
+      {
+        "type": "choices",
+        "id": "extras",
+        "mode": "multi",
+        "options": [
+          {
+            "id": "cover",
+            "label": "Heavier cover"
+          },
+          {
+            "id": "fold",
+            "label": "Folded in half"
+          }
+        ],
+        "submitLabel": "Send to the shop"
+      }
+    ]
+  },
+  "answer": {
+    "nodeId": "copies",
+    "event": "choices",
+    "value": {
+      "edition": {
+        "selected": [
+          "print"
+        ]
+      },
+      "copies": {
+        "selected": [
+          "c50"
+        ]
+      },
+      "extras": {
+        "selected": [
+          "fold"
+        ]
+      }
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_id",
+    "path": "answer.nodeId"
+  }
+}

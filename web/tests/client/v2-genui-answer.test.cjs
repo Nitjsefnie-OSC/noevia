@@ -20,14 +20,14 @@ async function open(d, kind) {
   await h.until(d, () => h.card(d, kind), `the ${kind} card`);
 }
 
-test('choices: the answer is the next user turn: streamChat carries uiAnswer and the line "Picked: …"; the card folds to "You picked …" and focus moves to it', async () => {
+test('choices: the answer is the next user turn: streamChat carries uiAnswer and the picked label as its line; the card folds to "You picked …" and focus moves to it', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: (b, n) => (n === 1 ? cardReply('choices') : thanks()) }) }, async (d) => {
     await open(d, 'choices');
     await d.click(h.buttonText(d, 'choices', 'Spill to RAM'));
     await h.until(d, () => answerPosts(d).length === 1, 'the answer request');
     const body = answerPosts(d)[0].body;
     assert.deepEqual(body.uiAnswer, { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } });
-    assert.equal(body.message, 'Picked: Spill to RAM');
+    assert.equal(body.message, 'Spill to RAM');
     assert.equal(body.chatId, 'c1');
     assert.ok(body.history.some((e) => e.role === 'tool' && e.name === 'render_ui' && e.content === h.FALLBACK.choices), 'the model reads the card back as its fallback text');
     assert.equal(body.history.some((e) => JSON.stringify(e).includes('"nodes"')), false, 'never the spec');
@@ -38,13 +38,13 @@ test('choices: the answer is the next user turn: streamChat carries uiAnswer and
     assert.equal(h.buttonText(d, 'choices', 'Compaction').getAttribute('aria-pressed'), 'false');
     assert.equal(h.buttonText(d, 'choices', 'Spill to RAM').getAttribute('aria-pressed'), 'true');
     const users = d.qa('[data-role="user"]').map((u) => u.textContent);
-    assert.ok(users.some((u) => u.includes('Picked: Spill to RAM')), 'the user bubble shows the readable line');
+    assert.ok(users.some((u) => u.includes('Spill to RAM')), 'the user bubble shows the readable line');
     await h.until(d, () => d.text().includes('Thanks for the answer.'), 'the reply to the answer');
     assert.equal(h.approvalPosts(d).length, 0, 'an answer never touches tool approvals');
   });
 });
 
-test('form and confirm: the readable lines are "Label: value" lines and "Answered: yes"; the values go in uiAnswer', async () => {
+test('form and confirm: the readable lines are "Label: value" lines and the yes label; the values go in uiAnswer', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: (b, n) => (n === 1 ? cardReply('form') : thanks()) }) }, async (d) => {
     await open(d, 'form');
     const c = h.card(d, 'form');
@@ -67,7 +67,7 @@ test('form and confirm: the readable lines are "Label: value" lines and "Answere
     await open(d, 'confirm');
     await d.click(h.buttonText(d, 'confirm', 'Go ahead'));
     await h.until(d, () => answerPosts(d).length === 1, 'the confirm answer');
-    assert.equal(answerPosts(d)[0].body.message, 'Answered: yes');
+    assert.equal(answerPosts(d)[0].body.message, 'Go ahead');
     assert.deepEqual(answerPosts(d)[0].body.uiAnswer, { uiId: 'ui_confirm', nodeId: 'ask', event: 'yes', value: {} });
     await h.until(d, () => h.statusOf(d, 'confirm') === 'You answered Go ahead', 'the answered question');
     assert.equal(h.approvalPosts(d).length, 0);
@@ -82,7 +82,7 @@ test('multi choices: ticks, then the submit button sends every pick once', async
     await d.click(h.buttonText(d, 'multi', 'Run these'));
     await h.until(d, () => answerPosts(d).length === 1, 'the answer');
     assert.deepEqual(answerPosts(d)[0].body.uiAnswer.value, { selected: ['speed', 'acc'] });
-    assert.equal(answerPosts(d)[0].body.message, 'Picked: Speed, Accuracy');
+    assert.equal(answerPosts(d)[0].body.message, 'Speed, Accuracy');
   });
 });
 
@@ -139,7 +139,7 @@ test('the answer turn is saved with uiAnswer once the server took it, and the ca
     assert.deepEqual(card.ui, h.savedUi('choices'));
     const ans = saved.find((e) => e.role === 'user' && e.uiAnswer);
     assert.ok(ans, 'the answer turn is saved');
-    assert.equal(ans.content, 'Picked: Spill to RAM');
+    assert.equal(ans.content, 'Spill to RAM');
     assert.deepEqual(ans.uiAnswer, { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } });
     assert.equal(JSON.stringify(saved).includes('uiAnswerPending'), false, 'session fields are never saved');
   });
@@ -163,7 +163,7 @@ test('#342 an empty 200 answer stream counts as a refusal: the card unlocks with
 test('#342 a drop after the server took the answer, before its first event: the saved chat is read back and the card shows answered', async () => {
   const ask = { role: 'user', content: 'show choices' };
   const card = { role: 'assistant', content: 'Pick one.', model: 'm', ui: h.savedUi('choices') };
-  const ans = { role: 'user', content: 'Picked: Spill to RAM', uiAnswer: { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } } };
+  const ans = { role: 'user', content: 'Spill to RAM', uiAnswer: { uiId: 'ui_choices', nodeId: 'pick', event: 'choice', value: { selected: ['b'] } } };
   let took = false;
   const base = h.world({ chat: (b, n) => {
     if (n === 1) return cardReply('choices');
@@ -178,7 +178,7 @@ test('#342 a drop after the server took the answer, before its first event: the 
     await h.unfold(d, 'choices');
     assert.equal(h.lockedOpen(d, 'choices'), true);
     assert.equal(h.errorOf(d, 'choices'), '', 'no send error');
-    assert.ok(d.qa('[data-role="user"]').some((u) => u.textContent.includes('Picked: Spill to RAM')), 'the answer turn is shown');
+    assert.ok(d.qa('[data-role="user"]').some((u) => u.textContent.includes('Spill to RAM')), 'the answer turn is shown');
     assert.equal(answerPosts(d).length, 1, 'no retry was needed');
   });
 });

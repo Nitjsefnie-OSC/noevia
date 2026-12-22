@@ -1,0 +1,17 @@
+{
+  "description": "Only a choices part takes an own answer.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "confirm",
+      "id": "q",
+      "question": "Shall I go on?",
+      "other": true
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "unknown_key",
+    "path": "spec.root"
+  }
+}

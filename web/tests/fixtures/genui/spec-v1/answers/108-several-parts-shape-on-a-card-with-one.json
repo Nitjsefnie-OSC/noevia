@@ -1,0 +1,42 @@
+{
+  "description": "The other way round.",
+  "spec": {
+    "v": 1,
+    "nodes": [
+      {
+        "type": "choices",
+        "id": "edition",
+        "mode": "single",
+        "prompt": "Which edition?",
+        "options": [
+          {
+            "id": "print",
+            "label": "Print",
+            "recommended": true
+          },
+          {
+            "id": "digital",
+            "label": "Digital"
+          }
+        ],
+        "other": true
+      }
+    ]
+  },
+  "answer": {
+    "nodeId": "edition",
+    "event": "choices",
+    "value": {
+      "edition": {
+        "selected": [
+          "print"
+        ]
+      }
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_enum",
+    "path": "answer.event"
+  }
+}

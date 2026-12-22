@@ -34,6 +34,8 @@ const SPECS = {
   bad: { v: 1, nodes: [{ type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true }] },
 };
 const FALLBACK = { choices: 'Which layout first?\n1. f16 on card 2\n2. Spill to RAM\n3. Compaction', confirm: 'Shall I restart the worker? (yes/no)\nContainer: qa-worker', form: 'Run settings\n- Run name', table: 'Card    VRAM\nB50 #1  16 GB', chart: 'Q8: 31 tok/s\nQ4: 52 tok/s', keyvalue: 'Name: qa-worker', progress: '[done] Build', multi: '1. Speed\n2. Memory\n3. Accuracy', bad: 'Plain **text** for a refused card' };
+/** The shared answer fixtures (tests/fixtures/genui/spec-v1/answers): a card and an answer to it, as the server takes or refuses it. */
+const answerFixture = (name) => JSON.parse(require('node:fs').readFileSync(require('node:path').join(__dirname, '../fixtures/genui/spec-v1/answers', `${name}.json`), 'utf8'));
 /** The `ui` event for a card of `kind` (uiId `ui_<kind>`). */
 const uiEvent = (kind, extra = {}) => ({ type: 'ui', uiId: `ui_${kind}`, v: 1, spec: SPECS[kind], fallback: FALLBACK[kind], index: 0, ...extra });
 /** The saved form of the same card. */
@@ -103,4 +105,4 @@ const buttonText = (d, kind, text) => buttonsOf(d, kind).find((b) => b.textConte
 /** The last history save the page made, as entries. */
 const lastSave = (d) => { const s = d.requests.filter((r) => r.method === 'POST' && r.url === '/api/chats/c1/history'); return s.length ? s[s.length - 1].body.history || s[s.length - 1].body : []; };
 
-module.exports = { PROJECT, SPECS, FALLBACK, sse, liveStream, uiEvent, savedUi, world, mountChat, sendText, until, chatPosts, approvalPosts, card, statusOf, errorOf, buttonsOf, foldOf, unfold, lockedOpen, buttonText, lastSave, json };
+module.exports = { answerFixture, PROJECT, SPECS, FALLBACK, sse, liveStream, uiEvent, savedUi, world, mountChat, sendText, until, chatPosts, approvalPosts, card, statusOf, errorOf, buttonsOf, foldOf, unfold, lockedOpen, buttonText, lastSave, json };

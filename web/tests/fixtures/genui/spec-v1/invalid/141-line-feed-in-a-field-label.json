@@ -1,0 +1,22 @@
+{
+  "description": "A line feed in a form field's label.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "form",
+      "id": "f",
+      "fields": [
+        {
+          "id": "n",
+          "kind": "text",
+          "label": "Name\nand more"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "hidden_character",
+    "path": "spec.root.fields[0].label"
+  }
+}

@@ -101,6 +101,57 @@ fn field_value(f: &JValue, v: &JValue, path: &str) -> Check<Option<String>> {
     }
 }
 
+/// One choices part's answer, `{selected: [optionId], other?: text}`, in words: the labels picked, then the person's own text.
+fn picked(n: &JValue, v: &JValue, path: &str) -> Check<String> {
+    let JValue::Obj(given) = v else {
+        return refuse(Code::NotObject, path);
+    };
+    let may_write = n.get("other").as_bool() == Some(true);
+    if given
+        .iter()
+        .any(|(k, _)| k != "selected" && !(may_write && k == "other"))
+    {
+        return refuse(Code::UnknownKey, path);
+    }
+    let selected = format!("{path}.selected");
+    let JValue::Arr(ids) = v.get("selected") else {
+        return refuse(Code::BadType, selected);
+    };
+    let mut said: Vec<String> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for id in ids {
+        let Some((id, o)) = id
+            .as_str()
+            .and_then(|id| find(n.get("options"), id).map(|o| (id, o)))
+        else {
+            return refuse(Code::BadEnum, selected);
+        };
+        if seen.contains(&id) {
+            return refuse(Code::DuplicateId, selected);
+        }
+        seen.push(id);
+        said.push(label(o).to_owned());
+    }
+    match v.get("other") {
+        JValue::Undefined => {}
+        JValue::Str(text) if text.trim().is_empty() => {
+            return refuse(Code::EmptyString, format!("{path}.other"));
+        }
+        JValue::Str(text) if text.chars().count() > L::OTHER => {
+            return refuse(Code::StringTooLong, format!("{path}.other"));
+        }
+        JValue::Str(text) => said.push(format!("something else, in their own words: {text}")),
+        _ => return refuse(Code::BadType, format!("{path}.other")),
+    }
+    if said.is_empty() {
+        return refuse(Code::ListTooShort, selected);
+    }
+    if said.len() > 1 && n.get("mode").as_str() != Some("multi") {
+        return refuse(Code::ListTooLong, selected);
+    }
+    Ok(said.join(", "))
+}
+
 /// Checks `{nodeId, event, value}` against the stored card. A path starts at `answer`.
 pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> Check<Answer> {
     let Some(n) = spec
@@ -113,36 +164,41 @@ pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> 
     let JValue::Obj(given) = value else {
         return refuse(Code::NotObject, "answer.value");
     };
+    // Two or more choices parts are one set of questions: answered together, in one message.
+    let questions: Vec<&JValue> = spec
+        .nodes()
+        .iter()
+        .filter(|n| n.get("type").as_str() == Some("choices"))
+        .collect();
     let said = match (n.get("type").as_str().unwrap_or_default(), event) {
-        ("choices", "choice") => {
-            if given.iter().any(|(k, _)| k != "selected") {
+        ("choices", "choice") if questions.len() == 1 => {
+            format!("Picked: {}", picked(n, value, "answer.value")?)
+        }
+        ("choices", "choices") if questions.len() > 1 => {
+            if questions.first().and_then(|q| q.get("id").as_str()) != Some(node_id) {
+                return refuse(Code::BadId, "answer.nodeId");
+            }
+            if given.iter().any(|(k, _)| {
+                !questions
+                    .iter()
+                    .any(|q| q.get("id").as_str() == Some(k.as_str()))
+            }) {
                 return refuse(Code::UnknownKey, "answer.value");
             }
-            let JValue::Arr(picked) = value.get("selected") else {
-                return refuse(Code::BadType, "answer.value.selected");
-            };
-            let mut labels: Vec<&str> = Vec::new();
-            let mut seen: Vec<&str> = Vec::new();
-            for id in picked {
-                let Some((id, o)) = id
-                    .as_str()
-                    .and_then(|id| find(n.get("options"), id).map(|o| (id, o)))
-                else {
-                    return refuse(Code::BadEnum, "answer.value.selected");
+            let mut lines = Vec::new();
+            for (i, q) in questions.iter().enumerate() {
+                let path = format!("answer.value[{i}]");
+                let v = match value.get(q.get("id").as_str().unwrap_or_default()) {
+                    JValue::Undefined => return refuse(Code::MissingKey, path),
+                    v => picked(q, v, &path)?,
                 };
-                if seen.contains(&id) {
-                    return refuse(Code::DuplicateId, "answer.value.selected");
-                }
-                seen.push(id);
-                labels.push(label(o));
+                let question = match q.get("prompt").as_str() {
+                    Some(p) => p.to_owned(),
+                    None => format!("Question {}", i + 1),
+                };
+                lines.push(format!("{question}\nPicked: {v}"));
             }
-            if labels.is_empty() {
-                return refuse(Code::ListTooShort, "answer.value.selected");
-            }
-            if labels.len() > 1 && n.get("mode").as_str() != Some("multi") {
-                return refuse(Code::ListTooLong, "answer.value.selected");
-            }
-            format!("Picked: {}", labels.join(", "))
+            lines.join("\n")
         }
         ("confirm", "yes" | "no") => {
             if !given.is_empty() {
@@ -170,9 +226,10 @@ pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> 
                 return refuse(Code::UnknownKey, "answer.value");
             }
             let mut lines = Vec::new();
-            for f in fields {
+            for (i, f) in fields.iter().enumerate() {
                 let id = f.get("id").as_str().unwrap_or_default();
-                let path = format!("answer.value.{id}");
+                // By place, not by id: a refusal never repeats the card.
+                let path = format!("answer.value[{i}]");
                 let v = match value.get(id) {
                     JValue::Undefined | JValue::Null => None,
                     v => field_value(f, v, &path)?,
@@ -199,11 +256,16 @@ pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> 
         node_id: node_id.to_owned(),
         event: event.to_owned(),
         said,
-        asked: ["question", "prompt", "title"]
-            .iter()
-            .find_map(|k| n.get(k).as_str())
-            .unwrap_or_default()
-            .to_owned(),
+        // Several questions stand in the answer itself, each above its own pick.
+        asked: if event == "choices" {
+            String::new()
+        } else {
+            ["question", "prompt", "title"]
+                .iter()
+                .find_map(|k| n.get(k).as_str())
+                .unwrap_or_default()
+                .to_owned()
+        },
     })
 }
 
