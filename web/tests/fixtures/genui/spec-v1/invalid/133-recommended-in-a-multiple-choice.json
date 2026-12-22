@@ -1,0 +1,27 @@
+{
+  "description": "A recommended option where several may be picked.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "multi",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B",
+          "recommended": true
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_recommended",
+    "path": "spec.root.options[1].recommended"
+  }
+}

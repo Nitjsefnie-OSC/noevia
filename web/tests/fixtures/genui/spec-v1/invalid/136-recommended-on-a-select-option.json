@@ -1,0 +1,33 @@
+{
+  "description": "A form's select has no recommended option.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "form",
+      "id": "f",
+      "fields": [
+        {
+          "id": "s",
+          "kind": "select",
+          "label": "Room",
+          "options": [
+            {
+              "id": "a",
+              "label": "Big",
+              "recommended": true
+            },
+            {
+              "id": "b",
+              "label": "Small"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "unknown_key",
+    "path": "spec.root.fields[0].options[0]"
+  }
+}

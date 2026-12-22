@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { openSettingsNav } = require('./settings-nav-helper.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -42,8 +43,7 @@ async function mountApp(d) {
 const diaryButtons = (d) => d.qa('button, a').filter((b) => b.textContent.trim() === 'Diary' && !b.closest('[role="dialog"]'));
 const toAccount = async (d) => {
   // A wide screen has Account as its own page in the sidebar.
-  const pageBtn = d.q('[data-settings-page] [data-settings-page-btn="account"]');
-  if (pageBtn) { await d.click(pageBtn); return; }
+  if (d.q('[data-settings-page] .snav-col')) { await openSettingsNav(d, 'account'); return; }
   // On phone, tap Accounts & AI from the 6-group list first.
   const listBtn = d.q('[data-settings-page] nav.snav-list [data-settings-group-btn="accounts-ai"]');
   if (listBtn) await d.click(listBtn);

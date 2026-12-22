@@ -511,6 +511,7 @@
   .forced-outline { border: 1px solid CanvasText; }
   /* design-lint: allow side-tab — the approval edge the owner approved, drawn in system colours */
   .nv-approval { border: 1px solid CanvasText; border-left-width: 4px; }
+  .forced-mark { color: CanvasText; } /* a mark cut out of a fill: without the fill it would be Canvas on Canvas */
   /* Tone-only fields have no border of their own, and a fill is dropped in this mode: give the shapes back their edge. */
   input, select, textarea, [data-slot="button"], [role="radio"] { border: 1px solid ButtonBorder; }
 }
@@ -775,6 +776,13 @@
 .snav-col .snav { position: static; align-self: stretch; overflow-y: auto; overscroll-behavior: contain; min-height: 0; gap: var(--sp-3); grid-auto-rows: max-content; margin: -3px; padding: 3px; }
 .snav-col .snav button { align-items: center; min-height: 2rem; padding-block: var(--sp-1); }
 .snav-col .snav .grp { padding: 0 var(--sp-3) var(--sp-1); }
+/* At rest the six rows sit close, with air only above each caption. */
+.snav-col .snav:has(.snav-top) { gap: var(--sp-1); }
+.snav-col .snav-group + .snav-group > .grp { padding-top: var(--sp-4); }
+.snav-col .snav .snav-top { min-height: 2.5rem; }
+.snav-col .snav .snav-top[aria-expanded="true"] { color: var(--text); font-weight: 500; }
+/* A page under its open group starts where the group's name starts. */
+.snav-col .snav .snav-sub { padding-left: calc(var(--sp-3) * 2 + 1rem); }
 @media (pointer: coarse) { .snav-col .snav button { min-height: var(--tap); } }
 
 /* #4069: a file preview fits a short screen (a phone held sideways) without a second scroll of the dialog. */

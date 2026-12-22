@@ -10,6 +10,7 @@ Nothing here depends on a programming language: the cards are JSON, the refusals
 |---|---|
 | `valid/NNN-name.json` | A card that must be accepted. |
 | `invalid/NNN-name.json` | A card that must be refused, with the reason code and the path. |
+| `answers/NNN-name.json` | A card and a person's answer to it, with the words the model reads (`said`, and `asked` when the part had a question; `parts` with one of each per question when there are several) or the refusal. 001 to 099 are taken, 101 and up are refused. Only the server checks answers; the web tests send the same answers from the drawn card. |
 | `words.json` | The shared data: hidden code-point ranges, the folding table and the word lists. The Rust validator should read this file as it is (for example with `include_str!`). It also lists the reserved ids and the "anywhere" role words. |
 
 Every fixture file is one JSON object:
@@ -30,7 +31,7 @@ Every fixture file is one JSON object:
 - Invisible characters are written as `\uXXXX` escapes, so that they show up in a review. A character outside the basic plane is a surrogate pair of escapes.
 - Each case holds **exactly one fault**. When a card has two faults, which of the two is reported is not part of the contract. The one-fault verdicts are.
 
-This folder holds **157 cases (26 valid, 131 invalid)**. Files are static. To add a case, add a file with the next number. Names are lower-case words with dashes. Use only synthetic model names (for example `Synthetic-Chat-A`), never real ones.
+This folder holds **172 cases (31 valid, 141 invalid)** and **19 answers**. Files are static. To add a case, add a file with the next number. Names are lower-case words with dashes. Use only synthetic model names (for example `Synthetic-Chat-A`), never real ones.
 
 ## Unicode version
 
@@ -44,13 +45,19 @@ Format 1 has seven component types. Five more (`checklist`, `diagram`, `code`, `
 
 | `type` | Required | Optional | Caps |
 |---|---|---|---|
-| `choices` | `id`, `mode` (`single`\|`multi`), `options` | `prompt`, `submitLabel` | 2 to 8 options; option `label` ≤ 80, `description` ≤ 500; `submitLabel` ≤ 30 |
+| `choices` | `id`, `mode` (`single`\|`multi`), `options` | `prompt`, `submitLabel`, `other` (boolean) | 2 to 8 options; option `label` ≤ 80, `description` ≤ 500, `recommended` (boolean); `submitLabel` ≤ 30 |
 | `confirm` | `id`, `question` | `rows`, `yesLabel`, `noLabel` | 1 to 8 rows (`key` ≤ 80, `value` ≤ 500, may be empty); labels ≤ 30 |
 | `form` | `id`, `fields` | `title`, `submitLabel` | 1 to 8 fields; see below |
 | `table` | `columns`, `rows` | `title` | 1 to 6 columns (`id`, `label` ≤ 80, optional `align` of `left`\|`right`\|`center`); 1 to 30 rows, each with exactly one cell per column; a cell may be empty |
 | `chart` | `kind` (`bar`\|`line`), `xLabel`, `yLabel`, `points` | `title`, `summary`, `unit` | 1 to 40 points (`label` ≤ 80, finite `value`); axis labels ≤ 80; `unit` ≤ 20 |
 | `progress` | `steps` | `title` | 1 to 12 steps (`label`, `state` of `pending`\|`active`\|`done`\|`failed`) |
 | `keyvalue` | `rows` | `title` | 1 to 16 rows (`key` ≤ 80, `value` ≤ 500, may be empty) |
+
+**Recommended.** At most one option of a `choices` part has `recommended: true`, and only with `mode: "single"`; anything else is `bad_recommended` at the first option that breaks the rule (`spec.root.options[2].recommended`). It is shown first, with the word "Recommended". That is display only: the ids, the saved card and the order in the plain text stay as sent. `false` says nothing. A form's `select` options have no such key.
+
+**Something else.** `other: true` on a `choices` part adds a last row where the person writes their own answer. The row's words are the app's, never the model's, so `other` is a flag and not a text. It is not counted among the 8 options.
+
+**Several questions.** Two or more `choices` parts in one card share one Send and are answered in one message (see "Answers").
 
 A form field has `id`, `kind` (`text`, `longtext`, `number`, `select`, `checkbox`, `date`; there is **no** password kind) and `label` (≤ 80), and optionally `required` (boolean), `options`, `min`, `max`, `maxLength`, `placeholder` (≤ 100). `options` belong to `select` only (2 to 12 of them) and are required there. `min` and `max` belong to `number` only, must be finite, and `min` may not be above `max`. `maxLength` belongs to `text` (1 to 200) and `longtext` (1 to 2000) and must be a whole number. `placeholder` is not allowed on `select` and `checkbox`. Field ids are unique within the form.
 
@@ -70,7 +77,7 @@ Every free text (labels, titles, prompts, questions, cells, values, hints and th
 
 1. It is a string (`bad_type`).
 2. Its length in code points is within the cap (`string_too_long`).
-3. It holds no hidden character (`hidden_character`): no code point inside the `hidden_ranges` of `words.json`. The ranges cover control characters (except the line feed, which is allowed), the soft hyphen, the Arabic and Syriac format characters (U+0600–0605, U+06DD, U+070F, U+0890–0891, U+08E2), zero-width characters and joiners, bidi marks, embeddings, overrides and isolates (U+200E/F, U+202A–202E, U+2066–2069), the line and paragraph separators, invisible fillers (braille blank, Hangul filler), the byte-order mark, Kaithi and Egyptian-hieroglyph format characters (U+110BD, U+110CD, U+13430–1343F), the invisible musical symbols (U+1D159 null notehead, U+1D173–1D17A beam and tie controls), private use, surrogates, non-characters, the specials block and tag characters. A no-break space (U+00A0, U+202F) and the emoji variation selector (U+FE0F) are **allowed**.
+3. It holds no hidden character (`hidden_character`): no code point inside the `hidden_ranges` of `words.json`. The ranges cover control characters (except the line feed, which is allowed), the soft hyphen, the Arabic and Syriac format characters (U+0600–0605, U+06DD, U+070F, U+0890–0891, U+08E2), zero-width characters and joiners, bidi marks, embeddings, overrides and isolates (U+200E/F, U+202A–202E, U+2066–2069), the line and paragraph separators, invisible fillers (braille blank, Hangul filler), the byte-order mark, Kaithi and Egyptian-hieroglyph format characters (U+110BD, U+110CD, U+13430–1343F), the invisible musical symbols (U+1D159 null notehead, U+1D173–1D17A beam and tie controls), private use, surrogates, non-characters, the specials block and tag characters. **A short text is one line:** where the cap is 100 characters or less (labels, keys, button text, units, hints) the line feed is a hidden character too, because a button shows it as a space while the model reads a second line. A no-break space (U+00A0, U+202F) and the emoji variation selector (U+FE0F) are **allowed**.
 4. It has no more than 4 combining marks in a row (`too_many_marks`, the stacked "zalgo" trick). A combining mark is any code point of Unicode category **M**: `Mn` (accents), `Mc` (spacing marks) and `Me` (enclosing marks such as U+20DD). Counted on the text as given, before any folding.
 5. It is not blank (`empty_string`), unless the place allows an empty text (table cells, row values). Blank means **no code point shows anything**: not one code point of category `L`, `N`, `P` or `S` (letter, digit, punctuation or symbol). Spaces, marks, format characters and the like alone are blank.
 6. It holds no markup (`html_markup`): a `<` followed by optional ASCII white space, an optional `/`, optional white space and then an ASCII letter, `!` or `?`; or an entity (`&`, an optional `#`, one or more ASCII letters, digits or `_`, then `;`); or the word `javascript` or `vbscript` (any case), optional ASCII white space and a `:`. Web addresses are fine: they stay plain text and are never linked.
@@ -137,6 +144,7 @@ Then:
 | `too_many_marks` | More than 4 combining marks (category `M`) in a row. |
 | `too_deep` | Objects and lists nested more than 32 levels deep. |
 | `number_out_of_range` | A number is more than 1e15 in size. |
+| `bad_recommended` | More than one recommended option in a `choices` part, or one where several may be picked. |
 
 ## Order of the checks
 
@@ -162,7 +170,7 @@ Inside a node, after `unknown_key` and `missing_key`:
 
 | Node | What is checked, in this order |
 |---|---|
-| `choices` | `type`, `id`, `mode`, `options` (the list; then for each option `id`, `label`, `description`; then unique option ids), `prompt`, `submitLabel` |
+| `choices` | `type`, `id`, `mode`, `options` (the list; then for each option `id`, `label`, `description`, `recommended`; then unique option ids; then `bad_recommended`), `prompt`, `submitLabel`, `other` |
 | `confirm` | `id`, `question`, `rows` (the list; each row's `key`, `value`), `yesLabel`, `noLabel` |
 | `form` | `fields` first (the list; then for each field: `kind`, `id`, `label`, then the kind rules: options, min/max, maxLength, placeholder; then `min`, `max`, `maxLength`; then `required`, the `options` contents and the `placeholder` text), then unique field ids, **then the form's own `id`**, then `title`, then `submitLabel` |
 | `table` | `columns` (the list; each column's `id`, `label`, `align`; then unique column ids), `rows` (the list; each row must be a list, then `row_width`, then each cell), `title` |
@@ -171,6 +179,26 @@ Inside a node, after `unknown_key` and `missing_key`:
 | `keyvalue` | `rows` (the list; each row's `key`, `value`), `title` |
 
 Inside one text, the order is the list under "Text rules". Message wording is not part of the contract. Only `valid`, `code` and `path` are.
+
+## Answers
+
+An answer is `{uiId, nodeId, event, value}` beside the text of the person's next message. The server checks it against the card it stored, never against what the client says the card was.
+
+| Card | `nodeId` | `event` | `value` |
+|---|---|---|---|
+| one `choices` part | the part | `choice` | `{selected: [optionId, …], other?: text}` |
+| two or more `choices` parts | the first of them | `choices` | `{<partId>: {selected: […], other?: text}, …}`, **every** `choices` part of the card |
+| `confirm` | the part | `yes` or `no` | `{}` |
+| `form` | the part | `submit` | `{<fieldId>: value, …}` |
+
+- `selected` is always there and may be empty only when `other` is given. A single choice has exactly one answer: one id **or** `other`. A multiple choice has one or more ids, `other`, or both. No id twice.
+- `other` is allowed only where the part has `other: true` (else `unknown_key`). It is text (`bad_type`), not blank (`empty_string`; U+FEFF alone is blank too), at most **200 code points** (`string_too_long`).
+- `choice` on a card with several `choices` parts, and `choices` on a card with one, are `bad_enum` at `answer.event`. A part left out is `missing_key`.
+- A `confirm` or a `form` beside the questions is answered by its own button. A card is answered once, whichever part it was.
+- A path starts at `answer` and names a part or a field by its **place** in the card (`answer.value[1].selected`), never by its id: a refusal repeats nothing from the card or the answer.
+- What the model reads is written by the server: `Picked: <labels>`, and for `other` `something else, in their own words: <text>`. The part's own question stands beside the answer. With several questions they are numbered, and each question and each answer to it is given on its own. Every question and every answer is its own JSON-quoted string, handed over as data: the person's text cannot close the quote, and a question, which may hold line breaks, cannot pass for something the person said.
+- The message shown and saved as the person's own holds their answers alone, one line per question. The question text is never in it.
+- An answer never allows a tool.
 
 ## Duplicate keys
 
@@ -185,7 +213,7 @@ These are known, accepted and written down, so nobody is surprised by them later
 
 ## What is deliberately not in here
 
-- Rendering, the fixed card chrome, answers and the server's checks of answers (later steps of the plan).
+- Rendering and the fixed card chrome.
 - The experimental types' own fixtures: the web preview has tests of its own for them. Only the refusal in v1 mode is shared (`experimental-checklist`).
 - Values that JSON cannot carry (`NaN`, infinities) and lone surrogates: a Rust JSON reader refuses them before the validator runs. (The web tests still check `NaN` and infinities directly, because a JavaScript caller can hand them in.)
 - The fixed form note, `dir="auto"`, the reduced-motion spinner and the other rendering rules: plan W2.

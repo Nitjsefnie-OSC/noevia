@@ -1,0 +1,26 @@
+{
+  "description": "One recommended option in a single choice; it is not the first in the list, and the list keeps its order.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B",
+          "description": "Fits most cases",
+          "recommended": true
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

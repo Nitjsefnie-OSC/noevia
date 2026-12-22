@@ -16,7 +16,8 @@ const confirmSrc = (() => {
 
 test('the confirm card is neutral: no brand button, no tool-call icons, no approve/allow/deny words, a fixed header and footer', () => {
   assert.doesNotMatch(confirmSrc, /variant="(brand|default|destructive)"/);
-  assert.match(confirmSrc, /variant="secondary"/);
+  assert.doesNotMatch(confirmSrc, /<Button/, 'no buttons at all: those are the approval\'s shape');
+  assert.equal([...confirmSrc.matchAll(/<TapRow /g)].length, 2, 'yes and no are choice rows');
   assert.doesNotMatch(confirmSrc, /\b(Check|X|Shield|Lock|Wrench|Terminal)\b/, 'no tool-call or status icons');
   assert.doesNotMatch(confirmSrc, /approv|allow|deny|denied|grant|permission/i);
   assert.doesNotMatch(confirmSrc, /ring-|border/, 'tone, not outlines');

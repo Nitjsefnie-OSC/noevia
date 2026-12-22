@@ -25,14 +25,14 @@ function tabStops(d, root) {
   return stops;
 }
 
-test('choices: a fieldset named by its prompt, one aria-pressed button per option at 44 px, model text with dir="auto"; Tab reaches every option', async () => {
+test('choices: a fieldset named by its prompt, one aria-pressed button per option at 48 px, model text with dir="auto"; Tab reaches every option', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent('choices')) }) }, async (d) => {
     const c = await cardFor(d, 'choices');
     assert.equal(c.querySelectorAll('fieldset legend').length, 1);
     assert.equal(c.querySelector('fieldset legend').textContent, 'Which layout first?');
     const opts = [...c.querySelectorAll('button[aria-pressed]')];
     assert.deepEqual(opts.map((b) => b.getAttribute('aria-pressed')), ['false', 'false', 'false']);
-    assert.ok(opts.every((b) => /\bmin-h-11\b/.test(b.className)), 'each option is at least 44 px tall');
+    assert.ok(opts.every((b) => /\bmin-h-12\b/.test(b.className)), 'each option is at least 48 px tall');
     assert.equal(c.querySelectorAll('[dir="auto"]').length >= 4, true, 'the prompt and labels keep their own direction');
     assert.equal(tabStops(d, c).length, 3);
     assert.equal(c.querySelectorAll('[data-genui-status]').length, 0, 'an unanswered card says nothing about an answer');
@@ -40,7 +40,7 @@ test('choices: a fieldset named by its prompt, one aria-pressed button per optio
   });
 });
 
-test('confirm: neutral card with the fixed header and footer, the question names the section, two secondary 44 px buttons', async () => {
+test('confirm: neutral card with the fixed header and footer, the question names the section, yes and no as two plain 48 px rows', async () => {
   await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent('confirm')) }) }, async (d) => {
     const c = await cardFor(d, 'confirm');
     const sec = c.querySelectorAll('section[data-testid="genui-confirm"]');
@@ -50,7 +50,7 @@ test('confirm: neutral card with the fixed header and footer, the question names
     assert.match(sec[0].textContent, /Answering doesn't give the assistant permission to do anything\.$/);
     const btns = [...sec[0].querySelectorAll('button')];
     assert.deepEqual(btns.map((b) => b.textContent), ['Go ahead', 'Not now']);
-    assert.ok(btns.every((b) => /\bh-11\b/.test(b.className) && /\bbg-field\b/.test(b.className) && !/\bbg-brand\b/.test(b.className)), 'secondary, never brand');
+    assert.ok(btns.every((b) => /\bmin-h-12\b/.test(b.className) && !/\bbg-(?:field|brand|primary)\b/.test(b.className)), 'rows, never filled buttons like an approval has');
     assert.equal(/Approve|Allow|Deny/.test(c.textContent), false);
     assert.equal(c.querySelectorAll('[data-testid^="tool-approval"]').length, 0);
     assert.ok(c.closest('[data-role="assistant"]'), 'drawn inside the reply');
@@ -203,6 +203,10 @@ test('confirm vs tool approval in one reply: each works on its own; a "yes" neve
     live.push({ type: 'meta', model: 'm' }); live.push(TOOL); live.push({ ...h.uiEvent('confirm'), index: 1 });
     await h.until(d, () => h.card(d, 'confirm') && d.byText('button', 'Approve'), 'the card and the approval card');
     assert.equal(h.buttonsOf(d, 'confirm').every((b) => b.disabled), true, 'the card waits while its reply is still open');
+    const note = () => h.card(d, 'confirm').querySelector('[data-genui-note]');
+    assert.equal(note().textContent, "Answer the approval first. Answering doesn't give the assistant permission to do anything.", 'and says why, and still that answering allows nothing');
+    assert.equal(note().getAttribute('role'), 'status', 'a screen reader hears it');
+    assert.match(d.qa('[data-chat-announcer]')[0].textContent, /The assistant added a question\. Answer the approval first\./);
     assert.equal(h.card(d, 'confirm').contains(d.byText('button', 'Approve')), false, 'the approval buttons are not part of the card');
     await d.click(d.byText('button', 'Approve'));
     await h.until(d, () => h.approvalPosts(d).length === 1, 'the approval post');
@@ -210,6 +214,7 @@ test('confirm vs tool approval in one reply: each works on its own; a "yes" neve
     assert.equal(h.statusOf(d, 'confirm'), '', 'approving the tool answers nothing on the card');
     live.push({ type: 'tool_result', index: 0, name: 'files_write', applied: true, text: 'Saved.' }); live.push({ type: 'done', model: 'm' }); live.end();
     await h.until(d, () => !h.buttonText(d, 'confirm', 'Go ahead').disabled, 'the card open once the reply ends');
+    assert.equal(note().textContent, "Answering doesn't give the assistant permission to do anything.", 'the normal line is back');
     await d.click(h.buttonText(d, 'confirm', 'Go ahead'));
     await h.until(d, () => h.chatPosts(d).length === 2, 'the answer');
     assert.deepEqual(h.chatPosts(d)[1].body.uiAnswer, { uiId: 'ui_confirm', nodeId: 'ask', event: 'yes', value: {} });
@@ -233,5 +238,71 @@ test('Stop declines the tool card but leaves the confirm card answerable', async
     assert.equal(h.chatPosts(d)[1].body.uiAnswer.event, 'no');
     assert.equal(h.approvalPosts(d).length, 1, 'only the deny Stop sent');
     live.end();
+  });
+});
+
+test('one frame per card: no part of any card brings a surface, field or raised box of its own', async () => {
+  for (const kind of ['choices', 'multi', 'confirm', 'form', 'table', 'chart', 'keyvalue', 'progress']) {
+    await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent(kind)) }) }, async (d) => {
+      const c = await cardFor(d, kind);
+      if (kind === 'chart') await d.click(h.buttonText(d, 'chart', 'Show as table'));
+      assert.equal(c.querySelectorAll('.bg-surface').length, 1, `${kind}: one surface`);
+      const boxes = [...c.querySelectorAll('.bg-elevated, .bg-field, .bg-selected')].filter((e) => !e.matches('button, input, select, textarea'));
+      assert.deepEqual(boxes.map((e) => e.outerHTML.slice(0, 90)), [], `${kind}: no box inside it`);
+      assert.equal(c.querySelectorAll('[class*="warning"], [class*="amber"]').length, 0, `${kind}: never the approval's colour`);
+    });
+  }
+});
+
+test('Send is in the accent colour only where several answers share it: multi choices and a form with several fields, never single choices or a confirm', async () => {
+  for (const [kind, n] of [['choices', 0], ['confirm', 0], ['multi', 1], ['form', 1]]) {
+    await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent(kind)) }) }, async (d) => {
+      const c = await cardFor(d, kind);
+      assert.equal(c.querySelectorAll('button.bg-brand').length, n, kind);
+    });
+  }
+});
+
+test('an answered card that also shows data stays open too, with its answer on the line', async () => {
+  const spec = { v: 1, nodes: [...h.SPECS.table.nodes, ...h.SPECS.choices.nodes] };
+  const q = h.SPECS.choices.nodes.find((n) => n.type === 'choices');
+  const answer = { uiId: 'ui_mixed', nodeId: q.id, event: 'choice', value: { selected: [q.options[0].id] } };
+  const saved = [{ role: 'user', content: 'Which?' }, { role: 'assistant', content: 'Look.', model: 'm', ui: { v: 1, uiId: 'ui_mixed', spec, fallback: 'x' } }, { role: 'user', content: 'Picked', uiAnswer: answer }, { role: 'assistant', content: 'Fine.', model: 'm' }];
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ saved, chat: () => h.json({ error: 'no' }, 500) }) }, async (d) => {
+    await h.mountChat(d);
+    await h.until(d, () => /You picked/.test(h.statusOf(d, 'mixed')), 'the answered card');
+    assert.equal(h.foldOf(d, 'mixed').getAttribute('aria-expanded'), 'true');
+    assert.equal(h.card(d, 'mixed').querySelectorAll('table').length, 1, 'the table is still shown');
+  });
+});
+
+test('a card with a question and data that was never answered stays open, so moving on does not take the data away; the line folds it', async () => {
+  const spec = { v: 1, nodes: [...h.SPECS.table.nodes, ...h.SPECS.choices.nodes] };
+  const saved = [{ role: 'user', content: 'Which?' }, { role: 'assistant', content: 'Look.', model: 'm', ui: { v: 1, uiId: 'ui_mixed', spec, fallback: 'x' } }, { role: 'user', content: 'Later' }, { role: 'assistant', content: 'Fine.', model: 'm' }];
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ saved, chat: () => h.json({ error: 'no' }, 500) }) }, async (d) => {
+    await h.mountChat(d);
+    await h.until(d, () => h.statusOf(d, 'mixed') === 'Not answered', 'the stale card');
+    assert.equal(h.foldOf(d, 'mixed').getAttribute('aria-expanded'), 'true');
+    assert.equal(h.card(d, 'mixed').querySelectorAll('table').length, 1, 'the table is still shown');
+    await d.click(h.foldOf(d, 'mixed'));
+    assert.equal(h.card(d, 'mixed').querySelectorAll('table').length, 0, 'folded on tap');
+  });
+});
+
+test('a choices card beside an open approval says why it waits, and stops saying it once the reply ends; a card that only streams says nothing', async () => {
+  const live = h.liveStream();
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: () => live.response() }) }, async (d) => {
+    await h.mountChat(d);
+    await h.sendText(d, 'ask me');
+    live.push({ type: 'meta', model: 'm' }); live.push(h.uiEvent('choices'));
+    await h.until(d, () => h.card(d, 'choices'), 'the card');
+    const note = () => h.card(d, 'choices').querySelector('[data-genui-note]');
+    assert.equal(note().textContent, '', 'only streaming: nothing to answer first');
+    live.push({ ...TOOL, index: 1 });
+    await h.until(d, () => note().textContent === 'Answer the approval first.', 'the reason');
+    await d.click(d.byText('button', 'Approve'));
+    live.push({ type: 'tool_result', index: 1, name: 'files_write', applied: true, text: 'Saved.' }); live.push({ type: 'done', model: 'm' }); live.end();
+    await h.until(d, () => !h.buttonText(d, 'choices', 'Compaction').disabled, 'the card open');
+    assert.equal(note().textContent, '');
   });
 });

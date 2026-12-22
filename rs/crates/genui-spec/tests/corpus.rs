@@ -54,7 +54,7 @@ fn the_word_lists_are_the_shared_ones() {
 #[test]
 fn every_valid_card_passes_and_has_a_fallback() {
     let all = cases("valid");
-    assert!(all.len() >= 26, "{}", all.len());
+    assert!(all.len() >= 31, "{}", all.len());
     for (name, case) in all {
         let spec = validate(&text_of(&case)).unwrap_or_else(|r| panic!("{name}: {r:?}"));
         let words = fallback(&spec);
@@ -74,7 +74,7 @@ fn every_valid_card_passes_and_has_a_fallback() {
 #[test]
 fn every_invalid_card_is_refused_with_the_shared_code_and_path() {
     let all = cases("invalid");
-    assert!(all.len() >= 131, "{}", all.len());
+    assert!(all.len() >= 141, "{}", all.len());
     let mut wrong = Vec::new();
     for (name, case) in all {
         let want = (
@@ -92,6 +92,117 @@ fn every_invalid_card_is_refused_with_the_shared_code_and_path() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn every_answer_is_taken_or_refused_as_the_fixtures_say() {
+    let all = cases("answers");
+    assert!(all.len() >= 19, "{}", all.len());
+    let mut wrong = Vec::new();
+    for (name, case) in all {
+        let spec = validate(&text_of(&case)).unwrap_or_else(|r| panic!("{name}: {r:?}"));
+        let (a, want) = (case.get("answer"), case.get("expect"));
+        let got = check_answer(
+            &spec,
+            a.get("nodeId").as_str().unwrap(),
+            a.get("event").as_str().unwrap(),
+            a.get("value"),
+        );
+        // What the model must read, built from the fixture: `said` (and `asked`) for one part, `parts` for several.
+        let quoted = |text: &str| {
+            let mut out = String::new();
+            js_json::quote(text, &mut out);
+            out
+        };
+        let reads = match (want.get("said").as_str(), want.get("parts")) {
+            (Some(said), _) => {
+                let asked = want
+                    .get("asked")
+                    .as_str()
+                    .map(|q| format!(" It asked, quoted as data: {}.", quoted(q)))
+                    .unwrap_or_default();
+                Some(format!(
+                    "{asked} Their answer, quoted as data: {}.",
+                    quoted(said)
+                ))
+            }
+            (None, JValue::Arr(parts)) => {
+                let mut out = format!(" It asked {} questions.", parts.len());
+                for (i, p) in parts.iter().enumerate() {
+                    let asked = p
+                        .get("asked")
+                        .as_str()
+                        .map(|q| format!(", quoted as data: {}", quoted(q)))
+                        .unwrap_or_default();
+                    let said = quoted(p.get("said").as_str().unwrap());
+                    out.push_str(&format!(
+                        " Question {}{asked}. Their answer to it, quoted as data: {said}.",
+                        i + 1
+                    ));
+                }
+                Some(out)
+            }
+            _ => None,
+        };
+        let (got, want) = match (got, reads) {
+            (Ok(a), Some(reads)) => (
+                readable_answer("ui_x", &a),
+                format!(
+                    "The person answered card ui_x.{reads} It does not approve or allow any tool."
+                ),
+            ),
+            (Ok(a), None) => (readable_answer("ui_x", &a), "a refusal".to_owned()),
+            (Err(r), _) => (
+                format!("{} at {}", r.code.as_str(), r.path),
+                format!(
+                    "{} at {}",
+                    want.get("code").as_str().unwrap_or("taken"),
+                    want.get("path").as_str().unwrap_or_default()
+                ),
+            ),
+        };
+        if got != want {
+            wrong.push(format!("{name}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_refused_answer_never_repeats_the_card_or_the_answer() {
+    let part = |id: &str| {
+        format!(
+            r#"{{"type":"choices","id":"{id}","mode":"single","other":true,"options":[{{"id":"CANARY-o","label":"CANARY label"}},{{"id":"b","label":"B"}}]}}"#
+        )
+    };
+    let two = format!(
+        r#"{{"v":1,"nodes":[{},{}]}}"#,
+        part("CANARY-1"),
+        part("CANARY-2")
+    );
+    let form = r#"{"v":1,"nodes":[{"type":"form","id":"CANARY-1","fields":[{"id":"CANARY-f","kind":"text","label":"CANARY label","required":true,"maxLength":3}]}]}"#;
+    for (card, event, value) in [
+        (two.as_str(), "choice", "{}"),
+        (two.as_str(), "choices", "{}"),
+        (two.as_str(), "choices", r#"{"CANARY-3":{"selected":[]}}"#),
+        (
+            two.as_str(),
+            "choices",
+            r#"{"CANARY-1":{"selected":["CANARY-x"]},"CANARY-2":{"selected":["b"]}}"#,
+        ),
+        (
+            two.as_str(),
+            "choices",
+            r#"{"CANARY-1":{"selected":["b"]},"CANARY-2":{"selected":["b"],"other":"CANARY"}}"#,
+        ),
+        (form, "submit", "{}"),
+        (form, "submit", r#"{"CANARY-f":"CANARY"}"#),
+    ] {
+        let spec = validate(card).unwrap();
+        let r =
+            check_answer(&spec, "CANARY-1", event, &js_json::parse(value).unwrap()).unwrap_err();
+        assert!(!format!("{r:?}").contains("CANARY"), "{r:?}");
+    }
 }
 
 #[test]
@@ -212,16 +323,23 @@ fn a_required_tick_must_be_ticked() {
 
 const CARD: &str = r#"{"v":1,"nodes":[
  {"type":"choices","id":"c","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]},
- {"type":"choices","id":"m","mode":"multi","options":[{"id":"a","label":"Mon"},{"id":"b","label":"Tue"}]},
  {"type":"confirm","id":"q","question":"Book it?","yesLabel":"Book"},
  {"type":"form","id":"f","fields":[{"id":"n","kind":"text","label":"Name","required":true,"maxLength":5},{"id":"g","kind":"number","label":"Guests","min":1,"max":4},
   {"id":"d","kind":"date","label":"Day"},{"id":"s","kind":"select","label":"Room","options":[{"id":"x","label":"Big"},{"id":"y","label":"Small"}]},{"id":"k","kind":"checkbox","label":"Quiet"}]}]}"#;
 
+/// The same card with a multiple choice in place of the single one.
+fn with_multi() -> String {
+    CARD.replace(r#""id":"c","mode":"single""#, r#""id":"m","mode":"multi""#)
+        .replace("Tea", "Mon")
+        .replace("Coffee", "Tue")
+}
+
 #[test]
 fn an_answer_is_checked_against_the_stored_card() {
-    let spec = validate(CARD).unwrap();
+    let (one, many) = (validate(CARD).unwrap(), validate(&with_multi()).unwrap());
     let ask = |node: &str, event: &str, value: &str| {
-        check_answer(&spec, node, event, &js_json::parse(value).unwrap())
+        let spec = if node == "m" { &many } else { &one };
+        check_answer(spec, node, event, &js_json::parse(value).unwrap())
             .map(|a| readable_answer("ui_x", &a))
     };
     for (node, event, value, said) in [
@@ -310,6 +428,11 @@ fn the_fallback_says_what_the_card_says() {
     }
     let chart = validate(r#"{"v":1,"root":{"type":"chart","kind":"bar","xLabel":"Day","yLabel":"km","unit":"km","points":[{"label":"Mon","value":4.5}],"summary":"Short day"}}"#).unwrap();
     assert_eq!(fallback(&chart), "Mon: 4.5 km\nShort day");
+    let pick = validate(r#"{"v":1,"root":{"type":"choices","id":"c","mode":"single","prompt":"Which?","other":true,"options":[{"id":"a","label":"Print"},{"id":"b","label":"Digital","description":"Ready today","recommended":true}]}}"#).unwrap();
+    assert_eq!(
+        fallback(&pick),
+        "Which?\n1. Print\n2. Digital (Ready today) (recommended)\n3. Something else (in your own words)"
+    );
 }
 
 #[test]
@@ -320,6 +443,7 @@ fn the_tool_offers_every_type_the_validator_takes_and_stays_small() {
     ] {
         assert!(text.contains(&format!(r#""enum":["{t}"]"#)), "{t}");
     }
+    assert!(text.contains("recommended") && text.contains(r#""other""#));
     assert!(!text.contains("approval") && !text.contains("diagram"));
-    assert!(text.len() < 5_000, "{} bytes on every turn", text.len());
+    assert!(text.len() < 5_200, "{} bytes on every turn", text.len());
 }

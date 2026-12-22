@@ -9,6 +9,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { openSettingsNav } = require('./settings-nav-helper.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -126,11 +127,11 @@ test('item 4: the Settings page has an h1 heading that names it, and focus moves
     const nav = page.querySelector('nav[aria-label="Settings pages"]');
     assert.ok(nav, 'a labelled list of pages');
     const buttons = [...nav.querySelectorAll('button')];
-    assert.equal(buttons.length, nav.querySelectorAll('[data-settings-page-btn]').length, 'every button is a page');
-    assert.ok(buttons.length >= 15, `one button per page (${buttons.length})`);
+    assert.equal(buttons.length, nav.querySelectorAll('[data-settings-page-btn], [data-settings-group-btn]').length, 'every button is a group or a page');
+    assert.equal(nav.querySelectorAll('[data-settings-group-btn]').length, 6);
     for (const b of buttons) { assert.equal(b.type, 'button', b.textContent); assert.notEqual(b.getAttribute('tabindex'), '-1', `${b.textContent} stays in the tab order`); }
     assert.equal(nav.querySelectorAll('[aria-current="page"]').length, 1, 'one open page is marked');
-    nav.querySelector('[data-settings-page-btn="general"]').focus();
+    nav.querySelector('[data-settings-group-btn="chat-assistant"]').focus();
     await d.click(d.w.document.activeElement);
     await d.settle(60);
     const h1After = page.querySelector('h1');

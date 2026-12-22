@@ -57,23 +57,20 @@ fn part(kind: &str, required: &[&str], properties: Vec<(&str, JValue)>) -> JValu
     )
 }
 
-const DESCRIPTION: &str = "Show the person ONE small card in this reply: choices to pick from, a yes/no question, a short form, a table, a chart, progress, or key-value facts. Plain text is the default: use a card only when picking, comparing or reading data is clearly easier. Put the choice you recommend first. The card shows data only: it cannot run anything or give permission. Never ask for passwords, keys or codes. The person's answer arrives as their next message.";
+const DESCRIPTION: &str = "Show the person ONE small card in this reply: choices to pick from, a yes/no question, a short form, a table, a chart, progress, or key-value facts. Plain text is the default: use a card only when picking, comparing or reading data is clearly easier. Mark the one option you would pick as recommended (mode single). other: true adds a row for their own words. Several choices parts share one Send. The card shows data only: it cannot run anything or give permission. Never ask for passwords, keys or codes. The person's answer arrives as their next message.";
 
 pub fn tool_definition() -> JValue {
     let id = || text(64);
-    let options = |max| {
-        list(
-            object(
-                &["id", "label"],
-                vec![
-                    ("id", id()),
-                    ("label", text(L::LABEL)),
-                    ("description", text(L::STRING)),
-                ],
-            ),
-            2,
-            max,
-        )
+    let options = |max, choice: bool| {
+        let mut keys = vec![
+            ("id", id()),
+            ("label", text(L::LABEL)),
+            ("description", text(L::STRING)),
+        ];
+        if choice {
+            keys.push(("recommended", plain("boolean")));
+        }
+        list(object(&["id", "label"], keys), 2, max)
     };
     let pairs = |max| {
         list(
@@ -95,7 +92,7 @@ pub fn tool_definition() -> JValue {
             ),
             ("label", text(L::LABEL)),
             ("required", plain("boolean")),
-            ("options", options(L::SELECT_OPTIONS)),
+            ("options", options(L::SELECT_OPTIONS, false)),
             ("min", plain("number")),
             ("max", plain("number")),
             ("maxLength", plain("integer")),
@@ -128,9 +125,10 @@ pub fn tool_definition() -> JValue {
             vec![
                 ("id", id()),
                 ("mode", choice(&["single", "multi"])),
-                ("options", options(L::OPTIONS)),
+                ("options", options(L::OPTIONS, true)),
                 ("prompt", text(L::STRING)),
                 ("submitLabel", text(L::BUTTON)),
+                ("other", plain("boolean")),
             ],
         ),
         part(

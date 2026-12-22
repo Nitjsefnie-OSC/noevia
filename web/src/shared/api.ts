@@ -81,6 +81,9 @@ async function settleWrite(r: Response, failure: string): Promise<void> {
   if (!r.ok) throw new Error(failure);
 }
 
+/** Sent on `window` after every write the server took; `detail` is its path. */
+export const WRITTEN_EVENT = 'noevia:written';
+
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   // The cookie every request carries is already the new account's; this tab's state and drafts are not.
   if (accountChangedElsewhere()) throw new AccountChangedError();
@@ -109,6 +112,8 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
     const pathname = new URL(raw, 'http://noevia.invalid').pathname;
     if (isModelWritePath(pathname)) invalidateModelReads();
     if (isReasoningWritePath(pathname)) invalidateReasoningSettings();
+    // Whatever shows a saved value away from where it was changed reads it again (the group list of Settings).
+    if (typeof window !== 'undefined' && window.CustomEvent) window.dispatchEvent(new window.CustomEvent(WRITTEN_EVENT, { detail: pathname }));
   }
   return response;
 }

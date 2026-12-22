@@ -1,0 +1,27 @@
+{
+  "description": "recommended and other given as false say nothing, also in a multiple choice.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "multi",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A",
+          "recommended": false
+        },
+        {
+          "id": "b",
+          "label": "Option B",
+          "recommended": false
+        }
+      ],
+      "other": false
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "description": "A single choice with a last row for the person's own answer.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "choices",
+      "id": "pick",
+      "mode": "single",
+      "options": [
+        {
+          "id": "a",
+          "label": "Option A"
+        },
+        {
+          "id": "b",
+          "label": "Option B"
+        }
+      ],
+      "other": true
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

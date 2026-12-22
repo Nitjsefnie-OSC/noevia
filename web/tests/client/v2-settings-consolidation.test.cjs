@@ -130,7 +130,7 @@ test('on a phone, #/settings is the list of 6 consolidated groups with Accounts 
   await withDom(server, { role: 'admin', hash: '#/settings', handler: makeHandler() }, async (d) => {
     await mountSettings(d);
     const ids = d.qa('[data-settings-group-btn]').map((b) => b.getAttribute('data-settings-group-btn'));
-    assert.deepEqual(ids, ['accounts-ai', 'chat-assistant', 'agents-automation', 'appearance', 'privacy-data', 'system']);
+    assert.deepEqual(ids, ['accounts-ai', 'chat-assistant', 'appearance', 'agents-automation', 'privacy-data', 'system']);
   });
 });
 

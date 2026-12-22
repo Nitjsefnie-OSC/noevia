@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { openSettingsNav } = require('./settings-nav-helper.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -75,7 +76,7 @@ test('switching pages inside Settings adds no entry, and a link out of Settings 
   await withDom(server, { role: 'member', hash: '#/chat/c0', handler }, async (d) => {
     await inSecondChat(d);
     await openSettings(d);
-    await d.click(d.q('[data-settings-page-btn="general"]'));
+    await openSettingsNav(d, 'general');
     await d.settle(80);
     assert.equal(d.w.location.hash, '#/settings/general');
     const { go } = await d.ssr('/src/v2/shell/routes.ts');
