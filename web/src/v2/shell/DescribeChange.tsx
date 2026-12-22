@@ -12,7 +12,10 @@ import { CURATED_MODS, ModMiniPreview, Swatches } from './ModsPreview';
 import { readScreenColors, type CustomColors } from './theme';
 
 /** The page's colours now; where they cannot be read, the built-in black theme's. */
-const colorsNow = (): CustomColors => readScreenColors() ?? (CURATED_MODS[0].theme as CustomColors);
+const colorsNow = (): CustomColors => {
+  const { bg = '', surface = '', text = '', accent = '' } = CURATED_MODS[0].theme;
+  return readScreenColors() ?? { bg, surface, text, accent };
+};
 
 /** "Describe a change": a look in the person's own words, shown before it is kept. Nothing changes until Keep. */
 export function DescribeChange({ taken, onKeep }: { taken: readonly string[]; onKeep: (mod: InstalledMod) => void }) {
