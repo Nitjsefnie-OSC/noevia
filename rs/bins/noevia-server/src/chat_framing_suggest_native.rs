@@ -152,6 +152,21 @@ pub fn lists(projects: &[JValue], free_chats: &[JValue]) -> Lists {
     out
 }
 
+/// The lists with the titles of chats that ever used the Diary emptied (blocking): a title is sent to the embedding model,
+/// and an old one can be made from what was read. Such a chat is then not offered as related; its tags still count.
+pub fn without_diary_titles(data_dir: &Path, user: &str, mut lists: Lists) -> Lists {
+    for chat in &mut lists.chats {
+        let used = chat
+            .get("id")
+            .as_str()
+            .is_some_and(|id| crate::chat_graph::used_diary(data_dir, user, id));
+        if used {
+            server_projects::store::set(chat, "title", JValue::Str(String::new()));
+        }
+    }
+    lists
+}
+
 /// chat-framing.cjs `existingTags(chats)`: every tag on the chats' frames, most used first (D2).
 pub fn existing_tags(chats: &[JValue]) -> Vec<String> {
     let mut counts: Vec<(String, usize)> = Vec::new();
@@ -683,15 +698,16 @@ pub async fn answer(app: &Arc<App>, user: &str, bridge_body: &str) -> Option<Str
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "default".to_owned());
     let uid = user.to_owned();
-    let view = tokio::task::spawn_blocking(move || {
-        server_projects::workspace_view::load(&data_dir, &uid, &default)
+    let lists = tokio::task::spawn_blocking(move || {
+        server_projects::workspace_view::load(&data_dir, &uid, &default).map(|view| {
+            without_diary_titles(&data_dir, &uid, lists(&view.projects, &view.free_chats))
+        })
     })
     .await
     .ok()?;
-    let Ok(view) = view else {
+    let Ok(lists) = lists else {
         return Some(FAILED_OPEN.to_owned());
     };
-    let lists = lists(&view.projects, &view.free_chats);
     let flags_app = Arc::clone(app);
     let flags = tokio::task::spawn_blocking(move || {
         crate::chat_prepare_native::read_chat_flags(&flags_app)

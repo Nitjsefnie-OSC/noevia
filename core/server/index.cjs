@@ -634,7 +634,10 @@ const codeEngine = () => {
     contextTokens: Number(process.env.CODE_CONTEXT_TOKENS) || undefined,
   };
 };
-const codeSharedContext = (workspace, project) => require('./shared-context.cjs').forCode(project, loadChats(project.id));
+const codeSharedContext = (workspace, project) => {
+  const shared = require('./shared-context.cjs');
+  return shared.read(project).code ? shared.forCode(project, shared.shareableChats(workspace.dir, loadChats(project.id))) : '';
+};
 const codeTasks = require('./code-tasks.cjs').createCodeTasks({ repos: process.env.CODE_REPOS });
 
 // ── Browser mode (issue #274, spec-agent-execution §6 wired to §4): service in
@@ -903,11 +906,16 @@ const chatFramingRoutes = require('./routes/chat-framing.cjs').createChatFraming
 const chatTurnBridge = require('./rust-chat-turn.cjs').createTurnBridge({
   secret: FRONT_SECRET, json,
 });
+// A title is sent to the embedding model, and an old one can be made from the Diary: a chat marked as having used it has none here.
+const untitledDiaryChats = (chats) => {
+  const { diaryMarked } = require('./diary-scope.cjs'), dir = currentWorkspace().dir;
+  return chats.map((c) => (c?.id && diaryMarked(dir, c.id) ? { ...c, title: '' } : c));
+};
 const chatFramingSuggestBridge = require('./rust-chat-framing-suggest.cjs').createSuggestBridge({
   secret: FRONT_SECRET, json, readJson, framing: chatFraming,
   asUser: (userId, fn) => diaryAsUser(userId, fn),
   // #810: only Chat-mode, unarchived projects are offered as a destination; every own chat still counts for links and tags.
-  workspace: () => { const projects = PROJECTS.filter((proj) => !diaryExtras.internalProject(proj)); return { projects: projects.filter(require('./project-modes.cjs').chatDestination).map((proj) => ({ id: proj.id, name: proj.name })), chats: [...Array.from(FREE_CHATS), ...projects.flatMap((proj) => proj.chats || [])] }; },
+  workspace: () => { const projects = PROJECTS.filter((proj) => !diaryExtras.internalProject(proj)); return { projects: projects.filter(require('./project-modes.cjs').chatDestination).map((proj) => ({ id: proj.id, name: proj.name })), chats: untitledDiaryChats([...Array.from(FREE_CHATS), ...projects.flatMap((proj) => proj.chats || [])]) }; },
 });
 // #741: "Mirror chats to Diary", per user and off by default. One-way, debounced, through the Diary
 // files client above, as the chat's own user. Runs only with chatFraming on and the Diary add-on on.

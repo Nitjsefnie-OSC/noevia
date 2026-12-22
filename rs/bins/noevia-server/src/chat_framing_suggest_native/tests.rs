@@ -359,3 +359,32 @@ async fn the_message_is_cut_to_1000_units_and_a_tiny_budget_still_runs() {
     // left() never goes below 1 ms.
     assert_eq!(asked[0].2, 1.0);
 }
+
+#[test]
+fn the_title_of_a_diary_chat_is_not_offered_and_its_tags_still_count() {
+    const USER: &str = "11111111-1111-1111-1111-111111111111";
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path().join("users").join(USER);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::tool_runner::mark_diary(&dir, "c2").unwrap();
+    let chat = |id: &str, title: &str| {
+        wtf16::parse(&format!(
+            r#"{{"id":"{id}","title":"{title}","frame":{{"kind":"search","tags":["{id}"]}}}}"#
+        ))
+        .unwrap()
+    };
+    let all = lists(
+        &[],
+        &[chat("c1", "Tomatoes"), chat("c2", "Walk by the lake")],
+    );
+    let tags = existing_tags(&all.chats);
+    assert_eq!(tags.len(), 2);
+    let kept = without_diary_titles(data.path(), USER, all);
+    let titles: Vec<&str> = kept
+        .chats
+        .iter()
+        .filter_map(|c| c.get("title").as_str())
+        .collect();
+    assert_eq!(titles, ["Tomatoes", ""]);
+    assert_eq!(existing_tags(&kept.chats), tags);
+}

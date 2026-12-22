@@ -3055,6 +3055,11 @@ impl Host for FrontHost {
         r.is_some_and(|(s, v)| s == 200 && v.get("autoNamed") == &JValue::Bool(true))
     }
 
+    async fn chat_used_diary(&self, chat: &str) -> bool {
+        self.diary_turn.load(Ordering::SeqCst)
+            || crate::chat_graph::history_tainted(&self.data_dir, &self.user, chat).await
+    }
+
     fn title_save(&self, list: Option<&str>, chat: &str, title: &str, first_message: &str) {
         // council p31-1: saved in the front's own lists when NOEVIA_RUST_CHAT_SAVES is on (chat_saves.rs).
         if self.app.config.chat_saves.titles() {
@@ -6813,6 +6818,9 @@ mod engine_metrics_captured_fixture_tests {
         });
 
         let d = tempfile::tempdir().unwrap();
+        // The account's folder: a chat whose files cannot be looked at counts as one that used the Diary.
+        std::fs::create_dir_all(d.path().join("users/35460000-0000-4000-8000-000000000001"))
+            .unwrap();
         let config = crate::config::Config::from_lookup(|k| match k {
             "NOEVIA_LEGACY_UPSTREAM" => Some(format!("http://{addr}")),
             "NOEVIA_PROJECT_STORE_TOKEN" => Some("qa-secret-3546".into()),
@@ -6845,8 +6853,8 @@ mod engine_metrics_captured_fixture_tests {
         let identity = server_auth::Identity {
             account_role: server_auth::Role::Member,
             user: server_auth::PublicUser {
-                id: "qa-user-3546".into(),
-                username: "qa-user-3546".into(),
+                id: "35460000-0000-4000-8000-000000000001".into(),
+                username: "35460000-0000-4000-8000-000000000001".into(),
                 display_name: "QA 3546".into(),
                 role: server_auth::Role::Member,
                 disabled: false,
@@ -6863,7 +6871,7 @@ mod engine_metrics_captured_fixture_tests {
         drive_prepared(
             Arc::clone(&app),
             identity,
-            "qa-user-3546".into(),
+            "35460000-0000-4000-8000-000000000001".into(),
             d.path().to_path_buf(),
             d.path().to_path_buf(),
             tx,
