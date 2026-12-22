@@ -7,6 +7,7 @@
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::{value::RawValue, Value};
+use std::collections::HashMap;
 
 /// The top-level fields of a body, in the order they came, duplicates included.
 struct Fields<'a>(Vec<(String, &'a RawValue)>);
@@ -47,10 +48,15 @@ pub(crate) fn encode(original: &[u8], value: &Value) -> Result<Vec<u8>, serde_js
         out.extend_from_slice(json);
         Ok(())
     };
+    // of a key that is there twice, the last one counts, as when the body was read
+    let last: HashMap<&str, usize> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, (key, _))| (key.as_str(), i))
+        .collect();
     for (i, (key, raw)) in fields.iter().enumerate() {
-        // of a key that is there twice, the last one counts, as when the body was read
-        let later = fields.iter().skip(i + 1).any(|(other, _)| other == key);
-        let Some(now) = object.get(key).filter(|_| !later) else {
+        let counts = last.get(key.as_str()) == Some(&i);
+        let Some(now) = object.get(key).filter(|_| counts) else {
             continue;
         };
         let same = serde_json::from_str::<Value>(raw.get()).is_ok_and(|before| before == *now);
@@ -61,7 +67,7 @@ pub(crate) fn encode(original: &[u8], value: &Value) -> Result<Vec<u8>, serde_js
         }
     }
     for (key, now) in object {
-        if !fields.iter().any(|(known, _)| known == key) {
+        if !last.contains_key(key.as_str()) {
             field(key, &serde_json::to_vec(now)?)?;
         }
     }
@@ -126,5 +132,16 @@ mod tests {
         assert_eq!(changed(r#"{"a":1}"#, |v| *v = serde_json::json!({})), "{}");
         assert_eq!(changed("{}", |v| v["a"] = 1.into()), r#"{"a":1}"#);
         assert_eq!(changed("[1, 2]", |_| ()), "[1,2]");
+    }
+
+    /// The time grows with the body, not with the square of its fields: 80,000 of them once took 17 s.
+    #[test]
+    fn many_fields_do_not_take_long() {
+        let fields: Vec<String> = (0..80_000).map(|i| format!(r#""k{i}":{i}"#)).collect();
+        let body = format!("{{{}}}", fields.join(","));
+        let value = serde_json::from_str(&body).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(encode(body.as_bytes(), &value).unwrap(), body.as_bytes());
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
     }
 }
