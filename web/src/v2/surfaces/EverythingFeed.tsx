@@ -222,7 +222,7 @@ function FeedApprovalCard({
             type="button"
             data-feed-task-link={item.runId}
             onClick={() => onTask(item.runId!)}
-            className="inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
+            className="inline-flex min-h-7 phone:min-h-touch pointer-coarse:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
           >
             {t('agents.feed.inspectRun')} <ArrowUpRight className="size-3" aria-hidden />
           </button>

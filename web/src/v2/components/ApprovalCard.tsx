@@ -41,10 +41,12 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, children, ac
 }
 
 type Press = Omit<ComponentProps<typeof Button>, 'variant' | 'size'>;
-export const ApproveButton = (props: Press) => <Button type="button" size="sm" {...props} variant="brand" />;
-export const DenyButton = (props: Press) => <Button type="button" size="sm" {...props} variant="secondary" />;
+// A finger gets 44 px on any screen, also a phone on its side, which is wide enough for the desktop layout.
+const TOUCH = 'pointer-coarse:min-h-touch';
+export const ApproveButton = (props: Press) => <Button type="button" size="sm" {...props} className={cn(TOUCH, props.className)} variant="brand" />;
+export const DenyButton = (props: Press) => <Button type="button" size="sm" {...props} className={cn(TOUCH, props.className)} variant="secondary" />;
 /** The wider permission ("Allow for this chat"): there when it applies, never the loudest. */
-export const AllowMoreButton = (props: Press) => <Button type="button" size="sm" {...props} variant="ghost" />;
+export const AllowMoreButton = (props: Press) => <Button type="button" size="sm" {...props} className={cn(TOUCH, props.className)} variant="ghost" />;
 
 /** A call's arguments as name and value rows. Anything the rows could not show exactly (not an object, not valid, a name used twice) stays as the
  *  raw text, so what is approved is what is read. */
