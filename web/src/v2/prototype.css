@@ -132,6 +132,11 @@
 /* Last on screen and stuck to the bottom of the scroller, though it comes before the starters in the page: moving it with styles alone is what lets a turned
    phone keep the very same box. */
 [data-home-docked] .home-box { order: 1; position: sticky; bottom: 0; margin-inline: calc(var(--gutter) * -1); padding: var(--sp-2) var(--gutter); background: var(--bg) }
+/* A long draft grows until the box fills the space there is (keyboard up, a short screen) and then scrolls inside, so Send never leaves the screen. The line
+   above the box ("engine is down") takes its share. */
+[data-home-docked] { container-type: size }
+[data-home-docked] .home-box textarea { max-height: max(44px, min(220px, calc(100cqh - 6.5rem))) }
+[data-home-docked] .home-box:has(> :nth-child(2)) textarea { max-height: max(44px, min(220px, calc(100cqh - 12.5rem))) }
 /* A phone on its side has room for about two lines above the box: one small line of greeting, then the starters. */
 @media (max-height: 30rem) {
   [data-home-docked] .chat-home .greet { margin-block: 0 var(--sp-1); padding-block: 0 }
