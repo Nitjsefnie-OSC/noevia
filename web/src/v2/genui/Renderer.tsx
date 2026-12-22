@@ -135,7 +135,7 @@ function Form({ n, ctl }: { n: FormNode; ctl: Ctl }) {
                 ) : f.kind === 'longtext' ? (
                   <textarea {...common} dir="auto" rows={4} autoComplete="off" maxLength={f.maxLength ?? LIMITS.longtextLength} placeholder={f.placeholder} className="min-h-24 w-full rounded-md bg-field px-3 py-2 text-sm text-fg outline-none placeholder:text-fg-subtle focus-visible:ring-2 focus-visible:ring-brand" value={String(shown[f.id] ?? '')} onChange={(e) => set(f.id, e.target.value)} />
                 ) : (
-                  <Input {...common} dir="auto" className="h-11" type={f.kind === 'date' ? 'date' : 'text'} autoComplete="off" maxLength={f.kind === 'text' ? (f.maxLength ?? LIMITS.textLength) : undefined} placeholder={f.placeholder} inputMode={f.kind === 'number' ? 'decimal' : undefined} value={String(shown[f.id] ?? '')} onChange={(e) => set(f.id, e.target.value)} />
+                  <Input {...common} dir="auto" className="min-h-11" type={f.kind === 'date' ? 'date' : 'text'} autoComplete="off" maxLength={f.kind === 'text' ? (f.maxLength ?? LIMITS.textLength) : undefined} placeholder={f.placeholder} inputMode={f.kind === 'number' ? 'decimal' : undefined} value={String(shown[f.id] ?? '')} onChange={(e) => set(f.id, e.target.value)} />
                 )}
               </>
             )}
