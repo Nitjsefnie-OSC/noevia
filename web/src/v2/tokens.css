@@ -22,6 +22,12 @@
   @media (max-width: 767px) { @slot; }
   &:where(:root[data-layout="mobile"] *) { @slot; }
 }
+/* narrow: where the phone's PAGES are drawn (use-mobile.ts goes by width): a window under 768 px, or the phone preview on a computer. `phone` is wider than
+   that: it is also on for an iPad and for a phone held sideways, which get bigger tap targets but the desktop's layout. */
+@custom-variant narrow {
+  @media (max-width: 767px) { @slot; }
+  &:where(:root[data-layout="mobile"][data-device="desktop"] *) { @slot; }
+}
 
 :root,
 [data-theme="dark"] {
@@ -771,7 +777,7 @@
 /* A phone: the same dialog as a sheet, edge to edge, a strip of the page left in view above it. It hangs from the top, so an on-screen keyboard
    shortens it instead of covering its end. */
 [data-slot="dialog-content"][data-settings-modal] {
-  @variant phone {
+  @variant narrow {
     --settings-h: calc(var(--visible-viewport-height, 100dvh) - env(safe-area-inset-top, 0px) - 1.5rem);
     top: calc(var(--visible-viewport-top, 0px) + env(safe-area-inset-top, 0px) + 1.5rem);
     left: 0;
@@ -779,9 +785,10 @@
     translate: none;
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     border-bottom: 0;
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
   }
-  &[data-state="open"] { @variant phone { animation-name: nv-drawer-in; } }
-  &[data-state="closed"] { @variant phone { animation-name: nv-drawer-out; } }
+  &[data-state="open"] { @variant narrow { animation-name: nv-drawer-in; } }
+  &[data-state="closed"] { @variant narrow { animation-name: nv-drawer-out; } }
 }
 /* Under the dialog's own header the page needs less room above its search. */
 [data-settings-modal] .settings { padding-top: var(--sp-5); }

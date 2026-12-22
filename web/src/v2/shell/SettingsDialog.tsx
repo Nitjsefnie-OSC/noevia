@@ -13,10 +13,12 @@ const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'Do
 const TYPING = 'input,textarea,select,[contenteditable="true"]';
 
 /** Settings: one large dialog over the page you came from, a sheet from the bottom on a phone. x, Escape, Back and a click on the dimmed page leave it. */
-export function SettingsDialog({ onClose, onEscape, onBack, children }: {
+export function SettingsDialog({ onClose, onEscape, onBack, group, children }: {
   onClose: () => void;
   /** Set when the content is one group of the narrow layout: goes back to the list of groups. */
   onBack?: () => void;
+  /** The name of that group, shown in the header, which stays while the group scrolls. */
+  group?: string;
   /** Called first; preventDefault keeps the dialog open. */
   onEscape: (e: KeyboardEvent) => void;
   children: ReactNode;
@@ -63,7 +65,7 @@ export function SettingsDialog({ onClose, onEscape, onBack, children }: {
               <ChevronLeft aria-hidden strokeWidth={2} />
             </Button>
           )}
-          <DialogTitle className="text-base">{title}</DialogTitle>
+          <DialogTitle className="min-w-0 truncate text-base">{group ? <><span className="sr-only">{title}: </span>{group}</> : title}</DialogTitle>
         </div>
         {/* The viewport is the containing block of what is inside it, so nothing hidden far down stretches the dialog itself. */}
         <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]]:relative">{children}</ScrollArea>
