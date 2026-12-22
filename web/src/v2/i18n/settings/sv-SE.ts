@@ -386,7 +386,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.newChat": "Starta en ny chatt",
   "settings.keys.openSettings": "Öppna Inställningar",
   "settings.keys.showShortcuts": "Visa kortkommandon",
-  "settings.keys.switchWorkspace": "Byt arbetsyta (Noevia, Hermes, n8n)",
+  "settings.keys.switchWorkspace": "Byt arbetsyta",
   "settings.keys.chat": "Chatt",
   "settings.keys.settings": "Inställningar",
   "settings.keys.send": "Skicka ett meddelande",

@@ -1119,7 +1119,7 @@ function cliRoute(req, res, p, url, b, user, json) {
 
 // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (see the route).
 // QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
-const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'n8n'].includes(x)));
+const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'novies-place', 'n8n'].includes(x)));
 const qaWorkflows = {
   mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
   nextExec: 100,
@@ -1135,6 +1135,77 @@ const qaWorkflows = {
 
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
+const HOSTILE_TEST_HTML = `<!doctype html><html><body><p>safe</p><script>window.__pwned=1;</script><img src="https://evil.invalid/x.png" onerror="window.__pwned=2;"></body></html>`;
+const noviesPlace = {
+  state: process.env.QA_NOVIES_PLACE_STATE || 'ok',
+  caption: 'Morning walk - clear tide, smooth stones by the jetty',
+  generatedAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+  objectCount: 5,
+  cap: 60,
+  ageSeconds: process.env.QA_NOVIES_PLACE_STATE === 'stale' ? 9 * 86400 : 2 * 3600,
+  snapshot: 'qa00000000000001',
+  parts: 1,
+  hiddenBytes: 0,
+  stylesDropped: 0,
+  covered: 0,
+};
+// A long page the way the server sends it: parts 1 to N, each part after the first behind its own marker.
+const noviesPart = (n) => `${n > 1 ? `<span id="part-${n}"></span>` : `<h1>A long walk</h1>${noviesPlace.covered ? '<p>The gate key is <span class="np-covered" data-covered="">NP_COVERED</span>.</p>' : ''}`}${Array.from({ length: 40 }, (_, i) => `<p>Part ${n}, line ${i + 1}. The tide went out before breakfast and left a line of small shells along the wall.</p>`).join('')}`;
+const SYNTHETIC_SHORE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Novie's Place</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 24px; font-family: Georgia, "Times New Roman", serif; background: #f5f2eb; color: #2b2f33; line-height: 1.6; }
+  .np-covered { padding: 0 .35em; border-radius: .35em; background: rgba(127,127,127,.22); }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 1.5rem; font-weight: 500; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .muted { color: #5b636b; font-size: 0.9rem; margin: 0 0 20px; font-family: system-ui, -apple-system, sans-serif; }
+  .card { background: #ffffff; border: 1px solid #dfd9cd; border-radius: 12px; padding: 18px 20px; margin-bottom: 16px; }
+  .shore { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+  .obj { background: #f0ece2; border-left: 3px solid #6b8190; border-radius: 6px; padding: 8px 12px; font-family: system-ui, -apple-system, sans-serif; font-size: 0.85rem; }
+  .chronicle { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+  .chronicle li { border-bottom: 1px solid rgba(128,128,128,0.18); padding-bottom: 10px; font-size: 0.95rem; }
+  .chronicle li:last-child { border-bottom: 0; padding-bottom: 0; }
+  .ts { font-family: system-ui, -apple-system, sans-serif; font-size: 0.78rem; color: #6b7280; display: block; margin-bottom: 2px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #191c1f; color: #e6e8ea; }
+    .card { background: #22262a; border-color: #343a40; }
+    .obj { background: #2a2f34; border-left-color: #7c93a3; color: #e6e8ea; }
+    .muted { color: #a4acb3; }
+    .ts { color: #9ea6ad; }
+  }
+</style>
+</head>
+<body>
+<main aria-label="Synthetic shore snapshot">
+  <h1>Quiet shore</h1>
+  <p class="muted">Synthetic fixture snapshot (zero external resources, zero scripts).</p>
+  <section class="card">
+    <h2 style="font-size:1rem;margin:0;font-family:system-ui,-apple-system,sans-serif;font-weight:600;">Along the tideline (5 of 60)</h2>
+    <div class="shore">
+      <div class="obj stone">stone</div>
+      <div class="obj shell">shell</div>
+      <div class="obj light">light</div>
+      <div class="obj driftwood">driftwood</div>
+      <div class="obj glass">sea glass</div>
+    </div>
+  </section>
+  <section class="card">
+    <h2 style="font-size:1rem;margin:0 0 12px;font-family:system-ui,-apple-system,sans-serif;font-weight:600;">Recent visits</h2>
+    <ul class="chronicle">
+      <li><span class="ts">2026-12-21 · tended</span>Morning walk — clear tide, smooth stones by the jetty.</li>
+      <li><span class="ts">2026-12-19 · tended</span>Low mist cleared before noon; left a pale shell near the bend.</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>`;
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -1143,6 +1214,37 @@ http.createServer(async (req, res) => {
   // The workspace switcher's apps (QA_WORKSPACES=hermes,n8n): the gateway's same-origin subpaths. One that is not served answers like the real gateway does, 404 JSON, never the page.
   if (p.startsWith('/app/')) {
     const id = p.split('/')[2] || '';
+    if (id === 'novies-place' && workspaces.has(id)) {
+      const common = {
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'cache-control': 'no-store, private',
+        'vary': 'Cookie',
+        'x-noevia-workspace': 'novies-place',
+      };
+      if (p === '/app/novies-place/meta') {
+        res.writeHead(200, { ...common, 'content-type': 'application/json; charset=utf-8', 'content-security-policy': "default-src 'none'; frame-ancestors 'none'", 'x-frame-options': 'DENY' });
+        const payload = (noviesPlace.state === 'missing' || noviesPlace.state === 'invalid')
+          ? { state: noviesPlace.state, caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null }
+          : noviesPlace;
+        return res.end(JSON.stringify(payload));
+      }
+      if (p === '/app/novies-place/' || p === '/app/novies-place') {
+        res.writeHead(200, {
+          ...common,
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+          'x-frame-options': 'SAMEORIGIN',
+          'x-noevia-snapshot-state': noviesPlace.state,
+        });
+        if (noviesPlace.state === 'hostile') return res.end(HOSTILE_TEST_HTML);
+        if (noviesPlace.parts === 1 && !noviesPlace.covered) return res.end(SYNTHETIC_SHORE_HTML);
+        const upTo = Math.min(Math.max(Number(url.searchParams.get('parts')) || 1, 1), noviesPlace.parts);
+        const shown = url.searchParams.get('show') === noviesPlace.snapshot;
+        const parts = Array.from({ length: upTo }, (_, i) => noviesPart(i + 1)).join('').replace('NP_COVERED', shown ? 'synthetic-key-0001' : '•••• covered');
+        return res.end(SYNTHETIC_SHORE_HTML.replace(/<main[\s\S]*<\/main>/, () => `<main>${parts}</main>`));
+      }
+    }
     if (workspaces.has(id)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<!doctype html><title>Synthetic ${id}</title><body style="font:16px system-ui;padding:24px;background:#fff;color:#111"><h1 data-synthetic-app="${id}">Synthetic ${id} workspace</h1><p>Sample page served by the QA stub for the switcher check.</p></body>`); }
     res.writeHead(404, { 'content-type': 'application/json' });
     return res.end('{"error":"not found"}');
@@ -1159,7 +1261,14 @@ http.createServer(async (req, res) => {
   }
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
-  if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
+  if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
+  if (p === '/api/qa-novies-place' && req.method === 'POST') {
+    if (typeof b.state === 'string') noviesPlace.state = b.state;
+    if (typeof b.caption === 'string') noviesPlace.caption = b.caption;
+    if (typeof b.snapshot === 'string') noviesPlace.snapshot = b.snapshot;
+    for (const k of ['ageSeconds', 'parts', 'hiddenBytes', 'stylesDropped', 'covered']) if (typeof b[k] === 'number') noviesPlace[k] = b[k];
+    return json(noviesPlace);
+  }
   if (p === '/api/qa-workflows' && req.method === 'POST') {
     if (typeof b.mode === 'string') qaWorkflows.mode = b.mode;
     return json({ mode: qaWorkflows.mode });
@@ -1262,7 +1371,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }

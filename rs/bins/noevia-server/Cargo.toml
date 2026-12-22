@@ -162,6 +162,7 @@ browser-cdp = { path = "../../crates/browser-cdp" }
 browser-task = { path = "../../crates/browser-task" }
 kiwix-tools = { path = "../../crates/kiwix-tools" }
 local-search = { path = "../../crates/local-search" }
+html5ever = "0.35"
 code-actions = { path = "../../crates/code-actions" }
 code-harness = { path = "../../crates/code-harness" }
 code-harness-config = { path = "../../crates/code-harness-config" }

@@ -385,7 +385,7 @@ export const EN_GB_SETTINGS = {
   "settings.keys.newChat": "Start a new chat",
   "settings.keys.openSettings": "Open Settings",
   "settings.keys.showShortcuts": "Show keyboard shortcuts",
-  "settings.keys.switchWorkspace": "Switch workspace (Noevia, Hermes, n8n)",
+  "settings.keys.switchWorkspace": "Switch workspace",
   "settings.keys.chat": "Chat",
   "settings.keys.settings": "Settings",
   "settings.keys.send": "Send a message",

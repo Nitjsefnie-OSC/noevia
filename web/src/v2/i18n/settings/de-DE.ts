@@ -386,7 +386,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.newChat": "Neuen Chat starten",
   "settings.keys.openSettings": "Einstellungen öffnen",
   "settings.keys.showShortcuts": "Tastenkürzel anzeigen",
-  "settings.keys.switchWorkspace": "Arbeitsbereich wechseln (Noevia, Hermes, n8n)",
+  "settings.keys.switchWorkspace": "Arbeitsbereich wechseln",
   "settings.keys.chat": "Chat",
   "settings.keys.settings": "Einstellungen",
   "settings.keys.send": "Nachricht senden",
