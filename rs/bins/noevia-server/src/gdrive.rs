@@ -1543,15 +1543,29 @@ impl Drive {
     /// The background work of a start: the orphan sweep once, then the state file's minute-by-
     /// minute check.
     pub fn spawn_background(self: &Arc<Self>, app: &Arc<App>) {
-        let (me, app) = (Arc::clone(self), Arc::clone(app));
-        crate::egress::spawn_in_context(async move {
-            let swept = me.sweep_orphans(&app).await;
-            if swept > 0 {
-                eprintln!(
-                    "noevia-server: removed {swept} Google Drive connection(s) of deleted accounts"
-                );
-            }
+        let (me, own) = (Arc::clone(self), Arc::clone(app));
+        crate::egress::spawn_for_app(app, async move {
+            let app = own;
+            // Forgetting a connection revokes it at Google first. While a Diary lock would refuse that
+            // call the sweep waits, or the record would go and the grant at Google would stay.
+            let per_token =
+                app.config.diary_taint_scope == crate::hermes_diary_bridge::TaintScopeMode::Token;
+            let mut swept_once = false;
             loop {
+                if !swept_once
+                    && (!per_token
+                        || crate::egress::check_external_egress_allowed_async()
+                            .await
+                            .is_ok())
+                {
+                    swept_once = true;
+                    let swept = me.sweep_orphans(&app).await;
+                    if swept > 0 {
+                        eprintln!(
+                            "noevia-server: removed {swept} Google Drive connection(s) of deleted accounts"
+                        );
+                    }
+                }
                 tokio::time::sleep(REPUBLISH).await;
                 let again = Arc::clone(&me);
                 let _ = tokio::task::spawn_blocking(move || again.republish_if_changed()).await;

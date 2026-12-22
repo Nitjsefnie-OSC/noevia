@@ -1575,9 +1575,10 @@ impl Broker {
         start: Row,
     ) -> Result<(Tokens, String), Fail> {
         let (b, a, u) = (Arc::clone(self), Arc::clone(app), user.to_owned());
-        crate::egress::spawn_for_tenant(
+        crate::egress::spawn_tenant_job(
             app,
             user,
+            crate::egress::BackgroundJob::SignInRefresh,
             async move { b.refresh_task(&a, &u, start).await },
         )
         .await
@@ -2605,6 +2606,122 @@ mod tests {
             res_m.expect("untainted member ChatGPT refresh must succeed while owner-a is tainted");
         assert_eq!(&*toks.access, "fresh-access-member-r7");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+        srv.abort();
+    }
+
+    /// The proof for `egress::BackgroundJob::SignInRefresh` (ChatGPT): with nobody signed in and a
+    /// token Diary-tainted, the renewal goes out, and its body is the stored refresh token only.
+    #[tokio::test]
+    async fn a_stored_sign_in_is_renewed_without_a_caller_and_sends_only_its_own_token() {
+        let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let origin = format!(
+            "http://ip6-localhost:{}",
+            listener.local_addr().unwrap().port()
+        );
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&sent);
+        let router = axum::Router::new().fallback(move |body: String| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.lock().unwrap().push(body);
+                axum::Json(serde_json::json!({ "access_token": "fresh-access",
+                    "refresh_token": "fresh-refresh", "expires_in": 3600 }))
+            }
+        });
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secrets.key"), [0x42u8; 32]).unwrap();
+        let db = server_store::rusqlite::Connection::open(dir.path().join("cowork.db")).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS chatgpt_oauth_tokens(user_id TEXT PRIMARY KEY, data_enc TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'connected', updated_at INTEGER NOT NULL);
+             INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES('owner-a','a','a','Synthetic','admin','x','a',1,1);",
+        )
+        .unwrap();
+        drop(db);
+        // One service token read the Diary; the account itself is not locked.
+        let now = now_ms();
+        let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let users = dir.path().join("users").join("owner-a");
+        std::fs::create_dir_all(&users).unwrap();
+        let lock = users.join("hermes-diary-tainted.json");
+        std::fs::write(
+            &lock,
+            serde_json::json!({
+                "version": 4,
+                "accountTaint": { "tainted": false, "firstTaintedAtMs": 0, "lastReadAtMs": 0,
+                    "minClearAtMs": 0, "lastGrantId": null, "lastTokenId": null,
+                    "clearedAtMs": null, "migratedFromV3": false },
+                "tokens": { token: { "tokenId": token, "labelSnapshot": "novie", "tainted": true,
+                    "firstTaintedAtMs": now, "lastReadAtMs": now, "minClearAtMs": now + 86_400_000,
+                    "lastGrantId": null, "readCount": 1, "clearedAtMs": null } },
+                "sessionLineages": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &lock,
+            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+        )
+        .unwrap();
+        for (policy, requests) in [("block", 0), ("proven", 1)] {
+            let env = std::collections::HashMap::from([
+                ("UI_DATA_DIR", dir.path().display().to_string()),
+                ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_owned()),
+                ("PUBLIC_ORIGIN", "http://127.0.0.1:8021".to_owned()),
+                ("NOEVIA_HERMES_DIARY_BRIDGE", "1".to_owned()),
+                ("NOEVIA_HERMES_DIARY_ALLOWED_IPS", "127.0.0.1/32".to_owned()),
+                ("NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK", "1".to_owned()),
+                ("NOEVIA_DIARY_TAINT_SCOPE", "token".to_owned()),
+                ("NOEVIA_DIARY_BACKGROUND_JOBS", policy.to_owned()),
+                ("NOEVIA_RUST_CHATGPT_OAUTH", "1".to_owned()),
+            ]);
+            let cfg = crate::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+            let app = crate::App::new(cfg);
+            let mut broker = Broker::new(&app.config, None).unwrap();
+            broker.settings.issuer = origin.clone();
+            let broker = Arc::new(broker);
+            let expired = Tokens {
+                access: Zeroizing::new("old-access".to_owned()),
+                refresh: Some(Zeroizing::new("old-refresh".to_owned())),
+                account_id: "acct-qa".to_owned(),
+                fed_ramp: false,
+                expires_at: Some((now - 60_000) as f64),
+                email: None,
+                plan: None,
+                connected_at: Some(now as f64),
+            };
+            broker.save(&app, "owner-a", &expired).unwrap();
+            let row = broker.row(&app, "owner-a").await.unwrap().unwrap();
+            let done = broker.refresh(&app, "owner-a", row).await;
+            assert_eq!(done.is_ok(), requests == 1, "{policy}");
+            let bodies = sent.lock().unwrap().clone();
+            assert_eq!(bodies.len(), requests, "{policy}: {bodies:?}");
+            for body in bodies {
+                let mut fields: Vec<(String, String)> = match serde_json::from_str(&body) {
+                    Ok(serde_json::Value::Object(o)) => o
+                        .into_iter()
+                        .map(|(k, v)| (k, v.as_str().unwrap_or_default().to_owned()))
+                        .collect(),
+                    _ => url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect(),
+                };
+                fields.sort();
+                let want = [
+                    ("client_id", CLIENT_ID),
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", "old-refresh"),
+                ];
+                assert_eq!(fields, want.map(|(k, v)| (k.to_owned(), v.to_owned())));
+            }
+        }
         srv.abort();
     }
 }

@@ -201,23 +201,52 @@ pub async fn service_scope_check(
         (is_agent_run(&method, &path), path.clone(), method.clone());
     let bridge = Arc::clone(&app.hermes_diary_bridge);
     let data_dir = app.config.data_dir.clone();
+    let lineage = crate::egress::current_context()
+        .map(|c| c.lineage())
+        .unwrap_or(crate::hermes_diary_bridge::LineageHeader::Absent);
     // R3-4: fail CLOSED (500) on SQLite store, auth DB, or blocking-task errors (never fall through).
-    let verdict: Result<Option<(bool, bool)>, ()> = tokio::task::spawn_blocking(move || {
+    enum ScopeVerdict {
+        NoAuth,
+        Denied,
+        Tainted(String, crate::egress::CredentialScope),
+        Allowed,
+    }
+    let verdict: Result<ScopeVerdict, ()> = tokio::task::spawn_blocking(move || {
         let Some(auth) = layer.authenticator() else {
-            return Ok(None);
+            return Ok(ScopeVerdict::NoAuth);
         };
         let store = layer.store_blocking().map_err(|_| ())?;
         let now = now_ms();
         let Some(who) = auth.authenticate(&store, &creds, now).map_err(|_| ())? else {
-            return Ok(None);
+            return Ok(ScopeVerdict::NoAuth);
         };
         let denied = server_auth::identity::service_denied(&who, &request_path, &request_method);
         if denied {
-            return Ok(Some((true, false)));
+            return Ok(ScopeVerdict::Denied);
         }
-        // R3-1: Tenant-wide taint check across ALL service token scopes of `who.user.id`.
-        let tainted = bridge.is_tenant_tainted_blocking(data_dir.as_deref(), &who.user.id);
-        Ok(Some((false, tainted)))
+        let cred_scope = match &who.credential {
+            server_auth::Credential::Device {
+                grant_id,
+                client_name,
+                ..
+            } if server_auth::service::parse_client_name(client_name).is_some() => {
+                crate::egress::CredentialScope::ServiceToken {
+                    token_id: grant_id.clone(),
+                }
+            }
+            _ => crate::egress::CredentialScope::Unbound,
+        };
+        let tainted = bridge.is_request_tainted_blocking(
+            data_dir.as_deref(),
+            &who.user.id,
+            &cred_scope,
+            &lineage,
+        );
+        if tainted {
+            Ok(ScopeVerdict::Tainted(who.user.id, cred_scope))
+        } else {
+            Ok(ScopeVerdict::Allowed)
+        }
     })
     .await
     .map_err(|_| ())
@@ -228,13 +257,23 @@ pub async fn service_scope_check(
             &serde_json::json!({"error": "auth_store_unavailable"}),
             true,
         )),
-        Ok(Some((true, _))) => Some(forbidden()),
-        Ok(Some((false, true))) => {
+        Ok(ScopeVerdict::Denied) => Some(forbidden()),
+        Ok(ScopeVerdict::Tainted(uid, cred)) => {
+            let lin = crate::egress::current_context()
+                .map(|c| c.lineage())
+                .unwrap_or(crate::hermes_diary_bridge::LineageHeader::Absent);
+            crate::hermes_diary_bridge::record_refusal_audit(
+                app,
+                &uid,
+                &cred,
+                &lin,
+                "service_scope_check",
+            );
             Some(crate::hermes_diary_bridge::diary_tainted_refused_response())
         }
         // A live token that holds the agent scope, with no agents feed to serve the run: Node has no such
         // route, so say so plainly instead of the 404 or 401 a relay would bring back.
-        Ok(Some((false, false))) if agent_run && !app.config.agents_feed => Some(reply::json(
+        Ok(ScopeVerdict::Allowed) if agent_run && !app.config.agents_feed => Some(reply::json(
             StatusCode::NOT_IMPLEMENTED,
             &serde_json::json!({"error": "agent runs are not enabled on this server"}),
             true,

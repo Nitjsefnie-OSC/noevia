@@ -177,7 +177,7 @@ where
     } else {
         READ_FAILED
     };
-    Some(match tokio::task::spawn_blocking(run).await {
+    Some(match crate::egress::spawn_blocking_in_context(run).await {
         Ok(answer) => answer,
         Err(_) => {
             eprintln!("noevia-server: an in-app storage tool task failed");

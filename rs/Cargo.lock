@@ -2920,6 +2920,7 @@ dependencies = [
  "noevia-browser-sidecar",
  "noevia-inference-gate",
  "offsite-backup-format",
+ "p256",
  "policy-leaves",
  "preset-reload",
  "project-retrieval",

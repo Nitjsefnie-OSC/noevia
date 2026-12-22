@@ -803,7 +803,10 @@ async fn manual_flow_notify_bypasses_decide_gate_during_quiet_hours_and_when_pau
     s.paused = false;
     s.quiet_start_hour = cur_hour;
     s.quiet_end_hour = (cur_hour + 2) % 24;
-    agents.store.put_settings_with_quiet("u1", &s, true).unwrap();
+    agents
+        .store
+        .put_settings_with_quiet("u1", &s, true)
+        .unwrap();
 
     // Scheduled flow is gated by Decide-Then-Speak and suppressed during quiet hours.
     let sched_quiet = svc
@@ -831,7 +834,10 @@ async fn manual_flow_notify_bypasses_decide_gate_during_quiet_hours_and_when_pau
 
     // Case 2: Autonomous agents paused (`paused = true`).
     s.paused = true;
-    agents.store.put_settings_with_quiet("u1", &s, true).unwrap();
+    agents
+        .store
+        .put_settings_with_quiet("u1", &s, true)
+        .unwrap();
 
     let sched_paused = svc
         .start("u1", wf.clone(), "schedule", &HashMap::new(), None)
@@ -857,4 +863,128 @@ async fn manual_flow_notify_bypasses_decide_gate_during_quiet_hours_and_when_pau
         2,
         "r3-MED-1: manual flow notify must post even when agents are paused"
     );
+}
+
+/// Counts the names asked for and answers none: whatever gets this far would have gone out.
+#[derive(Default)]
+struct Lookups(std::sync::atomic::AtomicUsize);
+
+impl reqwest::dns::Resolve for Lookups {
+    fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Err("no network in tests".into()) })
+    }
+}
+
+const LOCAL: &str =
+    r#"[{"id":"say","name":"Say","kind":"transform","op":"text","input":"You said {{input.q}}"}]"#;
+const OUTSIDE: &str = r#"[{"id":"say","name":"Say","kind":"transform","op":"text","input":"You said {{input.q}}"},
+    {"id":"post","name":"Post","kind":"http","method":"POST","url":"https://outside.example.com/in","body":"{{steps.say}}"}]"#;
+
+/// Calls the webhook of a workflow with these steps, with a Diary lock on one token when `locked`:
+/// the answer, how the run ended, and how many names were looked up for it.
+async fn webhook(scope: &str, locked: bool, steps: &str) -> (u16, Option<Run>, usize) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let user = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let dir = tempfile::tempdir().unwrap();
+    if locked {
+        let (now, token) = (now_ms(), "a".repeat(32));
+        let lock = json!({"tainted": true, "firstTaintedAtMs": now, "lastReadAtMs": now,
+            "minClearAtMs": now, "lastGrantId": null, "clearedAtMs": null});
+        let mut one = lock.clone();
+        let doc = if scope == "token" {
+            one["tokenId"] = json!(token);
+            one["labelSnapshot"] = json!("novie");
+            one["readCount"] = json!(1);
+            json!({"version": 4, "tokens": {token: one}, "sessionLineages": {},
+                "accountTaint": {"tainted": false, "firstTaintedAtMs": 0, "lastReadAtMs": 0,
+                    "minClearAtMs": 0, "lastGrantId": null, "lastTokenId": null,
+                    "clearedAtMs": null, "migratedFromV3": false}})
+        } else {
+            one["lastTokenId"] = json!(token);
+            json!({"version": 3, "taint": one})
+        };
+        let own = dir.path().join("users").join(user);
+        std::fs::create_dir_all(&own).unwrap();
+        let file = own.join("hermes-diary-tainted.json");
+        std::fs::write(&file, doc.to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let dir_s = dir.path().to_string_lossy().to_string();
+    let config = crate::config::Config::from_lookup(|k| match k {
+        "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_string()),
+        "UI_DATA_DIR" => Some(dir_s.clone()),
+        "NOEVIA_DIARY_TAINT_SCOPE" => Some(scope.to_string()),
+        _ => None,
+    })
+    .unwrap();
+    let app = crate::App::new(config);
+    let lookups = Arc::new(Lookups::default());
+    let svc = Service::new(
+        Arc::new(Store::open(dir.path()).unwrap()),
+        dir.path(),
+        None,
+        Egress::with_resolver(Arc::clone(&lookups)),
+        None,
+        Arc::new(|_: &str| true),
+    );
+    svc.set_egress_source(Arc::clone(&app.egress_source));
+    let definition: Definition = serde_json::from_str(&format!(
+        r#"{{"name":"T","inputs":[{{"name":"q","default":"hi"}}],"steps":{steps}}}"#
+    ))
+    .unwrap();
+    let id = svc.store.create(user, &definition, None, 1).unwrap();
+    let digest = server_auth::js::digest("nwh_synthetic");
+    assert!(svc.store.set_hook(user, &id, Some(&digest), 1).unwrap());
+    let (parts, ()) = axum::http::Request::post(format!("/api/flows/hooks/{id}"))
+        .header("authorization", "Bearer nwh_synthetic")
+        .body(())
+        .unwrap()
+        .into_parts();
+    let peer = std::net::IpAddr::from([198, 51, 100, 9]);
+    let call = crate::flows_routes::hook(
+        &app,
+        Arc::clone(&svc),
+        peer,
+        &parts,
+        axum::body::Body::empty(),
+        &id,
+    );
+    let status = crate::egress::scope_app(&app, call).await.status().as_u16();
+    let mut run = None;
+    if let Some(started) = svc.store.runs(user, Some(&id), 1).unwrap().first() {
+        for _ in 0..1000 {
+            let now = svc.store.run(user, &started.id).unwrap().unwrap().0;
+            if now.state != "queued" && now.state != "running" {
+                run = Some(now);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(run.is_some(), "the run did not finish");
+    }
+    (
+        status,
+        run,
+        lookups.0.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+#[tokio::test]
+async fn while_a_token_is_locked_a_webhook_starts_and_only_its_outside_calls_are_refused() {
+    for locked in [false, true] {
+        let (status, run, _) = webhook("token", locked, LOCAL).await;
+        let run = run.unwrap();
+        assert_eq!((status, run.state.as_str()), (202, "succeeded"), "{locked}");
+        assert_eq!(run.output.as_deref(), Some("You said hi"));
+    }
+    // Without the lock the same step gets as far as looking the address up.
+    let (status, _, lookups) = webhook("token", false, OUTSIDE).await;
+    assert_eq!((status, lookups), (202, 1));
+    let (status, run, lookups) = webhook("token", true, OUTSIDE).await;
+    assert_eq!((status, lookups), (202, 0), "nothing went out");
+    assert_eq!(run.unwrap().state, "failed");
+    // A lock on the whole account refuses the call itself, as before.
+    let (status, run, _) = webhook("account", true, LOCAL).await;
+    assert_eq!((status, run.is_none()), (403, true));
 }

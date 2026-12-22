@@ -1078,7 +1078,13 @@ impl App {
         });
         let agents = agents_runner::Service::from_config(&config);
         let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
-        let hermes_diary_bridge = Arc::new(hermes_diary_bridge::BridgeState::new());
+        let hermes_diary_bridge = Arc::new(
+            hermes_diary_bridge::BridgeState::new_with_policy(
+                config.diary_taint_scope,
+                config.diary_taint_min_clear_hours,
+            )
+            .with_background_jobs(config.diary_background_jobs),
+        );
         let mut allowed_local_hosts: Vec<String> = Vec::new();
         let def_id = config.default_provider_row.0.as_str();
         if let Some(u) = config.default_provider_row.1.get("baseUrl").as_str() {
@@ -1402,9 +1408,12 @@ async fn handle_request(
     req: Request<Body>,
 ) -> Response<Body> {
     let egress_ctx = egress::EgressContext::for_app(&app);
-    // Lightweight read-only auth peek so EGRESS_CTX knows the active tenant on line 1 (members and
-    // untainted owners stay unaffected; legacy / anonymous stay None -> fail closed if any tenant
-    // is tainted).
+    // Extract optional additive session-lineage header (never exempts a tainted token; malformed
+    // values fail closed when any taint exists).
+    let lineage_hdr = hermes_diary_bridge::extract_lineage_header(req.headers());
+    egress_ctx.set_lineage(lineage_hdr);
+    // Lightweight read-only auth peek so EGRESS_CTX knows the active tenant AND verified
+    // `CredentialScope` on line 1. `Legacy` and anonymous remain fail-closed when any taint exists.
     let has_auth_hdr = req.headers().contains_key(axum::http::header::COOKIE)
         || req
             .headers()
@@ -1428,19 +1437,39 @@ async fn handle_request(
         };
         let layer = Arc::clone(&app.identity);
         let now = identity::now_ms();
-        if let Ok(Some(uid)) = tokio::task::spawn_blocking(move || {
+        if let Ok(Some((uid, scope))) = tokio::task::spawn_blocking(move || {
             let auth = layer.authenticator()?;
             let store = layer.store_blocking().ok()?;
             let who = auth.authenticate(&store, &peek_creds, now).ok()??;
-            if matches!(who.credential, server_auth::Credential::Legacy) {
-                None
-            } else {
-                Some(who.user.id)
-            }
+            let scope = match &who.credential {
+                server_auth::Credential::Session { .. } => egress::CredentialScope::BrowserSession,
+                server_auth::Credential::Device {
+                    grant_id,
+                    client_name,
+                    ..
+                } => {
+                    if server_auth::service::parse_client_name(client_name).is_some() {
+                        egress::CredentialScope::ServiceToken {
+                            token_id: grant_id.clone(),
+                        }
+                    } else {
+                        egress::CredentialScope::DeviceToken {
+                            grant_id: grant_id.clone(),
+                        }
+                    }
+                }
+                server_auth::Credential::Legacy => egress::CredentialScope::Legacy,
+            };
+            Some((who.user.id, scope))
         })
         .await
         {
-            egress_ctx.set_tenant(&uid);
+            if matches!(scope, egress::CredentialScope::Legacy) {
+                egress_ctx.set_credential_scope(egress::CredentialScope::Legacy);
+            } else {
+                egress_ctx.set_tenant(&uid);
+                egress_ctx.set_credential_scope(scope);
+            }
         }
     }
     let ctx_check = egress_ctx.clone();
