@@ -632,7 +632,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
   const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel);
   const searching = Boolean(query.trim());
-  const values = useSettingsValues(themeState, !isMobile || onList);
+  const values = useSettingsValues(themeState, !isMobile || onList, view.page);
   const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
   // Two pages answer to "sign out": Enter opens the one that signs you out of Noevia, not of an AI account.
   const bestPage = (found: typeof pageMatches, typed: string) => (found.find((m) => m.byName) ?? (/^(sign|log) ?out$/i.test(typed.trim()) ? found.find((m) => m.page === 'Account') : undefined) ?? found[0])?.page;
@@ -863,8 +863,10 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
               {searching ? <p id={`settings-group-${g.id}`} className="grp">{groupLabel(g.id)}</p> : (
                 <button type="button" data-settings-group-btn={g.id} aria-expanded={here} onClick={() => { if (!here) openPage(found[0].page); }} className="snav-top">
                   <GroupIcon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0', here ? 'text-fg' : 'text-fg-subtle')} />
-                  <span id={`settings-group-${g.id}`} className="min-w-0 flex-1 truncate">{groupLabel(g.id)}</span>
-                  {value && <span data-settings-value={g.id} className={cn('max-w-half shrink-0 truncate text-xs', value.warn ? 'text-warning' : 'text-fg-muted')}>{value.text}</span>}
+                  <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3">
+                    <span id={`settings-group-${g.id}`}>{groupLabel(g.id)}</span>
+                    {value && <span data-settings-value={g.id} className={cn('text-xs', value.warn ? 'text-warning' : 'text-fg-muted')}>{value.text}</span>}
+                  </span>
                 </button>
               )}
               {shown.map(({ page, via }) => {
@@ -908,9 +910,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                 >
                   <Icon aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="flex items-baseline gap-3">
-                      <span className="min-w-0 flex-1 truncate font-medium text-fg">{label}</span>
-                      {value && <span data-settings-value={m.groupId} className={cn('max-w-half shrink-0 truncate text-xs font-normal', value.warn ? 'text-warning' : 'text-fg-muted')}>{value.text}</span>}
+                    <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+                      <span className="font-medium text-fg">{label}</span>
+                      {value && <span data-settings-value={m.groupId} className={cn('text-xs font-normal', value.warn ? 'text-warning' : 'text-fg-muted')}>{value.text}</span>}
                     </span>
                     {m.via ? (
                       <span id={`settings-match-${m.groupId}`} className="truncate text-xs font-normal text-fg-muted">

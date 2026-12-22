@@ -96,6 +96,35 @@ test('Privacy & Data names the Auto setting the server confirms, and never says 
   }
 });
 
+test('a value follows a save made beside it; it is blank while the new one is read, and stays blank when that fails', async () => {
+  let routing = { enabled: true, mode: 'local', storedMode: 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], cloud: { providerId: 'p', fast: 'a', smart: 'b', code: '' } };
+  let gate = null; let broken = false;
+  const handler = async (rel, method, body) => {
+    if (rel !== '/api/routing-mode') return json({}, 404);
+    if (method === 'PUT') { routing = { ...routing, mode: body.mode, storedMode: body.mode }; return routing; }
+    const now = routing; // what the server held when it was asked
+    if (gate) await gate;
+    return broken ? json({}, 500) : now;
+  };
+  await withDom(server, { role: 'member', hash: '#/settings/privacy', handler }, async (d) => {
+    await mount(d);
+    const value = () => d.q('[data-settings-value="privacy-data"]')?.textContent ?? null;
+    const pick = (name) => d.click(d.qa('[role="radio"]').find((b) => b.textContent.trim() === name));
+    await d.waitFor(() => value() === 'Auto: Local' && d.qa('[role="radio"]').length > 2, { what: 'the first value and the page' });
+    let open; gate = new Promise((r) => { open = r; });
+    await pick('Cloud');
+    await d.waitFor(() => value() === null, { what: 'no old value after the save' });
+    open(); gate = null;
+    await d.waitFor(() => value() === 'Auto: Cloud', { what: 'the new value' });
+    await pick('Hybrid');
+    await d.waitFor(() => value() === 'Auto: Hybrid', { what: 'the next one' });
+    broken = true;
+    await pick('Local');
+    await d.settle(100);
+    assert.equal(value(), null, 'a read that fails shows nothing, never the old value');
+  });
+});
+
 test('every page opens from its own address with its own content', async () => {
   const { SETTINGS_PAGE_LIST } = await lib();
   for (const page of SETTINGS_PAGE_LIST) {
