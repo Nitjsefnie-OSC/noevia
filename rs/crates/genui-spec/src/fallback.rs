@@ -1,0 +1,116 @@
+//! The plain text of a card. Deterministic, and only the server writes it.
+
+use crate::{limits as L, Spec};
+use js_json::{number_to_string, JValue};
+
+fn text<'v>(o: &'v JValue, key: &str) -> &'v str {
+    o.get(key).as_str().unwrap_or_default()
+}
+
+fn items<'v>(o: &'v JValue, key: &str) -> &'v [JValue] {
+    match o.get(key) {
+        JValue::Arr(items) => items,
+        _ => &[],
+    }
+}
+
+fn numbered(options: &[JValue]) -> impl Iterator<Item = String> + '_ {
+    options
+        .iter()
+        .enumerate()
+        .map(|(i, o)| match text(o, "description") {
+            "" => format!("{}. {}", i + 1, text(o, "label")),
+            d => format!("{}. {} ({d})", i + 1, text(o, "label")),
+        })
+}
+
+fn pairs(rows: &[JValue]) -> impl Iterator<Item = String> + '_ {
+    rows.iter()
+        .map(|r| format!("{}: {}", text(r, "key"), text(r, "value")))
+}
+
+fn part(n: &JValue) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let heading = match text(n, "type") {
+        "choices" => text(n, "prompt"),
+        _ => text(n, "title"),
+    };
+    if !heading.is_empty() {
+        lines.push(heading.to_owned());
+    }
+    match text(n, "type") {
+        "choices" => lines.extend(numbered(items(n, "options"))),
+        "confirm" => {
+            lines.push(format!("{} (yes/no)", text(n, "question")));
+            lines.extend(pairs(items(n, "rows")));
+        }
+        "form" => {
+            for f in items(n, "fields") {
+                let options: Vec<&str> = items(f, "options")
+                    .iter()
+                    .map(|o| text(o, "label"))
+                    .collect();
+                lines.push(if options.is_empty() {
+                    format!("- {}", text(f, "label"))
+                } else {
+                    format!("- {} ({})", text(f, "label"), options.join(", "))
+                });
+            }
+        }
+        "table" => {
+            lines.push(
+                items(n, "columns")
+                    .iter()
+                    .map(|c| text(c, "label"))
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+            );
+            lines.extend(items(n, "rows").iter().map(|r| {
+                match r {
+                    JValue::Arr(cells) => cells
+                        .iter()
+                        .map(|c| c.as_str().unwrap_or_default())
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                    _ => String::new(),
+                }
+            }));
+        }
+        "chart" => {
+            let unit = text(n, "unit");
+            for p in items(n, "points") {
+                let value = p
+                    .get("value")
+                    .as_num()
+                    .map(number_to_string)
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "{}: {value}{}{unit}",
+                    text(p, "label"),
+                    if unit.is_empty() { "" } else { " " }
+                ));
+            }
+            if !text(n, "summary").is_empty() {
+                lines.push(text(n, "summary").to_owned());
+            }
+        }
+        "progress" => lines.extend(
+            items(n, "steps")
+                .iter()
+                .map(|s| format!("[{}] {}", text(s, "state"), text(s, "label"))),
+        ),
+        _ => lines.extend(pairs(items(n, "rows"))),
+    }
+    lines.join("\n")
+}
+
+/// The card in words, at most [`L::FALLBACK`] code points.
+pub fn fallback(spec: &Spec) -> String {
+    let all = spec
+        .nodes()
+        .iter()
+        .map(part)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    all.chars().take(L::FALLBACK).collect()
+}

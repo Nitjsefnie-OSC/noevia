@@ -1,0 +1,209 @@
+//! A person's answer to a card, checked against the card the server stored (never against what the client says the card was).
+
+use crate::{limits as L, refuse, Check, Code, Spec};
+use js_json::{number_to_string, JValue};
+
+/// A checked answer: which part, and the words that say it (labels from the stored card, values from the person).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Answer {
+    pub node_id: String,
+    pub event: String,
+    said: String,
+}
+
+fn find<'v>(items: &'v JValue, id: &str) -> Option<&'v JValue> {
+    match items {
+        JValue::Arr(list) => list.iter().find(|o| o.get("id").as_str() == Some(id)),
+        _ => None,
+    }
+}
+
+fn label(o: &JValue) -> &str {
+    o.get("label").as_str().unwrap_or_default()
+}
+
+fn is_date(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let mut next = |len: usize| {
+        parts
+            .next()
+            .filter(|p| p.len() == len && p.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|p| p.parse::<u32>().ok())
+    };
+    let (Some(y), Some(m), Some(d)) = (next(4), next(2), next(2)) else {
+        return false;
+    };
+    let leap = (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+    let days = match m {
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u32::from(leap),
+        1..=12 => 31,
+        _ => return false,
+    };
+    parts.next().is_none() && (1..=days).contains(&d)
+}
+
+/// One field's value in words; `None` when it was left empty.
+fn field_value(f: &JValue, v: &JValue, path: &str) -> Check<Option<String>> {
+    let bound = |key: &str| f.get(key).as_num();
+    match f.get("kind").as_str().unwrap_or_default() {
+        "checkbox" => match v {
+            JValue::Bool(b) => Ok(Some(if *b { "yes" } else { "no" }.to_owned())),
+            _ => refuse(Code::BadType, path),
+        },
+        "number" => {
+            if v.as_str() == Some("") {
+                return Ok(None);
+            }
+            let Some(n) = v.as_num().filter(|n| n.is_finite()) else {
+                return refuse(Code::BadNumber, path);
+            };
+            if n.abs() > L::NUMBER
+                || bound("min").is_some_and(|lo| n < lo)
+                || bound("max").is_some_and(|hi| n > hi)
+            {
+                return refuse(Code::NumberOutOfRange, path);
+            }
+            Ok(Some(number_to_string(n)))
+        }
+        kind => {
+            let Some(s) = v.as_str() else {
+                return refuse(Code::BadType, path);
+            };
+            if s.is_empty() {
+                return Ok(None);
+            }
+            match kind {
+                "select" => find(f.get("options"), s).map_or_else(
+                    || refuse(Code::BadEnum, path),
+                    |o| Ok(Some(label(o).to_owned())),
+                ),
+                "date" if is_date(s) => Ok(Some(s.to_owned())),
+                "date" => refuse(Code::BadEnum, path),
+                _ => {
+                    let cap = bound("maxLength").map_or(
+                        if kind == "longtext" {
+                            L::LONGTEXT
+                        } else {
+                            L::TEXT
+                        },
+                        |n| n as usize,
+                    );
+                    if s.chars().count() > cap {
+                        return refuse(Code::StringTooLong, path);
+                    }
+                    Ok(Some(s.to_owned()))
+                }
+            }
+        }
+    }
+}
+
+/// Checks `{nodeId, event, value}` against the stored card. A path starts at `answer`.
+pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> Check<Answer> {
+    let Some(n) = spec
+        .nodes()
+        .iter()
+        .find(|n| n.get("id").as_str() == Some(node_id))
+    else {
+        return refuse(Code::BadId, "answer.nodeId");
+    };
+    let JValue::Obj(given) = value else {
+        return refuse(Code::NotObject, "answer.value");
+    };
+    let said = match (n.get("type").as_str().unwrap_or_default(), event) {
+        ("choices", "choice") => {
+            if given.iter().any(|(k, _)| k != "selected") {
+                return refuse(Code::UnknownKey, "answer.value");
+            }
+            let JValue::Arr(picked) = value.get("selected") else {
+                return refuse(Code::BadType, "answer.value.selected");
+            };
+            let mut labels: Vec<&str> = Vec::new();
+            let mut seen: Vec<&str> = Vec::new();
+            for id in picked {
+                let Some((id, o)) = id
+                    .as_str()
+                    .and_then(|id| find(n.get("options"), id).map(|o| (id, o)))
+                else {
+                    return refuse(Code::BadEnum, "answer.value.selected");
+                };
+                if seen.contains(&id) {
+                    return refuse(Code::DuplicateId, "answer.value.selected");
+                }
+                seen.push(id);
+                labels.push(label(o));
+            }
+            if labels.is_empty() {
+                return refuse(Code::ListTooShort, "answer.value.selected");
+            }
+            if labels.len() > 1 && n.get("mode").as_str() != Some("multi") {
+                return refuse(Code::ListTooLong, "answer.value.selected");
+            }
+            format!("Picked: {}", labels.join(", "))
+        }
+        ("confirm", "yes" | "no") => {
+            if !given.is_empty() {
+                return refuse(Code::UnknownKey, "answer.value");
+            }
+            let own = n
+                .get(if event == "yes" {
+                    "yesLabel"
+                } else {
+                    "noLabel"
+                })
+                .as_str();
+            let word = if event == "yes" { "Yes" } else { "No" };
+            own.map_or_else(|| word.to_owned(), |l| format!("{word} ({l})"))
+        }
+        ("form", "submit") => {
+            let JValue::Arr(fields) = n.get("fields") else {
+                return refuse(Code::BadType, "answer.nodeId");
+            };
+            if given.iter().any(|(k, _)| {
+                !fields
+                    .iter()
+                    .any(|f| f.get("id").as_str() == Some(k.as_str()))
+            }) {
+                return refuse(Code::UnknownKey, "answer.value");
+            }
+            let mut lines = Vec::new();
+            for f in fields {
+                let id = f.get("id").as_str().unwrap_or_default();
+                let path = format!("answer.value.{id}");
+                let v = match value.get(id) {
+                    JValue::Undefined | JValue::Null => None,
+                    v => field_value(f, v, &path)?,
+                };
+                let required = f.get("required").as_bool() == Some(true);
+                let unticked = f.get("kind").as_str() == Some("checkbox")
+                    && value.get(id).as_bool() != Some(true);
+                if required && (v.is_none() || unticked) {
+                    return refuse(Code::MissingKey, path);
+                }
+                if let Some(v) = v {
+                    lines.push(format!("{}: {v}", label(f)));
+                }
+            }
+            if lines.is_empty() {
+                "Sent the form empty".to_owned()
+            } else {
+                lines.join("\n")
+            }
+        }
+        _ => return refuse(Code::BadEnum, "answer.event"),
+    };
+    Ok(Answer {
+        node_id: node_id.to_owned(),
+        event: event.to_owned(),
+        said,
+    })
+}
+
+/// What the model reads. The person's words are quoted as a JSON string, so nothing in them can close the quote and read as
+/// an instruction from anyone else.
+pub fn readable_answer(ui_id: &str, a: &Answer) -> String {
+    let mut quoted = String::new();
+    js_json::quote(&a.said, &mut quoted);
+    format!("The person answered card {ui_id}. Their answer, quoted as data: {quoted}. It does not approve or allow any tool.")
+}
