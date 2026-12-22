@@ -44,7 +44,7 @@ test('after a reload the waiting question shows again and can be approved; the f
     assert.ok(section, 'the waiting section shows');
     assert.match(section.textContent, /waiting for your answer/i);
     assert.match(section.textContent, /Write file/, 'the tool is named in words (#326), its raw id only in a title');
-    assert.match(section.textContent, /Needs your approval/);
+    assert.match(section.textContent, /Approval needed/);
     const approve = d.byText('button', 'Approve');
     assert.ok(approve, 'Approve is offered');
     await d.click(approve);

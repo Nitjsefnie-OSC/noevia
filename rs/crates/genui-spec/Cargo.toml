@@ -1,0 +1,16 @@
+[package]
+name = "genui-spec"
+version = "0.1.0"
+description = "The chat card format (render_ui, format 1): the validator the server runs on a card the model sends, its plain-text fallback, the check of a person's answer, and the tool schema"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+js-json = { path = "../js-json" }
+regex = "1"
+unicode-normalization = "0.1"

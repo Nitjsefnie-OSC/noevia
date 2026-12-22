@@ -22,7 +22,7 @@ use prompt_framing::{store_json, MAX_PROVENANCE_BYTES};
 use crate::js;
 
 /// The text that opens an untrusted block (provenance-policy.cjs `contentParts`).
-const OPEN: &str = "<untrusted ";
+pub(crate) const OPEN: &str = "<untrusted ";
 
 /// One reason a write is asked about per call.
 #[derive(Debug, Clone, PartialEq, Eq)]
