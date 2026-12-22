@@ -34,10 +34,10 @@ test('off by default; turning it on asks once, then waits for her computer', asy
   await withDom(server, { role: 'admin', handler }, async (d) => {
     await mount(d);
     assert.equal(sw(d).getAttribute('aria-checked'), 'false');
-    assert.match(d.text(), /can't read or write your Diary/);
+    assert.match(d.text(), /can't read your Diary/);
     await click(d, sw(d));
     assert.deepEqual(posts(d), [], 'nothing is sent before the answer');
-    assert.match(d.q('[data-novie-diary-confirm]').textContent, /until you turn this off.*kept on her computer/);
+    assert.match(d.q('[data-novie-diary-confirm]').textContent, /^Novie can read your Diary until you turn this off\..*kept on her computer/);
     assert.match(d.q('[data-novie-diary-pauses]').textContent, /^While it's on, scheduled agents and briefs, workflows, webhooks, resumed agent runs and outside embedding pause\. Backups keep running\.$/, 'what pauses is said before turning it on');
     await click(d, d.byText('button', 'Turn on'));
     assert.deepEqual(posts(d), [['/enable', { confirmed: true }]]);
@@ -45,6 +45,26 @@ test('off by default; turning it on asks once, then waits for her computer', asy
     assert.match(d.text(), /picks this up the next time/);
     assert.equal(d.q('[data-novie-diary-confirm]'), null);
   });
+});
+
+test('the text promises reading only, in every language: the server has no way for Novie to write', async () => {
+  await withDom(server, { role: 'admin', handler: () => undefined }, async (d) => {
+    const write = /write|schreib|escrib|écri|scriv|skriv|schrijv|escrev/i;
+    for (const [file, name] of [['en-GB', 'EN_GB'], ['de-DE', 'DE_DE'], ['es-ES', 'ES_ES'], ['fr-FR', 'FR_FR'], ['it-IT', 'IT_IT'], ['nb-NO', 'NB_NO'], ['nl-NL', 'NL_NL'], ['pt-BR', 'PT_BR'], ['sv-SE', 'SV_SE']]) {
+      const words = (await d.ssr(`/src/v2/i18n/diary/${file}.ts`))[`${name}_DIARY`];
+      for (const key of Object.keys(words).filter((k) => k.startsWith('diary.novie.'))) assert.doesNotMatch(words[key], write, `${file} ${key}`);
+    }
+  });
+});
+
+test('once a computer has collected the access, its code is shown to compare; an odd value is not shown', async () => {
+  for (const [value, shown] of [['a1b2-c3d4-e5f6-0718', true], ['<b>x</b>', false], [undefined, false]]) {
+    const { handler } = world({ enabled: true, state: 'on', deviceKeyFingerprint: value });
+    await withDom(server, { role: 'admin', handler }, async (d) => {
+      await mount(d);
+      assert.equal(d.q('[data-novie-diary-code]')?.textContent ?? null, shown ? `Code of her computer: ${value}` : null);
+    });
+  }
 });
 
 test('Cancel sends nothing', async () => {
@@ -86,7 +106,7 @@ test('with two keys it asks which one and sends that id', async () => {
 });
 
 test('not offered: the switch is shown disabled with the reason', async () => {
-  for (const [reason, text] of [['no_service_token', /needs an app access key/], ['persistent_grant_disabled', /Not available on this server yet/]]) {
+  for (const [reason, text] of [['no_service_token', /needs an app access key/], ['persistent_grant_disabled', /Not available on this server yet/], ['per_token_lock_disabled', /Not available on this server yet/]]) {
     const { handler } = world({ available: false, unavailableReason: reason, candidateTokens: [] });
     await withDom(server, { role: 'admin', handler }, async (d) => { await mount(d); assert.equal(sw(d).disabled, true); assert.match(d.text(), text); });
   }
@@ -95,7 +115,7 @@ test('not offered: the switch is shown disabled with the reason', async () => {
 test('members never ask; a server without it shows no row; a failed read can be tried again', async () => {
   const member = world();
   await withDom(server, { role: 'member', handler: member.handler }, async (d) => { await mount(d, false); assert.equal(sw(d), null); assert.deepEqual(d.requests.filter((r) => r.url.startsWith(BASE)), []); });
-  for (const status of [403, 404]) {
+  for (const status of [403, 404, 405]) {
     const w = world(); w.ctl.getStatus = status;
     await withDom(server, { role: 'admin', handler: w.handler }, async (d) => { await mount(d); assert.equal(d.text().includes('Novie'), false); });
   }

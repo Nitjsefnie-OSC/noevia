@@ -4,13 +4,16 @@ import { apiFetch } from '../../shared/api';
 // secret, a token or Diary text. GET is the truth: every change is followed by what the server answered.
 
 export type NovieDiaryState = 'off' | 'waiting_for_mac' | 'on';
+const REASONS = ['persistent_grant_disabled', 'no_service_token', 'per_token_lock_disabled'] as const;
 export interface NovieToken { id: string; label: string }
 export interface NovieDiary {
   available: boolean;
-  unavailableReason: 'persistent_grant_disabled' | 'no_service_token' | null;
+  unavailableReason: (typeof REASONS)[number] | null;
   enabled: boolean;
   state: NovieDiaryState;
   candidateTokens: NovieToken[];
+  /** The code of the computer that collected the access, to compare with the one it shows. The first to collect it keeps it. */
+  deviceCode: string | null;
 }
 export class NovieDiaryError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code); }
@@ -25,12 +28,13 @@ export function parseNovieDiary(value: unknown): NovieDiary {
   const reason = v.unavailableReason;
   return {
     available: v.available === true,
-    unavailableReason: reason === 'persistent_grant_disabled' || reason === 'no_service_token' ? reason : null,
+    unavailableReason: REASONS.find((r) => r === reason) ?? null,
     enabled: v.enabled,
     state: !v.enabled ? 'off' : v.state === 'on' ? 'on' : 'waiting_for_mac',
     candidateTokens: Array.isArray(v.candidateTokens)
       ? v.candidateTokens.filter((x): x is NovieToken => !!x && typeof x.id === 'string' && typeof x.label === 'string').map((x) => ({ id: x.id, label: x.label }))
       : [],
+    deviceCode: typeof v.deviceKeyFingerprint === 'string' && /^[0-9A-Za-z:-]{4,64}$/.test(v.deviceKeyFingerprint) ? v.deviceKeyFingerprint : null,
   };
 }
 

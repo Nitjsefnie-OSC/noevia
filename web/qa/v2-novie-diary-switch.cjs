@@ -74,9 +74,9 @@ async function signIn(p) {
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: a failed turn-on says so and stays off`); await fits('the failure'); await shot(p, `failed-${w}-${scheme}`);
       await press(ask.getByRole('button', { name: 'Turn on' }));
       await p.locator('[data-novie-diary="waiting_for_mac"]').waitFor({ timeout: 5000 }); await fits('waiting'); await shot(p, `waiting-${w}-${scheme}`);
-      st.state = 'on';
+      st.state = 'on'; st.deviceKeyFingerprint = 'a1b2-c3d4-e5f6-0718';
       await p.locator('[data-novie-diary="on"]').waitFor({ timeout: 13000 });
-      check((await row.innerText()).includes('On until you turn it off.'), `${at}: turns to on by itself`); await shot(p, `on-${w}-${scheme}`);
+      check((await row.innerText()).includes('On until you turn it off.'), `${at}: turns to on by itself`); check((await row.innerText()).includes('Code of her computer: a1b2-c3d4-e5f6-0718'), `${at}: shows the code to compare`); await fits('on'); await shot(p, `on-${w}-${scheme}`);
       await press(sw); await p.locator('[data-novie-diary="off"]').waitFor({ timeout: 5000 });
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: one tap turns it off`);
       await ctx.close();

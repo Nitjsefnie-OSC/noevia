@@ -37,7 +37,7 @@ function NovieDiaryRow() {
       setData(next); setLoadFailed(false);
     } catch (e) {
       if (mine !== seq.current) return;
-      if (e instanceof NovieDiaryError && [401, 403, 404].includes(e.status)) setHidden(true); else setLoadFailed(true);
+      if (e instanceof NovieDiaryError && [401, 403, 404, 405].includes(e.status)) setHidden(true); else setLoadFailed(true);
     }
   }, []);
   useEffect(() => { void load(); return () => { seq.current++; }; }, [load]);
@@ -86,6 +86,7 @@ function NovieDiaryRow() {
             onCheckedChange={(v) => { setProblem(''); if (v) { setToken(''); setAsking(true); } else { setAsking(false); void change(disableNovieDiary, 'diary.novie.offFailed'); } }} />
         </span>
       </Row>
+      {data.state === 'on' && data.deviceCode && <p data-novie-diary-code className="m-0 px-3 pb-3 text-xs text-fg-muted">{t('diary.novie.code', { code: data.deviceCode })}</p>}
       {asking && !data.enabled && (
         <div role="group" aria-label={label} data-novie-diary-confirm className="mx-3 flex flex-col gap-3 border-t border-border py-3">
           <p className="m-0 text-sm text-fg">{t('diary.novie.confirm')}</p>
