@@ -4,14 +4,17 @@
 
 /** Every Settings page, in the order the dialog lists them, and the ones only an administrator is offered (the panes also render nothing for anyone else). */
 export const SETTINGS_PAGE_LIST = ['Appearance', 'Layout', 'Mods', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Constitution', 'Your data', 'Providers', 'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced', 'Service tokens', 'General', 'Chat', 'Keybindings', 'About', 'Archive', 'Agent'] as const;
-/** The left list is grouped: each heading and the pages under it (a page the person is not offered is left out, and a group with none is not drawn). */
-export const SETTINGS_GROUPS: readonly { id: 'general' | 'agents' | 'connections' | 'admin' | 'more'; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
-  { id: 'general', pages: ['General', 'Appearance', 'Layout', 'Mods', 'Chat', 'Keybindings', 'Account', 'Assistant', 'Memory', 'Privacy', 'Constitution', 'Your data'] },
-  { id: 'agents', pages: ['Providers', 'Engine', 'Agent', 'Integrations'] },
-  { id: 'connections', pages: ['Environments', 'Devices', 'Web address'] },
-  { id: 'admin', pages: ['Members', 'Service tokens', 'Features', 'Backups', 'Advanced'] },
-  { id: 'more', pages: ['Archive', 'About'] },
+/** Wide screens: the six groups of the sidebar, in order, and the pages under each. The first three are the person's own, the rest are the workspace's. Every page is
+ *  in exactly one group (a page the person is not offered is left out, and a group with none is not drawn). */
+export const SETTINGS_GROUPS: readonly { id: SettingsGroupId; pages: readonly (typeof SETTINGS_PAGE_LIST)[number][] }[] = [
+  { id: 'accounts-ai', pages: ['Providers', 'Engine', 'Account'] },
+  { id: 'chat-assistant', pages: ['General', 'Chat', 'Assistant', 'Memory', 'Keybindings'] },
+  { id: 'appearance', pages: ['Appearance', 'Layout', 'Mods'] },
+  { id: 'agents-automation', pages: ['Agent', 'Environments', 'Integrations'] },
+  { id: 'privacy-data', pages: ['Privacy', 'Constitution', 'Your data', 'Archive', 'Backups'] },
+  { id: 'system', pages: ['Devices', 'Web address', 'Members', 'Service tokens', 'Features', 'Advanced', 'About'] },
 ];
+export const PERSONAL_GROUPS: readonly SettingsGroupId[] = ['accounts-ai', 'chat-assistant', 'appearance'];
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'] as const;
 
 export const SETTINGS_KEYWORDS: Record<string, string> = {
@@ -90,14 +93,14 @@ export const SETTINGS_CONSOLIDATED_GROUPS: readonly SettingsConsolidatedGroup[] 
     sections: [sec('General'), sec('Chat'), sec('Assistant'), sec('Memory'), sec('Keybindings')],
   },
   {
-    id: 'agents-automation',
-    keywords: 'agents automation environments machines hermes n8n workspaces',
-    sections: [sec('Agent'), sec('Environments')],
-  },
-  {
     id: 'appearance',
     keywords: 'appearance theme dark light layout sidebar rail mods colors fonts',
     sections: [sec('Appearance'), sec('Layout'), sec('Mods')],
+  },
+  {
+    id: 'agents-automation',
+    keywords: 'agents automation environments machines hermes n8n workspaces',
+    sections: [sec('Agent'), sec('Environments')],
   },
   {
     id: 'privacy-data',

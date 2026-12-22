@@ -58,7 +58,8 @@ test('the Settings page offers every page in a labelled list; on a phone that li
   await withDom(server, { hash: '#/settings/appearance', role: 'admin', handler: () => json({}, 404) }, async (d) => {
     await mountPage(d);
     const wide = d.qa('nav[aria-label="Settings pages"] [data-settings-page-btn]').map((b) => b.getAttribute('data-settings-page-btn'));
-    for (const id of ['providers', 'engine', 'general', 'appearance', 'devices', 'members']) assert.ok(wide.includes(id), id);
+    assert.deepEqual(wide, ['appearance', 'layout', 'mods'], 'the open group lists its pages');
+    assert.equal(d.qa('nav[aria-label="Settings pages"] [data-settings-group-btn]').length, 6);
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').getAttribute('data-settings-page-btn'), 'appearance');
     assert.equal(d.q('[data-settings-page] h1').textContent, 'Appearance');
     assert.equal(d.q('[data-settings-back]'), null, 'no back control beside the list');
@@ -70,7 +71,7 @@ test('the Settings page offers every page in a labelled list; on a phone that li
     phone(d);
     await mountPage(d);
     const ids = d.qa('nav[aria-label="Settings pages"] [data-settings-group-btn]').map((b) => b.getAttribute('data-settings-group-btn'));
-    assert.deepEqual(ids, ['accounts-ai', 'chat-assistant', 'agents-automation', 'appearance', 'privacy-data', 'system'], 'the 6 consolidated groups');
+    assert.deepEqual(ids, ['accounts-ai', 'chat-assistant', 'appearance', 'agents-automation', 'privacy-data', 'system'], 'the 6 consolidated groups');
     assert.equal(d.q('.sbody'), null, 'only the list is on screen');
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]'), null, 'no page is open yet');
     await d.click(d.q('[data-settings-group-btn="system"]'));
