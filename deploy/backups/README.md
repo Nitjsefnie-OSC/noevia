@@ -79,17 +79,29 @@ and fixed words. The copies are not encrypted yet; the folder is open to root on
 - It refuses, keeps the old copies and alerts when: the notes folder is missing, empty, a link or not the only match; more than
   half of the files or of the text are gone since last time; a database is missing or half as big; the app folder holds a link;
   the backup drive is not mounted or has no room; the settings are missing or misspelt.
-- After a real clear-out, delete `last-good-notes` or `last-good-app` in the copy folder once, or it keeps refusing.
+- After a real clear-out, delete `last-good-notes`, `last-good-app` or `last-good-novie` in the copy folder once, or it keeps refusing.
 - The databases are put together inside the closed copy folder, never in memory. What a killed run leaves there goes with the next one.
 - An app that writes to a database many times a second for five minutes on end can make SQLite give up. That is an alert, not a bad copy.
 
 Install (root): put the script and `diary-nightly-copy.conf` (see the example, mode 0600) in one folder that survives a boot, run it
 once by hand, then add two cron lines: the copy at 3:30 AM, `--check` at noon. Undo: remove the two lines; the copies stay.
 
+**Novie's home** (third part, only with `NOVIE_HOST` in the settings). The server fetches it over ssh; the engine host gets no way to
+reach a copy. There `novie-memory-pack.py` runs as her own user and sends everything as one packed file, links as links, databases
+through SQLite. The server unpacks nothing: it checks that the file is whole and holds as much as its record says. Same seven days,
+same refusals, same alarm. Install, after the two parts above work:
+
+1. On the server: `ssh-keygen -t ed25519 -N '' -f KEY-FILE`, and one connection by hand to learn the engine host's key.
+2. On the engine host, one line in her `~/.ssh/authorized_keys` (the script belongs to root, outside her home):
+   `restrict,from="SERVER-ADDRESS",command="python3 /PATH/novie-memory-pack.py --skip MAC-FOLDER --skip-name node_modules" ssh-ed25519 …`
+3. The `NOVIE_` lines in the settings, then once by hand. Any other command over this key also starts only the packer.
+
+Undo: remove the `NOVIE_` lines and that one key line. A restored database is not in WAL mode until her software opens it again.
+
 Restore into an empty, closed folder: `tar --no-overwrite-dir -xzf notes-DATE.tar.gz -C EMPTY-FOLDER` (without that option the
 folder takes over the rights of the original), then put the files back by hand. Never unpack over the live notes.
 
-Tests: `tests/test-diary-nightly-copy.sh` (made-up data; `MUTANTS=1` also breaks the script on purpose). Needs Linux and `sqlite3`.
+Tests: `tests/test-diary-nightly-copy.sh` (made-up data; `MUTANTS=1` also breaks the script on purpose). Needs Linux, `sqlite3` and `python3`.
 
 ## Restore drill
 
