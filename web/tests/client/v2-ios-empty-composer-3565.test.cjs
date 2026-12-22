@@ -11,9 +11,9 @@ const path = require('node:path');
 
 const chat = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/Chat.tsx'), 'utf8');
 
-test('#3565: on a phone the empty-state message box is docked under the scrolling greeting, so nothing moves or hides when it takes focus', () => {
+test('#3565: the empty-state message box is docked under the scrolling greeting, so nothing moves or hides when it takes focus', () => {
   const css = fs.readFileSync(path.join(__dirname, '../../src/v2/prototype.css'), 'utf8');
-  const home = chat.slice(chat.indexOf('data-home-docked={'), chat.indexOf("<h1 className=\"sr-only\">"));
+  const home = chat.slice(chat.indexOf('data-home-docked=""'), chat.indexOf("<h1 className=\"sr-only\">"));
   assert.equal(home.match(/<Composer /g).length, 1, 'one message box for every width: a turned phone keeps its focus, caret and open sheet');
   assert.doesNotMatch(home, /isMobile (?:&&|\?)[^\n]*<Composer|!isMobile/, 'and nothing builds it again for a phone');
   assert.match(css, /\[data-home-docked\] \.home-box \{ order: 1; position: sticky; bottom: 0;/, 'the styles dock it');

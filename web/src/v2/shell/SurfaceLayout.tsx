@@ -119,7 +119,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <span>{back.label}</span>
         </button>
       )}
-      <div className="title">{title}</div>
+      <div className="title" title={!isMobile && typeof title === 'string' ? title : undefined}>{title}</div>
       <span className="sp" />
       {center && !isMobile && <div className="row">{center}</div>}
       {isMobile && <AiBusyPill />}

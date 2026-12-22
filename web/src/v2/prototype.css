@@ -146,10 +146,11 @@
 /* The conversation on a computer or tablet (the frame's rules are in tokens.css): 16/24 text, the writing box 24px above the bottom edge on the same column. */
 [data-shell="desktop"] .dock { padding-bottom: var(--sp-6) }
 [data-shell="desktop"] [data-home-docked] .home-box { padding-bottom: var(--sp-6) }
-[data-shell="desktop"] .chat-home .greet h1 { font-size: 36px; line-height: 42px }
 [data-shell="desktop"] .thread { gap: var(--sp-5) }
 [data-shell="desktop"] .thread > [data-role="user"], [data-shell="desktop"] .thread [data-role="user"] { max-width: 76% }
 [data-shell="desktop"] .msg-u { max-width: 100%; border-radius: var(--radius-lg); background: var(--elevated); font-size: 16px }
+/* Where the raised tone is close to the page, the bubble keeps an edge, as the writing box does. */
+[data-theme="dark"]:not([data-oled]) [data-shell="desktop"] .msg-u { box-shadow: inset 0 0 0 1px var(--border) }
 [data-shell="desktop"] .msg-a { font-size: 16px; line-height: 1.5 }
 .msg-by { display: flex; align-items: center; gap: var(--sp-2); font-size: 14px; font-weight: 600; user-select: none }
 .msg-by .logo { width: 20px; height: 20px }
@@ -170,6 +171,7 @@
 [data-shell="desktop"] .dock [data-context-meter] > div:first-child > button { min-height: 36px; margin-inline: -6px }
 [data-shell="desktop"] .dock [data-context-meter="ok"] [role="meter"] > span { background: var(--text-muted) }
 @media (pointer: coarse) { [data-shell="desktop"] .composer .comp-row { --control-sm: 44px } }
+@media (max-height: 30rem) { [data-shell="desktop"] :is(.dock, [data-home-docked] .home-box) { padding-bottom: var(--sp-2) } }
 
 /* Agents: diffs, feed cards (prototype .diff / .kbd). Approvals are components/ApprovalCard.tsx. */
 .diff { margin: 0 var(--card-pad); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: color-mix(in oklab, var(--bg) 55%, transparent); font: var(--fs-meta)/1.65 var(--mono-font); color: var(--text-muted); overflow: auto; max-height: 190px; white-space: pre }

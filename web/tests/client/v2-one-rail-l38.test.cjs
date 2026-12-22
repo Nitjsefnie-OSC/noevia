@@ -83,7 +83,7 @@ test('no More fold and no Models, Hermes, Scheduled or Assistants rows, in Chat 
       await d.waitFor(() => rail(d), { what: 'the rail' });
       await d.settle(200);
       const names = railButtons(d);
-      for (const banned of ['More', 'Models', 'Hermes', 'Scheduled', 'Assistants', 'Settings']) {
+      for (const banned of ['More', 'Models', 'Hermes', 'Scheduled', 'Assistants']) {
         assert.ok(!names.includes(banned), `${hash}: the rail has no "${banned}" row (${names.join(' | ')})`);
       }
       assert.equal(rail(d).querySelector('[data-rail-more], .more-fold, [aria-controls="rail-more"]'), null, `${hash}: no More fold`);
@@ -111,11 +111,13 @@ test('Agents: Everything, Tasks and Make are the 3 top rail entries; Chat has no
   });
 });
 
-test('one profile button, and it is the only control in the rail that opens Settings (Settings from Agents keeps the Agents rail)', async () => {
+test('the account and Settings share the foot of the rail, and both ways into Settings keep the Agents rail', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => rail(d)?.getAttribute('data-rail-mode') === 'agents', { what: 'the Agents rail' });
-    assert.equal([...rail(d).querySelectorAll('button')].filter((b) => /^Settings$/.test((b.getAttribute('aria-label') || b.textContent).trim())).length, 0, 'no Settings row or gear in the rail itself');
+    const settings = [...rail(d).querySelectorAll('button')].filter((b) => /^Settings$/.test((b.getAttribute('aria-label') || b.textContent).trim()));
+    assert.equal(settings.length, 1, 'one Settings button');
+    assert.ok(settings[0].closest('.side-foot').querySelector('[data-profile-button]'), 'beside the account');
     const profile = rail(d).querySelector('[data-profile-button]');
     assert.match(profile.getAttribute('aria-label'), /^Account: /);
     // Radix opens a menu on Enter (jsdom has no pointer events).
@@ -128,6 +130,12 @@ test('one profile button, and it is the only control in the rail that opens Sett
     assert.equal(rail(d).getAttribute('data-rail-mode'), 'agents', 'Settings opened from Agents keeps the Agents rail');
     assert.ok(rail(d).querySelector('[data-rail-list="agents"]'), 'and the Agents list');
     assert.equal(d.q('.mode-switch [data-mode][aria-current]').getAttribute('data-mode'), 'agent', 'the mode switch still says Agents');
+  });
+  await withDom(server, { role: 'admin', hash: '#/diary', handler }, async (d) => {
+    await mountShell(d);
+    await d.click(await d.waitFor(() => rail(d)?.querySelector('[data-rail-settings]'), { what: 'the Settings button' }));
+    await d.waitFor(() => d.w.location.hash.startsWith('#/settings'), { what: 'Settings from the button' });
+    assert.equal(rail(d).getAttribute('data-rail-mode'), 'diary');
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
@@ -214,8 +222,8 @@ test('the Engine pill is always drawn, for everyone, whether the engine is up or
       await d.settle(150);
       const pill = d.q('[data-engine-entry] button');
       assert.ok(pill, `engine ${up ? 'up' : 'down'}: the Engine pill is there`);
-      assert.match(pill.textContent, /Models/, 'one name for the page: Models');
-      assert.doesNotMatch(pill.textContent, /Engine/);
+      assert.equal(pill.textContent, 'Engine', 'named Engine in the strip (the approved desktop mockup)');
+      assert.ok(pill.closest('.mode-header [data-workspace-right]'), 'and it is in the strip, not in the page head');
       await d.click(pill);
       assert.equal(d.w.location.hash, '#/chat', 'clicking the Engine pill opens the drawer over the current page without navigating away');
       const settingsBtn = await d.waitFor(() => d.q('[data-engine-drawer-settings]'), { what: 'Engine drawer Model settings button', timeout: 3000 });
@@ -225,10 +233,10 @@ test('the Engine pill is always drawn, for everyone, whether the engine is up or
   }
 });
 
-test('source: the rail has one Settings opener, no Models/Hermes/Scheduled/Assistants entries and no More fold', () => {
+test('source: the rail has Settings beside the account and in its menu, no Models/Hermes/Scheduled/Assistants entries and no More fold', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.doesNotMatch(rail, /more-fold|rail-more|\bAgentRailSections|\bRailSections|AccountRow|RAIL_SEARCH_EVENT/);
   assert.doesNotMatch(rail, /'rail\.scheduled'|TOP_ACTIONS|pick\('hermes'\)|setModeIntent/);
-  assert.equal((rail.match(/onSelect=\{onSettings\}/g) || []).length, 1, 'exactly one control in the rail opens Settings');
-  assert.doesNotMatch(rail, /onClick=\{onSettings\}/, 'and it is not a row or a gear');
+  assert.equal((rail.match(/onSelect=\{onSettings\}/g) || []).length, 1, 'once in the account menu');
+  assert.equal((rail.match(/onClick=\{onSettings\}/g) || []).length, 1, 'and one button beside the account');
 });

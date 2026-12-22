@@ -1,5 +1,5 @@
 'use strict';
-// Owner request (PB99): the top-left Noevia logo on the desktop rail and phone workspace bar is a real <a href>
+// Owner request (PB99): the top-left Noevia logo (the desktop strip, the phone's More sheet) is a real <a href>
 // link to the app's default landing (Agents home, or Chat when Agents is off), with localized "Noevia home"
 // aria-label and a visible focus ring. jsdom through Vite SSR with a fetch stub; synthetic data only.
 if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } }; }
@@ -49,20 +49,21 @@ async function mountShell(d, { mobile = false } = {}) {
   await d.settle(200);
 }
 
-test('desktop rail: top-left Noevia logo is a real <a href="#/agents"> link and clicking it navigates home from Chat, Diary and Settings', async () => {
+test('desktop strip: the top-left Noevia logo, the only one on the page, is a real <a href="#/agents"> link and clicking it navigates home from Chat, Diary and Settings', async () => {
   const handler = makeHandler({ agents: true });
   for (const startHash of ['#/chat', '#/diary', '#/settings']) {
     await withDom(server, { role: 'admin', hash: startHash, handler }, async (d) => {
       await mountShell(d);
       const link = await d.waitFor(() => {
-        const el = d.q('nav[data-rail-mode] .side-head a.brand[data-brand-home]');
+        const el = d.q('.mode-header a[data-workspace="noevia"][data-brand-home]');
         return el && el.getAttribute('href') === '#/agents' ? el : null;
-      }, { what: `desktop rail brand link settling to #/agents from ${startHash}` });
+      }, { what: `desktop brand link settling to #/agents from ${startHash}` });
       assert.equal(link.tagName, 'A');
       assert.equal(link.getAttribute('href'), '#/agents', `${startHash}: links to Agents home`);
       assert.equal(link.getAttribute('aria-label'), 'Noevia home', `${startHash}: accessible label`);
-      assert.ok(link.querySelector('svg.logo'), `${startHash}: contains NoeviaMark`);
-      assert.match(link.textContent, /Noevia/);
+      assert.ok(link.querySelector('svg.workspace-mark'), `${startHash}: contains NoeviaMark`);
+      assert.match(link.textContent, /noevia/);
+      assert.equal(d.qa('[data-brand-home]').length, 1, `${startHash}: no second home link in the sidebar`);
       await d.click(link);
       await d.waitFor(
         () => d.w.location.hash === '#/agents' && d.q('nav[data-rail-mode]')?.getAttribute('data-rail-mode') === 'agents',
@@ -133,7 +134,7 @@ test('when Agents is off for the account, the logo link targets Chat (default la
     await withDom(server, { role: 'member', hash: startHash, handler }, async (d) => {
       await mountShell(d);
       const link = await d.waitFor(() => {
-        const el = d.q('nav[data-rail-mode] .side-head a.brand[data-brand-home]');
+        const el = d.q('.mode-header a[data-workspace="noevia"][data-brand-home]');
         return el && el.getAttribute('href') === '#/chat' ? el : null;
       }, { what: `brand link settling to #/chat from ${startHash}` });
       await d.click(link);
@@ -143,9 +144,6 @@ test('when Agents is off for the account, the logo link targets Chat (default la
 });
 
 test('focus ring styles and all 9 shell locales define shell.nav.homeLink', () => {
-  const tokens = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
-  assert.match(tokens, /\.brand\s*\{[^}]*text-decoration:\s*none/, '.brand removes default link underline');
-  assert.match(tokens, /\.brand:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--accent\)/, '.brand has a visible focus ring');
   const wb = fs.readFileSync(path.join(V2, 'shell', 'WorkspaceBar.tsx'), 'utf8');
   assert.match(wb, /focus-visible:ring-2 focus-visible:ring-ring/, 'WorkspaceBar logo link has a visible focus ring');
 

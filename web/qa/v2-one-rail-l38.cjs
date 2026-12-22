@@ -61,7 +61,7 @@ const parts = (p) => rail(p).evaluate((nav) => {
 });
 const goTo = async (p, base, hash) => { await p.goto(`${base}/ui-v2.html${hash}`); await rail(p).waitFor({ state: 'visible', timeout: 15000 }); await p.waitForTimeout(600); };
 
-const OLD_ROWS = /^(More|Models|Hermes|Scheduled|Assistants|Settings|Workspaces|Machines)$/i;
+const OLD_ROWS = /^(More|Models|Hermes|Scheduled|Assistants|Workspaces|Machines)$/i;
 
 async function desktop(browser, base) {
   const { ctx, p, errors } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
@@ -77,12 +77,12 @@ async function desktop(browser, base) {
   check(same(seen.chat.kids, seen.agents.kids) && same(seen.chat.kids, seen.diary.kids), 'the same four parts in the same order in Chat, Agents and Diary');
   check(same(seen.chat.head, seen.agents.head) && same(seen.chat.head, seen.diary.head), `the head is identical in every mode (${seen.chat.head.join(', ')})`);
   check(same(seen.chat.foot, seen.agents.foot) && same(seen.chat.foot, seen.diary.foot), `the foot is identical in every mode (${seen.chat.foot.join(', ')})`);
-  check(seen.chat.foot.length === 1 && /^Account/.test(seen.chat.foot[0]), 'the foot is one profile button');
-  check(seen.chat.top[0] === seen.agents.top[0] && /Search/.test(seen.chat.top[0]), `Search is first in the top part in Chat and Agents (${seen.chat.top[0]})`);
-  check(/New chat/i.test(seen.chat.top[1] || '') && /Everything/i.test(seen.agents.top[1] || ''), `one primary action, named for the mode (${seen.chat.top[1]} / ${seen.agents.top[1]})`);
+  check(seen.chat.foot.length === 2 && /^Account/.test(seen.chat.foot[0]) && seen.chat.foot[1] === 'Settings', 'the foot is the account, then Settings');
+  check(/Search/.test(seen.chat.head[0]) && /Collapse/.test(seen.chat.head[1] || ''), `the first row is Search, with the collapse button beside it (${seen.chat.head.join(', ')})`);
+  check(/New chat/i.test(seen.chat.top[0] || '') && /Everything/i.test(seen.agents.top[0] || ''), `one primary action, named for the mode (${seen.chat.top[0]} / ${seen.agents.top[0]})`);
   for (const mode of ['chat', 'agents', 'diary']) {
     const bad = seen[mode].all.filter((l) => OLD_ROWS.test(l));
-    check(bad.length === 0, `${mode}: no More fold and no Models / Hermes / Scheduled / Assistants / Settings rows (${bad.join(', ') || 'none'})`);
+    check(bad.length === 0, `${mode}: no More fold and no Models / Hermes / Scheduled / Assistants rows (${bad.join(', ') || 'none'})`);
   }
   check((await p.locator('[data-rail-more], .more-fold').count()) === 0, 'no More fold element anywhere');
 
@@ -136,8 +136,8 @@ async function desktop(browser, base) {
 
   // One profile button opens Settings; Settings from Agents keeps the Agents rail.
   await goTo(p, base, '#/agents');
-  const settingsOpeners = await rail(p).locator('button', { hasText: /^Settings$/ }).count();
-  check(settingsOpeners === 0, 'no Settings row in the rail');
+  const settingsOpeners = await rail(p).locator('.side-foot button', { hasText: /^Settings$/ }).count();
+  check(settingsOpeners === 1, 'one Settings button, beside the account');
   await p.locator('[data-profile-button]').click();
   await p.waitForTimeout(300);
   await shot(p, 'profile-menu-1440');

@@ -29,6 +29,7 @@
   flex-shrink: 0;
 }
 .mode-header [data-workspace-new-tab], .mode-header [data-workspace-right] { grid-area: 1 / 3; overflow-wrap: anywhere; }
+.mode-header :is([data-workspace], [data-engine-entry] button) { font-size: 14px; }
 .mode-header [data-workspace] { padding-inline: 12px; border-radius: var(--radius-md); }
 .mode-header [data-workspace][aria-current] { background: transparent; font-weight: 600; }
 .mode-header [data-brand-home] { gap: 8px; font-weight: 600; }

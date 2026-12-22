@@ -172,7 +172,9 @@ test('the switch is centred and the same size whatever the width (CSS rules)', (
   assert.doesNotMatch(css, /grid-template-columns: 1fr 10rem auto/, 'the narrow rule no longer pushes the switch sideways');
   assert.match(css, /width: calc\(var\(--mode-count\) \* 5\.5rem\);/, 'a fixed width per segment');
   // Hermes + n8n on a phone: the workspace tabs stay on one row, and the two-row layout starts before three tabs and the switch stop fitting side by side.
-  assert.match(css, /@container \(max-width: 56rem\)/, 'the two-row header starts at 56rem for 4 segments and 13-char Novie\'s Place label');
+  assert.match(css, /@container \(max-width: 47\.9rem\) \{\s*\.mode-header, \.mode-header\[data-workspace-bar\] \{ grid-template-columns: 1fr auto;/, 'one row from an upright tablet (48rem) up; only much larger text makes it two');
+  assert.doesNotMatch(css, /@container \(max-width: 56rem\)/);
+  assert.match(css, /\[dir="rtl"\] \.mode-switch \.mode-track::before \{ transform: translateX\(calc\(var\(--mode-index\) \* -1/, 'the chosen tone slides the other way right-to-left');
   assert.doesNotMatch(css, /max-width: 23rem/);
   assert.match(css, /\.mode-header nav:not\(\.mode-switch\) \{[^}]*flex-wrap: nowrap/, 'the workspace tabs never wrap onto a second and third row');
   assert.match(css, /\.mode-header \[data-workspace\], \.mode-header \[data-workspace-new-tab\] \{[^}]*flex-shrink: 0/, 'a workspace tab never shrinks below its label');

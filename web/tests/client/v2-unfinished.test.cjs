@@ -125,10 +125,10 @@ test('top-bar pills: no Remote Browser pill anywhere; the one Engine pill is alw
     const { QuickToggles } = await load('/src/v2/components/QuickToggles.tsx');
     const off = render(React.createElement(QuickToggles), false);
     assert.doesNotMatch(off, /Remote Browser/);
-    assert.match(off, /Models/, 'the Models pill is the one way into the Models page: always drawn');
+    assert.match(off, /Engine|Models/, 'the Engine pill is the one way in: always drawn ("Models" on a phone)');
     const on = render(React.createElement(QuickToggles), true);
     assert.doesNotMatch(on, /Remote Browser/, 'the pill was a fake switch and a duplicate door');
-    assert.match(on, /Models/);
+    assert.match(on, /Engine|Models/);
   });
 });
 
