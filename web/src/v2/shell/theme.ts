@@ -72,6 +72,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
 const HEX6 = /^#?([0-9a-f]{6})$/i;
+const SHORT_HEX = /^#([0-9a-f]{3,4}|[0-9a-f]{8})$/i;
 
 export function parseHex(value: string): [number, number, number] | null {
   const m = HEX6.exec(value.trim());
@@ -155,6 +156,13 @@ function parseColorRgba(
   if (v.toLowerCase() === 'transparent') return { rgb: [0, 0, 0], alpha: 0 };
   const parsedHex = parseHex(v);
   if (parsedHex) return { rgb: parsedHex, alpha: 1 };
+  // The build writes a colour as short as it can (`#000000` becomes `#000`), so a computed value may have three digits, or carry its alpha as a digit.
+  const short = SHORT_HEX.exec(v);
+  if (short) {
+    const digits = short[1].length === 8 ? short[1] : [...short[1]].map((d) => d + d).join('');
+    const rgb = parseHex(digits.slice(0, 6));
+    return rgb && { rgb, alpha: digits.length === 8 ? parseInt(digits.slice(6), 16) / 255 : 1 };
+  }
 
   const rgbMatch = RGB_COMMA_RE.exec(v) ?? RGB_SPACE_RE.exec(v);
   if (rgbMatch) {

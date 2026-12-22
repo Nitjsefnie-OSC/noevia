@@ -166,3 +166,33 @@ test('Try again asks for the same words, and a full list keeps every mod it has'
     assert.ok(d.q('[data-mods-described]'), 'the look stays, to keep it after removing one');
   });
 });
+
+test('a colour the build has shortened is read like the long one', async () => {
+  const { normalizeColor, parseHex } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  assert.deepEqual(['#000', '#FfF', '#1a9', '#000f', '#11223344', ' #abc '].map((c) => normalizeColor(c)), ['#000000', '#ffffff', '#11aa99', '#000000', '#112233', '#aabbcc']);
+  assert.equal(normalizeColor('#0000'), null, 'nothing to see is no colour');
+  for (const bad of ['#', '#1', '#12', '#12345', '#1234567', '#ggg', '000']) assert.equal(normalizeColor(bad), null, bad);
+  assert.equal(normalizeColor('color-mix(in oklab, #000 80%, var(--text))', () => '#fff'), normalizeColor('color-mix(in oklab, #000000 80%, #ffffff)'));
+  assert.equal(parseHex('#abc'), null, 'a colour being typed still needs its six digits');
+});
+
+test('the colours on a true black page are read, and the browser bar goes back with the mod', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useTheme, readScreenColors } = await d.ssr('/src/v2/shell/theme.ts');
+    const root = d.w.document.documentElement;
+    const style = d.w.document.createElement('style');
+    style.textContent = ':root { --bg: #000; --surface: #1c1c1b; --text: #f5f4ef; --accent: #3d9970; }';
+    d.w.document.head.appendChild(style);
+    const meta = d.w.document.createElement('meta'); meta.name = 'theme-color'; meta.content = '#123456'; d.w.document.head.appendChild(meta);
+    let setMod;
+    const Host = () => { const [mod, set] = d.React.useState(null); setMod = set; useTheme(mod); return null; };
+    await d.mount(d.React.createElement(Host));
+    assert.deepEqual(readScreenColors(), { bg: '#000000', surface: '#1c1c1b', text: '#f5f4ef', accent: '#3d9970' });
+    assert.equal(meta.content, '#000000');
+    await d.act(async () => setMod({ bg: '#faf8f4', surface: '#f0ece3', text: '#1f1d1a', accent: '#8c2d4a' }));
+    assert.equal(meta.content, '#faf8f4');
+    await d.act(async () => setMod(null));
+    assert.equal(meta.content, '#000000');
+    assert.equal(root.dataset.custom, undefined);
+  });
+});

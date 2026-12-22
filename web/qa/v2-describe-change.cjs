@@ -32,6 +32,8 @@ const freePort = () => new Promise((r) => { const s = net.createServer(); s.list
       const bg = () => p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
       await shot(p, `${name}-1-empty`); await fits('empty');
       const before = await bg();
+      const bar = () => p.evaluate(() => document.querySelector('meta[name="theme-color"]')?.content);
+      const barBefore = await bar(); const sent = []; p.on('request', (r) => { if (r.url().endsWith('/api/mods/describe')) sent.push(JSON.parse(r.postData())); });
       await say('a deep sea look with round corners');
       await p.locator('[data-mods-described]').waitFor(); await p.locator('[data-mods-described-keep]').scrollIntoViewIfNeeded(); await p.waitForTimeout(300);
       check(await bg() === before, `${name}: nothing changes before Keep`);
@@ -42,6 +44,10 @@ const freePort = () => new Promise((r) => { const s = net.createServer(); s.list
       check(await bg() === '#04141f', `${name}: Keep applies it (${await bg()})`); await shot(p, `${name}-3-kept`);
       await p.locator('[data-mods-undo-btn]').click(); await p.waitForTimeout(400);
       check(await bg() === before, `${name}: Undo brings the old look back`);
+      check(await bar() === barBefore, `${name}: the browser bar too (${barBefore}, ${await bar()})`);
+      const six = (c) => (/^#[0-9a-f]{3}$/i.test(c) ? `#${[...c.slice(1)].map((d) => d + d).join('')}` : c).toLowerCase();
+      const real = await p.evaluate(() => { const c = getComputedStyle(document.documentElement); return [c.getPropertyValue('--bg').trim(), c.getPropertyValue('--accent').trim()]; });
+      check(sent[0] && sent[0].current.bg === six(real[0]) && sent[0].current.accent === six(real[1]), `${name}: the model is told the colours on the screen ${JSON.stringify(sent[0]?.current)} (${real})`);
       // Every line of text on the page, quiet ones included, against what is really behind it: a light look on the dark theme and the other way round.
       const worst = () => p.evaluate(() => {
         const cv = document.createElement('canvas'); cv.width = cv.height = 1; const cx = cv.getContext('2d', { willReadFrequently: true });
@@ -62,6 +68,7 @@ const freePort = () => new Promise((r) => { const s = net.createServer(); s.list
         await shot(p, `${name}-7-${words.replace(' ', '-')}`); await p.locator('[data-mods-undo-btn]').click(); await p.waitForTimeout(300);
       }
       check(await bg() === before && !(await p.evaluate(() => 'custom' in document.documentElement.dataset)), `${name}: Undo leaves nothing of the look behind`);
+      check(await bar() === barBefore, `${name}: nor in the browser bar (${await bar()})`);
       await say('unreadable greys'); await p.locator('[data-mods-described-adjusted]').waitFor(); await p.waitForTimeout(200); await shot(p, `${name}-4-adjusted`); await fits('the adjusted look');
       for (const words of ['busy', 'model', 'nothing', 'broken']) {
         await say(words); await p.waitForFunction(() => document.querySelector('[data-mods-describe-cancel]') === null && document.querySelector('[data-mods-describe-status]').textContent.trim() !== '');
