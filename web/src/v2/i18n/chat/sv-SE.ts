@@ -484,6 +484,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.railAll": "Alla",
   "chat.model.railLocal": "Lokalt",
   "chat.model.railAdd": "Lägg till en modelltjänst",
+  "chat.model.railAddShort": "Lägg till",
   "chat.model.railAria": "Filtrera efter leverantör",
   "chat.model.starAdd": "Lägg till {name} i favoriter",
   "chat.model.starRemove": "Ta bort {name} från favoriter",
