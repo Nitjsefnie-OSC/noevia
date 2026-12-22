@@ -64,6 +64,9 @@ pub struct Prepared {
     /// #769: the provenance policy is on for this turn (`provenance: true`, present only then; a core that has it
     /// on hands the turn off only to a front naming the `provenance` capability).
     pub provenance: bool,
+    /// Interactive answers are on for this turn and `render_ui` is among the offered tools (`genui: true`, present only
+    /// then; only this front's own prepare writes it). Off: a call to that name is an unknown tool, as before.
+    pub genui: bool,
     /// Roadmap E: what the routed list's `more_tools` widens to, on a turn whose tools routing narrowed (`widen`,
     /// present only then; a core that narrowed hands the turn off only to a front naming `more-tools`).
     pub widen: Option<Widen>,
@@ -414,6 +417,11 @@ impl Prepared {
                 JValue::Undefined => false,
                 JValue::Bool(true) => true,
                 _ => return Err(Unreadable("prepared.provenance is not true".into())),
+            },
+            genui: match frame.get("genui") {
+                JValue::Undefined => false,
+                JValue::Bool(true) => true,
+                _ => return Err(Unreadable("prepared.genui is not true".into())),
             },
             widen: widen(frame.get("widen"))?,
             gate_prefetch: match frame.get("gate").get("prefetch") {

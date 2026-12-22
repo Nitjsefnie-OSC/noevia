@@ -38,7 +38,8 @@
     "nativeClientAuth",
     "steerQueue",
     "engineView",
-    "agentMissions"
+    "agentMissions",
+    "generativeUi"
   ],
   "cases": [
     {
@@ -122,7 +123,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -207,7 +209,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -259,7 +262,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -309,7 +313,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -395,7 +400,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -480,7 +486,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -565,7 +572,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -617,7 +625,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -667,7 +676,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -753,7 +763,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -838,7 +849,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -923,7 +935,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -975,7 +988,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1025,7 +1039,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1111,7 +1126,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1193,7 +1209,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1275,7 +1292,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1327,7 +1345,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1409,7 +1428,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1491,7 +1511,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1543,7 +1564,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1625,7 +1647,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1707,7 +1730,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1759,7 +1783,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1841,7 +1866,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1923,7 +1949,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -1975,7 +2002,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2057,7 +2085,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2139,7 +2168,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2191,7 +2221,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2273,7 +2304,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2355,7 +2387,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2407,7 +2440,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2492,7 +2526,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2577,7 +2612,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2629,7 +2665,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2713,7 +2750,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2797,7 +2835,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2849,7 +2888,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2899,7 +2939,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -2984,7 +3025,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3069,7 +3111,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3154,7 +3197,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3206,7 +3250,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3291,7 +3336,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3376,7 +3422,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3428,7 +3475,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3478,7 +3526,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3564,7 +3613,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3649,7 +3699,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3734,7 +3785,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3786,7 +3838,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3836,7 +3889,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -3922,7 +3976,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4007,7 +4062,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4092,7 +4148,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4144,7 +4201,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4229,7 +4287,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4314,7 +4373,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4366,7 +4426,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4416,7 +4477,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4502,7 +4564,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4587,7 +4650,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4672,7 +4736,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4724,7 +4789,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4774,7 +4840,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4860,7 +4927,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -4945,7 +5013,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5030,7 +5099,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5082,7 +5152,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5167,7 +5238,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5252,7 +5324,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5304,7 +5377,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5389,7 +5463,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5474,7 +5549,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5526,7 +5602,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5608,7 +5685,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5690,7 +5768,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5742,7 +5821,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5824,7 +5904,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5906,7 +5987,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -5958,7 +6040,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6042,7 +6125,8 @@
         "nativeClientAuth": true,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6126,7 +6210,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6178,7 +6263,8 @@
         "nativeClientAuth": true,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6228,7 +6314,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6313,7 +6400,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6356,7 +6444,8 @@
           "nativeClientAuth": false,
           "steerQueue": false,
           "engineView": false,
-          "agentMissions": false
+          "agentMissions": false,
+          "generativeUi": false
         }
       },
       "polls": 0,
@@ -6390,7 +6479,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6736,6 +6826,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -6770,7 +6871,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6820,7 +6922,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6870,7 +6973,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6920,7 +7024,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -6970,7 +7075,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7020,7 +7126,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7070,7 +7177,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7120,7 +7228,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7170,7 +7279,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7220,7 +7330,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7270,7 +7381,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7320,7 +7432,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7370,7 +7483,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7420,7 +7534,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7470,7 +7585,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7520,7 +7636,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7570,7 +7687,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7655,7 +7773,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7704,7 +7823,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7789,7 +7909,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7838,7 +7959,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7887,7 +8009,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7936,7 +8059,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -7985,7 +8109,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8034,7 +8159,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8083,7 +8209,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8132,7 +8259,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8181,7 +8309,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8230,7 +8359,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8279,7 +8409,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8328,7 +8459,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8377,7 +8509,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8426,7 +8559,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8475,7 +8609,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8524,7 +8659,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8573,7 +8709,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8622,7 +8759,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8671,7 +8809,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8720,7 +8859,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8769,7 +8909,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8818,7 +8959,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8867,7 +9009,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8916,7 +9059,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -8965,7 +9109,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9014,7 +9159,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9063,7 +9209,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9148,7 +9295,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9233,7 +9381,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9318,7 +9467,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9403,7 +9553,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9452,7 +9603,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9537,7 +9689,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9587,7 +9740,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9637,7 +9791,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9687,7 +9842,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9736,7 +9892,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9786,7 +9943,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9836,7 +9994,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9896,7 +10055,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -9965,7 +10125,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -10314,6 +10475,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -10362,7 +10534,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": [
         "[features] migrated the stored astraReview setting to plannerReview"
@@ -10713,6 +10886,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -10752,7 +10936,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": [
         "[features] could not migrate the stored astraReview setting to plannerReview: synthetic write failure"
@@ -11104,6 +11289,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -11147,7 +11343,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -11497,6 +11694,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -11540,7 +11748,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -11890,6 +12099,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -11938,7 +12158,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": [
         "[features] migrated the stored astraReview setting to plannerReview"
@@ -12290,6 +12511,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -12333,7 +12565,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": [
         "[features] could not migrate the stored astraReview setting to plannerReview: synthetic write failure"
@@ -12686,6 +12919,17 @@
             "locked": false,
             "env": "NOEVIA_FEATURE_AGENT_MISSIONS",
             "pendingRestart": false
+          },
+          {
+            "id": "generativeUi",
+            "name": "generativeUi",
+            "label": "Cards from the model",
+            "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+            "enabled": false,
+            "source": "default",
+            "locked": false,
+            "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+            "pendingRestart": false
           }
         ]
       },
@@ -12725,7 +12969,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -12831,7 +13076,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -12876,7 +13122,8 @@
           "nativeClientAuth": false,
           "steerQueue": false,
           "engineView": false,
-          "agentMissions": false
+          "agentMissions": false,
+          "generativeUi": false
         }
       },
       "polls": 0,
@@ -12915,7 +13162,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13000,7 +13248,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13045,7 +13294,8 @@
           "nativeClientAuth": false,
           "steerQueue": false,
           "engineView": false,
-          "agentMissions": false
+          "agentMissions": false,
+          "generativeUi": false
         }
       },
       "polls": 0,
@@ -13084,7 +13334,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13166,7 +13417,8 @@
         "nativeClientAuth": false,
         "steerQueue": true,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13248,7 +13500,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13300,7 +13553,8 @@
         "nativeClientAuth": false,
         "steerQueue": true,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13382,7 +13636,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": true,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13464,7 +13719,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13516,7 +13772,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": true,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13598,7 +13855,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": true
+        "agentMissions": true,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13680,7 +13938,8 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": false
+        "agentMissions": false,
+        "generativeUi": false
       },
       "diagnostics": []
     },
@@ -13732,7 +13991,227 @@
         "nativeClientAuth": false,
         "steerQueue": false,
         "engineView": false,
-        "agentMissions": true
+        "agentMissions": true,
+        "generativeUi": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "generativeUi:true",
+      "input": {
+        "id": "generativeUi:true",
+        "method": "PUT",
+        "path": "/api/admin/features/generativeUi",
+        "role": "admin",
+        "raw": "{\"enabled\":true}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "generativeUi",
+        "name": "generativeUi",
+        "label": "Cards from the model",
+        "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+        "enabled": true,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:generativeUi",
+          "value": "true"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "generativeUi",
+            "enabled": true
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "generativeUi",
+          true,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:generativeUi",
+          "true"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false,
+        "agentMissions": false,
+        "generativeUi": true
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "generativeUi:false",
+      "input": {
+        "id": "generativeUi:false",
+        "method": "PUT",
+        "path": "/api/admin/features/generativeUi",
+        "role": "admin",
+        "raw": "{\"enabled\":false}"
+      },
+      "handled": true,
+      "status": 200,
+      "body": {
+        "id": "generativeUi",
+        "name": "generativeUi",
+        "label": "Cards from the model",
+        "description": "Let the model show a question, a choice, a short form or a small table as a card in the chat, answered with a tap.",
+        "enabled": false,
+        "source": "admin",
+        "locked": false,
+        "env": "NOEVIA_FEATURE_GENERATIVE_UI",
+        "pendingRestart": false
+      },
+      "polls": 1,
+      "writes": [
+        {
+          "key": "feature:generativeUi",
+          "value": "false"
+        }
+      ],
+      "audits": [
+        [
+          "feature.set",
+          "synthetic-admin",
+          {
+            "name": "generativeUi",
+            "enabled": false
+          }
+        ]
+      ],
+      "changes": [
+        [
+          "generativeUi",
+          false,
+          "synthetic-admin"
+        ]
+      ],
+      "rows": [
+        [
+          "feature:generativeUi",
+          "false"
+        ]
+      ],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false,
+        "agentMissions": false,
+        "generativeUi": false
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "generativeUi:env-lock",
+      "input": {
+        "id": "generativeUi:env-lock",
+        "method": "PUT",
+        "path": "/api/admin/features/generativeUi",
+        "role": "admin",
+        "raw": "{\"enabled\":false}",
+        "env": {
+          "NOEVIA_FEATURE_GENERATIVE_UI": "true"
+        }
+      },
+      "handled": true,
+      "status": 409,
+      "body": {
+        "error": "Set by the operator (NOEVIA_FEATURE_GENERATIVE_UI); change it in the deployment configuration."
+      },
+      "polls": 1,
+      "writes": [],
+      "audits": [],
+      "changes": [],
+      "rows": [],
+      "flags": {
+        "stepSupervision": false,
+        "systemOneRouting": false,
+        "toolGate": false,
+        "previews": false,
+        "diaryMcpWrite": false,
+        "deepResearch": false,
+        "offsiteBackup": false,
+        "toolRouter": false,
+        "codeHarness": false,
+        "plannerReview": false,
+        "browserExecutor": false,
+        "constrainedPlanDecoding": false,
+        "codePipeline": false,
+        "codeMerge": false,
+        "executorGuard": false,
+        "chatFraming": false,
+        "framingReasoner": false,
+        "brainContext": false,
+        "provenancePolicy": false,
+        "routingModes": false,
+        "kiwix": false,
+        "chatgptOAuth": false,
+        "nativeClientAuth": false,
+        "steerQueue": false,
+        "engineView": false,
+        "agentMissions": false,
+        "generativeUi": true
       },
       "diagnostics": []
     }

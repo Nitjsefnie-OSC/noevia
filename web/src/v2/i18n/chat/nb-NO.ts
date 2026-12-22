@@ -477,7 +477,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.findPlaceholder": "Finn en modell",
   "chat.model.defaultBadge": "Standard",
   "chat.model.options": "Alternativer",
-  "chat.model.scope": "Omfang",
+  "chat.model.scope": "Gjelder for",
   "chat.model.allModels": "Alle modeller",
   "chat.model.thinkingLevel": "Tenkenivå",
   "chat.model.favorites": "Favoritter",
