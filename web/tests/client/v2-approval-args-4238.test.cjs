@@ -43,7 +43,7 @@ function installDomShims(d, width) {
   });
 }
 
-test('prototype.css renders .approval-args and .needs-row-approval unclamped and wrapping', () => {
+test('prototype.css renders .approval-args unclamped and wrapping, and the approval card never cuts the action', () => {
   const css = fs.readFileSync(path.join(__dirname, '../../src/v2/prototype.css'), 'utf8');
   const argsRule = css.match(/\.approval-args\s*\{([^}]+)\}/);
   assert.ok(argsRule, '.approval-args CSS rule must exist in prototype.css');
@@ -54,11 +54,8 @@ test('prototype.css renders .approval-args and .needs-row-approval unclamped and
   assert.doesNotMatch(argsRule[1], /text-overflow:\s*ellipsis/);
   assert.doesNotMatch(argsRule[1], /line-clamp/);
 
-  const rowMetaRule = css.match(/\.needs-row\.needs-row-approval\s+\.m\s*\{([^}]+)\}/);
-  assert.ok(rowMetaRule, '.needs-row.needs-row-approval .m override must exist');
-  assert.match(rowMetaRule[1], /white-space:\s*normal/);
-  assert.match(rowMetaRule[1], /overflow:\s*visible/);
-  assert.doesNotMatch(rowMetaRule[1], /text-overflow:\s*ellipsis/);
+  const card = fs.readFileSync(path.join(__dirname, '../../src/v2/components/ApprovalCard.tsx'), 'utf8');
+  assert.doesNotMatch(card.replace(/\/\/.*$/gm, ''), /truncate|line-clamp|text-ellipsis|overflow-hidden|whitespace-nowrap/);
 });
 
 test('parseFeedItem and splitApprovalDetail preserve structured and legacy approval arguments', async () => {
@@ -175,8 +172,8 @@ for (const width of [1280, 390]) {
       );
       await d.settle(80);
 
-      const row = d.w.document.querySelector('li.needs-row.needs-row-approval');
-      assert.ok(row, `AgentHome must render .needs-row.needs-row-approval at ${width}px`);
+      const row = d.w.document.querySelector('li[data-agent-approval]');
+      assert.ok(row, `AgentHome must render the approval card at ${width}px`);
       const pre = row.querySelector('pre[data-approval-args]');
       assert.ok(pre, `AgentHome approval row must render <pre data-approval-args> at ${width}px`);
       assert.ok(pre.className.includes('approval-args'));

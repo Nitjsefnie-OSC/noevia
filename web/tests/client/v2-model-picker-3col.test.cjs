@@ -175,11 +175,12 @@ test('rail filter: favourites first, only active account providers + Local, + op
     const favRows = d.qa('[role="menuitemradio"]').map((r) => r.querySelector('span span').textContent.trim());
     assert.deepEqual(favRows, ['Synth-Think-35B', 'alpha-think']);
 
-    // Clicking '+' closes the picker and navigates directly to the Add a model service form
-    await d.click(d.q('[data-rail-add]'));
+    // Clicking Add closes the picker and navigates directly to the Add a model service form
+    assert.equal(d.q('[data-rail-add]'), null, 'one Add per size: the wide picker names it in the footer, so its rail has no second, unnamed +');
+    await d.click(d.q('[data-picker-add-service]'));
     await d.settle(150);
-    assert.equal(d.q('[data-slot="popover-content"]'), null, '+ closes the popover');
-    assert.equal(d.w.location.hash, '#/engine/add-service', '+ opens Add a model service directly');
+    assert.equal(d.q('[data-slot="popover-content"]'), null, 'Add closes the popover');
+    assert.equal(d.w.location.hash, '#/engine/add-service', 'Add opens Add a model service directly');
   });
 });
 
@@ -301,6 +302,7 @@ test('mobile bottom sheet uses vertical left icon rail, docked Options card, and
     assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="favorites"]'), 'Favourites icon on vertical mobile rail');
     assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="local"]'), 'Local icon on vertical mobile rail');
     assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-add]'), '+ icon on vertical mobile rail');
+    assert.equal(sheet.querySelector('[data-picker-add-service]'), null, 'and no second Add under the options');
     const search = sheet.querySelector('input[type="search"]');
     assert.ok(search, 'bottom search pill on mobile');
     assert.equal(search.getAttribute('placeholder'), 'Find a model', 'mobile search pill says Find a model');
@@ -321,6 +323,26 @@ test('mobile bottom sheet uses vertical left icon rail, docked Options card, and
   });
 });
 
+test('the phone sheet has a visible way out: Close shuts it and changes nothing', async () => {
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' }, mobile: true });
+    const close = d.q('[data-model-picker="mobile"] [data-picker-close]');
+    assert.equal(close?.getAttribute('aria-label'), 'Close');
+    const before = d.requests.filter((r) => r.method !== 'GET').length;
+    await d.click(close);
+    await d.waitFor(() => { const s = d.q('[data-model-picker="mobile"]'); return !s || s.getAttribute('data-state') === 'closed'; }, { what: 'the sheet closed' });
+    assert.equal(d.requests.filter((r) => r.method !== 'GET').length, before, 'nothing was chosen or saved');
+  });
+});
+
+test('the short Add keeps its word in the name a screen reader says, in every language', async () => {
+  await withDom(server, { hash: '#/chat', handler: world().handler }, async (d) => {
+    const { addName } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    assert.equal(addName('Add', 'Add a model service'), 'Add a model service');
+    assert.equal(addName('Neu', 'Modelldienst hinzufügen'), 'Neu: Modelldienst hinzufügen');
+  });
+});
+
 test('i18n: all 9 locales + en-US overrides present, translated, no retired paths, no vendor names in new code', () => {
   const root = path.join(__dirname, '..', '..');
   const locales = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
@@ -331,6 +353,7 @@ test('i18n: all 9 locales + en-US overrides present, translated, no retired path
     'chat.model.railAll',
     'chat.model.railLocal',
     'chat.model.railAdd',
+    'chat.model.railAddShort',
     'chat.model.railAria',
     'chat.model.starAdd',
     'chat.model.starRemove',

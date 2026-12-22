@@ -477,6 +477,11 @@ pub fn automatic_additions(message: &str, a: &Additions<'_>) -> Vec<String> {
     out
 }
 
+/// The entry the client sends for a card an earlier reply showed (`render_ui`).
+fn is_card(h: &Entry) -> bool {
+    h.role == "tool" && h.name.as_deref() == Some("render_ui")
+}
+
 /// `carriedPublicBoxes({ history, boxes })`: the public boxes the chat's recent turns used.
 pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -502,6 +507,8 @@ pub fn carried_public_boxes(history: &[Entry], boxes: &[Toolbox]) -> Vec<String>
             for id in ids {
                 add(id, &mut out);
             }
+        } else if is_card(h) {
+            // The plain text of a card the reply showed: no tool ran, so it says nothing about private reads.
         } else if h.role == "tool" || h.role == "function" {
             if !is_public_tool_name(h.name.as_deref(), boxes) {
                 return Vec::new();
@@ -538,6 +545,8 @@ pub fn carried_local_diary(history: &[Entry], boxes: &[Toolbox]) -> bool {
             if ids.iter().any(|id| id.starts_with("nextcloud-")) {
                 return false;
             }
+        } else if is_card(h) {
+            // The plain text of a card the reply showed: no tool ran, so it says nothing about private reads.
         } else if h.role == "tool" || h.role == "function" {
             let name = h.name.as_deref().unwrap_or_default();
             if policy_leaves::diary_scope::is_diary_tool(name) {
@@ -768,6 +777,23 @@ mod tests {
             mk_entry("user", "what's in my diary?", None),
         ];
         assert!(carried_public_boxes(&history, &boxes).is_empty());
+        // A card the reply showed runs no tool, so it does not end the carry; a private tool still does.
+        let mut history = vec![
+            mk_entry("user", "search the web for X", None),
+            mk_entry("tool", "results", Some("web_search")),
+            mk_entry("tool", "1. Tea\n2. Coffee", Some("render_ui")),
+            mk_entry("user", "Picked: Tea", None),
+        ];
+        assert_eq!(carried_public_boxes(&history, &boxes), ["web-search"]);
+        history.insert(2, mk_entry("tool", "ok", Some("nextcloud_list")));
+        assert!(carried_public_boxes(&history, &boxes).is_empty());
+        let diary = vec![
+            mk_entry("user", "what did my diary say in May?", None),
+            mk_entry("tool", "ok", Some("diary_read_month")),
+            mk_entry("tool", "1. Tea", Some("render_ui")),
+            mk_entry("user", "Picked: Tea", None),
+        ];
+        assert!(carried_local_diary(&diary, &boxes));
     }
 
     #[test]

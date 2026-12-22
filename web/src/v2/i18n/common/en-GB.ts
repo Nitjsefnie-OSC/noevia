@@ -26,5 +26,9 @@ export const EN_GB_COMMON = {
   "common.boundary.body": "This page hit a problem and stopped. Nothing you saved is lost. Reload to carry on.",
   "common.boundary.reload": "Reload",
   "common.preview": "Preview.",
+  "common.approvalNeeded": "Approval needed",
+  "common.restNotShown": "The rest is not shown.",
+  "common.showAll": "Show all",
+  "common.details": "Details",
 };
 export type CommonKey = keyof typeof EN_GB_COMMON;

@@ -37,7 +37,9 @@ import {
   AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { Badge } from '../components/ui/badge';
-import { AgentApprovalArgs, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { showDirectionControls } from '../../shared/visible-controls';
+import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { useIsMobile } from '../lib/use-mobile';
@@ -207,69 +209,37 @@ function FeedApprovalCard({
 
   const parsed = splitApprovalDetail(item.detail, item.arguments);
   return (
-    <article
-      data-feed-card="approval"
-      data-feed-id={item.id}
-      className={cn(
-        'flex w-full flex-col gap-3 rounded-2xl px-5 py-4',
-        state === 'open' ? 'bg-warning/10' : 'bg-surface',
-      )}
-    >
-      <header className="flex items-start gap-2.5">
-        <ShieldCheck className={cn('mt-0.5 size-4 shrink-0', state === 'open' ? 'text-warning' : 'text-fg-muted')} aria-hidden />
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-medium text-fg">{item.title}</h3>
-          <p className="mt-0.5 text-xs text-fg-muted break-words">
-            {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
-              agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
-              action: <code className="font-mono text-fg">{item.action || item.title}</code>,
-            })}
-            {parsed.reason ? ` · ${parsed.reason}` : ''}
-          </p>
-        </div>
-      </header>
-      <AgentApprovalArgs args={parsed.args} />
-      {item.diff && renderDiff(item.diff)}
-      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-      <div className="flex flex-wrap items-center gap-2">
+    <ApprovalCard as="article" data-feed-card="approval" data-feed-id={item.id} open={state === 'open'}
+      title={<h3>{showDirectionControls(item.title)}</h3>}
+      actions={<>
         {state === 'open' ? (
           <>
-            <button
-              type="button"
-              data-agent-action="approve"
-              className="btn sm ink"
-              disabled={busy}
-              onClick={() => void submit('approve')}
-            >
-              {t('agents.approve')}
-            </button>
-            <button
-              type="button"
-              data-agent-action="deny"
-              className="btn sm ghost"
-              disabled={busy}
-              onClick={() => void submit('reject')}
-            >
-              {t('agents.deny')}
-            </button>
+            <ApproveButton data-agent-action="approve" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</ApproveButton>
+            <DenyButton data-agent-action="deny" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</DenyButton>
           </>
-        ) : (
-          <Badge variant={state === 'approved' ? 'success' : state === 'rejected' ? 'destructive' : 'outline'}>
-            {state === 'approved' ? t('agents.approved') : state === 'rejected' ? t('agents.rejected') : t('agents.expired')}
-          </Badge>
-        )}
+        ) : <ApprovalOutcome state={state} />}
         {item.runId && (
           <button
             type="button"
             data-feed-task-link={item.runId}
             onClick={() => onTask(item.runId!)}
-            className="ml-auto inline-flex min-h-7 phone:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
+            className="inline-flex min-h-7 phone:min-h-touch pointer-coarse:min-h-touch items-center gap-1 rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
           >
             {t('agents.feed.inspectRun')} <ArrowUpRight className="size-3" aria-hidden />
           </button>
         )}
-      </div>
-    </article>
+      </>}>
+      <p className="break-words text-fg-muted">
+        {renderSlots(t('agents.wantsTo', { agent: '{agent}', action: '{action}' }), {
+          agent: <span className="font-medium text-fg">{item.agent || t('agents.agentFallback')}</span>,
+          action: <code className="font-mono text-fg">{showDirectionControls(item.action || item.title)}</code>,
+        })}
+        {parsed.reason ? ` · ${showDirectionControls(parsed.reason)}` : ''}
+      </p>
+      <AgentApprovalArgs args={parsed.args} />
+      {item.diff && renderDiff(item.diff)}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+    </ApprovalCard>
   );
 }
 

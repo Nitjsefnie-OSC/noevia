@@ -1,4 +1,3 @@
-import { Cpu } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useShell } from '../shell/shell-context';
 import { go } from '../shell/routes';
@@ -8,12 +7,11 @@ import '../i18n/chat';
 import { useT } from '../i18n';
 
 /**
- * Top-right engine pill (Gemini home, 2026-11-28): a compact pill that reads as floating
- * (raised shadow, full radius) without leaving the topbar's flex row, so there is no overlay or
- * stacking value.
+ * Top-right Engine control: a status light and its name, on a phone too, as quiet text until it is touched or open.
+ * It sits in the topbar's flex row (no overlay or stacking value), always last, with a 44 px target on a phone.
  */
-function TogglePill({ label, hint, icon: Icon, on, expanded, controls, onChange, compact, plain }: {
-  label: string; hint: string; icon: typeof Cpu; on: boolean; expanded?: boolean; controls?: string; onChange: (v: boolean) => void; compact: boolean;
+function TogglePill({ label, hint, on, expanded, controls, onChange, compact, plain }: {
+  label: string; hint: string; on: boolean; expanded?: boolean; controls?: string; onChange: (v: boolean) => void; compact: boolean;
   /** A notice button, not a switch: no pressed state, the label stands alone. */
   plain?: boolean;
 }) {
@@ -27,14 +25,13 @@ function TogglePill({ label, hint, icon: Icon, on, expanded, controls, onChange,
       aria-label={plain ? label : on ? t('chat.engine.on', { label }) : t('chat.engine.off', { label })}
       onClick={() => onChange(!on)}
       className={cn(
-        'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-elevated px-2.5 text-xs text-fg-muted shadow-raised transition-colors duration-instant hover:text-fg',
-        on && 'text-fg',
-        compact && 'px-2',
+        'inline-flex shrink-0 items-center gap-2 rounded-full text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg',
+        compact ? 'min-h-touch px-3 text-sm' : 'h-8 px-3 text-xs',
+        expanded && 'bg-selected text-fg',
       )}
     >
-      <Icon className="size-3.5" strokeWidth={1.75} />
-      {!compact && <span>{label}</span>}
-      <span aria-hidden className={cn('size-1.5 rounded-full', plain ? 'bg-danger' : on ? 'bg-success' : 'border border-fg-subtle')} />
+      <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', plain ? 'bg-danger' : on ? 'bg-success' : 'border border-fg-subtle')} />
+      <span>{label}</span>
     </button>
   );
   // Its own provider: the pill is drawn on every page for everyone, so it never depends on a page having mounted one above it.
@@ -66,7 +63,6 @@ export function QuickToggles() {
       <TogglePill
         label={t('chat.engine.label')}
         hint={stats ? (stats.up ? t('chat.engine.hintUp') : t('chat.engine.hintDown')) : t('chat.engine.hintOpen')}
-        icon={Cpu}
         on={!!stats?.up}
         expanded={toggleEngineDrawer ? !!engineDrawerOpen : undefined}
         controls={toggleEngineDrawer && engineDrawerOpen ? 'v2-engine-drawer' : undefined}

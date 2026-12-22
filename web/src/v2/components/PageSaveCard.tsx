@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Wrench } from 'lucide-react';
 import '../../shared/i18n/assistants';
 import { t as sharedT } from '../../shared/i18n';
 import { listSpaces, type Space } from '../../shared/spaces-api';
 import type { ToolCallView } from '../../shared/types';
-import { Button } from './ui/button';
+import { ApprovalCard, ApproveButton, DenyButton, WholeText } from './ApprovalCard';
+import { showDirectionControls } from '../../shared/visible-controls';
 
 function parsePageSaveArgs(args: string, target?: string): { spaceId: string; title: string; draft: string } {
   try {
@@ -23,12 +23,10 @@ function parsePageSaveArgs(args: string, target?: string): { spaceId: string; ti
 export function PageSaveCard({
   call,
   onDecide,
-  pendingLabel,
   provenanceNode,
 }: {
   call: ToolCallView;
   onDecide?: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void;
-  pendingLabel: string;
   provenanceNode?: ReactNode;
 }) {
   const { spaceId, title, draft } = parsePageSaveArgs(call.args, call.target);
@@ -61,36 +59,28 @@ export function PageSaveCard({
     }
   }
 
+  const id = call.approvalId;
   return (
-    <li className="rounded-md bg-surface text-sm">
-      <div className="flex items-center gap-2 px-2.5 py-1.5 text-fg-muted">
-        <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
-        <span className="min-w-0 flex-1 truncate text-xs font-medium text-fg">{sharedT('pageSave.group')}</span>
-        <span className="shrink-0 text-xs text-warning">{pendingLabel}</span>
-      </div>
-      <div className="flex flex-col gap-1.5 border-t border-border px-2.5 py-2 text-xs">
-        {destination && <p className="text-fg-muted">{destination}</p>}
-        {title && (
-          <p className="text-fg">
-            <span className="text-fg-subtle">{sharedT('pageSave.titleLabel')}: </span>
-            <span className="font-medium">{title}</span>
-          </p>
-        )}
-        {draft && (
-          <div className="flex flex-col gap-1">
-            <span className="text-fg-subtle">{sharedT('pageSave.draftLabel')}</span>
-            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-field px-2 py-1.5 font-mono text-xs text-fg-muted">{draft}</pre>
-          </div>
-        )}
-      </div>
-      {provenanceNode}
-      {call.approvalId && onDecide && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-border px-2.5 py-2">
-          <Button size="sm" variant="brand" onClick={() => onDecide(call.approvalId!, 'approve')}>{sharedT('pageSave.approve')}</Button>
-          <Button size="sm" variant="ghost" onClick={() => onDecide(call.approvalId!, 'deny')}>{sharedT('pageSave.decline')}</Button>
+    <ApprovalCard as="li" title={sharedT('pageSave.group')}
+      actions={id && onDecide && <>
+        <ApproveButton onClick={() => onDecide(id, 'approve')}>{sharedT('pageSave.approve')}</ApproveButton>
+        <DenyButton onClick={() => onDecide(id, 'deny')}>{sharedT('pageSave.decline')}</DenyButton>
+      </>}>
+      {destination && <p className="text-fg-muted">{destination}</p>}
+      {title && (
+        <p>
+          <span className="text-fg-muted">{sharedT('pageSave.titleLabel')}: </span>
+          <span className="font-medium">{showDirectionControls(title)}</span>
+        </p>
+      )}
+      {draft && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-fg-muted">{sharedT('pageSave.draftLabel')}</span>
+          <WholeText text={draft} label={sharedT('pageSave.draftLabel')} />
         </div>
       )}
-    </li>
+      {provenanceNode}
+    </ApprovalCard>
   );
 }
 

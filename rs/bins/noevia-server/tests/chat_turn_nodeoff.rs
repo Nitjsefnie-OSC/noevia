@@ -944,6 +944,13 @@ async fn a_card_is_shown_saved_and_answered_once() {
     assert!(offered);
     assert!(said.contains("Coffee") && said.contains(&ui_id), "{said}");
     assert!(!said.contains("own line"), "{said}");
+    // Before the client has saved anything, the card is already taken.
+    let (one, two) = (answer("a"), answer("b"));
+    let (one, two) = tokio::join!(post(&f, "/api/chat", &one), post(&f, "/api/chat", &two));
+    for (status, body) in [one, two] {
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("uiAnswerUsed"), "{body}");
+    }
 
     history.push(answer("b"));
     history[2] = serde_json::json!({"role": "user", "content": "Coffee", "uiAnswer": history[2]["uiAnswer"]});
@@ -969,4 +976,17 @@ async fn with_the_card_switch_off_nothing_is_offered_or_checked() {
     assert!(!events(&body).iter().any(|e| e["type"] == "ui"), "{body}");
     let (said, offered) = last_request(&f);
     assert!(!offered && said.contains(CARD_ASK), "{said}");
+    // A card another client still sends is saved as its text.
+    let spec: serde_json::Value = serde_json::from_str(CARD).unwrap();
+    let path = "/api/chats/6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9702/history";
+    let (status, body) = post(&f, path, &serde_json::json!({"history": [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "r", "ui": {"v": 1, "uiId": "ui_x", "spec": spec, "fallback": "1. Tea"}}]})).await;
+    assert_eq!(status, 200, "{body}");
+    let user = f.user_dir.file_name().unwrap().to_str().unwrap();
+    let kept =
+        server_projects::transcript::read(&f.data, user, "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9702")
+            .unwrap();
+    let kept = js_json::wtf16::stringify(&kept.history).unwrap();
+    assert!(kept.contains("1. Tea") && !kept.contains("spec"), "{kept}");
 }

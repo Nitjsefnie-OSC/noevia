@@ -2,13 +2,17 @@
 //! stored. The answer is an ordinary next message: it runs nothing, and it never opens, answers or grants a tool approval.
 //!
 //! - The card must be on the last entry of the signed-in person's own saved chat, else `409 uiAnswerStale`.
-//! - A card is answered once, else `409 uiAnswerUsed`.
+//! - A card is answered once, else `409 uiAnswerUsed`. The client saves the answer only after the server took it, so the
+//!   saved chat alone can't tell: the first answer claims the card here, in memory, before anything else runs. A turn that
+//!   is refused or never starts gives the claim back. After a restart the saved chat speaks again.
 //! - The answer must fit the stored card, else `400 uiAnswerInvalid`.
 //!
 //! What the model reads is built here from the stored card's labels, never from the line the client sent.
 
 use axum::http::StatusCode;
 use js_json::{wtf16, JValue};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 /// Why an answer is refused. No text of the card or of the answer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,6 +39,86 @@ impl Refused {
         };
         format!(r#"{{"error":"{error}","code":"{code}"}}"#)
     }
+}
+
+type Key = (String, String, String);
+
+/// Cards answered in this process, with when. Bounded: past [`CLAIMS`] the oldest go (their chats are saved by then).
+static CLAIMED: LazyLock<Mutex<HashMap<Key, u64>>> = LazyLock::new(Mutex::default);
+const CLAIMS: usize = 20_000;
+
+/// A checked answer that holds its card. Dropped without [`Answered::keep`], the card can be answered again.
+pub(crate) struct Answered {
+    /// What the model reads.
+    pub(crate) text: String,
+    key: Option<Key>,
+}
+
+impl Answered {
+    /// The turn runs: the card stays answered.
+    pub(crate) fn keep(mut self) {
+        self.key = None;
+    }
+}
+
+impl Drop for Answered {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            CLAIMED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&key);
+        }
+    }
+}
+
+/// Takes the card for one answer: `None` when it is already taken.
+fn take(key: Key, text: String) -> Option<Answered> {
+    static ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+    if claimed.contains_key(&key) {
+        return None;
+    }
+    if claimed.len() >= CLAIMS {
+        let mut ages: Vec<u64> = claimed.values().copied().collect();
+        ages.sort_unstable();
+        let cut = ages.get(CLAIMS / 2).copied().unwrap_or(u64::MAX);
+        claimed.retain(|_, at| *at >= cut);
+    }
+    claimed.insert(
+        key.clone(),
+        ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    );
+    Some(Answered {
+        text,
+        key: Some(key),
+    })
+}
+
+/// Reads the signed-in person's own saved chat, checks the answer against it and claims the card.
+pub(crate) async fn claim(
+    app: &Arc<crate::App>,
+    user: &str,
+    chat: &str,
+    answer: &JValue,
+) -> Result<Answered, Refused> {
+    let data = app.config.data_dir.clone().ok_or(Refused::Stale)?;
+    let (owner, id) = (user.to_owned(), chat.to_owned());
+    let read = tokio::task::spawn_blocking(move || {
+        server_projects::transcript::read(&data, &owner, &id).ok()
+    });
+    let history = match read.await {
+        Ok(Some(current)) => current.history,
+        _ => return Err(Refused::Stale),
+    };
+    let text = check(&history, answer)?;
+    let card = answer.get("uiId").as_str().unwrap_or_default();
+    // The chat as the store names it, so two spellings of one id are one card.
+    let chat: String = chat
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .collect();
+    take((user.to_owned(), chat, card.to_owned()), text).ok_or(Refused::Used)
 }
 
 /// Checks `answer` (`{uiId, nodeId, event, value}`) against the saved chat and gives the text the model reads.
@@ -119,6 +203,18 @@ mod tests {
             ask(&CARD.replace(r#""spec""#, r#""gone""#), ANSWER),
             Err(Refused::Stale)
         );
+    }
+
+    #[test]
+    fn a_card_is_claimed_once_and_given_back_when_the_turn_never_starts() {
+        let key = |c: &str| ("qa-u".to_owned(), "qa-c".to_owned(), c.to_owned());
+        let first = take(key("ui_claim"), "a".into()).unwrap();
+        assert!(take(key("ui_claim"), "b".into()).is_none());
+        assert!(take(key("ui_other"), "c".into()).is_some());
+        drop(first);
+        let again = take(key("ui_claim"), "d".into()).unwrap();
+        again.keep();
+        assert!(take(key("ui_claim"), "e".into()).is_none());
     }
 
     #[test]

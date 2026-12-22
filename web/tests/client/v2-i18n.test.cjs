@@ -573,7 +573,7 @@ const CONVERTED = [
   // The Vault (sample notes behind "Show unfinished features") stays English.
   { file: 'surfaces/Projects.tsx' },
   { file: 'surfaces/ProjectCards.tsx' }, { file: 'surfaces/ProjectFiles.tsx' }, { file: 'surfaces/ProjectSkills.tsx' }, { file: 'surfaces/ProjectCode.tsx' }, { file: 'surfaces/ProjectResearch.tsx' },
-  { file: 'surfaces/ProjectBrowser.tsx' }, { file: 'surfaces/Make.tsx' }, { file: 'surfaces/ProjectTabs.tsx' }, { file: 'components/PipelineCards.tsx' }, { file: 'components/TaskCard.tsx' }, { file: 'components/TaskApproval.tsx' }, { file: 'surfaces/RunTimeline.tsx' }, { file: 'shell/AgentStop.tsx' },
+  { file: 'surfaces/ProjectBrowser.tsx' }, { file: 'surfaces/Make.tsx' }, { file: 'surfaces/ProjectTabs.tsx' }, { file: 'components/PipelineCards.tsx' }, { file: 'components/TaskCard.tsx' }, { file: 'components/TaskApproval.tsx' }, { file: 'components/ApprovalCard.tsx' }, { file: 'surfaces/RunTimeline.tsx' }, { file: 'shell/AgentStop.tsx' },
   { file: 'components/UploadList.tsx' }, { file: 'components/FilePreview.tsx' }, { file: 'surfaces/AssistantConversation.tsx' }, { file: 'lib/upload-words.ts' }, { file: 'lib/task-start-failure.ts' }, { file: 'components/ActiveTasksBanner.tsx' }, { file: 'lib/projects-model.ts' }, { file: 'lib/code-tab-model.ts' }, { file: 'lib/research-model.ts' }, { file: 'lib/browser-model.ts' },
   { file: 'lib/skills-model.ts' }, { file: 'lib/pipeline-model.ts' }, { file: 'lib/task-model.ts' }, { file: 'data/project-uploads.ts' }, { file: 'data/active-tasks.tsx' },
   // Phase C: the Diary (all tabs), Agents, Engine (and its administrator controls), Spaces and Assistants, with their model, API and rule files.

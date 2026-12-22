@@ -347,8 +347,9 @@ test('Mobile ModelPicker sheet shows visible Add a model service button navigati
     const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ModelPicker)));
     await d.click(await d.waitFor(() => d.q('button[aria-haspopup]'), { what: 'mobile picker trigger' }));
-    const addBtn = await d.waitFor(() => d.q('[data-model-picker="mobile"] [data-picker-add-service]'), { what: 'mobile Add button' });
-    assert.match(addBtn.textContent, /Add a model service/);
+    const addBtn = await d.waitFor(() => d.q('[data-model-picker="mobile"] [data-rail-add]'), { what: 'mobile Add button' });
+    assert.match(addBtn.getAttribute('aria-label'), /Add a model service/);
+    assert.equal(addBtn.textContent.trim(), 'Add', 'one short word to read, the full name for a screen reader');
     await d.click(addBtn);
     await d.settle(100);
     assert.equal(d.w.location.hash, '#/engine/add-service');

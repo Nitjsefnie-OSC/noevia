@@ -891,6 +891,11 @@ pub async fn serve(
     };
     // The per-chat model switch: a saved chat keeps its own `routing` / `model` only while it is on.
     let per_chat_model = app.config.per_chat_model;
+    // A saved card keeps its spec only while the `generativeUi` switch is on; off, the chat keeps its text.
+    let cards = matches!(
+        route,
+        Route::SaveHistory { .. } | Route::ImportConversations
+    ) && crate::code_routes::feature(app, server_features::Feature::GenerativeUi);
     let blocking_egress_ctx = crate::egress::EgressContext::for_tenant(app, &user);
     let done = tokio::task::spawn_blocking(move || {
         crate::extraction::with_blocking_egress_context(Some(blocking_egress_ctx), move || {
@@ -938,7 +943,7 @@ pub async fn serve(
                 (Route::ContextWindow { chat }, _) => context_window::get(ctx, &chat),
                 (Route::History { chat }, _) => history::get(ctx, &chat, &start_id),
                 (Route::SaveHistory { chat }, Some(b)) => {
-                    history::post(ctx, &chat, &b.bytes, b.over, &start_id)
+                    history::post_with(ctx, &chat, &b.bytes, b.over, &start_id, cards)
                 }
                 (Route::Retention, Some(b)) => retention::put_collected(ctx, &b.bytes, b.over),
                 (Route::Retention, _) => retention::get(ctx),
@@ -1018,6 +1023,7 @@ pub async fn serve(
                             &server_projects::import::ImportEnv {
                                 create: &create,
                                 audit: &audit,
+                                cards,
                             },
                         )
                     }

@@ -401,6 +401,11 @@ struct Rounds {
 
 /// The built-in tool that shows a card. The name is reserved: prepare drops any other tool that has it.
 pub const RENDER_UI: &str = "render_ui";
+/// Whether `t` is the offered `render_ui`.
+fn is_card_tool(t: &JValue) -> bool {
+    t.get("function").get("name").as_str() == Some(RENDER_UI)
+}
+
 const CARDS_OVER: &str =
     "ERROR: cards are not available for the rest of this reply; answer in text.";
 
@@ -2247,7 +2252,8 @@ impl<H: Host> Turn<'_, H> {
         if s.card_shown {
             return "ERROR: one interactive card per reply.".to_string();
         }
-        if s.cards_refused >= 2 {
+        // Not offered (any more): refused twice, or the tools were taken from this turn after it was prepared.
+        if s.tools_off || !s.tools.iter().any(is_card_tool) {
             return CARDS_OVER.to_string();
         }
         let checked = if call.too_large {
