@@ -474,6 +474,29 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
  * jumped back before the tap ended and the click landed on empty space: Send did nothing the first time. A press on a button therefore
  * leaves focus in the box. Menus and sheets render outside this element and are left alone.
  */
+/** Turning a phone moves the new-chat message box to another place in the page (docked, or under the greeting), which would drop the
+ *  focus and close the keyboard mid-sentence. If the box was in use, it is given the focus back in its new place. */
+function useKeepBoxFocus(isMobile: boolean) {
+  const inUse = useRef(false);
+  const was = useRef(isMobile);
+  useEffect(() => {
+    const box = (x: EventTarget | null) => x instanceof HTMLTextAreaElement && !!x.closest('.composer');
+    const enter = (e: FocusEvent) => { inUse.current = box(e.target); };
+    // A box that is taken away also loses focus: only one that is still on the page was really left.
+    const leave = (e: FocusEvent) => { const el = e.target as Element; queueMicrotask(() => { if (el.isConnected && document.activeElement !== el && !box(document.activeElement)) inUse.current = false; }); };
+    document.addEventListener('focusin', enter);
+    document.addEventListener('focusout', leave);
+    return () => { document.removeEventListener('focusin', enter); document.removeEventListener('focusout', leave); };
+  }, []);
+  useLayoutEffect(() => {
+    if (was.current === isMobile) return;
+    was.current = isMobile;
+    if (!inUse.current || (document.activeElement && document.activeElement !== document.body)) return;
+    const el = document.querySelector<HTMLTextAreaElement>('.composer textarea');
+    if (el) { el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); }
+  }, [isMobile]);
+}
+
 function keepMessageFocus(e: MouseEvent<HTMLDivElement>) {
   const box = document.activeElement;
   if (box?.tagName !== 'TEXTAREA' || !e.currentTarget.contains(box)) return;
@@ -496,6 +519,7 @@ function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
   const isMobile = useIsMobile();
+  useKeepBoxFocus(isMobile);
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();

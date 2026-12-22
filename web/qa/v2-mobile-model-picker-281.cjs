@@ -123,45 +123,34 @@ async function signIn(p) {
       fail('skipped model choice because bottom sheet did not open');
     }
 
-    // Verify #244/#3565/#4094: focusing the textarea hides the greeting (NoeviaMark + h1) on mobile and reclaims vertical space
-    const beforeFocus = await p.evaluate(() => {
+    // The new-chat box is docked at the bottom from the first frame: focusing it moves nothing and the greeting stays (it used to be
+    // hidden to make room, #244/#3565/#4094; the docked box needs none).
+    const place = () => p.evaluate(() => {
       const h1 = document.querySelector('h1');
-      const mark = h1 && h1.previousElementSibling;
       const comp = document.querySelector('.composer');
-      return {
-        h1H: h1 ? Math.round(h1.getBoundingClientRect().height) : 0,
-        markH: mark ? Math.round(mark.getBoundingClientRect().height) : 0,
-        compTop: comp ? Math.round(comp.getBoundingClientRect().top) : 0,
-      };
+      const bar = [...document.querySelectorAll('nav')].map((n) => n.getBoundingClientRect()).filter((b) => b.width > 0 && b.top > window.innerHeight / 2)[0];
+      const c = comp ? comp.getBoundingClientRect() : { top: 0, bottom: 0 };
+      return { h1H: h1 ? Math.round(h1.getBoundingClientRect().height) : 0, top: Math.round(c.top), bottom: Math.round(c.bottom), barTop: Math.round(bar ? bar.top : window.innerHeight) };
     });
+    const beforeFocus = await place();
     await p.locator('textarea').tap();
     await p.waitForTimeout(200);
-    const afterFocus = await p.evaluate(() => {
-      const h1 = document.querySelector('h1');
-      const mark = h1 && h1.previousElementSibling;
-      const greet = h1 && h1.closest('.greet');
-      const comp = document.querySelector('.composer');
-      const h1R = h1 ? h1.getBoundingClientRect() : null;
-      const markR = mark ? mark.getBoundingClientRect() : null;
-      return {
-        greetHidden: Boolean(greet && getComputedStyle(greet).display === 'none'),
-        h1Hidden: Boolean(h1R && h1R.width === 0 && h1R.height === 0),
-        markHidden: Boolean(markR && markR.width === 0 && markR.height === 0),
-        compTop: comp ? Math.round(comp.getBoundingClientRect().top) : 0,
-      };
-    });
-    const greetingCollapsedOnTextarea = Boolean(
-      beforeFocus.h1H > 0
-      && beforeFocus.markH > 0
-      && afterFocus.greetHidden
-      && afterFocus.h1Hidden
-      && afterFocus.markHidden
-      && afterFocus.compTop < beforeFocus.compTop,
-    );
+    const afterFocus = await place();
     check(
-      greetingCollapsedOnTextarea,
-      `focusing textarea still hides NoeviaMark and h1 on mobile (#244) (before h1=${beforeFocus.h1H}px mark=${beforeFocus.markH}px compTop=${beforeFocus.compTop}; after greetHidden=${afterFocus.greetHidden} h1Hidden=${afterFocus.h1Hidden} markHidden=${afterFocus.markHidden} compTop=${afterFocus.compTop})`,
+      beforeFocus.h1H > 0 && afterFocus.h1H === beforeFocus.h1H && Math.abs(afterFocus.top - beforeFocus.top) <= 1 && afterFocus.barTop - afterFocus.bottom <= 24,
+      `focusing the docked box moves nothing and keeps the greeting (${JSON.stringify(beforeFocus)} -> ${JSON.stringify(afterFocus)})`,
     );
+    // Turning the phone keeps the words and the focus.
+    await p.locator('textarea').fill('QA half a sentence');
+    const size = p.viewportSize();
+    await p.setViewportSize({ width: 844, height: 390 });
+    await p.waitForTimeout(400);
+    const turned = await p.evaluate(() => ({ tag: document.activeElement && document.activeElement.tagName, value: document.querySelector('.composer textarea').value }));
+    await p.setViewportSize(size);
+    await p.waitForTimeout(400);
+    const back = await p.evaluate(() => ({ tag: document.activeElement && document.activeElement.tagName, value: document.querySelector('.composer textarea').value }));
+    check([turned, back].every((x) => x.tag === 'TEXTAREA' && x.value === 'QA half a sentence'), `turning the phone keeps the draft and the focus (${JSON.stringify([turned, back])})`);
+    await p.locator('textarea').fill('');
 
     // Also verify tapping the chip after focusing the textarea
     await chip.tap();
