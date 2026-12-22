@@ -917,6 +917,7 @@ mod tests {
             edit_tools: vec![],
             once_tools: vec![],
             provenance: false,
+            genui: false,
             widen: None,
             supervise: false,
             gate_tool: None,

@@ -63,6 +63,8 @@ const REPEATED: &str = "repeated in this file";
 pub struct ImportEnv<'a> {
     pub create: &'a dyn Fn(&str) -> Result<String, u16>,
     pub audit: &'a dyn Fn(&JValue) -> Result<(), ()>,
+    /// Whether an imported card may keep its spec (the `generativeUi` switch).
+    pub cards: bool,
 }
 
 /// Why an import stopped: a planning refusal (400 with its words) or anything else (Node's 503).
@@ -592,12 +594,16 @@ fn set_key(v: &mut JValue, key: &str, value: JValue) {
     store::set(v, key, value);
 }
 
-fn publish(ctx: Ctx<'_>, chat: &str, history: &[JValue]) -> Result<Saved, Fail> {
+fn publish(ctx: Ctx<'_>, chat: &str, history: &[JValue], cards: bool) -> Result<Saved, Fail> {
+    let mut history = history.to_vec();
+    if !cards {
+        crate::history_bounds::cards_as_text(&mut history);
+    }
     transcript::write_as(
         ctx.data_dir,
         ctx.user_id,
         chat,
-        history,
+        &history,
         &Base::Absent,
         None,
         Origin::Import,
@@ -703,7 +709,7 @@ fn apply_record(
                 .cloned()
                 .unwrap_or(JValue::Undefined);
             let history = staged_history(directory, &file)?;
-            let mut published = publish(ctx, &chat_id, &history)?;
+            let mut published = publish(ctx, &chat_id, &history, env.cards)?;
             let mut attempt = 0;
             while let Saved::Conflict { current, proposed } = &published {
                 if current.revision == *proposed {
@@ -735,7 +741,7 @@ fn apply_record(
                     set_key(c, "id", JValue::Str(id.clone()));
                 }
                 atomic_json(&manifest, record)?;
-                published = publish(ctx, &id, &history)?;
+                published = publish(ctx, &id, &history, env.cards)?;
             }
             // `Deleted`: tombstoned meanwhile; nothing was written, the final pass reports it.
         }
@@ -1152,6 +1158,7 @@ mod tests {
         let env = ImportEnv {
             create: &create,
             audit: &|_| Ok(()),
+            cards: false,
         };
         let r = post(ctx, body.as_bytes(), false, &env);
         let text = match r.body {

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Ban, ShieldQuestion } from 'lucide-react';
+import { Ban } from 'lucide-react';
 import { cancelBrowserTask, decideBrowserTask, fetchBrowser, isUnreadableBrowserTask, startBrowserTask, type BrowserApproval, type BrowserState, type BrowserTask } from '../../shared/browser-api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import type { Project } from '../../shared/types';
 import { Badge } from '../components/ui/badge';
+import { ApprovalCard, ApproveButton, DenyButton, WholeText } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Card, CardHeader, CardTitle } from '../components/ui/card';
 import { Input } from '../components/ui/input';
@@ -19,30 +20,27 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
-const PRE = 'max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg p-2 font-mono text-xs';
-
 /** The gate, drawn from the same card data classic draws: where it happens, the element as it is, the text that would be typed (the server masks it),
  *  the page's picture. Only Allow once and Decline: every action is asked again, so there is no standing answer. */
-function ApprovalCard({ approval, busy, onDecide }: { approval: BrowserApproval; busy: boolean; onDecide: (d: 'approve' | 'deny', approvalId: string) => void }) {
+function BrowserApprovalCard({ approval, busy, onDecide }: { approval: BrowserApproval; busy: boolean; onDecide: (d: 'approve' | 'deny', approvalId: string) => void }) {
   const t = useT();
   const id = approval.id; // bound to the card on screen, so a click answers this card and no later one
   return (
-    <div role="group" aria-label={t('projects.browser.asking')} className="flex min-w-0 flex-col gap-2 rounded-md bg-surface p-3 text-sm">
-      <p className="flex min-w-0 items-center gap-2 font-medium"><ShieldQuestion className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span className="min-w-0 break-words">{actionWords(approval.action)}{approval.origin ? ` — ${approval.origin}` : ''}</span></p>
+    <ApprovalCard role="group" aria-label={t('projects.browser.asking')} title={<>{actionWords(approval.action)}{approval.origin ? ` — ${approval.origin}` : ''}</>}
+      note={t('projects.browser.askedAgain')}
+      actions={<>
+        <ApproveButton disabled={busy} onClick={() => onDecide('approve', id)}>{t('projects.approval.allowOnce')}</ApproveButton>
+        <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
+      </>}>
       {approval.reason && <p className="break-words text-fg-muted">{plainError(new Error(approval.reason), t('projects.browser.wantsNext'))}</p>}
-      {approval.element?.text && <><span className="text-xs text-fg-subtle">{t('projects.browser.actOn')}</span><pre aria-label={t('projects.browser.actOn')} className={PRE}>{approval.element.text}</pre></>}
-      {approval.typed !== null && approval.typed !== undefined && <><span className="text-xs text-fg-subtle">{t('projects.browser.typed')}</span><pre aria-label={t('projects.browser.typed')} className={PRE}>{approval.typed}</pre></>}
-      {approval.url && <><span className="text-xs text-fg-subtle">{t('projects.browser.goTo')}</span><pre aria-label={t('projects.browser.goTo')} className={PRE}>{approval.url}</pre></>}
+      {approval.element?.text && <><span className="text-xs text-fg-muted">{t('projects.browser.actOn')}</span><WholeText label={t('projects.browser.actOn')} text={approval.element.text} /></>}
+      {approval.typed !== null && approval.typed !== undefined && <><span className="text-xs text-fg-muted">{t('projects.browser.typed')}</span><WholeText label={t('projects.browser.typed')} text={approval.typed} /></>}
+      {approval.url && <><span className="text-xs text-fg-muted">{t('projects.browser.goTo')}</span><WholeText label={t('projects.browser.goTo')} text={approval.url} /></>}
       {approval.file && <p className="break-all text-xs text-fg-muted">{t('projects.browser.file', { file: approval.file })}</p>}
       {approval.screenshotOmitted
-        ? <p className="text-xs text-fg-subtle">{t('projects.browser.noPicture')}</p>
+        ? <p className="text-xs text-fg-muted">{t('projects.browser.noPicture')}</p>
         : approval.screenshot && <img alt={t('projects.browser.pageAlt')} src={`data:image/png;base64,${approval.screenshot}`} className="max-h-64 w-full rounded-sm object-contain object-top bg-field" />}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('approve', id)}>{t('projects.approval.allowOnce')}</Button>
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</Button>
-      </div>
-      <p className="text-xs text-fg-subtle">{t('projects.browser.askedAgain')}</p>
-    </div>
+    </ApprovalCard>
   );
 }
 
@@ -123,7 +121,7 @@ export function BrowserTab({ project, initial }: { project: Project; initial: Br
                 <Badge variant={task.status === 'completed' ? 'success' : task.status === 'failed' ? 'destructive' : 'outline'}>{browserStatus(task.status)}</Badge>
               </CardHeader>
               {problem && <p role="alert" className="text-sm text-danger">{problem}</p>}
-              {task.approval && <ApprovalCard approval={task.approval} busy={busy.startsWith('decide:')} onDecide={(d, id) => decide(task, d, id)} />}
+              {task.approval && <BrowserApprovalCard approval={task.approval} busy={busy.startsWith('decide:')} onDecide={(d, id) => decide(task, d, id)} />}
               {active && <div className="flex"><Button size="sm" variant="secondary" disabled={!!busy} onClick={() => setStopping(task.id)}><Ban /> {t('projects.code.stopThis')}</Button></div>}
             </Card>
           );

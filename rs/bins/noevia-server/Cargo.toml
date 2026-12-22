@@ -73,6 +73,7 @@ embedding-migration = { path = "../../crates/embedding-migration" }
 context-fit = { path = "../../crates/context-fit" }
 current-time = { path = "../../crates/current-time" }
 chat-turn = { path = "../../crates/chat-turn" }
+genui-spec = { path = "../../crates/genui-spec" }
 # #844 PR-B: the egress gate's frame, catalogue classification and projections (workspace crate).
 chat-egress = { path = "../../crates/chat-egress" }
 # noevia#2996 stage A2: the provider call path of a native turn (chat_provider.rs; behind

@@ -27,4 +27,8 @@ export const NB_NO_COMMON: Record<CommonKey, string> = {
   "common.boundary.body": "Denne siden fikk et problem og stoppet. Det du har lagret, er ikke tapt. Last inn på nytt for å fortsette.",
   "common.boundary.reload": "Last inn på nytt",
   "common.preview": "Forhåndsvisning.",
+  "common.approvalNeeded": "Trenger godkjenning",
+  "common.restNotShown": "Resten vises ikke.",
+  "common.showAll": "Vis alt",
+  "common.details": "Detaljer",
 };

@@ -27,4 +27,8 @@ export const ES_ES_COMMON: Record<CommonKey, string> = {
   "common.boundary.body": "Esta página tuvo un problema y se detuvo. Lo que guardaste no se pierde. Recarga para continuar.",
   "common.boundary.reload": "Recargar",
   "common.preview": "Vista previa.",
+  "common.approvalNeeded": "Se necesita tu aprobación",
+  "common.restNotShown": "El resto no se muestra.",
+  "common.showAll": "Mostrar todo",
+  "common.details": "Detalles",
 };
