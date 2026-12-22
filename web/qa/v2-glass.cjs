@@ -53,6 +53,8 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
           if (BEFORE) await dress(); else await glassy('[data-settings-modal]', `Settings, ${page}`);
           if (!BEFORE && page === 'providers') {
             const m = await p.evaluate(() => { const box = (s) => document.querySelector(s)?.getBoundingClientRect(); const list = box('.ai-providers-list'); const detail = box('.ai-providers-detail'); const panel = box('[data-settings-modal]'); const rows = [...document.querySelectorAll('.ai-providers-scroll [role="listitem"], .ai-providers-scroll [role="switch"]')].map((e) => e.getBoundingClientRect()); const view = box('.ai-providers-scroll'); return { beside: detail.left >= list.right - 2, rows: rows.length, hidden: rows.filter((r) => r.bottom > view.bottom + 1 || r.top < view.top - 1).length, inPanel: list.bottom <= panel.bottom }; });
+            const cut = await p.locator('[data-pm-status]').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
+            check(cut.length === 0, `${at} Providers: every status can be read in full (${cut.join('; ')})`);
             check(m.beside && m.rows > 3 && m.hidden === 0 && m.inPanel, `${at} Providers: the list stands beside the details with every row in view (${JSON.stringify(m)})`);
           }
           if (!BEFORE && page === 'engine') {

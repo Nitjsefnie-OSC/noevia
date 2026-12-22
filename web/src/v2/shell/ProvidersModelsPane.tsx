@@ -81,9 +81,10 @@ function ListRow({ id, selected, onSelect, mark, title, sub, dot, status, toggle
             <span data-pm-title="" className="truncate text-sm font-medium text-fg">{title}</span>
             {sub && <span className="hidden min-w-0 truncate text-xs text-fg-muted @sm:inline">{sub}</span>}
           </span>
-          <span className="mt-0.5 flex items-center gap-1.5 text-xs text-fg-muted">
-            <span aria-hidden data-status-dot={dot} className={cn('size-2 shrink-0 rounded-full', DOT_CLASS[dot])} />
-            <span data-pm-status="" className="truncate">{status}</span>
+          <span className="mt-0.5 flex items-start gap-1.5 text-xs text-fg-muted">
+            {/* The dot stays with the first line: beside a switch in the narrow list the status takes two. */}
+            <span aria-hidden data-status-dot={dot} className={cn('mt-1 size-2 shrink-0 rounded-full', DOT_CLASS[dot])} />
+            <span data-pm-status="" className="min-w-0 break-words">{status}</span>
           </span>
         </span>
       </button>
