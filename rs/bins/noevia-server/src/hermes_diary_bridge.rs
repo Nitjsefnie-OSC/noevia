@@ -7219,6 +7219,50 @@ mod tests {
         assert!(!loaded.has_any_active_taint());
     }
 
+    /// The service token's own role check refuses a demoted owner first; this one must hold alone too.
+    #[tokio::test]
+    async fn only_an_enabled_admin_with_the_diary_on_is_eligible() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("secrets.key"), [0x42u8; 32]).unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        let uid = "00000000-0000-4000-8000-0000000000a1";
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,?1,?1,'Synthetic','admin','x',?1,1,1)",
+            [uid],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO user_features(user_id,diary_enabled,updated_at) VALUES(?1,1,1)",
+            [uid],
+        )
+        .unwrap();
+        let env = HashMap::from([
+            ("UI_DATA_DIR", dir.path().display().to_string()),
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_owned()),
+            ("PUBLIC_ORIGIN", "http://127.0.0.1:8021".to_owned()),
+        ]);
+        let cfg = crate::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap();
+        let app = App::new(cfg);
+        for (change, eligible) in [
+            ("UPDATE users SET role='admin'", true),
+            ("UPDATE users SET role='member'", false),
+            ("UPDATE users SET role='admin', disabled_at=1", false),
+            ("UPDATE users SET disabled_at=NULL", true),
+            ("UPDATE user_features SET diary_enabled=0", false),
+        ] {
+            db.execute(change, []).unwrap();
+            let got = check_live_account_eligibility(&app, uid).await;
+            let ok = matches!(got, AccountEligibility::Eligible(Role::Admin));
+            assert_eq!(ok, eligible, "{change}");
+            assert!(ok || matches!(got, AccountEligibility::Forbidden("account_not_eligible")));
+        }
+    }
+
     #[test]
     fn persistent_payload_has_no_expiry_and_no_timing_fields() {
         let key = [7u8; 32];
