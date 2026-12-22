@@ -185,6 +185,16 @@ async fn only_a_persons_chat_wakes_a_sleeping_model() {
     assert_eq!(served(&router), vec![B]);
 }
 
+/// The model stops just before the request arrives, and the gate may not know yet: still nothing loads.
+#[tokio::test]
+async fn a_model_that_just_stopped_is_not_loaded_again() {
+    let (router, gate) = setup(&[(A, St::Loaded, false), (B, St::Unloaded, false)], true).await;
+    assert_eq!(send(&gate, "user", ALIAS, 1, 1).await, 200);
+    router.set_status(A, St::Unloaded);
+    assert_ne!(send(&gate, "user", ALIAS, 1, 1).await, 200);
+    assert_eq!(moves(&router), vec![]);
+}
+
 /// Every slot in use: the owner's chat waits by alias exactly as it does by name.
 #[tokio::test]
 async fn a_persons_chat_waits_for_a_slot_by_alias_as_by_name() {

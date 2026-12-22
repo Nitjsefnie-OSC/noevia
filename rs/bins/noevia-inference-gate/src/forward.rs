@@ -366,11 +366,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                             return refuse(&gate, Refusal::InvalidJson);
                         };
                         outgoing = rewritten;
-                        // Without it only a model that was asleep when this was admitted, so that
-                        // the router wakes it.
-                        if gate.is_model_loaded(&active) {
-                            parts.uri = with_autoload_false(&parts.uri);
-                        }
+                        // Never a load, also when the model stopped since. One that is asleep still
+                        // wakes: the router counts it as running and passes the request on.
+                        parts.uri = with_autoload_false(&parts.uri);
                         rerouted = Some((model.clone(), active.clone()));
                         model = active;
                     }

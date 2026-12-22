@@ -207,6 +207,16 @@ fn it_is_refused_when_the_model_goes_away_and_forgotten_when_its_client_does() {
 }
 
 #[test]
+fn one_whose_client_left_is_not_in_the_way_of_the_next() {
+    let mut s = scheduler(0, &[("a", "loaded")]);
+    let running = admitted(follow(&mut s, 0, true));
+    let gone = queued(follow(&mut s, 1, true));
+    s.cancel(gone);
+    s.finish(2, &running);
+    assert_eq!(admitted(follow(&mut s, 3, true)).model, "a");
+}
+
+#[test]
 fn it_waits_no_longer_than_its_limit() {
     let mut s = scheduler(0, &[("a", "loaded")]);
     let _running = admitted(follow(&mut s, 0, false));
