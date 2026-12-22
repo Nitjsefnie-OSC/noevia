@@ -55,6 +55,8 @@ export const NB_NO_SETTINGS: SettingsCatalogue = {
   'decision.msg.invalidModel': "Velg en beslutningsmodell fra listen, eller automatisk.",
   'features.item.stepSupervision.label': "Trinnkontroller",
   'features.item.stepSupervision.description': "La en beslutningsleverandør anbefale om man skal fortsette, verifisere verktøyresultater eller pause for gjennomgang mellom chatsteg. Beholder eksisterende atferd hvis den ikke er tilgjengelig. Godkjenninger og kjøregrenser gjelder fortsatt.",
+  'features.item.generativeUi.label': "Kort fra modellen",
+  'features.item.generativeUi.description': "La modellen vise et spørsmål, et valg, et kort skjema eller en liten tabell som et kort i chatten. Du svarer med et trykk.",
   'features.item.systemOneRouting.label': "Rutingbeslutninger",
   'features.item.systemOneRouting.description': "Bruker den konfigurerte beslutningstjenesten til å velge Rask, Avansert eller Kode for nye automatisk rutede meldinger. Faller tilbake til gjeldende ruter hvis den ikke er tilgjengelig. Manuelle modellvalg er uendret.",
   'features.item.toolGate.label': "Verktøykontroller",

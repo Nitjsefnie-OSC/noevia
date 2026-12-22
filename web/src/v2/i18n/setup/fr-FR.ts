@@ -54,7 +54,7 @@ export const FR_FR_SETUP: Record<SetupKey, string> = {
   "setup.diary.where": "Où vos fichiers du Journal doivent-ils être conservés ?",
   "setup.diary.stored": "Enregistré. Votre Journal sera conservé sur ce serveur.",
   "setup.diary.keepHere": "Garder mon Journal sur ce serveur",
-  "setup.diary.elsewhere": "Pour utiliser plutôt Nextcloud, WebDAV ou S3, terminez d’abord la configuration puis choisissez-le dans Réglages, puis Intégrations. Le changer plus tard ne déplace ni ne supprime jamais les fichiers existants.",
+  "setup.diary.elsewhere": "Pour utiliser plutôt Nextcloud, WebDAV ou S3, terminez d’abord la configuration puis choisissez-le dans Réglages, puis Apps connectées. Le changer plus tard ne déplace ni ne supprime jamais les fichiers existants.",
   "setup.diary.off": "Le Journal est désactivé pour votre compte. Vous pourrez l’activer plus tard dans Réglages.",
   "setup.backup.intro": "Chaque nuit, Noevia fait une copie chiffrée de tout ce qui se trouve sur ce serveur : comptes, projets, discussions, réglages et Journal. Connectez Google Drive pour qu’une copie existe aussi ailleurs si ce serveur tombe en panne. Google ne voit que des fichiers brouillés.",
   "setup.backup.connectedAs": "Google Drive est connecté en tant que {email}. Les copies y seront envoyées chaque nuit.",

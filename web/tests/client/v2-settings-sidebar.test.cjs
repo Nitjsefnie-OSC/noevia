@@ -125,6 +125,39 @@ test('a value follows a save made beside it; it is blank while the new one is re
   });
 });
 
+// Page id: [name before Dec 22, 2026, name now], in every language.
+const RENAMED = {
+  'en-GB': { Appearance: ['Appearance', 'Themes'], Keybindings: ['Keybindings', 'Keyboard shortcuts'], Constitution: ['Constitution', 'Workspace rules'], Integrations: ['Integrations', 'Connected apps'], Environments: ['Environments', 'Computers'], 'Service tokens': ['Service tokens', 'App access keys'], Archive: ['Archive', 'Archived chats'] },
+  'de-DE': { Appearance: ['Darstellung', 'Designs'], Keybindings: ['Tastenkürzel', 'Tastenkürzel'], Constitution: ['Verfassung', 'Arbeitsbereich-Regeln'], Integrations: ['Integrationen', 'Verbundene Apps'], Environments: ['Umgebungen', 'Computer'], 'Service tokens': ['Dienst-Tokens', 'App-Schlüssel'], Archive: ['Archiv', 'Archivierte Chats'] },
+  'es-ES': { Appearance: ['Apariencia', 'Temas'], Keybindings: ['Atajos de teclado', 'Atajos de teclado'], Constitution: ['Constitución', 'Reglas del espacio'], Integrations: ['Integraciones', 'Apps conectadas'], Environments: ['Entornos', 'Equipos'], 'Service tokens': ['Tokens de servicio', 'Claves para apps'], Archive: ['Archivo', 'Chats archivados'] },
+  'fr-FR': { Appearance: ['Apparence', 'Thèmes'], Keybindings: ['Raccourcis clavier', 'Raccourcis clavier'], Constitution: ['Constitution', 'Règles de l’espace'], Integrations: ['Intégrations', 'Apps connectées'], Environments: ['Environnements', 'Ordinateurs'], 'Service tokens': ['Jetons de service', 'Clés pour les apps'], Archive: ['Archives', 'Discussions archivées'] },
+  'it-IT': { Appearance: ['Aspetto', 'Temi'], Keybindings: ['Scorciatoie da tastiera', 'Scorciatoie da tastiera'], Constitution: ['Costituzione', 'Regole dello spazio'], Integrations: ['Integrazioni', 'App collegate'], Environments: ['Ambienti', 'Computer'], 'Service tokens': ['Token di servizio', 'Chiavi per le app'], Archive: ['Archivio', 'Chat archiviate'] },
+  'nb-NO': { Appearance: ['Utseende', 'Temaer'], Keybindings: ['Hurtigtaster', 'Hurtigtaster'], Constitution: ['Grunnlov', 'Regler for området'], Integrations: ['Integrasjoner', 'Tilkoblede apper'], Environments: ['Miljøer', 'Datamaskiner'], 'Service tokens': ['Tjenestetokener', 'Appnøkler'], Archive: ['Arkiv', 'Arkiverte chatter'] },
+  'nl-NL': { Appearance: ['Weergave', 'Thema’s'], Keybindings: ['Sneltoetsen', 'Sneltoetsen'], Constitution: ['Grondwet', 'Werkruimteregels'], Integrations: ['Integraties', 'Gekoppelde apps'], Environments: ['Omgevingen', 'Computers'], 'Service tokens': ['Servicetokens', 'App-sleutels'], Archive: ['Archief', 'Gearchiveerde chats'] },
+  'pt-BR': { Appearance: ['Aparência', 'Temas'], Keybindings: ['Atalhos de teclado', 'Atalhos de teclado'], Constitution: ['Constituição', 'Regras do espaço'], Integrations: ['Integrações', 'Apps conectados'], Environments: ['Ambientes', 'Computadores'], 'Service tokens': ['Tokens de serviço', 'Chaves para apps'], Archive: ['Arquivo', 'Chats arquivados'] },
+  'sv-SE': { Appearance: ['Utseende', 'Teman'], Keybindings: ['Kortkommandon', 'Kortkommandon'], Constitution: ['Konstitution', 'Regler för arbetsytan'], Integrations: ['Integrationer', 'Anslutna appar'], Environments: ['Miljöer', 'Datorer'], 'Service tokens': ['Tjänstetokens', 'Appnycklar'], Archive: ['Arkiv', 'Arkiverade chattar'] },
+};
+test('a page that got a plainer name is found by its whole old name and its new one, in all nine languages, and says which word matched', async () => {
+  const { searchSettingsPages, searchConsolidatedSettings, SETTINGS_PAGE_LIST } = await lib();
+  const { destinationHits } = await server.ssrLoadModule('/src/v2/lib/rail-search.ts');
+  const { SETTINGS_PAGES } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts'); // the pages the sidebar search offers; Environments and Archive are not among them
+  assert.equal(Object.keys(RENAMED).length, 9);
+  for (const [lang, names] of Object.entries(RENAMED)) {
+    const label = (page) => names[page]?.[1] ?? page;
+    for (const [page, [was, now]] of Object.entries(names)) {
+      const hit = (word) => searchSettingsPages(SETTINGS_PAGE_LIST, word, label).find((m) => m.page === page);
+      assert.equal(hit(now)?.via, null, `${lang}: "${now}" finds ${page} by the name on screen`);
+      for (const word of [was, page]) {
+        assert.ok(hit(word), `${lang}: "${word}" finds ${page}`);
+        if (!now.toLowerCase().includes(word.toLowerCase())) assert.equal(hit(word).via, word, `${lang}: "${word}" is named in the result`);
+        const slug = page.toLowerCase().replace(/ /g, '-');
+        assert.ok(searchConsolidatedSettings(true, word, (id) => id, label).some((m) => m.sectionId === slug || m.groupId === slug), `${lang}: "${word}" finds ${page} on a phone`);
+        if (Object.values(SETTINGS_PAGES).includes(page)) assert.ok(destinationHits(word, [], SETTINGS_PAGE_LIST, { place: (id) => id, settings: label, page: label }).some((m) => m.id === page), `${lang}: "${word}" finds ${page} from the sidebar search`);
+      }
+    }
+  }
+});
+
 test('every page opens from its own address with its own content', async () => {
   const { SETTINGS_PAGE_LIST } = await lib();
   for (const page of SETTINGS_PAGE_LIST) {

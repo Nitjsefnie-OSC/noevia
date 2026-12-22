@@ -54,7 +54,7 @@ export const NL_NL_SETUP: Record<SetupKey, string> = {
   "setup.diary.where": "Waar moeten je dagboekbestanden staan?",
   "setup.diary.stored": "Opgeslagen. Je dagboek blijft op deze server.",
   "setup.diary.keepHere": "Mijn dagboek op deze server houden",
-  "setup.diary.elsewhere": "Om in plaats daarvan Nextcloud, WebDAV of S3 te gebruiken, rond je eerst de installatie af en kies je het onder Instellingen, dan Integraties. Later wijzigen verplaatst of verwijdert nooit bestaande bestanden.",
+  "setup.diary.elsewhere": "Om in plaats daarvan Nextcloud, WebDAV of S3 te gebruiken, rond je eerst de installatie af en kies je het onder Instellingen, dan Gekoppelde apps. Later wijzigen verplaatst of verwijdert nooit bestaande bestanden.",
   "setup.diary.off": "Het dagboek staat uit voor je account. Je kunt het later aanzetten in Instellingen.",
   "setup.backup.intro": "Elke nacht maakt Noevia een versleutelde kopie van alles op deze server: accounts, projecten, chats, instellingen en het dagboek. Koppel Google Drive zodat er ook ergens anders een kopie staat als deze server uitvalt. Google ziet alleen versleutelde bestanden.",
   "setup.backup.connectedAs": "Google Drive is gekoppeld als {email}. Kopieën gaan daar elke nacht heen.",

@@ -149,7 +149,7 @@ async function walkAdmin(browser, size, scheme) {
   await once.scrollIntoViewIfNeeded();
   const secretVal = await once.locator('textarea').inputValue();
   check(secretVal.startsWith('nvs_qa_'), `${at}: show-once displays minted synthetic token`);
-  check((await once.innerText()).toLowerCase().includes("you won't see this again"), `${at}: show-once warning visible`);
+  check((await once.innerText()).toLowerCase().includes("you won't see it again"), `${at}: show-once warning visible`);
   check((await once.locator('[data-owner-priority-badge]').count()) === 1, `${at}: show-once shows Owner priority badge`);
   check((await overflow(page)) <= 1, `${at}: show-once has no horizontal overflow`);
   await shot(page, `svctok-${size}-${scheme}-show-once`);
@@ -164,13 +164,13 @@ async function walkAdmin(browser, size, scheme) {
 
   // Revoke flow: open confirm dialog, capture screenshot, confirm, verify removed.
   await newRow.scrollIntoViewIfNeeded();
-  await newRow.getByRole('button', { name: `Revoke service token ${label}` }).click();
+  await newRow.getByRole('button', { name: `Revoke app access key ${label}` }).click();
   const alertDlg = page.getByRole('alertdialog');
   await alertDlg.waitFor({ state: 'visible', timeout: 10000 });
   await page.waitForTimeout(300);
   check((await alertDlg.innerText()).includes(`Revoke ${label}?`), `${at}: revoke confirm dialog names token`);
   await shot(page, `svctok-${size}-${scheme}-revoke-confirm`);
-  await alertDlg.getByRole('button', { name: 'Revoke token', exact: true }).click();
+  await alertDlg.getByRole('button', { name: 'Revoke key', exact: true }).click();
   await newRow.waitFor({ state: 'detached', timeout: 10000 });
   check((await pane.locator(`[data-service-token-row="${label}"]`).count()) === 0, `${at}: revoked token removed from list`);
   await shot(page, `svctok-${size}-${scheme}-revoked`);

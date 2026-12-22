@@ -54,7 +54,7 @@ export const NB_NO_SETUP: Record<SetupKey, string> = {
   "setup.diary.where": "Hvor skal dagbokfilene dine ligge?",
   "setup.diary.stored": "Lagret. Dagboken din blir liggende på denne serveren.",
   "setup.diary.keepHere": "Behold dagboken min på denne serveren",
-  "setup.diary.elsewhere": "For å bruke Nextcloud, WebDAV eller S3 i stedet, fullfør oppsettet først og velg det under Innstillinger, så Integrasjoner. Å endre det senere flytter eller sletter aldri filer du allerede har.",
+  "setup.diary.elsewhere": "For å bruke Nextcloud, WebDAV eller S3 i stedet, fullfør oppsettet først og velg det under Innstillinger, så Tilkoblede apper. Å endre det senere flytter eller sletter aldri filer du allerede har.",
   "setup.diary.off": "Dagboken er av for kontoen din. Du kan slå den på senere i Innstillinger.",
   "setup.backup.intro": "Hver natt lager Noevia en kryptert kopi av alt på denne serveren: kontoer, prosjekter, chatter, innstillinger og dagboken. Koble til Google Drive slik at en kopi også finnes et annet sted hvis serveren svikter. Google ser bare kryptererte filer.",
   "setup.backup.connectedAs": "Google Drive er koblet til som {email}. Kopier går dit hver natt.",

@@ -730,7 +730,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                   <Icon aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-subtle" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate font-medium text-fg">{groupLabel(m.groupId)}</span>
-                    <span className="truncate text-xs text-fg-muted">
+                    <span className="text-xs text-fg-muted wrap-anywhere">
                       {m.via ? t('rail.matchesWord', { word: m.via }) : t(subtitle)}
                     </span>
                   </span>
@@ -858,7 +858,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                     {searching && <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />}
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate">{pageLabel(page)}</span>
-                      {via && <span id={`settings-match-${id}`} className="truncate text-xs text-fg-muted">{t('rail.matchesWord', { word: via })}</span>}
+                      {via && <span id={`settings-match-${id}`} className="text-xs text-fg-muted wrap-anywhere">{t('rail.matchesWord', { word: via })}</span>}
                     </span>
                   </button>
                 );
@@ -895,7 +895,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                       {value && <span data-settings-value={m.groupId} className={cn('text-xs font-normal', value.warn ? 'text-warning' : 'text-fg-muted')}>{value.text}</span>}
                     </span>
                     {m.via ? (
-                      <span id={`settings-match-${m.groupId}`} className="truncate text-xs font-normal text-fg-muted">
+                      <span id={`settings-match-${m.groupId}`} className="text-xs font-normal text-fg-muted wrap-anywhere">
                         {t('rail.matchesWord', { word: m.via })}
                       </span>
                     ) : (

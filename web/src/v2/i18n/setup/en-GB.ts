@@ -53,7 +53,7 @@ export const EN_GB_SETUP = {
   "setup.diary.where": "Where should your Diary files live?",
   "setup.diary.stored": "Saved. Your Diary will be kept on this server.",
   "setup.diary.keepHere": "Keep my Diary on this server",
-  "setup.diary.elsewhere": "To use Nextcloud, WebDAV or S3 instead, finish setup first and choose it under Settings, then Integrations. Changing this later never moves or deletes files you already have.",
+  "setup.diary.elsewhere": "To use Nextcloud, WebDAV or S3 instead, finish setup first and choose it under Settings, then Connected apps. Changing this later never moves or deletes files you already have.",
   "setup.diary.off": "The Diary is off for your account. You can turn it on later in Settings.",
   "setup.backup.intro": "Every night Noevia makes an encrypted copy of everything on this server: accounts, projects, chats, settings and the Diary. Connect Google Drive so a copy also lives somewhere else if this server ever fails. Google only ever sees scrambled files.",
   "setup.backup.connectedAs": "Google Drive is connected as {email}. Copies will go there every night.",

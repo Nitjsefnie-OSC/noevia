@@ -61,7 +61,7 @@ test('the Settings page offers every page in a labelled list; on a phone that li
     assert.deepEqual(wide, ['appearance', 'layout', 'mods'], 'the open group lists its pages');
     assert.equal(d.qa('nav[aria-label="Settings pages"] [data-settings-group-btn]').length, 6);
     assert.equal(d.q('nav[aria-label="Settings pages"] [aria-current="page"]').getAttribute('data-settings-page-btn'), 'appearance');
-    assert.equal(d.q('[data-settings-page] h1').textContent, 'Appearance');
+    assert.equal(d.q('[data-settings-page] h1').textContent, 'Themes');
     assert.equal(d.q('[data-settings-back]'), null, 'no back control beside the list');
     assert.equal(d.q('select[aria-label="Settings page"]'), null, 'the old phone <select> is gone');
     assert.doesNotMatch(d.q('nav[aria-label="Settings pages"]').className, /overflow-x/);
