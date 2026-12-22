@@ -5,7 +5,7 @@
 //!   including reusing the pinned IP when fetching cold `robots.txt` for the same origin — L2).
 //! - TLS certificate verification uses `webpki-roots` and the original hostname SNI.
 //! - Zero cookies (never sends `Cookie`, ignores `Set-Cookie`).
-//! - Zero JS execution (plain HTTP + `html5ever` text extraction only; PR 2 adds Crawl4AI).
+//! - Optional JavaScript rendering is confined to an offline sidecar.
 //! - Zero stealth, zero anti-bot/CAPTCHA bypass, zero Tor, zero proxy env vars.
 //! - Sends `Accept-Encoding: identity` (no auto-decompression / gzip-bomb surface).
 //! - Re-validates every redirect hop (blocks `https -> http` downgrade, backslashes anywhere in
@@ -16,7 +16,9 @@
 //!   against `<script>`, controls/ESC, bidi overrides, zero-width, Unicode Tag chars, and
 //!   envelope delimiter breakouts (H3).
 
+use crate::auth::AuthToken;
 use crate::pacer::HostPacer;
+use crate::renderer::OfflineRenderer;
 use crate::robots::{RobotsCache, RobotsPolicy, MAX_ROBOTS_BYTES, OUR_AGENT_TOKEN};
 use crate::scrub::url_contains_secret;
 use crate::ssrf::{resolve_and_pin, DnsResolver, PinnedTarget, SsrfError};
@@ -143,6 +145,7 @@ pub struct SafeFetcher {
     host_pacer: Arc<HostPacer>,
     robots_cache: Arc<RobotsCache>,
     tls_connector: TlsConnector,
+    renderer: Option<OfflineRenderer>,
 }
 
 impl fmt::Debug for SafeFetcher {
@@ -174,7 +177,17 @@ impl SafeFetcher {
             host_pacer,
             robots_cache,
             tls_connector: TlsConnector::from(Arc::new(tls_config)),
+            renderer: None,
         })
+    }
+
+    pub(crate) fn with_renderer(mut self, token: Option<AuthToken>) -> Self {
+        self.renderer = token.map(OfflineRenderer::new);
+        self
+    }
+
+    pub(crate) fn render_enabled(&self) -> bool {
+        self.renderer.is_some()
     }
 
     pub fn tracked_hosts(&self) -> usize {
@@ -215,7 +228,12 @@ impl SafeFetcher {
             if Instant::now() >= deadline {
                 return Err(FetchError::Timeout);
             }
-            if url_contains_secret(&current_url, &self.settings.own_secret) {
+            if url_contains_secret(&current_url, &self.settings.own_secret)
+                || self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(|renderer| renderer.url_contains_token(&current_url))
+            {
                 return Err(FetchError::SecretInUrl);
             }
 
@@ -308,7 +326,20 @@ impl SafeFetcher {
             let raw_text = std::str::from_utf8(&resp.body).map_err(|_| FetchError::InvalidUtf8)?;
             // Sanitize ALL allowed MIME types (HTML, XHTML, plain, markdown, XML, RSS, Atom, JSON)
             // against scripts, controls/ESC, bidi, zero-width, Unicode Tags, and delimiter breakouts.
-            let sanitized = sanitize_untrusted_async(raw_text.to_owned()).await;
+            let mut sanitized = sanitize_untrusted_async(raw_text.to_owned()).await;
+            let renderer = self.renderer.as_ref().filter(|_| {
+                resp.status == 200
+                    && mime == "text/html"
+                    && sanitized.trim().chars().take(200).count() < 200
+            });
+            if let Some(renderer) = renderer {
+                if let Some(rendered) = renderer.render(raw_text, deadline).await {
+                    let rendered = sanitize_untrusted_async(rendered).await;
+                    if rendered.trim().chars().count() > sanitized.trim().chars().count() {
+                        sanitized = rendered;
+                    }
+                }
+            }
 
             return Ok(wrap_read_bounded(
                 target.url.to_string(),

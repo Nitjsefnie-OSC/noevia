@@ -56,6 +56,8 @@ pub const KNOWN_ENV_KEYS: &[&str] = &[
     "WEB_TOOLS_LISTEN",
     "WEB_TOOLS_MCP_TOKEN",
     "WEB_TOOLS_MCP_TOKEN_FILE",
+    "WEB_TOOLS_RENDER_ENABLED",
+    "WEB_TOOLS_RENDER_TOKEN_FILE",
     "WEB_TOOLS_SEARXNG_URL",
     "WEB_TOOLS_ALLOWED_HOSTS",
     "WEB_TOOLS_ALLOWED_ORIGINS",
@@ -169,6 +171,7 @@ impl std::error::Error for ConfigError {}
 pub struct Config {
     pub listen: SocketAddr,
     pub auth_token: AuthToken,
+    pub render_token: Option<AuthToken>,
     pub searxng_url: Option<String>,
     pub allowed_hosts: BTreeSet<String>,
     pub allowed_origins: BTreeSet<String>,
@@ -530,39 +533,25 @@ fn map_token_err(flag: &str, err: TokenError) -> ConfigError {
 /// a regular file (refusing symlinks, FIFOs, sockets, devices, directories, and group/other-
 /// writable modes on Unix) so `WEB_TOOLS_MCP_TOKEN_FILE` cannot hang, follow symlinks, read a
 /// world/group-writable token, or exhaust memory.
-fn read_token_file_bounded(path: &Path) -> Result<Vec<u8>, ConfigError> {
+fn read_token_file_bounded(flag: &str, path: &Path) -> Result<Vec<u8>, ConfigError> {
     let path_len = path.as_os_str().as_encoded_bytes().len();
-    let pre_meta = std::fs::symlink_metadata(path).map_err(|_| {
-        ConfigError::new(
-            "WEB_TOOLS_MCP_TOKEN_FILE",
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
+    let pre_meta = std::fs::symlink_metadata(path)
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
     if pre_meta.file_type().is_symlink() || !pre_meta.is_file() {
         return Err(ConfigError::new(
-            "WEB_TOOLS_MCP_TOKEN_FILE",
+            flag,
             RejectReason::TokenFileNotRegular,
             path_len,
         ));
     }
-    let file = std::fs::File::open(path).map_err(|_| {
-        ConfigError::new(
-            "WEB_TOOLS_MCP_TOKEN_FILE",
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
-    let meta = file.metadata().map_err(|_| {
-        ConfigError::new(
-            "WEB_TOOLS_MCP_TOKEN_FILE",
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
+    let file = std::fs::File::open(path)
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
+    let meta = file
+        .metadata()
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
     if !meta.is_file() {
         return Err(ConfigError::new(
-            "WEB_TOOLS_MCP_TOKEN_FILE",
+            flag,
             RejectReason::TokenFileNotRegular,
             path_len,
         ));
@@ -572,7 +561,7 @@ fn read_token_file_bounded(path: &Path) -> Result<Vec<u8>, ConfigError> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         if pre_meta.dev() != meta.dev() || pre_meta.ino() != meta.ino() {
             return Err(ConfigError::new(
-                "WEB_TOOLS_MCP_TOKEN_FILE",
+                flag,
                 RejectReason::TokenFileNotRegular,
                 path_len,
             ));
@@ -580,7 +569,7 @@ fn read_token_file_bounded(path: &Path) -> Result<Vec<u8>, ConfigError> {
         let mode = meta.permissions().mode();
         if mode & 0o022 != 0 {
             return Err(ConfigError::new(
-                "WEB_TOOLS_MCP_TOKEN_FILE",
+                flag,
                 RejectReason::TokenFileInsecurePermissions,
                 path_len,
             ));
@@ -588,21 +577,31 @@ fn read_token_file_bounded(path: &Path) -> Result<Vec<u8>, ConfigError> {
     }
     let max_read = (MAX_TOKEN_LEN + 16) as u64;
     let mut bytes = Vec::with_capacity(MAX_TOKEN_LEN + 16);
-    file.take(max_read).read_to_end(&mut bytes).map_err(|_| {
-        ConfigError::new(
-            "WEB_TOOLS_MCP_TOKEN_FILE",
-            RejectReason::TokenFileUnreadable,
-            path_len,
-        )
-    })?;
+    file.take(max_read)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ConfigError::new(flag, RejectReason::TokenFileUnreadable, path_len))?;
     if bytes.len() as u64 >= max_read {
         return Err(ConfigError::new(
-            "WEB_TOOLS_MCP_TOKEN_FILE",
+            flag,
             RejectReason::TokenFileTooLarge,
             bytes.len(),
         ));
     }
     Ok(bytes)
+}
+
+fn load_token_file(flag: &str, raw_path: Option<&OsStr>) -> Result<AuthToken, ConfigError> {
+    let path = require_utf8(flag, raw_path)?
+        .ok_or_else(|| ConfigError::new(flag, RejectReason::MissingToken, 0))?;
+    let bytes = read_token_file_bounded(flag, Path::new(path))?;
+    let raw = std::str::from_utf8(&bytes)
+        .map_err(|_| ConfigError::new(flag, RejectReason::NonUtf8, bytes.len()))?;
+    // Allow one trailing newline from secret-file writers.
+    let token = raw
+        .strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw);
+    AuthToken::parse(token).map_err(|err| map_token_err(flag, err))
 }
 
 fn load_token_from_env(
@@ -629,27 +628,7 @@ fn load_token_from_env(
         return AuthToken::parse(text).map_err(|e| map_token_err("WEB_TOOLS_MCP_TOKEN", e));
     }
     if has_file {
-        let Some(path_str) = require_utf8("WEB_TOOLS_MCP_TOKEN_FILE", file_raw)? else {
-            return Err(ConfigError::new(
-                "WEB_TOOLS_MCP_TOKEN_FILE",
-                RejectReason::MissingToken,
-                0,
-            ));
-        };
-        let bytes = read_token_file_bounded(Path::new(path_str))?;
-        let raw_str = std::str::from_utf8(&bytes).map_err(|_| {
-            ConfigError::new(
-                "WEB_TOOLS_MCP_TOKEN_FILE",
-                RejectReason::NonUtf8,
-                bytes.len(),
-            )
-        })?;
-        // Allow exactly one trailing newline from secret-file writers (e.g. Docker secrets).
-        let trimmed = raw_str
-            .strip_suffix("\r\n")
-            .or_else(|| raw_str.strip_suffix('\n'))
-            .unwrap_or(raw_str);
-        return AuthToken::parse(trimmed).map_err(|e| map_token_err("WEB_TOOLS_MCP_TOKEN_FILE", e));
+        return load_token_file("WEB_TOOLS_MCP_TOKEN_FILE", file_raw);
     }
     Err(ConfigError::new(
         "WEB_TOOLS_MCP_TOKEN",
@@ -703,6 +682,16 @@ pub fn from_pairs(pairs: &[(OsString, OsString)]) -> Result<Config, ConfigError>
         map.get("WEB_TOOLS_MCP_TOKEN").copied(),
         map.get("WEB_TOOLS_MCP_TOKEN_FILE").copied(),
     )?;
+
+    let render_token = if parse_strict_bool(
+        "WEB_TOOLS_RENDER_ENABLED",
+        map.get("WEB_TOOLS_RENDER_ENABLED").copied(),
+    )? {
+        let flag = "WEB_TOOLS_RENDER_TOKEN_FILE";
+        Some(load_token_file(flag, map.get(flag).copied())?)
+    } else {
+        None
+    };
 
     let searxng_url = parse_searxng_url(map.get("WEB_TOOLS_SEARXNG_URL").copied())?;
     let allowed_hosts = parse_allowed_hosts(map.get("WEB_TOOLS_ALLOWED_HOSTS").copied(), listen)?;
@@ -825,6 +814,7 @@ pub fn from_pairs(pairs: &[(OsString, OsString)]) -> Result<Config, ConfigError>
     Ok(Config {
         listen,
         auth_token,
+        render_token,
         searxng_url,
         allowed_hosts,
         allowed_origins,
