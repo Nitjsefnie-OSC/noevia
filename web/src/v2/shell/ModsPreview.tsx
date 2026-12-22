@@ -57,7 +57,7 @@ export function buildModFromPreset(preset: CuratedModPreset, name: string): Inst
   };
 }
 
-function Swatches({ theme }: { theme: ThemeModTokens }) {
+export function Swatches({ theme }: { theme: ThemeModTokens }) {
   const colors = [theme.bg, theme.surface, theme.text, theme.accent].filter((c): c is string => Boolean(c));
   if (colors.length === 0) return null;
   return (
@@ -72,7 +72,7 @@ function Swatches({ theme }: { theme: ThemeModTokens }) {
 }
 
 /** Compact UI preview showing how the selected declarative theme tokens affect surfaces, text, radius, and accent. */
-function ModMiniPreview({ theme }: { theme: ThemeModTokens }) {
+export function ModMiniPreview({ theme }: { theme: ThemeModTokens }) {
   const t = useT();
   const rx = theme.radius === 'sharp' ? 0 : theme.radius === 'soft' ? 10 : 5;
   return (

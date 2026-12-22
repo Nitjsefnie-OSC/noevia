@@ -296,6 +296,13 @@ export function contrastIssues(c: CustomColors): ContrastIssue[] {
   return checks.map(([label, ratio, floor]) => ({ label, ratio, floor })).filter((i) => i.ratio < i.floor);
 }
 
+/** The four colours on the page right now, mods and the person's own theme included, or null when one cannot be read. */
+export function readScreenColors(): CustomColors | null {
+  const cs = getComputedStyle(document.documentElement);
+  const out = CUSTOM_KEYS.map((k) => [k, normalizeColor(cs.getPropertyValue(`--${k}`).trim(), (name) => cs.getPropertyValue(name))] as const);
+  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as CustomColors) : null;
+}
+
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
 export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false): CustomColors | null {
   const probe = document.createElement('div');

@@ -1270,6 +1270,18 @@ http.createServer(async (req, res) => {
   }
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
+  // "Describe a change": the words in the request pick the answer (busy, model, nothing, broken, unreadable, slow; anything else is a deep-sea look).
+  if (p === '/api/mods/describe' && req.method === 'POST') {
+    const said = String(b.text || ''); const no = (status, code) => json({ error: 'QA', code }, status);
+    if (/busy/.test(said)) return no(409, 'busy');
+    if (/model/.test(said)) return no(503, 'no_model');
+    if (/nothing/.test(said)) return no(422, 'nothing');
+    if (/broken/.test(said)) return no(502, 'no_answer');
+    const look = /unreadable/.test(said)
+      ? { name: 'Grey on grey', version: '1.0.0', theme: { bg: '#777777', surface: '#7a7a7a', text: '#808080', accent: '#757575' } }
+      : { name: 'Deep sea', version: '1.0.0', theme: { bg: '#04141f', surface: '#0b2230', text: '#e6f3f7', accent: '#38b2ac', radius: 'soft', fontUi: 'geometric' } };
+    return void setTimeout(() => { if (!res.destroyed) json({ mod: look }); }, /slow/.test(said) ? 5000 : 300);
+  }
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
   if (p === '/api/qa-novies-place' && req.method === 'POST') {
     if (typeof b.state === 'string') noviesPlace.state = b.state;
