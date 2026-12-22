@@ -19,6 +19,7 @@ const THIRD: &str = "route-third";
 fn cfg() -> Config {
     Config {
         exempt: std::collections::BTreeSet::new(),
+        not_chat: Default::default(),
         max_waiters: 64,
         max_leases: 4,
         max_wait_ms: 100_000,

@@ -248,6 +248,9 @@ pub trait Host: Sync {
         chat: &str,
         first_message: &str,
     ) -> impl Future<Output = bool> + Send;
+    /// The chat used the Diary, in this turn or before. Its reply names nothing: a title is shown where the chat itself is
+    /// not (a project's notes, other chats). Any doubt is yes.
+    fn chat_used_diary(&self, chat: &str) -> impl Future<Output = bool> + Send;
     /// Saves a generated title over the derived one (projects store `setChatTitle`).
     fn title_save(&self, list: Option<&str>, chat: &str, title: &str, first_message: &str);
 

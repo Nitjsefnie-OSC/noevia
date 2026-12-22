@@ -435,6 +435,66 @@ fn note(dir: &Path, safe: &str, revision: Option<&str>, op: journal::Op, origin:
     }
 }
 
+/// What tells one state of a chat's stored files from another: change time, size and inode of the transcript and of the
+/// archive (`None`: there is none).
+pub type Stamp = [Option<(std::time::SystemTime, u64, u64)>; 2];
+
+pub fn stamp(data_dir: &Path, user: &str, chat: &str) -> Result<Stamp, TranscriptError> {
+    use std::os::unix::fs::MetadataExt;
+    let (dir, safe) = locate(data_dir, user, chat)?;
+    let of = |file: PathBuf| match std::fs::symlink_metadata(file) {
+        Ok(m) => Ok(Some((m.modified()?, m.len(), m.ino()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    let both = || -> std::io::Result<Stamp> {
+        Ok([
+            of(history_file(&dir, &safe))?,
+            of(archive_file(&dir, &safe))?,
+        ])
+    };
+    both().map_err(|e| StoreError::Io(e).into())
+}
+
+/// Whether the stored transcript, if there is one, is what a save wrote. [`read`] answers a damaged file with an empty
+/// history, as Node does.
+pub fn intact(data_dir: &Path, user: &str, chat: &str) -> bool {
+    locate(data_dir, user, chat).is_ok_and(|(dir, safe)| {
+        let file = history_file(&dir, &safe);
+        matches!(store::read_json(&file), Ok(Some(_)))
+            || std::fs::symlink_metadata(&file)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+/// Whether `test` holds for any entry of the chat's archive, read a line at a time. A line that is not an entry is an error.
+pub fn archive_any(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    test: impl Fn(&JValue) -> bool,
+) -> Result<bool, TranscriptError> {
+    use std::io::BufRead;
+    use std::os::unix::fs::OpenOptionsExt;
+    let (dir, safe) = locate(data_dir, user, chat)?;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(archive_file(&dir, &safe))
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(StoreError::Io(e).into()),
+    };
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(StoreError::Io)?;
+        if !line.trim().is_empty() && test(&wtf16::parse(&line).map_err(|_| StoreError::Corrupt)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The transcript now (no lock: every write is a rename).
 pub fn read(data_dir: &Path, user: &str, chat: &str) -> Result<Current, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;

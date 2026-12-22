@@ -104,6 +104,24 @@ async function diaryTouched({ workspace, chatId, spaceId, history }) {
   try { return diaryToolIn((await workspace.transcripts.read(String(chatId))).history); } catch { return true; }
 }
 
+/** Whether this chat ever used the Diary, from what is on disk: its mark, its stored transcript, or the archive its oldest
+ *  entries move to. A call found there sets the mark, so it still counts once it is cut from the history. The Rust front's
+ *  `chat_graph::used_diary` answers the same. Anything that cannot be read is yes. */
+function everUsedDiary(dir, chatId) {
+  const safe = require('./chat-lists.cjs').safeChatId(chatId);
+  if (!dir || !safe || isDiarySpace(chatId) || isDiaryChatId(chatId) || diaryMarked(dir, chatId)) return true;
+  const read = (name) => {
+    try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; }
+  };
+  try {
+    const stored = read(`history-${safe}.json`);
+    const archived = read(`history-${safe}.archive.jsonl`).split('\n').filter((line) => line.trim());
+    const used = (!!stored && diaryToolIn(JSON.parse(stored))) || archived.some((line) => diaryToolIn(JSON.parse(line)));
+    if (used) markDiaryTouched(dir, chatId);
+    return used;
+  } catch { return true; }
+}
+
 /** A tool call that sends what it is given off this server: an MCP server that is not noevia's own (`internal`) or the
  *  owner's Nextcloud (`nextcloud`, where the Diary itself lives). That takes the web search and crawl boxes, the
  *  public-registry servers and any other remote one; a server the list does not know counts as remote. */
@@ -114,4 +132,4 @@ function remoteServer(server) {
 /** The fixed answer to a remote tool call in a chat that has used the Diary. It names nothing the call held. */
 const REMOTE_TOOL_TEXT = 'ERROR: This chat has used your Diary, so a tool that sends its request off this server was not run. Nothing was sent. Use a source on this server, or start a new chat.';
 
-module.exports = { remoteServer, REMOTE_TOOL_TEXT, normaliseDiaryId, isDiarySpace, isDiaryChatId, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, markKey };
+module.exports = { remoteServer, REMOTE_TOOL_TEXT, normaliseDiaryId, isDiarySpace, isDiaryChatId, isDiaryScope, isDiaryTool, diaryToolIn, markDiaryTouched, diaryMarked, diaryTouched, everUsedDiary, markKey };

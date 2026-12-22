@@ -1840,6 +1840,9 @@ impl Host for EnumHost {
     async fn title_auto_named(&self, _l: Option<&str>, _c: &str, _f: &str) -> bool {
         false
     }
+    async fn chat_used_diary(&self, _chat: &str) -> bool {
+        false
+    }
     fn title_save(&self, _l: Option<&str>, _c: &str, _t: &str, _f: &str) {}
     fn record_usage(&self, _model: &str, _reported: &JValue) {}
     fn user_id(&self) -> String {

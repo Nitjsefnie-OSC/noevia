@@ -308,14 +308,112 @@ pub fn diary_tool_in(v: &JValue) -> bool {
     walk(v, 0)
 }
 
-/// Whether the chat's stored transcript holds a Diary tool call (see [`diary_tool_in`]). A transcript that
-/// cannot be read counts as tainted: the graph is only used when the history is known clean.
+/// Chats found free of the Diary, with the state of their files at that time: a chat is read again only when they change.
+type Clean = HashMap<(PathBuf, String), server_projects::transcript::Stamp>;
+static CLEAN: LazyLock<Mutex<Clean>> = LazyLock::new(Mutex::default);
+const MAX_CLEAN: usize = 20_000;
+
+/// Whether the chat ever used the Diary (blocking): its sticky mark ([`crate::tool_runner::diary_marked`], which core sets
+/// before a Diary tool runs), or a Diary tool call in its stored transcript or archive ([`diary_tool_in`]). A call found
+/// there sets the mark, so it still counts once it is cut from the history. Anything that cannot be read counts as yes.
+pub fn used_diary(data_dir: &Path, user: &str, chat: &str) -> bool {
+    use server_projects::transcript;
+    let Ok(user_dir) = store::user_dir(data_dir, user) else {
+        return true;
+    };
+    if is_diary_space(chat) || crate::tool_runner::diary_marked(&user_dir, chat) {
+        return true;
+    }
+    // Taken before the read: a save in between leaves an old stamp, and the chat is read again.
+    let Ok(stamp) = transcript::stamp(data_dir, user, chat) else {
+        return true;
+    };
+    let key = (user_dir, chat.to_owned());
+    if CLEAN.lock().is_ok_and(|m| m.get(&key) == Some(&stamp)) {
+        return false;
+    }
+    let found = transcript::read(data_dir, user, chat).and_then(|c| {
+        Ok(diary_tool_in(&c.history)
+            || transcript::archive_any(data_dir, user, chat, diary_tool_in)?)
+    });
+    match found {
+        Ok(false) if !transcript::intact(data_dir, user, chat) => true,
+        Ok(false) => {
+            if let Ok(mut m) = CLEAN.lock() {
+                if m.len() >= MAX_CLEAN {
+                    m.clear();
+                }
+                m.insert(key, stamp);
+            }
+            false
+        }
+        Ok(true) => {
+            if let Err(e) = crate::tool_runner::mark_diary(&key.0, chat) {
+                eprintln!(
+                    "chat graph: a chat's Diary mark could not be written ({})",
+                    e.kind()
+                );
+            }
+            true
+        }
+        Err(_) => true,
+    }
+}
+
+/// Whether another chat may be named or quoted where a model reads it (blocking): its stored transcript was looked at and it
+/// never used the Diary. One with a title and no transcript cannot be checked. The turn's own chat, which may not be stored
+/// yet, is asked with [`used_diary`].
+pub fn may_be_named(data_dir: &Path, user: &str, chat: &str) -> bool {
+    let stored = server_projects::transcript::stamp(data_dir, user, chat)
+        .is_ok_and(|[transcript, _]| transcript.is_some());
+    stored && !used_diary(data_dir, user, chat)
+}
+
+/// [`used_diary`] off the async runtime: the graph is only used when the chat is known clean.
 pub async fn history_tainted(data_dir: &Path, user: &str, chat: &str) -> bool {
     let (d, u, c) = (data_dir.to_path_buf(), user.to_owned(), chat.to_owned());
-    match tokio::task::spawn_blocking(move || server_projects::transcript::read(&d, &u, &c)).await {
-        Ok(Ok(current)) => diary_tool_in(&current.history),
-        _ => true,
+    tokio::task::spawn_blocking(move || used_diary(&d, &u, &c))
+        .await
+        .unwrap_or(true)
+}
+
+/// The hashes of the account's listed chats that never used the Diary: the only chats whose page or title a model is
+/// shown. Older notes can hold a Diary chat's title or text; a chat in no list cannot be checked, so it is left out too.
+/// Lists that cannot be read show no chat. `current` is the turn's own chat ([`may_be_named`]).
+fn shown_chats(user_dir: &Path, current: &str) -> HashSet<String> {
+    let (Some(user), Some(data_dir)) = (
+        user_dir.file_name().and_then(|n| n.to_str()),
+        user_dir.parent().and_then(Path::parent),
+    ) else {
+        return HashSet::new();
+    };
+    let mut ids: HashSet<String> = HashSet::new();
+    let mut take = |list: &JValue| {
+        if let JValue::Arr(chats) = list {
+            ids.extend(
+                chats
+                    .iter()
+                    .filter_map(|c| c.get("id").as_str())
+                    .map(str::to_owned),
+            );
+        }
+    };
+    if let Ok(Some(free)) = store::read_json(&user_dir.join(FREE_CHATS)) {
+        take(&free);
     }
+    for p in store::read(user_dir).unwrap_or_default() {
+        take(p.get("chats"));
+    }
+    ids.into_iter()
+        .filter(|id| {
+            if id == current {
+                !used_diary(data_dir, user, id)
+            } else {
+                may_be_named(data_dir, user, id)
+            }
+        })
+        .map(|id| chat_graph_writer::chat_hash(&id))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -729,15 +827,24 @@ pub fn read_block_pages_with(
             return None;
         }
     };
-    let ctx = match &hidden {
-        Some(h) => {
-            let hide =
-                |p: &chat_graph_writer::PageDump, b: &chat_graph_writer::PageBlock| h.hides(p, b);
-            reader.read_context_hiding(&target, now_ms, limits, Some(&hide))
-        }
-        None => reader.read_context(&target, now_ms, limits),
-    }
-    .ok()?;
+    let hide = |p: &chat_graph_writer::PageDump, b: &chat_graph_writer::PageBlock| {
+        hidden.as_ref().is_some_and(|h| h.hides(p, b))
+    };
+    let chats = shown_chats(user_dir, chat);
+    let shows = |hash: &str| chats.contains(hash);
+    let ctx = reader
+        .read_context_shown(
+            &target,
+            now_ms,
+            limits,
+            chat_graph_writer::Shown {
+                hide: hidden
+                    .is_some()
+                    .then_some(&hide as &chat_graph_writer::reader::HideFn<'_>),
+                chat: Some(&shows),
+            },
+        )
+        .ok()?;
     let pages = ctx
         .pages
         .iter()
@@ -1034,12 +1141,18 @@ pub fn write_chat_with(
     mem: Memory,
 ) -> Result<Done, Fail> {
     let user_dir = store::user_dir(data_dir, user).map_err(|_| Fail::Skipped("user"))?;
-    let listed =
+    let mut listed =
         list_entry(&user_dir, Where::of(list_id), chat).ok_or(Fail::Skipped("not-listed"))?;
     let current = server_projects::transcript::read(data_dir, user, chat)
         .map_err(|_| Fail::Skipped("transcript"))?;
-    if diary_tool_in(&current.history) {
+    if used_diary(data_dir, user, chat) || diary_tool_in(&current.history) {
         return Err(Fail::Skipped("diary"));
+    }
+    // The project's page lists its chats by title, and a Diary chat is named after a reply that used the Diary. Checked after
+    // the list was read: a chat is marked before the Diary tool runs, so before it can get such a title.
+    if let Some(p) = &mut listed.project {
+        p.chats
+            .retain(|c| c.id == chat || may_be_named(data_dir, user, &c.id));
     }
     let (messages, without_id) = messages_of(&current.history);
     if messages.is_empty() {
@@ -1548,22 +1661,25 @@ mod tests {
             format!(
                 r#"{{"projects":[{{"id":"p1","name":"Garden plan","chats":[
                   {{"id":"c1","title":"Tomatoes","createdAt":{NOW},"updatedAt":{NOW}}},
-                  {{"id":"c2","title":"Beans","createdAt":{NOW},"updatedAt":{NOW}}}]}}]}}"#
+                  {{"id":"c2","title":"Beans","createdAt":{NOW},"updatedAt":{NOW}}},
+                  {{"id":"c3","title":"Nothing stored","createdAt":{NOW},"updatedAt":{NOW}}}]}}]}}"#
             ),
         )
         .unwrap();
-        server_projects::transcript::write(
-            t.path(),
-            ALICE,
-            "c1",
-            &match json(HISTORY) {
-                JValue::Arr(h) => h,
-                _ => panic!(),
-            },
-            &server_projects::transcript::Base::Any,
-            None,
-        )
-        .unwrap();
+        for id in ["c1", "c2"] {
+            server_projects::transcript::write(
+                t.path(),
+                ALICE,
+                id,
+                &match json(HISTORY) {
+                    JValue::Arr(h) => h,
+                    _ => panic!(),
+                },
+                &server_projects::transcript::Base::Any,
+                None,
+            )
+            .unwrap();
+        }
         let done = write_chat(
             t.path(),
             ALICE,
@@ -1580,6 +1696,8 @@ mod tests {
             proj.contains("[[Tomatoes]]") && proj.contains("[[Beans]]"),
             "{proj}"
         );
+        // A title without a transcript cannot be checked for the Diary.
+        assert!(!proj.contains("Nothing stored"), "{proj}");
         let chat = std::fs::read_to_string(root.join("pages/Tomatoes.md")).unwrap();
         assert!(chat.contains("[[Garden plan]]"), "{chat}");
     }
@@ -1902,7 +2020,7 @@ mod tests {
         );
         // Now the chat's history holds a Diary tool call.
         seed(&t, ALICE, "Tomatoes", DIARY_CALL_HISTORY);
-        let before = files(t.path());
+        let before = files(&graph_root(&udir(&t, ALICE)));
         let mut messages = system_prompt();
         let original = messages.clone();
         assert!(
@@ -1933,7 +2051,7 @@ mod tests {
             },
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(files(t.path()), before);
+        assert_eq!(files(&graph_root(&udir(&t, ALICE))), before);
     }
 
     #[tokio::test]
@@ -2002,16 +2120,252 @@ mod tests {
         assert_eq!(tainted, system_prompt());
     }
 
-    /// KNOWN GAP: the taint is read from the history, so a chat whose Diary tool result was trimmed out of
-    /// the window, while an assistant reply that quoted it stays, looks clean. Closed by L2's brain-v2 PR, which
-    /// persists a monotonic taint on the chat; remove the ignore then.
+    /// A reply that quotes the Diary, with the tool call that read it gone from the history.
+    const QUOTED_HISTORY: &str = r#"[
+      {"id":"m1","role":"user","content":"What did I write on my birthday?"},
+      {"id":"m2","role":"assistant","content":"You wrote: 'we sat by the lake at dawn'."}]"#;
+
+    fn history_of(text: &str) -> Vec<JValue> {
+        match json(text) {
+            JValue::Arr(h) => h,
+            _ => panic!(),
+        }
+    }
+
+    /// A project of three chats, `(id, title, history)`, as the page stores it.
+    fn seed_project(t: &tempfile::TempDir, chats: &[(&str, &str, &str)]) {
+        let list: Vec<String> = chats
+            .iter()
+            .map(|(id, title, _)| {
+                format!(r#"{{"id":"{id}","title":"{title}","createdAt":{NOW},"updatedAt":{NOW}}}"#)
+            })
+            .collect();
+        std::fs::write(
+            udir(t, ALICE).join("projects.json"),
+            format!(
+                r#"{{"projects":[{{"id":"p1","name":"Garden plan","chats":[{}]}}]}}"#,
+                list.join(",")
+            ),
+        )
+        .unwrap();
+        for (id, _, history) in chats {
+            server_projects::transcript::write(
+                t.path(),
+                ALICE,
+                id,
+                &history_of(history),
+                &server_projects::transcript::Base::Any,
+                None,
+            )
+            .unwrap();
+        }
+    }
+
+    fn write_in_project(t: &tempfile::TempDir, chat: &str, mem: Memory) -> Result<Done, Fail> {
+        write_chat_with(
+            t.path(),
+            ALICE,
+            chat,
+            Some("p1"),
+            NOW,
+            Duration::from_secs(1),
+            mem,
+        )
+    }
+
+    /// Whether any file under `dir` names or holds `needle`.
+    fn holds(dir: &Path, needle: &str) -> bool {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| {
+                let p = e.path();
+                e.file_name().to_string_lossy().contains(needle)
+                    || if p.is_dir() {
+                        holds(&p, needle)
+                    } else {
+                        std::fs::read_to_string(&p).unwrap().contains(needle)
+                    }
+            })
+    }
+
     #[test]
-    #[ignore = "KNOWN-GAP: needs the persistent taint (L2 brain-v2 PR)"]
-    fn a_trimmed_diary_tool_result_still_taints_the_chat() {
-        let quoted = r#"[
-          {"id":"m1","role":"user","content":"What did I write on my birthday?"},
-          {"id":"m2","role":"assistant","content":"You wrote: 'we sat by the lake at dawn'."}]"#;
-        assert!(diary_tool_in(&json(quoted)));
+    fn a_diary_call_cut_from_the_history_still_counts() {
+        let t = data();
+        let u = udir(&t, ALICE);
+        // Seen once in the transcript, then cut from it by a save.
+        seed(&t, ALICE, "Lake at dawn", DIARY_CALL_HISTORY);
+        assert!(matches!(run(&t, ALICE), Err(Fail::Skipped("diary"))));
+        seed(&t, ALICE, "Lake at dawn", QUOTED_HISTORY);
+        assert!(!diary_tool_in(&json(QUOTED_HISTORY)));
+        assert!(matches!(run(&t, ALICE), Err(Fail::Skipped("diary"))));
+        assert!(!graph_root(&u).exists());
+        // Never seen in the transcript at all: core's mark alone is enough.
+        let t = data();
+        seed(&t, ALICE, "Lake at dawn", QUOTED_HISTORY);
+        crate::tool_runner::mark_diary(&udir(&t, ALICE), "c1").unwrap();
+        assert!(matches!(run(&t, ALICE), Err(Fail::Skipped("diary"))));
+        // Control: with neither, the chat is noted.
+        let t = data();
+        seed(&t, ALICE, "Lake at dawn", QUOTED_HISTORY);
+        assert!(run(&t, ALICE).is_ok());
+    }
+
+    #[test]
+    fn a_diary_call_moved_to_the_archive_still_counts() {
+        let t = data();
+        let archive = udir(&t, ALICE).join("history-c1.archive.jsonl");
+        seed(&t, ALICE, "Lake at dawn", QUOTED_HISTORY);
+        assert!(!used_diary(t.path(), ALICE, "c1"));
+        // The archive appears later: the chat was found clean before, and is looked at again.
+        std::fs::write(&archive, "{\"role\":\"user\",\"content\":\"hi\"}\n").unwrap();
+        assert!(!used_diary(t.path(), ALICE, "c1"));
+        let call = r#"{"role":"assistant","content":"x","toolCalls":[{"name":"diary_search"}]}"#;
+        std::fs::write(
+            &archive,
+            format!("{{\"role\":\"user\",\"content\":\"hi\"}}\n{call}\n"),
+        )
+        .unwrap();
+        assert!(used_diary(t.path(), ALICE, "c1"));
+        // It is remembered when the archive is gone.
+        std::fs::remove_file(&archive).unwrap();
+        assert!(used_diary(t.path(), ALICE, "c1"));
+    }
+
+    #[test]
+    fn what_cannot_be_read_counts_as_diary_but_is_not_remembered() {
+        let t = data();
+        let u = udir(&t, ALICE);
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        std::fs::write(u.join("history-c1.archive.jsonl"), "not an entry\n").unwrap();
+        assert!(used_diary(t.path(), ALICE, "c1"));
+        std::fs::remove_file(u.join("history-c1.archive.jsonl")).unwrap();
+        assert!(!used_diary(t.path(), ALICE, "c1"));
+        std::fs::write(u.join("history-c1.json"), "{broken").unwrap();
+        assert!(used_diary(t.path(), ALICE, "c1"));
+        seed(&t, ALICE, "Tomatoes", HISTORY);
+        assert!(!used_diary(t.path(), ALICE, "c1"));
+        // The folder of marks is not a folder: no mark can be read, so none is ruled out.
+        std::fs::write(u.join("diary-touched"), "").unwrap();
+        assert!(used_diary(t.path(), ALICE, "c1"));
+        std::fs::remove_file(u.join("diary-touched")).unwrap();
+        for (user, chat) in [("../x", "c1"), (ALICE, "***"), (ALICE, "diary")] {
+            assert!(used_diary(t.path(), user, chat), "{user} {chat}");
+        }
+    }
+
+    #[test]
+    fn the_title_of_a_diary_chat_never_reaches_a_note() {
+        for mem in [Memory::default(), V2] {
+            let t = data();
+            let u = udir(&t, ALICE);
+            seed_project(
+                &t,
+                &[
+                    ("c1", "Tomatoes", HISTORY),
+                    ("c2", "Lake walk in the transcript", DIARY_CALL_HISTORY),
+                    ("c3", "Lake walk by its mark", QUOTED_HISTORY),
+                    ("c4", "Beans", HISTORY),
+                ],
+            );
+            crate::tool_runner::mark_diary(&u, "c3").unwrap();
+            write_in_project(&t, "c1", mem).unwrap();
+            let root = graph_root(&u);
+            assert!(holds(&root, "[[Tomatoes]]") && holds(&root, "[[Beans]]"));
+            assert!(!holds(&root, "Lake walk"), "v2={}", mem.v2);
+            // A chat that uses the Diary later drops off the page at the next write.
+            seed_project(
+                &t,
+                &[
+                    ("c1", "Tomatoes", HISTORY),
+                    ("c4", "Beans", DIARY_CALL_HISTORY),
+                ],
+            );
+            write_in_project(&t, "c1", mem).unwrap();
+            assert!(!holds(&root, "[[Beans]]"));
+        }
+    }
+
+    #[test]
+    fn notes_an_older_version_wrote_about_a_diary_chat_are_not_shown() {
+        for mem in [Memory::default(), V2] {
+            let t = data();
+            let u = udir(&t, ALICE);
+            let chats = [
+                ("c1", "Tomatoes", HISTORY),
+                ("c2", "Lake walk", QUOTED_HISTORY),
+                ("c3", "Beans", HISTORY),
+            ];
+            seed_project(&t, &chats);
+            // Before its mark, the chat was written like any other: its own page, the project's list, the journal.
+            for (id, _, _) in chats {
+                write_in_project(&t, id, mem).unwrap();
+            }
+            let limits = prompt_limits();
+            let read = || {
+                read_block_pages_with(&u, "c1", Some("p1"), NOW + 10, &limits, mem)
+                    .unwrap()
+                    .0
+            };
+            let before = read();
+            assert!(
+                before.contains("Lake walk") && before.contains("Beans"),
+                "{before}"
+            );
+            crate::tool_runner::mark_diary(&u, "c2").unwrap();
+            let after = read();
+            assert!(!after.contains("Lake walk"), "{after}");
+            assert!(!after.contains("lake at dawn"), "{after}");
+            assert!(
+                after.contains("Beans") && after.contains("Tomatoes"),
+                "{after}"
+            );
+            // Its own page is not shown either when the user links to it.
+            let root = graph_root(&u);
+            let page = files(&root)
+                .into_iter()
+                .find(|f| f.ends_with("pages/Tomatoes.md"))
+                .unwrap();
+            let text = std::fs::read_to_string(root.join(&page)).unwrap();
+            std::fs::write(
+                root.join(&page),
+                format!("{text}\n- my note, see [[Lake walk]]\n"),
+            )
+            .unwrap();
+            let linked = read();
+            assert!(linked.contains("my note"), "{linked}");
+            assert!(!linked.contains("lake at dawn"), "{linked}");
+            // A chat in no list any more cannot be checked: left out.
+            seed_project(&t, &[("c1", "Tomatoes", HISTORY)]);
+            let left = read();
+            assert!(!left.contains("Beans"), "{left}");
+            // Lists that cannot be read show no chat at all.
+            std::fs::write(u.join("projects.json"), "{broken").unwrap();
+            assert!(shown_chats(&u, "c1").is_empty());
+        }
+    }
+
+    #[test]
+    fn a_turns_own_chat_is_shown_before_it_is_stored_but_not_once_it_used_the_diary() {
+        let t = data();
+        let u = udir(&t, ALICE);
+        seed_project(&t, &[("c1", "Tomatoes", HISTORY)]);
+        // "new" is on the list, but its first turn is not stored yet.
+        std::fs::write(
+            u.join("projects.json"),
+            r#"{"projects":[{"id":"p1","name":"Garden plan","chats":[{"id":"c1"},{"id":"new"}]}]}"#,
+        )
+        .unwrap();
+        let shows = |current: &str, chat: &str| {
+            shown_chats(&u, current).contains(&chat_graph_writer::chat_hash(chat))
+        };
+        assert!(shows("new", "new") && shows("new", "c1"));
+        // Another chat's turn cannot check it, so it does not see it.
+        assert!(!shows("c1", "new"));
+        crate::tool_runner::mark_diary(&u, "new").unwrap();
+        assert!(!shows("new", "new"));
+        assert!(shows("new", "c1"));
     }
 
     #[tokio::test]

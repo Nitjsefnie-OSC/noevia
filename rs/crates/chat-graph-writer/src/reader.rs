@@ -243,6 +243,18 @@ pub const CEILING_ENUM_PAGES: usize = 500;
 /// Says whether a top-level block of a page is left out of a context (see [`GraphReader::read_context_hiding`]).
 pub type HideFn<'a> = dyn Fn(&PageDump, &PageBlock) -> bool + 'a;
 
+/// Says whether a chat, by its hash ([`crate::chat_hash`]), may appear in a context.
+pub type ShowsChatFn<'a> = dyn Fn(&str) -> bool + 'a;
+
+/// What a context leaves out (see [`GraphReader::read_context_shown`]). The default leaves out nothing.
+#[derive(Clone, Copy, Default)]
+pub struct Shown<'a> {
+    pub hide: Option<&'a HideFn<'a>>,
+    /// With this set, a chat it refuses is not in the context at all: neither its own page nor the link to it on a
+    /// project's page or in a journal, whose text is the chat's title.
+    pub chat: Option<&'a ShowsChatFn<'a>>,
+}
+
 /// One block of a page, as the memory view layer reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageBlock {
@@ -336,6 +348,17 @@ impl GraphReader {
         limits: &ReadLimits,
         hide: Option<&HideFn<'_>>,
     ) -> Result<GraphContext, GraphError> {
+        self.read_context_shown(target, today_ms, limits, Shown { hide, chat: None })
+    }
+
+    /// [`GraphReader::read_context_hiding`] that also leaves out the chats `shown` refuses.
+    pub fn read_context_shown(
+        &self,
+        target: &Target,
+        today_ms: i64,
+        limits: &ReadLimits,
+        shown: Shown<'_>,
+    ) -> Result<GraphContext, GraphError> {
         let limits = limits.clamped();
         let mut ctx = GraphContext::default();
         let listing = self.listing(Folder::Pages, limits.max_list_entries, &mut ctx);
@@ -362,7 +385,7 @@ impl GraphReader {
                         Folder::Pages,
                         &stem,
                         remaining.min(limits.max_page_bytes),
-                        hide,
+                        shown,
                     ) {
                         remaining = remaining.saturating_sub(p.bytes);
                         slots -= 1;
@@ -384,7 +407,7 @@ impl GraphReader {
                     Folder::Journals,
                     &today,
                     remaining.min(limits.max_page_bytes),
-                    hide,
+                    shown,
                 ) {
                     remaining = remaining.saturating_sub(p.bytes);
                     slots -= 1;
@@ -418,7 +441,7 @@ impl GraphReader {
                     slots: &mut slots,
                     remaining: &mut remaining,
                     seen: &mut seen,
-                    hide,
+                    shown,
                 },
                 &mut links,
                 &mut ctx,
@@ -442,7 +465,7 @@ impl GraphReader {
                     slots: &mut slots,
                     remaining: &mut remaining,
                     seen: &mut seen,
-                    hide,
+                    shown,
                 },
                 &mut backlinks,
                 &mut ctx,
@@ -715,7 +738,7 @@ impl GraphReader {
                 continue;
             };
             let room = (*budget.remaining).min(limits.max_page_bytes);
-            if let Some(p) = render(&f, relation, folder, &stem, room, budget.hide) {
+            if let Some(p) = render(&f, relation, folder, &stem, room, budget.shown) {
                 *budget.remaining = budget.remaining.saturating_sub(p.bytes);
                 *budget.slots -= 1;
                 out.push(p);
@@ -729,7 +752,7 @@ struct Budget<'a> {
     slots: &'a mut usize,
     remaining: &'a mut usize,
     seen: &'a mut HashSet<(Folder, String)>,
-    hide: Option<&'a HideFn<'a>>,
+    shown: Shown<'a>,
 }
 
 fn is_journal_stem(s: &str) -> bool {
@@ -1042,8 +1065,13 @@ fn render(
     folder: Folder,
     stem: &str,
     room: usize,
-    hide: Option<&HideFn<'_>>,
+    shown: Shown<'_>,
 ) -> Option<ContextPage> {
+    let hide = shown.hide;
+    let refused = |hash: &str| shown.chat.is_some_and(|shows| !shows(hash));
+    if doc::page_prop(&f.doc, Kind::Chat.id_prop()).is_some_and(|h| refused(h.trim())) {
+        return None;
+    }
     if hide.is_some()
         && folder == Folder::Pages
         && (stem == crate::changes::CHANGES_STEM
@@ -1065,6 +1093,12 @@ fn render(
         )
     });
     let hidden = |b: &doc::Block| -> bool {
+        if b.owner()
+            .and_then(|k| k.strip_prefix(crate::CHAT_KEY))
+            .is_some_and(refused)
+        {
+            return true;
+        }
         match (hide, &meta) {
             (Some(h), Some(m)) => h(
                 m,

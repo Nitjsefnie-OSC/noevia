@@ -300,6 +300,9 @@ impl Host for Fake {
     async fn title_auto_named(&self, _l: Option<&str>, _c: &str, _f: &str) -> bool {
         false
     }
+    async fn chat_used_diary(&self, _chat: &str) -> bool {
+        false
+    }
     fn title_save(&self, _l: Option<&str>, _c: &str, _t: &str, _f: &str) {}
     fn record_usage(&self, model: &str, reported: &JValue) {
         self.call(format!("usage {model} {}", js::stringify(reported)));

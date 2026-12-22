@@ -178,6 +178,12 @@ pub struct GateConfig {
     /// Binding owner rule: automated/background callers (non-user, non-Hermes, non-hold) must
     /// never trigger a GPU model load or evict the active GPU model.
     pub automated_no_load: bool,
+    /// Opt-in model name that always means "the chat model loaded right now"
+    /// (`INFERENCE_GATE_ACTIVE_MODEL_ALIAS`, unset = off). A request naming it never loads or
+    /// swaps a model, whatever its lane. A person's chat may wake one that is asleep, and queues
+    /// like a request that names the model. It never stands for a model in
+    /// `admission.not_chat` (`INFERENCE_GATE_NON_CHAT_MODELS`, required with it).
+    pub active_model_alias: Option<String>,
     /// Optional sampler reasoning token budget applied when original requested effort is `"low"`
     /// on scoped models/lanes and caller did not specify a budget (`GATE_LOW_REASONING_BUDGET_TOKENS`).
     pub low_reasoning_budget_tokens: Option<u32>,
@@ -271,6 +277,7 @@ impl GateConfig {
             hermes_agent_token: None,
             require_token: false,
             automated_no_load: false,
+            active_model_alias: None,
             low_reasoning_budget_tokens: None,
             low_reasoning_budget_models: HashSet::new(),
             hermes_preserve_reasoning: true,
@@ -1337,6 +1344,14 @@ impl Gate {
         self.lock().sched.knows(model)
     }
 
+    /// Reads the listing again when it does not list `name`, or when none was read yet.
+    pub(crate) async fn read_listing_for(self: &Arc<Self>, name: &str) {
+        if self.lock().sched.listing_ticket() == 0 {
+            self.refresh_listing().await;
+        }
+        let _ = self.known(name).await;
+    }
+
     fn admin(&self, headers: &HeaderMap) -> bool {
         let Some(token) = self.cfg.admin_token.as_deref() else {
             return false;
@@ -2170,6 +2185,8 @@ fn claimed_meta(meta: &ArrivalMeta, ticket: &inference_admission::Ticket) -> Arr
 
 /// Admits a request that may load or run on `model` (waiting if it must), or refuses it.
 /// `Ok(None)`: it cannot load or use the slot and is forwarded without being counted.
+/// `following`: `model` is the active-model alias, so the guard names the model it was admitted
+/// on; whether the request may wake that model.
 /// `body_kib` is its buffered body: waiting requests may hold at most half of the gate's body
 /// buffer, so they can never starve the requests already admitted.
 #[allow(clippy::too_many_arguments)]
@@ -2184,18 +2201,23 @@ pub(crate) async fn admit_request(
     meta: ArrivalMeta,
     client: &str,
     client_source: ClientSource,
+    following: Option<bool>,
 ) -> Result<Option<InflightGuard>, Refusal> {
-    if !gate.known(model).await {
+    if following.is_none() && !gate.known(model).await {
         return Err(Refusal::ModelNotFound);
     }
     let queued_cap = gate.buffer_permits / 2;
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
     let started = tokio::time::Instant::now();
     let (arrival, rx, queued_bytes, claimed_ticket) = loop {
-        if (gate.cfg.policy.reserve_user_slot || gate.cfg.lane_slot_affinity)
-            && gate.is_model_loaded(model)
-        {
-            let _ = gate.ensure_runtime_props(model).await;
+        if gate.cfg.policy.reserve_user_slot || gate.cfg.lane_slot_affinity {
+            let runs_on = match following {
+                None => Some(model.to_owned()),
+                Some(_) => gate.lock().sched.loaded_chat_model().map(str::to_owned),
+            };
+            if let Some(runs_on) = runs_on.filter(|m| gate.is_model_loaded(m)) {
+                let _ = gate.ensure_runtime_props(&runs_on).await;
+            }
         }
         // Time spent waiting out a maintenance hold counts against the request's wait limit.
         let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2206,7 +2228,11 @@ pub(crate) async fn admit_request(
                 .as_deref()
                 .filter(|t| lease.is_none() && !inner.sched.ticket_in_use(t))
                 .map(str::to_owned);
-            let mut arrival = if autoload {
+            let mut arrival = if let Some(may_wake) = following {
+                inner
+                    .sched
+                    .arrive_following(now, may_wake, left, by_hold, meta.ticket.as_deref())
+            } else if autoload {
                 inner.sched.arrive_meta(
                     now,
                     model,

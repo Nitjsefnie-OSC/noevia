@@ -313,6 +313,29 @@ pub enum Failed {
     Unavailable,
 }
 
+/// The project as a Code task may be told about it: its shared context names the recent chats and quotes the last line of
+/// each, and the task can run on a cloud model, so a chat that used the Diary is left out. `None`: it could not be checked.
+async fn without_diary_chats(app: &Arc<App>, user: &str, record: &JValue) -> Option<JValue> {
+    let project = record.clone();
+    if project.get("sharedContext").get("code") != &JValue::Bool(true) {
+        return Some(project);
+    }
+    let (data_dir, user) = (app.config.data_dir.clone()?, user.to_owned());
+    crate::task_routes::bounded_read(move || leave_out_diary_chats(&data_dir, &user, project)).await
+}
+
+fn leave_out_diary_chats(data_dir: &std::path::Path, user: &str, mut project: JValue) -> JValue {
+    if let JValue::Arr(mut chats) = project.get("chats").clone() {
+        chats.retain(|c| {
+            c.get("id")
+                .as_str()
+                .is_some_and(|id| crate::chat_graph::may_be_named(data_dir, user, id))
+        });
+        server_projects::store::set(&mut project, "chats", JValue::Arr(chats));
+    }
+    project
+}
+
 /// The front's answer. `core` asks core's bridge for its whole answer, which gives the tune
 /// state and (when no Code or Smart role is set) the last loaded model; it is asked only when the
 /// Code role is on this machine.
@@ -327,6 +350,9 @@ where
     Fut: std::future::Future<Output = Option<JValue>>,
 {
     let settings = &app.config.code.facts;
+    let record = &without_diary_chats(app, user, record)
+        .await
+        .ok_or(Failed::Unavailable)?;
     let mut r = read(app, user).await.ok_or(Failed::Unavailable)?;
     let paused = match r.remote() {
         Ok(false) => {
@@ -364,6 +390,47 @@ where
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_code_task_is_told_neither_title_nor_last_line_of_a_diary_chat() {
+        const USER: &str = "11111111-1111-1111-1111-111111111111";
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("users").join(USER);
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |id: &str, text: &str| {
+            std::fs::write(
+                dir.join(format!("history-{id}.json")),
+                format!(r#"{{"history":{text}}}"#),
+            )
+            .unwrap();
+        };
+        save("plain", r#"[{"role":"assistant","content":"ok"}]"#);
+        save(
+            "stored",
+            r#"[{"role":"assistant","content":"x","toolCalls":[{"name":"diary_search"}]}]"#,
+        );
+        save("marked", r#"[{"role":"assistant","content":"quote"}]"#);
+        crate::tool_runner::mark_diary(&dir, "marked").unwrap();
+        let chats: Vec<String> = ["plain", "stored", "marked", "unsaved"]
+            .iter()
+            .map(|id| format!(r#"{{"id":"{id}","title":"Title of {id}","preview":"Last line of {id}","updatedAt":1}}"#))
+            .collect();
+        let project = wtf16::parse(&format!(
+            r#"{{"id":"p1","name":"QA","sharedContext":{{"code":true}},"chats":[{},{{"title":"no id"}}]}}"#,
+            chats.join(",")
+        ))
+        .unwrap();
+        let told = |p: &JValue| {
+            let chats = engine_facts::shared::load_chats(p).unwrap();
+            engine_facts::shared::for_code(p, &chats).unwrap()
+        };
+        // Control: unfiltered, both would be told.
+        assert!(told(&project).contains("Last line of marked"));
+        let text = told(&leave_out_diary_chats(data.path(), USER, project));
+        assert!(text.contains("Title of plain") && text.contains("Last line of plain"));
+        assert!(!text.contains("stored") && !text.contains("marked"));
+        assert!(!text.contains("unsaved") && !text.contains("no id"));
+    }
 
     #[test]
     fn the_marker_is_added_only_for_the_front_s_own_success() {

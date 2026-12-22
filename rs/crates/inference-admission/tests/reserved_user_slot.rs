@@ -17,6 +17,7 @@ const CODE: &str = "route-code";
 fn cfg(owner_hold_ms: u64) -> Config {
     Config {
         exempt: std::collections::BTreeSet::new(),
+        not_chat: Default::default(),
         max_waiters: 64,
         max_leases: 8,
         max_wait_ms: 100_000,

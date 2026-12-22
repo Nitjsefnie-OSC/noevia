@@ -225,9 +225,32 @@ async fn front(s: Setup) -> Front {
     .unwrap();
     std::fs::write(
         udir.join("free-chats.json"),
-        r#"[{"id":"c-free","title":"Weekend garden","updatedAt":7},{"id":"c-self","title":"This garden chat","updatedAt":10}]"#,
+        r#"[{"id":"c-free","title":"Weekend garden","updatedAt":7},{"id":"c-self","title":"This garden chat","updatedAt":10},
+          {"id":"c-night","title":"Night garden","updatedAt":12},{"id":"c-unsaved","title":"Unsaved garden","updatedAt":13}]"#,
     )
     .unwrap();
+    // A title is offered only from a stored chat that never used the Diary: c-night used it, c-unsaved is not stored.
+    let clean = r#"[{"id":"m1","role":"user","content":"Hello."}]"#;
+    let used = r#"[{"id":"m1","role":"user","content":"Hello."},{"id":"m2","role":"assistant","content":"Synthetic.","toolCalls":[{"name":"diary_search","status":"done","result":"synthetic"}]}]"#;
+    for (id, text) in [
+        ("c-roses", clean),
+        ("c-tax", clean),
+        ("c-free", clean),
+        ("c-night", used),
+    ] {
+        let JValue::Arr(history) = js_json::wtf16::parse(text).unwrap() else {
+            panic!("history")
+        };
+        server_projects::transcript::write(
+            &data,
+            &user,
+            id,
+            &history,
+            &server_projects::transcript::Base::Any,
+            None,
+        )
+        .unwrap();
+    }
     Front {
         dir,
         addr,
@@ -270,7 +293,7 @@ async fn switch_on_frames_natively_with_node_up_and_with_node_stopped() {
         // Core's bridge was never asked.
         assert!(f.node.lock().unwrap().is_empty(), "node_up={node_up}");
         // Kind, then project and tag: three decisions, one embedding batch of 1 + 2 chats + 2 projects
-        // + 2 tags (this chat, the internal project and the archived one are not offered).
+        // + 2 tags (this chat, the internal project, the archived one, c-night and c-unsaved are not offered).
         let decisions = f.decisions.lock().unwrap().clone();
         assert_eq!(decisions.len(), 3, "{decisions:?}");
         assert!(decisions[0].contains("What kind of chat does this first message start?"));

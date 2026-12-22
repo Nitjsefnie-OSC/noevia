@@ -44,3 +44,30 @@ test('sanitize accepts only the two booleans', () => {
   assert.throws(() => sc.sanitize({ chat: 'yes' }), /true or false/);
   assert.throws(() => sc.sanitize([]), /object/);
 });
+
+test('a chat that ever used the Diary gives a Code task neither its title nor its last line', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { markDiaryTouched } = require('./diary-scope.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-shared-'));
+  try {
+    const call = { role: 'assistant', content: 'x', toolCalls: [{ name: 'diary_read_today' }] };
+    const quote = { role: 'assistant', content: 'You wrote that you walked by the lake.' };
+    const save = (id, history) => fs.writeFileSync(path.join(dir, `history-${id}.json`), JSON.stringify({ history }));
+    save('plain', [quote]);
+    save('stored', [call]);
+    save('marked', [quote]);
+    markDiaryTouched(dir, 'marked');
+    save('archived', [quote]);
+    fs.writeFileSync(path.join(dir, 'history-archived.archive.jsonl'), `${JSON.stringify(quote)}\n${JSON.stringify(call)}\n`);
+    fs.writeFileSync(path.join(dir, 'history-damaged.json'), '{broken');
+    const all = ['plain', 'unsaved', 'stored', 'marked', 'archived', 'damaged', 'diary'].map((id, i) => ({ id, title: `Title of ${id}`, preview: `Last line of ${id}`, updatedAt: i }));
+    const kept = sc.shareableChats(dir, [...all, null, { title: 'no id' }]);
+    assert.deepEqual(kept.map((c) => c.id), ['plain']);
+    // Found once, it counts for good: the call is cut from the history by a later save.
+    save('stored', [quote]);
+    assert.deepEqual(sc.shareableChats(dir, all).map((c) => c.id), ['plain']);
+    const text = sc.forCode(project({ code: true }), kept);
+    assert.match(text, /Title of plain — Last line of plain/);
+    assert.doesNotMatch(text, /unsaved|stored|marked|archived|damaged/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
