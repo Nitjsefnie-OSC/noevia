@@ -1357,7 +1357,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   flex: none;
   width: 44px;
   height: 44px;
-  margin: -12px -8px -12px auto;
+  /* Reaches up into the free space, not down over the first model; the padding keeps the × on the title's line. */
+  margin: -16px -8px -8px auto;
+  padding-block-start: 8px;
   border-radius: var(--radius-full);
   color: var(--text-muted);
 }
