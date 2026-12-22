@@ -67,6 +67,30 @@ Tests: `tests/test-backup-crypt.sh` (synthetic sets, stub notify and borg, throw
 `AGE_BIN_DIR`; `AGE_TARBALL` adds the installer cases). `tests/web-restore-harness.sh` proves a real restore of an
 encrypted web archive into a scratch container.
 
+## Nightly copy of the Diary
+
+`diary-nightly-copy.sh` copies the owner's Diary notes and the Diary service's own files for that account to the backup drive,
+one packed file per part and night, and keeps seven days. Nobody reads anything: it prints, logs and sends only counts, sizes
+and fixed words. The copies are not encrypted yet; the folder is open to root only.
+
+- Each copy is compared with its source, byte by byte, before it counts. Databases are copied by SQLite itself while the app runs
+  and must pass an integrity check.
+- Old copies are deleted only after a good new one, only by the exact names the script makes.
+- It refuses, keeps the old copies and alerts when: the notes folder is missing, empty, a link or not the only match; more than
+  half of the files or of the text are gone since last time; a database is missing or half as big; the app folder holds a link;
+  the backup drive is not mounted or has no room; the settings are missing or misspelt.
+- After a real clear-out, delete `last-good-notes` or `last-good-app` in the copy folder once, or it keeps refusing.
+- The databases are put together inside the closed copy folder, never in memory. What a killed run leaves there goes with the next one.
+- An app that writes to a database many times a second for five minutes on end can make SQLite give up. That is an alert, not a bad copy.
+
+Install (root): put the script and `diary-nightly-copy.conf` (see the example, mode 0600) in one folder that survives a boot, run it
+once by hand, then add two cron lines: the copy at 3:30 AM, `--check` at noon. Undo: remove the two lines; the copies stay.
+
+Restore into an empty, closed folder: `tar --no-overwrite-dir -xzf notes-DATE.tar.gz -C EMPTY-FOLDER` (without that option the
+folder takes over the rights of the original), then put the files back by hand. Never unpack over the live notes.
+
+Tests: `tests/test-diary-nightly-copy.sh` (made-up data; `MUTANTS=1` also breaks the script on purpose). Needs Linux and `sqlite3`.
+
 ## Restore drill
 
 `restore-drill.sh` is a reproducible restore drill on synthetic data (tests: `tests/test-restore-drill.sh`). It seeds an app-shaped data
