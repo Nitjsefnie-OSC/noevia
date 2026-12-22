@@ -2776,3 +2776,32 @@ mod trailer_tests {
 
     type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod body_order_tests {
+    use super::*;
+
+    #[test]
+    fn another_model_name_leaves_the_rest_as_it_came() {
+        let body = Bytes::from_static(br#"{"tools":[{"b":1,"a":2}],"model":"asked","n":1.0}"#);
+        let Ok(Outgoing::Buffered(sent)) = rewrite_body_model(Outgoing::Buffered(body), "real")
+        else {
+            unreachable!("a body with a model");
+        };
+        assert_eq!(
+            sent,
+            br#"{"tools":[{"b":1,"a":2}],"model":"real","n":1.0}"#.as_slice()
+        );
+    }
+
+    #[test]
+    fn a_removed_slot_key_leaves_the_rest_as_it_came() {
+        let body = Bytes::from_static(br#"{"tools":[{"b":1,"a":2}],"id_slot":0,"prompt":"x"}"#);
+        let sent = crate::prefill_policy::sanitize_buffered_json_slot_keys(body);
+        assert_eq!(
+            sent.unwrap_or_default(),
+            br#"{"tools":[{"b":1,"a":2}],"prompt":"x"}"#.as_slice()
+        );
+    }
+}

@@ -1881,32 +1881,42 @@ async fn internal_control_probes_respect_emit_no_persist_independently() {
     }
 }
 
-/// The engine builds the grammar of a tool call in the order of the schema, so the order must survive.
+/// The engine builds the grammar of a tool call in the order of the schema, so the order must survive: with the
+/// slot added, with an effort, and in the retry after the engine refused that effort.
 #[tokio::test]
 async fn tools_and_answer_schemas_leave_in_the_order_they_came_in() {
-    let engine = MockEngine::start(Some(2), 0, false).await;
-    let (gate, _logs) = start_with(&engine, |cfg| {
-        cfg.lane_slot_affinity = true;
-    })
-    .await;
     let tools = r#"[{"type":"function","function":{"name":"card","parameters":{"type":"object","properties":{"type":{"enum":["chart","choices"]},"id":{"type":"string"},"a":{}},"required":["type","id"]}}}]"#;
     let format = r#"{"type":"json_schema","json_schema":{"schema":{"properties":{"z":{},"b":{}}},"name":"n"}}"#;
-    for effort in ["", r#""reasoning_effort":"low","#] {
+    for (effort, refuse_once, calls) in [
+        ("", false, 1),
+        (r#""reasoning_effort":"low","#, false, 1),
+        (r#""reasoning_effort":"high","#, true, 2),
+    ] {
+        let engine = MockEngine::start(Some(2), 0, refuse_once).await;
+        let (gate, _logs) = start_with(&engine, |cfg| {
+            cfg.lane_slot_affinity = true;
+        })
+        .await;
         let body = format!(
             r#"{{"tools":{tools},{effort}"response_format":{format},"model":"{MODEL}","messages":[{{"role":"user","content":"hi"}}]}}"#
         );
-        let answer = reqwest::Client::new()
+        let request = reqwest::Client::new()
             .post(gate.url("/v1/chat/completions"))
             .header("content-type", "application/json")
             .header("x-noevia-class", "user")
             .header("x-noevia-class-token", USER_SECRET)
             .body(body);
-        assert_eq!(answer.send().await.unwrap().status(), 200);
-        let sent = engine.chat_reqs().pop().unwrap();
-        assert_eq!(sent.body["id_slot"], 0, "the gate did change this body");
-        assert!(sent.raw_body.contains(&format!(r#""tools":{tools}"#)));
-        assert!(sent
-            .raw_body
-            .contains(&format!(r#""response_format":{format}"#)));
+        assert_eq!(request.send().await.unwrap().status(), 200, "{effort}");
+        let sent = engine.chat_reqs();
+        assert_eq!(sent.len(), calls, "{effort}");
+        for request in sent {
+            assert_eq!(request.body["id_slot"], 0, "the gate did change it");
+            for part in [
+                format!(r#""tools":{tools}"#),
+                format!(r#""response_format":{format}"#),
+            ] {
+                assert!(request.raw_body.contains(&part), "{effort}: {part}");
+            }
+        }
     }
 }

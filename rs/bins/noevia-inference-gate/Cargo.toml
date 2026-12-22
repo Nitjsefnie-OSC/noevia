@@ -24,6 +24,7 @@ http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "client", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1", "server", "server-graceful", "service"] }
+serde = "1"
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 subtle = "2"
