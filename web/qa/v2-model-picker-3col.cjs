@@ -438,10 +438,10 @@ async function runUnsignedSignIn5Sizes(browser, base) {
       // A visible way out, big enough for a thumb and never over another control; and an Add that is read in full.
       const m = await p.evaluate(() => {
         const sheet = document.querySelector('[data-model-picker="mobile"]'); const x = sheet.querySelector('[data-picker-close]').getBoundingClientRect(); const add = sheet.querySelector('[data-rail-add]'); const word = add.querySelector('span');
-        const at = document.elementFromPoint(x.left + x.width / 2, x.top + x.height / 2); const first = sheet.querySelector('[role="menuitemradio"], [data-subscription-signin]').getBoundingClientRect();
-        return { w: Math.round(x.width), h: Math.round(x.height), hit: !!at?.closest('[data-picker-close]'), overRow: Math.round(x.bottom - first.top), add: word.textContent, addCut: word.scrollWidth > word.clientWidth, addH: Math.round(add.getBoundingClientRect().height), addIn: add.getBoundingClientRect().bottom <= innerHeight };
+        const mid = x.left + x.width / 2; const hit = [x.top + 2, x.top + x.height / 2, x.bottom - 2].every((y) => !!document.elementFromPoint(mid, y)?.closest('[data-picker-close]')); const first = sheet.querySelector('[role="menuitemradio"], [data-subscription-signin]').getBoundingClientRect();
+        return { w: Math.round(x.width), h: Math.round(x.height), hit, overRow: Math.round(x.bottom - first.top), add: word.textContent, addCut: word.scrollWidth > word.clientWidth, addH: Math.round(add.getBoundingClientRect().height), addIn: add.getBoundingClientRect().bottom <= innerHeight };
       });
-      check(m.w >= 44 && m.h >= 44 && m.hit && m.overRow <= 4, `signin-${tag}: Close is there, 44 px, clear of the list (${JSON.stringify(m)})`);
+      check(m.w >= 44 && m.h >= 44 && m.hit && m.overRow <= 0, `signin-${tag}: Close is there, 44 px, clear of the list (${JSON.stringify(m)})`);
       check(m.add === 'Add' && !m.addCut && m.addH >= 44 && m.addIn, `signin-${tag}: "Add" is readable and in view`);
       await p.getByRole('button', { name: 'Close', exact: true }).tap();
       await p.locator('[data-model-picker="mobile"]').waitFor({ state: 'detached', timeout: 5000 });
