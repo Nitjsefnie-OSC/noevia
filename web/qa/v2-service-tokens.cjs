@@ -149,7 +149,7 @@ async function walkAdmin(browser, size, scheme) {
   await once.scrollIntoViewIfNeeded();
   const secretVal = await once.locator('textarea').inputValue();
   check(secretVal.startsWith('nvs_qa_'), `${at}: show-once displays minted synthetic token`);
-  check((await once.innerText()).toLowerCase().includes("you won't see this again"), `${at}: show-once warning visible`);
+  check((await once.innerText()).toLowerCase().includes("you won't see it again"), `${at}: show-once warning visible`);
   check((await once.locator('[data-owner-priority-badge]').count()) === 1, `${at}: show-once shows Owner priority badge`);
   check((await overflow(page)) <= 1, `${at}: show-once has no horizontal overflow`);
   await shot(page, `svctok-${size}-${scheme}-show-once`);

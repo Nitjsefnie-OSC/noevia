@@ -241,7 +241,7 @@ test('create enforces owner-scope rule client-side, shows explanation, sends CSR
 
     const once = d.q('[data-service-token-once]');
     assert.ok(once, 'show-once region is rendered');
-    assert.ok(once.textContent.toLowerCase().includes("you won't see this again"), 'show-once warning text');
+    assert.ok(once.textContent.toLowerCase().includes("you won't see it again"), 'show-once warning text');
     assert.ok(once.textContent.includes('Expires'), 'show-once expiry shown');
     assert.equal(once.querySelector('textarea').value, SECRET, 'minted token value shown in copy box');
     assert.ok(once.querySelector('[data-owner-priority-badge]'), 'owner priority badge shown on minted owner token');
