@@ -2296,8 +2296,11 @@ async fn an_aside_answer_uses_the_loaded_model_and_steps_aside_for_a_chat() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     // A second one is refused and leaves the first alone.
+    let before = svc.last_interactive.load(Ordering::SeqCst);
     let second = svc.complete_aside("s", "u", &schema, 50, wait).await;
     assert_eq!(second, Err(Aside::Busy));
+    let after = svc.last_interactive.load(Ordering::SeqCst);
+    assert_eq!(before, after, "it never counts as a request of its own");
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!asking.is_finished(), "the first goes on");
     let _chat = svc.interactive_guard();
