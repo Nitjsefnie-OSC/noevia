@@ -9,7 +9,9 @@
 // - Header tabs never overlap centered mode switch on desktop/tablet (en-GB, de-DE, fr-FR, es-ES, nl-NL).
 // - Phone More sheet tile >= 44x44px tap target and contains Novie's Place.
 // - Direct /app/novies-place/ response carries sandbox CSP header.
-// - Captures ok, stale, missing, invalid, and Settings > Service tokens across light and dark themes.
+// - A one-part page has no "Show more"; a long one shows it, lands on the new part, keeps its place, ends, and a new page starts over.
+// - Covered text is not in the page or in any request until the owner taps, and is covered again on a new page.
+// - Captures ok, long, covered, stale, missing, invalid, and Settings > Service tokens across light and dark themes.
 'use strict';
 
 const fs = require('node:fs');
@@ -91,6 +93,76 @@ async function signIn(page) {
     await later.click();
     await page.waitForTimeout(800);
   }
+}
+
+const ONE_PART = { parts: 1, covered: 0, hiddenBytes: 0, stylesDropped: 0 };
+
+/** The frame's text and scroll position. The frame is sandboxed, but the browser driver can still look inside. */
+async function frameView(page) {
+  const handle = await page.waitForSelector('[data-workspace-frame="novies-place"]');
+  const frame = await handle.contentFrame();
+  await frame.waitForLoadState('load');
+  return { url: frame.url(), sandbox: await handle.getAttribute('sandbox'), text: await frame.evaluate(() => document.body.innerText), frame };
+}
+
+async function checkLongPage(page, base, vp, scheme, check) {
+  const at = `${vp.name}/${scheme} long page`;
+  const open = async (payload) => {
+    await setState(base, payload);
+    await page.goto(`${base}/#/chat`);
+    await page.waitForTimeout(120);
+    await page.goto(`${base}/#/workspace/novies-place`);
+    await page.waitForSelector('[data-novies-place-more]', { timeout: 15000 });
+  };
+  const shoot = (name) => page.screenshot({ path: path.join(OUT, `${vp.name}-${scheme}-${name}.png`), fullPage: false });
+  const showRequests = [];
+  const watch = (r) => { if (r.url().includes('show=')) showRequests.push(r.url()); };
+  page.on('request', watch);
+  await open({ state: 'ok', snapshot: 'qa00000000000002', parts: 3, covered: 1, hiddenBytes: 2500, stylesDropped: 1 });
+  await page.waitForTimeout(250);
+  let v = await frameView(page);
+  check(v.text.includes('Part 1, line 40') && !v.text.includes('Part 2'), `${at}: opens with the first part only`);
+  check(v.text.includes('covered') && !v.text.includes('synthetic-key-0001') && showRequests.length === 0, `${at}: covered text is not sent before the tap`);
+  const more = page.locator('[data-novies-place-more]');
+  const box = await more.boundingBox();
+  const inView = !!box && box.y >= 0 && box.y + box.height <= vp.viewport.height && box.x >= 0 && box.x + box.width <= vp.viewport.width;
+  check(inView && (!vp.isMobile || (box.height >= 44 && box.width >= 44)), `${at}: "Show more" is on screen and big enough`, box);
+  const bar = await page.evaluate(() => {
+    const h = (q) => document.querySelector(q)?.getBoundingClientRect().height ?? 0;
+    return { frame: h('[data-workspace-frame]'), over: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+  });
+  check(bar.over <= 1 && bar.frame >= vp.viewport.height * 0.25, `${at}: no overflow, and the page keeps its room`, bar);
+  await shoot('long');
+  const history = await page.evaluate(() => window.history.length);
+  await more.click();
+  await page.waitForTimeout(350);
+  v = await frameView(page);
+  const top = await v.frame.evaluate(() => document.getElementById('part-2')?.getBoundingClientRect().top ?? null);
+  check(v.url.endsWith('?parts=2#part-2') && v.sandbox === '' && v.text.includes('Part 1, line 1') && v.text.includes('Part 2, line 40'), `${at}: one press adds the next part`, { url: v.url });
+  check(top !== null && Math.abs(top) <= 40, `${at}: lands on the new part`, { top });
+  check((await page.evaluate(() => window.history.length)) === history, `${at}: the Back button gets no extra step`);
+  await page.locator('[data-novies-place-covered]').click();
+  await page.waitForTimeout(350);
+  v = await frameView(page);
+  check(v.text.includes('synthetic-key-0001') && v.text.includes('Part 2') && !v.text.includes('Part 3'), `${at}: the tap shows the covered text and keeps the parts`);
+  await shoot('long-shown');
+  await more.click();
+  await page.waitForTimeout(350);
+  check((await more.count()) === 0 && (await page.locator('[data-novies-place-parts]').innerText()).includes('All 3 parts'), `${at}: the button goes away at the end`);
+  await setState(base, { snapshot: 'qa00000000000003' });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForSelector('[data-novies-place-more]', { timeout: 15000 });
+  await page.waitForTimeout(350);
+  v = await frameView(page);
+  check(!v.text.includes('Part 2') && !v.text.includes('synthetic-key-0001'), `${at}: a new page starts at part 1 and covered`);
+  page.off('request', watch);
+  await open({ snapshot: 'qa00000000000004', caption: `${'Low mist cleared before noon and left a pale shell near the bend. '.repeat(8)}` });
+  const cap = page.locator('[data-novies-place-caption-toggle]');
+  await cap.click();
+  await page.waitForTimeout(200);
+  check((await cap.getAttribute('aria-expanded')) === 'true', `${at}: a long caption opens`);
+  await shoot('caption-open');
+  await setState(base, { ...ONE_PART, snapshot: 'qa00000000000001', caption: 'Morning walk - clear tide, smooth stones by the jetty' });
 }
 
 async function checkHeaderNoCollision(page) {
@@ -214,7 +286,7 @@ async function checkHeaderNoCollision(page) {
           const tabIds = await page.locator('[data-workspace]').evaluateAll((els) => els.map((e) => e.getAttribute('data-workspace')));
           check(tabIds.includes('novies-place') && !tabIds.includes('n8n'), `${vp.name}/${scheme} shows novies-place and not n8n`, { tabIds });
           const newTabLink = page.locator('[data-workspace-new-tab]');
-          check((await newTabLink.count()) === 1 && (await newTabLink.getAttribute('href')) === '/app/novies-place/', `${vp.name}/${scheme} Open in a new tab points to /app/novies-place/`);
+          check((await newTabLink.count()) === 1 && (await newTabLink.getAttribute('href')) === '#/workspace/novies-place', `${vp.name}/${scheme} Open in a new tab opens the Noevia page`);
         }
 
         const iframeAttrs = await page.locator('[data-workspace-frame="novies-place"]').evaluate((el) => ({
@@ -224,6 +296,9 @@ async function checkHeaderNoCollision(page) {
         check(iframeAttrs.sandbox === '' && iframeAttrs.referrerPolicy === 'no-referrer', `${vp.name}/${scheme} iframe strictly sandboxed`, iframeAttrs);
 
         await page.screenshot({ path: path.join(OUT, `${vp.name}-${scheme}-ok.png`), fullPage: false });
+
+        check((await page.locator('[data-novies-place-parts], [data-novies-place-notes]').count()) === 0, `${vp.name}/${scheme} one-part page has no footer and no notes`);
+        await checkLongPage(page, base, vp, scheme, check);
 
         // Extra states on representative viewports.
         if (vp.name === '1280x720' || vp.name === '390x844' || (vp.name === '820x1180' && scheme === 'light')) {

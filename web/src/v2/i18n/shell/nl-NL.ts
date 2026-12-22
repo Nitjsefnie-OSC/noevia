@@ -242,4 +242,12 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.ageDaysAgo": "{count} d geleden",
   "shell.workspaces.noviesPlace.ageDays.one": "1 dag",
   "shell.workspaces.noviesPlace.ageDays.other": "{count} dagen",
+  "shell.workspaces.noviesPlace.partOf": "Deel {shown} van {total}",
+  "shell.workspaces.noviesPlace.showMore": "Meer weergeven",
+  "shell.workspaces.noviesPlace.allParts": "Alle {count} delen worden weergegeven",
+  "shell.workspaces.noviesPlace.notShown": "Niet weergegeven: {size} aan scripts of frames",
+  "shell.workspaces.noviesPlace.stylesDropped": "Niet toegepaste stijlen: {count}",
+  "shell.workspaces.noviesPlace.covered": "Afgedekt, mogelijk wachtwoorden of sleutels: {count}",
+  "shell.workspaces.noviesPlace.showCovered": "Afgedekte tekst weergeven",
+  "shell.workspaces.noviesPlace.coverAgain": "Weer afdekken",
 };

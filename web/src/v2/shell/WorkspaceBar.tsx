@@ -1,9 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, ShieldAlert, Waves } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
-import { EMBEDDED, WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { EMBEDDED, WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
 import { useT } from '../i18n';
 import '../i18n/shell';
 
@@ -125,7 +126,8 @@ export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, rig
           {!!tabs.length && current.id !== 'noevia' && (
             <a
               data-workspace-new-tab
-              href={current.path}
+              // A sandboxed page opens inside Noevia in the new tab too: on its own it has no caption, no "Show more" and no way to ask for either.
+              href={current.sandboxed ? workspaceHash(current.id) : current.path}
               target="_blank"
               rel="noopener"
               title={t('shell.workspaces.newTab')}
@@ -156,7 +158,18 @@ interface SnapshotMeta {
   objectCount: number | null;
   cap: number | null;
   ageSeconds: number | null;
+  /** Names this snapshot; a new one has a new name. */
+  snapshot: string | null;
+  parts: number;
+  hiddenBytes: number;
+  stylesDropped: number;
+  covered: number;
 }
+
+const NO_SNAPSHOT: SnapshotMeta = { state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null, snapshot: null, parts: 1, hiddenBytes: 0, stylesDropped: 0, covered: 0 };
+
+/** What the owner asked to see of one snapshot. It does not carry over to the next one, which starts at part 1 with its keys covered. */
+interface SnapshotView { of: string; parts: number; showCovered: boolean }
 
 function formatAgeShort(ageSeconds: number, t: ReturnType<typeof useT>): string {
   const secs = Math.max(0, Math.floor(ageSeconds));
@@ -173,11 +186,24 @@ function formatAgeWords(ageSeconds: number, t: ReturnType<typeof useT>): string 
     : t('shell.workspaces.noviesPlace.ageDays.other', { count: days });
 }
 
+function formatSize(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   const t = useT();
   const [meta, setMeta] = useState<SnapshotMeta | null>(null);
   const [loading, setLoading] = useState(true);
-  const metaPath = `${workspace.path}meta`;
+  const [view, setView] = useState<SnapshotView>({ of: '', parts: 1, showCovered: false });
+  const [captionOpen, setCaptionOpen] = useState(false);
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const snapshotKey = meta?.snapshot ?? meta?.generatedAt ?? '';
+  const mine = view.of === snapshotKey;
+  const total = meta?.parts ?? 1;
+  const shown = mine ? Math.min(view.parts, total) : 1;
+  // The tap names the snapshot it was made on, so the server covers the next one again even before this page has heard of it.
+  const showQuery = mine && view.showCovered && meta?.snapshot ? `show=${meta.snapshot}` : '';
+  const metaPath = `${workspace.path}meta${showQuery ? `?${showQuery}` : ''}`;
 
   useEffect(() => {
     let alive = true;
@@ -188,7 +214,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
         return;
       }
       const ctl = new AbortController();
-      const timeout = window.setTimeout(() => ctl.abort(), 4000);
+      const timeout = window.setTimeout(() => ctl.abort(), 15_000);
       try {
         const res = await fetch(metaPath, {
           credentials: 'same-origin',
@@ -198,7 +224,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
         });
         if (!alive) return;
         if (!res.ok) {
-          setMeta({ state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null });
+          setMeta(NO_SNAPSHOT);
           return;
         }
         const data = (await res.json()) as Partial<SnapshotMeta>;
@@ -210,10 +236,15 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
           objectCount: typeof data.objectCount === 'number' ? data.objectCount : null,
           cap: typeof data.cap === 'number' ? data.cap : null,
           ageSeconds: typeof data.ageSeconds === 'number' ? data.ageSeconds : null,
+          snapshot: typeof data.snapshot === 'string' ? data.snapshot : null,
+          parts: typeof data.parts === 'number' && data.parts > 1 ? data.parts : 1,
+          hiddenBytes: typeof data.hiddenBytes === 'number' ? data.hiddenBytes : 0,
+          stylesDropped: typeof data.stylesDropped === 'number' ? data.stylesDropped : 0,
+          covered: typeof data.covered === 'number' ? data.covered : 0,
         });
       } catch {
         if (!alive) return;
-        setMeta({ state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null });
+        setMeta(NO_SNAPSHOT);
       } finally {
         window.clearTimeout(timeout);
         if (alive) {
@@ -273,6 +304,19 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
     ? t('shell.workspaces.noviesPlace.stale', { age: formatAgeWords(meta.ageSeconds, t) })
     : null;
 
+  const query = [shown > 1 ? `parts=${shown}` : '', showQuery].filter(Boolean).join('&');
+  const src = `${workspace.path}${query ? `?${query}` : ''}${shown > 1 ? `#part-${shown}` : ''}`;
+  const longCaption = captionText.length > 80;
+  const showMore = () => {
+    setView({ of: snapshotKey, parts: shown + 1, showCovered: !!showQuery });
+    if (shown + 1 >= total) statusRef.current?.focus(); // the button is about to go away
+  };
+  const notes = [
+    meta && meta.hiddenBytes > 0 && t('shell.workspaces.noviesPlace.notShown', { size: formatSize(meta.hiddenBytes) }),
+    meta && meta.stylesDropped > 0 && t('shell.workspaces.noviesPlace.stylesDropped', { count: meta.stylesDropped }),
+    meta && meta.covered > 0 && t('shell.workspaces.noviesPlace.covered', { count: meta.covered }),
+  ].filter((n): n is string => !!n);
+
   return (
     <div
       data-workspace-sandbox={workspace.id}
@@ -294,22 +338,68 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
             </Badge>
           )}
         </div>
-        <span
-          className="order-3 basis-full line-clamp-2 text-fg/90 sm:order-2 sm:min-w-0 sm:flex-1 sm:basis-auto sm:truncate"
-          title={captionText}
-        >
-          {captionText}
-        </span>
+        {longCaption ? (
+          <button
+            type="button"
+            data-novies-place-caption-toggle=""
+            aria-expanded={captionOpen}
+            onClick={() => setCaptionOpen((open) => !open)}
+            className={cn(
+              'order-3 basis-full rounded text-left text-fg/90 outline-none focus-visible:ring-2 focus-visible:ring-ring sm:order-2 sm:min-w-0 sm:flex-1 sm:basis-auto',
+              captionOpen ? 'max-h-40 overflow-y-auto break-words' : 'line-clamp-2 sm:line-clamp-1',
+            )}
+          >
+            {captionText}
+          </button>
+        ) : (
+          <span
+            className="order-3 basis-full line-clamp-2 text-fg/90 sm:order-2 sm:min-w-0 sm:flex-1 sm:basis-auto sm:truncate"
+            title={captionText}
+          >
+            {captionText}
+          </span>
+        )}
       </header>
+      {notes.length > 0 && (
+        <div data-novies-place-notes="" role="note" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-border bg-surface px-4 py-1.5 text-xs text-fg-muted">
+          {notes.map((n) => <span key={n}>{n}</span>)}
+          {meta && meta.covered > 0 && meta.snapshot && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="ml-auto"
+              data-novies-place-covered=""
+              onClick={() => setView({ of: snapshotKey, parts: shown, showCovered: !showQuery })}
+            >
+              {t(showQuery ? 'shell.workspaces.noviesPlace.coverAgain' : 'shell.workspaces.noviesPlace.showCovered')}
+            </Button>
+          )}
+        </div>
+      )}
       <iframe
-        key={`${workspace.id}:${meta?.generatedAt ?? ''}`}
+        // A new element for each step, not a new address in the old one: that would add an entry to the Back button's history every time.
+        key={`${workspace.id}:${snapshotKey}:${shown}:${showQuery}`}
         data-workspace-frame={workspace.id}
         title={t('shell.workspaces.frameTitle', { name: workspace.name })}
-        src={workspace.path}
+        src={src}
         sandbox=""
         referrerPolicy="no-referrer"
         className="min-h-0 w-full flex-1 border-0 bg-bg"
       />
+      {total > 1 && (
+        <footer data-novies-place-parts="" className="flex shrink-0 items-center justify-center gap-3 border-t border-border bg-surface px-4 py-1.5 text-xs text-fg-muted">
+          <span ref={statusRef} role="status" tabIndex={-1} className="tabular-nums outline-none">
+            {shown < total
+              ? t('shell.workspaces.noviesPlace.partOf', { shown, total })
+              : t('shell.workspaces.noviesPlace.allParts', { count: total })}
+          </span>
+          {shown < total && (
+            <Button variant="secondary" size="sm" data-novies-place-more="" onClick={showMore}>
+              {t('shell.workspaces.noviesPlace.showMore')}
+            </Button>
+          )}
+        </footer>
+      )}
     </div>
   );
 }

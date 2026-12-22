@@ -1143,7 +1143,14 @@ const noviesPlace = {
   objectCount: 5,
   cap: 60,
   ageSeconds: process.env.QA_NOVIES_PLACE_STATE === 'stale' ? 9 * 86400 : 2 * 3600,
+  snapshot: 'qa00000000000001',
+  parts: 1,
+  hiddenBytes: 0,
+  stylesDropped: 0,
+  covered: 0,
 };
+// A long page the way the server sends it: parts 1 to N, each part after the first behind its own marker.
+const noviesPart = (n) => `${n > 1 ? `<span id="part-${n}"></span>` : `<h1>A long walk</h1>${noviesPlace.covered ? '<p>The gate key is <span class="np-covered" data-covered="">NP_COVERED</span>.</p>' : ''}`}${Array.from({ length: 40 }, (_, i) => `<p>Part ${n}, line ${i + 1}. The tide went out before breakfast and left a line of small shells along the wall.</p>`).join('')}`;
 const SYNTHETIC_SHORE_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -1229,7 +1236,12 @@ http.createServer(async (req, res) => {
           'x-frame-options': 'SAMEORIGIN',
           'x-noevia-snapshot-state': noviesPlace.state,
         });
-        return res.end(noviesPlace.state === 'hostile' ? HOSTILE_TEST_HTML : SYNTHETIC_SHORE_HTML);
+        if (noviesPlace.state === 'hostile') return res.end(HOSTILE_TEST_HTML);
+        if (noviesPlace.parts === 1 && !noviesPlace.covered) return res.end(SYNTHETIC_SHORE_HTML);
+        const upTo = Math.min(Math.max(Number(url.searchParams.get('parts')) || 1, 1), noviesPlace.parts);
+        const shown = url.searchParams.get('show') === noviesPlace.snapshot;
+        const parts = Array.from({ length: upTo }, (_, i) => noviesPart(i + 1)).join('').replace('NP_COVERED', shown ? 'synthetic-key-0001' : '•••• covered');
+        return res.end(SYNTHETIC_SHORE_HTML.replace(/<main[\s\S]*<\/main>/, () => `<main>${parts}</main>`));
       }
     }
     if (workspaces.has(id)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(`<!doctype html><title>Synthetic ${id}</title><body style="font:16px system-ui;padding:24px;background:#fff;color:#111"><h1 data-synthetic-app="${id}">Synthetic ${id} workspace</h1><p>Sample page served by the QA stub for the switcher check.</p></body>`); }
@@ -1252,7 +1264,8 @@ http.createServer(async (req, res) => {
   if (p === '/api/qa-novies-place' && req.method === 'POST') {
     if (typeof b.state === 'string') noviesPlace.state = b.state;
     if (typeof b.caption === 'string') noviesPlace.caption = b.caption;
-    if (typeof b.ageSeconds === 'number') noviesPlace.ageSeconds = b.ageSeconds;
+    if (typeof b.snapshot === 'string') noviesPlace.snapshot = b.snapshot;
+    for (const k of ['ageSeconds', 'parts', 'hiddenBytes', 'stylesDropped', 'covered']) if (typeof b[k] === 'number') noviesPlace[k] = b[k];
     return json(noviesPlace);
   }
   if (p === '/api/qa-workflows' && req.method === 'POST') {

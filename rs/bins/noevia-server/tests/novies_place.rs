@@ -11,7 +11,7 @@
 
 use noevia_server::config::Config;
 use noevia_server::novies_place_routes::{
-    CSP_META, CSP_SNAPSHOT, HSTS, MAX_SNAPSHOT_BYTES, PERMISSIONS_POLICY,
+    CSP_META, CSP_SNAPSHOT, HSTS, MAX_FILE_BYTES, PERMISSIONS_POLICY,
 };
 use serde_json::{json, Value};
 use server_store::rusqlite::Connection;
@@ -183,6 +183,11 @@ fn seed(dir: &Path, taint_owner: bool) {
     }
 }
 
+/// What `deploy/novies-place/receive.sh` leaves behind.
+fn push(dir: &Path, envelope: Value) {
+    std::fs::write(dir.join("snapshot.json"), envelope.to_string()).unwrap();
+}
+
 async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -307,18 +312,16 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     seed(data.path(), true);
 
     let safe_snapshot = r#"<!doctype html><html lang="en"><head><title>Novie's Place</title><style>body{margin:0;background:#f7f5f0;color:#222} @import "https://evil.test/x.css";</style></head><body><main class="shore"><p>Quiet morning.</p><script>alert(1)</script><img src="https://evil.test/p.png"></main></body></html>"#;
-    std::fs::write(snap.path().join("snapshot.html"), safe_snapshot).unwrap();
-    std::fs::write(
-        snap.path().join("meta.json"),
+    push(
+        snap.path(),
         json!({
+            "snapshot_html": safe_snapshot,
             "generated_at": "2026-12-21T12:00:00Z",
             "caption": "Morning walk - clear tide",
             "object_count": 5,
             "cap": 60
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
     let (addr, _tx) = boot(data.path(), Some(snap.path())).await;
 
@@ -406,6 +409,11 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     assert_eq!(ok.status, 200);
     assert_eq!(ok.hdr("content-type"), Some("text/html; charset=utf-8"));
     assert_eq!(ok.hdr("content-security-policy"), Some(CSP_SNAPSHOT));
+    // Spelled out: comparing with the constant alone would not notice a weaker constant.
+    assert_eq!(
+        ok.hdr("content-security-policy"),
+        Some("sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+    );
     assert_eq!(ok.hdr("x-frame-options"), Some("SAMEORIGIN"));
     assert_eq!(ok.hdr("x-content-type-options"), Some("nosniff"));
     assert_eq!(ok.hdr("referrer-policy"), Some("no-referrer"));
@@ -464,6 +472,11 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     assert_eq!(mj["caption"], json!("Morning walk - clear tide"));
     assert_eq!(mj["objectCount"], json!(5));
     assert_eq!(mj["cap"], json!(60));
+    assert_eq!(mj["parts"], json!(1));
+    assert_eq!(mj["covered"], json!(0));
+    assert_eq!(mj["hiddenBytes"], json!("alert(1)".len()));
+    assert_eq!(mj["stylesDropped"], json!(1));
+    assert_eq!(mj["snapshot"].as_str().map(str::len), Some(16));
 
     // 5. Trailing-slash redirect & unknown subpath
     let redir = send(
@@ -532,10 +545,10 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
         );
     }
 
-    // 8. Oversize snapshot transitions to calm invalid state (no leak)
+    // 8. A file over the disk limit transitions to calm invalid state (no leak)
     std::fs::write(
-        snap.path().join("snapshot.html"),
-        vec![b'a'; MAX_SNAPSHOT_BYTES + 1],
+        snap.path().join("snapshot.json"),
+        vec![b'a'; MAX_FILE_BYTES + 1],
     )
     .unwrap();
     let inv = send(
@@ -558,7 +571,7 @@ async fn auth_matrix_methods_traversal_headers_and_diary_taint() {
     assert_eq!(inv_meta.json()["state"], json!("invalid"));
 
     // 9. Missing snapshot -> calm missing state
-    std::fs::remove_file(snap.path().join("snapshot.html")).unwrap();
+    std::fs::remove_file(snap.path().join("snapshot.json")).unwrap();
     let miss = send(
         addr,
         "GET",
@@ -591,11 +604,7 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     let data = tempfile::tempdir().unwrap();
     let snap = tempfile::tempdir().unwrap();
     seed(data.path(), false);
-    std::fs::write(
-        snap.path().join("snapshot.html"),
-        "<!doctype html><html><body><p>Hello</p></body></html>",
-    )
-    .unwrap();
+    push(snap.path(), json!({"snapshot_html": "<p>Hello</p>"}));
 
     let (addr, _tx) = boot(data.path(), Some(snap.path())).await;
 
@@ -634,4 +643,82 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     .await;
     assert_ne!(sib.hdr("x-noevia-workspace"), Some("novies-place"));
     assert_ne!(sib.status, 200);
+}
+
+/// "Never refuse, show in parts", over HTTP, while the owner is Diary-tainted.
+#[tokio::test]
+async fn parts_and_covered_text_over_http() {
+    let data = tempfile::tempdir().unwrap();
+    let snap = tempfile::tempdir().unwrap();
+    seed(data.path(), true);
+    let key = format!("nvs_{}", "0123456789abcdef".repeat(4));
+    let words: String = (0..20_000).map(|i| format!("<p>tide{i} </p>")).collect();
+    push(
+        snap.path(),
+        json!({"snapshot_html": format!("<h4>My key {key}</h4>{words}"), "caption": format!("key {key}")}),
+    );
+    let (addr, _tx) = boot(data.path(), Some(snap.path())).await;
+    let get = |target: String| async move {
+        send(addr, "GET", &target, &[("Cookie", COOKIE_OWNER)]).await
+    };
+
+    let meta = get("/app/novies-place/meta".into()).await.json();
+    let parts = meta["parts"].as_u64().unwrap();
+    assert!(parts > 5, "{meta}");
+    assert_eq!(meta["covered"], json!(2));
+    assert_eq!(meta["state"], json!("ok"));
+    assert!(!meta.to_string().contains(&key));
+
+    let first = get("/app/novies-place/".into()).await;
+    assert!(first.body.contains("tide0 ") && !first.body.contains("tide19999 "));
+    // Every value answers with a page under the same rules.
+    for (query, same_as_first) in [
+        ("parts=0", true),
+        ("parts=-1", true),
+        ("parts=abc", true),
+        ("parts=1", true),
+        ("parts=2", false),
+        ("parts=999999", false),
+    ] {
+        let r = get(format!("/app/novies-place/?{query}")).await;
+        assert_eq!(r.status, 200, "{query}");
+        assert_eq!(r.hdr("content-security-policy"), Some(CSP_SNAPSHOT));
+        assert_eq!(r.hdr("x-noevia-snapshot-state"), Some("ok"));
+        assert_eq!(r.hdr("cache-control"), Some("no-store, private"));
+        assert_eq!(r.body == first.body, same_as_first, "{query}");
+        assert!(!r.body.contains(&key), "{query}: covered text was sent");
+    }
+    let second = get("/app/novies-place/?parts=2".into()).await;
+    assert!(second.body.contains("<span id=\"part-2\"></span>"));
+    let all = get("/app/novies-place/?parts=999999".into()).await;
+    assert!((0..20_000).all(|i| all.body.contains(&format!("tide{i} "))));
+
+    // Covered text comes only on request, and only for the owner's own session.
+    let id = meta["snapshot"].as_str().unwrap();
+    let shown = &format!("/app/novies-place/?parts=1&show={id}");
+    let shown_meta = &format!("/app/novies-place/meta?show={id}");
+    assert!(get(shown.clone()).await.body.contains(&key));
+    for other in ["covered", "", "1", "0000000000000000"] {
+        let r = get(format!("/app/novies-place/?show={other}")).await;
+        assert!(!r.body.contains(&key), "{other}");
+    }
+    let meta = get(shown_meta.clone()).await;
+    assert_eq!(meta.json()["caption"], json!(format!("key {key}")));
+    let cross = [("Cookie", COOKIE_OWNER), ("Sec-Fetch-Site", "cross-site")];
+    let bearer = format!("Bearer {SERVICE_TOKEN}");
+    let refused: [(&[(&str, &str)], u16); 4] = [
+        (&[], 401),
+        (&[("Cookie", COOKIE_MEMBER)], 403),
+        (&cross, 403),
+        (&[("Authorization", &bearer)], 403),
+    ];
+    for target in [shown, shown_meta, "/app/novies-place/?parts=2"] {
+        for (headers, status) in refused {
+            let r = send(addr, "GET", target, headers).await;
+            assert_eq!(r.status, status, "{target}");
+            assert!(!r.body.contains(&key) && !r.body.contains("tide"), "{target}");
+        }
+    }
+    let head = send(addr, "HEAD", shown, &[("Cookie", COOKIE_OWNER)]).await;
+    assert_eq!((head.status, head.body.as_str()), (200, ""));
 }
