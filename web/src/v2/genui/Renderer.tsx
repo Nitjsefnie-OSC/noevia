@@ -24,6 +24,8 @@ type Submit = (nodeId: string, event: UiAnswerEvent, value: Record<string, unkno
 interface Ctl { locked: boolean; busy: boolean; /** Answered or no longer answerable: nothing left to send. */ closed: boolean; answer?: UiAnswer; submit: Submit }
 
 const card = 'rounded-lg bg-surface p-4';
+/** The rule between rows and parts: --border is made for the page and all but vanishes on a dark card. */
+const rule = 'border-t border-selected';
 const heading = 'mb-2 text-base font-medium text-fg';
 /** The one button several answers share. It alone is in the accent colour: a tap that answers by itself never is. */
 function SendButton({ label, ctl, off, shared, onClick }: { label?: string; ctl: Ctl; off?: boolean; shared: boolean; onClick?: () => void }) {
@@ -57,14 +59,14 @@ function Choices({ n, ctl }: { n: ChoicesNode; ctl: Ctl }) {
   const off = ctl.locked || ctl.busy;
   const toggle = (i: string) => { if (!off) setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i])); };
   return (
-    <fieldset className="flex min-w-0 flex-col">
+    <fieldset className={cn('flex min-w-0 flex-col', (n.mode === 'single' || ctl.closed) && '-mb-2')}>
       {n.prompt && <legend dir="auto" className={cn(heading, 'mb-1')}>{n.prompt}</legend>}
       {n.options.map((o, i) => {
         const on = chosen.includes(o.id);
         const row = cn('group/row -mx-4 flex min-h-12 items-stretch gap-3 px-4 text-left text-base outline-none transition-colors duration-fast', off ? 'cursor-default' : 'cursor-pointer hover:bg-hover');
         const text = (
-          <span className={cn('flex min-w-0 flex-1 flex-col justify-center py-3', i > 0 && 'border-t border-border')}>
-            <span dir="auto" className={cn('block break-words', ctl.locked && !on ? 'text-fg-muted' : 'text-fg')}>{o.label}</span>
+          <span className={cn('flex min-w-0 flex-1 flex-col justify-center py-3', i > 0 && rule)}>
+            <span dir="auto" className={cn('block break-words', on || !ctl.locked ? 'text-fg' : 'text-fg-muted')}>{o.label}</span>
             {o.description && <span dir="auto" className="block break-words text-sm text-fg-muted">{o.description}</span>}
           </span>
         );
@@ -172,7 +174,7 @@ function Table({ n }: { n: TableNode }) {
       <table className="w-full border-collapse text-left text-sm">
         {n.title && <caption dir="auto" className={cn(heading, 'text-left')}>{n.title}</caption>}
         <thead className="text-fg-muted"><tr>{n.columns.map((c) => <th key={c.id} scope="col" dir="auto" className={cn(cell, 'whitespace-nowrap font-medium', alignClass[c.align ?? 'left'])}>{c.label}</th>)}</tr></thead>
-        <tbody>{n.rows.map((r, i) => <tr key={i} className="border-t border-border">{r.map((c, j) => <td key={j} dir="auto" className={cn(cell, 'align-top text-fg', alignClass[n.columns[j].align ?? 'left'])}>{c}</td>)}</tr>)}</tbody>
+        <tbody>{n.rows.map((r, i) => <tr key={i} className={rule}>{r.map((c, j) => <td key={j} dir="auto" className={cn(cell, 'align-top text-fg', alignClass[n.columns[j].align ?? 'left'])}>{c}</td>)}</tr>)}</tbody>
       </table>
     </div>
   );
@@ -213,7 +215,7 @@ function Chart({ n }: { n: ChartNode }) {
         <div id={tableId} className={tableBox} tabIndex={0} role="region" aria-label={n.title || t('chat.genui.chart')}>
           <table className="w-full border-collapse text-left text-sm">
             <thead className="text-fg-muted"><tr><th scope="col" dir="auto" className={cn(cell, 'font-medium')}>{n.xLabel}</th><th scope="col" dir="auto" className={cn(cell, 'text-right font-medium')}>{n.yLabel}</th></tr></thead>
-            <tbody>{n.points.map((p, i) => <tr key={i} className="border-t border-border"><td dir="auto" className={cn(cell, 'text-fg')}>{p.label}</td><td className={cn(cell, 'text-right tabular-nums text-fg')}>{fmt(finiteOr(p.value))}{n.unit ? <span dir="auto"> {n.unit}</span> : null}</td></tr>)}</tbody>
+            <tbody>{n.points.map((p, i) => <tr key={i} className={rule}><td dir="auto" className={cn(cell, 'text-fg')}>{p.label}</td><td className={cn(cell, 'text-right tabular-nums text-fg')}>{fmt(finiteOr(p.value))}{n.unit ? <span dir="auto"> {n.unit}</span> : null}</td></tr>)}</tbody>
           </table>
         </div>
       )}
@@ -464,7 +466,7 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
       {open && (
         <div id={bodyId} className={cn(card, 'flex min-w-0 max-w-full flex-col gap-4')}>
           {untrusted && <p role="note" data-genui-untrusted className="m-0 text-xs text-fg-muted">{t('chat.genui.untrustedNote')}</p>}
-          {s.nodes.map((n, i) => <div key={i} className={cn('min-w-0', i > 0 && 'border-t border-border pt-4')}><Node n={n} ctl={ctl} /></div>)}
+          {s.nodes.map((n, i) => <div key={i} className={cn('min-w-0', i > 0 && cn(rule, 'pt-4'))}><Node n={n} ctl={ctl} /></div>)}
           {sending && <p role="status" data-genui-status className="m-0 text-sm text-fg-muted">{t('chat.genui.sending')}</p>}
           {problem && <p role="alert" data-genui-error className="m-0 text-sm text-danger">{problem}</p>}
         </div>

@@ -99,12 +99,13 @@ const smallTargets = (card) => card.evaluate((root) => [...root.querySelectorAll
   const box = (e.type === 'checkbox' ? e.closest('label') || e : e).getBoundingClientRect();
   return { name: (e.textContent || e.getAttribute('aria-label') || e.id || e.type).trim().slice(0, 30), h: Math.round(box.height) };
 }).filter((x) => x.h < 44));
-/** What paints a box inside the card: any element with a background, a shadow or a full outline that is neither the card's one frame nor a control. */
+/** What paints a box inside the card's one frame: any element with a background, a shadow or a full outline that is not part of a control. The first
+ *  one found is the frame itself (document order), and there must be one. */
 const innerBoxes = (card) => card.evaluate((root) => {
   const shown = (c) => c && c !== 'transparent' && !/rgba?\([^)]*,\s*0\)$|\/ 0\)$/.test(c);
-  const all = [...root.querySelectorAll('*')].filter((e) => e instanceof HTMLElement && e.offsetWidth > 40 && e.offsetHeight > 24 && !e.closest('button, select, input, textarea'));
+  const all = [root, ...root.querySelectorAll('*')].filter((e) => e instanceof HTMLElement && e.offsetWidth > 40 && e.offsetHeight > 24 && !e.closest('button, select, input, textarea'));
   const boxes = all.filter((e) => { const s = getComputedStyle(e); return shown(s.backgroundColor) || s.boxShadow.replace(/rgba\(0, 0, 0, 0\) 0px 0px 0px 0px,? ?/g, '') !== 'none' && s.boxShadow.replace(/rgba\(0, 0, 0, 0\) 0px 0px 0px 0px,? ?/g, '') !== '' || ['Top', 'Right', 'Bottom', 'Left'].every((k) => parseFloat(s[`border${k}Width`]) > 0); });
-  return boxes.map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`);
+  return (boxes.length ? boxes.slice(1) : [root]).map((e) => `${e.tagName}.${String(e.className).slice(0, 40)}`);
 });
 /** The choice rows: height, whether anything outlines the row, and the rule above every row but the first. */
 const choiceRows = (card) => card.evaluate((root) => [...root.querySelectorAll('fieldset button[aria-pressed], fieldset label')].map((e) => {
