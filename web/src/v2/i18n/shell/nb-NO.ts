@@ -247,7 +247,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.allParts": "Alle {count} deler vises",
   "shell.workspaces.noviesPlace.notShown": "Ikke vist: {size} med skript eller rammer",
   "shell.workspaces.noviesPlace.stylesDropped": "Stiler som ikke er brukt: {count}",
-  "shell.workspaces.noviesPlace.covered": "Tildekket, kan være passord eller nøkler: {count}",
+  "shell.workspaces.noviesPlace.covered": "Mulige passord eller nøkler: {count}",
   "shell.workspaces.noviesPlace.showCovered": "Vis tildekket tekst",
   "shell.workspaces.noviesPlace.coverAgain": "Dekk til igjen",
 };

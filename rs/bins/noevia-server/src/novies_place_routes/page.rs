@@ -291,8 +291,10 @@ impl Writer {
         self.part_start = at;
         self.part_elements = 1;
         // Where "Show more" lands. `id` is never copied from the source, so it is always this one.
-        self.out
-            .push_str(&format!("<span id=\"part-{}\"></span>", self.cuts.len() + 1));
+        self.out.push_str(&format!(
+            "<span id=\"part-{}\"></span>",
+            self.cuts.len() + 1
+        ));
     }
 
     fn text(&mut self, s: &str) {
@@ -746,9 +748,8 @@ impl Reader<'_> {
             }
             "title" => {
                 let text = decode(content, false);
-                let first = !self.title_seen
-                    && self.w.out.is_empty()
-                    && self.w.pending.trim().is_empty();
+                let first =
+                    !self.title_seen && self.w.out.is_empty() && self.w.pending.trim().is_empty();
                 self.title_seen = true;
                 if first && text.chars().nth(MAX_TOOLTIP_CHARS).is_none() {
                     self.title = Some(tooltip(&text).0).filter(|t| !t.is_empty());

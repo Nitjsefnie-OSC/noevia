@@ -105,7 +105,10 @@ fn private_key_blocks(s: &str) -> Vec<(usize, usize)> {
         }
         let body = label + 5;
         if next_end.is_some_and(|e| e < body) {
-            next_end = s.get(body..).and_then(|r| r.find("-----END ")).map(|i| body + i);
+            next_end = s
+                .get(body..)
+                .and_then(|r| r.find("-----END "))
+                .map(|i| body + i);
         }
         let end = match next_end {
             Some(e) => {
@@ -154,7 +157,9 @@ pub fn secret_ranges(s: &str) -> Vec<(usize, usize)> {
     let mut i = 0usize;
     while i < b.len() {
         if let Some(block) = blocks.next_if(|(at, _)| *at <= i) {
-            let from = out.last().map_or(block.0, |last: &(usize, usize)| block.0.max(last.1));
+            let from = out
+                .last()
+                .map_or(block.0, |last: &(usize, usize)| block.0.max(last.1));
             if block.1 > from {
                 out.push((from, block.1));
             }
@@ -176,7 +181,8 @@ pub fn secret_ranges(s: &str) -> Vec<(usize, usize)> {
                 found = Some((at, end));
                 break;
             }
-            if let Some(tail) = jwt.filter(|_| end >= at + 13 && b.get(at..at + 3) == Some(b"eyJ")) {
+            if let Some(tail) = jwt.filter(|_| end >= at + 13 && b.get(at..at + 3) == Some(b"eyJ"))
+            {
                 found = Some((at, tail));
                 break;
             }

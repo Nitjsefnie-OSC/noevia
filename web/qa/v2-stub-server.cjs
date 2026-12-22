@@ -1162,6 +1162,7 @@ const SYNTHETIC_SHORE_HTML = `<!doctype html>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 28px 24px; font-family: Georgia, "Times New Roman", serif; background: #f5f2eb; color: #2b2f33; line-height: 1.6; }
+  .np-covered { padding: 0 .35em; border-radius: .35em; background: rgba(127,127,127,.22); }
   main { max-width: 720px; margin: 0 auto; }
   h1 { font-size: 1.5rem; font-weight: 500; margin: 0 0 6px; letter-spacing: -0.01em; }
   .muted { color: #5b636b; font-size: 0.9rem; margin: 0 0 20px; font-family: system-ui, -apple-system, sans-serif; }

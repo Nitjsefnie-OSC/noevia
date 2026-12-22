@@ -63,7 +63,7 @@ export const EN_GB_SHELL = {
   "shell.workspaces.noviesPlace.allParts": "All {count} parts are shown",
   "shell.workspaces.noviesPlace.notShown": "Not shown: {size} of scripts or frames",
   "shell.workspaces.noviesPlace.stylesDropped": "Styles not applied: {count}",
-  "shell.workspaces.noviesPlace.covered": "Covered, may be passwords or keys: {count}",
+  "shell.workspaces.noviesPlace.covered": "Possible passwords or keys: {count}",
   "shell.workspaces.noviesPlace.showCovered": "Show covered text",
   "shell.workspaces.noviesPlace.coverAgain": "Cover again",
   "shell.sheetDescription": "History and projects",

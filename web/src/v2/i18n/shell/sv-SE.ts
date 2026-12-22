@@ -247,7 +247,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.allParts": "Alla {count} delar visas",
   "shell.workspaces.noviesPlace.notShown": "Visas inte: {size} skript eller ramar",
   "shell.workspaces.noviesPlace.stylesDropped": "Stilar som inte används: {count}",
-  "shell.workspaces.noviesPlace.covered": "Dolt, kan vara lösenord eller nycklar: {count}",
+  "shell.workspaces.noviesPlace.covered": "Möjliga lösenord eller nycklar: {count}",
   "shell.workspaces.noviesPlace.showCovered": "Visa dold text",
   "shell.workspaces.noviesPlace.coverAgain": "Dölj igen",
 };

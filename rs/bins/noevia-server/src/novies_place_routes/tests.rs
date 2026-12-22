@@ -47,16 +47,52 @@ fn words(html: &str) -> String {
 /// of elements.
 fn check_markup(html: &str, label: &str) -> usize {
     const TAGS: &[&str] = &[
-        "main", "header", "footer", "section", "article", "div", "span", "h1", "h2", "h3", "h4",
-        "h5", "h6", "p", "b", "strong", "em", "i", "small", "time", "br", "hr", "ul", "ol", "li",
-        "blockquote", "pre", "figure", "figcaption", "code", "q", "u", "s", "sub", "sup", "mark",
+        "main",
+        "header",
+        "footer",
+        "section",
+        "article",
+        "div",
+        "span",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "b",
+        "strong",
+        "em",
+        "i",
+        "small",
+        "time",
+        "br",
+        "hr",
+        "ul",
+        "ol",
+        "li",
+        "blockquote",
+        "pre",
+        "figure",
+        "figcaption",
+        "code",
+        "q",
+        "u",
+        "s",
+        "sub",
+        "sup",
+        "mark",
     ];
     let mut open: Vec<&str> = Vec::new();
     let mut elements = 0;
     let mut rest = html;
     while let Some(lt) = rest.find('<') {
         assert!(!rest[..lt].contains('>'), "[{label}] raw > in text");
-        let end = lt + rest[lt..].find('>').unwrap_or_else(|| panic!("[{label}] unclosed tag"));
+        let end = lt
+            + rest[lt..]
+                .find('>')
+                .unwrap_or_else(|| panic!("[{label}] unclosed tag"));
         let tag = &rest[lt + 1..end];
         rest = &rest[end + 1..];
         if let Some(name) = tag.strip_prefix('/') {
@@ -193,10 +229,47 @@ fn ordinary_prose_of_any_length_is_shown_in_parts_without_losing_a_word() {
 #[test]
 fn numbered_words_survive_any_markup() {
     let tags = [
-        "p", "b", "table", "tr", "td", "a", "blockquote", "pre", "h4", "h5", "code", "div", "li",
-        "ul", "svg", "details", "u", "button", "form", "mark", "figure", "select", "option", "dl",
-        "dt", "template", "noscript", "object", "video", "made-up", "p title=\"", "a href='x'",
-        "!-- note --", "br", "!--", "font color=red", "body", "html", "textarea", "xmp", "title",
+        "p",
+        "b",
+        "table",
+        "tr",
+        "td",
+        "a",
+        "blockquote",
+        "pre",
+        "h4",
+        "h5",
+        "code",
+        "div",
+        "li",
+        "ul",
+        "svg",
+        "details",
+        "u",
+        "button",
+        "form",
+        "mark",
+        "figure",
+        "select",
+        "option",
+        "dl",
+        "dt",
+        "template",
+        "noscript",
+        "object",
+        "video",
+        "made-up",
+        "p title=\"",
+        "a href='x'",
+        "!-- note --",
+        "br",
+        "!--",
+        "font color=red",
+        "body",
+        "html",
+        "textarea",
+        "xmp",
+        "title",
     ];
     let mut r = Rng(77);
     for page in 0..3_000 {
@@ -231,13 +304,25 @@ fn numbered_words_survive_any_markup() {
 #[test]
 fn text_of_every_kind_of_element_is_kept() {
     for (html, want) in [
-        ("<p>I read <a href=\"https://example.test\">this story</a> twice.</p>", "I read this story twice."),
+        (
+            "<p>I read <a href=\"https://example.test\">this story</a> twice.</p>",
+            "I read this story twice.",
+        ),
         ("<blockquote>Sea quote</blockquote>", "Sea quote"),
         ("<pre>poem\n line</pre>", "poem\n line"),
         ("<h4>Small heading</h4>", "Small heading"),
-        ("<p>The ring bearer walked to the shore.</p>", "The ring bearer walked to the shore."),
-        ("<p>She set the clock to sk-SK today.</p>", "She set the clock to sk-SK today."),
-        ("<svg><title>Shell</title><text>drawn words</text></svg>", "Shelldrawn words"),
+        (
+            "<p>The ring bearer walked to the shore.</p>",
+            "The ring bearer walked to the shore.",
+        ),
+        (
+            "<p>She set the clock to sk-SK today.</p>",
+            "She set the clock to sk-SK today.",
+        ),
+        (
+            "<svg><title>Shell</title><text>drawn words</text></svg>",
+            "Shelldrawn words",
+        ),
         ("<select><option>one<option>two</select>", "onetwo"),
         ("<textarea>a &lt; b</textarea>", "a < b"),
         ("<xmp><b>raw</b></xmp>", "<b>raw</b>"),
@@ -245,7 +330,10 @@ fn text_of_every_kind_of_element_is_kept() {
         ("<![CDATA[kept]]>", "kept"),
         ("I <3 you, 1 < 2 & 3 > 2 </3", "I <3 you, 1 < 2 & 3 > 2 </3"),
         ("<p title='1 < 2'>tip</p>", "tip"),
-        ("caf&eacute; &#8212; &hearts; &notit; &amp;lt; &nosuch; &#x1F41A;", "caf\u{e9} \u{2014} \u{2665} \u{ac}it; &lt; &nosuch; \u{1F41A}"),
+        (
+            "caf&eacute; &#8212; &hearts; &notit; &amp;lt; &nosuch; &#x1F41A;",
+            "caf\u{e9} \u{2014} \u{2665} \u{ac}it; &lt; &nosuch; \u{1F41A}",
+        ),
         ("a\0b", "a\u{FFFD}b"),
     ] {
         assert_eq!(words(html), want, "{html}");
@@ -266,10 +354,24 @@ fn text_of_every_kind_of_element_is_kept() {
 #[test]
 fn unclosed_markup_does_not_swallow_the_page() {
     for start in [
-        "<p title=\"", "<!--", "<a \"'", "<p title='x", "<![CDATA[", "<title>", "<textarea>",
-        "<iframe src=x>", "<style>", "<b", "</b", "<!doctype", "<?xml", "<xmp>", "<noembed>",
+        "<p title=\"",
+        "<!--",
+        "<a \"'",
+        "<p title='x",
+        "<![CDATA[",
+        "<title>",
+        "<textarea>",
+        "<iframe src=x>",
+        "<style>",
+        "<b",
+        "</b",
+        "<!doctype",
+        "<?xml",
+        "<xmp>",
+        "<noembed>",
     ] {
-        let html = format!("<!doctype html><p>before</p>{start}<p>after one</p> \"two\" <b>three</b>");
+        let html =
+            format!("<!doctype html><p>before</p>{start}<p>after one</p> \"two\" <b>three</b>");
         let seen = words(&html);
         for w in ["before", "after one", "two", "three"] {
             assert!(seen.contains(w), "{start}: lost {w} in {seen:?}");
@@ -336,7 +438,8 @@ fn captions_are_never_shortened_by_the_server() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let long = "tide ".repeat(4_000);
-    let file = serde_json::json!({"snapshot_html": "<p>x</p>", "caption": format!("{long}\nend\u{202e}")});
+    let file =
+        serde_json::json!({"snapshot_html": "<p>x</p>", "caption": format!("{long}\nend\u{202e}")});
     put(&dir, file.to_string().as_bytes());
     let v = load_snapshot_view(&dir, now_secs());
     assert_eq!(v.state, SnapshotState::Ok);
@@ -349,7 +452,9 @@ fn captions_are_never_shortened_by_the_server() {
 fn parts_are_whole_pages_and_each_is_the_start_of_the_next() {
     let mut html = String::from("<main class=shore><ul>");
     for i in 0..9_000 {
-        html.push_str(&format!("<li class=\"k{i}\"><b>item {i}</b> <i title=\"tip\">by the <u>water</u></i>"));
+        html.push_str(&format!(
+            "<li class=\"k{i}\"><b>item {i}</b> <i title=\"tip\">by the <u>water</u></i>"
+        ));
     }
     let p = build(&html);
     assert!(p.parts() > 10, "{}", p.parts());
@@ -358,7 +463,10 @@ fn parts_are_whole_pages_and_each_is_the_start_of_the_next() {
     check_parts(&build(&"x".repeat(300_000)), "word");
     check_parts(&build(&format!("a{}b", " ".repeat(300_000))), "blank");
     check_parts(&build(&"&".repeat(300_000)), "ampersands");
-    let quotes = format!("<b title='{0}' aria-label='{0}'>x</b>", "&quot;".repeat(1_000));
+    let quotes = format!(
+        "<b title='{0}' aria-label='{0}'>x</b>",
+        "&quot;".repeat(1_000)
+    );
     check_parts(&build(&quotes.repeat(40)), "quotes");
     // A page that exactly fills its parts has no empty last one.
     for n in [1_499, 1_500, 1_501, 3_000] {
@@ -372,7 +480,17 @@ fn parts_are_whole_pages_and_each_is_the_start_of_the_next() {
 fn any_parts_value_is_answered() {
     let w = |q: &str| wanted(Some(q));
     assert_eq!(wanted(None), PART_ONE);
-    for q in ["", "parts=0", "parts=-1", "parts=abc", "parts=", "parts", "x=1&&=", "parts=1e3", "show"] {
+    for q in [
+        "",
+        "parts=0",
+        "parts=-1",
+        "parts=abc",
+        "parts=",
+        "parts",
+        "x=1&&=",
+        "parts=1e3",
+        "show",
+    ] {
         assert_eq!(w(q), PART_ONE, "{q}");
     }
     assert_eq!(w("parts=3").parts, 3);
@@ -399,9 +517,19 @@ fn keys() -> Vec<String> {
         ["xox", "b-123456789012-abcdefghijkl"].concat(),
         ["AKIA", "0123456789ABCDEF"].concat(),
         ["ASIA", "FEDCBA9876543210"].concat(),
-        ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "s1gnature"].join("."),
+        [
+            "eyJhbGciOiJIUzI1NiJ9",
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+            "s1gnature",
+        ]
+        .join("."),
         ["ndb1", "abcdefghijklmnopqrstu", "v2"].join("."),
-        ["-----BEGIN RSA ", "PRIVATE KEY-----\nMIIEabcdEFGH1234\nabcd\n-----END RSA ", "PRIVATE KEY-----"].concat(),
+        [
+            "-----BEGIN RSA ",
+            "PRIVATE KEY-----\nMIIEabcdEFGH1234\nabcd\n-----END RSA ",
+            "PRIVATE KEY-----",
+        ]
+        .concat(),
     ]
 }
 
@@ -417,14 +545,22 @@ fn keys_are_covered_until_the_owner_asks_and_nothing_else_changes() {
                 assert!(!covered.contains(piece), "{key} was sent: {covered}");
             }
             assert!(covered.contains(before) && covered.contains(after));
-            assert!(covered.contains("<span class=\"np-covered\">\u{2022}\u{2022}\u{2022}\u{2022} covered</span>"));
-            assert_eq!(visible(body(&p.serve(ALL, true))), format!("{before}{key}{after}"));
+            assert!(covered.contains(
+                "<span class=\"np-covered\">\u{2022}\u{2022}\u{2022}\u{2022} covered</span>"
+            ));
+            assert_eq!(
+                visible(body(&p.serve(ALL, true))),
+                format!("{before}{key}{after}")
+            );
             check_parts(&p, "covered");
         }
     }
     let bearer = "Authorization: Bearer abcdefgh12345678 done";
     let p = build(bearer);
-    assert_eq!(visible(body(&p.serve(ALL, false))), "Authorization: Bearer \u{2022}\u{2022}\u{2022}\u{2022} covered done");
+    assert_eq!(
+        visible(body(&p.serve(ALL, false))),
+        "Authorization: Bearer \u{2022}\u{2022}\u{2022}\u{2022} covered done"
+    );
     assert_eq!(visible(body(&p.serve(ALL, true))), bearer);
     // Written with character references, in a tooltip, in CSS, in a class, in the title.
     let key = &keys()[0];
@@ -439,7 +575,10 @@ fn keys_are_covered_until_the_owner_asks_and_nothing_else_changes() {
         assert!(!p.serve(ALL, false).contains(&key[1..]), "{html}");
         assert!(p.serve(ALL, true).contains(&key[1..]), "{html}");
     }
-    for html in [format!("<title>{key}</title><p>x</p>"), format!("<b class='{}'>x</b>", &key[..30])] {
+    for html in [
+        format!("<title>{key}</title><p>x</p>"),
+        format!("<b class='{}'>x</b>", &key[..30]),
+    ] {
         assert!(!show(&html).contains(&key[..30]), "{html}");
     }
 }
@@ -461,7 +600,10 @@ fn covered_places_keep_their_order_across_parts() {
     let key = &keys()[0];
     let mut html = String::new();
     for i in 0..400 {
-        html.push_str(&format!("<p>{} n{i} {key}{i} end{i}</p>", "tide ".repeat(100)));
+        html.push_str(&format!(
+            "<p>{} n{i} {key}{i} end{i}</p>",
+            "tide ".repeat(100)
+        ));
     }
     let p = build(&html);
     assert_eq!(p.covered(), 400);
@@ -479,7 +621,8 @@ fn covered_places_keep_their_order_across_parts() {
 #[test]
 fn captions_cover_keys_too() {
     let key = &keys()[0];
-    let file = serde_json::json!({"snapshot_html": "<p>x</p>", "caption": format!("see {key} now")});
+    let file =
+        serde_json::json!({"snapshot_html": "<p>x</p>", "caption": format!("see {key} now")});
     let s = convert("id".into(), file.to_string().into_bytes());
     let view = LoadedView {
         state: SnapshotState::Ok,
@@ -488,16 +631,26 @@ fn captions_cover_keys_too() {
         age_seconds: Some(0),
         file_bytes: 1,
     };
-    assert_eq!(view.meta(&PART_ONE).caption.unwrap(), "see \u{2022}\u{2022}\u{2022}\u{2022} now");
+    assert_eq!(
+        view.meta(&PART_ONE).caption.unwrap(),
+        "see \u{2022}\u{2022}\u{2022}\u{2022} now"
+    );
     assert_eq!(view.meta(&PART_ONE).covered, 1);
     let tapped = |id: &str| Wanted {
         parts: 1,
         show: Some(id.to_owned()),
     };
-    assert_eq!(view.meta(&tapped("id")).caption.unwrap(), format!("see {key} now"));
+    assert_eq!(
+        view.meta(&tapped("id")).caption.unwrap(),
+        format!("see {key} now")
+    );
     // A tap on another snapshot does not count.
     for other in ["", "ID", "covered"] {
-        assert!(!view.meta(&tapped(other)).caption.unwrap().contains(key.as_str()));
+        assert!(!view
+            .meta(&tapped(other))
+            .caption
+            .unwrap()
+            .contains(key.as_str()));
         assert!(!view.html(&tapped(other)).contains(key.as_str()));
     }
 }
@@ -505,11 +658,23 @@ fn captions_cover_keys_too() {
 #[test]
 fn ordinary_writing_is_not_covered() {
     for text in [
-        "The ring bearer walked on.", "BEARER of news", "a bearer responsibilities2027andmore? no",
-        "sk-SK", "She set the clock to sk-SK today.", "sk-learn-based-classification-2024",
-        "Aliza and AIzawa", "task-list mask-image desk-lamp", "ASK-ME-ANYTHING",
-        ".task-item { mask-image: none; }", "-----BEGIN again-----", "nvs_ and nva_ are prefixes",
-        "ghp_ is a prefix", "eyJ. eyJ.", "ASIAPACIFIC", "ndb1. then", "xoxo-hugs-and-kisses",
+        "The ring bearer walked on.",
+        "BEARER of news",
+        "a bearer responsibilities2027andmore? no",
+        "sk-SK",
+        "She set the clock to sk-SK today.",
+        "sk-learn-based-classification-2024",
+        "Aliza and AIzawa",
+        "task-list mask-image desk-lamp",
+        "ASK-ME-ANYTHING",
+        ".task-item { mask-image: none; }",
+        "-----BEGIN again-----",
+        "nvs_ and nva_ are prefixes",
+        "ghp_ is a prefix",
+        "eyJ. eyJ.",
+        "ASIAPACIFIC",
+        "ndb1. then",
+        "xoxo-hugs-and-kisses",
         "-----BEGIN CERTIFICATE-----",
     ] {
         let hits = secret_ranges(text);
@@ -521,13 +686,35 @@ fn ordinary_writing_is_not_covered() {
 #[test]
 fn key_search_ranges_are_ordered_and_inside_the_text() {
     let mut frag: Vec<String> = keys();
-    frag.extend(["-", "_", ".", " ", "eyJ", "bearer ", "é", "\n", "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "A1b2C3d4E5f6G7h8", "sk-", "ndb1"].map(String::from));
+    frag.extend(
+        [
+            "-",
+            "_",
+            ".",
+            " ",
+            "eyJ",
+            "bearer ",
+            "é",
+            "\n",
+            "-----BEGIN PRIVATE KEY-----",
+            "-----END PRIVATE KEY-----",
+            "A1b2C3d4E5f6G7h8",
+            "sk-",
+            "ndb1",
+        ]
+        .map(String::from),
+    );
     let mut r = Rng(5);
     for _ in 0..20_000 {
-        let s: String = (0..r.n(12)).map(|_| frag[r.n(frag.len())].as_str()).collect();
+        let s: String = (0..r.n(12))
+            .map(|_| frag[r.n(frag.len())].as_str())
+            .collect();
         let mut last = 0;
         for (a, b) in secret_ranges(&s) {
-            assert!(a >= last && b > a && s.is_char_boundary(a) && s.is_char_boundary(b), "{s}");
+            assert!(
+                a >= last && b > a && s.is_char_boundary(a) && s.is_char_boundary(b),
+                "{s}"
+            );
             last = b;
         }
         let p = build(&s);
@@ -677,13 +864,30 @@ fn hostile_html_corpus() {
         // Everything outside the text: the head and the tags themselves.
         let head = out[..out.find("</head>").unwrap()].to_ascii_lowercase();
         for needle in [
-            "url(", "@import", "@font-face", "@namespace", "@charset", "expression(", "behavior:",
-            "-moz-binding", "javascript:", "vbscript:", "data:", "evil", "alert(1)", "http://",
-            "https://", "<script", "<link", "<base",
+            "url(",
+            "@import",
+            "@font-face",
+            "@namespace",
+            "@charset",
+            "expression(",
+            "behavior:",
+            "-moz-binding",
+            "javascript:",
+            "vbscript:",
+            "data:",
+            "evil",
+            "alert(1)",
+            "http://",
+            "https://",
+            "<script",
+            "<link",
+            "<base",
         ] {
             assert!(!head.contains(needle), "[{label}] {needle:?} in {head}");
         }
-        for start in ["<script", "<iframe", "<img", "<svg", "<style", "<a ", "<form", "<input"] {
+        for start in [
+            "<script", "<iframe", "<img", "<svg", "<style", "<a ", "<form", "<input",
+        ] {
             assert!(!body(&out).contains(start), "[{label}] {start}");
         }
         // Converting the result again changes nothing: it means the same to a parser as to us.
@@ -797,16 +1001,85 @@ fn hostile_shapes_stay_cheap_and_well_formed() {
 #[test]
 fn random_input_never_panics_and_always_makes_a_page() {
     let frag = [
-        "<p>", "</p>", "<b>", "</b>", "<b a>", "<i class=\"k v\">", "</i>", "<table>", "</table>",
-        "<tr>", "<td>", "x", "é ", "&amp;", "&#0;", "&lt;script>", "<svg>", "</svg>", "<math>",
-        "<mtext>", "<template>", "</template>", "<select>", "<option>", "<style>a{}", "</style>",
-        "<title>", "</title>", "<!--", "-->", "<a href=//e>", "</a>", "<li>", "<ul>", "</ul>",
-        "<h1>", "<h5>", "</h1>", "<div title='q\"'>", "</div>", "<br/>", "\"", "'", "<", ">",
-        "\r\n", "<script>", "</script>", "<body z>", "<html lang=xx>", "<frameset>", "</body>",
-        "</html>", "<time datetime=2026-01-01>", "\u{202e}", "<button>", "<nobr>", "<applet>",
-        "</x>", "<![CDATA[", "]]>", "<textarea>", "</textarea>", "<p title=\"", "<iframe>",
-        "</iframe>", "<plaintext>", "nvs_0123456789abcdef", "Bearer ", "sk-", "&", "&#x", "&not",
-        "--!>", "<!-->", "<?xml", "=", "/", "\0",
+        "<p>",
+        "</p>",
+        "<b>",
+        "</b>",
+        "<b a>",
+        "<i class=\"k v\">",
+        "</i>",
+        "<table>",
+        "</table>",
+        "<tr>",
+        "<td>",
+        "x",
+        "é ",
+        "&amp;",
+        "&#0;",
+        "&lt;script>",
+        "<svg>",
+        "</svg>",
+        "<math>",
+        "<mtext>",
+        "<template>",
+        "</template>",
+        "<select>",
+        "<option>",
+        "<style>a{}",
+        "</style>",
+        "<title>",
+        "</title>",
+        "<!--",
+        "-->",
+        "<a href=//e>",
+        "</a>",
+        "<li>",
+        "<ul>",
+        "</ul>",
+        "<h1>",
+        "<h5>",
+        "</h1>",
+        "<div title='q\"'>",
+        "</div>",
+        "<br/>",
+        "\"",
+        "'",
+        "<",
+        ">",
+        "\r\n",
+        "<script>",
+        "</script>",
+        "<body z>",
+        "<html lang=xx>",
+        "<frameset>",
+        "</body>",
+        "</html>",
+        "<time datetime=2026-01-01>",
+        "\u{202e}",
+        "<button>",
+        "<nobr>",
+        "<applet>",
+        "</x>",
+        "<![CDATA[",
+        "]]>",
+        "<textarea>",
+        "</textarea>",
+        "<p title=\"",
+        "<iframe>",
+        "</iframe>",
+        "<plaintext>",
+        "nvs_0123456789abcdef",
+        "Bearer ",
+        "sk-",
+        "&",
+        "&#x",
+        "&not",
+        "--!>",
+        "<!-->",
+        "<?xml",
+        "=",
+        "/",
+        "\0",
     ];
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     for _ in 0..100_000 {
@@ -822,7 +1095,10 @@ fn random_input_never_panics_and_always_makes_a_page() {
         check_markup(body(&p.serve(ALL, true)), &html);
     }
     // Made the tree-building version panic.
-    let old = format!("<!doctype html><html><body><p><b>x</p>{}", "<p>x</p>".repeat(1_340));
+    let old = format!(
+        "<!doctype html><html><body><p><b>x</p>{}",
+        "<p>x</p>".repeat(1_340)
+    );
     assert_eq!(old.len(), 10_758);
     assert_eq!(words(&old), "x".repeat(1_341));
 }
@@ -852,17 +1128,51 @@ fn spec_text(html: &str) -> String {
 #[test]
 fn well_formed_pages_read_the_same_as_with_the_spec_tokenizer() {
     let frag = [
-        "<p>", "</p>", "<b class='a b'>", "</b>", "<i title=\"x > y\">", "</i>", "word ", "a&amp;b ",
-        "&copy", "&copy;", "&notin;", "&notit;", "&#65;", "&#x42;", "&#150;", "&#xD800;", "&#", "&#x;",
-        "&;", "& ", "&amp", "<!-- c -->", "<!-->", "<!--->", "<!--a--!>", "<br/>", "</b x=1>",
-        "<a href=x/y>", "</a >", "<div\n>", "é", "1 < 2 ", "&CounterClockwiseContourIntegral;",
-        "&#99999999999;", "&acE;", "<!DOCTYPE html>",
+        "<p>",
+        "</p>",
+        "<b class='a b'>",
+        "</b>",
+        "<i title=\"x > y\">",
+        "</i>",
+        "word ",
+        "a&amp;b ",
+        "&copy",
+        "&copy;",
+        "&notin;",
+        "&notit;",
+        "&#65;",
+        "&#x42;",
+        "&#150;",
+        "&#xD800;",
+        "&#",
+        "&#x;",
+        "&;",
+        "& ",
+        "&amp",
+        "<!-- c -->",
+        "<!-->",
+        "<!--->",
+        "<!--a--!>",
+        "<br/>",
+        "</b x=1>",
+        "<a href=x/y>",
+        "</a >",
+        "<div\n>",
+        "é",
+        "1 < 2 ",
+        "&CounterClockwiseContourIntegral;",
+        "&#99999999999;",
+        "&acE;",
+        "<!DOCTYPE html>",
     ];
     let mut r = Rng(11);
     for _ in 0..20_000 {
         let html: String = (0..1 + r.n(30)).map(|_| frag[r.n(frag.len())]).collect();
         let ours = visible(body(&show(&format!("|{html}"))));
-        assert_eq!(ours, spec_text(&format!("|{html}")), "{html}");
+        // Invisible control characters ("&#1") are left out on purpose.
+        let mut spec = spec_text(&format!("|{html}"));
+        spec.retain(|c| !matches!(c, '\u{1}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}'));
+        assert_eq!(ours, spec, "{html}");
     }
 }
 
@@ -975,9 +1285,7 @@ fn style_block_line_endings_are_normalised() {
 fn element_specific_attributes_are_emitted_only_there() {
     let out = show("<div lang=fr datetime=2026-01-01 title='a&quot;&lt;b'>x</div><time datetime=' 2026-01-01 '>y</time>");
     assert!(
-        out.contains(
-            "<div title=\"a&quot;&lt;b\">x</div><time datetime=\"2026-01-01\">y</time>"
-        ),
+        out.contains("<div title=\"a&quot;&lt;b\">x</div><time datetime=\"2026-01-01\">y</time>"),
         "{out}"
     );
 }
@@ -1026,7 +1334,6 @@ fn forbidden_path_bytes_detected() {
     assert!(!path_has_forbidden_bytes("/app/novies-place/meta"));
 }
 
-
 // ---- File, cache, route table ----
 
 fn state_of(dir: &Path) -> (SnapshotState, &'static str) {
@@ -1068,10 +1375,7 @@ fn only_the_disk_limit_and_a_strange_file_are_not_read() {
     );
     std::fs::remove_file(&file).unwrap();
     nix::unistd::mkfifo(&file, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
-    assert_eq!(
-        state_of(&dir),
-        (SnapshotState::Invalid, "not_regular_file")
-    );
+    assert_eq!(state_of(&dir), (SnapshotState::Invalid, "not_regular_file"));
 }
 
 #[test]
@@ -1079,7 +1383,10 @@ fn age_comes_from_the_page_or_else_from_the_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
     let now = now_secs();
-    put(&dir, br#"{"snapshot_html":"<p>x</p>","generated_at":"2020-01-01T00:00:00Z"}"#);
+    put(
+        &dir,
+        br#"{"snapshot_html":"<p>x</p>","generated_at":"2020-01-01T00:00:00Z"}"#,
+    );
     let v = load_snapshot_view(&dir, now);
     assert_eq!(v.state, SnapshotState::Stale);
     assert!(v.html(&PART_ONE).contains("<p>x</p>"));
@@ -1088,7 +1395,10 @@ fn age_comes_from_the_page_or_else_from_the_file() {
     assert!(meta.age_seconds.unwrap() > STALE_AFTER_SECS);
     // A clock that is ahead, or no time at all: the file's own time.
     for ts in ["2999-01-01T00:00:00Z", "soon", ""] {
-        put(&dir, format!("{{\"snapshot_html\":\"x\",\"generated_at\":\"{ts}\"}}").as_bytes());
+        put(
+            &dir,
+            format!("{{\"snapshot_html\":\"x\",\"generated_at\":\"{ts}\"}}").as_bytes(),
+        );
         let v = load_snapshot_view(&dir, now);
         assert_eq!(v.state, SnapshotState::Ok, "{ts}");
         assert!(v.meta(&PART_ONE).age_seconds.unwrap() < 60, "{ts}");
@@ -1109,7 +1419,10 @@ fn a_new_page_is_seen_even_with_the_same_size_and_time() {
     f.set_modified(time).unwrap();
     let second = load_snapshot_view(&dir, now_secs());
     assert!(second.html(&PART_ONE).contains("Bravo"));
-    assert_ne!(first.meta(&PART_ONE).snapshot, second.meta(&PART_ONE).snapshot);
+    assert_ne!(
+        first.meta(&PART_ONE).snapshot,
+        second.meta(&PART_ONE).snapshot
+    );
 }
 
 #[test]

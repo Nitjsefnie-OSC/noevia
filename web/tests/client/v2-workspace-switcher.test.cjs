@@ -472,7 +472,7 @@ test("Novie's Place says what is not shown", async () => {
 test("Novie's Place asks for covered text only after the tap, only for that page, and can cover it again", async () => {
   await withNovie({ covered: 2, parts: 2 }, async (d, place) => {
     const src = () => d.q('iframe').getAttribute('src');
-    assert.ok(d.q('[data-novies-place-notes]').textContent.includes('Covered, may be passwords or keys: 2'));
+    assert.ok(d.q('[data-novies-place-notes]').textContent.includes('Possible passwords or keys: 2'));
     assert.equal(d.q('[data-novies-place-covered]').textContent, 'Show covered text');
     await d.click(d.q('[data-novies-place-more]'));
     assert.ok(place.asked.every((u) => !u.includes('show=')) && !src().includes('show='), 'nothing asks before the tap');

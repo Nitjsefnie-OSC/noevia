@@ -428,7 +428,11 @@ fn wanted(query: Option<&str>) -> Wanted {
         parts: 1,
         show: None,
     };
-    for (key, value) in query.unwrap_or_default().split('&').filter_map(|p| p.split_once('=')) {
+    for (key, value) in query
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|p| p.split_once('='))
+    {
         match key {
             "parts" if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 out.parts = value.parse().unwrap_or(usize::MAX).max(1);

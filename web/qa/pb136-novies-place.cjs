@@ -131,7 +131,7 @@ async function checkLongPage(page, base, vp, scheme, check) {
     const h = (q) => document.querySelector(q)?.getBoundingClientRect().height ?? 0;
     return { frame: h('[data-workspace-frame]'), over: document.documentElement.scrollWidth - document.documentElement.clientWidth };
   });
-  check(bar.over <= 1 && bar.frame >= vp.viewport.height * 0.25, `${at}: no overflow, and the page keeps its room`, bar);
+  check(bar.over <= 1 && bar.frame >= vp.viewport.height * 0.4, `${at}: no overflow, and the page keeps its room`, bar);
   await shoot('long');
   const history = await page.evaluate(() => window.history.length);
   await more.click();
@@ -400,6 +400,28 @@ async function checkHeaderNoCollision(page) {
         await ctx.close();
       }
     }
+    // The longest labels on the smallest screens: the notes and the footer of a long page in German.
+    await setLocale(base, 'de-DE');
+    for (const vp of VIEWPORTS.filter((v) => v.isMobile)) {
+      const ctx = await browser.newContext({ viewport: vp.viewport, isMobile: true, hasTouch: true, colorScheme: 'light', locale: 'de-DE' });
+      const page = await ctx.newPage();
+      page.on('pageerror', (e) => pageErrors.push(`${vp.name}/de-DE long: ${e.message}`));
+      await setState(base, { state: 'ok', snapshot: 'qa00000000000005', parts: 3, covered: 1, hiddenBytes: 2500, stylesDropped: 1 });
+      await page.goto(`${base}/#/workspace/novies-place`);
+      await page.waitForTimeout(400);
+      await signIn(page);
+      if (!page.url().includes('#/workspace/novies-place')) await page.goto(`${base}/#/workspace/novies-place`);
+      await page.waitForSelector('[data-novies-place-more]', { timeout: 15000 });
+      await page.waitForTimeout(300);
+      const m = await page.evaluate(() => {
+        const inside = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth + 1; };
+        return { over: document.documentElement.scrollWidth - document.documentElement.clientWidth, more: inside('[data-novies-place-more]'), covered: inside('[data-novies-place-covered]'), frame: document.querySelector('[data-workspace-frame]').getBoundingClientRect().height };
+      });
+      check(m.over <= 1 && m.more && m.covered && m.frame >= vp.viewport.height * 0.4, `${vp.name}/de-DE long page: labels fit and the page keeps its room`, m);
+      await page.screenshot({ path: path.join(OUT, `${vp.name}-de-DE-long.png`), fullPage: false });
+      await ctx.close();
+    }
+    await setState(base, { ...ONE_PART, snapshot: 'qa00000000000001' });
     await setLocale(base, 'en-GB');
 
     // Isolated hostile-HTML sandbox check: CSP sandbox; must block scripts and prevent any external response.

@@ -247,7 +247,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.workspaces.noviesPlace.allParts": "Todas as {count} partes estão visíveis",
   "shell.workspaces.noviesPlace.notShown": "Não exibido: {size} de scripts ou quadros",
   "shell.workspaces.noviesPlace.stylesDropped": "Estilos não aplicados: {count}",
-  "shell.workspaces.noviesPlace.covered": "Coberto, podem ser senhas ou chaves: {count}",
+  "shell.workspaces.noviesPlace.covered": "Possíveis senhas ou chaves: {count}",
   "shell.workspaces.noviesPlace.showCovered": "Mostrar o texto coberto",
   "shell.workspaces.noviesPlace.coverAgain": "Cobrir novamente",
 };

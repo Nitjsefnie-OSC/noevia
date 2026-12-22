@@ -716,7 +716,10 @@ async fn parts_and_covered_text_over_http() {
         for (headers, status) in refused {
             let r = send(addr, "GET", target, headers).await;
             assert_eq!(r.status, status, "{target}");
-            assert!(!r.body.contains(&key) && !r.body.contains("tide"), "{target}");
+            assert!(
+                !r.body.contains(&key) && !r.body.contains("tide"),
+                "{target}"
+            );
         }
     }
     let head = send(addr, "HEAD", shown, &[("Cookie", COOKIE_OWNER)]).await;
