@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Browser check: on a phone (390x844, touch) the new-chat screen collapses while the message box has focus (#3565). A tap on a button
-// there blurred the box first, the screen jumped back before the tap ended and the click landed on empty space: Send did nothing the first
-// time. Every button on that screen must answer its FIRST tap with the box focused: Send, a suggestion, the Web chip and attach.
+// Browser check: on a phone (390x844, touch) the new-chat screen used to collapse while the message box had focus (#3565). A tap on
+// a button there blurred the box first, the screen jumped back before the tap ended and the click landed on empty space: Send did nothing the first
+// time. Every button on that screen must answer its FIRST tap with the box focused: Send, a suggestion, Tools and attach. The box itself never moves.
 'use strict';
 const path = require('node:path');
 const fs = require('node:fs');
@@ -45,19 +45,23 @@ async function signIn(p) {
 }
 
 /** A fresh phone on the new-chat screen with the message box tapped and (optionally) a message typed. */
-async function phone(browser, scheme, typed) {
+async function phone(browser, scheme, typed, base = BASE) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: scheme });
   const p = await ctx.newPage();
   const seen = { errors: [], sends: [] };
   p.on('pageerror', (e) => seen.errors.push(e.message));
   p.on('request', (r) => { if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/chat') seen.sends.push(r.postDataJSON()); });
-  await p.goto(BASE + '/');
+  await p.goto(base + '/');
   await p.waitForTimeout(600);
   await signIn(p);
   const box = p.locator('textarea');
   await box.waitFor({ state: 'visible', timeout: 10000 });
   await p.waitForTimeout(400);
+  const row = () => p.evaluate(() => Math.round(document.querySelector('.composer .comp-row').getBoundingClientRect().bottom));
+  seen.rest = await row();
   await box.tap();
+  await p.waitForTimeout(250);
+  seen.focused = await row();
   if (typed) await p.keyboard.type(typed);
   await p.waitForTimeout(250);
   return { ctx, p, seen };
@@ -89,12 +93,15 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
 
     for (const scheme of ['light', 'dark']) {
       const { ctx, p, seen } = await phone(browser, scheme, 'QA first tap');
-      const collapsed = await p.evaluate(() => getComputedStyle(document.querySelector('h1')).display === 'none');
-      check(collapsed, `${scheme}: the greeting is collapsed while the message box has focus (#3565)`);
+      const typedAt = await p.evaluate(() => ({ row: Math.round(document.querySelector('.composer .comp-row').getBoundingClientRect().bottom), greeting: getComputedStyle(document.querySelector('h1')).display }));
+      check(seen.rest === seen.focused && seen.focused === typedAt.row, `${scheme}: the message box stays put from rest to focus to typing (${seen.rest}, ${seen.focused}, ${typedAt.row})`);
+      check(typedAt.greeting !== 'none', `${scheme}: the greeting no longer vanishes on focus`);
       await shot(p, `send-1-typed-390-${scheme}`);
       const t = await tapOnce(p, p.getByRole('button', { name: 'Send', exact: true }));
       check(t.onTarget && t.down === t.click, `${scheme}: Send stays under the finger (${landed(t)})`);
       check(seen.sends.length === 1 && seen.sends[0].message === 'QA first tap', `${scheme}: ONE tap on Send sends the message once (sends=${seen.sends.length})`);
+      const sentAt = await p.evaluate(() => Math.round(document.querySelector('.composer .comp-row').getBoundingClientRect().bottom));
+      check(Math.abs(sentAt - seen.rest) <= 1, `${scheme}: and it is in the same place after sending (${seen.rest} -> ${sentAt})`);
       await shot(p, `send-2-after-one-tap-390-${scheme}`);
       check(seen.errors.length === 0, `${scheme}: no page errors (${seen.errors.join(' | ') || 'none'})`);
       await ctx.close();
@@ -110,12 +117,87 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
 
     {
       const { ctx, p } = await phone(browser, 'light', '');
-      const web = p.locator('button[aria-pressed][aria-label*="eb"]').first();
-      const before = await web.getAttribute('aria-pressed');
-      const t = await tapOnce(p, web);
-      const after = await web.getAttribute('aria-pressed');
-      check(t.onTarget && before !== after, `the Web chip answers its first tap (${landed(t)}, pressed ${before} -> ${after})`);
+      const t = await tapOnce(p, p.locator('.composer button[aria-label="Tools"], .composer button:has-text("Tools")').first());
+      const open = await p.locator('[role="dialog"]').first().isVisible().catch(() => false);
+      check(t.onTarget && open, `Tools opens on its first tap (${landed(t)}, open=${open})`);
       await ctx.close();
+    }
+
+    // The box rests on the tab bar on every screen, and a starter reached with the keyboard is never behind it: at rest, with a long draft, and with the
+    // "engine is down" line above the box. Where the box leaves less room than a starter is tall, all of that room must be used.
+    const downPort = PORT + 1;
+    const down = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(downPort)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', QA_INFERENCE_DOWN: '1' }, stdio: 'ignore' });
+    try {
+      for (let i = 0; i < 100; i++) { try { if ((await fetch(`http://127.0.0.1:${downPort}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+      for (const state of ['at rest', 'long draft', 'engine down', 'engine down, long draft', 'attachments, long draft']) for (const [w, h] of [[390, 844], [390, 460], [320, 640], [320, 400], [568, 320], [667, 375]]) {
+        const { ctx, p } = await phone(browser, 'dark', '', state.startsWith('engine down') ? `http://127.0.0.1:${downPort}` : BASE);
+        await p.setViewportSize({ width: w, height: h });
+        if (state.startsWith('attachments')) {
+          await p.locator('input[type="file"]').first().setInputFiles([1, 2, 3].map((n) => ({ name: `qa-note-${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from('made-up text') })));
+          await p.waitForFunction(() => /qa-note-1/.test(document.querySelector('.home-box').textContent), null, { timeout: 10000 });
+        }
+        if (state.endsWith('long draft')) await p.locator('textarea').fill(Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of a long first message`).join('\n'));
+        if (state.startsWith('engine down')) await p.waitForFunction(() => document.querySelector('.home-box').children.length > 1, null, { timeout: 15000 });
+        await p.waitForTimeout(350);
+        const gap = await p.evaluate(() => Math.round(document.querySelector('[data-home-docked]').getBoundingClientRect().bottom - document.querySelector('.composer').getBoundingClientRect().bottom));
+        check(gap >= 0 && gap <= 12, `${w}x${h} ${state}: the box sits at the bottom (${gap} px under it)`);
+        if (state.endsWith('long draft')) {
+          const send = await p.evaluate(() => { const b = document.querySelector('[data-control="send"]').getBoundingClientRect(); return { bottom: Math.round(b.bottom), hit: !!document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest('[data-control="send"]') }; });
+          check(send.hit && send.bottom <= h, `${w}x${h} ${state}: Send is in view and answers (${JSON.stringify(send)})`);
+        }
+        const n = await p.locator('.suggest button').count(); const seen = [];
+        for (let i = 0; i < n; i++) {
+          await p.locator('.suggest button').nth(i).focus(); await p.waitForTimeout(120);
+          seen.push(await p.evaluate(() => { const b = document.activeElement.getBoundingClientRect(); const top = document.querySelector('[data-home-docked]').getBoundingClientRect().top; const box = document.querySelector('.home-box').getBoundingClientRect().top; return { in: Math.round(Math.min(b.bottom, box) - Math.max(b.top, top)), could: Math.round(Math.min(b.height, box - top)) }; }));
+        }
+        check(n >= 3 && seen.every((x) => x.in >= x.could - 1), `${w}x${h} ${state}: a focused starter is in view (${seen.map((x) => `${x.in}/${x.could}`).join(', ')} px)`);
+        await ctx.close();
+      }
+    } finally { down.kill(); }
+
+    for (const [w, h] of [[390, 460], [320, 640], [568, 320]]) {
+      // Little height (keyboard up, a small phone, a phone on its side) and a long message: Send is in view and nothing scrolls sideways.
+      const { ctx, p } = await phone(browser, 'dark', '');
+      await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(300);
+      await shot(p, `home-${w}x${h}`);
+      await p.locator('textarea').fill(Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of a long first message`).join('\n')); await p.waitForTimeout(300);
+      const s = await p.evaluate(() => { const b = document.querySelector('[data-control="send"]').getBoundingClientRect(); const c = document.querySelector('.composer').getBoundingClientRect(); const x = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { bottom: Math.round(b.bottom), top: Math.round(c.top), hit: !!x?.closest('[data-control="send"]'), wide: document.documentElement.scrollWidth > innerWidth }; });
+      check(s.hit && s.bottom <= h && s.top >= 0 && !s.wide, `${w}x${h}: with a long message Send is in view and answers (${JSON.stringify(s)})`);
+      await shot(p, `long-${w}x${h}`);
+      await ctx.close();
+    }
+
+    {
+      // Turning the phone (across the 768 px line both ways): the box in use stays in use with its caret, an unused one is left alone, an open sheet stays.
+      const turn = async (p, w, h) => { await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(400); };
+      const where = (p) => p.evaluate(() => ({ focus: document.activeElement?.tagName, caret: document.activeElement?.selectionStart ?? null, text: document.querySelector('textarea')?.value }));
+      const busy = await phone(browser, 'dark', 'half a thought');
+      await busy.p.evaluate(() => { const b = document.querySelector('textarea'); b.setSelectionRange(4, 4); window.__box = b; });
+      for (const [w, h] of [[844, 390], [390, 844]]) {
+        await turn(busy.p, w, h); const s = await where(busy.p);
+        check(s.focus === 'TEXTAREA' && s.caret === 4 && s.text === 'half a thought' && await busy.p.evaluate(() => window.__box === document.querySelector('textarea')), `turned to ${w}x${h}: the same box keeps focus and caret (${JSON.stringify(s)})`);
+      }
+      await busy.ctx.close();
+
+      const sent = await phone(browser, 'dark', 'QA then turn');
+      await tapOnce(sent.p, sent.p.getByRole('button', { name: 'Send', exact: true }));
+      await sent.p.locator('[data-role="user"]').first().waitFor({ state: 'visible', timeout: 10000 });
+      await sent.p.evaluate(() => document.activeElement?.blur()); await turn(sent.p, 844, 390);
+      check((await where(sent.p)).focus !== 'TEXTAREA', 'after Send, turning the phone does not jump into the reply box');
+      await sent.ctx.close();
+
+      const enter = await phone(browser, 'dark', 'QA by suggestion');
+      await tapOnce(enter.p, enter.p.locator('ul li button').first());
+      await enter.p.locator('[data-role="user"]').first().waitFor({ state: 'visible', timeout: 10000 });
+      const before = (await where(enter.p)).focus; await turn(enter.p, 844, 390);
+      check((await where(enter.p)).focus === before, `after a starter, turning the phone leaves focus where it was (${before})`);
+      await enter.ctx.close();
+
+      const sheet = await phone(browser, 'dark', '');
+      await tapOnce(sheet.p, sheet.p.locator('.composer button[aria-label="Tools"], .composer button:has-text("Tools")').first());
+      await turn(sheet.p, 844, 390);
+      check(await sheet.p.locator('[role="dialog"]').first().isVisible().catch(() => false), 'an open Tools sheet stays open when the phone turns');
+      await sheet.ctx.close();
     }
 
     {
@@ -127,9 +209,9 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
     }
 
     {
-      // Tapping the empty background still dismisses the keyboard: the box loses focus and the greeting comes back.
+      // Tapping the empty background still dismisses the keyboard: the box loses focus.
       const { ctx, p } = await phone(browser, 'light', '');
-      const empty = { x: 195, y: 700 };
+      const empty = { x: 195, y: 120 };
       const clear = await p.evaluate(({ x, y }) => !document.elementFromPoint(x, y)?.closest('button, a, nav, textarea'), empty);
       check(clear, 'the empty-space tap point has no control under it');
       await p.touchscreen.tap(empty.x, empty.y);
