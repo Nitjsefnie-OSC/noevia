@@ -45,6 +45,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.screen.hintDesktop": "Automatiskt följer storleken på det här fönstret. Mobillayouten visar en förhandsvisning av den kompakta skärmen på den här datorn.",
   "settings.theme.hint": "Håll ned ett tema för att se det.",
   "settings.theme.compare": "Jämför",
+  "settings.theme.show": "Visa {name}",
   "settings.theme.showing": "Visar {name}",
   "settings.theme.showingBefore": "Visar det föregående",
   "settings.preset.burgundy": "Noevia Burgundy",
