@@ -38,7 +38,7 @@ test('off by default; turning it on asks once, then waits for her computer', asy
     await click(d, sw(d));
     assert.deepEqual(posts(d), [], 'nothing is sent before the answer');
     assert.match(d.q('[data-novie-diary-confirm]').textContent, /^Novie can read your Diary until you turn this off\..*kept on her computer/);
-    assert.match(d.q('[data-novie-diary-pauses]').textContent, /^While it's on, scheduled agents and briefs, workflows, webhooks, resumed agent runs and outside embedding pause\. Backups keep running\.$/, 'what pauses is said before turning it on');
+    assert.match(d.q('[data-novie-diary-pauses]').textContent, /^Once she reads it, scheduled agents.*that use outside services pause until you turn this off\. Backups keep running\. Missed runs aren't repeated\.$/, 'what pauses is said before turning it on');
     await click(d, d.byText('button', 'Turn on'));
     assert.deepEqual(posts(d), [['/enable', { confirmed: true }]]);
     assert.equal(sw(d).getAttribute('aria-checked'), 'true');
@@ -64,6 +64,13 @@ test('once a computer has collected the access, its code is shown to compare; an
       await mount(d);
       assert.equal(d.q('[data-novie-diary-code]')?.textContent ?? null, shown ? `Code of her computer: ${value}` : null);
     });
+  }
+});
+
+test('says when jobs are paused, also when they still are after switching off; a server that does not say is not paused', async () => {
+  for (const [over, shown] of [[{ enabled: true, state: 'on', jobsPaused: true }, true], [{ enabled: true, state: 'on', jobsPaused: false }, false], [{ enabled: true, state: 'on' }, false], [{ jobsPaused: true }, true]]) {
+    const { handler } = world(over);
+    await withDom(server, { role: 'admin', handler }, async (d) => { await mount(d); assert.equal(Boolean(d.q('[data-novie-diary-paused]')), shown, JSON.stringify(over)); });
   }
 });
 

@@ -42,13 +42,13 @@ function NovieDiaryRow() {
   }, []);
   useEffect(() => { void load(); return () => { seq.current++; }; }, [load]);
 
-  // Novie's computer picks the access up the next time she uses the Diary: look again while someone is looking.
-  const waiting = data?.state === 'waiting_for_mac';
+  // Novie's computer picks the access up the next time she uses the Diary, and jobs pause from her first read: look again while someone is looking.
+  const changing = data?.state === 'waiting_for_mac' || (data?.state === 'on') !== (data?.jobsPaused === true);
   useEffect(() => {
-    if (!waiting) return undefined;
+    if (!changing) return undefined;
     const id = window.setInterval(() => { if (!document.hidden && !busyNow.current) void load(); }, WAIT_MS);
     return () => window.clearInterval(id);
-  }, [waiting, load]);
+  }, [changing, load]);
 
   const change = async (run: () => Promise<NovieDiary>, failed: 'diary.novie.onFailed' | 'diary.novie.offFailed') => {
     if (busyNow.current) return;
@@ -87,6 +87,7 @@ function NovieDiaryRow() {
         </span>
       </Row>
       {data.state === 'on' && data.deviceCode && <p data-novie-diary-code className="m-0 px-3 pb-3 text-xs text-fg-muted">{t('diary.novie.code', { code: data.deviceCode })}</p>}
+      {data.jobsPaused && !asking && <p role="status" data-novie-diary-paused className="m-0 px-3 pb-3 text-xs text-fg-muted">{t('diary.novie.paused')}</p>}
       {asking && !data.enabled && (
         <div role="group" aria-label={label} data-novie-diary-confirm className="mx-3 flex flex-col gap-3 border-t border-border py-3">
           <p className="m-0 text-sm text-fg">{t('diary.novie.confirm')}</p>

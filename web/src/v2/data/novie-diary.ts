@@ -14,6 +14,8 @@ export interface NovieDiary {
   candidateTokens: NovieToken[];
   /** The code of the computer that collected the access, to compare with the one it shows. The first to collect it keeps it. */
   deviceCode: string | null;
+  /** Background jobs that use outside services are paused right now: from her first read, and possibly still after the switch is off. */
+  jobsPaused: boolean;
 }
 export class NovieDiaryError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code); }
@@ -35,6 +37,7 @@ export function parseNovieDiary(value: unknown): NovieDiary {
       ? v.candidateTokens.filter((x): x is NovieToken => !!x && typeof x.id === 'string' && typeof x.label === 'string').map((x) => ({ id: x.id, label: x.label }))
       : [],
     deviceCode: typeof v.deviceKeyFingerprint === 'string' && /^[0-9A-Za-z:-]{4,64}$/.test(v.deviceKeyFingerprint) ? v.deviceKeyFingerprint : null,
+    jobsPaused: v.jobsPaused === true,
   };
 }
 

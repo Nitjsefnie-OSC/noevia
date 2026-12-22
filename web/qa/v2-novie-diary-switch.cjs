@@ -45,7 +45,7 @@ async function signIn(p) {
         const url = route.request().url();
         if (url.endsWith('/enable') && refuse) { refuse = false; await route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unknown"}' }); return; }
         if (url.endsWith('/enable')) { st.enabled = true; st.state = 'waiting_for_mac'; }
-        if (url.endsWith('/disable')) { st.enabled = false; st.state = 'off'; }
+        if (url.endsWith('/disable')) { st.enabled = false; st.state = 'off'; st.jobsPaused = false; }
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(st) });
       });
       await p.route('**/api/profile', async (route) => {
@@ -68,13 +68,13 @@ async function signIn(p) {
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: off at first`); await fits('off'); await shot(p, `off-${w}-${scheme}`);
       await press(sw);
       const ask = p.locator('[data-novie-diary-confirm]'); await ask.waitFor({ state: 'visible' });
-      check((await sw.getAttribute('aria-checked')) === 'false', `${at}: still off while it asks`); await ask.scrollIntoViewIfNeeded(); check(/briefs[^.]*pause\. Backups keep running\./.test(await ask.innerText()), `${at}: says what pauses before it is turned on`); await fits('the question'); await shot(p, `asks-${w}-${scheme}`);
+      check((await sw.getAttribute('aria-checked')) === 'false', `${at}: still off while it asks`); await ask.scrollIntoViewIfNeeded(); check(/outside services pause until you turn this off\. Backups keep running\./.test(await ask.innerText()), `${at}: says what pauses before it is turned on`); await fits('the question'); await shot(p, `asks-${w}-${scheme}`);
       await press(ask.getByRole('button', { name: 'Turn on' }));
       const alert = row.getByRole('alert'); await alert.waitFor({ timeout: 5000 });
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: a failed turn-on says so and stays off`); await fits('the failure'); await shot(p, `failed-${w}-${scheme}`);
       await press(ask.getByRole('button', { name: 'Turn on' }));
       await p.locator('[data-novie-diary="waiting_for_mac"]').waitFor({ timeout: 5000 }); await fits('waiting'); await shot(p, `waiting-${w}-${scheme}`);
-      st.state = 'on'; st.deviceKeyFingerprint = 'a1b2-c3d4-e5f6-0718';
+      st.state = 'on'; st.deviceKeyFingerprint = 'a1b2-c3d4-e5f6-0718'; st.jobsPaused = true;
       await p.locator('[data-novie-diary="on"]').waitFor({ timeout: 13000 });
       check((await row.innerText()).includes('On until you turn it off.'), `${at}: turns to on by itself`); check((await row.innerText()).includes('Code of her computer: a1b2-c3d4-e5f6-0718'), `${at}: shows the code to compare`); await fits('on'); await shot(p, `on-${w}-${scheme}`);
       await press(sw); await p.locator('[data-novie-diary="off"]').waitFor({ timeout: 5000 });
