@@ -344,7 +344,7 @@ function Diagram({ n }: { n: DiagramNode }) {
           ))}
           {flow.boxes.map((b) => (
             <g key={b.id}>
-              <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="8" fill="var(--hover)" />
+              <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="8" fill="var(--selected)" />
               {b.lines.map((l, i) => <text key={i} x={b.x + b.w / 2} y={b.y + b.h / 2 + 4.5 + (i - (b.lines.length - 1) / 2) * FLOW_LINE} textAnchor="middle" fontSize={FLOW_TEXT} fill="currentColor">{l}</text>)}
             </g>
           ))}

@@ -320,6 +320,7 @@ async function runOn(p, opts) {
   await newChat(p);
   await send(p, tap, '/ui checklist', CARD);
   const list = p.locator(CARD).last();
+  { const said = await p.locator('[data-role="user"] .msg-u').last().evaluate((e) => { const s = getComputedStyle(e); return { lines: Math.round((e.clientHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight)), share: e.getBoundingClientRect().width / e.closest('[data-role="user"]').parentElement.getBoundingClientRect().width }; }); check(said.lines === 1 && said.share <= 0.81, `${tag}: a short message of one's own stays on one line (${JSON.stringify(said)})`); }
   await tap(list.locator('label', { hasText: 'Map' }));
   check(await list.locator('input:checked').count() === 2, `${tag}: a row is ticked on tap`);
   if (phone) { const small = await smallTargets(list); check(small.length === 0, `${tag}: every row to tick is 44 px or more (${JSON.stringify(small)})`); }
