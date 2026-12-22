@@ -1025,6 +1025,18 @@ function cliInput(login, d) {
     else if (ch >= ' ') { login.line += ch; cliEmit(login, { t: 'out', d: ch }); }
   }
 }
+/** QA_QUOTA=1|failed: GET /api/admin/quota-hub with made-up numbers, or a hub that cannot be read. Without it the server has no hub (404). */
+function quotaHub(json) {
+  if (process.env.QA_QUOTA === 'failed') return json({ available: false, error: 'unreachable', checked_at: Date.now() });
+  if (process.env.QA_QUOTA !== '1') return json({ error: 'The quota hub is not configured' }, 404);
+  const inHours = (h) => new Date(Date.now() + h * 3600e3).toISOString();
+  const meter = (window_minutes, used_pct, resets_at, scope = null) => ({ window_minutes, scope, state: used_pct === null ? 'UNKNOWN' : 'OK', reason: 'ok', used_pct, resets_at, age_s: 240 });
+  return json({ available: true, checked_at: Date.now(), at: new Date().toISOString(), mode: 'enforce', thresholds: { soft: 0.78, stop: 0.97 }, local_slot: { idle: true }, providers: [
+    { provider: 'claude', state: 'OK', used_pct: 41, meters: [meter(300, 12.4, inHours(3)), meter(10080, 41, inHours(90)), meter(10080, 0, inHours(90), 'scope:qa')] },
+    { provider: 'codex', state: 'STOP', used_pct: null, meters: [meter(300, null, inHours(2)), meter(10080, null, null)] },
+    { provider: 'antigravity', state: 'STOP', used_pct: null, meters: [meter(300, 0, inHours(4)), meter(10080, 99.72, inHours(60)), meter(10080, 86, inHours(30), 'scope:qa')] },
+  ] });
+}
 /** Answers a /api/cli-providers route, or returns false for any other path. */
 function cliRoute(req, res, p, url, b, user, json) {
   if (p === '/api/qa-cli' && req.method === 'POST') {
@@ -1377,6 +1389,7 @@ http.createServer(async (req, res) => {
     return json({ user: USER });
   }
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
+  if (p === '/api/admin/quota-hub') return quotaHub(json);
   if (cliRoute(req, res, p, url, b, USER.username, json)) return;
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: state.passkeys, sessions: qaSessions(now) });
   { const m = /^\/api\/auth\/passkeys\/([^/]+)$/.exec(p); if (m && req.method === 'PATCH') {
