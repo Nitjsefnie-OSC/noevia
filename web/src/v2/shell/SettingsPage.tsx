@@ -897,7 +897,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             {matches.map((m) => {
               const { Icon, subtitle } = GROUP_META[m.groupId];
               const label = groupLabel(m.groupId);
-                            return (
+              const value = values[m.groupId];
+              return (
                 <button
                   key={m.groupId}
                   type="button"
@@ -907,16 +908,18 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                 >
                   <Icon aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate font-medium text-fg">{label}</span>
+                    <span className="flex items-baseline gap-3">
+                      <span className="min-w-0 flex-1 truncate font-medium text-fg">{label}</span>
+                      {value && <span data-settings-value={m.groupId} className={cn('max-w-half shrink-0 truncate text-xs font-normal', value.warn ? 'text-warning' : 'text-fg-muted')}>{value.text}</span>}
+                    </span>
                     {m.via ? (
                       <span id={`settings-match-${m.groupId}`} className="truncate text-xs font-normal text-fg-muted">
                         {t('rail.matchesWord', { word: m.via })}
                       </span>
                     ) : (
-                      <span className="truncate text-xs font-normal text-fg-subtle">{t(subtitle)}</span>
+                      <span data-settings-sub className="text-xs font-normal text-fg-subtle">{t(subtitle)}</span>
                     )}
                   </span>
-                  {values[m.groupId] && <span data-settings-value={m.groupId} className={cn('max-w-half shrink-0 truncate text-xs font-normal', values[m.groupId]?.warn ? 'text-warning' : 'text-fg-muted')}>{values[m.groupId]?.text}</span>}
                 </button>
               );
             })}

@@ -45,9 +45,9 @@ export function useSettingsValues(theme: ReturnType<typeof useTheme>, on: boolea
     return () => { live = false; };
   }, [on, cli]);
 
-  const { theme: choice, mode, appearance } = theme;
+  const { theme: choice, mode } = theme;
   const out: Partial<Record<SettingsGroupId, GroupValue>> = {
-    appearance: { text: choice === 'system' ? t('common.system') : mode === 'light' ? t('settings.mode.light') : appearance.trueBlack ? 'OLED' : t('settings.mode.dark') },
+    appearance: { text: choice === 'system' ? t('common.system') : mode === 'light' ? t('settings.mode.light') : t('settings.mode.dark') },
   };
   if (read.signIn) out['accounts-ai'] = read.signIn === 'attention' ? { text: t('settings.value.signInAgain'), warn: true } : { text: t(read.signIn === 'in' ? 'ai.cli.status.signedIn' : 'ai.cli.status.signedOut') };
   if (read.style === 'default' || read.style === 'concise' || read.style === 'detailed') out['chat-assistant'] = { text: t(`account.assistant.preset.${read.style}`) };

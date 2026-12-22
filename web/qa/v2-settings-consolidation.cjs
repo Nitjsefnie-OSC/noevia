@@ -237,6 +237,8 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       );
       check(minHeight >= 44, `phone 390: every group row >= 44px tall (min=${Math.round(minHeight)}px)`);
       check((await overflow(p)) <= 1, `phone 390 home: zero horizontal overflow (${await overflow(p)})`);
+      const cut = await p.evaluate(() => [...document.querySelectorAll('[data-settings-group-btn] [data-settings-sub], [data-settings-group-btn] [data-settings-value]')].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent));
+      check(cut.length === 0, `phone 390: every group's line and value can be read in full (${cut.join('; ')})`);
       await shot(p, 'settings-phone-390-home');
 
       await p.locator('[data-settings-group-btn="accounts-ai"]').click();
