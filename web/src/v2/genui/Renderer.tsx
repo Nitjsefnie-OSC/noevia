@@ -35,11 +35,13 @@ function SendButton({ label, ctl, off, shared, onClick }: { label?: string; ctl:
     </Button>
   );
 }
+/** The hollow ring of an unpicked mark: a glyph 18 px across, never a row or a card (tests/client/v2-no-outlines.test.cjs lists it). */
+const hollow = 'border border-border-strong';
 /** A checkbox drawn like the choice rows' round marks. The input itself is the control: only its look is ours. */
 function Tick(props: React.ComponentProps<'input'>) {
   return (
     <span className="relative flex size-4.5 shrink-0">
-      <input {...props} type="checkbox" className="peer m-0 size-full appearance-none rounded-sm border border-border-strong outline-none checked:border-fg checked:bg-fg focus-visible:ring-2 focus-visible:ring-ring" />
+      <input {...props} type="checkbox" className={cn(hollow, 'peer m-0 size-full appearance-none rounded-sm outline-none checked:border-fg checked:bg-fg focus-visible:ring-2 focus-visible:ring-ring')} />
       <Check aria-hidden strokeWidth={3} className="pointer-events-none absolute inset-0 m-auto size-3 text-bg opacity-0 peer-checked:opacity-100" />
     </span>
   );
@@ -49,7 +51,7 @@ const selectedOf = (a: UiAnswer | undefined): string[] => (Array.isArray(a?.valu
 const mineOf = (ctl: Ctl, id: string) => (ctl.answer?.nodeId === id ? ctl.answer : undefined);
 
 function Radio({ on }: { on: boolean }) {
-  return <span aria-hidden className={cn('flex size-4.5 shrink-0 items-center justify-center rounded-full border', on ? 'border-fg' : 'border-border-strong group-enabled/row:group-hover/row:border-fg')}>{on && <span className="forced-outline size-2.5 rounded-full bg-fg" />}</span>;
+  return <span aria-hidden className={cn(hollow, 'flex size-4.5 shrink-0 items-center justify-center rounded-full', on ? 'border-fg' : 'group-enabled/row:group-hover/row:border-fg')}>{on && <span className="forced-outline size-2.5 rounded-full bg-fg" />}</span>;
 }
 
 function Choices({ n, ctl }: { n: ChoicesNode; ctl: Ctl }) {

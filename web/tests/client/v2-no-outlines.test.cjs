@@ -25,6 +25,7 @@ const OUTLINE = /^(?:[a-z0-9-]+:)*(?:border|border-(?:border|border-strong|brand
 const ALLOWED_GLYPHS = {
   'components/StatusDot.tsx': 1, // the "disconnected" hollow dot
   'components/QuickToggles.tsx': 1, // the "off" hollow dot
+  'genui/Renderer.tsx': 1, // the unpicked radio and checkbox mark on a question card (approved drawing, 2026-12-21)
   'surfaces/Agents.tsx': 3, // interrupted, needs-input half dot, queued
 };
 
