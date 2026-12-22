@@ -33,6 +33,8 @@ const SCHEMA: &str = include_str!("../../../crates/server-store/tests/fixtures/n
 const CODE: &str = "synthetic-nodeoff-chat-code";
 const ORIGIN: &str = "http://127.0.0.1:18021";
 const START: &str = "0123456789abcdef0123456789abcdef";
+const CARD_ASK: &str = "QA synthetic: ask me with a card";
+const CARD: &str = r#"{"v":1,"nodes":[{"type":"choices","id":"drink","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]}]}"#;
 const UNAVAILABLE_BODY: &str = r#"{"error":"The server is not answering. Please retry."}"#;
 
 type UpBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
@@ -157,6 +159,25 @@ async fn mock_engine() -> Arc<MockEngine> {
                                     })
                                     .to_string(),
                                 ));
+                            }
+                            // A model that shows a card when asked for one and offered the tool.
+                            let last = v["messages"].as_array().and_then(|m| m.last());
+                            let asked = last.is_some_and(|m| {
+                                m["role"] == "user" && m["content"].to_string().contains(CARD_ASK)
+                            });
+                            if asked && v["tools"].to_string().contains("render_ui") {
+                                let chunk = serde_json::json!({"id": "qa-1", "object": "chat.completion.chunk", "created": 0, "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "render_ui", "arguments": CARD}}]}, "finish_reason": "tool_calls"}]});
+                                return Ok(Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/event-stream")
+                                    .body(
+                                        Full::new(Bytes::from(format!(
+                                            "data: {chunk}\n\ndata: [DONE]\n\n"
+                                        )))
+                                        .map_err(|err| match err {})
+                                        .boxed(),
+                                    )
+                                    .unwrap());
                             }
                             let sse = format!(
                                 "data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"Hello Node-free.\"}},\"finish_reason\":null}}]}}\n\ndata: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n"
@@ -823,4 +844,129 @@ async fn nodeoff_project_chat_turn_and_first_chat_delete_succeed_with_node_stopp
         "first chat delete with Node stopped must not be pending: {head}\n{body}"
     );
     assert!(f.node.hits.lock().unwrap().is_empty());
+}
+
+const CARD_SWITCHES: [(&str, Option<&str>); 6] = [
+    ("NOEVIA_RUST_CHAT_FENCE", Some("1")),
+    ("NOEVIA_RUST_CHAT_SAVES", Some("1")),
+    ("NOEVIA_RUST_CHAT_BRIDGES", Some("1")),
+    ("NOEVIA_RUST_USAGE_WRITES", Some("1")),
+    ("NOEVIA_RUST_MAINT_AUTHORITY", Some("1")),
+    ("NOEVIA_RUST_ADMISSION_AUTHORITY", Some("1")),
+];
+
+/// The events of a stream.
+fn events(body: &str) -> Vec<serde_json::Value> {
+    body.lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+async fn post(f: &TestFront, path: &str, body: &serde_json::Value) -> (u16, String) {
+    let (status, _, text) = send_json(
+        f.addr,
+        "POST",
+        path,
+        Some(&f.jar),
+        Some(&f.csrf),
+        &body.to_string(),
+    )
+    .await;
+    (status, text)
+}
+
+/// What the engine was sent last: the last user text, and whether `render_ui` was offered.
+fn last_request(f: &TestFront) -> (String, bool) {
+    let sent = f.engine.chat_requests.lock().unwrap();
+    let turn = sent
+        .iter()
+        .rev()
+        .find(|v| v["stream"] == serde_json::json!(true))
+        .expect("no streamed request");
+    let user = turn["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    (
+        user["content"].to_string(),
+        turn["tools"].to_string().contains("render_ui"),
+    )
+}
+
+/// `generativeUi` on: the card is shown, saved with its spec, answered once, and the model reads the stored labels.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_is_shown_saved_and_answered_once() {
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
+    let f = spawn_front(true, &switches).await;
+    let chat = "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9701";
+    let (status, body) = post(
+        &f,
+        "/api/chat",
+        &serde_json::json!({"chatId": chat, "message": CARD_ASK, "history": []}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let seen = events(&body);
+    let cards: Vec<_> = seen.iter().filter(|e| e["type"] == "ui").collect();
+    assert_eq!(cards.len(), 1, "{body}");
+    assert_eq!(cards[0]["fallback"], "1. Tea\n2. Coffee");
+    assert!(!seen.iter().any(|e| e["name"] == "render_ui"), "{body}");
+    let ui_id = cards[0]["uiId"].as_str().unwrap().to_owned();
+
+    let mut history = vec![
+        serde_json::json!({"role": "user", "content": CARD_ASK}),
+        serde_json::json!({"role": "assistant", "content": "Hello Node-free.", "ui": {
+            "v": 1, "uiId": ui_id, "spec": cards[0]["spec"], "fallback": "forged"}}),
+    ];
+    let path = format!("/api/chats/{chat}/history");
+    let (status, body) = post(&f, &path, &serde_json::json!({"history": history})).await;
+    assert_eq!(status, 200, "{body}");
+
+    let answer = |selected: &str| {
+        serde_json::json!({"chatId": chat, "message": "the client's own line", "history": [],
+            "uiAnswer": {"uiId": ui_id, "nodeId": "drink", "event": "choice", "value": {"selected": [selected]}}})
+    };
+    let (status, body) = post(&f, "/api/chat", &answer("CANARY-7f3a")).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.contains("uiAnswerInvalid") && !body.contains("CANARY"),
+        "{body}"
+    );
+
+    let (status, body) = post(&f, "/api/chat", &answer("b")).await;
+    assert_eq!(status, 200, "{body}");
+    let (said, offered) = last_request(&f);
+    assert!(offered);
+    assert!(said.contains("Coffee") && said.contains(&ui_id), "{said}");
+    assert!(!said.contains("own line"), "{said}");
+
+    history.push(answer("b"));
+    history[2] = serde_json::json!({"role": "user", "content": "Coffee", "uiAnswer": history[2]["uiAnswer"]});
+    let (status, body) = post(&f, &path, &serde_json::json!({"history": history})).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post(&f, "/api/chat", &answer("a")).await;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("uiAnswerUsed"), "{body}");
+}
+
+/// Off (the default): the tool is not offered, and an answer is only the person's line.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_the_card_switch_off_nothing_is_offered_or_checked() {
+    let f = spawn_front(true, &CARD_SWITCHES).await;
+    let (status, body) = post(
+        &f,
+        "/api/chat",
+        &serde_json::json!({"chatId": "6f0c1a52-3d0e-4c57-9a55-0b1f6f2a9702", "message": CARD_ASK, "history": [],
+            "uiAnswer": {"uiId": "ui_none", "nodeId": "drink", "event": "choice", "value": {"selected": ["a"]}}}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(!events(&body).iter().any(|e| e["type"] == "ui"), "{body}");
+    let (said, offered) = last_request(&f);
+    assert!(!offered && said.contains(CARD_ASK), "{said}");
 }

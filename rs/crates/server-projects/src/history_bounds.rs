@@ -32,12 +32,13 @@
 //! **Cards.** `ui` (an assistant card) and `uiAnswer` (the person's answer, a user turn) are
 //! reserved keys with their own rules, not unknown keys:
 //!
-//! - `ui` is kept only on an assistant entry, an `answers` variant or an assistant `tail` entry, and
-//!   only in its plain-text form `{v: 1, uiId, fallback}`: the spec is dropped and the fallback has
-//!   its control characters removed and is cut to [`FALLBACK_MAX`] UTF-16 units. A `ui` without a
-//!   valid `uiId`, or on any other role, is dropped. (With the `generativeUi` switch off a card is
-//!   stored as text, and no switch exists yet: the validator and the switch land with B2 and B1,
-//!   and the PR that revalidates a spec on save, B5b, keeps it when the switch is on.)
+//! - `ui` is kept only on an assistant entry, an `answers` variant or an assistant `tail` entry. Its spec is
+//!   checked again ([`genui_spec`], the rules the model's call meets); one that passes is stored as
+//!   `{v: 1, uiId, spec, fallback, untrusted?}` with the fallback written here, never the one sent. One that
+//!   fails, or a card saved without a spec (the client sends none while the `generativeUi` switch is off), is
+//!   stored as text: `{v: 1, uiId, fallback, untrusted?}`, the fallback with its control characters removed
+//!   and cut to [`FALLBACK_MAX`] UTF-16 units. A `ui` without a valid `uiId`, or on any other role, is dropped.
+//!   The newest [`CARDS_PER_CHAT`] cards keep their spec; older ones are kept as text.
 //! - `uiAnswer` is kept only on a user entry, as `{uiId, nodeId, event, value?}` within
 //!   [`UI_ANSWER_MAX_BYTES`]; anything else is dropped as a whole.
 //!
@@ -59,6 +60,8 @@ pub const FIELDS_PER_ENTRY: usize = 16;
 pub const CHAT_BUDGET_BYTES: usize = 1024 * 1024;
 /// A card's stored fallback text, in UTF-16 units.
 pub const FALLBACK_MAX: usize = 4000;
+/// Cards of one chat stored with their spec; older ones keep their text.
+pub const CARDS_PER_CHAT: usize = 50;
 /// A stored `uiAnswer`, serialised.
 pub const UI_ANSWER_MAX_BYTES: usize = 20 * 1024;
 /// The longest string inside a `uiAnswer` value, in UTF-16 units.
@@ -212,6 +215,8 @@ fn collect(v: &JValue, depth: usize, out: &mut HashMap<Vec<u8>, usize>) {
 
 struct Walk<'a> {
     used: usize,
+    /// Cards kept with their spec so far, newest first (second pass).
+    cards: usize,
     /// The known-field caps, applied in the first pass.
     known: Known<'a>,
     report: Report,
@@ -227,6 +232,7 @@ struct Walk<'a> {
 pub fn bound(history: &mut [JValue], existing: Option<&[JValue]>) -> Report {
     let mut walk = Walk {
         used: 0,
+        cards: 0,
         known: Known::new(existing),
         report: Report::default(),
         existing: Existing {
@@ -263,25 +269,38 @@ fn valid_id(v: &JValue) -> Option<&str> {
     ok.then_some(s)
 }
 
-/// A card as it is stored while no spec is kept: `{v: 1, uiId, fallback}`; `None` when it may not
-/// be stored at all.
-fn card_text_form(card: &JValue, role: Option<&str>) -> Option<JValue> {
+/// A card as it is stored (module docs), or `None` when it may not be stored at all.
+fn card_stored(card: &JValue, role: Option<&str>) -> Option<JValue> {
     if role != Some("assistant") || !matches!(card, JValue::Obj(_)) {
         return None;
     }
     let id = valid_id(card.get("uiId"))?;
-    let fallback = match card.get("fallback") {
-        JValue::Str(s) => {
+    let spec = match card.get("spec") {
+        spec @ JValue::Obj(_) => {
+            wtf16::stringify(spec).and_then(|text| genui_spec::validate(&text).ok())
+        }
+        _ => None,
+    };
+    let fallback = match (&spec, card.get("fallback")) {
+        (Some(spec), _) => genui_spec::fallback(spec),
+        (None, JValue::Str(s)) => {
             let clean: String = s.chars().filter(|c| !control(*c)).collect();
             wtf16::slice(&clean, FALLBACK_MAX)
         }
         _ => String::new(),
     };
-    Some(JValue::obj([
+    let mut fields = vec![
         ("v", JValue::Num(1.0)),
         ("uiId", JValue::Str(id.to_string())),
-        ("fallback", JValue::Str(fallback)),
-    ]))
+    ];
+    if let Some(spec) = spec {
+        fields.push(("spec", spec.to_value()));
+    }
+    fields.push(("fallback", JValue::Str(fallback)));
+    if card.get("untrusted") == &JValue::Bool(true) {
+        fields.push(("untrusted", JValue::Bool(true)));
+    }
+    Some(JValue::obj(fields))
 }
 
 /// Whether every string in `v` (to a shallow depth) is within [`ANSWER_STRING_MAX`] and no object
@@ -379,7 +398,22 @@ impl Walk<'_> {
         let mut next = Vec::with_capacity(old.len());
         for (key, value) in old {
             match key.as_str() {
-                CARD => match card_text_form(&value, role) {
+                // The second pass meets checked cards, newest first: past the cap a card keeps only its text.
+                CARD if !self.reserving => {
+                    let mut card = value;
+                    if let JValue::Obj(parts) = &mut card {
+                        if parts.iter().any(|(k, _)| k == "spec") {
+                            if self.cards >= CARDS_PER_CHAT {
+                                parts.retain(|(k, _)| k != "spec");
+                                self.report.cards_rewritten += 1;
+                            } else {
+                                self.cards += 1;
+                            }
+                        }
+                    }
+                    next.push((key, card));
+                }
+                CARD => match card_stored(&value, role) {
                     Some(card) => {
                         if card != value {
                             self.report.cards_rewritten += 1;
@@ -739,6 +773,56 @@ mod tests {
             out,
             r#"[{"role":"user","content":"q","answers":[{"content":"a","ui":{"v":1,"uiId":"u1","fallback":"f"}}],"branches":[{"content":"v","tail":[{"role":"assistant","content":"t","ui":{"v":1,"uiId":"u2","fallback":"g"}},{"role":"user","content":"w"}]}]}]"#
         );
+    }
+
+    const SPEC: &str = r#"{"v":1,"nodes":[{"type":"choices","id":"c","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]}]}"#;
+
+    #[test]
+    fn a_checked_card_keeps_its_spec_and_the_fallback_is_written_here() {
+        let given = format!(
+            r#"[{{"role":"assistant","content":"r","ui":{{"v":1,"uiId":"ui_a","spec":{SPEC},"fallback":"forged","untrusted":true,"extra":1}}}}]"#
+        );
+        let (out, _) = run(&given);
+        assert_eq!(
+            out,
+            format!(
+                r#"[{{"role":"assistant","content":"r","ui":{{"v":1,"uiId":"ui_a","spec":{SPEC},"fallback":"1. Tea\n2. Coffee","untrusted":true}}}}]"#
+            )
+        );
+        assert_eq!(run(&out).0, out, "a second save changes nothing");
+        // A card that names a part the format does not have keeps only its text.
+        let bad = given.replace("choices", "approval");
+        assert_eq!(
+            run(&bad).0,
+            r#"[{"role":"assistant","content":"r","ui":{"v":1,"uiId":"ui_a","fallback":"forged","untrusted":true}}]"#
+        );
+        let user = given.replace(r#""assistant""#, r#""user""#);
+        assert_eq!(run(&user).0, r#"[{"role":"user","content":"r"}]"#);
+    }
+
+    #[test]
+    fn the_newest_50_cards_keep_their_spec() {
+        let card = |i: usize| {
+            format!(
+                r#"{{"role":"assistant","content":"r","ui":{{"v":1,"uiId":"ui_{i}","spec":{SPEC},"fallback":""}}}}"#
+            )
+        };
+        for (n, text_only) in [(CARDS_PER_CHAT, 0), (CARDS_PER_CHAT + 2, 2)] {
+            let (out, _) = run(&format!(
+                "[{}]",
+                (0..n).map(card).collect::<Vec<_>>().join(",")
+            ));
+            let kept = parse(&out);
+            for (i, entry) in kept.iter().enumerate() {
+                let spec = matches!(entry.get("ui").get("spec"), JValue::Obj(_));
+                assert_eq!(spec, i >= text_only, "{n}/{i}");
+                assert_eq!(
+                    entry.get("ui").get("fallback").as_str(),
+                    Some("1. Tea\n2. Coffee")
+                );
+            }
+            assert_eq!(run(&out).0, out);
+        }
     }
 
     #[test]
