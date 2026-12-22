@@ -104,8 +104,8 @@ pub enum CredentialScope {
     DeviceToken { grant_id: String },
     /// `UI_AUTH_TOKEN` legacy compatibility credential (always fails closed if any taint exists).
     Legacy,
-    /// Server work nobody is signed in for, of a kind a test proves never carries Diary text
-    /// ([`BackgroundJob`]). Not held up by one token's taint; a whole-account lock still stops it.
+    /// Server work nobody is signed in for, of a kind named in [`BackgroundJob`]. Not held up by one
+    /// token's taint; a whole-account lock still stops it.
     Background { job: BackgroundJob },
     /// Anonymous or unbound background task (always fails closed if any taint exists).
     #[default]
@@ -113,11 +113,12 @@ pub enum CredentialScope {
 }
 
 /// Background work that keeps running while a service token is Diary-tainted, unless
-/// `NOEVIA_DIARY_BACKGROUND_JOBS=block`.
+/// `NOEVIA_DIARY_BACKGROUND_JOBS=block`. A whole-account lock stops all of it.
 ///
-/// Every entry needs a test that reads a marked Diary through the bridge, runs the job against an
-/// external-classified server and finds no marker in what was sent
-/// (`tests/hermes_diary/background_jobs.rs`; sign-in renewal: the two brokers' own tests). Anything without that proof stays
+/// [`BackgroundJob::OffsiteBackup`] is the owner's decision, not a proof. Every other entry needs a
+/// test that reads a marked Diary through the bridge, runs the job against an external-classified
+/// server and finds no marker in what was sent (`tests/hermes_diary/background_jobs.rs`; sign-in
+/// renewal: the two brokers' own tests). Anything without that proof stays
 /// [`CredentialScope::Unbound`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackgroundJob {
@@ -127,6 +128,10 @@ pub enum BackgroundJob {
     ToolDiscovery,
     /// Renewing a stored sign-in: the request holds only the stored refresh token.
     SignInRefresh,
+    /// The nightly off-site backup and its copy to Drive or S3, and nothing else. Its archive does
+    /// hold the Diary, encrypted with the owner's backup key: the owner decided on 2026-12-22 that
+    /// it keeps running.
+    OffsiteBackup,
 }
 
 impl TaintSource {

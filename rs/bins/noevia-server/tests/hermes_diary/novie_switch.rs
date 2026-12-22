@@ -528,6 +528,171 @@ async fn a_damaged_ledger_gives_no_access_and_no_false_off() {
     assert_eq!(mac.read(&b, &grant).await.status, 200);
 }
 
+/// Her bridge asks `/session-policy` before every read, so both sides of that pair must be free.
+#[tokio::test]
+async fn novie_reads_as_often_as_she_likes_and_other_grants_keep_their_limit() {
+    const POLICY: &str = "/api/internal/hermes-diary/v1/session-policy";
+    let d = tempfile::tempdir().unwrap();
+    let b = started(d.path()).await;
+    let mac = Mac::new(7);
+    let grant = collected(&b, &mac).await;
+    for i in 0..40 {
+        for target in [POLICY, READ_MONTHS] {
+            let proof = mac.proof("GET", target, "", bearer(&grant), now_ms());
+            let mut headers = bridge_hdrs(bearer(&grant), SWITCH_SESSION_ID, SVC_A_LOCAL);
+            headers.push(proof);
+            let r = send(b.internal_addr, "GET", target, &headers, "").await;
+            assert_eq!(r.status, 200, "{i} {target}: {}", r.body);
+        }
+    }
+    // Her reads count against nobody else, and a timed unlock still stops at six.
+    let (_, timed, first) = unlock_and_read_months(&b, "timed", TOK_A2_LOCAL, SVC_A2_LOCAL).await;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let headers = bridge_hdrs(&timed, "timed", SVC_A2_LOCAL);
+    let mut codes = Vec::new();
+    for _ in 0..6 {
+        let r = send(b.internal_addr, "GET", READ_MONTHS, &headers, "").await;
+        codes.push(r.status);
+    }
+    assert_eq!(codes, [200, 200, 200, 200, 200, 429]);
+}
+
+/// The checks the paused jobs really make, all without a caller: scheduled agents and workflows (and
+/// those a webhook starts), the external search index and server-wide work.
+async fn jobs_run(b: &Booted) -> Vec<bool> {
+    let src = Arc::clone(&b.app.egress_source);
+    let user = Some(OWNER_A.to_owned());
+    vec![
+        egress::spawn_for_source(Arc::clone(&src), user, external_allowed())
+            .await
+            .unwrap(),
+        egress::url_allowed_for_source(&src, None, "https://embed.example.com/v1"),
+        egress::scope_app(&b.app, external_allowed()).await,
+    ]
+}
+
+#[tokio::test]
+async fn paused_jobs_go_on_when_the_switch_goes_off_and_pause_again_with_the_next_read() {
+    let d = tempfile::tempdir().unwrap();
+    let b = started(d.path()).await;
+    let mac = Mac::new(7);
+    let grant = collected(&b, &mac).await;
+    assert_eq!(switch(&b).await["jobsPaused"], false, "nothing read yet");
+    assert_eq!(jobs_run(&b).await, [true; 3]);
+    assert_eq!(mac.read(&b, &grant).await.status, 200);
+    assert_eq!(switch(&b).await["jobsPaused"], true);
+    assert_eq!(jobs_run(&b).await, [false; 3]);
+
+    assert_eq!(turn(&b, false).await.json()["jobsPaused"], false);
+    assert_eq!(jobs_run(&b).await, [true; 3]);
+    // The lock itself stays: for the token, for its session, and for a caller nobody verified.
+    let token = CredentialScope::ServiceToken {
+        token_id: TOK_A_LOCAL.into(),
+    };
+    let session = LineageHeader::Valid(hash_session_lineage(SWITCH_SESSION_ID));
+    for (scope, lineage) in [
+        (token, LineageHeader::Absent),
+        (CredentialScope::BrowserSession, session),
+        (CredentialScope::Legacy, LineageHeader::Absent),
+    ] {
+        let held = ctx(&b, scope.clone(), lineage);
+        assert!(
+            !egress::scope_context(held, external_allowed()).await,
+            "{scope:?}"
+        );
+    }
+    drop(b);
+    let b = boot_with_grants(d.path(), Some("token"), None, true).await;
+    assert_eq!(jobs_run(&b).await, [true; 3], "after a restart");
+
+    let grant = collected(&b, &mac).await;
+    assert_eq!(mac.read(&b, &grant).await.status, 200);
+    assert_eq!(
+        jobs_run(&b).await,
+        [false; 3],
+        "the next read pauses them again"
+    );
+    revoke_grant(&b, grant["grantId"].as_str().unwrap()).await;
+    assert_eq!(
+        jobs_run(&b).await,
+        [true; 3],
+        "revoking turns it off as well"
+    );
+}
+
+#[tokio::test]
+async fn another_tokens_lock_keeps_the_jobs_paused() {
+    let d = tempfile::tempdir().unwrap();
+    let b = started(d.path()).await;
+    let mac = Mac::new(7);
+    let grant = collected(&b, &mac).await;
+    assert_eq!(mac.read(&b, &grant).await.status, 200);
+    let (_, _, r) = unlock_and_read_months(&b, "timed", TOK_A2_LOCAL, SVC_A2_LOCAL).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(turn(&b, false).await.json()["jobsPaused"], true);
+    assert_eq!(jobs_run(&b).await, [false; 3]);
+}
+
+#[tokio::test]
+async fn off_ends_a_timed_read_already_running() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let gate = Arc::new(DiaryGate::default());
+    let held = Some(Arc::clone(&gate));
+    let b = Arc::new(boot_inner(d.path(), Some("token"), None, true, held, &[]).await);
+    assert_eq!(turn(&b, true).await.status, 200);
+    let task_b = Arc::clone(&b);
+    let read = tokio::spawn(async move {
+        unlock_and_read_months(&task_b, "timed", TOK_A_LOCAL, SVC_A_LOCAL)
+            .await
+            .2
+    });
+    tokio::time::timeout(Duration::from_secs(20), gate.entered.notified())
+        .await
+        .unwrap();
+    assert_eq!(turn(&b, false).await.json()["state"], "off");
+    gate.release.notify_one();
+    let r = read.await.unwrap();
+    assert_eq!(r.json()["error"], "grant_revoked", "{}", r.body);
+    assert!(!r.body.contains("2026-12"));
+}
+
+#[tokio::test]
+async fn off_with_a_damaged_ledger_still_ends_every_timed_unlock() {
+    let d = tempfile::tempdir().unwrap();
+    let b = started(d.path()).await;
+    assert_eq!(turn(&b, true).await.status, 200);
+    let (_, first, r) = unlock_and_read_months(&b, "one", TOK_A_LOCAL, SVC_A_LOCAL).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let (_, second, r) = unlock_and_read_months(&b, "two", TOK_A2_LOCAL, SVC_A2_LOCAL).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    write_0600(&grants_file(d.path()), b"{");
+    let off = turn(&b, false).await;
+    assert_eq!(off.status, 503, "{}", off.body);
+    for (bearer, sid, svc) in [(&first, "one", SVC_A_LOCAL), (&second, "two", SVC_A2_LOCAL)] {
+        let headers = bridge_hdrs(bearer, sid, svc);
+        let r = send(b.internal_addr, "GET", READ_MONTHS, &headers, "").await;
+        assert_eq!(r.json()["error"], "grant_revoked", "{}", r.body);
+    }
+    let audit = owner_call(&b, "GET", "audit", COOKIE_A, Value::Null).await;
+    assert_eq!(audit.body.matches("\"eventType\":\"revoke\"").count(), 2);
+}
+
+#[tokio::test]
+async fn a_locked_token_cannot_reach_the_backup() {
+    let d = tempfile::tempdir().unwrap();
+    let b = started(d.path()).await;
+    let mac = Mac::new(7);
+    let grant = collected(&b, &mac).await;
+    assert_eq!(mac.read(&b, &grant).await.status, 200);
+    let headers = [format!("Authorization: Bearer {SVC_A_LOCAL}")];
+    for step in ["run", "copy", "verify"] {
+        let route = format!("/api/admin/offsite-backup/{step}");
+        let r = send(b.public_addr, "POST", &route, &headers, "").await;
+        assert_eq!(r.status, 403, "{step}: {}", r.body);
+    }
+}
+
 /// A signature a real Secure Enclave made through the client's own code, with a throwaway key: both
 /// sides build the same text, and the Enclave's DER is what the server reads.
 #[test]

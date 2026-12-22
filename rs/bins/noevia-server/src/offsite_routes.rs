@@ -985,12 +985,18 @@ impl Service {
         // must not block that first copy.
         let me = Arc::clone(self);
         let handle = tokio::runtime::Handle::current();
+        // The first copy is the administrator's who connected, whenever the approval arrives.
+        let caller = crate::egress::current_context();
         let after: Box<dyn FnOnce() + Send> = Box::new(move || {
             if let Some(h) = hook {
                 h();
             }
             handle.spawn(async move {
-                let _ = me.copy_to_drive(&Pace::none()).await;
+                let copy = async { me.copy_to_drive(&Pace::none()).await };
+                let _ = match caller {
+                    Some(ctx) => crate::egress::scope_context(ctx.detached_clone(), copy).await,
+                    None => copy.await,
+                };
             });
         });
         self.drive
@@ -1079,7 +1085,10 @@ impl Service {
         if !schedule::due(hour_zone, now, self.settings.hour, last, self.retry_of()) {
             return false;
         }
-        if let Err(e) = self.run_now(app, self.scheduled_pace(clock)).await {
+        // The owner's own backup keeps running while a service token holds a Diary lock.
+        let job = crate::egress::BackgroundJob::OffsiteBackup;
+        let run = self.run_now(app, self.scheduled_pace(clock));
+        if let Err(e) = crate::egress::scope_job(app, job, run).await {
             log(
                 "offsite.failed",
                 vec![("message", s(&js_json::js_slice(&e.message, 200)))],
