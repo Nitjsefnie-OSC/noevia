@@ -6,6 +6,7 @@
 //! workflow's own secret as `Authorization: Bearer nwh_…`, rate limited, at most 16 KiB.
 
 use crate::flows::{next_after, HookRefusal, NoDraft, Refusal, Service};
+use crate::hermes_diary_bridge::TaintScopeMode;
 use crate::identity::{self, creds_of, now_ms};
 use crate::App;
 use axum::body::{to_bytes, Body};
@@ -253,7 +254,10 @@ pub async fn serve(
 ) -> Response<Body> {
     let (parts, body) = req.into_parts();
     if let Some(id) = hook_id(&path) {
-        return hook(app, conn.peer.ip(), &parts, body, id).await;
+        let Some(svc) = app.flows.clone() else {
+            return not_found();
+        };
+        return hook(app, svc, conn.peer.ip(), &parts, body, id).await;
     }
     let creds = creds_of(&parts);
     let layer = Arc::clone(&app.identity);
@@ -353,16 +357,14 @@ pub(crate) async fn write_or_try(
 }
 
 /// The webhook. Nothing of the body is read before the secret has been accepted.
-async fn hook(
+pub(crate) async fn hook(
     app: &Arc<App>,
+    svc: Arc<Service>,
     peer: std::net::IpAddr,
     parts: &axum::http::request::Parts,
     body: Body,
     id: &str,
 ) -> Response<Body> {
-    let Some(svc) = app.flows.clone() else {
-        return not_found();
-    };
     if parts.method != Method::POST {
         return err(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
     }
@@ -385,8 +387,12 @@ async fn hook(
     let user = match checked {
         Ok(Ok(user)) => {
             crate::egress::set_current_tenant(&user);
-            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
-                return refused;
+            // With per-token locks it starts, as a timetable does: the run has no caller, so each of
+            // its outside calls is refused while a token is locked and its local steps go on.
+            if app.hermes_diary_bridge.scope_mode() == TaintScopeMode::Account {
+                if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
+                    return refused;
+                }
             }
             user
         }
@@ -416,9 +422,11 @@ async fn hook(
     let source = hook_source(peer, &parts.headers, app.config.trust_proxy);
     let id = id.to_owned();
     // SQLite, off the async threads; `start` still finds the runtime from here.
-    tokio::task::spawn_blocking(move || start_from_hook(&svc, &user, &id, &request, &source))
-        .await
-        .unwrap_or_else(|_| unavailable(store::Error::Unavailable))
+    crate::egress::spawn_blocking_in_context(move || {
+        start_from_hook(&svc, &user, &id, &request, &source)
+    })
+    .await
+    .unwrap_or_else(|_| unavailable(store::Error::Unavailable))
 }
 
 /// The address a webhook call came from, as the audit line records it.

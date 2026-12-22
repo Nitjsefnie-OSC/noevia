@@ -214,13 +214,15 @@ pub fn shared_provider(app: &Arc<App>) -> Option<Arc<LocalSearchProvider>> {
     let egress_source = Arc::clone(&app.egress_source);
     app.local_search
         .get_or_init(|| {
-            let guard: ::local_search::EgressGuard = Arc::new(move |_url: &str| {
-                if let Some(ctx) = crate::egress::current_context() {
-                    !egress_source.is_tainted_ram_only(ctx.tenant().as_deref())
-                } else {
-                    !egress_source.is_tainted_ram_only(None)
-                }
-            });
+            let guard: ::local_search::EgressGuard =
+                Arc::new(move |_url: &str| match crate::egress::current_context() {
+                    Some(ctx) => !egress_source.is_context_tainted_ram_only(
+                        ctx.tenant().as_deref(),
+                        &ctx.credential_scope(),
+                        &ctx.lineage(),
+                    ),
+                    None => !egress_source.is_tainted_ram_only(None),
+                });
             LocalSearchProvider::new(config.clone())
                 .ok()
                 .map(|p| Arc::new(p.with_egress_guard(guard)))
@@ -253,7 +255,12 @@ pub async fn internal_op(app: Option<Arc<App>>, raw: &[u8]) -> Response<Body> {
         .and_then(|r| r.user_id)
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    if app.egress_source.is_tainted_async(req_uid.clone()).await {
+    let (cred_scope, lineage) = crate::egress::caller_scope(&app.egress_source, req_uid.as_deref());
+    if app
+        .egress_source
+        .is_context_tainted_async(req_uid.clone(), cred_scope, lineage)
+        .await
+    {
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }
     let Some(provider) = shared_provider(&app) else {
