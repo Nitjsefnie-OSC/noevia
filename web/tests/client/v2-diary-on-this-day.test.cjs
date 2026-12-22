@@ -135,7 +135,7 @@ test('it reads in the person’s language', async () => {
   const w = world({ onThisDay: [card(THIS_YEAR - 2, 'Synthetischer Eintrag.')] });
   await withDom(server, { role: 'member', hash: '#/diary', handler: w.handler, language: 'de-DE' }, async (d) => {
     await open(d);
-    await d.settle(200);
+    await d.waitFor(() => /An diesem Tag/.test(section(d)?.querySelector('h2')?.textContent ?? ''), { what: 'the German words, which load on their own (#4462)' });
     const s = section(d);
     assert.match(s.querySelector('h2').textContent, /An diesem Tag/);
     assert.match(s.textContent, /vor 2 Jahren/);
