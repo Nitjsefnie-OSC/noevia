@@ -39,7 +39,7 @@ const measure = (p) => p.evaluate(() => {
       await p.goto(`${on.base}/ui-v2.html#/settings/providers`);
       for (const cli of phone ? ['all'] : ['claude', 'agy', 'codex']) {
         if (!phone) await p.locator(`[data-pm-row="cli:${cli}"] button`).first().click({ timeout: 20000 });
-        const card = p.locator(`[data-plan-usage="${cli}"]`); await card.waitFor({ timeout: 20000 }); await card.scrollIntoViewIfNeeded(); await p.waitForTimeout(500);
+        const card = p.locator(`[data-plan-usage="${cli}"]`); await card.waitFor({ timeout: 20000 }); await p.waitForTimeout(phone ? 3000 : 300); /* a page opened at a section holds it in place for a moment */ await card.evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(400);
         const m = await measure(p); const name = `${w} ${lang} ${scheme} ${cli}`;
         check(m && m.out.length === 0 && !m.wide, `${name}: nothing cut or outside the card ${JSON.stringify(m && m.out)}`);
         const want = { all: [5, 2], claude: [2, 0], agy: [3, 0], codex: [0, 2] }[cli];

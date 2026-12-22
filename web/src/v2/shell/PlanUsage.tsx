@@ -6,12 +6,20 @@ import { useSession } from '../data/session';
 import { useT } from '../i18n';
 import '../i18n/account';
 import '../i18n/settings';
-import { formatDateTime, formatPct } from '../i18n/format';
+import { formatClock, formatDateTime, formatPct, formatWeekday } from '../i18n/format';
 import { parsePlanUsage, USAGE_CLIS, windowLength, type PlanUsageRead } from '../lib/plan-usage';
 import { cn } from '../lib/utils';
-import { SettingCard, SettingRow } from './settings-ui';
+import { SettingCard } from './settings-ui';
 
 const NAME = { claude: 'ai.accounts.short.claude', agy: 'ai.accounts.short.agy', codex: 'ai.accounts.short.codex', freebuff: 'ai.accounts.short.freebuff' } as const;
+
+const DAY = 86_400_000;
+/** "16:18" today, "Thu 04:22" within six days either way, and the full date beyond that. */
+function shortTime(at: number, locale: string): string {
+  const now = new Date();
+  if (new Date(at).toDateString() === now.toDateString()) return formatClock(at, locale);
+  return Math.abs(at - now.getTime()) < 6 * DAY ? `${formatWeekday(at, locale)} ${formatClock(at, locale)}` : formatDateTime(at, locale);
+}
 
 /** What the server's usage hub says, read again when `tick` changes. Null while it is being read, for a member, and on a server without a hub. */
 export function usePlanUsage(tick: number): PlanUsageRead | null {
@@ -48,18 +56,20 @@ export function PlanUsageCard({ read, cli }: { read: PlanUsageRead | null; cli?:
           // Rounded down: a plan with a little left never reads as 100%.
           const pct = w.used === null ? null : Math.floor(w.used);
           return (
-            <SettingRow key={`${c}-${w.minutes}-${w.some}`} label={label} hint={w.resetsAt ? t('settings.usage.resets', { time: formatDateTime(w.resetsAt, t.locale) }) : undefined}>
-              {pct === null ? <span data-plan-usage-unknown="" className="text-sm text-fg-muted">{t('settings.usage.unknown')}</span> : (
-                <>
-                  <Progress value={pct} aria-label={label} className="w-20 max-sm:w-14" />
-                  <span className={cn('text-right text-sm tabular-nums', read.ok && pct >= read.soft ? 'font-medium text-warning' : 'text-fg-muted')}>{t('settings.usage.used', { pct: formatPct(pct, t.locale) })}</span>
-                </>
-              )}
-            </SettingRow>
+            <div key={`${c}-${w.minutes}-${w.some}`} data-plan-usage-row="" className="flex flex-col gap-1.5 px-4 py-3">
+              <span className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span className="text-sm text-fg">{label}</span>
+                {pct === null
+                  ? <span data-plan-usage-unknown="" className="text-sm text-fg-muted">{t('settings.usage.unknown')}</span>
+                  : <span className={cn('text-sm tabular-nums', read.ok && pct >= read.soft ? 'font-medium text-warning' : 'text-fg-muted')}>{t('settings.usage.used', { pct: formatPct(pct, t.locale) })}</span>}
+              </span>
+              {pct !== null && <Progress value={pct} aria-label={label} />}
+              {w.resetsAt && <span className="text-xs text-fg-subtle">{t('settings.usage.resets', { time: shortTime(w.resetsAt, t.locale) })}</span>}
+            </div>
           );
         })}
       </SettingCard>
-      {readAt.length > 0 && <p className="text-xs text-fg-subtle">{t('settings.usage.readAt', { time: formatDateTime(Math.min(...readAt), t.locale) })}</p>}
+      {readAt.length > 0 && <p className="text-xs text-fg-subtle">{t('settings.usage.readAt', { time: shortTime(Math.min(...readAt), t.locale) })}</p>}
     </div>
   );
 }
