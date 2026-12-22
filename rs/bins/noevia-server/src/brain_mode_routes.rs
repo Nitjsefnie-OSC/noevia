@@ -5,15 +5,18 @@
 //! models. Read-only: the mode cannot be changed yet, so `setting` is always `single` and `canChange` is
 //! false. Everything comes from the router's `/models` listing, which loads and wakes nothing.
 //!
-//! No model is offered a split yet: that needs a measured load of the exact setup, so `split.can` is true
-//! only for a model that runs that way now.
+//! No model can be split yet: that needs a measured load of the exact setup. In a split each session must
+//! have the context it has in single, so a model that runs split now with the context shared out says so
+//! (`smallerContext`), next to the context each session should have.
 
 use crate::chat_prepare_native::{
     parse_kv_unified_from_args, parse_parallel_from_args, per_slot_ctx_from_row, preset_kv_unified,
 };
 use crate::model_header_kind::{cached_row_kind, SidecarSources};
 use crate::model_sizing::Sizing;
-use crate::model_state_routes::{args_of, data_rows, hash_id, id_of, resident, RowKinds};
+use crate::model_state_routes::{
+    args_of, data_rows, hash_id, id_of, long_pairs, model_path, resident, RowKinds,
+};
 use crate::{identity, reply, App};
 use axum::{
     body::Body,
@@ -45,8 +48,24 @@ struct Model {
     id: String,
     /// Loaded, being loaded or asleep: the one that answers next.
     active: bool,
+    /// Its file or the last installed list says what it is. Without either, any model looks like a chat model.
+    known: bool,
     split: bool,
+    /// What each session has now, and what the setting gives when it is not shared out.
     context: Option<u32>,
+    whole: Option<u32>,
+}
+
+/// The chat model that runs, `None` inside when none does. `None`: more than one row could be it.
+fn running(models: &[Model]) -> Option<Option<&Model>> {
+    let mut active = models.iter().filter(|m| m.active);
+    if let Some(known) = active.clone().find(|m| m.known) {
+        return Some(Some(known));
+    }
+    match (active.next(), active.next()) {
+        (first, None) => Some(first),
+        _ => None,
+    }
 }
 
 /// The chat models of a listing, by the rule of the installed list (file header, flags, presets, roles
@@ -56,6 +75,15 @@ fn models(sizing: &Sizing, sources: &SidecarSources, listing: &Read) -> Option<V
     let rows = rows.get(..MAX_MODELS).unwrap_or(rows);
     let kinds = RowKinds::read(sizing, sources, rows);
     let presets = kinds.presets.as_ref().map(|p| p.text.as_str());
+    let up = |id: &str| {
+        rows.iter()
+            .any(|r| resident(r) && id_of(r).as_deref() == Some(id))
+    };
+    // A model and its long profile are one model: the profile that runs is listed, else the model itself.
+    let skip: Vec<String> = long_pairs(rows, kinds.presets.as_ref())
+        .into_iter()
+        .map(|(long, base)| if up(&long) && !up(&base) { base } else { long })
+        .collect();
     let chat = |row: &Row, id: &str| {
         kinds.kind(row, None).is_chat_capable()
             && cached_row_kind(id).is_none_or(|k| k.is_chat_capable())
@@ -64,16 +92,30 @@ fn models(sizing: &Sizing, sources: &SidecarSources, listing: &Read) -> Option<V
         rows.iter()
             .filter_map(|row| {
                 let id = id_of(row).filter(|id| {
-                    !id.is_empty() && id.len() <= MAX_ID && !hash_id(id) && chat(row, id)
+                    !id.is_empty()
+                        && id.len() <= MAX_ID
+                        && !hash_id(id)
+                        && !skip.contains(id)
+                        && chat(row, id)
                 })?;
                 let args = args_of(row);
                 let shared = parse_kv_unified_from_args(&args)
                     .or_else(|| presets.and_then(|text| preset_kv_unified(text, &id)))
                     .unwrap_or(false);
+                let file = model_path(&args)
+                    .map(str::to_owned)
+                    .or_else(|| kinds.presets.as_ref().and_then(|p| p.files(&id).0));
+                let sessions = parse_parallel_from_args(&args);
+                let split = sessions >= 2 && !shared;
+                let context = per_slot_ctx_from_row(row, &args, presets, &id);
+                let share = if split { sessions } else { 1 };
                 Some(Model {
                     active: resident(row),
-                    split: parse_parallel_from_args(&args) >= 2 && !shared,
-                    context: per_slot_ctx_from_row(row, &args, presets, &id),
+                    known: cached_row_kind(&id).is_some()
+                        || file.is_some_and(|f| sizing.local_file_path(&f).is_some()),
+                    split,
+                    context,
+                    whole: context.and_then(|c| u32::try_from(u64::from(c) * share).ok()),
                     id,
                 })
             })
@@ -86,9 +128,9 @@ fn model_view(m: &Model) -> Value {
         "id": m.id,
         "contextPerSession": m.context,
         "split": {
-            "can": m.split,
-            "reason": if m.split { "measured" } else { "notMeasured" },
-            "contextPerSession": m.context,
+            "can": false,
+            "reason": if m.active && m.split { "smallerContext" } else { "notMeasured" },
+            "contextPerSession": m.whole,
             "shortMiB": null,
             "slowerReadingPct": null,
             "slowerWritingPct": null,
@@ -97,11 +139,12 @@ fn model_view(m: &Model) -> Value {
 }
 
 fn view(models: Option<&[Model]>, admin: bool) -> Value {
-    let active = models.and_then(|m| m.iter().find(|m| m.active));
+    let found = models.and_then(running);
+    let active = found.flatten();
     let mut out = json!({
         "setting": "single",
         "running": active.map(|m| if m.split { "split" } else { "single" }),
-        "state": if models.is_some() { "ready" } else { "unavailable" },
+        "state": if found.is_some() { "ready" } else { "unavailable" },
         "pending": null,
         "canChange": false,
         "revision": 0,

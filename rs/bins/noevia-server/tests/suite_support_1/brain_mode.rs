@@ -133,12 +133,153 @@ async fn one_shared_memory_is_single_and_each_session_can_use_all_of_it() {
 }
 
 #[tokio::test]
-async fn two_separate_memories_are_split_with_the_context_shared_out() {
+async fn a_split_that_runs_with_the_context_shared_out_says_so() {
     let rig = rig(Some(listing("loaded", &["--no-kv-unified"])), true).await;
     let (_, body) = get(rig.front.addr, ROUTE, ADMIN).await;
     assert_eq!(body["running"], "split");
     assert_eq!(body["model"]["contextPerSession"], 131072);
-    assert_eq!(body["model"]["split"], split(true, "measured", 131072));
+    assert_eq!(
+        body["model"]["split"],
+        split(false, "smallerContext", 262144)
+    );
+    // set up the same way but not running: nothing is known about it
+    let idle = self::rig(Some(listing("unloaded", &["--no-kv-unified"])), true).await;
+    let (_, body) = get(idle.front.addr, ROUTE, ADMIN).await;
+    assert_eq!(body["running"], Value::Null);
+    assert_eq!(body["models"][1]["id"], "qa-chat");
+    assert_eq!(body["models"][1]["contextPerSession"], 131072);
+    assert_eq!(
+        body["models"][1]["split"],
+        split(false, "notMeasured", 262144)
+    );
+}
+
+/// The files are not mounted: a model that only its file tells apart looks like a chat model.
+#[tokio::test]
+async fn without_the_files_it_does_not_guess_which_model_runs() {
+    let chat = |status| {
+        let args = [
+            "--model",
+            "/models/o.gguf",
+            "--ctx-size",
+            "65536",
+            "--kv-unified",
+        ];
+        row("qa-other", status, &args)
+    };
+    let helper = row("qa-gone", "loaded", &["--model", "/models/gone.gguf"]);
+    let second = row("qa-gone-2", "loaded", &["--model", "/models/gone-2.gguf"]);
+    for (rows, state, running, model) in [
+        // two that could be it
+        (
+            vec![&helper, &second],
+            "unavailable",
+            json!(null),
+            json!(null),
+        ),
+        // one of them is known to be a chat model, wherever it stands in the list
+        (
+            vec![&helper, &chat("loaded")],
+            "ready",
+            json!("single"),
+            json!("qa-other"),
+        ),
+        // the only one that runs
+        (
+            vec![&helper, &chat("unloaded")],
+            "ready",
+            json!("single"),
+            json!("qa-gone"),
+        ),
+    ] {
+        let rig = rig(Some(json!({ "data": rows })), true).await;
+        let (_, body) = get(rig.front.addr, ROUTE, ADMIN).await;
+        assert_eq!(
+            (&body["state"], &body["running"], &body["model"]["id"]),
+            (&json!(state), &running, &model)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_long_profile_and_its_model_are_one_entry() {
+    let long = |status, base_status| {
+        let row_of = |id, status, ctx| {
+            let args = [
+                "--model",
+                "/models/o.gguf",
+                "--ctx-size",
+                ctx,
+                "--kv-unified",
+            ];
+            row(id, status, &args)
+        };
+        json!({"data": [row_of("qa-other", base_status, "65536"), row_of("qa-other-long", status, "262144")]})
+    };
+    for (answer, id, context) in [
+        (long("unloaded", "loaded"), "qa-other", 65536),
+        (long("unloaded", "unloaded"), "qa-other", 65536),
+        (long("loaded", "unloaded"), "qa-other-long", 262144),
+    ] {
+        let rig = rig(Some(answer), true).await;
+        let (_, body) = get(rig.front.addr, ROUTE, ADMIN).await;
+        let list = body["models"].as_array().unwrap();
+        assert_eq!(list.len(), 1, "{body}");
+        assert_eq!(
+            (&list[0]["id"], &list[0]["contextPerSession"]),
+            (&json!(id), &json!(context))
+        );
+    }
+}
+
+/// Nobody but a signed-in person gets an answer, and a refused caller costs the engine nothing.
+#[tokio::test]
+async fn refused_callers_do_not_reach_the_engine() {
+    let rig = rig(Some(listing("loaded", &["--kv-unified"])), true).await;
+    let addr = rig.front.addr;
+    for cookie in ["cowork_session=bad; cowork_csrf=csrf", "cowork_csrf=csrf"] {
+        assert_eq!(get(addr, ROUTE, cookie).await.0, 401, "{cookie}");
+    }
+    let token = format!("Authorization: Bearer nvs_{}\r\n", "A".repeat(44));
+    assert_eq!(raw_text(addr, "GET", ROUTE, "", &token, b"").await.0, 403);
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        assert_eq!(
+            write(addr, method, ROUTE, MEMBER, "{}").await.0,
+            405,
+            "{method}"
+        );
+        assert_eq!(
+            write(addr, method, ROUTE, "", "{}").await.0,
+            401,
+            "{method}"
+        );
+    }
+    assert!(rig.engine.seen().is_empty());
+}
+
+/// The rows hold paths, ports and keys. None of it is in the answer.
+#[tokio::test]
+async fn nothing_of_the_command_line_is_in_the_answer() {
+    let mut answer = listing(
+        "loaded",
+        &[
+            "--api-key",
+            "sk-private",
+            "--host",
+            "private-box",
+            "--port",
+            "4242",
+        ],
+    );
+    answer["data"][5]["owned_by"] = json!("private-owner");
+    let rig = rig(Some(answer), true).await;
+    for cookie in [ADMIN, MEMBER] {
+        let (code, _, body) = raw_text(rig.front.addr, "GET", ROUTE, cookie, "", b"").await;
+        assert_eq!(code, 200);
+        for private in ["private", "gguf", "/models/", "4242"] {
+            assert!(!body.contains(private), "{private} in {body}");
+        }
+    }
 }
 
 /// The engine's own default is a memory per session; a preset can say otherwise without a flag in the row.
