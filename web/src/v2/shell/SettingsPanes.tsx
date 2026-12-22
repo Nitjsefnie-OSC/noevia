@@ -7,6 +7,7 @@ import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
 import { Row, Section, Choice } from './settings-ui';
 import { MfaSection } from './MfaSection';
+import { NovieDiarySwitch } from './NovieDiarySwitch';
 export { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
 import '../i18n/engine';
@@ -263,6 +264,7 @@ export function AccountPane() {
         <Row label={t('settings.account.diary')} hint={t('settings.account.diaryHint')}>
           <Switch aria-label={t('settings.account.diary')} checked={diary} onCheckedChange={(v) => void act(async () => { const saved = await updateFeatures(v); setDiaryEnabled(saved.diaryEnabled); }, v ? t('settings.account.diaryOn') : t('settings.account.diaryOff'))} />
         </Row>
+        {diary && <NovieDiarySwitch admin={user.role === 'admin'} />}
       </Section>
       <PasskeysSection passkeys={passkeys} act={act} />
       <MfaSection username={user.username} onStatus={(message) => setStatus(message)} />
