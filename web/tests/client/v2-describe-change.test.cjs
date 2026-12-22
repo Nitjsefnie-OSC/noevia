@@ -115,12 +115,18 @@ test('a refusal is said in words, Don’t keep changes nothing, and Cancel ends 
 });
 
 test('a mod that changes the page is a palette of its own: light or dark and the quiet greys follow it', async () => {
-  const { moddedColors, customRootState } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  const { moddedColors, customRootState, studioOnScreen } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
   const base = { bg: '#000000', surface: '#141414', text: '#f5f5f5', accent: '#d9738f' };
   assert.equal(moddedColors({ accent: '#00aaff', radius: 'soft' }, base), null, 'an accent or corners alone leave the theme as it is');
   assert.deepEqual(moddedColors({ bg: '#faf7ef', text: '#23201a' }, base), { ...base, bg: '#faf7ef', text: '#23201a' });
   assert.equal(moddedColors({ bg: '#faf7ef' }, null), null);
   assert.equal(customRootState(moddedColors({ bg: '#faf7ef', surface: '#efe9db', text: '#23201a' }, base), false).mode, 'light');
+  const studio = { bg: '#1a2030', surface: '#242c40', text: '#e8ecf4', accent: '#7aa2ff' };
+  assert.equal(studioOnScreen(studio, false), studio);
+  assert.equal(studioOnScreen({ ...studio, bg: '#faf7ef', text: '#23201a' }, true).bg, '#faf7ef', 'true black is for dark pages');
+  const black = moddedColors({ text: '#ffffff' }, studioOnScreen(studio, true));
+  assert.equal(black.bg, '#000000', 'a mod for the text alone leaves a true black page black');
+  assert.notEqual(black.surface, studio.surface);
   await withDom(server, {}, async (d) => {
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const E = d.React.createElement; const root = d.w.document.documentElement;

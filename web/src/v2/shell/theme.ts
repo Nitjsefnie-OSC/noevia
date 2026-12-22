@@ -370,6 +370,12 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   return merged;
 }
 
+/** A Theme Studio palette as it is drawn: true black takes the page and the cards of a dark one from tokens.css (`[data-oled]`). */
+export function studioOnScreen(custom: CustomColors, trueBlack: boolean): CustomColors {
+  if (!customRootState(custom, trueBlack).oled) return custom;
+  return { ...custom, bg: BLACK_HEX, surface: normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface };
+}
+
 /** The page's four colours with a mod's over them, or null when the mod leaves the page, the cards and the text alone (or a colour is not known). */
 export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): CustomColors | null {
   if (!mod.bg && !mod.surface && !mod.text) return null;
@@ -403,7 +409,7 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
       const ds = root.dataset;
       // A mod that changes the page, the cards or the text is a palette of its own: light or dark, the quiet greys, the lines and the warnings follow
       // it, as they do for the person's own colours. Otherwise a light look on the dark theme would keep the dark theme's light greys.
-      const modded = modOverrides && moddedColors(modOverrides, custom ?? readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
+      const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
       const state = modded ? customRootState(modded, false) : custom ? customRootState(custom, appearance.trueBlack) : null;
       const resolved = state ? state.mode : resolveMode(theme, mql.matches);
       const oled = !modded && appearance.trueBlack && resolved === 'dark';
