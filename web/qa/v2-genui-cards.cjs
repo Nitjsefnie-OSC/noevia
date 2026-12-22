@@ -235,6 +235,16 @@ async function runOn(p, opts) {
   const accent = await run.evaluate((e) => { const probe = document.createElement('i'); probe.style.color = 'var(--accent)'; document.body.append(probe); const want = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(e).backgroundColor === want; });
   check(accent, `${tag}: the shared Send is in the accent colour`);
   await shot(p, `genui-multi-${tag}`, multi);
+  // High contrast drops the fill behind the tick: the tick must still show.
+  await p.emulateMedia({ forcedColors: 'active' });
+  const ticks = await multi.evaluate((root) => {
+    const probe = document.createElement('i'); probe.style.cssText = 'background:Canvas;color:CanvasText'; document.body.append(probe);
+    const canvas = getComputedStyle(probe).backgroundColor; const ink = getComputedStyle(probe).color; probe.remove();
+    return [...root.querySelectorAll('input:checked + svg')].map((v) => { const c = getComputedStyle(v); return c.color === ink && c.color !== canvas && c.opacity === '1'; });
+  });
+  check(ticks.length === 2 && ticks.every(Boolean), `${tag}: a ticked box shows its tick in high contrast (${JSON.stringify(ticks)})`);
+  await shot(p, `genui-multi-forced-${tag}`, multi);
+  await p.emulateMedia({ forcedColors: 'none' });
   await tap(run);
   await p.locator(STATUS, { hasText: 'You picked Speed · Accuracy' }).waitFor({ timeout: 10000 });
 

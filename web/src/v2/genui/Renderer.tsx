@@ -14,7 +14,7 @@ import '../i18n/chat';
 // Everything is plain React text: no HTML, no links (an address stays inert text), no images. Model text keeps its own direction
 // (dir="auto") and is never translated; only the card's own chrome is. A card never takes focus when it arrives. Choices, a confirm
 // question and a form answer once: the card locks while the answer is sent, then folds to one line that says what was picked and opens again
-// on tap; a failed send unlocks it. One frame per card: its parts are told apart by a thin rule, never by a box of their own.
+// on tap (one that also shows data stays open); a failed send unlocks it. One frame per card: its parts are told apart by a thin rule, never by a box of their own.
 
 /** What became of an answer the card handed over (see use-chat answerUi). */
 export type AnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
@@ -42,7 +42,7 @@ function Tick(props: React.ComponentProps<'input'>) {
   return (
     <span className="relative flex size-4.5 shrink-0">
       <input {...props} type="checkbox" className={cn(hollow, 'peer m-0 size-full appearance-none rounded-sm outline-none checked:border-fg checked:bg-fg focus-visible:ring-2 focus-visible:ring-ring')} />
-      <Check aria-hidden strokeWidth={3} className="pointer-events-none absolute inset-0 m-auto size-3 text-bg opacity-0 peer-checked:opacity-100" />
+      <Check aria-hidden strokeWidth={3} className="forced-mark pointer-events-none absolute inset-0 m-auto size-3 text-bg opacity-0 peer-checked:opacity-100" />
     </span>
   );
 }
@@ -452,8 +452,8 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
   const done = !waiting && (answered || shut);
   const ctl: Ctl = { locked: waiting || answered || shut, busy: sending, closed: answered || shut, answer: answered ? answer : undefined, submit };
   const problem = answered || sending || shut ? '' : phase === 'failed' ? t('chat.genui.sendFailed') : phase === 'invalid' ? t('chat.genui.answerInvalid') : '';
-  // An unanswered card that also shows data (a table, a chart) stays open: moving on must not take the data away.
-  const open = !done || (opened ?? (!answered && s.nodes.some((n) => !QUESTIONS.includes(n.type))));
+  // A card that also shows data (a table, a chart) stays open, answered or not: neither answering nor moving on may take the data away.
+  const open = !done || (opened ?? s.nodes.some((n) => !QUESTIONS.includes(n.type)));
   const asksPlainly = s.nodes.some((n) => n.type === 'confirm' && n.id === answer?.nodeId);
   const Mark = !answered ? Circle : asksPlainly ? MessageCircle : Check;
   return (

@@ -258,6 +258,19 @@ test('Send is in the accent colour only where several answers share it: multi ch
   }
 });
 
+test('an answered card that also shows data stays open too, with its answer on the line', async () => {
+  const spec = { v: 1, nodes: [...h.SPECS.table.nodes, ...h.SPECS.choices.nodes] };
+  const q = h.SPECS.choices.nodes.find((n) => n.type === 'choices');
+  const answer = { uiId: 'ui_mixed', nodeId: q.id, event: 'choice', value: { selected: [q.options[0].id] } };
+  const saved = [{ role: 'user', content: 'Which?' }, { role: 'assistant', content: 'Look.', model: 'm', ui: { v: 1, uiId: 'ui_mixed', spec, fallback: 'x' } }, { role: 'user', content: 'Picked', uiAnswer: answer }, { role: 'assistant', content: 'Fine.', model: 'm' }];
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ saved, chat: () => h.json({ error: 'no' }, 500) }) }, async (d) => {
+    await h.mountChat(d);
+    await h.until(d, () => /You picked/.test(h.statusOf(d, 'mixed')), 'the answered card');
+    assert.equal(h.foldOf(d, 'mixed').getAttribute('aria-expanded'), 'true');
+    assert.equal(h.card(d, 'mixed').querySelectorAll('table').length, 1, 'the table is still shown');
+  });
+});
+
 test('a card with a question and data that was never answered stays open, so moving on does not take the data away; the line folds it', async () => {
   const spec = { v: 1, nodes: [...h.SPECS.table.nodes, ...h.SPECS.choices.nodes] };
   const saved = [{ role: 'user', content: 'Which?' }, { role: 'assistant', content: 'Look.', model: 'm', ui: { v: 1, uiId: 'ui_mixed', spec, fallback: 'x' } }, { role: 'user', content: 'Later' }, { role: 'assistant', content: 'Fine.', model: 'm' }];
