@@ -105,6 +105,14 @@ async function phone(browser, base) {
     await shot(p, 'running-agents-390');
   } else console.log('NOTE: the stub shows no running task; the running-stop checks are in the jsdom test');
 
+  // Flat tabs (approved drawing, 2026-12-21): nothing behind them, 44 px targets, one short line above the tab you are in.
+  const flat = await bar(p).evaluate((nav) => {
+    const line = (b) => { const c = getComputedStyle(b, '::after'); return c.content === 'none' ? null : { w: c.width, h: c.height, bg: c.backgroundColor }; };
+    const tabs = [...nav.querySelectorAll('button')];
+    return { capsule: getComputedStyle(nav, '::before').content, h: Math.round(nav.getBoundingClientRect().height), small: tabs.filter((b) => b.getBoundingClientRect().height < 44 || b.getBoundingClientRect().width < 44).length, lines: tabs.map(line).filter(Boolean), lit: tabs.filter((b) => b.getAttribute('aria-current') === 'page').length, fills: tabs.filter((b) => !/, 0\)$|transparent/.test(getComputedStyle(b).backgroundColor)).length };
+  });
+  check(flat.capsule === 'none' && flat.fills === 0 && flat.h === 56 && flat.small === 0 && flat.lit === 1 && flat.lines.length === 1 && flat.lines[0].w === '24px' && flat.lines[0].h === '2px', `390: flat tabs with one short line on the lit one (${JSON.stringify(flat)})`);
+
   // More: the workspace row, no destructive row; the profile button is the one way to Settings, and it keeps the mode.
   await goTo(p, base, '#/agents');
   await bar(p).locator('button[data-phone-tab="more"]').tap();
