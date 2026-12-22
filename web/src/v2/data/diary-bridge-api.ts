@@ -26,6 +26,7 @@ export interface DiaryBridgeStatus {
   accountTainted: boolean;
   taintStoreCorrupt: boolean;
   taintScopeMode: DiaryTaintScopeMode;
+  persistentGrantEnabled: boolean;
   taintMinClearHours: number;
   taintLastReadAtMs: number | null;
   taintMinClearAtMs: number | null;
@@ -115,6 +116,7 @@ export function parseDiaryBridgeStatus(raw: unknown): DiaryBridgeStatus | null {
     accountTainted: r.accountTainted === true,
     taintStoreCorrupt: r.taintStoreCorrupt === true,
     taintScopeMode: mode,
+    persistentGrantEnabled: r.persistentGrantEnabled === true,
     taintMinClearHours: minClearHours,
     taintLastReadAtMs: asFiniteMs(r.taintLastReadAtMs),
     taintMinClearAtMs: asFiniteMs(r.taintMinClearAtMs),

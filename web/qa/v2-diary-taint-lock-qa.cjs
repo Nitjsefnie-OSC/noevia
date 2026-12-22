@@ -124,6 +124,7 @@ function statePayload(name) {
         accountTainted: true,
         taintStoreCorrupt: false,
         taintScopeMode: 'account',
+        persistentGrantEnabled: true,
         taintLastReadAtMs: now - 26 * HOUR,
         taintMinClearAtMs: now - 2 * HOUR,
         lastTokenId: TOK_A,

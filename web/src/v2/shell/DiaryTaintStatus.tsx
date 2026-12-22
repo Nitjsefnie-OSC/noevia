@@ -165,6 +165,8 @@ export function DiaryTaintStatus({
   }
 
   if (!status) return null;
+  // With both deployment switches off the page looks as it did before this panel existed.
+  if (status.taintScopeMode === 'account' && !status.persistentGrantEnabled) return null;
 
   const modeLabel =
     status.taintScopeMode === 'token'
@@ -226,7 +228,9 @@ export function DiaryTaintStatus({
     const floorMs = status.taintMinClearAtMs ?? 0;
     const remainingMs = Math.max(0, floorMs - nowMs);
     const waiting = floorMs > 0 && remainingMs > 0;
-    const blockedByGrants = status.activeGrantCount > 0;
+    // In per-token mode an old whole-account lock can be cleared while a grant is active: the
+    // token with the grant keeps its own lock.
+    const blockedByGrants = status.taintScopeMode === 'account' && status.activeGrantCount > 0;
     const canClear = !waiting && !blockedByGrants && !busy;
     return (
       <Section title={t('account.diaryLock.title')}>

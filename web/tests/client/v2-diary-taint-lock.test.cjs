@@ -257,34 +257,44 @@ test('DiaryTaintStatus renders clean, cooldown, ready-to-clear, whole-account, c
     assert.equal(d.q('[data-diary-lock-clear-token]'), null);
   });
 
-  // 5. Whole-account locked
-  await withDom(server, {
-    role: 'admin',
-    handler: (rel, method) => {
-      if (rel === '/api/admin/service-tokens' && method === 'GET') return { tokens: TOKENS };
-      if (rel === '/api/diary/hermes-bridge/status' && method === 'GET') {
-        return {
-          enabled: true,
-          surfaceBEnabled: true,
-          diaryTainted: true,
-          accountTainted: true,
-          taintStoreCorrupt: false,
-          taintScopeMode: 'account',
-          taintMinClearHours: 24,
-          taintLastReadAtMs: Date.now() - 25 * HOUR,
-          taintMinClearAtMs: Date.now() - HOUR,
-          activeGrants: [],
-          taintedTokens: [],
-          taintedLineageCount: 0,
-        };
-      }
-      return undefined;
-    },
-  }, async (d) => {
-    await mountDiaryLock(d);
-    assert.ok(d.q('[data-diary-lock-state="account-locked"]'));
-    assert.equal(d.q('[data-diary-lock-clear-account]').disabled, false);
-  });
+  // 5. Whole-account locked. With both deployment switches off the panel is not there at all; in
+  // per-token mode an old whole-account lock can be cleared while a grant is active.
+  for (const { mode, persistent, grants, shown, canClear } of [
+    { mode: 'account', persistent: false, grants: [], shown: false },
+    { mode: 'account', persistent: true, grants: [], shown: true, canClear: true },
+    { mode: 'account', persistent: true, grants: [{}], shown: true, canClear: false },
+    { mode: 'token', persistent: true, grants: [{}], shown: true, canClear: true },
+  ]) {
+    const name = `${mode}, persistent ${persistent}, ${grants.length} grants`;
+    await withDom(server, {
+      role: 'admin',
+      handler: (rel, method) => {
+        if (rel === '/api/admin/service-tokens' && method === 'GET') return { tokens: TOKENS };
+        if (rel === '/api/diary/hermes-bridge/status' && method === 'GET') {
+          return {
+            enabled: true,
+            surfaceBEnabled: true,
+            diaryTainted: true,
+            accountTainted: true,
+            taintStoreCorrupt: false,
+            taintScopeMode: mode,
+            persistentGrantEnabled: persistent,
+            taintMinClearHours: 24,
+            taintLastReadAtMs: Date.now() - 25 * HOUR,
+            taintMinClearAtMs: Date.now() - HOUR,
+            activeGrants: grants,
+            taintedTokens: [],
+            taintedLineageCount: 0,
+          };
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      await mountDiaryLock(d);
+      assert.equal(!!d.q('[data-diary-lock-state="account-locked"]'), shown, name);
+      if (shown) assert.equal(d.q('[data-diary-lock-clear-account]').disabled, !canClear, name);
+    });
+  }
 
   // 6. Revoked tombstone
   const revId = 'cccccccccccccccccccccccccccccccc';
