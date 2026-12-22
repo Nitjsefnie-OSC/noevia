@@ -23,6 +23,7 @@ struct Engine {
     loaded: bool,
     says: String,
     seen: Mutex<Vec<(String, Value)>>,
+    lanes: Mutex<Vec<(String, String)>>,
 }
 
 async fn engine_answer(
@@ -30,6 +31,14 @@ async fn engine_answer(
     req: Request,
 ) -> axum::response::Response {
     let line = format!("{} {}", req.method(), req.uri());
+    if line.starts_with("POST /v1/chat/completions") {
+        let get = |name: &str| {
+            let value = req.headers().get(name).and_then(|v| v.to_str().ok());
+            value.unwrap_or_default().to_owned()
+        };
+        let lane = (get("x-noevia-class"), get("x-noevia-class-token"));
+        engine.lanes.lock().unwrap().push(lane);
+    }
     let bytes = axum::body::to_bytes(req.into_body(), 1 << 20)
         .await
         .unwrap();
@@ -82,6 +91,7 @@ async fn rig(loaded: bool, says: &str) -> Rig {
             ("MODEL_MANAGER_BASE_URL", &base),
             ("LLAMACPP_PRESET_PATH", &ini.display().to_string()),
             ("LLAMACPP_MODELS_PATH", &models.display().to_string()),
+            ("INFERENCE_GATE_USER_TOKEN", "synthetic-user-lane-token"),
         ],
     )
     .await;
@@ -139,6 +149,11 @@ async fn a_described_look_comes_back_as_listed_values_from_the_loaded_model() {
     let user: Value =
         serde_json::from_str(sent[0].1["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(user["request"], "deep sea, round corners");
+    // A person is waiting: the gate's user lane, not behind the background work.
+    assert_eq!(
+        r.engine.lanes.lock().unwrap().as_slice(),
+        [("user".to_owned(), "synthetic-user-lane-token".to_owned())]
+    );
 }
 
 #[tokio::test]
