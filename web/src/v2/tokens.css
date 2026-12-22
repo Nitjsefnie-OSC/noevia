@@ -75,6 +75,10 @@
   --glass-base: color-mix(in oklab, var(--bg) 40%, #000000);
   --glass-strength: 80%;
   --glass-edge: #ffffff2e;
+  /* Solid steps on the glass: a card, a field, the chosen row. Black needs bigger steps than paper to read as the same step. */
+  --glass-card: color-mix(in oklab, var(--glass-base) 81%, var(--text));
+  --glass-field: color-mix(in oklab, var(--glass-base) 76%, var(--text));
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 72%, var(--text));
   --glass-scrim: #00000044;
   --danger-lift: color-mix(in oklab, var(--danger) 45%, var(--text));
   --warning-lift: color-mix(in oklab, var(--warning) 55%, var(--text));
@@ -148,6 +152,9 @@
   --glass-base: var(--bg);
   --glass-strength: 86%;
   --glass-edge: #ffffffa6;
+  --glass-card: color-mix(in oklab, var(--glass-base) 95%, var(--text));
+  --glass-field: color-mix(in oklab, var(--glass-base) 92%, var(--text));
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 89%, var(--text));
   --field: color-mix(in oklab, var(--text) 5.5%, transparent);
   --field-hover: color-mix(in oklab, var(--text) 9%, transparent);
   --shadow-raised: 0 1px 4px #0000000f;
@@ -1791,12 +1798,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    colours, whose contrast nobody can promise. */
 .nv-glass {
   --bg: var(--glass-base);
-  --surface: color-mix(in oklab, var(--glass-base) 88%, var(--text));
-  --elevated: color-mix(in oklab, var(--glass-base) 80%, var(--text));
-  --field: color-mix(in oklab, var(--glass-base) 84%, var(--text));
-  --field-hover: color-mix(in oklab, var(--glass-base) 79%, var(--text));
-  --selected: color-mix(in oklab, var(--glass-base) 80%, var(--text));
-  --hover: color-mix(in oklab, var(--glass-base) 85%, var(--text));
+  --surface: var(--glass-card);
+  --elevated: var(--glass-chosen);
+  --field: var(--glass-field);
+  --field-hover: var(--glass-chosen);
+  --selected: var(--glass-chosen);
+  --hover: var(--glass-card);
   --border: color-mix(in oklab, var(--text) 15%, transparent);
   --text-muted: color-mix(in oklab, var(--text) 90%, var(--glass-base));
   --text-subtle: color-mix(in oklab, var(--text) 85%, var(--glass-base));
@@ -1804,7 +1811,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   --warning: var(--warning-lift);
   --success: var(--success-lift);
   background: var(--glass-base);
-  box-shadow: inset 0 0 0 1px var(--glass-edge), var(--shadow-overlay);
+  border: 1px solid var(--glass-edge); /* a real border: cards that scroll to the rim must not cover it */
+  box-shadow: var(--shadow-overlay);
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   :root:not([data-custom], [data-glass="solid"]) .nv-glass {
@@ -1816,7 +1824,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 @media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
 /* A bottom sheet has no bottom edge. */
-.nv-drawer.nv-glass { box-shadow: inset 0 1px 0 var(--glass-edge), inset 1px 0 0 var(--glass-edge), inset -1px 0 0 var(--glass-edge), var(--shadow-overlay); }
+.nv-drawer.nv-glass { border-bottom: 0; }
 .nv-glass-scrim { background: var(--glass-scrim); }
 
 .nv-dialog {

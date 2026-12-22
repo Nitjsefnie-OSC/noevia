@@ -31,6 +31,7 @@ test('every text role is AA on the glass over a white page (dark) or a black one
     // .nv-glass reads the page's own --glass-base; the roles it sets are worked out from that.
     const base = resolve('var(--glass-base)', outer);
     const hex = `#${base.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+    for (const k of ['card', 'field', 'chosen']) outer[`--glass-${k}`] = `#${resolve(`var(--glass-${k})`, vars).rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
     const inside = { ...outer, ...GLASS, '--glass-base': hex, '--text': outer['--text'] };
     const page = over(resolve('var(--glass-scrim)', outer), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 });
     const glass = over(resolve(`color-mix(in oklab, ${hex} ${strength}, transparent)`, {}), page);
