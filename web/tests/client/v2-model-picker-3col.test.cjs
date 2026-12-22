@@ -175,11 +175,12 @@ test('rail filter: favourites first, only active account providers + Local, + op
     const favRows = d.qa('[role="menuitemradio"]').map((r) => r.querySelector('span span').textContent.trim());
     assert.deepEqual(favRows, ['Synth-Think-35B', 'alpha-think']);
 
-    // Clicking '+' closes the picker and navigates directly to the Add a model service form
-    await d.click(d.q('[data-rail-add]'));
+    // Clicking Add closes the picker and navigates directly to the Add a model service form
+    assert.equal(d.q('[data-rail-add]'), null, 'one Add per size: the wide picker names it in the footer, so its rail has no second, unnamed +');
+    await d.click(d.q('[data-picker-add-service]'));
     await d.settle(150);
-    assert.equal(d.q('[data-slot="popover-content"]'), null, '+ closes the popover');
-    assert.equal(d.w.location.hash, '#/engine/add-service', '+ opens Add a model service directly');
+    assert.equal(d.q('[data-slot="popover-content"]'), null, 'Add closes the popover');
+    assert.equal(d.w.location.hash, '#/engine/add-service', 'Add opens Add a model service directly');
   });
 });
 
@@ -301,6 +302,7 @@ test('mobile bottom sheet uses vertical left icon rail, docked Options card, and
     assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="favorites"]'), 'Favourites icon on vertical mobile rail');
     assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-item="local"]'), 'Local icon on vertical mobile rail');
     assert.ok(sheet.querySelector('[data-provider-rail] [data-rail-add]'), '+ icon on vertical mobile rail');
+    assert.equal(sheet.querySelector('[data-picker-add-service]'), null, 'and no second Add under the options');
     const search = sheet.querySelector('input[type="search"]');
     assert.ok(search, 'bottom search pill on mobile');
     assert.equal(search.getAttribute('placeholder'), 'Find a model', 'mobile search pill says Find a model');

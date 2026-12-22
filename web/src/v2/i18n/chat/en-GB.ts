@@ -476,7 +476,7 @@ export const EN_GB_CHAT = {
   "chat.model.findPlaceholder": "Find a model",
   "chat.model.defaultBadge": "Default",
   "chat.model.options": "Options",
-  "chat.model.scope": "Scope",
+  "chat.model.scope": "Apply to",
   "chat.model.allModels": "All models",
   "chat.model.thinkingLevel": "Thinking level",
   "chat.model.favorites": "Favourites",

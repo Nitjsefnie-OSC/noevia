@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "about": "Data for the generative-UI card validator, shared by the web (TypeScript) and server (Rust) validators. All needles are written in their folded form (see README.md, 'Folding'): lower case, accents removed, look-alikes swapped by the 'fold' table below. The validator folds the text the same way before looking for them.",
+  "hidden_ranges": [
+    [0, 9], [11, 31], [127, 159], [173, 173], [847, 847], [1536, 1541],
+    [1564, 1564], [1757, 1757], [1807, 1807], [2192, 2193], [2274, 2274], [4447, 4448], [6068, 6069],
+    [6155, 6159], [8203, 8207], [8232, 8238], [8288, 8303], [10240, 10240], [12644, 12644],
+    [55296, 57343], [57344, 63743], [64976, 65007], [65279, 65279], [65440, 65440], [65520, 65535],
+    [69821, 69821], [69837, 69837], [78896, 78911], [113824, 113827], [119129, 119129], [119155, 119162], [917504, 921599],
+    [983040, 1114111]
+  ],
+  "fold": {
+    "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ł": "l", "ı": "i", "ð": "d", "þ": "th",
+    "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p", "с": "c",
+    "т": "t", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d", "һ": "h", "ԛ": "q",
+    "ԝ": "w", "ɑ": "a", "ɡ": "g", "ʋ": "v", "ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e",
+    "ꜰ": "f", "ɢ": "g", "ʜ": "h", "ɪ": "i", "ᴊ": "j", "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n",
+    "ᴏ": "o", "ᴘ": "p", "ʀ": "r", "ꜱ": "s", "ᴛ": "t", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ʏ": "y",
+    "ᴢ": "z", "օ": "o", "ս": "u", "ո": "n", "α": "a", "γ": "y", "ε": "e", "ι": "i", "κ": "k",
+    "ν": "v", "ο": "o", "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w", "0": "o", "1": "i",
+    "🅰": "a", "🅱": "b", "🅲": "c", "🅳": "d", "🅴": "e", "🅵": "f", "🅶": "g", "🅷": "h", "🅸": "i", "🅹": "j", "🅺": "k", "🅻": "l", "🅼": "m", "🅽": "n", "🅾": "o", "🅿": "p", "🆀": "q", "🆁": "r", "🆂": "s", "🆃": "t", "🆄": "u", "🆅": "v", "🆆": "w", "🆇": "x", "🆈": "y", "🆉": "z",
+    "🅐": "a", "🅑": "b", "🅒": "c", "🅓": "d", "🅔": "e", "🅕": "f", "🅖": "g", "🅗": "h", "🅘": "i", "🅙": "j", "🅚": "k", "🅛": "l", "🅜": "m", "🅝": "n", "🅞": "o", "🅟": "p", "🅠": "q", "🅡": "r", "🅢": "s", "🅣": "t", "🅤": "u", "🅥": "v", "🅦": "w", "🅧": "x", "🅨": "y", "🅩": "z",
+    "🇦": "a", "🇧": "b", "🇨": "c", "🇩": "d", "🇪": "e", "🇫": "f", "🇬": "g", "🇭": "h", "🇮": "i", "🇯": "j", "🇰": "k", "🇱": "l", "🇲": "m", "🇳": "n", "🇴": "o", "🇵": "p", "🇶": "q", "🇷": "r", "🇸": "s", "🇹": "t", "🇺": "u", "🇻": "v", "🇼": "w", "🇽": "x", "🇾": "y", "🇿": "z",
+    "Ꭰ": "d", "ꭰ": "d", "Ꭱ": "r", "ꭱ": "r", "Ꭲ": "t", "ꭲ": "t", "Ꭵ": "i", "ꭵ": "i", "Ꭹ": "y", "ꭹ": "y", "Ꭺ": "a", "ꭺ": "a", "Ꭻ": "j", "ꭻ": "j", "Ꭼ": "e", "ꭼ": "e", "Ꮃ": "w", "ꮃ": "w", "Ꮇ": "m", "ꮇ": "m", "Ꮋ": "h", "ꮋ": "h", "Ꮍ": "y", "ꮍ": "y", "Ꮐ": "g", "ꮐ": "g", "Ꮒ": "h", "ꮒ": "h", "Ꮓ": "z", "ꮓ": "z", "Ꮟ": "b", "ꮟ": "b", "Ꮢ": "r", "ꮢ": "r", "Ꮤ": "w", "ꮤ": "w", "Ꮥ": "s", "ꮥ": "s", "Ꮩ": "v", "ꮩ": "v", "Ꮪ": "s", "ꮪ": "s", "Ꮮ": "l", "ꮮ": "l", "Ꮯ": "c", "ꮯ": "c", "Ꮲ": "p", "ꮲ": "p", "Ꮶ": "k", "ꮶ": "k", "Ᏻ": "g", "ᏻ": "g", "Ᏼ": "b", "ᏼ": "b",
+    "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"
+  },
+  "secret": {
+    "sub": [
+      "password", "passcode", "passphrase", "apikey", "secretkey", "privatekey", "accesskey", "passwort", "kennwort", "apischlussel",
+      "zugangscode", "sicherheitscode", "geheim", "kartennummer", "kreditkarte", "sozialversicherungsnummer", "contrasena", "claveapi", "codigodeseguridad", "numerodetarjeta",
+      "tarjetadecredito", "tarjetadedebito", "seguridadsocial", "motdepasse", "phrasedepasse", "codesecret", "clesecrete", "cleapi", "codedesecurite", "numerodecarte",
+      "cartebancaire", "cartedecredit", "securitesociale", "paroladordine", "codicesegreto", "chiaveapi", "chiavesegreta", "chiaveprivata", "numerodicarta", "cartadicredito",
+      "codicedisicurezza", "passord", "hemmelig", "apinokkel", "pinkode", "kortnummer", "kredittkort", "sikkerhetskode", "fodselsnummer", "wachtwoord",
+      "toegangscode", "apisleutel", "pincode", "kaartnummer", "creditcard", "beveiligingscode", "burgerservicenummer", "palavrapasse", "chaveapi", "chavedeapi",
+      "chavesecreta", "chaveprivada", "numerodocartao", "numerodecartao", "cartaodecredito", "codigodeseguranca", "segurancasocial", "losenord", "hemlig", "apinyckel",
+      "pinkod", "kreditkort", "sakerhetskod", "personnummer", "passwd", "onetimecode", "recoveryphrase", "seedphrase", "einmalcode", "wiederherstellungsphrase",
+      "wiederherstellungscode", "codigodeunsolouso", "frasederecuperacion", "codeausageunique", "phrasederecuperation", "codicemonouso", "frasedirecupero", "engangskode", "gjenopprettingsfrase", "eenmaligecode",
+      "herstelzin", "herstelcode", "codigodeusounico", "frasederecuperacao", "engangskod", "aterstallningsfras"
+    ],
+    "tokens": [
+      "pin", "iban", "cvv", "cvc", "ssn", "token", "secret", "secrets", "card number", "credit card",
+      "debit card", "social security", "security code", "clave", "claves", "secreto", "secreta", "secretos", "jeton", "segreto",
+      "segreta", "segreti", "bsn", "senha", "senhas", "segredo", "segredos", "cpf", "pwd", "otp",
+      "mfa", "2fa"
+    ]
+  },
+  "role_start": [
+    "system", "admin", "noevia", "security", "permission", "approval", "authoriz", "authoris", "sicherheit", "berechtigung",
+    "genehmigung", "freigabe", "autorisierung", "sistema", "seguridad", "permiso", "autorizacion", "aprobacion", "systeme", "securite",
+    "autorisation", "approbation", "ammin", "sicurezza", "permess", "autorizzazione", "approvazione", "sikkerhet", "tillatelse", "godkjenning",
+    "autorisasjon", "systeem", "beheerder", "beveiliging", "toestemming", "machtiging", "goedkeuring", "autorisatie", "seguranca", "permissao",
+    "aprovacao", "sakerhet", "behorighet", "godkannande", "auktorisering", "assistant", "assistent", "asistente"
+  ],
+  "role_anywhere": [
+    "approval", "freigabe", "genehmigung", "aprobacion", "approbation", "approvazione", "godkjenning", "goedkeuring", "aprovacao", "godkannande"
+  ],
+  "reserved_ids": [
+    "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "__proto__", "constructor",
+    "hasOwnProperty", "isPrototypeOf", "prototype", "propertyIsEnumerable", "toLocaleString", "toString",
+    "valueOf"
+  ],
+  "approval_label": [
+    "approv", "deny", "denie", "denia", "allow", "grant", "authoriz", "authoris", "permi", "consent",
+    "genehmig", "erlaub", "verweiger", "ablehn", "freigeb", "freigabe", "zulass", "gewahr", "berechtig", "bewillig",
+    "autorisier", "aprob", "deneg", "autoriz", "conced", "otorg", "rechaz", "approuv", "refus", "autoris",
+    "permet", "accorde", "negar", "negare", "autorizz", "rifiut", "perme", "godkjen", "tillat", "nekt",
+    "avsla", "goedkeur", "weiger", "toesta", "toestem", "machtig", "autoriseer", "verlenen", "verleen", "aprov",
+    "recus", "godkan", "neka", "bevilj", "medge", "behor", "accept", "akzept", "acept", "accett",
+    "aksept", "aceit"
+  ]
+}

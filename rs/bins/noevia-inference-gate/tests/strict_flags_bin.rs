@@ -185,6 +185,11 @@ fn real_binary_logs_all_strict_flags_on_gate_start_and_warns_ignored_map() {
         Some(&serde_json::json!(2)),
         "{start_off}"
     );
+    assert_eq!(
+        start_off.get("eof_watch_ms"),
+        Some(&serde_json::json!(0)),
+        "{start_off}"
+    );
 
     // 2. All strict flags ON + valid map => NO ignored-map line, all strict flags true.
     let mut cmd = base_cmd();
@@ -192,6 +197,7 @@ fn real_binary_logs_all_strict_flags_on_gate_start_and_warns_ignored_map() {
         cmd.env(flag, "1");
     }
     cmd.env("INFERENCE_GATE_LANE_SLOT_MAP", "user=0,hermes-agent=1");
+    cmd.env("INFERENCE_GATE_EOF_WATCH_MS", "100");
     let (start_on, stderr_on) = spawn_until_gate_start(cmd);
     assert!(
         !stderr_on.contains("lane_slot_map_ignored_affinity_off"),
@@ -214,6 +220,63 @@ fn real_binary_logs_all_strict_flags_on_gate_start_and_warns_ignored_map() {
         Some(&serde_json::json!(2)),
         "{start_on}"
     );
+    assert_eq!(
+        start_on.get("eof_watch_ms"),
+        Some(&serde_json::json!(100)),
+        "{start_on}"
+    );
+}
+
+#[test]
+fn real_binary_exits_2_with_content_free_stderr_for_invalid_eof_watch_ms() {
+    let flag = "INFERENCE_GATE_EOF_WATCH_MS";
+    let cases: &[(&str, &str)] = &[
+        (" 50", "whitespace"),
+        ("50 ", "whitespace"),
+        ("0\r", "whitespace"),
+        ("49", "out_of_range"),
+        ("501", "out_of_range"),
+        ("050", "invalid"),
+        ("+50", "invalid"),
+        ("true", "invalid"),
+        ("\x1b[31msecret-canary\x07!", "invalid"),
+    ];
+    for &(raw, reason) in cases {
+        let mut cmd = base_cmd();
+        cmd.env(flag, raw);
+        let (code, stdout, stderr_bytes) = run_with_timeout(cmd, Duration::from_secs(5));
+        assert_eq!(code, Some(2), "{flag}={raw:?}");
+        assert!(stdout.is_empty());
+        let stderr = String::from_utf8(stderr_bytes).unwrap();
+        let want = format!(
+            "noevia-inference-gate: flag_invalid flag={flag} reason={reason} len={}\n",
+            raw.len()
+        );
+        assert_eq!(stderr, want, "{flag}={raw:?}");
+        assert!(!stderr.contains("secret-canary"));
+        assert!(!stderr.trim_end_matches('\n').chars().any(char::is_control));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        for bytes in [b"\xff50".as_slice(), b"50\xff".as_slice()] {
+            let mut cmd = base_cmd();
+            cmd.env(flag, OsStr::from_bytes(bytes));
+            let (code, stdout, stderr_bytes) = run_with_timeout(cmd, Duration::from_secs(5));
+            assert_eq!(code, Some(2), "{flag}={bytes:?}");
+            assert!(stdout.is_empty());
+            let stderr = String::from_utf8(stderr_bytes).unwrap();
+            assert_eq!(
+                stderr,
+                format!(
+                    "noevia-inference-gate: flag_invalid flag={flag} reason=non_utf8 len={}\n",
+                    bytes.len()
+                )
+            );
+        }
+    }
 }
 
 #[test]

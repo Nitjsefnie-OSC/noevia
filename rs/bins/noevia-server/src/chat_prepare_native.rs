@@ -1711,7 +1711,7 @@ async fn picked_state(app: &Arc<App>, model: &str) -> Option<HeldPick> {
 
 /// The routing half of [`held_pick`]; `None` when something cannot be read.
 fn cloud_mode_in_force(app: &App, user: &str, body: &JValue) -> Option<bool> {
-    let (_, _, _, routing_modes, _, _) = read_chat_flags(app)?;
+    let (_, _, _, routing_modes, _, _, _) = read_chat_flags(app)?;
     if !routing_modes {
         return Some(false);
     }
@@ -2003,7 +2003,7 @@ fn or_val<'v>(a: &'v JValue, b: &'v JValue) -> &'v JValue {
 /// `createReadOnlyFeatures` (`DecisionChoice` via `decision_settings_routes`, `SystemOne` via
 /// decision service or `COWORK_SYSTEM_ONE_URL`, `Static` always available). Returns `None` if the
 /// settings DB cannot be read (callers must fail closed and defer).
-pub(crate) fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool)> {
+pub(crate) fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
     use crate::decision_settings_routes::{machine_url_for, parse_service_url, saved, view};
     use server_features::{Availability, AvailabilityKind};
 
@@ -2065,6 +2065,7 @@ pub(crate) fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool
     let routing_modes = eval(Feature::RoutingModes)?;
     let system_one = eval(Feature::SystemOneRouting)?;
     let provenance = eval(Feature::ProvenancePolicy)?;
+    let generative_ui = eval(Feature::GenerativeUi)?;
     Some((
         chat_framing,
         step_supervision,
@@ -2072,6 +2073,7 @@ pub(crate) fn read_chat_flags(app: &App) -> Option<(bool, bool, bool, bool, bool
         routing_modes,
         system_one,
         provenance,
+        generative_ui,
     ))
 }
 
@@ -2259,12 +2261,32 @@ async fn serve(
     })
     .await;
     let Ok(Some((
-        (chat_framing, step_supervision, tool_gate, routing_modes, system_one, provenance),
+        (
+            chat_framing,
+            step_supervision,
+            tool_gate,
+            routing_modes,
+            system_one,
+            provenance,
+            generative_ui,
+        ),
         multimodal_enabled,
         (effort_default, effort_max, sampling_presets),
     ))) = flags_and_settings
     else {
         return Outcome::Defer("flags");
+    };
+    // The answer to a card (chat_card_answer.rs): checked against the saved chat, and what the model reads is written from
+    // the stored card. With the switch off it is ignored and the person's line goes through as any message does.
+    let answered = if generative_ui && !compact && !body.get("uiAnswer").is_nullish() {
+        let chat = raw_chat_id.as_str().unwrap_or("");
+        match crate::chat_card_answer::claim(app, &authn.user.id, chat, body.get("uiAnswer")).await
+        {
+            Ok(answered) => Some(answered),
+            Err(refused) => return Outcome::Response(card_answer_refusal(refused)),
+        }
+    } else {
+        None
     };
     // Step supervision is not a defer (noevia-rs#681 PB13). Core asks its supervisor after a tool round
     // through the stateless `supervise` op, which the executor already names and asks for a turn core hands
@@ -3481,7 +3503,7 @@ async fn serve(
             history: &stamped_history,
             history_cap: HISTORY_CAP,
             // A compaction's replay gets no new user turn.
-            message: (!compact).then_some(message),
+            message: (!compact).then_some(answered.as_ref().map_or(message, |a| a.text.as_str())),
             carry_orphan_tool: &carry_orphan,
             known_tool: &known_tool,
             project: project_for_prep.map(|p| ProjectTurn {
@@ -3814,6 +3836,10 @@ async fn serve(
     }
     pre_events.push(offered.scope.clone());
 
+    // Cards (`generativeUi`): offered whenever the switch is on and the model takes tools. The name is the server's own,
+    // so any other tool that has it is left out, with the switch on or off.
+    let cards = generative_ui && !compact && template_allows_tools(&model);
+
     // 8. Build the `prepared` frame (matching rust-chat-native.cjs `preparedTurn`).
     let mut frame_fields = vec![
         ("type".to_string(), JValue::Str("prepared".into())),
@@ -3857,15 +3883,23 @@ async fn serve(
         ("messages".to_string(), JValue::Arr(wire_messages)),
     ];
     for (k, mut v) in offered.frame_fields(route_note) {
-        if k == "tools" && stable_tool_schema {
-            if let JValue::Arr(tools) = v {
-                v = JValue::Arr(chat_prepare::prompt_prefix::stabilize_tools(&tools));
+        if k == "tools" {
+            if let JValue::Arr(mut tools) = v {
+                offer_card(&mut tools, cards);
+                v = JValue::Arr(if stable_tool_schema {
+                    chat_prepare::prompt_prefix::stabilize_tools(&tools)
+                } else {
+                    tools
+                });
             }
         }
         if k == "onceTools" && matches!(&v, JValue::Arr(a) if a.is_empty()) {
             continue;
         }
         frame_fields.push((k.to_string(), v));
+    }
+    if cards {
+        frame_fields.push(("genui".to_string(), JValue::Bool(true)));
     }
     if provenance {
         frame_fields.push(("provenance".to_string(), JValue::Bool(true)));
@@ -4009,6 +4043,10 @@ async fn serve(
         }
     }
     let res = staged.start();
+    // The turn runs: its card is answered for good (every return above gave the claim back).
+    if let Some(a) = answered {
+        a.keep();
+    }
     for line in &pending_lines {
         println!("{line}");
     }
@@ -4252,6 +4290,18 @@ fn with_effective_role(decision: JValue, role: Role) -> JValue {
         ),
         other => other,
     }
+}
+
+/// The offered tools with `render_ui` as the server's own: any other tool of that name is left out, whatever the switch says.
+fn offer_card(tools: &mut Vec<JValue>, cards: bool) {
+    tools.retain(|t| t.get("function").get("name").as_str() != Some(chat_turn::native::RENDER_UI));
+    if cards {
+        tools.push(genui_spec::tool_definition());
+    }
+}
+
+fn card_answer_refusal(refused: crate::chat_card_answer::Refused) -> Response<Body> {
+    reply::json_text(refused.status(), refused.body(), true)
 }
 
 /// The 409 for Automatic roles that name models no longer installed when no served chat model can
@@ -5042,6 +5092,29 @@ mod tests {
         assert_eq!(route_source_for(false, false), "default");
         assert_eq!(route_source_for(true, true), "default");
         assert_eq!(route_source_for(false, true), "default");
+    }
+
+    #[test]
+    fn the_name_render_ui_is_the_servers_own() {
+        let tool = |n: &str| JValue::obj([("function", JValue::obj([("name", JValue::from(n))]))]);
+        let names = |t: &[JValue]| -> Vec<String> {
+            t.iter()
+                .filter_map(|t| t.get("function").get("name").as_str().map(str::to_owned))
+                .collect()
+        };
+        for on in [false, true] {
+            let mut tools = vec![tool("render_ui"), tool("web_search")];
+            super::offer_card(&mut tools, on);
+            let want: &[&str] = if on {
+                &["web_search", "render_ui"]
+            } else {
+                &["web_search"]
+            };
+            assert_eq!(names(&tools), want);
+            if on {
+                assert_eq!(tools.last(), Some(&genui_spec::tool_definition()));
+            }
+        }
     }
 
     #[test]
