@@ -168,9 +168,10 @@ test('narrowing the window while the dialog is open keeps the dialog and the dra
     await d.click(modal(d).querySelector('[data-slot="dialog-close"]'));
     await d.waitFor(() => !modal(d), { what: 'closed' });
     assert.equal(composer(d)?.value, 'half a thought');
-    // Opened again at this width it is a page.
+    // Opened again at this width it is the same dialog, drawn as a sheet, over the same chat.
     await openSettings(d);
-    assert.equal(modal(d), null);
+    assert.ok(modal(d)?.contains(page(d)), 'over the chat again');
+    assert.equal(composer(d)?.value, 'half a thought');
   });
 });
 
