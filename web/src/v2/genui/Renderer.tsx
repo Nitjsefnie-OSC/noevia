@@ -63,10 +63,11 @@ function Choices({ n, ctl }: { n: ChoicesNode; ctl: Ctl }) {
       {n.prompt && <legend dir="auto" className={cn(heading, 'mb-1')}>{n.prompt}</legend>}
       {n.options.map((o, i) => {
         const on = chosen.includes(o.id);
+        const passedOver = ctl.locked && !on;
         const row = cn('group/row -mx-4 flex min-h-12 items-stretch gap-3 px-4 text-left text-base outline-none transition-colors duration-fast', off ? 'cursor-default' : 'cursor-pointer hover:bg-hover');
         const text = (
           <span className={cn('flex min-w-0 flex-1 flex-col justify-center py-3', i > 0 && rule)}>
-            <span dir="auto" className={cn('block break-words', on || !ctl.locked ? 'text-fg' : 'text-fg-muted')}>{o.label}</span>
+            <span dir="auto" className={cn('block break-words', passedOver ? 'text-fg-muted' : 'text-fg')}>{o.label}</span>
             {o.description && <span dir="auto" className="block break-words text-sm text-fg-muted">{o.description}</span>}
           </span>
         );
@@ -457,7 +458,7 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
     <div data-genui={uiId} className="flex min-w-0 max-w-full flex-col">
       {done && (
         <button ref={foldRef} type="button" data-genui-fold aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => setOpened(!open)}
-          className="flex min-h-12 w-full items-center gap-2 rounded-md text-left text-sm text-fg-subtle outline-none transition-colors duration-fast hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-ring">
+          className="-mx-2 flex min-h-12 items-center gap-2 rounded-md px-2 text-left text-sm text-fg-subtle outline-none transition-colors duration-fast hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-ring">
           <Mark aria-hidden className="size-4 shrink-0" />
           <span data-genui-status className="min-w-0 truncate">{answered ? foldedText(s, answer!) : t('chat.genui.notAnswered')}</span>
           <ChevronDown aria-hidden className={cn('ms-auto size-4 shrink-0 transition-transform duration-sm ease-standard motion-reduce:transition-none', open && 'rotate-180')} />

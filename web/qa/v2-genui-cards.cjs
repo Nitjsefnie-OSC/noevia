@@ -124,6 +124,7 @@ async function openFold(p, tap) {
   const line = p.locator(FOLD).last();
   await tap(line);
   await p.locator(`${FOLD}[aria-expanded="true"]`).last().waitFor({ timeout: 5000 });
+  await line.evaluate((e) => Promise.all(e.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => undefined)))); // the arrow has turned
 }
 const noSideways = (p) => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1);
 
