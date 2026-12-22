@@ -127,6 +127,8 @@
 [data-home-docked] .chat-home-body { flex: 1 }
 [data-home-docked] .greet { margin-block: auto; padding-block: var(--sp-2) }
 [data-home-docked] .suggest { margin-block: var(--sp-2) }
+/* A starter reached with the keyboard scrolls clear of the box stuck over the bottom (its two rows, their padding and a little air). */
+[data-home-docked] .suggest button { scroll-margin-block-end: 8.5rem }
 /* Last on screen and stuck to the bottom of the scroller, though it comes before the starters in the page: moving it with styles alone is what lets a turned
    phone keep the very same box. */
 [data-home-docked] .home-box { order: 1; position: sticky; bottom: 0; margin-inline: calc(var(--gutter) * -1); padding: var(--sp-2) var(--gutter); background: var(--bg) }
@@ -135,6 +137,8 @@
   [data-home-docked] .chat-home .greet { margin-block: 0 var(--sp-1); padding-block: 0 }
   [data-home-docked] .chat-home .greet .logo { display: none }
   [data-home-docked] .chat-home .greet h1 { font-size: var(--text-lg); line-height: 24px }
+  /* The greeting has no spare room to share here, so the box itself takes it: always at the bottom. */
+  [data-home-docked] .home-box { margin-block-start: auto }
 }
 @media (max-width: 767px) { .dock { padding-bottom: var(--sp-2) } }
 

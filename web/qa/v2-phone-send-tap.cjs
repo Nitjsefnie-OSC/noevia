@@ -123,6 +123,21 @@ const landed = (t) => `down=${t.down} click=${t.click} onTarget=${t.onTarget}`;
       await ctx.close();
     }
 
+    // The box rests on the tab bar on every screen, and a starter reached with the keyboard is never behind it.
+    for (const [w, h] of [[390, 844], [390, 460], [320, 640], [320, 400], [568, 320], [667, 375]]) {
+      const { ctx, p } = await phone(browser, 'dark', '');
+      await p.setViewportSize({ width: w, height: h }); await p.waitForTimeout(300);
+      const gap = await p.evaluate(() => { const box = document.querySelector('.composer').getBoundingClientRect(); const home = document.querySelector('[data-home-docked]').getBoundingClientRect(); return Math.round(home.bottom - box.bottom); });
+      check(gap >= 0 && gap <= 12, `${w}x${h}: the box sits at the bottom (${gap} px under it)`);
+      const n = await p.locator('.suggest button').count(); const covered = [];
+      for (let i = 0; i < n; i++) {
+        await p.locator('.suggest button').nth(i).focus(); await p.waitForTimeout(120);
+        covered.push(await p.evaluate(() => { const b = document.activeElement.getBoundingClientRect(); const box = document.querySelector('.home-box').getBoundingClientRect(); const home = document.querySelector('[data-home-docked]').getBoundingClientRect(); return Math.round(Math.max(0, b.bottom - box.top) + Math.max(0, home.top - b.top)); }));
+      }
+      check(n >= 3 && covered.every((x) => x <= 1), `${w}x${h}: a focused starter is in full view (${covered.join(', ')} px hidden)`);
+      await ctx.close();
+    }
+
     for (const [w, h] of [[390, 460], [320, 640], [568, 320]]) {
       // Little height (keyboard up, a small phone, a phone on its side) and a long message: Send is in view and nothing scrolls sideways.
       const { ctx, p } = await phone(browser, 'dark', '');
