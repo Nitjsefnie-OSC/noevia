@@ -1349,6 +1349,19 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 [data-theme="dark"] .model-picker-mobile-rail-btn[aria-pressed="true"] {
   background: color-mix(in oklab, var(--elevated) 85%, var(--text) 10%);
 }
+/* The way out of the phone sheet: quiet, in the corner, a full 44 px for the thumb without making the row taller. */
+.model-picker-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: -12px -8px -12px auto;
+  border-radius: var(--radius-full);
+  color: var(--text-muted);
+}
+.model-picker-close:active { background: var(--selected); }
 .model-picker-pane-head {
   display: flex;
   align-items: center;
