@@ -966,7 +966,7 @@ async fn send_model_request(
 
     let Some(requested_effort) = requested_effort else {
         let out_bytes = if body_mutated {
-            match serde_json::to_vec(&body_val) {
+            match crate::body_json::encode(&raw_bytes, &body_val) {
                 Ok(v) => Bytes::from(v),
                 Err(_) if gate.cfg.lane_slot_affinity => {
                     if let Some(mut g) = guard {
@@ -1066,7 +1066,7 @@ async fn send_model_request(
         &mut body_val,
     );
 
-    let send_bytes = match serde_json::to_vec(&body_val) {
+    let send_bytes = match crate::body_json::encode(&raw_bytes, &body_val) {
         Ok(v) => Bytes::from(v),
         Err(_) if gate.cfg.lane_slot_affinity => {
             if let Some(mut g) = guard {
@@ -1152,7 +1152,7 @@ async fn send_model_request(
                 retry_thinking_disabled,
                 &mut body_val,
             );
-            let retry_bytes = match serde_json::to_vec(&body_val) {
+            let retry_bytes = match crate::body_json::encode(&raw_bytes, &body_val) {
                 Ok(v) => Bytes::from(v),
                 Err(_) if gate.cfg.lane_slot_affinity => {
                     if let Some(mut g) = guard {
@@ -1876,7 +1876,7 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
         "model".to_owned(),
         serde_json::Value::String(target_model.to_owned()),
     );
-    let encoded = serde_json::to_vec(&val).map_err(|_| ())?;
+    let encoded = crate::body_json::encode(&raw, &val).map_err(|_| ())?;
     Ok(Outgoing::Buffered(Bytes::from(encoded)))
 }
 
