@@ -21,7 +21,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
-import { AgentApprovalArgs, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
+import { showDirectionControls } from '../../shared/visible-controls';
+import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Column } from '../shell/SurfaceLayout';
@@ -110,43 +112,18 @@ function RunDetailApprovalCard({
   };
 
   return (
-    <div data-run-approval-card={item.id} className="flex min-w-0 flex-col gap-2 rounded-xl bg-surface p-4">
-      <p className="whitespace-pre-wrap break-words text-fg">
-        {[item.agent, item.action, parsed.reason].filter(Boolean).join(' · ')}
-      </p>
+    <ApprovalCard data-run-approval-card={item.id} open={state === 'open'}
+      title={showDirectionControls([item.agent, item.action].filter(Boolean).join(' · ')) || t('agents.agentFallback')}
+      actions={!item.approval ? null : state === 'open' && onDecide ? (
+        <>
+          <ApproveButton data-agent-action="approve" disabled={busy} onClick={() => void submit('approve')}>{t('agents.approve')}</ApproveButton>
+          <DenyButton data-agent-action="deny" disabled={busy} onClick={() => void submit('reject')}>{t('agents.deny')}</DenyButton>
+        </>
+      ) : <ApprovalOutcome state={state} />}>
+      {parsed.reason && <p className="whitespace-pre-wrap break-words text-fg-muted">{showDirectionControls(parsed.reason)}</p>}
       <AgentApprovalArgs args={parsed.args} />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-      {item.approval && (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {state === 'open' && onDecide ? (
-            <>
-              <button
-                type="button"
-                data-agent-action="approve"
-                className="btn sm ink"
-                disabled={busy}
-                onClick={() => void submit('approve')}
-              >
-                {t('agents.approve')}
-              </button>
-              <button
-                type="button"
-                data-agent-action="deny"
-                className="btn sm ghost"
-                disabled={busy}
-                onClick={() => void submit('reject')}
-              >
-                {t('agents.deny')}
-              </button>
-            </>
-          ) : (
-            <Badge variant={state === 'approved' ? 'success' : state === 'rejected' ? 'destructive' : 'outline'}>
-              {state === 'approved' ? t('agents.approved') : state === 'rejected' ? t('agents.rejected') : t('agents.expired')}
-            </Badge>
-          )}
-        </div>
-      )}
-    </div>
+    </ApprovalCard>
   );
 }
 
