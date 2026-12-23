@@ -22,7 +22,7 @@ mod relay;
 mod vnc;
 
 pub use relay::{accept_key, page_socket, show, turn_away, Pace, PageSocket};
-pub use vnc::{sign_in, Password, Screen};
+pub use vnc::{pinned, sign_in, Password, Screen};
 
 /// Why a view ended, or never began.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
