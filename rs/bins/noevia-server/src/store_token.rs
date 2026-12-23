@@ -173,29 +173,36 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     const VALID_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    // Serialize tests that assert a closed raw fd stays closed (EBADF), so a sibling test thread
-    // cannot immediately reuse the lowest free fd number between close and check.
-    static FD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// What descriptor `fd` points at now. Once the code under test has closed a descriptor, any
+    /// other test thread may be given the same number, so a test must never close or read that
+    /// number again: closing a stranger's descriptor makes std abort the whole test binary
+    /// ("IO Safety violation"), and every test that had not run yet goes unreported. A pipe's
+    /// inode is unique, so comparing the link tells "closed" from "reused" without touching it.
+    #[cfg(target_os = "linux")]
+    fn points_at(fd: i32) -> Option<std::path::PathBuf> {
+        std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
+    }
 
     #[test]
     fn reads_token_from_pipe_fd_and_closes_it() {
-        let _guard = FD_TEST_LOCK.lock().unwrap();
         let (r_fd, w_fd) = nix::unistd::pipe().unwrap();
         {
             let mut w = File::from(w_fd);
             w.write_all(VALID_TOKEN.as_bytes()).unwrap();
         }
         let raw = r_fd.into_raw_fd();
-        let raw_str = raw.to_string();
-        let got = read_token_from_fd(&raw_str).unwrap();
+        #[cfg(target_os = "linux")]
+        let pipe = points_at(raw).unwrap();
+        let got = read_token_from_fd(&raw.to_string()).unwrap();
         assert_eq!(got.as_str(), VALID_TOKEN);
-        // Descriptor must now be closed: a second read fails and cannot recover the secret.
-        assert!(read_token_from_fd(&raw_str).is_err());
+        // The number no longer leads to the secret's pipe, so nothing can read it a second time.
+        #[cfg(target_os = "linux")]
+        assert_ne!(points_at(raw), Some(pipe), "fd must already be closed");
     }
 
     #[test]
     fn rejects_invalid_fd_numbers_and_bad_tokens() {
-        let _guard = FD_TEST_LOCK.lock().unwrap();
         for bad in ["0", "1", "2", "-1", "abc", " 7", "999999999999999999"] {
             assert!(read_token_from_fd(bad).is_err(), "bad fd {bad:?}");
         }
@@ -206,16 +213,15 @@ mod tests {
             w.write_all(b"too-short").unwrap();
         }
         let raw = r_fd.into_raw_fd();
+        #[cfg(target_os = "linux")]
+        let pipe = points_at(raw).unwrap();
         assert!(read_token_from_fd(&raw.to_string()).is_err());
-        assert!(
-            nix::unistd::close(raw).is_err(),
-            "fd must already be closed"
-        );
+        #[cfg(target_os = "linux")]
+        assert_ne!(points_at(raw), Some(pipe), "fd must already be closed");
     }
 
     #[test]
     fn reads_mode_0600_file_and_refuses_loose_perms_or_symlinks() {
-        let _guard = FD_TEST_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let secret_file = dir.path().join("store.token");
         std::fs::write(&secret_file, format!("{VALID_TOKEN}\n")).unwrap();
