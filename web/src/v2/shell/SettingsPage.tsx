@@ -57,7 +57,7 @@ import { surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useFeature } from '../data/features';
 import { switchName, useServerSwitches } from '../data/server-switches';
-import { isFeaturePlace, switchesFor } from '../lib/feature-places';
+import { isFeaturePlace, switchSection, switchesFor } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
 import { FeatureRows, FeatureRowsFailed, UnfinishedRow } from './FeatureRows';
 import {
@@ -616,6 +616,13 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const [query, setQuery] = useState('');
   // An administrator also finds every switch on screen by its name, and the pages that are gone by theirs.
   const switchWords = (page: string) => (isFeaturePlace(page) ? switchesFor(page, switches.list) : []).flatMap((f) => [switchName(f), f.label, t('settingsPage.features')]);
+  // A hit on the name of a switch goes right to the switches of that page, which can be far down.
+  const hitSection = (page: string | undefined): string | null => {
+    const q = query.trim().toLowerCase();
+    return q && page && isFeaturePlace(page) && switchesFor(page, switches.list).some((f) => switchName(f).toLowerCase().includes(q) || f.label.toLowerCase().includes(q)) ? switchSection(page) : null;
+  };
+  const groupHit = (group: SettingsGroupId, section: string | null) =>
+    hitSection(SETTINGS_CONSOLIDATED_GROUPS.find((g) => g.id === group)?.sections.find((s) => s.slug === section)?.page) ?? section;
   const keywords = isAdmin
     ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
     : SETTINGS_KEYWORDS;
@@ -714,10 +721,10 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             if (e.key !== 'Enter') return;
             if (!isMobile) {
               const best = bestPage(pageMatches, query);
-              if (best) { e.preventDefault(); openPage(best); }
+              if (best) { e.preventDefault(); openPage(best, hitSection(best)); }
             } else if (matches[0]) {
               e.preventDefault();
-              openGroup(matches[0].groupId, matches[0].sectionId);
+              openGroup(matches[0].groupId, groupHit(matches[0].groupId, matches[0].sectionId));
               setQuery('');
             }
           }}
@@ -735,7 +742,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                   key={m.groupId}
                   type="button"
                   data-settings-search-hit={m.groupId}
-                  onClick={() => { openGroup(m.groupId, m.sectionId); setQuery(''); }}
+                  onClick={() => { openGroup(m.groupId, groupHit(m.groupId, m.sectionId)); setQuery(''); }}
                   className="flex min-h-touch w-full items-center gap-3 px-4 py-2.5 text-left text-sm transition-colors duration-instant hover:bg-hover"
                 >
                   <Icon aria-hidden strokeWidth={1.75} className="size-4 shrink-0 text-fg-subtle" />
@@ -864,7 +871,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                 const id = settingsSlug(page);
                 const active = view.page === page;
                 return (
-                  <button key={page} type="button" data-settings-page-btn={id} onClick={() => openPage(page)} aria-current={active ? 'page' : undefined} aria-describedby={via ? `settings-match-${id}` : undefined} className={searching ? undefined : 'snav-sub'}>
+                  <button key={page} type="button" data-settings-page-btn={id} onClick={() => openPage(page, hitSection(page))} aria-current={active ? 'page' : undefined} aria-describedby={via ? `settings-match-${id}` : undefined} className={searching ? undefined : 'snav-sub'}>
                     {searching && <Icon aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0', active ? 'text-fg' : 'text-fg-subtle')} />}
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate">{pageLabel(page)}</span>
@@ -895,7 +902,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
                   key={m.groupId}
                   type="button"
                   data-settings-group-btn={m.groupId}
-                  onClick={() => openGroup(m.groupId, m.sectionId)}
+                  onClick={() => openGroup(m.groupId, groupHit(m.groupId, m.sectionId))}
                   aria-describedby={m.via ? `settings-match-${m.groupId}` : undefined}
                 >
                   <Icon aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-subtle" />

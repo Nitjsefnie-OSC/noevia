@@ -22,7 +22,7 @@ async function start(env) {
   child.kill(); throw new Error('the stub server did not start');
 }
 const SIZES = { desktop: { viewport: { width: 1440, height: 900 } }, phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } };
-const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', memory: 'Memory', providers: 'Providers', devices: 'Devices', agent: 'Agent', backups: 'Backups' };
+const PLACES = { assistant: 'Assistant', layout: 'Layout', engine: 'Engine', privacy: 'Privacy', memory: 'Memory', providers: 'Providers', devices: 'Devices', agent: 'Agent', backups: 'Backups' };
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
@@ -33,6 +33,7 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
         const at = `${size} ${colorScheme}, all ${state}`;
         const ctx = await browser.newContext({ ...opts, colorScheme });
         if (state === 'on') await ctx.addInitScript(() => { try { if (!sessionStorage.getItem('qa')) { sessionStorage.setItem('qa', '1'); localStorage.setItem('noevia.v2.showUnfinished', 'true'); } } catch { /* ignore */ } });
+        await ctx.addInitScript((t) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(t)); } catch { /* ignore */ } }, colorScheme);
         const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
         if (login.status() !== 200) throw new Error(`login ${login.status()}`);
         const p = await ctx.newPage();
@@ -41,6 +42,8 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
         p.on('request', (r) => { if (r.method() === 'PUT' && r.url().includes('/admin/features')) puts.push(r.url()); });
         const shot = async (name) => { if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `${name}-${state}-${size}-${colorScheme}.png`) }); };
         const go = async (hash) => { await p.goto('about:blank'); await p.goto(`${base}/${hash}`); await p.waitForTimeout(1800); };
+        // The page holds the section an address names in place for a moment; a turn of the wheel ends that, as it does for a person.
+        const reveal = async (loc) => { await p.evaluate(() => window.dispatchEvent(new Event('wheel'))); await p.waitForTimeout(150); await loc.evaluate((el) => el.scrollIntoView({ block: 'end' })); await p.waitForTimeout(300); };
         const seen = [];
         for (const [slug, place] of Object.entries(PLACES)) {
           await go(`#/settings/${slug}`);
@@ -50,7 +53,7 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
           if (slug === 'memory') check(await p.locator('[data-brain-flag]').count() === 0, `${at}: Memory leaves out the switches nothing uses yet`);
           if (n === 0) continue;
           seen.push(...await rows.locator('[data-feature-switch]').evaluateAll((all) => all.map((b) => b.getAttribute('data-feature-switch'))));
-          await p.mouse.move(5, 5); await rows.scrollIntoViewIfNeeded(); await p.waitForTimeout(300);
+          await reveal(rows);
           const m = await rows.evaluate((el) => ({ wide: el.scrollWidth - el.clientWidth, page: document.documentElement.scrollWidth - window.innerWidth, low: [...el.querySelectorAll('[data-setting-row]')].filter((r) => r.getBoundingClientRect().height < 44).length }));
           check(m.wide <= 0 && m.page <= 0 && m.low === 0, `${at}: ${place} fits, rows at least 44 high (${JSON.stringify(m)})`);
           await shot(slug);
@@ -61,7 +64,7 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
         const code = p.locator('[data-feature-rows="Code"]');
         const inCode = await code.locator('[data-feature-switch]').evaluateAll((all) => all.map((b) => b.getAttribute('data-feature-switch')));
         check((inCode.length > 0) === (state === 'on'), `${at}: a project's Code page shows its switches only while they are on (${inCode.length})`);
-        if (inCode.length) { await code.scrollIntoViewIfNeeded(); await p.waitForTimeout(300); await shot('code'); }
+        if (inCode.length) { await reveal(code); await shot('code'); }
         seen.push(...inCode);
         check(new Set(seen).size === seen.length, `${at}: no switch is there twice`);
         if (state === 'on') check(seen.length === require('../../rs/contracts/features/catalog.json').features.length, `${at}: every switch of the server is somewhere (${seen.length})`);
@@ -71,7 +74,7 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
         const unfinished = p.locator('[data-unfinished-row]');
         check((await unfinished.count()) === (state === 'on' ? 1 : 0), `${at}: "Show unfinished features" is on Layout only while it is on`);
         if (await unfinished.count()) {
-          await unfinished.scrollIntoViewIfNeeded(); await p.waitForTimeout(4200); await unfinished.scrollIntoViewIfNeeded(); await shot('layout');
+          await reveal(unfinished);
           await unfinished.getByRole('switch').click();
           await go('#/settings/advanced');
           check((await unfinished.count()) === 0, `${at}: switched off, it is gone the next time`);
@@ -87,6 +90,10 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
         await p.waitForTimeout(400);
         check(await p.locator('[data-settings-page-btn="engine"], [data-settings-group-btn="accounts-ai"]').count() === 1, `${at}: searching "routing modes" finds Models`);
         await shot('search');
+        await p.locator('[data-settings-page-btn="engine"], [data-settings-group-btn="accounts-ai"]').first().click();
+        await p.waitForTimeout(2500);
+        check(await p.locator('[data-feature-switch="routingModes"]').evaluate((el) => { const r = el.getBoundingClientRect(); return r.top > 0 && r.bottom < window.innerHeight; }), `${at}: opening that hit shows the switch itself`);
+        await shot('found');
         check(errors.length === 0, `${at}: no page errors (${errors.join(' | ').slice(0, 200)})`);
         await ctx.close();
       }

@@ -3,7 +3,7 @@ import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { useSession } from '../data/session';
 import { switchName, useServerSwitches, worded, type ServerSwitches } from '../data/server-switches';
-import { FEATURE_HOMES, switchesFor, type FeaturePlace } from '../lib/feature-places';
+import { FEATURE_HOMES, switchSection, switchesFor, type FeaturePlace } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
 import { SettingCard, SettingRow } from './settings-ui';
 import '../i18n/common';
@@ -18,18 +18,20 @@ export function FeatureRows({ place, from }: { place: FeaturePlace; from: Server
   const kept = useRef(new Set<string>());
   const shown = switchesFor(place, from.list, kept.current);
   if (shown.length === 0) return null;
+  // Some names end in "(Code mode)", for a list of everything; on the Code page that says nothing.
+  const nameOf = (f: (typeof shown)[number]) => (place === 'Code' ? switchName(f).replace(/\s*\([^)]*\)$/, '') : switchName(f));
   const problem = from.problem && shown.some((f) => f.name === from.problem?.name) ? from.problem.text : '';
   return (
-    <div data-feature-rows={place}>
+    <div data-feature-rows={place} data-settings-section={switchSection(place)}>
       <SettingCard title={t('settings.everyone')}>
         {shown.map((f) => {
           const why = f.unavailable ? worded(f.unavailableId === 'decisionSetup' ? 'features.unavailable.decisionSetupModels' : `features.unavailable.${f.unavailableId}`, f.unavailable) : '';
           // One plain sentence for the switches this build knows; the server's own words for a newer one.
           const says = Object.hasOwn(FEATURE_HOMES, f.name) ? t(`settings.switch.${f.name}` as V2Key) : f.description;
           return (
-            <SettingRow key={f.name} label={switchName(f)} hint={[says, from.busy === f.name ? t('common.saving') : why].filter(Boolean).join(' ')}>
+            <SettingRow key={f.name} label={nameOf(f)} hint={[says, from.busy === f.name ? t('common.saving') : why].filter(Boolean).join(' ')}>
               <span className="flex flex-col items-end gap-1">
-                <Switch data-feature-switch={f.name} aria-label={switchName(f)} checked={f.enabled} disabled={!!from.busy || (!!f.unavailable && !f.enabled)}
+                <Switch data-feature-switch={f.name} aria-label={nameOf(f)} checked={f.enabled} disabled={!!from.busy || (!!f.unavailable && !f.enabled)}
                   onCheckedChange={() => { kept.current.add(f.name); void from.toggle(f); }} />
                 {f.pendingRestart && <span role="status" className="text-xs text-warning">{t('account.admin.restart')}</span>}
               </span>

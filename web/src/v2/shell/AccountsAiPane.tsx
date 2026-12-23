@@ -18,6 +18,7 @@ import '../i18n/settings';
 import { formatClock } from '../i18n/format';
 import { canStartSignIn } from '../lib/cli-provider-status';
 import { engineMachines, machineName } from '../lib/engine-machines';
+import { switchSection } from '../lib/feature-places';
 import { isHermesAppToken } from '../lib/hermes-app-model';
 import { cn } from '../lib/utils';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
@@ -410,6 +411,8 @@ export function AccountsAiPane({
   const t = useT();
   const { user } = useSession();
   const isAdmin = user.role === 'admin';
+  // The engine's switches are inside its section, which has to be open to go to them.
+  const toOpen = targetSection === switchSection('Engine') ? 'engine' : targetSection;
   // Counted by the card once it has been opened: a closed section asks the server nothing.
   const [readyHarnesses, setReadyHarnesses] = useState<number | null>(null);
 
@@ -428,13 +431,13 @@ export function AccountsAiPane({
 
   // Collapsible sub-sections open on click or explicit navigation / deep-link (never left open by search typing).
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
-    targetSection ? { [targetSection]: true } : {},
+    toOpen ? { [toOpen]: true } : {},
   );
 
   useEffect(() => {
-    if (!targetSection) return;
-    setOpenSections((prev) => (prev[targetSection] ? prev : { ...prev, [targetSection]: true }));
-  }, [targetSection, targetNonce]);
+    if (!toOpen) return;
+    setOpenSections((prev) => (prev[toOpen] ? prev : { ...prev, [toOpen]: true }));
+  }, [toOpen, targetNonce]);
 
   const toggleSection = (id: string) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));

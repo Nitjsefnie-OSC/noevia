@@ -200,6 +200,23 @@ test('old addresses open the page their content is on now, on both screen sizes,
   }
 });
 
+test('opening a search hit on a switch goes right to the switches of that page, on both screen sizes', async () => {
+  for (const wide of [true, false]) {
+    await withDom(server, { role: 'admin', hash: '#/settings', handler: world(answer(true)).handler }, async (d) => {
+      if (!wide) phone(d);
+      await settings(d);
+      const jumps = [];
+      const row = () => d.q('[data-settings-section="switches-engine"]');
+      const rect = d.w.HTMLElement.prototype.getBoundingClientRect;
+      d.w.HTMLElement.prototype.getBoundingClientRect = function () { if (this === row()) jumps.push('switches'); return rect.call(this); };
+      await d.setValue(d.q('[data-settings-search]'), 'routing modes');
+      await d.click(d.q(wide ? '[data-settings-page-btn="engine"]' : '[data-settings-group-btn="accounts-ai"]'));
+      await d.waitFor(() => row() && jumps.length > 0, { what: `the switches brought into view (${wide ? 'wide' : 'phone'})` });
+      assert.ok(d.q('[data-feature-switch="routingModes"]'));
+    });
+  }
+});
+
 test('the search finds every switch on screen by its name, at its new place; a member does not', async () => {
   const { FEATURE_HOMES } = await lib();
   const find = [...CATALOG.filter((f) => FEATURE_HOMES[f.id].place !== 'Code').map((f) => [f.id, FEATURE_HOMES[f.id].place]), ['features', 'Assistant']];
