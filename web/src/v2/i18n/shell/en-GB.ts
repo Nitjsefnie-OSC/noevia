@@ -251,5 +251,17 @@ export const EN_GB_SHELL = {
   "shell.make.saveToSpace": "Save to Space",
   "shell.make.savedToSpace": "Saved to Space",
   "settingsPage.constitution": "Workspace rules",
+  "shell.novieComputer.connecting": "Connecting to her computer…",
+  "shell.novieComputer.live": "Live. You're watching.",
+  "shell.novieComputer.since": "Not reachable since {time}",
+  "shell.novieComputer.silent": "Her computer isn't answering",
+  "shell.novieComputer.refused": "Her computer didn't let Noevia in",
+  "shell.novieComputer.busy": "Already open in three places",
+  "shell.novieComputer.lost": "The connection was lost",
+  "shell.novieComputer.retrying": "Trying again by itself.",
+  "shell.novieComputer.onlyWatching": "You're only watching",
+  "shell.novieComputer.zoomIn": "Zoom in",
+  "shell.novieComputer.showAll": "Show all",
+  "shell.novieComputer.picture": "Live picture of Novie's computer",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

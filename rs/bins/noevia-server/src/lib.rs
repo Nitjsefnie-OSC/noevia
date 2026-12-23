@@ -278,6 +278,7 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
+pub mod novie_screen;
 pub mod novies_place_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
@@ -1543,8 +1544,15 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     // (`TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES`: OpenAI gateway + Rust `/api/providers/test`)
     // may proceed. Runs right after `service_scope_check` so SQLite auth-store 500 fail-closed
     // semantics stay intact, and BEFORE every route dispatch.
+    // Novie's screen is settled first: everybody who may not watch goes on as if the address meant nothing.
+    let asked = novie_screen::knock(&app, &req);
+    let watcher = match asked {
+        Some(creds) if novie_screen::may_watch(&app, &creds).await => Some(creds),
+        _ => None,
+    };
     let top_raw_path = req.uri().path();
     let allow_conditional_rust = gateway::owns(&app, top_raw_path)
+        || watcher.is_some()
         || (top_raw_path == "/api/providers/test"
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
                 == Some(routes::Native::ProviderTest))
@@ -1573,6 +1581,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         if refused {
             return app.code_net.deny();
         }
+    }
+    if let Some(creds) = watcher {
+        return novie_screen::serve(&app, creds, req);
     }
     // Owner-account loop Slice 1 (AT-1 / AT-45): internal loop turn paths are never reachable
     // through the public listener (regardless of Host header or headers sent by the caller).

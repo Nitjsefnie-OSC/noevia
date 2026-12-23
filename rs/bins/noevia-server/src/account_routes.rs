@@ -161,6 +161,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let mut viewer_id: Option<String> = None;
     // Who `/api/missions` answers: only they are told the switch exists.
     let mut viewer_may_use_missions = false;
+    // Who may watch Novie's screen: nobody else is told that it exists.
+    let mut viewer_may_watch_novie = false;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -174,6 +176,10 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 viewer_may_use_missions = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && app.config.missions_owner.as_deref() == Some(identity.user.id.as_str());
+                viewer_may_watch_novie = viewer_may_open_workspaces
+                    && identity.account_role == server_auth::Role::Admin
+                    && (app.config.novie_screen.as_ref())
+                        .is_some_and(|s| s.is_for(&identity.user.id));
                 viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"
@@ -315,6 +321,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 &request.method,
                 &request.path,
                 "workspaceNoviesPlace",
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_watch_novie,
+                &request.method,
+                &request.path,
+                crate::novie_screen::FLAG,
                 r,
             );
             // Noevia's own workflows are admin only, so the page is offered to the same viewers.
