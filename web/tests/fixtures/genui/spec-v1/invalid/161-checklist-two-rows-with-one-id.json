@@ -1,0 +1,26 @@
+{
+  "description": "Two rows share an id.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "checklist",
+      "id": "pack",
+      "title": "Pack for the weekend",
+      "items": [
+        {
+          "id": "1",
+          "label": "a"
+        },
+        {
+          "id": "1",
+          "label": "b"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "duplicate_id",
+    "path": "spec.root.items"
+  }
+}

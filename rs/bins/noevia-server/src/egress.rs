@@ -593,6 +593,21 @@ where
     tokio::spawn(EGRESS_CTX.scope(ctx, fut))
 }
 
+/// `scheme://authority` of `raw`, cut before its path, query or fragment. Only the authority decides
+/// where a request goes; its bytes are kept as written, so an odd host (a percent sign, non-ASCII,
+/// punycode) still reaches the classifier, which counts it as external.
+fn origin_part(raw: &str) -> &str {
+    let raw = raw.trim();
+    let Some(start) = raw.find("://").map(|at| at + 3) else {
+        return raw;
+    };
+    let end = raw
+        .get(start..)
+        .and_then(|rest| rest.find(['/', '\\', '?', '#']))
+        .map_or(raw.len(), |at| start + at);
+    raw.get(..end).unwrap_or(raw)
+}
+
 /// Classifies `raw` URL as local (`true`) vs external (`false`) via `provider_egress` op 1 + op 7
 /// (`verify_upstream_url_local`, sharing `provider_deployment::ip_is_local`).
 ///
@@ -606,7 +621,11 @@ pub fn url_is_local_strict(
     allowed_local_hosts: &[String],
     strict_domain: bool,
 ) -> bool {
-    if hermes_diary_bridge::verify_upstream_url_local(raw, default_provider_id).is_err() {
+    // The origin alone: a percent sign in the path or query (`/search?pattern=two%20words`) says
+    // nothing about the host, and used to make a loopback address count as external.
+    if hermes_diary_bridge::verify_upstream_url_local(origin_part(raw), default_provider_id)
+        .is_err()
+    {
         return false;
     }
     let Ok(parsed) = url::Url::parse(raw.trim()) else {
@@ -1411,6 +1430,9 @@ mod tests {
             "http://127.0.0.1:8080/v1/models",
             "http://localhost:11434/v1/chat/completions",
             "http://[::1]:8080/health",
+            // Text after the host never decides where the request goes.
+            "http://127.0.0.1:8080/search?pattern=two%20words&format=xml",
+            "http://localhost:8080/content/caf\u{e9}#a%2fb",
             "http://10.0.0.5:8080/v1", // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 unit test vector
             "http://192.168.1.42:8080/v1", // host-hygiene: allow private-ipv4 -- synthetic RFC 1918 unit test vector
         ] {
@@ -1423,6 +1445,9 @@ mod tests {
         // unless explicitly in `allowed_local_hosts`.
         for untrusted_local_like in [
             "http://llama:8080/v1",
+            // web-tools-mcp sits on an internal network but fetches the internet: it must never
+            // count as local for a Diary-tainted turn.
+            "http://web-tools-mcp:8091/mcp",
             "http://secret.local:8080/v1", // host-hygiene: allow local-hostname -- negative R5-4 test vector
             "http://secret.internal:8080/v1", // host-hygiene: allow local-hostname -- negative R5-4 test vector
         ] {
@@ -1447,6 +1472,16 @@ mod tests {
             "http://169.254.169.254/latest/meta-data", // host-hygiene: allow link-local-ula -- IMDS SSRF test vector
             "http://metadata.google.internal/computeMetadata/v1", // host-hygiene: allow local-hostname -- GCP IMDS test vector
             "https://xn--evil.example/v1",
+            // An odd or disguised host stays external, whatever follows it.
+            "http://127.0.0.1%2f.example.com/a",
+            "http://%6cocalhost:8080/a",
+            "http://127.0.0.1@example.com/a%20b",
+            "http://example.com/127.0.0.1/a%20b",
+            "http://example.com?@127.0.0.1/",
+            "http://example.com\\@127.0.0.1/",
+            "http://example.com#@localhost/",
+            "http:/example.com/a%20b",
+            "http:example.com/://127.0.0.1/",
             "ftp://127.0.0.1:21/file",
         ] {
             assert!(

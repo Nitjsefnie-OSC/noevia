@@ -43,7 +43,6 @@
 //!   probe handle while the connection is open.
 
 use std::io::ErrorKind;
-use std::net::TcpStream as StdTcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -165,11 +164,11 @@ impl DupBackoff {
 /// Owned duplicate of the accepted client socket used exclusively for non-blocking `EPOLLRDHUP` /
 /// `MSG_PEEK` checks. Held directly by `watch_peer_eof` inside the connection task so it closes
 /// synchronously with the connection.
-pub(crate) struct PeerProbe(StdTcpStream);
+pub(crate) struct PeerProbe(std::net::TcpStream);
 
 impl PeerProbe {
     #[cfg(test)]
-    pub(crate) fn from_std(stream: StdTcpStream) -> Self {
+    pub(crate) fn from_std(stream: std::net::TcpStream) -> Self {
         Self(stream)
     }
 
@@ -189,7 +188,7 @@ pub(crate) fn split_peer_probe(stream: TcpStream) -> std::io::Result<PeerSplit> 
     let Ok(dup_fd) = stream.as_fd().try_clone_to_owned() else {
         return Ok(PeerSplit::Unwatched(stream));
     };
-    let probe = StdTcpStream::from(dup_fd);
+    let probe = std::net::TcpStream::from(dup_fd);
     if probe.set_nonblocking(true).is_err() {
         return Ok(PeerSplit::Unwatched(stream));
     }
@@ -245,7 +244,7 @@ pub(crate) fn classify_peek_result(res: std::io::Result<usize>) -> PeerState {
 
 /// Non-destructively checks whether the peer has closed (FIN) or reset (RST/EPIPE) the socket.
 /// Never consumes bytes from the kernel receive queue.
-pub(crate) fn probe_peer_closed(stream: &StdTcpStream) -> PeerState {
+pub(crate) fn probe_peer_closed(stream: &std::net::TcpStream) -> PeerState {
     let mut byte = [0u8; 1];
     classify_peek_result(stream.peek(&mut byte))
 }
@@ -433,10 +432,10 @@ mod tests {
     use std::io::{Error, Read, Write};
     use std::net::{Shutdown, TcpListener};
 
-    fn socket_pair() -> (StdTcpStream, StdTcpStream) {
+    fn socket_pair() -> (std::net::TcpStream, std::net::TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let client = StdTcpStream::connect(addr).unwrap();
+        let client = std::net::TcpStream::connect(addr).unwrap();
         let (server, _) = listener.accept().unwrap();
         server.set_nonblocking(true).unwrap();
         client.set_nonblocking(true).unwrap();

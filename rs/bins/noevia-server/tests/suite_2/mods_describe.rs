@@ -23,6 +23,9 @@ struct Engine {
     loaded: bool,
     says: String,
     seen: Mutex<Vec<(String, Value)>>,
+    lanes: Mutex<Vec<[String; 3]>>,
+    /// The gate's refusal, when it is to refuse.
+    refuses: Option<u16>,
 }
 
 async fn engine_answer(
@@ -30,6 +33,20 @@ async fn engine_answer(
     req: Request,
 ) -> axum::response::Response {
     let line = format!("{} {}", req.method(), req.uri());
+    if line.starts_with("POST /v1/chat/completions") {
+        let get = |name: &str| {
+            let value = req.headers().get(name).and_then(|v| v.to_str().ok());
+            value.unwrap_or_default().to_owned()
+        };
+        engine.lanes.lock().unwrap().push([
+            get("x-noevia-class"),
+            get("x-noevia-class-token"),
+            get("x-noevia-max-wait-ms"),
+        ]);
+        if let Some(code) = engine.refuses {
+            return StatusCode::from_u16(code).unwrap().into_response();
+        }
+    }
     let bytes = axum::body::to_bytes(req.into_body(), 1 << 20)
         .await
         .unwrap();
@@ -57,11 +74,16 @@ struct Rig {
 }
 
 async fn rig(loaded: bool, says: &str) -> Rig {
+    rig_with(loaded, says, None).await
+}
+
+async fn rig_with(loaded: bool, says: &str, refuses: Option<u16>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     seed_database(dir.path());
     let engine = Arc::new(Engine {
         loaded,
         says: says.to_owned(),
+        refuses,
         ..Engine::default()
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -82,6 +104,7 @@ async fn rig(loaded: bool, says: &str) -> Rig {
             ("MODEL_MANAGER_BASE_URL", &base),
             ("LLAMACPP_PRESET_PATH", &ini.display().to_string()),
             ("LLAMACPP_MODELS_PATH", &models.display().to_string()),
+            ("INFERENCE_GATE_USER_TOKEN", "synthetic-user-lane-token"),
         ],
     )
     .await;
@@ -139,6 +162,27 @@ async fn a_described_look_comes_back_as_listed_values_from_the_loaded_model() {
     let user: Value =
         serde_json::from_str(sent[0].1["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(user["request"], "deep sea, round corners");
+    // A person is waiting: the gate's user lane, not behind the background work, and only a short wait there.
+    assert_eq!(
+        r.engine.lanes.lock().unwrap().as_slice(),
+        [["user", "synthetic-user-lane-token", "1000"].map(str::to_owned)]
+    );
+}
+
+#[tokio::test]
+async fn a_gate_that_has_no_place_now_reads_as_busy_and_is_asked_once() {
+    for (refusal, code, want) in [
+        (409, "busy", 409),
+        (429, "busy", 409),
+        (503, "busy", 409),
+        (500, "no_answer", 502),
+    ] {
+        let r = rig_with(true, "{}", Some(refusal)).await;
+        let (status, v) = call(r.addr, "POST", ROUTE, COOKIE_A, &ask("x")).await;
+        assert_eq!((status, &v["code"]), (want, &json!(code)), "{refusal}");
+        // A refused request is noted by its lane headers only.
+        assert_eq!(r.engine.lanes.lock().unwrap().len(), 1, "{refusal}");
+    }
 }
 
 #[tokio::test]

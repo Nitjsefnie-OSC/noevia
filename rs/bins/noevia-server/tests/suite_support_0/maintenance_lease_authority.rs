@@ -758,7 +758,11 @@ async fn the_auto_tunes_long_prompt_stream_ends_when_its_hold_is_lost() {
     let engine = deps.engine();
     let body = js_json::JValue::obj([("model", js_json::JValue::from("qa-synth"))]);
     let mut reply = engine
-        .stream("/chat/completions", body, autotune_runner::Abort::default())
+        .stream(
+            "/v1/chat/completions",
+            body,
+            autotune_runner::Abort::default(),
+        )
         .await
         .unwrap();
     assert!(reply.ok());

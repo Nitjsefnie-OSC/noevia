@@ -14,6 +14,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use support::*;
 
+/// Registers one Node start with the process-wide admission authority, which grants no pull lease
+/// without one. Every test that pulls calls this itself (the same start again changes nothing), so
+/// none depends on another having run first.
+fn node_started() {
+    engine_admission::authority::global()
+        .node_session("models-slice-c-test", 1)
+        .unwrap();
+}
+
 #[test]
 fn strict_switches_refuse_invalid_values_without_echoing() {
     let dir = tempfile::tempdir().unwrap();
@@ -40,9 +49,7 @@ fn strict_switches_refuse_invalid_values_without_echoing() {
 async fn native_download_tracker_handles_pull_status_sse_and_zero_node_calls() {
     let d = tempfile::tempdir().unwrap();
     seed(d.path());
-    engine_admission::authority::global()
-        .node_session("models-slice-c-test", 1)
-        .unwrap();
+    node_started();
 
     let node = upstream().await;
     node.set(|r| {
@@ -559,6 +566,7 @@ async fn issue_3280_embedding_intent_pending_marks_embedding_card_stale() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bad_model_name_is_refused_locally_with_400_before_router() {
+    node_started();
     for tracker_on in [true, false] {
         let d = tempfile::tempdir().unwrap();
         seed(d.path());
