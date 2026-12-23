@@ -25,7 +25,6 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.tab.files": "Bestanden",
   "diary.tab.sharing": "Delen",
   "diary.tab.extras": "Extra",
-  "diary.tab.storage": "Opslag",
   "diary.unsavedFor": "Je hebt niet-opgeslagen tekst voor {day}.",
   "diary.continueIt": "Verdergaan",
   "diary.discard": "Weggooien",

@@ -25,7 +25,6 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.tab.files": "Filer",
   "diary.tab.sharing": "Deling",
   "diary.tab.extras": "Ekstra",
-  "diary.tab.storage": "Lagring",
   "diary.unsavedFor": "Du har ulagret tekst for {day}.",
   "diary.continueIt": "Fortsett",
   "diary.discard": "Forkast",

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
-  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2, Waves,
+  ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
@@ -22,6 +22,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
+import { useSharingHidden } from '../data/diary-sharing';
 import { useActiveTasks } from '../data/active-tasks';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
@@ -1093,21 +1094,26 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   );
 }
 
-/** Diary's list: the two things you do in a diary. Sharing, Extras and Storage are settings, reached from Diary's own page. */
+/** Diary's list: its sections. Where it is kept, its backup and the apps with access are settings (Settings > Integrations and Devices). */
 function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
   const t = useT();
   const sub = useSubroute();
-  const onFiles = sub === 'files';
+  const sharing = useSharingHidden() === false;
+  const sections: { id: string; icon: LucideIcon; label: string }[] = [
+    { id: 'files', icon: FileText, label: t('diary.tab.files') },
+    ...(sharing ? [{ id: 'sharing', icon: Share2, label: t('diary.tab.sharing') }] : []),
+    { id: 'extras', icon: Paperclip, label: t('diary.tab.extras') },
+  ];
   return (
     <>
-      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!onFiles} onClick={() => nav('diary')} />
-      <RailRow icon={FileText} label={t('diary.tab.files')} collapsed={collapsed} active={onFiles} onClick={() => nav('diary', 'files')} />
+      <RailRow icon={BookOpen} label={t('diary.tab.journal')} collapsed={collapsed} active={!sections.some((x) => x.id === sub)} onClick={() => nav('diary')} />
+      {sections.map((x) => <RailRow key={x.id} icon={x.icon} label={x.label} collapsed={collapsed} active={sub === x.id} onClick={() => nav('diary', x.id)} />)}
     </>
   );
 }
 
 /**
- * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is the two things you do there).
+ * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is its sections).
  * Agents' New task opens the composer; the Tasks row under it is the task list page (#/agents/tasks), a different page.
  */
 export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; collapsed: boolean; onNavigate?: () => void }) {

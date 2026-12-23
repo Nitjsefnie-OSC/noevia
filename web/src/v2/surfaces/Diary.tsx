@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
@@ -8,9 +8,10 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { Column, SurfaceLayout } from '../shell/SurfaceLayout';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
-import { go, useSubroute } from '../shell/routes';
-import { ImportOfferNote, StorageBanner, StorageCard, useStorageHealth } from './DiaryStorage';
+import { HeldHash, useSubroute } from '../shell/routes';
+import { openSettingsPage } from '../shell/settings-nav';
+import { useDiaryStorageChanged, useSharingHidden } from '../data/diary-sharing';
+import { ImportOfferNote, StorageBanner, useStorageHealth } from './DiaryStorage';
 import { Later, lazyNamed } from '../shell/lazy';
 
 // The Files workspace, Sharing and Extras are fetched when their tab is first opened; the journal itself is the first thing the Diary shows.
@@ -31,7 +32,8 @@ import { useT } from '../i18n';
 import '../i18n/diary';
 import '../i18n/common';
 
-const TABS = ['journal', 'files', 'sharing', 'extras', 'storage'];
+type Section = 'journal' | 'files' | 'sharing' | 'extras';
+const SECTIONS: readonly string[] = ['journal', 'files', 'sharing', 'extras'];
 
 function draftStore(): SafeStorage {
   return safeSession;
@@ -69,12 +71,24 @@ export function DiarySurface() {
   useEffect(() => { setQuery(''); }, [open]);
   const justSaved = useRef<string | null>(null);
   const sub = useSubroute();
-  const tab = TABS.includes(sub) ? sub : 'journal';
-  const setTab = (v: string) => go('diary', v === 'journal' ? undefined : v);
+  // The sections are entries of the Diary's menu (shell/Rail.tsx, DiaryList); the address says which one is open.
+  const hideSharing = useSharingHidden();
+  const held = useContext(HeldHash) !== null;
+  // Two addresses now live in Settings: where the Diary is kept and, for a Diary in the person's own storage, the apps that have access.
+  const moved = sub === 'storage' ? 'Integrations' : sub === 'sharing' && hideSharing ? 'Devices' : null;
+  const tab = (SECTIONS.includes(sub) && !moved ? sub : 'journal') as Section;
+  useEffect(() => {
+    if (!moved || held) return;
+    // First the plain Diary, so that Back and Close in Settings return here and not to the old address. No clean-up: the change itself re-renders this page,
+    // which would take the listener away before it is told.
+    window.addEventListener('hashchange', () => openSettingsPage(moved), { once: true });
+    window.location.replace('#/diary');
+  }, [moved === null, held]);
   // Storage health: read when the Diary opens, on focus, and after a save (revision). A copy of the old Diary also moves the months.
   const [revision, setRevision] = useState(0);
   const storage = useStorageHealth(revision);
-  // The Files tab is built the first time it is opened, and then kept (hidden) so an open file and its unsaved text are not torn down.
+  useDiaryStorageChanged(useCallback(() => { setTick((n) => n + 1); setRevision((n) => n + 1); }, []));
+  // The Files section is built the first time it is opened, and then kept (hidden) so an open file and its unsaved text are not torn down.
   const [filesSeen, setFilesSeen] = useState(false);
   useEffect(() => { if (tab === 'files') setFilesSeen(true); }, [tab]);
 
@@ -176,36 +190,29 @@ export function DiarySurface() {
     </>
   );
 
+  const heading = tab === 'journal' ? t('diary.title') : t(`diary.tab.${tab}`);
+
   return (
-    <SurfaceLayout title={t('diary.title')} ownHeading>
+    <SurfaceLayout title={heading} ownHeading>
       <Column width={tab === 'files' || (tab === 'journal' && view === 'calendar') ? 'page' : 'diary'} className={cn('journal-column flex flex-col gap-6 py-12', tab === 'journal' && view === 'calendar' && 'journal-wide')}>
         <div className="diary-head"><div className="diary-head-t">
-          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />{t('diary.privateJournal')}</span>
-          <h1 className="display h1">{t('diary.title')}</h1>
-          <p className="diary-priv-line">{t('diary.intro')}</p>
+          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />{tab === 'journal' ? t('diary.privateJournal') : t('diary.title')}</span>
+          <h1 className="display h1" data-diary-heading={tab}>{heading}</h1>
+          {tab === 'journal' && <p className="diary-priv-line">{t('diary.intro')}</p>}
         </div></div>
 
         <StorageBanner storage={storage} />
-        {tab !== 'storage' && <ImportOfferNote storage={storage} onOpen={() => setTab('storage')} />}
+        <ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />
 
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="max-w-full overflow-x-auto">
-            <TabsTrigger value="journal">{t('diary.tab.journal')}</TabsTrigger>
-            <TabsTrigger value="files">{t('diary.tab.files')}</TabsTrigger>
-            <TabsTrigger value="sharing">{t('diary.tab.sharing')}</TabsTrigger>
-            <TabsTrigger value="extras">{t('diary.tab.extras')}</TabsTrigger>
-            <TabsTrigger value="storage">{t('diary.tab.storage')}</TabsTrigger>
-          </TabsList>
-          {filesSeen && (
-            <TabsContent value="files" forceMount className="data-[state=inactive]:hidden">
-              <Later><DiaryFiles userId={userId} storage={storage} active={tab === 'files'} /></Later>
-            </TabsContent>
-          )}
-          <TabsContent value="sharing"><Later><DiaryShare /></Later></TabsContent>
-          <TabsContent value="extras"><Later><DiaryExtras /></Later></TabsContent>
-          <TabsContent value="storage"><StorageCard storage={storage} onCopied={() => { setTick((n) => n + 1); setRevision((n) => n + 1); }} /></TabsContent>
-          {/* The journal stays mounted while another tab is open, so a half-written entry is never torn down. */}
-          <TabsContent value="journal" forceMount className="flex flex-col gap-6 data-[state=inactive]:hidden">
+        {filesSeen && (
+          <div data-diary-section="files" hidden={tab !== 'files'}>
+            <Later><DiaryFiles userId={userId} storage={storage} active={tab === 'files'} /></Later>
+          </div>
+        )}
+        {tab === 'sharing' && hideSharing === false && <div data-diary-section="sharing"><Later><DiaryShare /></Later></div>}
+        {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
+        {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
+        <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">
         <DiaryOnThisDay today={today} refresh={revision} onOpen={selectDay} />
         {view === 'day' ? (
           <div className="journal-day-nav">
@@ -280,8 +287,7 @@ export function DiarySurface() {
             </article>
           ))}
         </div>}
-          </TabsContent>
-        </Tabs>
+        </div>
 
         <AlertDialog open={discardDay !== null} onOpenChange={(o) => { if (!o) setDiscardDay(null); }}>
           <AlertDialogContent>

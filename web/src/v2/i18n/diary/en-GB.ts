@@ -24,7 +24,6 @@ export const EN_GB_DIARY = {
   "diary.tab.files": "Files",
   "diary.tab.sharing": "Sharing",
   "diary.tab.extras": "Extras",
-  "diary.tab.storage": "Storage",
   "diary.unsavedFor": "You have unsaved writing for {day}.",
   "diary.continueIt": "Continue it",
   "diary.discard": "Discard",

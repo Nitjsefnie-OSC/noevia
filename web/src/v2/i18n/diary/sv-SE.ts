@@ -25,7 +25,6 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.tab.files": "Filer",
   "diary.tab.sharing": "Delning",
   "diary.tab.extras": "Extra",
-  "diary.tab.storage": "Lagring",
   "diary.unsavedFor": "Du har osparad text för {day}.",
   "diary.continueIt": "Fortsätt",
   "diary.discard": "Förkasta",

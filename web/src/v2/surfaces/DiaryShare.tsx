@@ -9,6 +9,7 @@ import { disableSharing, enableSharing, fetchSharing, type Sharing } from '../da
 import { createConnector, listConnectors, revokeConnector, type Connector, type MadeConnector } from '../data/diary-api';
 import { sharingFailed, connectState, needsCleartextOk } from '../lib/devices-model';
 import { formatDay } from '../i18n/format';
+import { useSharingHidden } from '../data/diary-sharing';
 import { useT } from '../i18n';
 import '../i18n/diary';
 import '../i18n/common';
@@ -28,6 +29,24 @@ export function DiaryShare() {
       <ConnectorsSection />
     </div>
   );
+}
+
+/**
+ * Settings > Devices, only while the Diary's own Sharing entry is hidden (data/diary-sharing.ts): the connectors, which work wherever the Diary is kept, and
+ * file sharing if it is still switched on from before. What has access is always in view and can be taken away.
+ */
+export function DiaryAccess() {
+  const hidden = useSharingHidden();
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!hidden) return;
+    let live = true;
+    // A failed read shows the section, which says so itself, rather than nothing.
+    fetchSharing().then((s) => { if (live) setOn(s.scope !== 'off'); }).catch(() => { if (live) setOn(true); });
+    return () => { live = false; };
+  }, [hidden]);
+  if (!hidden) return null;
+  return <div data-diary-access="" className="flex flex-col gap-8">{on && <SharingSection />}<ConnectorsSection /></div>;
 }
 
 function SharingSection() {

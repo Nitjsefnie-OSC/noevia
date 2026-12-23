@@ -25,7 +25,6 @@ export const PT_BR_DIARY: Record<DiaryKey, string> = {
   "diary.tab.files": "Arquivos",
   "diary.tab.sharing": "Compartilhar",
   "diary.tab.extras": "Extras",
-  "diary.tab.storage": "Armazenamento",
   "diary.unsavedFor": "Você tem texto não salvo para {day}.",
   "diary.continueIt": "Continuar",
   "diary.discard": "Descartar",

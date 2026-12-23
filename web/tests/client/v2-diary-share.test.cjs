@@ -6,7 +6,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
-const { world } = require('./v2-diary-world.cjs');
+const { world: anyWorld } = require('./v2-diary-world.cjs');
+// The server shares files only from a Diary on its own disk, so that is where these tests keep it; a Diary in the person's own storage has its tests at the end.
+const world = (over = {}) => anyWorld({ storageKind: 'local', ...over });
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -204,14 +206,15 @@ test('the link goes both ways: Devices opens the Diary’s Sharing tab and leave
   });
 });
 
-test('the Sharing tab opens from the Diary’s address and the other tabs stay unbuilt until asked for', async () => {
+test('Sharing opens from the Diary’s address, the page names it, and the other sections stay unbuilt until asked for', async () => {
   const w = world();
   await withDom(server, { role: 'member', hash: '#/diary/sharing', handler: w.handler }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { DiarySurface } = await d.ssr('/src/v2/surfaces/Diary.tsx');
     await d.mount(d.React.createElement(DiarySurface));
     await d.settle(150);
-    assert.equal(d.q('[role=tab][data-state=active]').textContent.trim(), 'Sharing');
+    assert.equal(d.q('h1').textContent, 'Sharing');
+    assert.equal(d.qa('[role=tab]').length, 0, 'no row of tabs on the page');
     assert.ok(toggle(d));
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/diary/files')).length, 0, 'the Files tab was never opened, so no folder was read');
     assert.equal(d.requests.filter((r) => r.url === '/api/diary/context').length, 0, 'nor were the extras');
@@ -319,4 +322,64 @@ test('the sharing and extras screens log nothing and poll nothing', async () => 
     assert.doesNotMatch(src, /console\.(log|info|warn|error|debug)/, `${f} logs`);
     assert.doesNotMatch(src, /setInterval|localStorage|sessionStorage/, `${f} polls or stores`);
   }
+});
+
+// ── The Diary's menu, and a Diary in the person's own storage ─────────────────────────────────
+
+async function menu(d) {
+  const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
+  await d.mount(d.React.createElement(RailList, { mode: 'diary', surface: 'diary', collapsed: false, rail: [], agentNav: {} }));
+  await d.settle(80);
+  return () => d.qa('[data-rail-list="diary"] button').map((b) => `${b.textContent.trim()}${b.getAttribute('aria-current') === 'page' ? '*' : ''}`);
+}
+
+test('the Diary’s menu holds its sections and marks the open one; Sharing is there only for a Diary on this server', async () => {
+  const { sharingHidden } = await server.ssrLoadModule('/src/v2/lib/diary-storage-model.ts');
+  assert.deepEqual(['local', 'nextcloud', 'webdav', 's3', null].map(sharingHidden), [false, true, true, true, false], 'one rule; a failed read hides nothing');
+  await withDom(server, { role: 'member', hash: '#/diary/extras', handler: world().handler }, async (d) => {
+    const rows = await menu(d);
+    assert.deepEqual(rows(), ['Journal', 'Files', 'Sharing', 'Extras*']);
+    await d.click(button(d, 'Files'));
+    await d.settle(50);
+    assert.equal(d.w.location.hash, '#/diary/files');
+    assert.deepEqual(rows(), ['Journal', 'Files*', 'Sharing', 'Extras']);
+  });
+  await withDom(server, { role: 'member', hash: '#/diary', handler: world({ storageKind: 'webdav' }).handler }, async (d) => {
+    assert.deepEqual((await menu(d))(), ['Journal*', 'Files', 'Extras']);
+  });
+});
+
+test('old addresses: Storage goes to Settings > Integrations, a hidden Sharing to Devices, and Back returns to the Diary', async () => {
+  for (const [from, to] of [['storage', 'integrations'], ['sharing', 'devices']]) {
+    await withDom(server, { role: 'member', hash: `#/diary/${from}`, handler: world({ storageKind: 'webdav' }).handler }, async (d) => {
+      const { DiarySurface } = await d.ssr('/src/v2/surfaces/Diary.tsx');
+      await d.mount(d.React.createElement(DiarySurface));
+      await d.settle(200);
+      assert.equal(d.w.location.hash, `#/settings/${to}`);
+      d.w.history.back();
+      await d.settle(200);
+      assert.equal(d.w.location.hash, '#/diary', 'not the old address, which would lead away again');
+    });
+  }
+});
+
+test('with Sharing hidden, Settings > Devices lists the connectors and sharing that is still on, and both can be taken away', async () => {
+  const mount = async (d) => { const { DiaryAccess } = await d.ssr('/src/v2/surfaces/DiaryShare.tsx'); await d.mount(d.React.createElement(DiaryAccess)); await d.settle(150); };
+  const on = { available: true, scope: 'lan', endpointScope: 'lan', cleartext: true, url: 'https://files.example.invalid/dav/sam', eligible: false };
+  await withDom(server, { role: 'member', handler: world({ storageKind: 'webdav', sharing: on, connectors: [{ id: 'c1', name: 'Notes app', createdAt: 1700000000000 }] }).handler }, async (d) => {
+    await mount(d);
+    assert.equal(toggle(d).getAttribute('aria-checked'), 'true');
+    await d.click(toggle(d));
+    await d.click(inDialog(d, 'Turn off sharing') ?? d.qa('[role=alertdialog] button').at(-1));
+    await d.settle(100);
+    assert.equal(sharingPuts(d).at(-1).body.scope, 'off');
+    await d.click(d.q('button[aria-label="Revoke Notes app"]'));
+    await d.click(d.qa('[role=alertdialog] button').at(-1));
+    await d.settle(100);
+    assert.ok(d.requests.some((r) => r.method === 'DELETE' && r.url === '/api/profile/diary-connectors/c1'));
+  });
+  await withDom(server, { role: 'member', handler: world({ storageKind: 'local' }).handler }, async (d) => {
+    await mount(d);
+    assert.equal(d.q('[data-diary-access]'), null, 'a Diary with its own Sharing entry is not listed twice');
+  });
 });
