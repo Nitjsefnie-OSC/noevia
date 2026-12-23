@@ -73,7 +73,8 @@ test('no richer theme sets a warning, danger or success colour, and the approval
   assert.ok(blocks.length >= 7);
   for (const [, sel, body] of blocks) {
     assert.doesNotMatch(body, /--(warning|danger|success|approval-edge)\s*:/, sel);
-    assert.doesNotMatch(sel, /nv-approval|\.stop\s*$/, sel);
+    assert.doesNotMatch(sel, /nv-approval/, sel);
+    if (/\.stop\s*$/.test(sel)) assert.equal(body.trim(), 'background: color-mix(in oklab, var(--text) 11%, transparent);', 'Stop is the neutral it always was');
   }
 });
 

@@ -424,10 +424,17 @@
   --border: color-mix(in oklab, #000000 78%, var(--text));
 }
 
-/* Richer colors (Settings > Themes, off until switched on): Cobalt, Pine and Terracotta with a page, cards and lines of their own tint, over the preset of the same
+/* Richer colors (Settings > Themes, off until switched on): Cobalt, Pine and Terracotta with a page, cards, rows and lines of their own tint, over the preset of the same
    name, which stays as it was. data-rich carries the theme's name. True black keeps the page #000000. Approvals, warnings and Stop take nothing from here.
    Contrast on every surface and on the brightest point of the glow: tests/client/v2-theme-rich.test.cjs. */
 [data-theme="dark"][data-preset][data-rich="cobalt"] {
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #b9ccff);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #b9ccff);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #b9ccff);
+  --field: color-mix(in oklab, #b9ccff 7%, transparent);
+  --field-hover: color-mix(in oklab, #b9ccff 11%, transparent);
+  --hover: color-mix(in oklab, #b9ccff 7%, transparent);
+  --selected: color-mix(in oklab, #b9ccff 11%, transparent);
   --bg: #0a0f1a;
   --surface: #101725;
   --elevated: #16203a;
@@ -440,6 +447,10 @@
   --send-glow: color-mix(in oklab, #578aff 12%, transparent);
 }
 [data-theme="light"][data-preset][data-rich="cobalt"] {
+  --field: color-mix(in oklab, #1b2c66 5.5%, transparent);
+  --field-hover: color-mix(in oklab, #1b2c66 9%, transparent);
+  --hover: color-mix(in oklab, #1b2c66 5%, transparent);
+  --selected: color-mix(in oklab, #1b2c66 8%, transparent);
   --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
   --bg: #f4f7ff;
   --surface: #e6edfc;
@@ -452,6 +463,13 @@
   --send-glow: color-mix(in oklab, #578aff 12%, transparent);
 }
 [data-theme="dark"][data-preset][data-rich="pine"] {
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #b4e6cc);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #b4e6cc);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #b4e6cc);
+  --field: color-mix(in oklab, #b4e6cc 7%, transparent);
+  --field-hover: color-mix(in oklab, #b4e6cc 11%, transparent);
+  --hover: color-mix(in oklab, #b4e6cc 7%, transparent);
+  --selected: color-mix(in oklab, #b4e6cc 11%, transparent);
   --bg: #0a120e;
   --surface: #101c17;
   --elevated: #16261e;
@@ -464,6 +482,10 @@
   --send-glow: color-mix(in oklab, #54c794 8%, transparent);
 }
 [data-theme="light"][data-preset][data-rich="pine"] {
+  --field: color-mix(in oklab, #12402a 5.5%, transparent);
+  --field-hover: color-mix(in oklab, #12402a 9%, transparent);
+  --hover: color-mix(in oklab, #12402a 5%, transparent);
+  --selected: color-mix(in oklab, #12402a 8%, transparent);
   --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
   --bg: #f4f8f2;
   --surface: #e4eee6;
@@ -477,6 +499,13 @@
   --send-glow: color-mix(in oklab, #54c794 8%, transparent);
 }
 [data-theme="dark"][data-preset][data-rich="terracotta"] {
+  --glass-card: color-mix(in oklab, var(--glass-base) 88%, #ffd0b8);
+  --glass-field: color-mix(in oklab, var(--glass-base) 85%, #ffd0b8);
+  --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #ffd0b8);
+  --field: color-mix(in oklab, #ffd0b8 7%, transparent);
+  --field-hover: color-mix(in oklab, #ffd0b8 11%, transparent);
+  --hover: color-mix(in oklab, #ffd0b8 7%, transparent);
+  --selected: color-mix(in oklab, #ffd0b8 11%, transparent);
   --bg: #170f0c;
   --surface: #211713;
   --elevated: #2d1f19;
@@ -488,6 +517,10 @@
   --glass-base: #1f1713;
 }
 [data-theme="light"][data-preset][data-rich="terracotta"] {
+  --field: color-mix(in oklab, #5a2712 5.5%, transparent);
+  --field-hover: color-mix(in oklab, #5a2712 9%, transparent);
+  --hover: color-mix(in oklab, #5a2712 5%, transparent);
+  --selected: color-mix(in oklab, #5a2712 8%, transparent);
   --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
   --bg: #fff7ef;
   --surface: #f4e6da;
@@ -501,6 +534,7 @@
 :root[data-theme="dark"][data-oled][data-rich] { --bg: #000000; }
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
 [data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
+:root[data-rich] .composer .send.stop { background: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
 /* The glow behind Send: inside the message box, 160px at most, still. It goes out while Stop is there, so Stop always looks the same. */
 :root[data-rich]:not([data-ambient="off"]) .composer:has([data-control="send"]):not(:has(.stop)) {
   background-image: radial-gradient(circle 160px at right 30px bottom 28px, var(--send-glow, transparent) 0%, color-mix(in oklab, var(--send-glow, transparent) 58%, transparent) 40%, color-mix(in oklab, var(--send-glow, transparent) 20%, transparent) 72%, transparent 100%);
