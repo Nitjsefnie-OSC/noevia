@@ -1,5 +1,10 @@
 //! A made-up computer and a made-up page on the two sides, every byte written down.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -386,7 +391,9 @@ async fn a_silent_computer_is_asked_for_one_pixel_and_then_given_up() {
     let mut again = [0u8; 10];
     computer.read_exact(&mut again).await.unwrap();
     assert_eq!(again[..], Ask::Pulse.bytes(64, 48));
-    assert_eq!(rest_of(&mut page).await.1, Some(4003));
+    // And soon, not when some buffer is full after minutes.
+    let end = tokio::time::timeout(Duration::from_secs(2), rest_of(&mut page)).await;
+    assert_eq!(end.expect("it went on waiting").1, Some(4003));
     assert_eq!(view.await.unwrap(), Why::ScreenClosed);
 }
 
