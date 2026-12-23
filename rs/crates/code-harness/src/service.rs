@@ -1264,7 +1264,10 @@ fn split_worktree_target<'a>(
     home_root: &str,
 ) -> std::io::Result<(&'a str, &'static str)> {
     let parent = target.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "worktree path has no parent")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "worktree path has no parent",
+        )
     })?;
     let run_id = target
         .file_name()
@@ -1331,7 +1334,9 @@ mod changes_tests {
             .collect();
         assert!(sizes.iter().all(|n| *n <= CHANGES_FILE_BYTES), "{sizes:?}");
         assert!(sizes.iter().sum::<usize>() <= CHANGES_BYTES, "{sizes:?}");
-        assert!(files.iter().all(|f| *f.get("truncated") == JValue::Bool(true)));
+        assert!(files
+            .iter()
+            .all(|f| *f.get("truncated") == JValue::Bool(true)));
         assert_eq!(files[11].get("path").as_str(), Some("f11"));
     }
 }

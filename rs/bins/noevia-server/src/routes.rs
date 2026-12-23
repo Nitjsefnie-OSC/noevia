@@ -347,8 +347,7 @@ pub(crate) const CODE_ACTIVE: &str = "/api/code/active";
 pub(crate) const CODE_TASKS: &str = "/api/code/tasks";
 pub(crate) const PROJECT_CODE: &str = "/api/projects/{projectId}/code";
 pub(crate) const PROJECT_CODE_TASK: &str = "/api/projects/{projectId}/code/{task}";
-pub(crate) const PROJECT_CODE_CHANGES: &str =
-    "/api/projects/{projectId}/code/{task}/changes";
+pub(crate) const PROJECT_CODE_CHANGES: &str = "/api/projects/{projectId}/code/{task}/changes";
 pub(crate) const PROJECT_CODE_APPROVE: &str = "/api/projects/{projectId}/code/{task}/approve";
 pub(crate) const PROJECT_CODE_CANCEL: &str = "/api/projects/{projectId}/code/{task}/cancel";
 pub(crate) const PROJECT_BROWSER: &str = "/api/projects/{projectId}/browser";

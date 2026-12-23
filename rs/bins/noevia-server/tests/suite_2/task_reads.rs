@@ -100,6 +100,10 @@ struct Front {
 }
 
 async fn front(with_node: bool) -> Front {
+    front_with(with_node, &[]).await
+}
+
+async fn front_with(with_node: bool, extra: &[(&'static str, &str)]) -> Front {
     let node = node().await;
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
@@ -127,6 +131,9 @@ async fn front(with_node: bool) -> Front {
     env.insert("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.into());
     // Area cw: the Code flag is the front's own (features.codeHarness, read here); Node is not asked.
     env.insert("NOEVIA_FEATURE_CODE_HARNESS", "true".into());
+    for (k, v) in extra {
+        env.insert(k, (*v).to_owned());
+    }
     let mut app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     Arc::get_mut(&mut app).unwrap().storage_child =
         Some(env!("CARGO_BIN_EXE_noevia-server").into());
@@ -685,7 +692,11 @@ impl Front {
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-qm", "later"]);
         std::fs::write(repo.join("loose.txt"), OUTSIDE).unwrap();
-        let dir = self.data.join("users").join(&self.user).join("code-workspaces");
+        let dir = self
+            .data
+            .join("users")
+            .join(&self.user)
+            .join("code-workspaces");
         std::fs::create_dir_all(&dir).unwrap();
         let record = json!({"taskId": id, "repo": repo, "branch": "task/qa", "status": status, "baseSha": base, "headSha": head});
         std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
@@ -695,12 +706,12 @@ impl Front {
         let c = Connection::open(server_store::db_path(&self.data)).unwrap();
         let now = noevia_server::identity::now_ms();
         c.execute(
-            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES('other-1','other','other','Synthetic','admin','x','other-1',1,1)",
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES('cccccccc-cccc-4ccc-8ccc-cccccccccccc','other','other','Synthetic','admin','x','cccccccc-cccc-4ccc-8ccc-cccccccccccc',1,1)",
             [],
         )
         .unwrap();
         c.execute(
-            "INSERT INTO sessions VALUES(?1,'other-1',?2,?3,?3,?4,'ua','127.0.0.1')",
+            "INSERT INTO sessions VALUES(?1,'cccccccc-cccc-4ccc-8ccc-cccccccccccc',?2,?3,?3,?4,'ua','127.0.0.1')",
             (
                 server_auth::js::digest("qa-other-token"),
                 server_auth::js::digest("csrf"),
@@ -725,6 +736,31 @@ impl Front {
             lock.to_string(),
         )
         .unwrap();
+    }
+    /// Only Novie's key locked, not the account (the lock file's version 4, as novie_screen.rs writes it).
+    fn lock_her_key(&self) {
+        use std::os::unix::fs::PermissionsExt;
+        let (now, token) = (noevia_server::identity::now_ms(), "a".repeat(32));
+        let times = |on: bool| {
+            let at = if on { now - 60_000 } else { 0 };
+            json!({"tainted": on, "firstTaintedAtMs": at, "lastReadAtMs": at, "minClearAtMs": at,
+                "lastGrantId": null, "clearedAtMs": null})
+        };
+        let mut account = times(false);
+        account["lastTokenId"] = Value::Null;
+        account["migratedFromV3"] = false.into();
+        let mut one = times(true);
+        one["tokenId"] = token.clone().into();
+        one["labelSnapshot"] = "novie".into();
+        one["readCount"] = 1.into();
+        let file = self
+            .data
+            .join("users")
+            .join(&self.user)
+            .join("hermes-diary-tainted.json");
+        let doc = json!({"version": 4, "accountTaint": account, "tokens": {token: one}, "sessionLineages": {}});
+        std::fs::write(&file, doc.to_string()).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
 
@@ -893,13 +929,10 @@ async fn another_account_sees_none_of_it() {
     let f = front(false).await;
     f.changed(DONE, "released");
     let jar = f.another_account();
-    let home = f.data.join("users").join("other-1");
+    let home = f.data.join("users").join("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::copy(
-        f.data
-            .join("users")
-            .join(&f.user)
-            .join("projects.json"),
+        f.data.join("users").join(&f.user).join("projects.json"),
         home.join("projects.json"),
     )
     .unwrap();
@@ -913,21 +946,36 @@ async fn another_account_sees_none_of_it() {
     assert_eq!(f.call("GET", &path).await.0, 200);
 }
 
-/// With the Diary locked the two reads answer as the older ones do (nothing leaves the server), the start stays
-/// refused, and the locked account's rows hold nothing but what they held before.
+/// With his whole account locked by the Diary the two reads are refused like the older Code reads (every path is,
+/// unless it is on the allow list, and these are not on it): the code, and nothing of a task.
 #[tokio::test]
-async fn a_locked_diary_changes_neither_read_and_still_stops_a_start() {
+async fn a_locked_account_is_refused_both_reads_like_the_older_ones() {
     let f = front(false).await;
+    f.changed(DONE, "released");
+    f.lock_diary();
+    for (m, p) in [
+        ("GET", "/api/code/active".to_owned()),
+        ("GET", "/api/projects/p2/code".to_owned()),
+        ("POST", "/api/projects/p1/code".to_owned()),
+        ("GET", "/api/code/tasks".to_owned()),
+        ("GET", format!("/api/projects/p2/code/{DONE}/changes")),
+    ] {
+        let (s, v) = f.call(m, &p).await;
+        let refused = json!({"error": "diary_tainted_external_refused", "code": "diary_tainted_external_refused"});
+        assert_eq!((s, &v), (403, &refused), "{m} {p}");
+    }
+}
+
+/// With only Novie's key locked his own browser reads both; a device token is refused as ever.
+#[tokio::test]
+async fn with_only_her_key_locked_his_browser_reads_both_and_a_device_neither() {
+    let f = front_with(false, &[("NOEVIA_DIARY_TAINT_SCOPE", "token")]).await;
     f.changed(DONE, "released");
     let path = format!("/api/projects/p2/code/{DONE}/changes");
     let list = f.call("GET", "/api/code/tasks").await;
     let changes = f.call("GET", &path).await;
-    f.lock_diary();
-    let (s, v) = f.call("POST", "/api/projects/p1/code").await;
-    assert_eq!(
-        (s, v["code"].as_str()),
-        (403, Some("diary_tainted_external_refused"))
-    );
+    assert_eq!((list.0, changes.0), (200, 200));
+    f.lock_her_key();
     assert_eq!(f.call("GET", "/api/code/tasks").await, list);
     assert_eq!(f.call("GET", &path).await, changes);
     let bearer = format!("authorization: Bearer {}\r\n", f.device_token());
