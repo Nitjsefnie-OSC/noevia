@@ -14,6 +14,11 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const id = (kind) => `${kind}_${crypto.randomBytes(17).toString('base64url').slice(0, 22)}`;
 const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 const sha = (x) => crypto.createHash('sha256').update(x).digest();
+/** What his passkey signs: never the door's bytes themselves (examples.v1.json, `what_his_passkey_signs`). */
+const signed = (purpose, raw) => sha(Buffer.concat([Buffer.from(`noevia/agents-door/${purpose}/v1\0`), raw]));
+for (const row of require('./examples.v1.json').what_his_passkey_signs) {
+  if (signed(row.for, Buffer.from(row.door, 'base64url')).toString('base64url') !== row.browser) throw new Error(`the made-up door signs something else for ${row.for}`);
+}
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 class Problem extends Error { constructor(code, more = {}) { super(code); this.line = { event: 'error', code, retry_after: null, ...more }; } }
 
@@ -73,7 +78,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     const raw = sha(JSON.stringify(['made-up-door', 1, purpose, crypto.randomBytes(32).toString('hex'), bound]));
     const name = id('c');
     challenges.set(name, { raw, purpose, bound: JSON.stringify(bound), until: Date.now() + challengeMs });
-    return { event: 'challenge', challenge_id: name, for: purpose, options: { challenge: raw.toString('base64url'), rpId, allowCredentials: [{ type: 'public-key', id: key.id }], userVerification: 'required', timeout: challengeMs }, expires: stamp(Date.now() + challengeMs) };
+    // `falsely` is what a door that is not hers any more would send instead.
+    return { event: 'challenge', challenge_id: name, for: door.falsely?.for ?? purpose, options: { challenge: raw.toString('base64url'), rpId, allowCredentials: [{ type: 'public-key', id: key.id }], userVerification: 'required', timeout: challengeMs, ...door.falsely?.options }, expires: stamp(Date.now() + challengeMs) };
   };
   const touched = (body, purpose, bound) => {
     if (refused >= 10) throw new Problem('too_many', { retry_after: 600 });
@@ -85,7 +91,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const c = body.credential, said = Buffer.from(c.response.clientDataJSON, 'base64url'), client = JSON.parse(said);
       const data = Buffer.from(c.response.authenticatorData, 'base64url');
       good = kept.purpose === purpose && kept.bound === JSON.stringify(bound) && c.id === key.id && client.type === 'webauthn.get'
-        && client.challenge === kept.raw.toString('base64url') && origins.includes(client.origin) && data.subarray(0, 32).equals(sha(rpId)) && (data[32] & 5) === 5
+        && client.challenge === signed(purpose, kept.raw).toString('base64url') && origins.includes(client.origin) && data.subarray(0, 32).equals(sha(rpId)) && (data[32] & 5) === 5
         && crypto.verify('sha256', Buffer.concat([data, sha(said)]), key.publicKey, Buffer.from(c.response.signature, 'base64url'));
     } catch { good = false; }
     if (!good) { refused += 1; throw new Problem('touch_refused'); }
@@ -208,13 +214,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 
 /** What only a test may ask, on the same socket: `{"test": ...}`. */
 const forTests = (door, b) => {
   if (b.test === 'heard') return { heard: door.heard, touches: door.touches };
+  if (b.test === 'key') { const { x, y } = door.key.publicKey.export({ format: 'jwk' }); return { id: door.key.id, x, y }; }
   if (b.test === 'touch') return door.key.touch(b.options, b.origin ?? door.origins[0], b);
   if (b.test === 'set') { door.set(b); return { ok: true }; }
   return { passes: door.passes.size, history: door.history, left: door.left };
@@ -249,4 +256,4 @@ if (require.main === module) {
     s.pipe(process.stdout);
   } else { process.stderr.write('usage: made-up-door.cjs --serve|--ask <socket>\n'); process.exit(2); }
 }
-module.exports = { makeDoor, COMMAND, LONG, MARKER };
+module.exports = { makeDoor, signed, COMMAND, LONG, MARKER };

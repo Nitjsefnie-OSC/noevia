@@ -1,6 +1,10 @@
 {
 "about":"The format between the app and the door behind the Agents tab, version 1: its example lines, once. The tests of the app and of the door both read this file. Everything in it is made up; the passkey fields only show the shape.",
 "version":1,
+"what_his_passkey_signs":[
+ {"for":"unlock","label":"noevia/agents-door/unlock/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDE","browser":"lk4StUPfcOo4oQ5BewOWJ-CAs8_uV9d3ymhgfe6QdjU"},
+ {"for":"once","label":"noevia/agents-door/once/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDI","browser":"MG74zQ-NXNFsKd6rsfDF8lyO8GdyXCpEuz46rXowzKU"}
+],
 "exchanges":[
 {"name":"unlock begin",
  "request":{"v":1,"id":"0b6f8a52-6a0e-4a55-9c57-0d6f3f1f1a01","do":"unlock","step":"begin"},

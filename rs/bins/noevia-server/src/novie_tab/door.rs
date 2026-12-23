@@ -6,8 +6,11 @@
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
 use super::Settings;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -95,11 +98,22 @@ impl Time {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What a touch is for.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     Unlock,
     Once,
+}
+
+impl Purpose {
+    /// What stands before the door's 32 bytes in the thing his passkey signs.
+    fn label(self) -> &'static str {
+        match self {
+            Purpose::Unlock => "noevia/agents-door/unlock/v1",
+            Purpose::Once => "noevia/agents-door/once/v1",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,8 +164,8 @@ pub enum Mood {
     Away,
 }
 
-/// What the browser's passkey window is asked, field by field.
-#[derive(Serialize, Deserialize)]
+/// What the door wants signed. Not `Serialize` on purpose: a browser only ever gets [`Options::for_browser`].
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Options {
     challenge: String,
@@ -159,6 +173,31 @@ pub struct Options {
     allow_credentials: Vec<Key>,
     user_verification: String,
     timeout: u32,
+}
+
+impl Options {
+    /// What the browser's passkey window is asked, built here from the five known fields.
+    ///
+    /// The same passkey signs him in to this app. A door that is not hers any more could send the app's own sign-in
+    /// challenge, and his touch would sign somebody else in as him. So his passkey never signs the door's bytes: it
+    /// signs `SHA-256(label, one zero byte, the 32 bytes)`, which is good for her door and nowhere else. The label
+    /// says what he pressed. `None` when there are not exactly 32 bytes.
+    pub fn for_browser(self, pressed: Purpose) -> Option<Value> {
+        let bytes = URL_SAFE_NO_PAD.decode(&self.challenge).ok()?;
+        let bytes: [u8; 32] = bytes.try_into().ok()?;
+        let mut signs = Sha256::new();
+        signs.update(pressed.label());
+        signs.update([0u8]);
+        signs.update(bytes);
+        let challenge = URL_SAFE_NO_PAD.encode(signs.finalize());
+        Some(json!({
+            "challenge": challenge,
+            "rpId": self.rp_id,
+            "allowCredentials": self.allow_credentials,
+            "userVerification": self.user_verification,
+            "timeout": self.timeout,
+        }))
+    }
 }
 
 #[derive(Serialize, Deserialize)]

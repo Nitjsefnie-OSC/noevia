@@ -10,7 +10,7 @@ const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 4
 
 module.exports = (on, port) => {
   if (!on) return { flag: {}, serve: () => false };
-  const { makeDoor } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+  const { makeDoor, signed } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   let gone = false;
   /** The door's lines for one request, without what belongs to the line itself. */
@@ -32,6 +32,8 @@ module.exports = (on, port) => {
     const refuse = (e) => said(STATUS[e.code] ?? 503, e, e.code === 'locked' ? { 'set-cookie': cookies('', 0) } : {});
     const locked = () => refuse({ event: 'error', code: 'locked', retry_after: null });
     const one = async (fields, good) => { const [first] = await all(fields); if (first.event === 'error') refuse(first); else { const { event, for: _, ...rest } = first; good(rest); } };
+    // As the front does: his passkey never signs the door's own bytes.
+    const toSign = (purpose, x) => ({ ...x, options: { ...x.options, challenge: signed(purpose, Buffer.from(x.options.challenge, 'base64url')).toString('base64url') } });
     if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s)); return; }
     if (route === 'GET /history') {
       if (!pass) { locked(); return; }
@@ -40,11 +42,11 @@ module.exports = (on, port) => {
       said(200, { messages: lines.filter((l) => l.event === 'message').map(({ event, ...m }) => m), older: lines.find((l) => l.event === 'page').older });
       return;
     }
-    if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x))); return; }
+    if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }
-      await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : x));
+      await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
       return;
     }
     if (route !== 'POST /send') { said(404, { error: 'Not found' }); return; }

@@ -492,14 +492,16 @@ fn only(events: Vec<Event>) -> Result<Event, Refusal> {
     }
 }
 
-fn challenge(event: Event, asked: Purpose) -> Reply {
+/// `pressed` is what he asked for. A door that names another purpose, or sends no 32 bytes, gets no touch.
+fn challenge(event: Event, pressed: Purpose) -> Reply {
     match event {
         Event::Challenge {
             challenge_id,
             purpose,
             options,
             expires,
-        } if purpose == asked => {
+        } if purpose == pressed => {
+            let options = options.for_browser(pressed).ok_or(Refusal::Odd)?;
             ok(json!({"challenge_id": challenge_id, "options": options, "expires": expires}))
         }
         _ => Err(Refusal::Odd),

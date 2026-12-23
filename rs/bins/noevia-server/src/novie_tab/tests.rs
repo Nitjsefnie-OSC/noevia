@@ -2,8 +2,10 @@
 //! page. The rest is in tests/suite_2/novie_tab.rs, against the made-up door.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::door::{ssh_arguments, Code, Event, Lines};
+use super::door::{ssh_arguments, Code, Event, Lines, Options, Purpose};
 use super::*;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 
@@ -234,6 +236,39 @@ async fn the_examples_of_the_format_are_understood() {
         words.push(code.word());
     }
     assert_eq!(words.len(), 11);
+}
+
+/// The worked values of the format, and nothing but the five known fields.
+#[test]
+fn his_passkey_never_signs_the_doors_own_bytes() {
+    let file: Value = serde_json::from_str(EXAMPLES).unwrap();
+    let options = |challenge: &str| -> Options {
+        serde_json::from_value(json!({"challenge": challenge, "rpId": "app.example", "userVerification": "required",
+            "allowCredentials": [{"type": "public-key", "id": "k", "transports": ["usb"]}], "timeout": 120_000,
+            "extensions": {"appid": "https://elsewhere.invalid"}, "hints": ["MARKER"]}))
+        .unwrap()
+    };
+    let rows = file["what_his_passkey_signs"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, (name, pressed)) in rows
+        .iter()
+        .zip([("unlock", Purpose::Unlock), ("once", Purpose::Once)])
+    {
+        assert_eq!(row["for"], name);
+        let door = row["door"].as_str().unwrap();
+        assert_eq!(
+            options(door).for_browser(pressed).unwrap(),
+            json!({"challenge": row["browser"], "rpId": "app.example", "userVerification": "required",
+                "allowCredentials": [{"type": "public-key", "id": "k"}], "timeout": 120_000})
+        );
+    }
+    let b64 = |n: usize| URL_SAFE_NO_PAD.encode(vec![7u8; n]);
+    assert!(options(&b64(32)).for_browser(Purpose::Once).is_some());
+    let padded = format!("{}=", b64(32));
+    for wrong in ["", "made up!", &b64(31), &b64(33), &b64(64), &padded] {
+        let refused = options(wrong).for_browser(Purpose::Unlock).is_none();
+        assert!(refused, "{wrong}");
+    }
 }
 
 /// What the door is not supposed to send reaches nobody, and a line that is not this answer's ends it.
