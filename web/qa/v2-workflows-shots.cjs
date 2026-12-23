@@ -39,21 +39,16 @@ async function main() {
         await page.waitForTimeout(400);
         await page.screenshot({ path: path.join(SHOTS, `workflows-${width}-dark-${mode}.png`), fullPage: false });
         if (mode === 'ok') {
-          const more = page.locator('[data-rail-more]').first();
-          if (width >= 600) {
-            if (await more.count()) await more.click();
-          } else {
-            await page.getByRole('button', { name: /open history|menu/i }).first().click().catch(() => {});
-            await page.waitForTimeout(300);
-            const m = page.locator('[data-rail-more]').first();
-            if (await m.count()) await m.click();
-          }
-          await page.waitForTimeout(300);
-          const row = width >= 600 ? page.locator('[data-agent-rail]').getByText('Workflows', { exact: true }) : page.locator('[data-rail-list="agents"]').getByText('Workflows', { exact: true });
-          await row.first().waitFor({ timeout: 8000 });
-          assert.ok(await row.first().isVisible(), 'Workflows rail/tab entry visible');
-          console.log(`rail workflows entry visible (${width})`);
-          await page.screenshot({ path: path.join(SHOTS, `workflows-rail-${width}-dark.png`) });
+          // The side menu's Workflows row is for Noevia's own workflows (#4128); with n8n the way in is the Agents + menu.
+          await page.goto(`${base}/ui-v2.html#/agents`);
+          await page.locator('button[data-bare-plus]').click();
+          const row = page.locator('[data-bare-menu] [data-agent-card="workflows"]');
+          await row.waitFor({ timeout: 8000 });
+          await page.screenshot({ path: path.join(SHOTS, `workflows-entry-${width}-dark.png`) });
+          await row.click();
+          await page.locator('[data-workflows-list]').waitFor({ timeout: 8000 });
+          assert.ok(page.url().endsWith('#/agents/workflows'), 'the entry opens Workflows');
+          console.log(`PASS: workflows entry in the Agents + menu opens the list (${width})`);
         }
         assert.deepEqual(errors, []);
         console.log(`PASS: workflows ${width} dark ${mode}`);
