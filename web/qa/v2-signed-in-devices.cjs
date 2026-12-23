@@ -37,6 +37,8 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
     const shot = (name) => p.screenshot({ path: path.join(SHOTS, `${label}-${name}.png`) });
     const settle = () => p.waitForTimeout(500);
     const others = p.locator('[data-sign-out-others]');
+    // The page scrolls itself to the linked group first.
+    await p.waitForTimeout(1500);
     await others.scrollIntoViewIfNeeded();
     await settle();
     const names = await p.locator('[data-device-name]').allTextContents();
@@ -68,7 +70,8 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
     await p.keyboard.press('Escape');
     await dialog.waitFor({ state: 'detached' });
     check(await list.count() === 6, `${label}: Escape signs nobody out`);
-    check(await others.evaluate((e) => e === document.activeElement), `${label}: the keyboard is back on the button`);
+    // The dialog hands the focus back one frame after it is gone.
+    check(await p.waitForFunction(() => document.activeElement?.hasAttribute('data-sign-out-others'), null, { timeout: 3000 }).then(() => true, () => false), `${label}: the keyboard is back on the button`);
     await others.click();
     await dialog.locator('button').last().click();
     const result = p.locator('[data-others-result]');
