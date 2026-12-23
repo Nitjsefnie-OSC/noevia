@@ -466,7 +466,11 @@ mod tests {
                 r#"{{"projects":[{{"id":"qa-one","files":[{{"name":"qa-b.md","content":"B's own heliotrope line"}},{{"name":"qa-b-ref.pdf","textRef":"{ra}"}}]}}]}}"#
             ),
         );
-        let got = body(search(ctx(root.path(), QA_A), "  heliotrope ", &Diary::Unknown));
+        let got = body(search(
+            ctx(root.path(), QA_A),
+            "  heliotrope ",
+            &Diary::Unknown,
+        ));
         assert_eq!(names(&got), ["qa-one/qa-inline.md", "qa-one/qa-stored.pdf"]);
         assert_eq!(got["truncated"], false);
         assert_eq!(
@@ -479,7 +483,11 @@ mod tests {
         );
         // B sees its own file only: A's text is never read for B (B's pointer names a file B's
         // directory does not hold).
-        let got = body(search(ctx(root.path(), QA_B), "heliotrope", &Diary::Unknown));
+        let got = body(search(
+            ctx(root.path(), QA_B),
+            "heliotrope",
+            &Diary::Unknown,
+        ));
         assert_eq!(names(&got), ["qa-one/qa-b.md"]);
         assert!(!got.to_string().contains("budget"));
         // A symlink in B's directory to A's text is refused, as the source read refuses it.
@@ -492,7 +500,11 @@ mod tests {
             link.join(format!("{ra}.txt")),
         )
         .unwrap();
-        let got = body(search(ctx(root.path(), QA_B), "heliotrope", &Diary::Unknown));
+        let got = body(search(
+            ctx(root.path(), QA_B),
+            "heliotrope",
+            &Diary::Unknown,
+        ));
         assert_eq!(names(&got), ["qa-one/qa-b.md"]);
         // No account directory: nothing, not an error.
         let got = body(search(
@@ -586,11 +598,23 @@ mod tests {
         assert_eq!(search(c, &"😀".repeat(100), &Diary::Unknown).status, 200);
         assert_eq!(search(c, &"😀".repeat(101), &Diary::Unknown).status, 400);
         // The query is text, never a pattern.
-        assert_eq!(names(&body(search(c, "a.b(", &Diary::Unknown))), ["qa-one/qa.md"]);
-        assert_eq!(names(&body(search(c, "a.*", &Diary::Unknown))), Vec::<String>::new());
-        assert_eq!(names(&body(search(c, "strasse", &Diary::Unknown))), ["qa-one/qa.md"]);
+        assert_eq!(
+            names(&body(search(c, "a.b(", &Diary::Unknown))),
+            ["qa-one/qa.md"]
+        );
+        assert_eq!(
+            names(&body(search(c, "a.*", &Diary::Unknown))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            names(&body(search(c, "strasse", &Diary::Unknown))),
+            ["qa-one/qa.md"]
+        );
         // toLowerCase, not case folding: U+0130 lower-cases to `i` and a combining dot.
-        assert_eq!(names(&body(search(c, "i\u{307}stanbul", &Diary::Unknown))), ["qa-one/qa.md"]);
+        assert_eq!(
+            names(&body(search(c, "i\u{307}stanbul", &Diary::Unknown))),
+            ["qa-one/qa.md"]
+        );
         let got = body(search(c, "İSTANBUL", &Diary::Unknown));
         assert_eq!(got["files"][0]["excerpt"], "a.b( STRASSE İstanbul x");
     }
@@ -658,14 +682,20 @@ mod tests {
         assert_eq!(got["files"][19]["name"], "qa-19.md");
         assert_eq!(got["truncated"], true);
         // Files read.
-        let got = body(search_within(c, "qa-marker", &Diary::Unknown, &Limits { files: 5, ..all }));
+        let got = body(search_within(
+            c,
+            "qa-marker",
+            &Diary::Unknown,
+            &Limits { files: 5, ..all },
+        ));
         assert_eq!(got["files"].as_array().unwrap().len(), 5);
         assert_eq!(got["truncated"], true);
         // Bytes in all: each inline text is 100 bytes, so 250 bytes reads two whole and half of a third.
         let got = body(search_within(
             c,
             "qa-marker",
-            &Diary::Unknown, &Limits {
+            &Diary::Unknown,
+            &Limits {
                 total_bytes: 250,
                 ..all
             },
@@ -677,7 +707,8 @@ mod tests {
         let got = body(search_within(
             c,
             "qa-marker",
-            &Diary::Unknown, &Limits {
+            &Diary::Unknown,
+            &Limits {
                 file_bytes: 1000,
                 ..all
             },
@@ -688,7 +719,8 @@ mod tests {
         let got = body(search_within(
             c,
             "qa-marker",
-            &Diary::Unknown, &Limits {
+            &Diary::Unknown,
+            &Limits {
                 time: Duration::ZERO,
                 ..all
             },
