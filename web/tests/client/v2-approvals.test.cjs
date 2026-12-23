@@ -149,3 +149,18 @@ test('C6: a question whose arguments hold text from elsewhere says where it came
     assert.match(d.q('[data-testid="tool-approval-provenance"]').textContent, /could not be checked, so it is asked about on its own/);
   });
 });
+
+test('#2968: a reply that ended on its card says why in words; a card nobody answered never reads "Declined"', async () => {
+  const call = { name: 'project_append_file', args: '{}', status: 'denied', result: 'ERROR: not run' };
+  for (const [reason, note, word, never] of [['declined', 'No change was made: you declined Add to a project file.', 'Declined', 'Not answered'], ['unanswered', 'No change was made: Add to a project file needed your answer, and time ran out.', 'Not answered', 'Declined']]) {
+    const { handler } = world({ pending: [], history: [{ role: 'user', content: 'Update my notes' }, { role: 'assistant', content: '', model: 'm', toolCalls: [call], paused: { reason, applied: 0, declined: [call.name] } }] });
+    await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
+      await chatScreen(d);
+      await d.waitFor(() => d.q('[data-paused]'), { what: 'the note' });
+      assert.equal(d.q('[data-paused]').textContent, note);
+      const row = d.q('[data-role="assistant"] li').textContent;
+      assert.ok(row.includes(word) && !row.includes(never), row);
+      assert.doesNotMatch(d.text(), /interrupted/i);
+    });
+  }
+});
