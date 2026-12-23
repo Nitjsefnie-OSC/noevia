@@ -45,6 +45,7 @@ CHUNK = 20_000
 OVERLAP = 512
 MAX_TREE_FILE = 256 * 1024 * 1024
 GIT_TIMEOUT = 300
+LS_REMOTE_TIMEOUT = 60
 
 # History is a report, not a gate: huge media would only cost time there.
 HISTORY_SKIP_GLOBS = (
@@ -739,11 +740,29 @@ def merge_reports(reports):
     return first
 
 
+def on_remote_now(git, url):
+    """(commits, unknown): the branch tips the push address reports right now that this clone has too, and how many it
+    does not have. Local tracking refs are no proof: they can be left over, or describe another address."""
+    if not url:
+        return [], 0
+    r = git.run("ls-remote", "--heads", "--", url, timeout=LS_REMOTE_TIMEOUT, check=False)
+    if r.returncode != 0:
+        sys.stderr.write("host-hygiene: the remote did not say what it has; nothing is left out\n")
+        return [], 0
+    tips = sorted({line.split()[0] for line in r.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()})
+    if not all(valid_sha(t) for t in tips):
+        die("cannot read the remote's branches")
+    known = [t for t in tips if git.run("cat-file", "-e", t + "^{commit}", check=False).returncode == 0]
+    return known, len(tips) - len(known)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Block private network details in public repos")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--staged", action="store_true", help="added lines of the index (pre-commit)")
     g.add_argument("--push", nargs="?", const="", metavar="REMOTE", help="pre-push: ref lines on stdin")
+    ap.add_argument("--push-url", default="", metavar="URL",
+                    help="with --push: the address pushed to; commits it already has are left out")
     g.add_argument("--diff", metavar="A..B", help="every commit in the range (CI)")
     g.add_argument("--tree", action="store_true", help="every tracked file")
     g.add_argument("--history", action="store_true", help="report: every line ever added, all refs")
@@ -775,6 +794,7 @@ def main(argv=None):
     elif a.push is not None:
         reports = []
         n = 0
+        published = None
         for raw in sys.stdin:
             parts = raw.split()
             if not parts:
@@ -802,13 +822,10 @@ def main(argv=None):
                 kind = git.text("cat-file", "-t", lsha).strip()
             if kind != "commit":
                 die("cannot inspect a pushed %s object" % kind)
-            remote = a.push
-            if rsha == zero:
-                rng = [lsha, "--not", "--remotes=%s" % remote] if remote else [lsha, "--not", "--remotes"]
-            else:
-                # Merging main brings commits that are already on this remote; only what the push adds is looked at.
-                # Without a named remote nothing is left out.
-                rng = ["%s..%s" % (rsha, lsha)] + (["--not", "--remotes=%s" % remote] if remote else [])
+            # Only what this push adds is looked at: a branch that merged main brings commits the remote already has.
+            if published is None:
+                published, unknown = on_remote_now(git, a.push_url)
+            rng = [lsha if rsha == zero else "%s..%s" % (rsha, lsha)] + (["--not", *published] if published else [])
             rep, scn = range_scan(git, deny, rng, a.reveal)
             for rule, tok in scn.hits(rref):
                 rep.add("ref", rule, tok)
@@ -850,6 +867,9 @@ def main(argv=None):
             "host-hygiene: blocked. Remove the detail, or (documented fixtures only) add an inline "
             "comment marker with a reason: " + "host-" + "hygiene: allow <rule-id> -- <reason>\n"
         )
+        if a.push is not None and unknown:
+            sys.stderr.write("host-hygiene: %d branch(es) on the remote are newer than this clone. If a finding is not "
+                             "yours, run: git fetch, then push again\n" % unknown)
         return 1
     return 0
 
