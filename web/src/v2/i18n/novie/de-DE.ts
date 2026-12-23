@@ -66,4 +66,5 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.why.cancelled": "Noch gesperrt. Nichts wurde geöffnet.",
   "novie.why.noPasskey": "Dieses Gerät konnte deinen Passkey nicht verwenden.",
   "novie.why.kept": "Deine Nachricht steht wieder im Feld.",
+  "novie.asleepShort": "Schläft bis {time}",
 };

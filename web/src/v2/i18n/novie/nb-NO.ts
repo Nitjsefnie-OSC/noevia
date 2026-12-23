@@ -66,4 +66,5 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.why.cancelled": "Fortsatt låst. Ingenting ble åpnet.",
   "novie.why.noPasskey": "Denne enheten kunne ikke bruke tilgangsnøkkelen din.",
   "novie.why.kept": "Meldingen din er tilbake i feltet.",
+  "novie.asleepShort": "Sover til {time}",
 };

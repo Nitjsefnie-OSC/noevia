@@ -66,4 +66,5 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.why.cancelled": "Toujours verrouillé. Rien n’a été ouvert.",
   "novie.why.noPasskey": "Cet appareil n’a pas pu utiliser votre clé d’accès.",
   "novie.why.kept": "Votre message est de retour dans la zone de saisie.",
+  "novie.asleepShort": "Dort jusqu’à {time}",
 };

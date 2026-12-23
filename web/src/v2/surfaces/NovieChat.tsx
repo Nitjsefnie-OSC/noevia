@@ -36,12 +36,12 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
-    : state.mood === 'asleep' && state.wakes ? t('novie.asleepUntil', { time: formatClock(new Date(state.wakes)) })
+    : state.mood === 'asleep' && state.wakes ? t(isMobile ? 'novie.asleepShort' : 'novie.asleepUntil', { time: formatClock(new Date(state.wakes)) })
     : t('novie.here');
   const dot = at === 'open' && state.mood !== 'away' ? (state.mood === 'asleep' ? 'idle' : state.live ? 'running' : 'connected') : 'idle';
   const how = <><span aria-hidden className="contents"><StatusDot state={dot} /></span>{line}</>;
   return (
-    <SurfaceLayout bare ownHeading title={isMobile ? <span className="nt-bar"><NoeviaMark className="size-5" /><span><b>Novie</b><small>{how}</small></span></span> : 'Novie'}>
+    <SurfaceLayout bare ownHeading title={isMobile ? <span className="nt-bar"><b>Novie</b><small>{how}</small></span> : 'Novie'}>
       <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-head"><NoeviaMark className="size-5" /><h1>Novie</h1><p>{how}</p></header>}
         <p role="status" className="sr-only">{line}</p>

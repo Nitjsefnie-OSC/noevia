@@ -66,4 +66,5 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.why.cancelled": "Fortfarande låst. Inget öppnades.",
   "novie.why.noPasskey": "Den här enheten kunde inte använda din passnyckel.",
   "novie.why.kept": "Ditt meddelande är tillbaka i rutan.",
+  "novie.asleepShort": "Sover till {time}",
 };

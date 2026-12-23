@@ -182,6 +182,7 @@ async function walk(browser, size, scheme) {
     await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
     await say('#asleep good night');
     await page.getByText(/Kept for her\. She answers first thing at/).waitFor({ timeout: 5000 });
+    if (size.phone) check(await page.locator('.nt-bar small').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the bar says it whole`);
     await shot('9-asleep');
     await answered(7);
     await door(base, { novie: 'awake', away: true });
