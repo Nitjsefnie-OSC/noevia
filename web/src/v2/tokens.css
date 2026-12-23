@@ -1153,6 +1153,11 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 .palette-row .i { color: var(--text-subtle) }
 .palette-row .ell { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .palette-row .hint.ell { flex: none; max-width: 40%; font-size: var(--fs-meta); color: var(--text-subtle) }
+/* A file found by what is written in it: the words around the match go under its name, two lines at most. */
+.palette-row.has-excerpt { flex-wrap: wrap; row-gap: 2px; padding-block: var(--sp-2) }
+.palette-row .excerpt { flex: none; width: 100%; padding-left: calc(16px + var(--sp-3)); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-size: var(--fs-meta); line-height: 1.45; color: var(--text-muted) }
+.palette-row .excerpt mark { background: none; color: var(--text); font-weight: 600 }
+.palette-note { flex: none; padding: var(--sp-2) var(--sp-4); border-top: 1px solid var(--border); font-size: var(--fs-meta); color: var(--text-muted) }
 .palette-empty { padding: var(--sp-6) var(--sp-4); font-size: var(--fs-row); color: var(--text-subtle); text-align: center }
 
 .top { position: relative; display: flex; align-items: center; gap: var(--sp-2); height: var(--topbar-h); padding: 0 var(--sp-3) 0 var(--sp-4); border-bottom: 1px solid var(--border); flex: none; background: var(--bg) }
