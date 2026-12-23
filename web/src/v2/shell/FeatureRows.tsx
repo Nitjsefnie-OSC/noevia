@@ -17,8 +17,8 @@ export function FeatureRows({ place, from }: { place: FeaturePlace; from: Server
   const t = useT();
   const kept = useRef(new Set<string>());
   const shown = switchesFor(place, from.list, kept.current);
-  const fixed = fixedFor(place, from.list);
-  if (shown.length === 0 && fixed.length === 0) return null;
+  const held = fixedFor(place, from.list);
+  if (shown.length === 0 && held.length === 0) return null;
   // Some names end in "(Code mode)", for a list of everything; on the Code page that says nothing.
   const nameOf = (f: (typeof shown)[number]) => (place === 'Code' ? switchName(f).replace(/\s*\([^)]*\)$/, '') : switchName(f));
   const problem = from.problem && shown.some((f) => f.name === from.problem?.name) ? from.problem.text : '';
@@ -40,7 +40,7 @@ export function FeatureRows({ place, from }: { place: FeaturePlace; from: Server
           );
         })}
         {/* Nobody can change these here, but what the server may do with your data stays readable. */}
-        {fixed.map((f) => (
+        {held.map((f) => (
           <SettingRow key={f.name} label={nameOf(f)} hint={`${t(`settings.switch.${f.name}` as V2Key)} ${t('settings.fixedOn')}`}><span data-feature-fixed={f.name} /></SettingRow>
         ))}
       </SettingCard>
