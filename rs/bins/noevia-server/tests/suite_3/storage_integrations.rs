@@ -2049,19 +2049,63 @@ async fn put_connection_without_a_secret_refuses_every_changed_field() {
     let deeper = format!("{base}/dav/deeper");
     let with_login = dav_url.replace("http://", "http://alice@");
     let cases: Vec<(&str, &str, String)> = vec![
-        ("webdav", "address", body("webdav", &elsewhere, "alice", "", "")),
+        (
+            "webdav",
+            "address",
+            body("webdav", &elsewhere, "alice", "", ""),
+        ),
         ("webdav", "path", body("webdav", &deeper, "alice", "", "")),
-        ("webdav", "login in it", body("webdav", &with_login, "alice", "", "")),
-        ("webdav", "username", body("webdav", &dav_url, "bob", "", "")),
-        ("webdav", "username case", body("webdav", &dav_url, "Alice", "", "")),
-        ("webdav", "kind", body("nextcloud", &dav_url, "alice", "", "")),
+        (
+            "webdav",
+            "login in it",
+            body("webdav", &with_login, "alice", "", ""),
+        ),
+        (
+            "webdav",
+            "username",
+            body("webdav", &dav_url, "bob", "", ""),
+        ),
+        (
+            "webdav",
+            "username case",
+            body("webdav", &dav_url, "Alice", "", ""),
+        ),
+        (
+            "webdav",
+            "kind",
+            body("nextcloud", &dav_url, "alice", "", ""),
+        ),
         ("webdav", "kind s3", body("s3", &dav_url, "alice", "", "")),
-        ("webdav", "kind unknown", body("bogus", &dav_url, "alice", "", "")),
-        ("s3", "address", body("s3", &elsewhere, "alice", "notes", "us-east-1")),
-        ("s3", "username", body("s3", &dav_url, "bob", "notes", "us-east-1")),
-        ("s3", "bucket", body("s3", &dav_url, "alice", "other", "us-east-1")),
-        ("s3", "region", body("s3", &dav_url, "alice", "notes", "eu-west-1")),
-        ("s3", "kind", body("webdav", &dav_url, "alice", "notes", "us-east-1")),
+        (
+            "webdav",
+            "kind unknown",
+            body("bogus", &dav_url, "alice", "", ""),
+        ),
+        (
+            "s3",
+            "address",
+            body("s3", &elsewhere, "alice", "notes", "us-east-1"),
+        ),
+        (
+            "s3",
+            "username",
+            body("s3", &dav_url, "bob", "notes", "us-east-1"),
+        ),
+        (
+            "s3",
+            "bucket",
+            body("s3", &dav_url, "alice", "other", "us-east-1"),
+        ),
+        (
+            "s3",
+            "region",
+            body("s3", &dav_url, "alice", "notes", "eu-west-1"),
+        ),
+        (
+            "s3",
+            "kind",
+            body("webdav", &dav_url, "alice", "notes", "us-east-1"),
+        ),
     ];
     for (saved_kind, what, sent) in cases {
         let bucket = if saved_kind == "s3" { "notes" } else { "" };
@@ -2076,7 +2120,10 @@ async fn put_connection_without_a_secret_refuses_every_changed_field() {
         assert!(!out.to_string().contains("kept-secret"));
         assert_eq!(row(&db, A), before, "{saved_kind} {what}");
     }
-    assert!(dav.seen().is_empty() && other.seen().is_empty(), "nothing is contacted");
+    assert!(
+        dav.seen().is_empty() && other.seen().is_empty(),
+        "nothing is contacted"
+    );
     assert!(audits(&db).is_empty());
     f.stop().await;
 }
@@ -2100,7 +2147,7 @@ async fn put_connection_never_keeps_another_accounts_secret_or_a_replaced_one() 
     assert!(row(&db, A).is_none());
     // The other account's sealed value copied into this row does not open here, so it is not used.
     db.execute(
-        "INSERT INTO storage_connections SELECT ?1,kind,base_url,bucket,region,username,secret,corpus_root,updated_at FROM storage_connections WHERE user_id=?2",
+        "INSERT INTO storage_connections(user_id,kind,base_url,bucket,region,username,secret,corpus_root,updated_at) SELECT ?1,kind,base_url,bucket,region,username,secret,corpus_root,updated_at FROM storage_connections WHERE user_id=?2",
         [A, B],
     )
     .unwrap();
@@ -2110,7 +2157,10 @@ async fn put_connection_never_keeps_another_accounts_secret_or_a_replaced_one() 
 
     // A member's own row at an address that is not approved: refused before it is contacted.
     let (status, out) = put(addr, MEMBER, &sent).await;
-    assert_eq!((status, out), (400, serde_json::json!({ "error": PRIVATE })));
+    assert_eq!(
+        (status, out),
+        (400, serde_json::json!({ "error": PRIVATE }))
+    );
     assert!(dav.seen().is_empty());
     assert_eq!(row(&db, B), other);
 

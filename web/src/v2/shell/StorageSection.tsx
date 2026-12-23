@@ -233,7 +233,7 @@ export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS, onChanged }: { poll
           onSaved={(saved) => { setStorage(saved); setSavedText(savedNote(saved, t('account.storage.folderSaved', { name: saved.corpusRoot || t('account.storage.folderTop') }))); closeFolder(); onChanged?.(); }} />
       )}
       {savedText && <p role="status" className="text-xs text-fg-muted">{savedText}</p>}
-      {storage && diaryOn && editing !== 'connection' && <Button variant={remote && !storage.secretNeedsReauth ? 'ghost' : 'secondary'} className="self-start" onClick={() => show('connection')}>{storage.secretNeedsReauth ? t('account.storage.signInAgain') : remote ? t('account.storage.changeConnection') : t('account.storage.change')}</Button>}
+      {storage && diaryOn && editing !== 'connection' && <Button variant="secondary" className="self-start" onClick={() => show('connection')}>{storage.secretNeedsReauth ? t('account.storage.signInAgain') : remote ? t('account.storage.changeConnection') : t('account.storage.change')}</Button>}
       {storage && !diaryOn && <p className={note}>{t('account.storage.diaryOff')}</p>}
       {editing === 'connection' && (
         <>

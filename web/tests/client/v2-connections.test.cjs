@@ -489,6 +489,7 @@ test('Storage: the Diary folder is picked from a list of folder names, one level
     await d.settle();
     assert.equal(d.qa('input').length, 0, 'nothing to type');
     assert.deepEqual(d.qa('[data-storage-folder] li button').map((b) => b.textContent), ['DiaryIn use now', 'Pages & more'], 'it opens beside the folder in use');
+    assert.ok(!d.qa('button').some((b) => /^Use /.test(b.textContent)), 'the folder around it is not offered before anything was opened');
     await d.click(d.q('button[aria-label="Up one folder"]'));
     await d.settle();
     assert.deepEqual(d.qa('[data-storage-folder] li button').map((b) => b.textContent), ['Alpha', 'Noevia'], 'files are not shown');
@@ -593,7 +594,7 @@ test('Storage: setting one up for the first time asks for everything in one form
     assert.equal(button(d, 'Change folder'), undefined);
     await d.click(button(d, 'Change storage'));
     await d.settle();
-    await d.setValue(d.q('select'), 'webdav');
+    await d.act(async () => { const s = d.q('select'); Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(s, 'webdav'); s.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
     assert.equal(d.qa('input').length, 4, 'address, folder, username, password');
     await d.click(button(d, 'Save'));
     await d.settle();

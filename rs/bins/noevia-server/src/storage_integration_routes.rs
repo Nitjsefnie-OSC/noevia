@@ -2146,9 +2146,7 @@ async fn with_kept_secret(ctx: &Arc<Ctx>, body: &JValue) -> Result<JValue, Box<R
 /// saved one is kept under [`with_kept_secret`]'s rule.
 async fn put_connection(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
     let local = body.get("kind").as_str() == Some("local");
-    if !local
-        && (!http_prefixed(&or_empty(body.get("baseUrl")))
-            || !body.get("username").truthy())
+    if !local && (!http_prefixed(&or_empty(body.get("baseUrl"))) || !body.get("username").truthy())
     {
         return error(400, FIELDS_REQUIRED);
     }

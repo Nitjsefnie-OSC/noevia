@@ -14,7 +14,7 @@ const BASE = `http://127.0.0.1:${PORT}`;
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursive: true }); await p.waitForTimeout(250); await p.screenshot({ path: path.join(SHOTS, `${name}.png`) }); };
-const FILES = '**/api/integrations/storage/files**';
+const FILES = /\/api\/integrations\/storage\/files/;
 const PANEL = '[data-storage-folder]';
 (async () => {
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_CONNECT: 'drive' }, stdio: 'ignore' });
