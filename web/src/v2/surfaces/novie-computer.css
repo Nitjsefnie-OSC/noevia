@@ -3,20 +3,68 @@
 .her-screen-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3) }
 .her-screen-head h1 { font-size: 17px; font-weight: 600 }
 .her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 13px }
-.her-screen-room { flex: 1; min-height: 0; container-type: size }
+/* As high as the picture gets at this width, less when the page has less: what comes after it stands right below it. */
+.her-screen-room { flex: 0 1 auto; width: 100%; min-height: 0; aspect-ratio: var(--screen-w) / var(--screen-h); container-type: size }
 .her-screen-frame { position: relative; margin-inline: auto; width: min(100cqw, 100cqh * var(--screen-w) / var(--screen-h)); aspect-ratio: var(--screen-w) / var(--screen-h); overflow: hidden; border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--border) }
 .her-screen-scroll { width: 100%; height: 100%; overflow: hidden }
 .her-screen-picture { width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity var(--dur-md) var(--ease-out) }
-.her-screen-picture[data-seen] { opacity: 1 }
+.her-screen-picture[data-seen] { position: relative; opacity: 1 }
+/* The last picture, until a new one is there. It lies on top and takes the touches itself, so nobody works on a picture that is old. A short break is not shown at all; a longer one makes it paler, and a lost line says so over it. */
+.her-screen-picture canvas[data-still] { position: absolute; inset: 0; width: 100%; height: 100% }
+.her-screen-picture[data-old="connecting"] { opacity: .5; transition-delay: calc(var(--dur-menu) * 3) }
+.her-screen-picture[data-old="off"] { opacity: .3 }
+/* While he has it, an old picture must never pass for the real one, not for a moment. */
+.her-screen-frame[data-mine] .her-screen-picture[data-old] { opacity: .3; transition: none }
 /* Nearer: the frame takes the whole room and the picture its own size, moved about by scrolling. */
 .her-screen-frame[data-near] { width: 100%; height: 100%; aspect-ratio: auto }
 .her-screen-frame[data-near] .her-screen-scroll { overflow: auto; overscroll-behavior: contain }
 .her-screen-frame[data-near] .her-screen-picture { width: calc(var(--screen-w) * 1px); height: calc(var(--screen-h) * 1px) }
 .her-screen-off { position: absolute; inset: 0; display: grid; place-content: center; gap: var(--sp-1); padding: var(--sp-5); text-align: center }
+.her-screen-off[data-over]:not(:empty) { inset: auto; top: 50%; left: 50%; width: max-content; max-width: 90%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); transform: translate(-50%, -50%) }
 .her-screen-off span { color: var(--text-muted); font-size: 13px }
 .her-screen-tip { position: absolute; inset-inline: 0; bottom: var(--sp-3); width: fit-content; margin-inline: auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transform: translateY(var(--sp-2)); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); pointer-events: none }
 .her-screen-tip[data-shown] { opacity: 1; transform: none }
-@media (max-width: 767px) { .her-screen { padding-inline: var(--sp-3) } }
-/* A phone on its side: the picture needs the height. */
-@media (max-height: 480px) { .her-screen { gap: var(--sp-2); padding-block: var(--sp-2) } .her-screen-head > div { display: flex; align-items: baseline; gap: var(--sp-3) } }
-@media (prefers-reduced-motion: reduce) { .her-screen-picture, .her-screen-tip { transition: none } }
+/* Nearer uses all the room there is, unless the phone's keyboard covers half of it. */
+.her-screen:has([data-near]):not([data-typing]) .her-screen-room { flex: 1 1 0; aspect-ratio: auto }
+/* While he has it: a frame in the accent colour, and the picture takes his touches. */
+.her-screen-frame { transition: box-shadow var(--dur-md) var(--ease-out) }
+.her-screen-frame[data-mine] { box-shadow: 0 0 0 3px var(--accent) }
+/* The last half minute. */
+.her-screen[data-soon] .her-screen-frame { box-shadow: 0 0 0 3px var(--warning) }
+.her-screen[data-soon] .her-screen-line { color: var(--text); font-weight: 600 }
+.her-screen-frame[data-mine] .her-screen-picture { pointer-events: auto; touch-action: none }
+/* Nearer, in his hands: noVNC moves the part that is seen, by dragging. */
+.her-screen-frame[data-mine][data-near] .her-screen-scroll { overflow: hidden }
+.her-screen-frame[data-mine][data-near] .her-screen-picture { width: 100%; height: 100% }
+/* The unseen text field for the phone's keyboard. At the top, so that the page isn't pushed up for it; 16px, so that iOS doesn't zoom. */
+.her-screen-keys { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; pointer-events: none }
+.her-screen-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2) }
+.her-screen-go { min-width: 180px }
+.her-screen-touch { display: none }
+.her-screen-touch[aria-pressed="true"] { background: var(--text); color: var(--bg) }
+.her-screen-out { color: var(--text-muted); font-size: 13px }
+.her-screen-before { color: var(--text-muted); font-size: 13px; text-align: center; text-wrap: pretty }
+.her-screen-note { min-height: 20px; color: var(--text-muted); font-size: 13px; text-align: center; text-wrap: pretty }
+@media (pointer: coarse) { .her-screen-touch { display: inline-flex } .her-screen-out { display: none } }
+/* Two lines are kept free on a phone, so that the picture stays where it is when the words get longer. */
+@media (max-width: 767px) { .her-screen { padding-inline: var(--sp-3) } .her-screen-head { align-items: flex-start } .her-screen-line { align-items: flex-start; min-height: 40px } .her-screen-line > .contents > * { margin-top: 6px } .her-screen-go { flex: 1 1 100% } .her-screen-act > :not(.her-screen-go) { flex: 1 1 0 } }
+/* The menu button takes room on a phone: the glass alone says what it does. */
+@media (max-width: 767px) { .her-screen-zoom .her-screen-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+/* A phone on its side: the picture needs the height, so everything else stands beside it. */
+@media (max-height: 480px) {
+  .her-screen { display: grid; grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr) 168px; column-gap: var(--sp-3); row-gap: var(--sp-2); padding-block: var(--sp-2) }
+  .her-screen-room { grid-area: 1 / 1 / -1 / 2; height: 100%; aspect-ratio: auto }
+  .her-screen-head { flex-wrap: wrap; gap: var(--sp-2); grid-area: 1 / 2 }
+  .her-screen-head > .min-w-0 { display: contents }
+  .her-screen-line { flex: 1 1 100%; order: 1 }
+  .her-screen-act { grid-area: 2 / 2; align-content: start }
+  .her-screen-before { grid-area: 3 / 2; font-size: 12px; text-align: start }
+  /* No room for it beside the buttons he has then, or beside the reason why she has it again; he read it before he started. */
+  .her-screen[data-has-it="mine"] .her-screen-before, .her-screen:has(.her-screen-note:not(:empty)) .her-screen-before { display: none }
+  .her-screen-note { grid-area: 4 / 2; text-align: start; min-height: 0; overflow-y: auto }
+  .her-screen-line { min-height: 0 }
+  .her-screen-go { flex: 1 1 100%; min-width: 0; white-space: normal }
+  .her-screen-act > :not(.her-screen-go) { flex: 1 1 0 }
+  .her-screen-word, .her-screen-head h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+}
+@media (prefers-reduced-motion: reduce) { .her-screen-frame, .her-screen-picture, .her-screen-tip { transition: none } }

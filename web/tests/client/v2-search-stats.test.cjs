@@ -45,6 +45,7 @@ async function rail(d) {
   const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
   const shell = { isMobile: false, isTablet: false, openSettings: (page) => opened.push(page) };
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  (await d.ssr('/src/shared/api.ts')).resetProjectFileTextSearch();
   const { CommandPalette } = await d.ssr('/src/v2/shell/CommandPalette.tsx');
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
@@ -83,11 +84,10 @@ test('typing in the ⌘K palette also lists places, Settings pages and project f
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'dinner');
     await d.settle(60);
     await d.click(d.q('[role="group"][aria-label="Files in your projects"] button'));
-    assert.equal(d.w.location.hash, '#/projects/p1', 'a file opens its project');
+    assert.equal(d.w.location.hash, '#/projects/p1/file/dinner-plan.md', 'a file opens in its project');
     await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'zzzz');
-    await d.settle(60);
-    assert.match(d.text(), /No chats match “zzzz”/);
+    await d.waitFor(() => /Nothing matches “zzzz”/.test(d.text()), { what: 'the no-match line, once the files were asked too' });
     assert.doesNotMatch(d.text(), /but see above/);
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0);
   });

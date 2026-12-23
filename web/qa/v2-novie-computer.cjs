@@ -3,6 +3,8 @@
 // - reached by hand: the Agents menu, on a computer and on a phone; nowhere to be found when the server doesn't offer it
 // - the picture has colour and moves, keeps its shape, fits, and nothing scrolls sideways, at five sizes in light and dark
 // - a tap says "You're only watching"; keys, clicks and the wheel send nothing beyond "next picture"
+// - "Take over": the frame, the buttons and the words; clicks, keys, a phone's keyboard and Paste arrive as messages on the other line, at the right place, also
+//   zoomed in and moved; the warning, giving back, and why she has it again. The passkey itself is not here (a real hand: bins/novie-hand)
 // - "Zoom in" can be scrolled; every reason for no picture has its words, and the page comes back by itself
 // - no console error, no request elsewhere
 'use strict';
@@ -30,7 +32,12 @@ async function stub(mode) {
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
   throw new Error('stub server did not start');
 }
-const say = async (base, mode) => (await (await fetch(`${base}/api/qa-novie-screen`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) })).json()).heard;
+const ask = async (base, body) => (await fetch(`${base}/api/qa-novie-screen`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json();
+const say = async (base, mode) => (await ask(base, { mode })).heard;
+/** What the page said to the hand since the last time, without "still here". */
+const hand = async (base, word) => (await ask(base, { hand: word })).hand.filter((m) => m !== '050000');
+const pointer = (m) => ({ x: parseInt(m.slice(6, 10), 16), y: parseInt(m.slice(10, 14), 16), buttons: parseInt(m.slice(14), 16) });
+const words = (all) => all.filter((m) => m.startsWith('04')).map((m) => Buffer.from(m.slice(6), 'hex').toString()).join('');
 
 async function signIn(page) {
   await page.locator('.slim-menu, textarea, input[autocomplete^="username"], button:has-text("Use a password instead")').first().waitFor({ timeout: 30000 });
@@ -58,6 +65,123 @@ const place = (page) => page.evaluate(() => {
   return { frame: r('.her-screen-frame'), canvas: r('.her-screen-picture canvas'), room: r('.her-screen-room'), zoom: r('.her-screen-zoom'), over: document.documentElement.scrollWidth - document.documentElement.clientWidth, w: innerWidth, h: innerHeight };
 });
 const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ timeout: 20000 });
+
+async function takeOver(page, ctx, on, size, at, shot) {
+  const touch = size.phone || size.touch;
+  const go = page.locator('.her-screen-go');
+  const status = () => page.locator('.her-screen-line').innerText();
+  const note = () => page.locator('.her-screen-note').innerText();
+  const settle = () => page.waitForTimeout(250);
+  const tapAt = (x, y) => (touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+  const before = page.locator('.her-screen-before');
+  check((await before.innerText()).startsWith("Programs on Novie's computer can see what you type there") && await before.evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), `${at}: says who can see what he types, before he starts`);
+  await hand(on.base, 'wait');
+  await go.click();
+  await settle();
+  check((await go.innerText()).includes('Asking for your passkey'), `${at}: asks for the passkey`);
+  await hand(on.base, JSON.stringify({ yours: 300 }));
+  await page.locator('[data-has-it="mine"]').waitFor();
+  await page.waitForTimeout(500);
+  check((await status()).startsWith('You have it. It goes back to Novie after 5 minutes'), `${at}: says that he has it, and until when`, await status());
+  await shot('mine');
+  const p = await place(page);
+  const act = await page.locator('.her-screen-act button:visible').evaluateAll((all) => all.map((b) => { const r = b.getBoundingClientRect(); return { text: b.textContent.trim(), w: r.width, h: r.height, right: r.right, bottom: r.bottom, x: r.x }; }));
+  check(act.map((b) => b.text).join() === (touch ? 'Give back to Novie,Keyboard,Paste' : 'Give back to Novie,Paste'), `${at}: the buttons`, act);
+  check(act.every((b) => b.x >= 0 && b.right <= p.w + 1 && b.bottom <= p.h + 1 && (!size.phone || (b.h >= 44 && b.w >= 44))), `${at}: all of them on the page and big enough`, act);
+  check(p.over <= 1 && p.frame.bottom <= p.h && p.frame.w > size.width * (size.height < 400 ? 0.55 : 0.6), `${at}: the picture is all there`, p);
+
+  await hand(on.base);
+  const [cx, cy] = [p.canvas.x + p.canvas.w / 4, p.canvas.y + p.canvas.h / 2];
+  await tapAt(cx, cy);
+  await settle();
+  const click = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer);
+  const slack = 1280 / p.canvas.w + 1;
+  check(click.some((m) => m.buttons === 1) && click.at(-1)?.buttons === 0 && click.every((m) => Math.abs(m.x - 320) <= slack && Math.abs(m.y - 400) <= slack), `${at}: a click arrives where he put it`, click);
+  if (touch) {
+    await page.locator('.her-screen-touch').click();
+    await page.keyboard.insertText('Hi there');
+    await settle();
+    check(words(await hand(on.base)) === 'Hi there', `${at}: the phone's keyboard types`);
+    await tapAt(cx, cy);
+    await settle();
+    check(await page.evaluate(() => document.activeElement?.classList.contains('her-screen-keys')), `${at}: a tap on the picture keeps the keyboard open`);
+    await hand(on.base);
+    await shot('typing');
+    await page.locator('.her-screen-touch').click();
+  } else {
+    await page.keyboard.press('Shift+A');
+    await page.mouse.wheel(0, 120);
+    await settle();
+    const got = await hand(on.base);
+    check(got.includes('0300050000004101') && got.includes('0300050000004100'), `${at}: a key arrives, down and up`, got);
+    check(got.filter((m) => m.startsWith('02')).some((m) => pointer(m).buttons === 16), `${at}: the wheel arrives`, got);
+    await page.keyboard.press('Tab');
+    await settle();
+    check((await hand(on.base)).includes('030005' + '0000ff09' + '01'), `${at}: Tab goes to her computer`);
+    await page.keyboard.press('Shift+Escape');
+    check(await go.evaluate((b) => b === document.activeElement), `${at}: Shift+Esc leads out to the button`);
+  }
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: on.base });
+  await page.evaluate(() => navigator.clipboard.writeText('pasted ä'));
+  await page.getByRole('button', { name: 'Paste' }).click();
+  await settle();
+  check(words(await hand(on.base)) === 'pasted ä', `${at}: Paste types it`);
+
+  if (p.zoom) {
+    await page.locator('.her-screen-zoom').click();
+    await settle();
+    const n = await place(page);
+    await hand(on.base);
+    const mid = [n.canvas.x + n.canvas.w / 2, n.canvas.y + n.canvas.h / 2];
+    await tapAt(...mid);
+    await settle();
+    const before = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer).at(-1);
+    if (!touch) { await page.mouse.move(...mid); await page.mouse.down(); await page.mouse.move(mid[0] - 60, mid[1] - 40, { steps: 6 }); await page.mouse.up(); await settle(); await hand(on.base); await tapAt(...mid); await settle(); const after = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer).at(-1); check(after && before && (after.x - before.x > 30 || after.y - before.y > 30), `${at}: nearer, dragging moves the part that is seen`, { before, after }); }
+    check(before && Math.abs(before.x - n.canvas.w / 2) < 3 && n.canvas.w <= n.room.w + 1, `${at}: nearer, one point is one point`, { before, n });
+    await shot('mine-near');
+    await page.locator('.her-screen-zoom').click();
+    await settle();
+  }
+
+  if (touch) {
+    // A finger that drags across the picture drags there. It must not pull the phone's menu in.
+    const cdp = await ctx.newCDPSession(page);
+    const finger = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: cy }] });
+    await hand(on.base);
+    await finger('touchStart', cx);
+    for (let i = 1; i <= 8; i += 1) { await finger('touchMove', cx + i * 14); await page.waitForTimeout(20); }
+    await finger('touchEnd');
+    await page.waitForTimeout(500);
+    const drag = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer);
+    check(drag.some((m) => m.buttons === 1) && drag.at(-1)?.buttons === 0 && drag.at(-1).x > drag[0].x + 50, `${at}: a finger drags on her screen`, drag);
+    check(await page.evaluate(() => { const m = document.querySelector('.phone-menu'); return !m || m.inert; }), `${at}: and the phone's menu stays away`);
+  }
+  await hand(on.base, JSON.stringify({ soon: 30 }));
+  await settle();
+  check(/^Goes back to Novie in (30|29) s\. Touch the picture/.test(await status()), `${at}: warns before the end`, await status());
+  await shot('soon');
+  await tapAt(cx, cy);
+  await settle();
+  check((await status()).startsWith('You have it.'), `${at}: a touch keeps it`);
+  await hand(on.base);
+  await go.click();
+  await page.locator('[data-has-it="novie"]').waitFor();
+  check((await hand(on.base)).includes('060000') && (await note()) === '', `${at}: gives it back`);
+  await hand(on.base, 'yours');
+  await go.click();
+  await page.locator('[data-has-it="mine"]').waitFor();
+  await hand(on.base, JSON.stringify({ over: 'idle' }));
+  await page.locator('[data-has-it="novie"]').waitFor();
+  check((await note()) === '5 minutes without a touch: Novie has it again.', `${at}: says why she has it again`, await note());
+  await shot('back');
+  await hand(on.base, JSON.stringify({ over: 'diary' }));
+  await go.click();
+  await page.waitForTimeout(400);
+  check((await note()).startsWith('Your Diary was read in Noevia'), `${at}: the Diary lock in words`, await note());
+  const end = await place(page);
+  check(end.over <= 1 && (await page.locator('.her-screen-note').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight && e.scrollHeight <= e.clientHeight + 1)), `${at}: the words are on the page, all of them`, end);
+  await shot('diary');
+}
 
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
@@ -91,6 +215,7 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       } else {
         await page.goto(`${on.base}/#/agents`);
         const row = page.getByRole('button', { name: "Novie's computer" });
+        await row.waitFor({ timeout: 4000 }).catch(() => {});
         if (!(await row.isVisible().catch(() => false))) await page.locator('.slim-item', { hasText: 'Agents' }).first().click();
         await row.waitFor();
         await page.waitForTimeout(700);
@@ -110,7 +235,7 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       check(Math.abs(p.frame.w / p.frame.h - 1.6) < 0.03 && p.canvas.w > p.frame.w * 0.97 && p.canvas.h > p.frame.h * 0.97, `${at}: its own shape, filled`, p);
       check(Math.max(p.frame.w / p.room.w, p.frame.h / p.room.h) > 0.98, `${at}: as large as there is room`, p);
       check((await page.locator('[role=status]').filter({ hasText: "Live. You're watching." }).count()) === 1, `${at}: says it is live`);
-      check(!/Take over|Keyboard|Paste|Restart/.test(await page.locator('[data-novie-computer]').innerText()), `${at}: offers nothing but watching`);
+      check(!/Give back|Keyboard|Paste|Restart/.test(await page.locator('[data-novie-computer]').innerText()), `${at}: offers watching, and to take over`);
       check(!size.phone || (p.zoom?.h >= 44 && p.zoom.w >= 44), `${at}: the button is big enough`, p.zoom);
       await shot('live');
 
@@ -153,15 +278,38 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       await page.locator('.her-screen-zoom').click();
       }
 
+      await takeOver(page, ctx, on, size, at, shot);
+
       for (const [code, words] of [['4001', "Her computer isn't answering"], ['4002', "Her computer didn't let Noevia in"], ['4004', 'Already open in three places']]) {
         await say(on.base, code);
         await page.locator('.her-screen-off b', { hasText: words }).waitFor({ timeout: 20000 });
-        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await shot('silent'); }
+        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await page.waitForTimeout(400); await shot('silent');
+          // What is really on the glass, not what the page thinks: the pale last picture around the words has many colours, an empty frame has one.
+          const clip = await page.locator('.her-screen-frame').boundingBox();
+          const png = (await page.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } })).toString('base64');
+          const glass = await ctx.newPage();
+          const tones = await glass.evaluate(async (b64) => { const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode(); const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); const d = g.getImageData(0, Math.floor(img.height * 0.08), img.width, Math.floor(img.height * 0.15)).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4) seen.add(`${d[i] >> 2},${d[i + 1] >> 2},${d[i + 2] >> 2}`); return seen.size; }, png);
+          await glass.close();
+          check(tones > 8, `${at}: the last picture can be seen under the words`, tones); }
+        // A break keeps the last picture under the words; somebody who isn't let in sees nothing of it.
+        const kept = await page.evaluate(() => { const c = document.querySelector('.her-screen-picture canvas[data-still]'); if (!c) return 0; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4004) seen.add(`${d[i]},${d[i + 1]},${d[i + 2]}`); return seen.size; });
+        check(code === '4001' ? kept > 12 : kept === 0, `${at}: ${code}: ${code === '4001' ? 'the last picture stays' : 'no old picture'}`, kept);
         check(true, `${at}: ${words}`);
       }
       await say(on.base, 'live');
       await live(page).catch(() => {});
       check(await page.locator('[data-novie-computer="live"]').count() === 1, `${at}: comes back by itself`);
+      await page.locator('.her-screen-picture canvas[data-still]').waitFor({ state: 'detached', timeout: 5000 });
+      const back = await look(page);
+      check(back && back.colours > 12, `${at}: a moving picture again, nothing lies over it`, back && back.colours);
+      // The app is left and opened again, as a phone does it: the picture stays, and it goes on by itself.
+      const turn = (to) => page.evaluate((v) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }, to);
+      await turn('hidden');
+      await page.waitForTimeout(300);
+      check(await page.locator('[data-novie-computer="connecting"] canvas[data-still]').count() === 1, `${at}: left: the last picture, and it doesn't say live`);
+      await turn('visible');
+      await live(page);
+      check(await page.locator('.her-screen-picture canvas:not([data-still])').count() === 1, `${at}: back: live again`);
       check(wrong.length === 0, `${at}: no errors, nothing asked elsewhere`, wrong.slice(0, 4));
       await ctx.close();
     } } finally { on.child.kill(); } }));

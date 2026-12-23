@@ -44,13 +44,14 @@ export function nextcloudProblem(e: unknown): string {
   }
 }
 
-/** The line shown after a save: a plain success, or the server's "saved but could not be checked" cases in words. */
-export function savedNote(saved: StorageSaveResult, ok: string): string {
+/** The line shown after a save: a plain success, or the server's "saved but could not be checked" cases in words. A new folder, and Nextcloud,
+ *  have no Test button beside them, so there the line names the folder list, which shows the same (`folder`: only the folder was changed). */
+export function savedNote(saved: StorageSaveResult, ok: string, folder = false): string {
   if (saved.warningCode === 'storageThrottled') return t('account.conn.savedThrottled', { wait: waitWords(saved.retryAfter) });
   if (saved.warningCode === 'storageUnverified') {
     if (saved.reason === 'redirect') return t('account.conn.savedRedirect');
     if (saved.reason === 'timeout') return t('account.conn.savedTimeout');
-    return t('account.conn.savedUnverified');
+    return t(folder && saved.kind === 's3' ? 'account.conn.savedUntested' : saved.kind === 'nextcloud' || folder ? 'account.conn.savedUnlisted' : 'account.conn.savedUnverified');
   }
   return ok;
 }
@@ -59,15 +60,16 @@ export function savedNote(saved: StorageSaveResult, ok: string): string {
  *  ('browse', 'folder'): what went wrong and what to do. The save route sends codes. The folder list and the test send only a fixed text with
  *  the storage server's answer in it ("storage returned 404", "WebDAV returned 401", "S3 returned 403 …", pinned by the server's own tests),
  *  so the number is read from there; the text itself is never shown. */
-export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 'folder'): string {
+export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 'folder' | 'find'): string {
   const { code, message = '' } = (e ?? {}) as { code?: string; message?: string };
   const picking = action === 'browse' || action === 'folder';
   const rejected = () => t(picking ? 'account.conn.stSavedRejected' : 'account.conn.storageRejected');
   if (code === 'storageLoginRejected') return rejected();
   if (code === 'diary_tainted_external_refused') return t('account.conn.stDiaryLock');
   if (code === 'storageChanged' || (picking && code === 'storageSecretRequired')) return t('account.conn.stChanged');
+  if (code === 'storageSpaceNotOffered') return t('account.storage.findNone');
   if (code === 'storageSecretRequired') return t('account.conn.stNeedSecret');
-  const answered = /^(storage|WebDAV|S3) returned (\d{3})\b/.exec(message);
+  const answered = /^(storage|the storage server|WebDAV|S3) returned (\d{3})\b/.exec(message);
   if (answered) {
     const [s3, status] = [answered[1] === 'S3', Number(answered[2])];
     if (status === 401 || (s3 && status === 403)) return rejected();
@@ -79,8 +81,13 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
   if (/did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
   if (/could not be reached|^fetch failed$/.test(message)) return t('account.conn.stUnreachable');
   if (/not approved for member connections/.test(message)) return t('account.conn.stNotAllowed');
+  // Finding an address can be answered with the server's own sentences (a list too long, a connection changed elsewhere): never shown.
+  if (action === 'find') return t('account.storage.findFailed');
   return plainError(e, t(action === 'test' ? 'account.conn.storageTestFailed' : action === 'browse' ? 'account.conn.stBrowseFailed' : 'account.conn.storageSaveFailed'));
 }
+
+/** Did the storage say that this folder does not exist? Any other failure says nothing about the folder. */
+export const folderNotThere = (e: unknown) => /^(storage|the storage server|WebDAV) returned 404\b/.test((e as { message?: string } | null)?.message ?? '');
 
 const bare = (s?: string) => String(s ?? '').replace(/\/+$/, '');
 /** Would the server keep the saved password for this connection? The same rule as its save route: only while the kind, the address and the
