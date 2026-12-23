@@ -1,0 +1,45 @@
+{
+  "description": "An arrow label hides a direction override.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "title": "From order to door",
+      "summary": "Two checks run side by side.",
+      "nodes": [
+        {
+          "id": "order",
+          "label": "Order"
+        },
+        {
+          "id": "payment",
+          "label": "Payment"
+        },
+        {
+          "id": "stock",
+          "label": "Stock"
+        },
+        {
+          "id": "parcel",
+          "label": "Parcel"
+        },
+        {
+          "id": "refund",
+          "label": "Refund"
+        }
+      ],
+      "edges": [
+        {
+          "from": "order",
+          "to": "stock",
+          "label": "go\u202eog"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "hidden_character",
+    "path": "spec.root.edges[0].label"
+  }
+}

@@ -55,6 +55,35 @@ pub struct Found {
     pub tools: Vec<Tool>,
 }
 
+/// An operator `MCP_SERVERS` server with this id keeps it (sbstndalton/noevia#2535).
+fn operator_has(app: &App, id: &str) -> bool {
+    crate::mcp_discovery_backend::operator_servers(&app.config.mcp)
+        .iter()
+        .any(|s| s.id == id)
+}
+
+/// Whether `id` and `registry_name` are free beside the `(id, registry name)` rows there are.
+fn free<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    id: &str,
+    registry_name: &str,
+    operator_has_id: bool,
+) -> Result<(), Fail> {
+    if rows.clone().any(|(_, name)| name == registry_name) {
+        return Err(fail("That server is already added.", 409));
+    }
+    if rows.clone().any(|(existing, _)| existing == id) {
+        return Err(fail("A server with a similar name is already added.", 409));
+    }
+    if operator_has_id {
+        return Err(fail(
+            "A server with a similar name is already configured.",
+            409,
+        ));
+    }
+    Ok(())
+}
+
 /// core `idFor(name)`: `dir-` and the name lower-cased, runs of anything but `[a-z0-9]` made one `-`,
 /// cut at 34 characters.
 pub fn id_for(name: &str) -> String {
@@ -156,6 +185,17 @@ impl Mcp {
         Ok(self.dir_rows(app)?.into_iter().find(|r| r.id == id))
     }
 
+    /// Refuses a server that is already there, before anything is sent to its address. [`Self::add_row`]
+    /// asks again inside its write.
+    pub fn check_free(&self, app: &App, registry_name: &str) -> Result<(), Fail> {
+        let rows = self.dir_rows(app)?;
+        let there = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.registry_name.as_str()));
+        let id = id_for(registry_name);
+        free(there, &id, registry_name, operator_has(app, &id))
+    }
+
     /// The names of the headers the shared key holds (core `keyHeaders`), never their values.
     pub(crate) fn key_header_names(&self, row: &Row) -> Vec<String> {
         let Some(raw) = row.headers_enc.as_deref() else {
@@ -214,10 +254,7 @@ impl Mcp {
         let declared = declared_of(&new.declared);
         let headers = check_header_values(&declared, &new.values);
         let id = id_for(&new.registry_name);
-        // An operator `MCP_SERVERS` server with this id keeps it (sbstndalton/noevia#2535).
-        let operator_has_id = crate::mcp_discovery_backend::operator_servers(&app.config.mcp)
-            .iter()
-            .any(|s| s.id == id);
+        let operator_has_id = operator_has(app, &id);
         let title: String = js_json::js_slice(
             if new.title.is_empty() {
                 &new.registry_name
@@ -262,20 +299,9 @@ impl Mcp {
                         400,
                     )));
                 }
-                if rows.iter().any(|(_, name)| *name == new.registry_name) {
-                    return Ok(Err(fail("That server is already added.", 409)));
-                }
-                if rows.iter().any(|(existing, _)| *existing == id) {
-                    return Ok(Err(fail(
-                        "A server with a similar name is already added.",
-                        409,
-                    )));
-                }
-                if operator_has_id {
-                    return Ok(Err(fail(
-                        "A server with a similar name is already configured.",
-                        409,
-                    )));
+                let there = rows.iter().map(|(id, name)| (id.as_str(), name.as_str()));
+                if let Err(e) = free(there, &id, &new.registry_name, operator_has_id) {
+                    return Ok(Err(e));
                 }
                 let headers = match &headers {
                     Ok(h) => h,

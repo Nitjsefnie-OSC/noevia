@@ -323,7 +323,7 @@ const VIEWPORTS = [
       if (vp.opts.colorScheme === 'light') {
         await p.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
       }
-      const expandBtn = p.locator('nav.side .side-head button[aria-expanded="false"]').first();
+      const expandBtn = p.locator('.slim-menu [aria-expanded="false"]').first();
       if (await expandBtn.count()) {
         await expandBtn.click();
         await p.waitForTimeout(350);

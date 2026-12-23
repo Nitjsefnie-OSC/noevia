@@ -340,6 +340,7 @@ fn sse_tool_call(id: &str, name: &str, args: &str) -> String {
 }
 
 const GOOD: &str = r#"{"v":1,"nodes":[{"type":"choices","id":"c","mode":"single","options":[{"id":"a","label":"Tea"},{"id":"b","label":"Coffee"}]}]}"#;
+const FLOW: &str = r#"{"v":1,"nodes":[{"type":"diagram","nodes":[{"id":"a","label":"Shop"},{"id":"b","label":"Door"}],"edges":[{"from":"a","to":"b"}]}]}"#;
 const BAD: &str = r#"{"v":1,"nodes":[{"type":"approval","id":"c","text":"CANARY-7f3a"}]}"#;
 
 fn done() -> String {
@@ -470,16 +471,26 @@ fn a_refused_card_names_the_rule_only_and_the_second_ends_the_offer() {
 }
 
 #[test]
-fn one_card_per_reply_and_other_tools_still_run_beside_it() {
+fn a_later_card_replaces_the_one_before_and_other_tools_still_run_beside_it() {
     let mut both = sse_tool_call("c1", "render_ui", GOOD);
     both.push_str(
         &sse_tool_call("c2", "tavily_search", r#"{"query":"tea"}"#)
             .replace(r#""index":0"#, r#""index":1"#),
     );
-    both.push_str(&sse_tool_call("c3", "render_ui", GOOD).replace(r#""index":0"#, r#""index":2"#));
+    both.push_str(&sse_tool_call("c3", "render_ui", FLOW).replace(r#""index":0"#, r#""index":2"#));
     let host = turn(true, vec![vec![both, done()], answer("Done.")]);
     let events = host.events();
-    assert_eq!(of(&events, "ui").len(), 1);
+    let cards = of(&events, "ui");
+    assert_eq!(cards.len(), 2);
+    assert_ne!(cards[0].get("uiId"), cards[1].get("uiId"));
+    let mut record = chat_turn::record::TurnRecord::new(|| 0);
+    events.iter().for_each(|e| record.observe(e));
+    let kept = record.assistant_entry().unwrap();
+    assert_eq!(
+        js::stringify(kept.get("ui").get("spec")),
+        FLOW,
+        "the reply keeps the last card only"
+    );
     assert!(of(&events, "tool")
         .iter()
         .all(|e| e.get("name").as_str() == Some("tavily_search")));
@@ -487,7 +498,27 @@ fn one_card_per_reply_and_other_tools_still_run_beside_it() {
     let told = told(&host, 1);
     assert_eq!(told.len(), 3);
     assert!(told[1].contains("SQLite"), "{told:?}");
-    assert_eq!(told[2], "ERROR: one interactive card per reply.");
+    assert!(
+        told[0].contains("another render_ui call replaces this one"),
+        "{told:?}"
+    );
+    assert!(
+        told[2].starts_with("Shown to the person. It asks nothing"),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_reply_shows_three_cards_at_most() {
+    let calls = (0..4)
+        .map(|i| {
+            sse_tool_call(&format!("c{i}"), "render_ui", GOOD)
+                .replace(r#""index":0"#, &format!(r#""index":{i}"#))
+        })
+        .collect::<String>();
+    let host = turn(true, vec![vec![calls, done()], answer("Done.")]);
+    assert_eq!(of(&host.events(), "ui").len(), 3);
+    assert!(told(&host, 1)[3].starts_with("ERROR: no more cards in this reply."));
 }
 
 #[test]

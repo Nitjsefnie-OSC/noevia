@@ -642,7 +642,7 @@ export function NativeWorkflowsSurface() {
 /** `#/workflows` with the switch on. */
 export function NativeWorkflowsPage() {
   return (
-    <SurfaceLayout title={t('agents.workflows.title')}>
+    <SurfaceLayout title={t('agents.workflows.title')} ownHeading>
       <NativeWorkflowsSurface />
     </SurfaceLayout>
   );

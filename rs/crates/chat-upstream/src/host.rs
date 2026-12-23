@@ -91,8 +91,7 @@ impl std::fmt::Debug for RowsNow {
 }
 
 /// One request as it goes out: chat-turn's [`EngineRequest`] with the row's key in its headers. Debug
-/// prints header names only and the address through [`crate::target::printable_url`] (the request type's
-/// own derived Debug would print the bearer). The header values are wiped when it drops
+/// prints header names only and the address through [`crate::target::printable_url`]. The header values are wiped when it drops
 /// (sbstndalton/noevia-rs#843 R-c).
 #[derive(Clone, PartialEq)]
 pub struct Outgoing(EngineRequest);

@@ -76,7 +76,7 @@ test('rail shows Workflows when nativeWorkflows is enabled and stays clean when 
   await withDom(server, { hash: '#/agents', handler: railHandler({ agents: true, nativeWorkflows: true }) }, async (d) => {
     await mountRail(d);
     await d.waitFor(() => rowText(d).includes('Workflows'), { what: 'Workflows row in rail' });
-    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Workflows', 'Make']);
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Workflows']);
     await d.click(d.byText('nav[data-rail-mode] button', 'Workflows'));
     assert.equal(d.w.location.hash, '#/agents/workflows');
   });
@@ -85,7 +85,7 @@ test('rail shows Workflows when nativeWorkflows is enabled and stays clean when 
     await mountRail(d);
     await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agents rail' });
     await d.settle(120);
-    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make']);
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks']);
   });
 });
 

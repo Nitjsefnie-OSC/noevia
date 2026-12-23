@@ -1,0 +1,22 @@
+{
+  "description": "The title of a checklist may not speak about permission.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "checklist",
+      "id": "pack",
+      "title": "Permission needed",
+      "items": [
+        {
+          "id": "1",
+          "label": "a"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "role_word",
+    "path": "spec.root.title"
+  }
+}

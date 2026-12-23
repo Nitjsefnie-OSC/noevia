@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Browser check: the workspace switcher (Noevia | Hermes | n8n) at the top of the shell, desktop and phone, light and dark, against the stub's synthetic
-// same-origin apps (/app/hermes/, /app/n8n/). A tab shows only while its subpath answers; with none up the shell has no strip; an app opens inside the shell
+// Browser check: the apps inside the shell (Hermes, n8n), desktop and phone, light and dark, against the stub's synthetic
+// same-origin apps (/app/hermes/, /app/n8n/). On a phone they are rows in More while their subpath answers; a computer has no strip. An app opens inside the shell
 // at #/workspace/<app>; Alt+1/2/3 switches; an app that stops answering sends the person back to chat. No page, tab or link ever carries a raw port.
 // Also walks every surface with no apps and the "unfinished features" switch off, and asserts none shows sample data or a Preview note.
 'use strict';
@@ -68,7 +68,6 @@ async function open(browser, size, scheme, hash = '#/chat') {
 
 const overflow = (p) => p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 const hashOf = (p) => p.evaluate(() => window.location.hash);
-const tabs = (p) => p.locator('[data-workspace]').evaluateAll((els) => els.map((e) => e.getAttribute('data-workspace')));
 const noPorts = (seen) => !seen.urls.some((u) => /:(18000|11434|18001|5678)\b/.test(u));
 const frameText = (p) => p.frameLocator('[data-workspace-frame]').locator('h1').innerText({ timeout: 15000 }).catch(() => '');
 
@@ -96,7 +95,7 @@ const frameText = (p) => p.frameLocator('[data-workspace-frame]').locator('h1').
     }
     await stopStub(server);
 
-    // 2. Both apps served: three tabs, switching, shortcuts, the frame, phone and dark.
+    // 2. Both apps served: shortcuts, the frame, phone and dark.
     server = await startStub({ QA_WORKSPACES: 'hermes,n8n' });
     for (const size of ['desktop', 'phone']) {
       for (const scheme of ['light', 'dark']) {
@@ -120,66 +119,50 @@ const frameText = (p) => p.frameLocator('[data-workspace-frame]').locator('h1').
           await ctx.close();
           continue;
         }
-        await p.locator('[data-workspace-bar]').waitFor({ state: 'visible', timeout: 20000 });
-        check(JSON.stringify(await tabs(p)) === JSON.stringify(['noevia', 'hermes', 'n8n']), `${at}: tabs read Noevia, Hermes, n8n (${(await tabs(p)).join(', ')})`);
-        check((await p.locator('[data-workspace="noevia"]').getAttribute('aria-current')) === 'page', `${at}: Noevia is the active tab`);
-        check(await p.locator('[data-workspace-new-tab]').count() === 0, `${at}: Noevia has no "open in a new tab"`);
+        await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 20000 });
+        check(await p.locator('[data-workspace-bar], [data-workspace]').count() === 0, `${at}: no row of apps at the top`);
+        check(await p.locator('[data-workspace-new-tab]').count() === 0, `${at}: a Noevia page has no "open in a new tab"`);
         await shot(p, `switcher-${size}-${scheme}-noevia`);
 
-        await (size === 'phone' ? p.locator('[data-workspace="hermes"]').tap() : p.locator('[data-workspace="hermes"]').click());
+        await p.waitForTimeout(700); // the apps are asked once whether they are up
+        await p.keyboard.press('Alt+2');
         await p.locator('[data-workspace-frame="hermes"]').waitFor({ state: 'visible', timeout: 15000 });
-        check(await hashOf(p) === '#/workspace/hermes', `${at}: Hermes opens at #/workspace/hermes (${await hashOf(p)})`);
-        check((await p.locator('[data-workspace="hermes"]').getAttribute('aria-current')) === 'page', `${at}: Hermes is the active tab`);
+        check(await hashOf(p) === '#/workspace/hermes', `${at}: Alt+2 opens Hermes at #/workspace/hermes (${await hashOf(p)})`);
+        check((await p.locator('[data-workspace-head="hermes"]').innerText()).startsWith('Hermes'), `${at}: its name is over the page`);
         check(/Synthetic hermes workspace/.test(await frameText(p)), `${at}: the Hermes page is shown inside the shell`);
         const box = await p.locator('[data-workspace-frame]').boundingBox();
-        check(!!box && box.height > 300 && box.width > 300, `${at}: the app fills the page (${box && Math.round(box.width)}x${box && Math.round(box.height)})`);
+        check(!!box && box.height > 300 && box.width > 1200, `${at}: the app has the page's full width (${box && Math.round(box.width)}x${box && Math.round(box.height)})`);
         const link = await p.locator('[data-workspace-new-tab]').getAttribute('href');
         check(link === '/app/hermes/', `${at}: "open in a new tab" points at /app/hermes/ (${link})`);
-        check(await p.getByRole('navigation', { name: 'Workspaces' }).count() === 1, `${at}: the strip is a labelled navigation`);
         check(await overflow(p) <= 0, `${at}: no sideways scroll (${await overflow(p)})`);
         await shot(p, `switcher-${size}-${scheme}-hermes`);
 
-        if (size === 'desktop') {
-          await p.keyboard.press('Alt+3');
-          await p.locator('[data-workspace-frame="n8n"]').waitFor({ state: 'visible', timeout: 15000 });
-          check(await hashOf(p) === '#/workspace/n8n' && /Synthetic n8n workspace/.test(await frameText(p)), `${at}: Alt+3 opens n8n`);
-          await p.keyboard.press('Alt+1');
-          await p.waitForTimeout(500);
-          check(await hashOf(p) === '#/diary' && await p.locator('[data-workspace-frame]').count() === 0, `${at}: Alt+1 goes back to the page that was open (${await hashOf(p)})`);
-          await p.keyboard.press('Alt+2');
-          await p.locator('[data-workspace-frame="hermes"]').waitFor({ state: 'visible', timeout: 15000 });
-          check(await hashOf(p) === '#/workspace/hermes', `${at}: Alt+2 opens Hermes`);
-          check(await p.locator('[data-workspace="hermes"]').getAttribute('aria-current') === 'page' && await p.locator('nav [aria-current="page"]').count() === 1, `${at}: with an app open nothing in Noevia's own navigation is marked current`);
-          // Focus inside the app: the shortcut still works from there.
-          await p.frameLocator('[data-workspace-frame]').locator('h1').click();
-          await p.keyboard.press('Alt+1');
-          await p.waitForTimeout(500);
-          check(await hashOf(p) === '#/diary', `${at}: Alt+1 works with focus inside the app (${await hashOf(p)})`);
-          await p.keyboard.press('Alt+2');
-          await p.locator('[data-workspace-frame="hermes"]').waitFor({ state: 'visible', timeout: 15000 });
-          await p.locator('[data-workspace="noevia"]').click();
-          await p.waitForTimeout(500);
-          check(await hashOf(p) === '#/diary', `${at}: the Noevia tab returns to the page that was open (${await hashOf(p)})`);
-          // A tab gets keyboard focus and a visible ring.
-          await p.locator('[data-workspace="noevia"]').focus();
-          await p.keyboard.press('Tab');
-          const ring = await p.evaluate(() => { const el = document.activeElement; return el && el.getAttribute('data-workspace') === 'hermes' ? getComputedStyle(el).boxShadow : 'not on the Hermes tab'; });
-          check(ring && ring !== 'none' && ring !== 'not on the Hermes tab', `${at}: a tab reached by keyboard shows a focus ring (${String(ring).slice(0, 40)})`);
-        } else {
-          check(await p.locator('nav[aria-label="Main"], nav').count() >= 2, `${at}: the bottom tab bar is still there`);
-          await p.locator('nav:not([aria-label="Workspaces"]) button').first().tap();
-          await p.waitForTimeout(500);
-          check(await p.locator('[data-workspace-frame]').count() === 0 && !(await hashOf(p)).startsWith('#/workspace'), `${at}: a bottom tab leaves the app (${await hashOf(p)})`);
-          const tapH = await p.locator('[data-workspace="n8n"]').evaluate((e) => e.getBoundingClientRect().height);
-          check(tapH >= 40, `${at}: tabs are touch-sized (${Math.round(tapH)} px)`);
-        }
+        await p.keyboard.press('Alt+3');
+        await p.locator('[data-workspace-frame="n8n"]').waitFor({ state: 'visible', timeout: 15000 });
+        check(await hashOf(p) === '#/workspace/n8n' && /Synthetic n8n workspace/.test(await frameText(p)), `${at}: Alt+3 opens n8n`);
+        await p.keyboard.press('Alt+1');
+        await p.waitForTimeout(500);
+        check(await hashOf(p) === '#/diary' && await p.locator('[data-workspace-frame]').count() === 0, `${at}: Alt+1 goes back to the page that was open (${await hashOf(p)})`);
+        // Focus inside the app: the shortcut still works from there.
+        await p.keyboard.press('Alt+2');
+        await p.locator('[data-workspace-frame="hermes"]').waitFor({ state: 'visible', timeout: 15000 });
+        await p.frameLocator('[data-workspace-frame]').locator('h1').click();
+        await p.keyboard.press('Alt+1');
+        await p.waitForTimeout(500);
+        check(await hashOf(p) === '#/diary', `${at}: Alt+1 works with focus inside the app (${await hashOf(p)})`);
+        // The slim menu leaves an app too.
+        await p.keyboard.press('Alt+2');
+        await p.locator('[data-workspace-frame="hermes"]').waitFor({ state: 'visible', timeout: 15000 });
+        await p.locator('.slim-menu [data-mode="classic"]').click();
+        await p.waitForTimeout(500);
+        check((await hashOf(p)).startsWith('#/chat') && await p.locator('[data-workspace-frame]').count() === 0, `${at}: Chat in the slim menu leaves the app (${await hashOf(p)})`);
         check(seen.errors.length === 0, `${at}: no page errors (${seen.errors.join(' | ') || 'none'})`);
         check(noPorts(seen), `${at}: no request or link to a raw port`);
         await ctx.close();
       }
     }
 
-    // 3. An app that stops answering while it is open: back to chat with the reason, and its tab goes.
+    // 3. An app that stops answering while it is open: back to chat with the reason.
     {
       const { ctx, p, seen } = await open(browser, 'desktop', 'light', '#/workspace/hermes');
       await p.locator('[data-workspace-frame="hermes"]').waitFor({ state: 'visible', timeout: 20000 });
@@ -189,7 +172,9 @@ const frameText = (p) => p.frameLocator('[data-workspace-frame]').locator('h1').
       await p.waitForFunction(() => window.location.hash === '#/chat', null, { timeout: 15000 }).catch(() => {});
       check(await hashOf(p) === '#/chat', `app stops answering: back on chat (${await hashOf(p)})`);
       check(/Hermes is not available right now/.test(await p.locator('[role="status"]').first().innerText().catch(() => '')), 'app stops answering: it says why');
-      check(JSON.stringify(await tabs(p)) === JSON.stringify(['noevia', 'n8n']), `app stops answering: only Noevia and n8n are left (${(await tabs(p)).join(', ')})`);
+      await p.keyboard.press('Alt+2');
+      await p.waitForTimeout(500);
+      check(await hashOf(p) === '#/chat', `app stops answering: its shortcut does nothing (${await hashOf(p)})`);
       await shot(p, 'switcher-desktop-light-hermes-gone');
       check(seen.errors.length === 0, `app stops answering: no page errors (${seen.errors.join(' | ') || 'none'})`);
       await ctx.close();
@@ -200,8 +185,7 @@ const frameText = (p) => p.frameLocator('[data-workspace-frame]').locator('h1').
     server = await startStub({ QA_WORKSPACES: 'n8n' });
     {
       const { ctx, p } = await open(browser, 'desktop', 'dark');
-      await p.locator('[data-workspace-bar]').waitFor({ state: 'visible', timeout: 20000 });
-      check(JSON.stringify(await tabs(p)) === JSON.stringify(['noevia', 'n8n']), `only n8n served: Hermes has no tab (${(await tabs(p)).join(', ')})`);
+      await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 20000 });
       await p.goto(`${BASE}/#/workspace/hermes`);
       await p.waitForFunction(() => window.location.hash === '#/chat', null, { timeout: 15000 }).catch(() => {});
       check(await hashOf(p) === '#/chat', `a deep link to an app that is not served lands on chat (${await hashOf(p)})`);

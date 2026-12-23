@@ -284,7 +284,7 @@ async fn exchange(
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json");
     if let Some(key) = key {
-        request = request.header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"));
+        request = crate::bearer::with_bearer(request, key);
     }
     let mut response = request
         .body(body.to_owned())

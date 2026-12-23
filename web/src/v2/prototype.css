@@ -114,11 +114,11 @@
   @keyframes mark-wake { from { opacity: 0; transform: scale(0.88) } to { opacity: 1; transform: scale(1) } }
 }
 .thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }
-.msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
+.msg-u { justify-self: end; max-width: 100%; /* its row is at most 4/5 wide already: a second 80% squeezed every short message onto two lines */ padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
-/* Phone new chat: the box is docked (Chat.tsx), so nothing moves when it takes focus. The greeting keeps to the middle of what is left and the
+/* New chat: the box is docked (Chat.tsx), so nothing moves when it takes focus. The greeting keeps to the middle of what is left and the
    starters sit just above the box; when the keyboard leaves too little room they scroll. */
 [data-home-docked] .chat-home { justify-content: stretch; padding-block: var(--sp-4) 0 }
 [data-home-docked] .chat-home-body { flex: 1 }
@@ -142,6 +142,39 @@
   [data-home-docked] .home-box { margin-block-start: auto }
 }
 @media (max-width: 767px) { .dock { padding-bottom: var(--sp-2) } }
+
+/* The conversation on a computer or tablet (the frame's rules are in tokens.css): 16/24 text, the writing box 24px above the bottom edge on the same column. */
+[data-shell="desktop"] .dock { padding-bottom: var(--sp-6) }
+[data-shell="desktop"] [data-home-docked] .home-box { padding-bottom: var(--sp-6) }
+[data-shell="desktop"] .thread { gap: var(--sp-5) }
+[data-shell="desktop"] .thread > [data-role="user"], [data-shell="desktop"] .thread [data-role="user"] { max-width: 76% }
+[data-shell="desktop"] .msg-u { max-width: 100%; border-radius: var(--radius-lg); background: var(--elevated); font-size: 16px }
+/* Where the raised tone is close to the page, the bubble keeps an edge, as the writing box does. */
+[data-theme="dark"]:not([data-oled]) [data-shell="desktop"] .msg-u { box-shadow: inset 0 0 0 1px var(--border) }
+[data-shell="desktop"] .msg-a { font-size: 16px; line-height: 1.5 }
+.msg-by { display: flex; align-items: center; gap: var(--sp-2); font-size: 14px; font-weight: 600; user-select: none }
+.msg-by .logo { width: 20px; height: 20px }
+/* The newest reply shows its buttons at rest; its numbers, and older replies, wait for the pointer. */
+[data-shell="desktop"] .msg-a:not(:has(~ .msg-a)) > [data-reply-actions] { opacity: 1 }
+[data-shell="desktop"] .msg-a:not(:has(~ .msg-a), :hover, :focus-within) > [data-reply-actions] [data-testid="turn-engine-metrics"] { opacity: 0 }
+[data-shell="desktop"] [data-reply-actions] { margin-inline-start: calc(var(--sp-2) * -1) }
+[data-shell="desktop"] .composer { padding: var(--sp-4) var(--sp-3) var(--sp-2) }
+[data-shell="desktop"] .composer textarea { padding-inline: var(--sp-2); font-size: 16px; line-height: 24px }
+[data-shell="desktop"] .composer .comp-row { --control-sm: 36px }
+[data-shell="desktop"] .composer .comp-row > div { gap: var(--sp-1) }
+[data-shell="desktop"] .composer .comp-row .chip-btn { font-size: 14px }
+[data-shell="desktop"] .composer [data-control="model"] .chip-btn { color: var(--text); font-weight: 500 }
+/* A Send that cannot send yet is a quiet grey disc, as on a phone. */
+[data-shell="desktop"] .composer .send[disabled] { opacity: 1; background: var(--field); color: var(--text-subtle) }
+[data-shell="desktop"] .dock [data-context-meter] { padding-inline: 0 }
+[data-shell="desktop"] .dock [data-context-meter] > div:first-child { justify-content: space-between }
+[data-shell="desktop"] .dock [data-context-meter] > div:first-child > button { min-height: 36px; margin-inline: -6px }
+[data-shell="desktop"] .dock [data-context-meter="ok"] [role="meter"] > span { background: var(--text-muted) }
+@media (pointer: coarse) {
+  [data-shell="desktop"] .composer .comp-row { --control-sm: 44px }
+  [data-shell="desktop"] .dock [data-context-meter] > div:first-child > button { min-height: 44px }
+}
+@media (max-height: 30rem) { [data-shell="desktop"] :is(.dock, [data-home-docked] .home-box) { padding-bottom: var(--sp-2) } }
 
 /* Agents: diffs, feed cards (prototype .diff / .kbd). Approvals are components/ApprovalCard.tsx. */
 .diff { margin: 0 var(--card-pad); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: color-mix(in oklab, var(--bg) 55%, transparent); font: var(--fs-meta)/1.65 var(--mono-font); color: var(--text-muted); overflow: auto; max-height: 190px; white-space: pre }

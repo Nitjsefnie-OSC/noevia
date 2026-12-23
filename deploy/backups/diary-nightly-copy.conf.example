@@ -1,0 +1,10 @@
+# Copy to diary-nightly-copy.conf next to the script. Values are taken as they are: no quotes.
+NOTES_GLOB=/path/to/storage/users/*/Documents/Diary
+APP_DIR=/path/to/state/diary/users/ACCOUNT-ID
+DEST_MOUNT=/mnt/BACKUP-DRIVE
+DEST=/mnt/BACKUP-DRIVE/backups/diary-nightly
+NOTIFY=/usr/local/emhttp/webGui/scripts/notify
+# Novie's home, fetched from the machine she lives on. Leave the lines out when there is no such machine.
+#NOVIE_HOST=novie@ENGINE-HOST
+#NOVIE_KEY=/root/.ssh/novie-memory-copy
+#NOVIE_MAX_MB=4096

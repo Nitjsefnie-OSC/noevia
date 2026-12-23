@@ -90,6 +90,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.links.graph": "Grafiek",
   "chat.links.graphAria": "Directe grafiek van chats die aan deze chat zijn gekoppeld",
   "chat.engine.label": "Modellen",
+  "chat.engine.name": "Engine",
   "chat.notify.approvalTitle": "Goedkeuring nodig",
   "chat.greeting.lateNight": "Tijd voor een nachtelijke sessie.",
   "chat.greeting.lateNightAlt": "Stille uren, {name}. Mooi om na te denken.",

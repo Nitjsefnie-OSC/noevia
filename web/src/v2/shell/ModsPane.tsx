@@ -4,6 +4,7 @@ import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { modTokenKeys, parseThemeModJson, type InstalledMod, type useMods } from './mods';
 import { buildModFromPreset, ModsChooser, ModsPreviewPanel, type CuratedModPreset } from './ModsPreview';
+import { DescribeChange } from './DescribeChange';
 import '../i18n/settings';
 import { useT } from '../i18n';
 
@@ -80,6 +81,21 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
         </div>
       </div>
 
+      <DescribeChange
+        taken={mods.map((m) => m.name)}
+        onKeep={(mod) => { installMod(mod); setLastApplied({ id: mod.id, name: mod.name }); }}
+      />
+
+      {lastApplied && mods.some((m) => m.id === lastApplied.id) && (
+        <div role="status" data-mods-undo="" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs text-fg-muted">
+          <span>{t('settings.mods.appliedNote', { name: lastApplied.name })}</span>
+          <Button variant="ghost" size="sm" className="min-h-touch" data-mods-undo-btn="" onClick={handleUndo}>
+            <RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden />
+            {t('settings.mods.undo')}
+          </Button>
+        </div>
+      )}
+
       <ModsChooser
         selectedId={selectedPreset?.id ?? null}
         onSelect={(preset) => setSelectedPreset((cur) => (cur?.id === preset.id ? null : preset))}
@@ -91,16 +107,6 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
           onApply={applyPreset}
           onDecline={() => setSelectedPreset(null)}
         />
-      )}
-
-      {lastApplied && mods.some((m) => m.id === lastApplied.id) && (
-        <div role="status" data-mods-undo="" className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-xs text-fg-muted">
-          <span>{t('settings.mods.appliedNote', { name: lastApplied.name })}</span>
-          <Button variant="ghost" size="sm" className="min-h-touch" data-mods-undo-btn="" onClick={handleUndo}>
-            <RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden />
-            {t('settings.mods.undo')}
-          </Button>
-        </div>
       )}
 
       <section className="flex flex-col gap-2">

@@ -30,7 +30,7 @@ function createWorld() {
   const chatRequests = [];
   const streams = [];
   const conflicts = [];
-  const opts = { stopStatus: 200, stopDelayMs: 0, holdPost: null, holdAnswer: false, running: true };
+  const opts = { stopStatus: 200, stopDelayMs: 0, stopSave: null, holdPost: null, holdAnswer: false, running: true };
   const runningPosts = [];
 
   const handler = async (rel, method, body) => {
@@ -75,7 +75,7 @@ function createWorld() {
         if (opts.stopStatus !== 200) return new Promise((resolve) => setTimeout(() => resolve(json({ error: 'Stop failed' }, opts.stopStatus)), opts.stopDelayMs || 0));
         const running = streams.find((s) => s.chatId === body?.chatId && s.running);
         if (running) running.stopServerSide();
-        return Promise.resolve(json({ stopped: !!running }));
+        return Promise.resolve(json({ stopped: !!running, ...(opts.stopSave ? { save: opts.stopSave } : {}) }));
       }
       if (rel === '/api/chat/running') {
         runningPosts.push(body);
@@ -489,6 +489,44 @@ test('#338 r3: after a reload, an answered Stop ends the kept turn (the short wa
     });
   }
 });
+
+for (const stopSave of ['pending', 'failed']) {
+  for (const reloaded of [false, true]) {
+    test(`noevia#4497: Stop answered "${stopSave}"${reloaded ? ' after a reload' : ''} and the reply never saved: the copy shown here is saved instead`, async () => {
+      const world = createWorld();
+      world.opts.stopSave = stopSave;
+      await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+        const h = await setup(d, world);
+        const s = await startTurn(d, h, world, 'Never saved', { type: 'detach', kept: true });
+        s.stopServerSide = () => { s.running = false; };
+        if (reloaded) {
+          await d.act(async () => { d.w.dispatchEvent(new d.w.Event('pagehide')); });
+          await h.mounted(false);
+          const marker = d.w.sessionStorage.getItem(`noevia:kept-turn:${CHAT}`);
+          s.clientGone = true;
+          (await d.ssr('/src/v2/data/chat-streams.ts')).resetChatStreams();
+          (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
+          (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+          d.w.sessionStorage.setItem(`noevia:kept-turn:${CHAT}`, marker);
+          await h.mounted(true);
+          await d.waitFor(() => h.reply() === 'Part 1.', { what: 'the reply so far after the reload' });
+        }
+        await d.act(async () => { h.chat.stop(); });
+        await d.waitFor(() => world.stopPosts.length === 1, { what: 'the Stop went out' });
+        await d.settle(100);
+        assert.equal(world.assistantPosts().length, 0, 'the server gets its time first');
+        const restore = clockAhead(31_000);
+        try {
+          await d.waitFor(() => world.assistantPosts().length === 1, { what: 'the copy here is saved', timeout: 8000 });
+        } finally { restore(); }
+        assert.deepEqual(world.store.history.slice(-2).map((m) => [m.role, m.content]), [['user', 'Never saved'], ['assistant', 'Part 1.']]);
+        assert.equal(world.store.history.at(-1).stopped, true);
+        assert.equal(h.reply(), 'Part 1.');
+        assert.equal(h.chat.streaming, false, 'the composer is free');
+      });
+    });
+  }
+}
 
 /** #340: Send, the server keeps the turn, and the page reloads while the user message's save is still in flight: the saved
  *  history still ends at the previous reply. A reload is a fresh stream store with the session's kept marker left as it was. */

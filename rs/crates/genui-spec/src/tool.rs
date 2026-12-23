@@ -57,7 +57,7 @@ fn part(kind: &str, required: &[&str], properties: Vec<(&str, JValue)>) -> JValu
     )
 }
 
-const DESCRIPTION: &str = "Show the person ONE small card in this reply: choices to pick from, a yes/no question, a short form, a table, a chart, progress, or key-value facts. Plain text is the default: use a card only when picking, comparing or reading data is clearly easier. Mark the one option you would pick as recommended (mode single). other: true adds a row for their own words. Several choices parts share one Send. The card shows data only: it cannot run anything or give permission. Never ask for passwords, keys or codes. The person's answer arrives as their next message.";
+const DESCRIPTION: &str = "Show the person ONE small card in this reply: choices to pick from, a yes/no question, a short form, a table, a chart, a diagram, a checklist, progress, or key-value facts. Plain text is the default: use a card only when picking, comparing or reading data is clearly easier. Asked for a chart, a table or a diagram, send exactly that and add no question. Mark the one option you would pick as recommended (mode single). other: true adds a row for their own words. Several choices parts share one Send. A diagram shows how things connect: boxes (nodes) with short labels and arrows (edges) between their ids. The card shows data only: it cannot run anything or give permission. Never ask for passwords, keys or codes. The person's answer arrives as their next message.";
 
 pub fn tool_definition() -> JValue {
     let id = || text(64);
@@ -117,6 +117,22 @@ pub fn tool_definition() -> JValue {
             ("label", text(L::STRING)),
             ("state", choice(&["pending", "active", "done", "failed"])),
         ],
+    );
+    let item = object(
+        &["id", "label"],
+        vec![
+            ("id", id()),
+            ("label", text(L::STRING)),
+            ("checked", plain("boolean")),
+        ],
+    );
+    let node = object(
+        &["id", "label"],
+        vec![("id", id()), ("label", text(L::LABEL))],
+    );
+    let edge = object(
+        &["from", "to"],
+        vec![("from", id()), ("to", id()), ("label", text(L::EDGE_LABEL))],
     );
     let parts = vec![
         part(
@@ -189,6 +205,25 @@ pub fn tool_definition() -> JValue {
             "keyvalue",
             &["rows"],
             vec![("title", text(L::STRING)), ("rows", pairs(L::KV_ROWS))],
+        ),
+        part(
+            "checklist",
+            &["id", "items"],
+            vec![
+                ("id", id()),
+                ("title", text(L::STRING)),
+                ("items", list(item, 1, L::ITEMS)),
+            ],
+        ),
+        part(
+            "diagram",
+            &["nodes", "edges"],
+            vec![
+                ("title", text(L::STRING)),
+                ("nodes", list(node, 1, L::DIAGRAM_NODES)),
+                ("edges", list(edge, 0, L::DIAGRAM_EDGES)),
+                ("summary", text(L::STRING)),
+            ],
         ),
     ];
     JValue::obj([

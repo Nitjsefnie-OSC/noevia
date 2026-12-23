@@ -1670,7 +1670,8 @@ async fn provider_test_probes_with_node_rules() {
         )
         .await;
         if want == "__ok_not_json__" {
-            assert_eq!(got, (200, j(r#"{"ok":true,"models":[]}"#)));
+            // `account` (#3503) is null for a provider that is not an account sign-in.
+            assert_eq!(got, (200, j(r#"{"ok":true,"models":[],"account":null}"#)));
         } else {
             assert_eq!(got, (502, serde_json::json!({ "error": want })));
         }

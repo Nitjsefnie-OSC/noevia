@@ -970,7 +970,7 @@ async fn send_model_request(
 
     let Some(requested_effort) = requested_effort else {
         let out_bytes = if body_mutated {
-            match serde_json::to_vec(&body_val) {
+            match crate::body_json::encode(&raw_bytes, &body_val) {
                 Ok(v) => Bytes::from(v),
                 Err(_) if gate.cfg.lane_slot_affinity => {
                     if let Some(mut g) = guard {
@@ -1070,7 +1070,7 @@ async fn send_model_request(
         &mut body_val,
     );
 
-    let send_bytes = match serde_json::to_vec(&body_val) {
+    let send_bytes = match crate::body_json::encode(&raw_bytes, &body_val) {
         Ok(v) => Bytes::from(v),
         Err(_) if gate.cfg.lane_slot_affinity => {
             if let Some(mut g) = guard {
@@ -1156,7 +1156,7 @@ async fn send_model_request(
                 retry_thinking_disabled,
                 &mut body_val,
             );
-            let retry_bytes = match serde_json::to_vec(&body_val) {
+            let retry_bytes = match crate::body_json::encode(&raw_bytes, &body_val) {
                 Ok(v) => Bytes::from(v),
                 Err(_) if gate.cfg.lane_slot_affinity => {
                     if let Some(mut g) = guard {
@@ -1880,7 +1880,7 @@ fn rewrite_body_model(outgoing: Outgoing, target_model: &str) -> Result<Outgoing
         "model".to_owned(),
         serde_json::Value::String(target_model.to_owned()),
     );
-    let encoded = serde_json::to_vec(&val).map_err(|_| ())?;
+    let encoded = crate::body_json::encode(&raw, &val).map_err(|_| ())?;
     Ok(Outgoing::Buffered(Bytes::from(encoded)))
 }
 
@@ -2792,4 +2792,33 @@ mod trailer_tests {
     }
 
     type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod body_order_tests {
+    use super::*;
+
+    #[test]
+    fn another_model_name_leaves_the_rest_as_it_came() {
+        let body = Bytes::from_static(br#"{"tools":[{"b":1,"a":2}],"model":"asked","n":1.0}"#);
+        let Ok(Outgoing::Buffered(sent)) = rewrite_body_model(Outgoing::Buffered(body), "real")
+        else {
+            unreachable!("a body with a model");
+        };
+        assert_eq!(
+            sent,
+            br#"{"tools":[{"b":1,"a":2}],"model":"real","n":1.0}"#.as_slice()
+        );
+    }
+
+    #[test]
+    fn a_removed_slot_key_leaves_the_rest_as_it_came() {
+        let body = Bytes::from_static(br#"{"tools":[{"b":1,"a":2}],"id_slot":0,"prompt":"x"}"#);
+        let sent = crate::prefill_policy::sanitize_buffered_json_slot_keys(body);
+        assert_eq!(
+            sent.unwrap_or_default(),
+            br#"{"tools":[{"b":1,"a":2}],"prompt":"x"}"#.as_slice()
+        );
+    }
 }

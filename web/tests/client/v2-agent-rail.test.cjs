@@ -35,11 +35,11 @@ async function mountRail(d, props) {
 
 const rowText = (d) => [...d.qa('nav[data-rail-mode] .side-top button, nav[data-rail-mode] [data-rail-list] > div > .nav-i, nav[data-rail-mode] [data-rail-list] > .nav-i')].map((b) => b.textContent.trim()).filter((t) => t && !/^Search chats/.test(t));
 
-test('agents list: exact 3 top items (Everything, Tasks, Make); Hermes and Models are not rows', async () => {
+test('agents list: Everything and Tasks at the top (Make is in the slim menu); Hermes and Models are not rows', async () => {
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { agentNav: { health: { noevia: true, hermes: true, n8n: true } } });
     await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agents list' });
-    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'exact 3 top items: Everything, Tasks, Make');
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks']);
     const tasks = d.byText('nav[data-rail-mode] button', 'Tasks');
     assert.equal(d.byText('nav[data-rail-mode] button', 'Everything').getAttribute('aria-current'), 'page', 'Everything is current on the Agents home');
     assert.notEqual(tasks.getAttribute('aria-current'), 'page', 'Tasks is not the home page, so it is not current there');
@@ -48,16 +48,13 @@ test('agents list: exact 3 top items (Everything, Tasks, Make); Hermes and Model
     assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks opens the task list, a different page from Everything');
     assert.equal(d.byText('nav[data-rail-mode] button', 'Tasks').getAttribute('aria-current'), 'page', 'Tasks is current on the task list');
 
-    await d.click(d.byText('nav button', 'Make'));
-    assert.equal(d.w.location.hash, '#/make', 'Make opens #/make');
-
     await d.click(d.byText('nav button', 'Everything'));
     assert.equal(d.w.location.hash, '#/agents');
   });
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { agentNav: { health: { noevia: true, hermes: false, n8n: false } } });
     await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agents list' });
-    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'same 3 top items regardless of n8n');
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks'], 'the same regardless of n8n');
   });
 });
 

@@ -28,6 +28,7 @@ import { cn } from '../lib/utils';
 import { CliProviderCards, ProviderMark, useCliProviders, useCliWords } from '../surfaces/CliProviders';
 import { LocalEngineCard } from './AccountsAiPane';
 import { AgentProvidersCard } from './AgentProvidersCard';
+import { PlanUsageCard, usePlanUsage } from './PlanUsage';
 import { go } from './routes';
 import { AddProviderWizard } from './AddProviderWizard';
 import { ApiProviderDetail, resolveProviderReachability, type LiveReachability } from './ProvidersSection';
@@ -112,6 +113,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
   const [checking, setChecking] = useState(false);
   const [machinesFailed, setMachinesFailed] = useState(false);
   const [tick, setTick] = useState(0);
+  const usage = usePlanUsage(tick);
   const detailRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const cliRef = useRef<CliProvider[]>([]);
@@ -340,6 +342,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
             </SettingRow>
           </SettingCard>
         )}
+        <PlanUsageCard usage={usage} cli={selCli.cli} />
         <SettingCard title={t('settings.pm.setup')}>
           <SettingRow label={t('settings.prov.runtime')} hint={t('settings.prov.runtimeHint')}>
             <span className="text-sm text-fg-muted">{selCli.installed ? [t('settings.prov.installed'), selCli.version].filter(Boolean).join(' · ') : t('settings.prov.notInstalled')}</span>

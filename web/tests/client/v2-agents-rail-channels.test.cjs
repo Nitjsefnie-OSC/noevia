@@ -222,7 +222,7 @@ async function mountAgents(d, hash = '#/agents', { isMobile = false } = {}) {
   await d.settle(200);
 }
 
-test('Agents rail has exact 3 top items (Everything / Tasks / Make), #Channels with anchor active highlight + reserved-slug guard, and Sessions with Show all', async () => {
+test('Agents rail has Everything and Tasks at the top, #Channels with anchor active highlight + reserved-slug guard, and Sessions with Show all', async () => {
   const { handler, calls } = makeServer();
   await withDom(server, { role: 'admin', hash: '#/agents/channels/OPS', handler }, async (d) => {
     const chMod = await d.ssr('/src/v2/data/agents-channels.ts');
@@ -238,11 +238,11 @@ test('Agents rail has exact 3 top items (Everything / Tasks / Make), #Channels w
     await mountRail(d, '#/agents/channels/OPS');
     await d.waitFor(() => d.q('[data-rail-channel="ops"]'), { what: '#ops channel in rail' });
 
-    // Exactly 3 top items: Everything, Tasks, Make
+    // Two top items; Make is in the slim menu
     const topRows = [...d.qa('nav[data-rail-mode] .side-top button, nav[data-rail-mode] [data-rail-list] > .nav-i')]
       .map((b) => b.textContent.trim())
       .filter((t) => t && !/^Search chats/.test(t));
-    assert.deepEqual(topRows, ['Everything', 'Tasks', 'Make']);
+    assert.deepEqual(topRows, ['Everything', 'Tasks']);
 
     // Active #channel link uses <a aria-current="page"> and matches uppercase #/agents/channels/OPS
     const opsLink = d.q('a[data-rail-channel="ops"]');

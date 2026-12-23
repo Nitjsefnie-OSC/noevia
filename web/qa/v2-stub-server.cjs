@@ -19,9 +19,11 @@
 //   event; the reply streams on after the page goes away and the server appends it after the turn's user message (the reply so far, marked interrupted, on
 //   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
 //   saves. POST /api/qa-detach {mode} switches it while running ({holdNextSaveMs} holds the next history save that long, web#340); GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
+//   noevia#4497: a Stop of a kept turn is answered once that save is done, for 4 s at most (`save`: saved, or pending). {stopSaveMs} holds the save that
+//   long; {stopAnswer: 'old'} answers at once and without `save`, as servers before #4497 did.
 //   A message containing 'longreply' streams a long reply slowly.
 //   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, questions, other, confirm,
-//   form, table, chart, progress, keyvalue, six; diagram and explainer are experimental; bad is refused by the client) streams one `ui` event
+//   form, table, chart, progress, keyvalue, six; diagram, bigflow and checklist too; explainer is experimental; bad is refused by the client) streams one `ui` event
 //   {type, uiId: "ui_…", v: 1, spec, fallback, index} with a fallback the stub writes; "/ui <kind> untrusted" adds `untrusted: true` after a public read;
 //   "/ui confirm-tool" also raises a write approval card and keeps the reply open until it is answered or stopped. A `uiAnswer` on /api/chat is
 //   checked as Backend B6 plans it (unknown card or option → 400 uiAnswerInvalid, a second answer → 409 uiAnswerUsed) and the next answer can be
@@ -662,7 +664,7 @@ state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: pl
 const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
 let tooLongSaves = 0;
 // web#301: see QA_DETACH in the header.
-const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0 };
+const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0, stopSaveMs: 0, stopAnswer: 'new' };
 const LONG_REPLY = 'A long synthetic reply about tide pools. The water is cold all year, so the animals that live there are hardy. Anemones close up when the tide goes out, crabs hide under rocks, and limpets clamp down to keep from drying out. When the tide returns, everything opens up again and the pool is busy once more. That is the end of this long synthetic reply.';
 let tooLongMoves = 0;
 if (TOO_LONG_CHAT) {
@@ -745,6 +747,8 @@ const UI_FIXTURES = {
   keyvalue: { v: 1, nodes: [{ type: 'keyvalue', title: 'Worker', rows: [{ key: 'Name', value: 'qa-worker' }, { key: 'State', value: 'unhealthy' }, { key: 'Restarts', value: '2' }, { key: 'Home page', value: 'https://example.com/worker stays plain text' }] }] },
   progress: { v: 1, nodes: [{ type: 'progress', title: 'Release steps', steps: [{ label: 'Build web image', state: 'done' }, { label: 'Run tests', state: 'done' }, { label: 'Deploy to staging', state: 'active' }, { label: 'Switch traffic', state: 'pending' }, { label: 'Smoke test', state: 'failed' }] }] },
   diagram: { v: 1, nodes: [{ type: 'diagram', title: 'Request flow', nodes: [{ id: 'u', label: 'Browser' }, { id: 'w', label: 'Web server' }, { id: 'r', label: 'Router' }, { id: 'f', label: 'Fast model' }, { id: 's', label: 'Smart model' }, { id: 'o', label: 'Reply stream' }], edges: [{ from: 'u', to: 'w' }, { from: 'w', to: 'r' }, { from: 'r', to: 'f', label: 'simple' }, { from: 'r', to: 's', label: 'hard' }, { from: 'f', to: 'o' }, { from: 's', to: 'o' }] }] },
+  bigflow: { v: 1, nodes: [{ type: 'diagram', title: 'From an idea to the shelf', summary: 'Anything that fails a check goes back to the draft.', nodes: [{ id: 'idea', label: 'Idea' }, { id: 'draft', label: 'Draft' }, { id: 'text', label: 'Text check by the second reader' }, { id: 'pic', label: 'Pictures' }, { id: 'legal', label: 'Rights and permits' }, { id: 'print', label: 'Print' }, { id: 'web', label: 'Website' }, { id: 'shop', label: 'Shop shelf' }], edges: [{ from: 'idea', to: 'draft' }, { from: 'draft', to: 'text' }, { from: 'draft', to: 'pic' }, { from: 'draft', to: 'legal' }, { from: 'text', to: 'draft', label: 'needs changes' }, { from: 'text', to: 'print', label: 'good' }, { from: 'pic', to: 'print' }, { from: 'legal', to: 'web', label: 'cleared' }, { from: 'pic', to: 'web' }, { from: 'print', to: 'shop' }, { from: 'idea', to: 'shop', label: 'reprint' }] }] },
+  checklist: { v: 1, nodes: [{ type: 'checklist', id: 'pack', title: 'Pack for the weekend', items: [{ id: '1', label: 'Tent and poles', checked: true }, { id: '2', label: 'Two sleeping bags' }, { id: '3', label: 'Stove, gas and a lighter that works in the wind, because last time nobody had one' }, { id: '4', label: 'Map' }] }] },
   explainer: { v: 1, nodes: [{ type: 'explainer', heading: 'What is KV cache?', blocks: ['The KV cache stores the attention keys and values of every token already read, so the model does not recompute them.', 'It grows with context length, which is why long chats need more memory.'], tryIt: { type: 'choices', id: 'try', mode: 'multi', prompt: 'Try it: what would you like to see?', options: [{ id: 'sz', label: 'Size for 128K context' }, { id: 'sp', label: 'How spilling to RAM works' }] } }, { type: 'checklist', id: 'todo', title: 'Next steps', items: [{ id: '1', label: 'Measure f16 speed', checked: true }, { id: '2', label: 'Measure compaction' }] }] },
   bad: { v: 1, nodes: [{ type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true }] },
 };
@@ -768,7 +772,8 @@ function genuiFallback(spec) {
     else if (n.type === 'progress') { if (n.title) out.push(n.title); for (const st of n.steps || []) out.push(`[${st.state}] ${st.label}`); }
     else if (n.type === 'keyvalue') { if (n.title) out.push(n.title); for (const r of n.rows || []) out.push(`${r.key}: ${r.value}`); }
     else if (n.type === 'explainer') { out.push(n.heading, ...(n.blocks || [])); }
-    else if (n.type === 'diagram' && n.title) out.push(n.title);
+    else if (n.type === 'checklist') { if (n.title) out.push(n.title); for (const it of n.items) out.push(`[${it.checked ? 'x' : ' '}] ${it.label}`); }
+    else if (n.type === 'diagram') { if (n.title) out.push(n.title); const name = (id) => n.nodes.find((v) => v.id === id).label; for (const e of n.edges) out.push(`${name(e.from)} → ${name(e.to)}${e.label ? ` (${e.label})` : ''}`); if (n.summary) out.push(n.summary); }
     out.push('');
   }
   return out.join('\n').trim().slice(0, 4000);
@@ -880,7 +885,14 @@ function streamReplyNow(res, text, opts = {}) {
     if (ok) { state.history[chatId] = [...hist, entry]; state.revision[chatId] = `r${Date.now()}`; }
   };
   const so = () => words.slice(0, i).join(' ');
-  if (kept) detach.running.set(opts.detach.chatId, { stop() { clearInterval(timer); detach.running.delete(opts.detach.chatId); appendKept({ role: 'assistant', content: so(), interrupted: true, model: opts.model || 'Synthetic-27B' }); if (!res.writableEnded) res.end(); } });
+  if (kept) detach.running.set(opts.detach.chatId, { async stop() {
+    clearInterval(timer);
+    detach.running.delete(opts.detach.chatId);
+    const entry = { role: 'assistant', content: so(), interrupted: true, model: opts.model || 'Synthetic-27B' };
+    if (!res.writableEnded) res.end();
+    if (detach.stopSaveMs) await new Promise((r) => setTimeout(r, detach.stopSaveMs));
+    appendKept(entry);
+  } });
   const timer = setInterval(() => {
     if (res.destroyed && !kept) { clearInterval(timer); return; }
     if (i < words.length) { send({ type: 'delta', text: (i ? ' ' : '') + words[i] }); i += 1; return; }
@@ -1025,6 +1037,18 @@ function cliInput(login, d) {
     else if (ch >= ' ') { login.line += ch; cliEmit(login, { t: 'out', d: ch }); }
   }
 }
+/** QA_QUOTA=1|failed: GET /api/admin/quota-hub with made-up numbers, or a hub that cannot be read. Without it the server has no hub (404). */
+function quotaHub(json) {
+  if (process.env.QA_QUOTA === 'failed') return json({ available: false, error: 'unreachable', checked_at: Date.now() });
+  if (process.env.QA_QUOTA !== '1') return json({ error: 'The quota hub is not configured' }, 404);
+  const inHours = (h) => new Date(Date.now() + h * 3600e3).toISOString();
+  const meter = (window_minutes, used_pct, resets_at, scope = null) => ({ window_minutes, scope, state: used_pct === null ? 'UNKNOWN' : 'OK', reason: 'ok', used_pct, resets_at, age_s: 240 });
+  return json({ available: true, checked_at: Date.now(), at: new Date().toISOString(), mode: 'enforce', thresholds: { soft: 0.78, stop: 0.97 }, local_slot: { idle: true }, providers: [
+    { provider: 'claude', state: 'OK', used_pct: 41, meters: [meter(300, 12.4, inHours(3)), meter(10080, 41, inHours(90)), meter(10080, 0, inHours(90), 'scope:qa')] },
+    { provider: 'codex', state: 'STOP', used_pct: null, meters: [meter(300, null, inHours(2)), meter(10080, null, null)] },
+    { provider: 'antigravity', state: 'STOP', used_pct: null, meters: [meter(300, 0, inHours(4)), meter(10080, 99.72, inHours(60)), meter(10080, 86, inHours(30), 'scope:qa')] },
+  ] });
+}
 /** Answers a /api/cli-providers route, or returns false for any other path. */
 function cliRoute(req, res, p, url, b, user, json) {
   if (p === '/api/qa-cli' && req.method === 'POST') {
@@ -1129,6 +1153,8 @@ function cliRoute(req, res, p, url, b, user, json) {
 // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (see the route).
 // QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
 const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'novies-place', 'n8n'].includes(x)));
+// QA_NOVIE_SCREEN=live|4001|4002|4004 serves her computer's screen as the front does (novie-screen-stub.cjs); POST /api/qa-novie-screen {mode} changes it.
+const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 const qaWorkflows = {
   mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
   nextExec: 100,
@@ -1270,7 +1296,22 @@ http.createServer(async (req, res) => {
   }
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
+  // "Describe a change": the words in the request pick the answer (busy, model, nothing, broken, unreadable, slow, paper for a light look; anything else is a deep-sea look).
+  if (p === '/api/mods/describe' && req.method === 'POST') {
+    const said = String(b.text || ''); const no = (status, code) => json({ error: 'QA', code }, status);
+    if (/busy/.test(said)) return no(409, 'busy');
+    if (/model/.test(said)) return no(503, 'no_model');
+    if (/nothing/.test(said)) return no(422, 'nothing');
+    if (/broken/.test(said)) return no(502, 'no_answer');
+    const look = /paper/.test(said)
+      ? { name: 'Paper', version: '1.0.0', theme: { bg: '#faf7ef', surface: '#efe9db', text: '#23201a', accent: '#8a3b12' } }
+      : /unreadable/.test(said)
+      ? { name: 'Grey on grey', version: '1.0.0', theme: { bg: '#777777', surface: '#7a7a7a', text: '#808080', accent: '#757575' } }
+      : { name: 'Deep sea', version: '1.0.0', theme: { bg: '#04141f', surface: '#0b2230', text: '#e6f3f7', accent: '#38b2ac', radius: 'soft', fontUi: 'geometric' } };
+    return void setTimeout(() => { if (!res.destroyed) json({ mod: look }); }, /slow/.test(said) ? 5000 : 300);
+  }
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
+  if (p === '/api/qa-novie-screen' && req.method === 'POST') { novieScreen.set(b.mode); return json({ mode: b.mode, heard: novieScreen.heard() }); }
   if (p === '/api/qa-novies-place' && req.method === 'POST') {
     if (typeof b.state === 'string') noviesPlace.state = b.state;
     if (typeof b.caption === 'string') noviesPlace.caption = b.caption;
@@ -1363,6 +1404,7 @@ http.createServer(async (req, res) => {
     return json({ user: USER });
   }
   if (!state.signedIn) return json({ error: 'not signed in' }, 401);
+  if (p === '/api/admin/quota-hub') return quotaHub(json);
   if (cliRoute(req, res, p, url, b, USER.username, json)) return;
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: state.passkeys, sessions: qaSessions(now) });
   { const m = /^\/api\/auth\/passkeys\/([^/]+)$/.exec(p); if (m && req.method === 'PATCH') {
@@ -1380,7 +1422,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1602,7 +1644,11 @@ http.createServer(async (req, res) => {
     const turn = detach.running.get(cid);
     const held = steerQueueState.heldStreams.get(cid);
     detach.stops.push({ at: Date.now(), chatId: b.chatId ?? null, csrf: req.headers['x-csrf-token'] || null, running: !!(turn || held) });
-    if (turn) { turn.stop(); return json({ stopped: true }); }
+    if (turn) {
+      const save = turn.stop().then(() => 'saved');
+      if (detach.stopAnswer === 'old') return json({ stopped: true });
+      return json({ stopped: true, save: await Promise.race([save, new Promise((r) => setTimeout(() => r('pending'), 4000))]) });
+    }
     if (held) {
       steerQueueState.heldStreams.delete(cid);
       if (!held.res.writableEnded) held.res.end();
@@ -1613,6 +1659,8 @@ http.createServer(async (req, res) => {
   if (p === '/api/qa-detach') {
     if (req.method === 'POST' && ['kept', 'notkept', 'off'].includes(b.mode)) detach.mode = b.mode;
     if (req.method === 'POST' && Number.isFinite(b.holdNextSaveMs)) detach.holdNextSaveMs = b.holdNextSaveMs;
+    if (req.method === 'POST' && Number.isFinite(b.stopSaveMs)) detach.stopSaveMs = b.stopSaveMs;
+    if (req.method === 'POST' && ['old', 'new'].includes(b.stopAnswer)) detach.stopAnswer = b.stopAnswer;
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
   if (p === '/api/chat') {
@@ -3279,7 +3327,7 @@ http.createServer(async (req, res) => {
     return json({ error: 'not found' }, 404);
   }
   return json({ error: `stub: ${p}` }, 404);
-}).listen(PORT, '127.0.0.1', () => console.log(`v2 stub on http://127.0.0.1:${PORT}/ui-v2.html (dist ${DIST})`));
+}).on('upgrade', novieScreen.upgrade).listen(PORT, '127.0.0.1', () => console.log(`v2 stub on http://127.0.0.1:${PORT}/ui-v2.html (dist ${DIST})`));
 
 // The stub never outlives what started it. A script that is killed (a timeout, a SIGKILL, the runner stopped) cannot close its stub, and a stub left
 // on the build host holds a port and CPU for the next run (it made chat_turn_nodeoff fail on the build host). So: a stop signal ends it, and so does the start
