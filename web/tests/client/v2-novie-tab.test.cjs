@@ -259,6 +259,13 @@ test('the card: the whole command as plain text, and "Allow once" only after its
     await d.act(async () => { await m.next(2000); });
     await d.waitFor(() => d.q('[data-novie-ask="a_2"]'), { what: 'the next question' });
     assert.equal(d.q('[data-novie-allow]').disabled, true);
+    // Also when it takes the place of one that was read and then answered in another browser.
+    await d.act(async () => ends().at(-1).fn([{ isIntersecting: true }]));
+    assert.equal(d.q('[data-novie-allow]').disabled, false);
+    m.she.approval = card({ request: 'a_3', command: 'rm -rf /' });
+    await d.act(async () => { await m.next(2000); });
+    assert.equal(d.q('[data-novie-ask]').dataset.novieAsk, 'a_3');
+    assert.equal(d.q('[data-novie-allow]').disabled, true, 'nobody has read this one');
   });
 });
 
@@ -338,12 +345,15 @@ test('nothing said here is written down in the browser', async () => {
 
 test('the names: Novie only when the server says so for this account, never from what the browser remembers', async () => {
   for (const [flags, want] of [[{ agents: true }, 'Agents'], [{ agents: true, novieTab: true }, 'Novie']]) {
-    await withDom(server, { handler: (p) => (p === '/api/features' ? { flags } : undefined) }, async (d) => {
+    let say;
+    const said = new Promise((r) => { say = r; });
+    await withDom(server, { handler: (p) => (p === '/api/features' ? said.then(() => ({ flags })) : undefined) }, async (d) => {
       d.w.localStorage.setItem('noevia:feature-flags', JSON.stringify({ novieTab: true }));
       (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
       const { SlimMenu } = await d.ssr('/src/v2/shell/SlimMenu.tsx');
       await d.mount(d.React.createElement(SlimMenu, { modes: ['agent', 'classic'], pending: false, current: 'agent', onPage: true, needsYou: 0, onPick() {} }));
-      if (want === 'Agents') assert.doesNotMatch(d.text(), /Novie/, 'not even for a moment');
+      assert.match(d.q('.slim-item').textContent, /^Agents/, 'not before the server has said so');
+      say();
       await d.settle();
       assert.match(d.q('.slim-item').textContent, new RegExp(`^${want}`));
     });
