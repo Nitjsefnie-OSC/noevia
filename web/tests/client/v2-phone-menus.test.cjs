@@ -49,7 +49,7 @@ test('where it comes to rest: a flick by its direction, a slow finger by the hal
 const now = Date.now();
 const handler = (rel) => {
   if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Allotment' }], freeChats: [{ id: 'c1', title: 'Before the train', updatedAt: now, createdAt: 1 }, { id: 'c2', title: 'An old list', updatedAt: 1, createdAt: 1, archived: true }] };
-  if (rel === '/api/features') return { flags: { agents: true, workspaceHermes: true, workspaceNoviesPlace: true, nativeWorkflows: true }, features: [] };
+  if (rel === '/api/features') return { flags: { agents: true, workspaceHermes: true, workspaceNoviesPlace: true, workspaceNovieComputer: true, nativeWorkflows: true }, features: [] };
   if (rel === '/app/hermes/' || rel === '/app/novies-place/') return { ok: true };
   if (rel === '/api/specialists') return { specialists: [] };
   if (rel === '/api/channels') return { channels: [{ id: 'ch1', name: 'garden' }] };
@@ -60,7 +60,7 @@ const handler = (rel) => {
   if (rel.startsWith('/api/code/active')) return { tasks: [] };
   return undefined;
 };
-const noAgents = (rel) => (rel === '/api/features' ? { flags: { workspaceHermes: true, workspaceNoviesPlace: true }, features: [] } : rel.startsWith('/api/agents') || rel === '/api/channels' ? undefined : handler(rel));
+const noAgents = (rel) => (rel === '/api/features' ? { flags: { workspaceHermes: true, workspaceNoviesPlace: true, workspaceNovieComputer: true }, features: [] } : rel.startsWith('/api/agents') || rel === '/api/channels' ? undefined : handler(rel));
 
 async function phone(d, { calm = true } = {}) {
   d.w.matchMedia = (q) => ({ matches: q === '(max-width: 767px)' || (calm && q === '(prefers-reduced-motion: reduce)'), addEventListener() {}, removeEventListener() {} });
@@ -85,6 +85,7 @@ const BEFORE = [
   { was: 'Close', at: ['#/chat'], find: (d) => d.q(`${MENU} [data-menu-close]`) },
   { was: 'Noevia, the logo as the link home', at: ['#/chat', '#/agents', '#/diary'], find: (d) => d.q(`${MENU} a[data-brand-home][href="#/agents"]`) },
   { was: "Novie's Place", at: ['#/agents'], find: (d) => row(d, MENU, "Novie's Place") },
+  { was: "Novie's computer", at: ['#/agents'], find: (d) => row(d, MENU, "Novie's computer") },
   { was: 'Make', at: ['#/agents'], find: (d) => row(d, MENU, 'Make') },
   { was: 'Everything', at: ['#/agents'], find: (d) => row(d, MENU, 'Everything') },
   { was: 'Tasks', at: ['#/agents'], find: (d) => row(d, MENU, 'Tasks') },
@@ -126,7 +127,7 @@ test('Sign out is on the account page that the first row of Settings opens', asy
   });
 });
 
-test('without an Agents tab, Make is in the Chat menu and Novie\'s Place in Settings', async () => {
+test('without an Agents tab, Make is in the Chat menu, and Novie\'s Place and her computer are in Settings', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: noAgents }, async (d) => {
     await phone(d);
     assert.equal(d.q('[data-phone-tab="agent"]'), null);
@@ -135,6 +136,15 @@ test('without an Agents tab, Make is in the Chat menu and Novie\'s Place in Sett
     await d.click(d.q('[data-menu-close]'));
     await d.click(d.q('[data-phone-tab="settings"]'));
     await d.waitFor(() => d.q('[data-phone-link="novies-place"]'), { what: "Novie's Place in Settings" });
+    assert.ok(d.q('[data-phone-link="novie-computer"]'), 'and her computer');
+  });
+});
+
+test('n8n, which More held while Novie\'s Place is off, is in Settings', async () => {
+  const withN8n = (rel) => (rel === '/api/features' ? { flags: { agents: true, workspaceN8n: true }, features: [] } : rel === '/app/n8n/' ? { ok: true } : handler(rel));
+  await withDom(server, { role: 'admin', hash: '#/settings', handler: withN8n }, async (d) => {
+    await phone(d);
+    await d.waitFor(() => d.q('[data-phone-link="n8n"]'), { what: 'n8n in Settings' });
   });
 });
 

@@ -128,6 +128,21 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       await page.waitForTimeout(500);
       check(sizes.length > 0 && sizes.every((m) => m[0] === 3 && m.length === 10), `${at}: taps, keys and the wheel send nothing`, sizes.filter((m) => m[0] !== 3).map((m) => [...m]));
 
+      if (size.phone) {
+        // A finger drawn to the right over her screen is meant for her screen; the same on the page's head brings the menu in.
+        const draw = async (x, y) => {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+          for (let i = 1; i <= 12; i++) { await page.waitForTimeout(16); await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + i * 14, y, id: 1 }] }); }
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await page.waitForTimeout(700);
+          return page.evaluate(() => { const m = document.querySelector('[data-phone-menu]'); return !!m && !m.inert; });
+        };
+        check(!(await draw(p.frame.x + 60, p.frame.y + p.frame.h / 2)), `${at}: a finger drawn over her screen leaves the menu away`);
+        const head = await page.locator('.her-screen-head h1').boundingBox();
+        check(await draw(head.x + 10, head.y + head.height / 2), `${at}: on the page's head it brings the menu in`);
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(700);
+      }
       check(!!p.zoom === p.frame.w < 1280 * 0.95, `${at}: "Zoom in" is there when it would do something`, p);
       if (p.zoom) {
       await page.locator('.her-screen-zoom').click();
