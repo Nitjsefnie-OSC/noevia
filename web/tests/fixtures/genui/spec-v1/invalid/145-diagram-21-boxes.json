@@ -1,0 +1,103 @@
+{
+  "description": "One box more than allowed.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "title": "From order to door",
+      "summary": "Two checks run side by side.",
+      "nodes": [
+        {
+          "id": "n0",
+          "label": "x"
+        },
+        {
+          "id": "n1",
+          "label": "x"
+        },
+        {
+          "id": "n2",
+          "label": "x"
+        },
+        {
+          "id": "n3",
+          "label": "x"
+        },
+        {
+          "id": "n4",
+          "label": "x"
+        },
+        {
+          "id": "n5",
+          "label": "x"
+        },
+        {
+          "id": "n6",
+          "label": "x"
+        },
+        {
+          "id": "n7",
+          "label": "x"
+        },
+        {
+          "id": "n8",
+          "label": "x"
+        },
+        {
+          "id": "n9",
+          "label": "x"
+        },
+        {
+          "id": "n10",
+          "label": "x"
+        },
+        {
+          "id": "n11",
+          "label": "x"
+        },
+        {
+          "id": "n12",
+          "label": "x"
+        },
+        {
+          "id": "n13",
+          "label": "x"
+        },
+        {
+          "id": "n14",
+          "label": "x"
+        },
+        {
+          "id": "n15",
+          "label": "x"
+        },
+        {
+          "id": "n16",
+          "label": "x"
+        },
+        {
+          "id": "n17",
+          "label": "x"
+        },
+        {
+          "id": "n18",
+          "label": "x"
+        },
+        {
+          "id": "n19",
+          "label": "x"
+        },
+        {
+          "id": "n20",
+          "label": "x"
+        }
+      ],
+      "edges": []
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "list_too_long",
+    "path": "spec.root.nodes"
+  }
+}

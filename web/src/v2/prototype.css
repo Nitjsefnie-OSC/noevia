@@ -114,7 +114,7 @@
   @keyframes mark-wake { from { opacity: 0; transform: scale(0.88) } to { opacity: 1; transform: scale(1) } }
 }
 .thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }
-.msg-u { justify-self: end; max-width: 80%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
+.msg-u { justify-self: end; max-width: 100%; /* its row is at most 4/5 wide already: a second 80% squeezed every short message onto two lines */ padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-xl); background: var(--surface); font-size: 15px }
 .msg-a { font-size: 15px; line-height: 1.65; min-width: 0 }
 .dock { padding: var(--sp-2) var(--gutter) var(--sp-5); background: var(--bg) }
 .dock > * { max-width: var(--composer-max); margin-inline: auto }
