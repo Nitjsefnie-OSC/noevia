@@ -367,6 +367,7 @@ pub struct PipeHarness {
     relayed_machine: Option<String>,
     turn_opener: Option<TurnOpener>,
     policy: Option<crate::executor::PolicyLookup>,
+    grants: Option<Arc<dyn crate::executor::Egress>>,
     handles: Mutex<HashMap<u64, RunHandle>>,
     next: AtomicU64,
 }
@@ -380,6 +381,7 @@ impl PipeHarness {
             relayed_machine: None,
             turn_opener: None,
             policy: None,
+            grants: None,
             handles: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
         }
@@ -402,6 +404,12 @@ impl PipeHarness {
     /// Attach the person's permission profile (#4089), so every turn of this start follows it.
     pub fn with_policy(mut self, policy: Option<crate::executor::PolicyLookup>) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Attach who asks for this start's network grant, also when the run is claimed long after the start.
+    pub fn with_grants(mut self, grants: Option<Arc<dyn crate::executor::Egress>>) -> Self {
+        self.grants = grants;
         self
     }
 
@@ -460,6 +468,7 @@ impl driver::Harness for PipeHarness {
             harness: req.get("harness").as_str().unwrap_or("opencode"),
             capabilities: &capabilities,
             domains: &domains,
+            grants: self.grants.as_deref(),
         };
         let run = self.executor.claim_run(task_id, &claim).map_err(from_x)?;
         let n = self.next.fetch_add(1, Ordering::Relaxed);

@@ -201,6 +201,8 @@ pub struct Resolved {
     pub turn_opener: Option<crate::executor::TurnOpener>,
     /// The signed-in person's Always / Ask / Never profile (#4089), read when a task asks to act.
     pub policy: Option<crate::executor::PolicyLookup>,
+    /// Asks for this start's network grant as the person who started it ([`Options::egress`] otherwise).
+    pub grants: Option<Arc<dyn Egress>>,
     pub inference: Option<Arc<dyn Inference>>,
     pub context: String,
     /// Whatever else the host learned for this start (the front: core's engine facts), for its
@@ -894,6 +896,7 @@ impl Service {
                 engine: resolved.engine,
                 turn_opener: resolved.turn_opener,
                 policy: resolved.policy,
+                grants: resolved.grants,
                 machine: None,
                 inference: resolved
                     .inference
@@ -975,6 +978,7 @@ impl Service {
                     .with_relayed_machine(relayed_machine)
                     .with_turn_opener(resolved.turn_opener.clone())
                     .with_policy(resolved.policy.clone())
+                    .with_grants(resolved.grants.clone())
             }),
             approvals: Arc::new(Asker(self.registry.clone())),
             tree: tenant.workspaces.clone(),

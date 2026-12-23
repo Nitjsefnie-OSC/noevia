@@ -224,6 +224,9 @@ pub struct StartRequest {
     /// every call asks and nothing is denied up front ([`default_policy`] is the profile of a person
     /// who has chosen nothing).
     pub policy: Option<PolicyLookup>,
+    /// Who asks for this task's network grant, when the host knows the person who started it (else
+    /// [`Deps::egress`]). A planned task claims its run on another thread, so the thread can't say.
+    pub grants: Option<Arc<dyn Egress>>,
     /// The machine target pinned by a Planner session for this turn (`opts.machine`), checked
     /// by `turn_opener` so role drift across plan approval is refused.
     pub machine: Option<JValue>,
@@ -262,6 +265,8 @@ pub struct ClaimRequest<'a> {
     pub harness: &'a str,
     pub capabilities: &'a [String],
     pub domains: &'a [String],
+    /// [`StartRequest::grants`].
+    pub grants: Option<&'a dyn Egress>,
 }
 
 /// A claimed run a host drives itself (`claimRun`'s handle): given back once, by
@@ -504,7 +509,8 @@ impl Executor {
             .as_ref()
             .filter(|_| wants_network && !req.domains.is_empty())
         {
-            match egress.grant(task_id, req.domains) {
+            let asks = req.grants.unwrap_or(egress.as_ref());
+            match asks.grant(task_id, req.domains) {
                 // A controller that grants nothing leaves the task without a proxy.
                 Ok(grant) if grant.truthy() => handle.grant = Some(grant),
                 Ok(_) => {}
@@ -636,6 +642,7 @@ impl Executor {
             harness: &req.harness,
             capabilities: &req.capabilities,
             domains: &req.domains,
+            grants: req.grants.as_deref(),
         };
         let handle = match self.claim(&task_id, &claim) {
             Ok(h) => h,

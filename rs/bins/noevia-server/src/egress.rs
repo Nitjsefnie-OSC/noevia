@@ -692,19 +692,42 @@ fn is_current_context_tainted_ram_only() -> bool {
     sources.iter().any(|s| s.is_tainted_ram_only(None))
 }
 
+/// What counts as this server's own local services, for the work that asks. Work without a context (a task
+/// that gives a model lease back, a renewal) is held to the same list as everybody else: with an empty one
+/// even the server's own model engine was "outside" to it, and any Diary lock refused the call.
+fn local_rules() -> (String, Arc<Vec<String>>) {
+    match current_context() {
+        Some(ctx) => (
+            ctx.source.default_provider_id.clone(),
+            Arc::clone(&ctx.source.allowed_local_hosts),
+        ),
+        None => shared_rules(&live_sources_snapshot().unwrap_or_default()),
+    }
+}
+
+/// The rules all of `sources` agree on. A server has one; only tests have more in a process.
+fn shared_rules(sources: &[Arc<TaintSource>]) -> (String, Arc<Vec<String>>) {
+    let Some((first, rest)) = sources.split_first() else {
+        return ("default".to_owned(), Arc::default());
+    };
+    let same_id = |s: &Arc<TaintSource>| s.default_provider_id == first.default_provider_id;
+    let id = if rest.iter().all(same_id) {
+        first.default_provider_id.clone()
+    } else {
+        "default".to_owned()
+    };
+    let everywhere = |h: &&String| rest.iter().all(|s| s.allowed_local_hosts.contains(h));
+    let hosts = first.allowed_local_hosts.iter().filter(everywhere);
+    (id, Arc::new(hosts.cloned().collect()))
+}
+
 /// Async outbound URL check (zero sync `std::fs` on async workers; enforces R5-4 strict pre-DNS
 /// domain allowlist and R5-5 IPv6 IMDS/CGNAT rules).
 pub async fn check_outbound_url_async(
     url: &str,
     pinned: &[SocketAddr],
 ) -> Result<(), DiaryTaintedExternalRefused> {
-    let (def_id, allowed_hosts) = match current_context() {
-        Some(ctx) => (
-            ctx.source.default_provider_id.clone(),
-            Arc::clone(&ctx.source.allowed_local_hosts),
-        ),
-        None => ("default".to_owned(), Arc::new(Vec::new())),
-    };
+    let (def_id, allowed_hosts) = local_rules();
     // Fast path: if strictly local (IP literal / localhost / Docker host alias / configured
     // local service host) AND all pinned addrs are local, allow immediately without touching taint.
     let strictly_local = url_is_local_strict(url, &def_id, &allowed_hosts, true)
@@ -725,13 +748,7 @@ pub fn check_outbound_url(
     url: &str,
     pinned: &[SocketAddr],
 ) -> Result<(), DiaryTaintedExternalRefused> {
-    let (def_id, allowed_hosts) = match current_context() {
-        Some(ctx) => (
-            ctx.source.default_provider_id.clone(),
-            Arc::clone(&ctx.source.allowed_local_hosts),
-        ),
-        None => ("default".to_owned(), Arc::new(Vec::new())),
-    };
+    let (def_id, allowed_hosts) = local_rules();
     let strictly_local = url_is_local_strict(url, &def_id, &allowed_hosts, true)
         && pinned.iter().all(|a| ip_is_local(a.ip()));
     if strictly_local {
@@ -839,6 +856,16 @@ pub async fn lookup_host(host: &str, port: u16) -> std::io::Result<Vec<SocketAdd
         ));
     }
     Ok(addrs)
+}
+
+/// Where one of the server's own network names points (`egress`, in `CODE_EGRESS_HOST` and
+/// `COWORK_CODE_NET_ADDR`). The Diary lock has no say here: the name comes from the operator's settings at
+/// start, so asking for it can't carry anything out. Refusing it left the Code relay out of the sandbox's
+/// reach, and could leave the code-network guard without an address to guard. Only for such names, never
+/// for one from a person, a model or a stored setting (tests/egress_chokepoint.rs names the callers).
+pub async fn lookup_own_name(host: &str) -> std::io::Result<Vec<IpAddr>> {
+    let found = tokio::net::lookup_host((host.trim().trim_end_matches('.'), 0)).await?;
+    Ok(found.map(|a| a.ip()).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -1423,6 +1450,29 @@ pub async fn tcp_connect_host_port_checked(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_without_a_context_knows_the_local_hosts_every_server_here_agrees_on() {
+        let source = |id: &str, hosts: &[&str]| {
+            TaintSource::from_bridge(
+                Arc::new(BridgeState::new()),
+                None,
+                id.into(),
+                None,
+                hosts.iter().map(|h| h.to_string()).collect(),
+            )
+        };
+        let rules = |s: &[Arc<TaintSource>]| {
+            let (id, hosts) = shared_rules(s);
+            (id, hosts.to_vec())
+        };
+        let (a, b) = (source("qa", &["diary", "llama"]), source("qb", &["llama"]));
+        assert_eq!(rules(&[]), ("default".to_owned(), vec![]));
+        let both = vec!["diary".to_owned(), "llama".to_owned()];
+        assert_eq!(rules(&[Arc::clone(&a)]), ("qa".to_owned(), both));
+        let shared = ("default".to_owned(), vec!["llama".to_owned()]);
+        assert_eq!(rules(&[a, b]), shared);
+    }
 
     #[test]
     fn egress_url_classification_allows_local_and_refuses_external_imds_and_cgnat() {
