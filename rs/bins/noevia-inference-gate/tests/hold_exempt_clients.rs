@@ -377,3 +377,67 @@ async fn an_ambiguous_query_loads_nothing() {
         }
     }
 }
+
+/// The gate tells the engine itself what a body is, and sends one only where it has read one.
+#[tokio::test]
+async fn the_gate_labels_what_it_sends() {
+    let text = "x&autoload=true&reload=1&model=route-other&x";
+    let post = json!({"model": OTHER, "content": text, "input": text, "messages": [{"role": "user", "content": text}]});
+    let get = "autoload=true&reload=1&model=route-other";
+    for label in [
+        "application/x-www-form-urlencoded",
+        "Application/X-WWW-Form-Urlencoded ; charset=utf-8",
+        "multipart/form-data; boundary=x",
+        "text/plain",
+    ] {
+        for (method, path, body) in [
+            (
+                "POST",
+                "/v1/chat/completions?autoload=false",
+                post.to_string(),
+            ),
+            ("POST", "/v1/embeddings?autoload=false", post.to_string()),
+            ("POST", "/tokenize?autoload=false", post.to_string()),
+            (
+                "GET",
+                "/props?model=route-other&autoload=false",
+                get.to_owned(),
+            ),
+            ("GET", "/props", get.to_owned()),
+            ("GET", "/metrics", get.to_owned()),
+            ("GET", "/models", get.to_owned()),
+            ("HEAD", "/v1/models", get.to_owned()),
+        ] {
+            for name in [BEAT, "web"] {
+                let (router, gate, _) = setup_with(&[BEAT], true).await;
+                assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+                let from = router.state.lock().unwrap().seen_headers.len();
+                let request = client()
+                    .request(method.parse().unwrap(), gate.url(path))
+                    .header("content-type", label)
+                    .header("content-language", "en")
+                    .header("x-noevia-client", name)
+                    .header("x-noevia-max-wait-ms", "200")
+                    .body(body.clone());
+                let _ = request.send().await.unwrap().bytes().await;
+                let case = format!("{name} {method} {path} {label}");
+                assert_eq!(router.status(OTHER), St::Unloaded, "{case}");
+                assert_eq!(router.status(CODE), St::Loaded, "{case}");
+                assert!(
+                    !router.events().iter().any(|e| matches!(e, Event::Reload)),
+                    "{case}"
+                );
+                let seen = router.state.lock().unwrap().seen_headers[from..].to_vec();
+                let asked = path.split('?').next().unwrap();
+                let sent: Vec<_> = seen.iter().filter(|(p, _)| p == asked).collect();
+                assert!(!sent.is_empty(), "{case}: never sent");
+                for (_, headers) in sent {
+                    assert!(!headers.contains_key("content-language"), "{case}");
+                    let told = headers.get("content-type").map(|v| v.to_str().unwrap());
+                    let wanted = (method == "POST").then_some("application/json");
+                    assert_eq!(told, wanted, "{case}");
+                }
+            }
+        }
+    }
+}

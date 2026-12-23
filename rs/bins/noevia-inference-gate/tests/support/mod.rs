@@ -552,16 +552,10 @@ async fn route(
 ) -> Response<BoxBody> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
-    let query: BTreeMap<String, String> = req
+    let mut query: BTreeMap<String, String> = req
         .uri()
         .query()
-        .map(|q| {
-            let mut out = BTreeMap::new();
-            for (k, v) in form_urlencoded_pairs(q) {
-                out.insert(k, v);
-            }
-            out
-        })
+        .map(|q| form_urlencoded_pairs(q).into_iter().collect())
         .unwrap_or_default();
     let headers = req.headers().clone();
     let body = req
@@ -570,6 +564,18 @@ async fn route(
         .await
         .map(|b| b.to_bytes())
         .unwrap_or_default();
+    // As in the engine, the fields of a form come after those of the query.
+    let form = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| {
+            v.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        });
+    if form {
+        query.extend(form_urlencoded_pairs(&String::from_utf8_lossy(&body)));
+    }
     state
         .lock()
         .unwrap()

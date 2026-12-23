@@ -48,7 +48,8 @@ const GATE_HEADERS: &[&str] = &[
 
 enum Outgoing {
     Buffered(Bytes),
-    Streamed(Body),
+    /// GET, HEAD and DELETE: the gate reads no body of theirs, so it sends none.
+    Empty,
 }
 
 pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
@@ -85,11 +86,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             Err(refusal) => return refuse(&gate, refusal),
         }
     } else {
-        (Outgoing::Streamed(body), None)
+        drop(body);
+        (Outgoing::Empty, None)
     };
     let body_bytes = match &outgoing {
         Outgoing::Buffered(bytes) => Some(bytes.as_ref()),
-        Outgoing::Streamed(_) => None,
+        Outgoing::Empty => None,
     };
     let body_kib = body_bytes.map_or(0, |b| b.len().div_ceil(gate.buffer_unit));
     let class = classify(parts.method.as_str(), &path, query.as_deref(), body_bytes);
@@ -1271,16 +1273,23 @@ async fn forward(
     if let Some(headers) = builder.headers_mut() {
         for (name, value) in &parts.headers {
             // The gate frames the forwarded body itself (its length or chunking), and answers
-            // `expect` itself; neither is passed on.
+            // `expect` itself; neither is passed on. It has read the body as JSON, so it also says
+            // itself what the body is: no `content-*` header of the caller goes on.
             let skip = !forwardable(name, &listed)
                 || GATE_HEADERS.contains(&name.as_str())
                 || (gate.cfg.emit_no_persist && name == crate::prefill_policy::NO_PERSIST_HEADER)
                 || name == "host"
-                || name == "content-length"
+                || name.as_str().starts_with("content-")
                 || name == "expect";
             if !skip {
                 headers.append(name.clone(), value.clone());
             }
+        }
+        if matches!(outgoing, Outgoing::Buffered(_)) {
+            headers.insert(
+                "content-type",
+                axum::http::HeaderValue::from_static("application/json"),
+            );
         }
         // When INFERENCE_GATE_EMIT_NO_PERSIST=1, fail closed: insert canonical
         // `X-Noevia-No-Persist: 1` AFTER copying/filtering so neither caller-supplied `0`,
@@ -1299,7 +1308,7 @@ async fn forward(
     }
     let body = match outgoing {
         Outgoing::Buffered(bytes) => Body::from(bytes),
-        Outgoing::Streamed(body) => body,
+        Outgoing::Empty => Body::empty(),
     };
     let Ok(request) = builder.body(body) else {
         return Err(Refusal::InvalidPath);
