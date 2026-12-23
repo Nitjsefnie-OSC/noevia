@@ -4,6 +4,7 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { EMBEDDED, NO_APPS_UP, probeAll, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { MenuButton } from './MenuButton';
 import { useT } from '../i18n';
 import '../i18n/shell';
 
@@ -68,7 +69,8 @@ export function WorkspaceHead({ workspace }: { workspace: Workspace }) {
   const t = useT();
   return (
     <div className="app-head" data-workspace-head={workspace.id}>
-      <span className="truncate">{workspace.name}</span>
+      <MenuButton />
+      <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
       {/* A sandboxed page opens inside Noevia in the new tab too: on its own it has no caption, no "Show more" and no way to ask for either. */}
       <a data-workspace-new-tab="" href={workspace.sandboxed ? workspaceHash(workspace.id) : workspace.path} target="_blank" rel="noopener">
         <ExternalLink className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden /> {t('shell.workspaces.newTab')}

@@ -945,6 +945,8 @@
 :root { --z-raise: 1; --row-gap: var(--sp-3); --gutter: var(--sp-7); --page-top: var(--sp-8); --page-bottom: var(--sp-12); --section: var(--sp-7); --label: var(--sp-2); --card-pad: var(--sp-4); --icon-gap: var(--sp-2); --fs-t: 14.5px; --fs-meta: 12.5px; --fs-h1m: 28px; --fs-h1: 34px; --fs-tps: 34px; --fs-brand: 15.5px; --fs-label: 12.5px; --fs-row: 13.5px; --fs-tab: 11.5px }
 /* Both menus of the computer lie over the page: while it glides back under them, its head and writing box must not cover the one that is leaving. */
 .slim-menu, .second-menu { z-index: var(--z-raise) }
+/* The shade over a phone's page while its menu is out lies over everything in that page. */
+.phone-shade { z-index: var(--z-overlay) }
 body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret-color: var(--accent); }
 .i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .i.s { width: 16px; height: 16px }
@@ -1094,34 +1096,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    sits 16 px under the bar (Column max-md:pt-4). */
 @media (max-width: 767px) { .text-display { font-size: var(--fs-h1m); line-height: 1.15 } }
 :root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
-/* Phone More sheet, the one menu on a phone: a title row with search, apps and pages as one tile grid, then the mode's list (the desktop sidebar's),
-   with the account pinned at the bottom. Tone (--field on the sheet's --elevated), not outlines, makes the groups. */
-.more-head { display: flex; flex: none; align-items: center; gap: 0; padding: 0 var(--sp-2) 0 var(--sp-4) }
-.more-head .icon-btn { border-radius: var(--radius-full) }
-.more-title { flex: 1; padding: var(--sp-1) var(--sp-4) var(--sp-2) 0; font-size: 17px; font-weight: 600; letter-spacing: -.01em }
-.more-sheet { display: flex; flex-direction: column; min-height: 0 }
-.more-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 var(--sp-4) var(--sp-2) }
-.more-foot { flex: none; border-top: 1px solid var(--border); padding: var(--sp-2) var(--sp-4) }
-.more-group { display: flex; flex-direction: column; border-radius: var(--radius-lg); background: var(--field); overflow: hidden }
-.more-group + .more-group { margin-top: var(--sp-3) }
-.more-row { position: relative; display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: 48px; height: auto; padding: 0 var(--sp-4); border-radius: 0; font-size: 16px; text-align: left; -webkit-tap-highlight-color: transparent; transition: background-color var(--dur-fast) ease }
-.more-row { color: var(--text) } /* the agent Stop row keeps its own danger colour (text-danger) */
-.more-row .i { width: 20px; height: 20px; color: var(--text-muted) }
-.more-row:active { background: var(--selected) }
-.more-group > * + *::before { content: ""; position: absolute; top: 0; right: 0; left: calc(var(--sp-4) + 20px + var(--sp-3)); height: 1px; background: var(--border); pointer-events: none }
-.more-group > :first-child::before { display: none }
-.more-group > * + * { position: relative }
-.more-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2) }
-.more-tile { flex-direction: column; justify-content: center; gap: var(--sp-1); min-height: 56px; padding: var(--sp-2) var(--sp-1); border-radius: var(--radius-lg); background: var(--field); font-size: 12px; text-align: center }
-.more-tile > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow: hidden; line-height: 1.2; overflow-wrap: anywhere; hyphens: auto }
-.more-tile[aria-current="page"] { background: var(--selected) }
-.more-newtab { margin-top: var(--sp-2) }
-.more-mode { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); padding-top: var(--sp-2); border-top: 1px solid var(--border) }
-/* A phone's finger targets are 44 px: the list's rows and the profile button. */
-.more-mode .nav-i, .more-mode .recent { min-height: 44px; font-size: 16px }
-.more-foot .profile { min-height: 44px; font-size: 16px }
-@media (hover: hover) and (pointer: fine) { .more-row:hover { background: var(--hover) } }
-
 /* The phone's tab bar: flat on the page, no capsule, a short line above the tab you are in (approved drawing, 2026-12-21). --tabbar-h is the whole bar above the
    home indicator; the corner tray (bottom-tabbar) and the message box still clear it. */
 .tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
@@ -1958,8 +1932,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
 /* A bottom sheet has no bottom edge. */
 .nv-drawer.nv-glass { border-bottom: 0; }
-/* The account row at the foot of the More sheet lies right over the tab bar: solid, so no tab name shines through. */
-.nv-glass .more-foot { background: var(--glass-base); }
 /* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
 .nv-glass :is(.bg-danger\/10, .bg-danger\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--danger) 12%, var(--surface)); }
 .nv-glass :is(.bg-warning\/10, .bg-warning\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--warning) 12%, var(--surface)); }
