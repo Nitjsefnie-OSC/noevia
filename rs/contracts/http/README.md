@@ -504,9 +504,13 @@ answers its 404, so routes.toml lists the row as Node's. Other methods are never
 - Text read: a source's inline `content` in projects.json, else its extracted text in
   `users/<id>/project-sources/<project>/<textRef>.txt`, opened without following a symlink (as
   `GET /api/projects/{id}/sources/text` opens it). Not read: a source with neither (an image, a file whose
-  extraction has not finished, a text file that is gone), anything in connected storage (no outbound request is
-  made, nothing is extracted on demand), the internal projects (Diary extras, chat attachments, specialists) and
-  archived projects. Diary data is not touched.
+  extraction has not finished, a text file that is gone), anything in connected storage that was not copied into
+  the project (no outbound request is made, nothing is extracted on demand), the internal projects (Diary extras,
+  chat attachments, specialists) and archived projects.
+- The Diary: a linked storage folder can be, or hold, the Diary folder, and a refresh copies its text into the
+  project. Files with a `source` in the account's Diary folder (`storage_connections.corpus_root`, compared as the
+  storage file tools compare it) are left out. When it cannot be set apart (no storage row, a kind other than
+  WebDAV or Nextcloud, a Diary folder at the storage root) every file with a `source` is left out.
 - Caps (crates/server-projects `file_search::Limits::DEFAULT`): 20 files in the answer, 2000 files read, the
   first 4 MiB of one file's text, 48 MiB in all, 2 s (checked before each file). `truncated` is `true` when any
   of them ended or shortened the scan.

@@ -95,6 +95,8 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.matchesWord": "samsvarer med «{word}»",
   "rail.filesInProjects": "Filer i prosjektene dine",
   "rail.fileInProject": "{file} i {project}",
+  "rail.searching": "Søker …",
+  "rail.filesTruncated": "Det kan finnes flere treff. Skriv mer for å snevre inn søket.",
   "rail.recent": "Nylige",
   "rail.recentChats": "Nylige chatter",
   "rail.loadingChats": "Laster chatter …",
