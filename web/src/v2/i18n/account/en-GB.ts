@@ -416,6 +416,7 @@ export const EN_GB_ACCOUNT = {
   "account.conn.savedRedirect": "Saved, but that address sends people somewhere else, so it could not be checked. Make sure you used the address you open it with.",
   "account.conn.savedTimeout": "Saved, but the storage took too long to answer, so it could not be checked.",
   "account.conn.savedUnverified": "Saved, but Noevia could not check that it works. Try Test connection.",
+  "account.conn.savedUnlisted": "Saved, but Noevia could not check that it works. Open “Change folder” to see whether the folder is there.",
   "account.conn.storageRejected": "The storage did not accept that username and password. Check them and try again.",
   "account.conn.storageSaveFailed": "The storage could not be saved. Check the details and try again.",
   "account.conn.storageTestFailed": "The test did not work. Check the details and try again.",
@@ -511,6 +512,12 @@ export const EN_GB_ACCOUNT = {
   "account.storage.useWebdav": "Use WebDAV instead",
   "account.storage.endpoint": "Endpoint address",
   "account.storage.webdavAddress": "WebDAV address",
+  "account.storage.find": "Find my address",
+  "account.storage.finding": "Looking…",
+  "account.storage.findDone": "Address filled in. Press Save to keep it.",
+  "account.storage.findSame": "This is already your address.",
+  "account.storage.findNone": "This server does not say what your address is. Keep the one you typed.",
+  "account.storage.findFailed": "Your address could not be found. Check the details and try again.",
   "account.storage.looksNextcloud": "That looks like a Nextcloud.",
   "account.storage.easier": "Sign in the easier way",
   "account.storage.bucket": "Bucket",
@@ -777,5 +784,6 @@ export const EN_GB_ACCOUNT = {
   "account.storage.folderType": "Type the folder instead",
   "account.storage.folderPick": "Pick from the list instead",
   "account.storage.folderSaved": "Saved. The Diary now uses {name}.",
+  "account.storage.folderNotThere": "“{name}” is not in your storage. Check the spelling, or press Save again to use it anyway.",
 };
 export type AccountKey = keyof typeof EN_GB_ACCOUNT;

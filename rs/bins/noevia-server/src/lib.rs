@@ -278,6 +278,7 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod hermes_diary_bridge;
 pub mod node_presence;
+pub mod novie_hand;
 pub mod novie_screen;
 pub mod novie_tab;
 pub mod novies_place_routes;
@@ -1548,7 +1549,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     // Novie's screen is settled first: everybody who may not watch goes on as if the address meant nothing.
     let asked = novie_screen::knock(&app, &req);
     let watcher = match asked {
-        Some(creds) if novie_screen::may_watch(&app, &creds).await => Some(creds),
+        Some((asks, creds)) if novie_screen::may_watch(&app, &creds).await => Some((asks, creds)),
         _ => None,
     };
     // Her door in the Agents tab, the same way.
@@ -1594,8 +1595,8 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             return app.code_net.deny();
         }
     }
-    if let Some(creds) = watcher {
-        return novie_screen::serve(&app, creds, req);
+    if let Some((asks, creds)) = watcher {
+        return novie_screen::serve(&app, asks, creds, req);
     }
     if let Some((him, creds)) = talker {
         return novie_tab::serve(&app, him, creds, req).await;

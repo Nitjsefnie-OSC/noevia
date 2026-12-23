@@ -228,6 +228,7 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
             ("NOEVIA_NOVIE_SCREEN_ACCOUNT".into(), OWNER_A.into()),
             ("NOEVIA_NOVIE_SCREEN_TARGET".into(), "127.0.0.1:9".into()),
             ("NOEVIA_NOVIE_SCREEN_CERT_SHA256".into(), "ab".repeat(32)),
+            ("NOEVIA_NOVIE_SCREEN_HAND_PORT".into(), "10".into()),
             (
                 "NOEVIA_NOVIE_SCREEN_PASSWORD_FILE".into(),
                 password.display().to_string(),
@@ -659,6 +660,7 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     // Her computer's screen and her tab are for one account. Nobody else finds as much as the word in the answer.
     assert_eq!(f.json()["flags"]["workspaceNovieComputer"], json!(true));
     assert_eq!(f.json()["flags"]["novieTab"], json!(true));
+    assert_eq!(f.json()["flags"]["workspaceNovieHand"], json!(true));
     let bearer = format!("Bearer {DEVICE_TOKEN}");
     for (name, value) in [
         ("Cookie", COOKIE_OTHER_ADMIN),
@@ -669,7 +671,9 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
         // This front has no answer for a device here; the others get the ordinary list.
         assert!(f.status == 200 || name == "Authorization", "{}", f.body);
         let said = f.body.to_lowercase();
-        assert!(!said.contains("noviecomputer") && !said.contains("novietab"), "{value}");
+        for word in ["noviecomputer", "noviehand", "novietab"] {
+            assert!(!said.contains(word), "{value}: {word}");
+        }
     }
 
     // Direct WHATWG mismatch without forbidden characters returns 400 from novies_place_routes

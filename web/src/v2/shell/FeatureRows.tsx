@@ -3,7 +3,7 @@ import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { useSession } from '../data/session';
 import { switchName, useServerSwitches, worded, type ServerSwitches } from '../data/server-switches';
-import { FEATURE_HOMES, fixedFor, switchSection, switchesFor, type FeaturePlace } from '../lib/feature-places';
+import { FEATURE_HOMES, featureHome, fixedFor, switchSection, switchesFor, type FeaturePlace } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
 import { SettingCard, SettingRow } from './settings-ui';
 import '../i18n/common';
@@ -29,11 +29,14 @@ export function FeatureRows({ place, from }: { place: FeaturePlace; from: Server
           const why = f.unavailable ? worded(f.unavailableId === 'decisionSetup' ? 'features.unavailable.decisionSetupModels' : `features.unavailable.${f.unavailableId}`, f.unavailable) : '';
           // One plain sentence for the switches this build knows; the server's own words for a newer one.
           const says = Object.hasOwn(FEATURE_HOMES, f.name) ? t(`settings.switch.${f.name}` as V2Key) : f.description;
+          // An unfinished one that was just switched off is here only until the page is left: said while it can still be switched on again.
+          const goes = !f.enabled && !featureHome(f.name).ready ? t('settings.goesAway') : '';
           return (
-            <SettingRow key={f.name} label={nameOf(f)} hint={[says, from.busy === f.name ? t('common.saving') : why].filter(Boolean).join(' ')}>
+            <SettingRow key={f.name} label={nameOf(f)} hint={[says, goes, from.busy === f.name ? t('common.saving') : why].filter(Boolean).join(' ')}>
               <span className="flex flex-col items-end gap-1">
                 <Switch data-feature-switch={f.name} aria-label={nameOf(f)} checked={f.enabled} disabled={!!from.busy || (!!f.unavailable && !f.enabled)}
                   onCheckedChange={() => { kept.current.add(f.name); void from.toggle(f); }} />
+                {goes && <span role="status" className="sr-only">{goes}</span>}
                 {f.pendingRestart && <span role="status" className="text-xs text-warning">{t('account.admin.restart')}</span>}
               </span>
             </SettingRow>
@@ -78,8 +81,11 @@ export function UnfinishedRow() {
   return (
     <div data-unfinished-row="">
       <SettingCard>
-        <SettingRow label={t('settings.unfinished.title')} hint={t('settings.unfinished.hint')}>
-          <Switch aria-label={t('settings.unfinished.title')} checked={on} onCheckedChange={setOn} />
+        <SettingRow label={t('settings.unfinished.title')} hint={on ? t('settings.unfinished.hint') : `${t('settings.unfinished.hint')} ${t('settings.unfinished.goesAway')}`}>
+          <span className="flex flex-col items-end gap-1">
+            <Switch aria-label={t('settings.unfinished.title')} checked={on} onCheckedChange={setOn} />
+            {!on && <span role="status" className="sr-only">{t('settings.unfinished.goesAway')}</span>}
+          </span>
         </SettingRow>
       </SettingCard>
     </div>

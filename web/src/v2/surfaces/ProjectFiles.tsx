@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type RefObject } from 'react';
 import { ArrowLeft, Download, FileText, Folder, FolderPlus, FolderUp, Image as ImageIcon, RefreshCw, Upload, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { plainError } from '../lib/errors';
@@ -17,6 +17,7 @@ import { filesAfterRemoval } from '../../shared/project-files';
 import { dragHasFiles, fromDrop, fromInput } from '../../shared/folder-import';
 import type { Project } from '../../shared/types';
 import '../i18n/common';
+import { useHashParts } from '../shell/routes';
 import '../i18n/projects';
 import { useT } from '../i18n';
 
@@ -67,6 +68,18 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
   const { rows, readable, unreadable } = fileRows(project);
   const normal = rows.filter((r) => !r.unreadable);
   const kept = rows.filter((r) => r.unreadable);
+  // `#/projects/<id>/file/<name>` (the search box) is this page with that file open; closing it leaves the page itself.
+  const [at, section, name] = useHashParts();
+  const asked = at === project.id && section === 'file' ? name ?? '' : null;
+  const linked = asked === null ? null : rows.find((r) => r.kind === 'file' && r.path === asked) ?? null;
+  const card = useRef<HTMLDivElement>(null);
+  const plainAddress = () => { window.location.replace(`#/projects/${encodeURIComponent(project.id)}`); };
+  useEffect(() => {
+    if (asked === null || (linked && canPreview(linked))) return;
+    // Nothing of it can be shown (it holds no text, or it is gone): the project's files are.
+    card.current?.scrollIntoView({ block: 'start' });
+    plainAddress();
+  }, [asked, linked]); // eslint-disable-line react-hooks/exhaustive-deps -- plainAddress only reads the project
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
     if (!dragHasFiles(e)) return;
@@ -93,6 +106,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
 
   return (
     <Card
+      ref={card}
       data-drop={over || undefined}
       className={cn(over && 'bg-hover ring-2 ring-brand')}
       onDragOver={(e) => { if (!dragHasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = uploads.busy ? 'none' : 'copy'; if (!over) setOver(true); }}
@@ -143,7 +157,7 @@ export function FilesCard({ project, api = realUploadApi, skillFiles = [] }: { p
         </div>
       )}
       <LinkedFoldersSection project={project} onChanged={refresh} />
-      <FilePreview projectId={project.id} row={viewing} onClose={() => setViewing(null)} />
+      <FilePreview projectId={project.id} row={viewing ?? (linked && canPreview(linked) ? linked : null)} onClose={() => { setViewing(null); if (asked !== null) plainAddress(); }} />
       <AlertDialog open={!!asking} onOpenChange={(o) => { if (!o && !removing) setAsking(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader><AlertDialogTitle>{copy?.title}</AlertDialogTitle><AlertDialogDescription>{copy?.body}</AlertDialogDescription></AlertDialogHeader>

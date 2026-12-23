@@ -348,6 +348,15 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 crate::novie_tab::FLAG,
                 r,
             );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_watch_novie
+                    && (app.config.novie_screen.as_ref())
+                        .is_some_and(crate::novie_screen::Settings::has_hand),
+                &request.method,
+                &request.path,
+                crate::novie_hand::FLAG,
+                r,
+            );
             // Noevia's own workflows are admin only, so the page is offered to the same viewers.
             let r = crate::chat_model::with_flag_named(
                 viewer_may_open_workspaces && app.config.native_workflows,

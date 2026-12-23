@@ -2,11 +2,12 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { Bot, BookOpen, Cpu, FileText, FolderKanban, MessageCircle, Search, Settings, SquarePen, Users, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
-import { searchChatText } from '../../shared/api';
+import { projectFileTextSearchOffered, searchChatText, searchProjectFileText } from '../../shared/api';
+import { SEARCH_MAX_QUERY, highlightSegments, mergeProjectFileHits, type ProjectFileTextSearch } from '../../shared/sidebar-search';
 import { useWorkspace } from '../data/workspace';
 import { useNavFacts } from './nav-facts';
 import { ShellContext } from './shell-context';
-import { go } from './routes';
+import { go, goPath } from './routes';
 import { destinationHits, fileHits, type Place } from '../lib/rail-search';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
 import { SETTINGS_PAGES } from '../lib/entry-routes';
@@ -28,7 +29,7 @@ const QUICK_PLACES: Place[] = ['agents', 'chat', 'diary', 'projects', 'assistant
 const MAX_CHATS = 8;
 const MAX_PROJECTS = 4;
 
-interface Item { key: string; label: string; hint?: string; title?: string; icon: LucideIcon; run: () => void }
+interface Item { key: string; label: string; hint?: string; title?: string; /** The words around a match in a file's text. */ excerpt?: string; icon: LucideIcon; run: () => void }
 
 /**
  * ⌘K / Ctrl+K, in every mode and on every page: one box that finds chats, projects, files in projects, places and Settings pages, and jumps there.
@@ -43,6 +44,7 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const [textHits, setTextHits] = useState<Set<string>>(new Set());
+  const [fileText, setFileText] = useState<(ProjectFileTextSearch & { query: string }) | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -65,6 +67,22 @@ export function CommandPalette() {
     const id = window.setTimeout(() => { searchChatText(q).then((r) => { if (live) setTextHits(new Set(r.chats)); }).catch(() => { if (live) setTextHits(new Set()); }); }, 250);
     return () => { live = false; window.clearTimeout(id); };
   }, [open, q]);
+
+  // What is written in the files of the person's projects is matched on the server too, where it offers that (#2953). An answer counts only for
+  // the text it was asked for; a server without this search is asked once, and names are then all there is.
+  const askFileText = open && q.length >= 2 && q.length <= SEARCH_MAX_QUERY && projectFileTextSearchOffered();
+  useEffect(() => {
+    if (!askFileText) { setFileText(null); return undefined; }
+    let live = true;
+    const id = window.setTimeout(() => {
+      searchProjectFileText(q)
+        .then((r) => { if (live) setFileText({ ...r, query: q }); })
+        .catch(() => { if (live) setFileText({ files: [], truncated: false, query: q }); });
+    }, 300);
+    return () => { live = false; window.clearTimeout(id); };
+  }, [askFileText, q]);
+  const fileAnswer = fileText?.query === q ? fileText : null;
+  const filesPending = askFileText && !fileAnswer;
 
   const close = () => setOpen(false);
   const openSettings = (slug: string) => { if (shell) shell.openSettings(SETTINGS_PAGES[slug]); else window.location.hash = `/settings/${slug}`; };
@@ -103,10 +121,11 @@ export function CommandPalette() {
         : { key: `settings:${d.id}`, label: d.label, hint: d.via ? t('rail.matchesWord', { word: d.via }) : undefined, icon: Settings, run: () => openSettings(d.slug) });
     const actions = q.length >= 2 ? [newChat, ...newTask, settingsRoot].filter((i) => i.label.toLowerCase().includes(q)) : [];
     if (actions.length || dest.length) out.push({ label: t('rail.goTo'), items: [...actions, ...dest] });
-    const files = fileHits(projects, q).map((f): Item => ({ key: `file:${f.projectId}:${f.file}`, label: f.file, hint: f.projectName, title: t('rail.fileInProject', { file: f.file, project: f.projectName }), icon: FileText, run: () => go('projects', f.projectId) }));
+    const byName = fileHits(projects, q).map((f) => ({ id: `${f.projectId}/${f.file}`, projectId: f.projectId, projectName: f.projectName, name: f.file }));
+    const files = mergeProjectFileHits(byName, fileAnswer?.files ?? [], projects).map((f): Item => ({ key: `file:${f.id}`, label: f.name, hint: f.projectName, title: t('rail.fileInProject', { file: f.name, project: f.projectName }), excerpt: f.excerpt, icon: FileText, run: () => goPath('projects', f.projectId, 'file', f.name) }));
     if (files.length) out.push({ label: t('rail.filesInProjects'), items: files });
     return out;
-  }, [q, chats, projects, facts, textHits, t, shell]);
+  }, [q, chats, projects, facts, textHits, fileAnswer, t, shell]);
 
   const flat = groups.flatMap((g) => g.items);
   const safeActive = Math.min(active, Math.max(0, flat.length - 1));
@@ -115,7 +134,7 @@ export function CommandPalette() {
   const choose = (item: Item | undefined) => { if (!item) return; close(); item.run(); };
   let index = -1;
   const body: ReactNode = flat.length === 0
-    ? <p className="palette-empty" role="status">{t('rail.noMatch', { query })}</p>
+    ? <p className="palette-empty" role="status">{filesPending ? t('rail.searching') : t('rail.noMatch', { query })}</p>
     : groups.map((g) => (
       <div key={g.label} role="group" aria-label={g.label} className="palette-group">
         <div className="palette-label">{g.label}</div>
@@ -125,11 +144,13 @@ export function CommandPalette() {
           const Icon = item.icon;
           return (
             <button key={item.key} type="button" id={`palette-opt-${mine}`} role="option" aria-selected={mine === safeActive} data-active={mine === safeActive} data-palette-item=""
-              onMouseMove={() => setActive(mine)} onClick={() => choose(item)} title={item.title} className={cn('palette-row', mine === safeActive && 'on')}>
+              onMouseMove={() => setActive(mine)} onClick={() => choose(item)} title={item.title} className={cn('palette-row', item.excerpt && 'has-excerpt', mine === safeActive && 'on')}>
               <Icon className="i s" strokeWidth={1.6} aria-hidden />
               <span className="ell" data-testid="palette-label">{item.label}</span>
               {item.hint && <span className="sr-only">, </span>}
               {item.hint && <span className="hint ell" data-testid="palette-hint">{item.hint}</span>}
+              {item.excerpt && <span className="sr-only">, </span>}
+              {item.excerpt && <span className="excerpt" data-testid="palette-excerpt">{highlightSegments(item.excerpt, q).map((s) => (s.match ? <mark key={s.key}>{s.text}</mark> : s.text))}</span>}
             </button>
           );
         })}
@@ -161,6 +182,7 @@ export function CommandPalette() {
           />
         </label>
         <div id="palette-list" ref={listRef} role="listbox" aria-label={t('rail.goTo')} className="palette-list">{body}</div>
+        {fileAnswer?.truncated && <p className="palette-note" role="status">{t('rail.filesTruncated')}</p>}
       </DialogContent>
     </Dialog>
   );
