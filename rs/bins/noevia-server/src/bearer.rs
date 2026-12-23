@@ -60,6 +60,41 @@ mod tests {
         assert_eq!(t.capacity(), t.len());
     }
 
+    /// A request or header value built in `src` takes its bearer from this module: no other file makes
+    /// one from a plain string. (Header lists passed on as text pairs are not looked at.)
+    #[test]
+    fn no_other_file_builds_a_bearer_header_value() {
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) -> usize {
+            let mut files = 0;
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.to_string_lossy().into_owned();
+                if path.is_dir() {
+                    files += walk(&path, found);
+                } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                    files += 1;
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+                    let code: String = code.split_whitespace().collect::<String>().to_lowercase();
+                    for made in [
+                        "headervalue::from_str(&format!(\"bearer",
+                        "authorization,format!(\"bearer",
+                        "\"authorization\",format!(\"bearer",
+                    ] {
+                        if code.contains(made) {
+                            found.push(format!("{name}: {made}"));
+                        }
+                    }
+                }
+            }
+            files
+        }
+        let mut found = Vec::new();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        assert!(walk(&src, &mut found) > 100, "the source was read");
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
     #[test]
     fn the_header_value_is_sensitive_and_redacted_from_debug() {
         let v = bearer("sk-qa-843").unwrap();
