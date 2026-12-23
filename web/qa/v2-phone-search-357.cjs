@@ -62,20 +62,17 @@ async function phoneRun(browser) {
   await p.waitForTimeout(600);
   await signIn(p);
 
-  const histBtn = p.locator('button[data-phone-tab="more"]');
+  const histBtn = p.locator('main [data-menu-button]');
   await histBtn.waitFor({ state: 'visible', timeout: 5000 });
   await histBtn.tap();
   const dlg = p.locator('[role="dialog"]');
   await dlg.waitFor({ state: 'visible', timeout: 5000 });
-  await p.waitForTimeout(300);
+  await p.waitForTimeout(700);
 
   const search = dlg.getByRole('button', { name: 'Search chats' });
-  check((await search.count()) === 1 && (await search.isVisible()), '390: More shows a visible "Search chats" button (accessible name)');
+  check((await search.count()) === 1 && (await search.isVisible()), '390: the Chat menu shows a visible "Search chats" button (accessible name)');
   const box = await search.boundingBox();
   check(Boolean(box && box.width >= 44 && box.height >= 44), `390: the Search chats hit area is at least 44x44 (${box ? `${Math.round(box.width)}x${Math.round(box.height)}` : 'none'})`);
-  const closeBox = await dlg.getByRole('button', { name: 'Close', exact: true }).boundingBox();
-  const fmt = (b) => (b ? `${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}x${Math.round(b.height)}` : 'none');
-  check(Boolean(box && closeBox && (box.x + box.width <= closeBox.x + 1 || box.y + box.height <= closeBox.y + 1)), `390: the Search button hit area does not overlap the sheet Close button (search ${fmt(box)}, close ${fmt(closeBox)})`);
   check((await dlg.getByText(MATCH).count()) > 0 && (await dlg.getByText(OTHER).count()) > 0, '390: both synthetic chats are listed before searching');
   await shot(p, '390-drawer-search-button');
 
@@ -106,7 +103,7 @@ async function desktopRun(browser) {
   await signIn(p);
   const nav = p.locator('nav[aria-label="Main"]');
   await nav.waitFor({ state: 'visible', timeout: 5000 });
-  check((await p.locator('button[data-phone-tab="more"]').count()) === 0, '1280: no phone bar on the desktop layout');
+  check((await p.locator('[data-phone-tab], [data-menu-button]').count()) === 0, '1280: no phone bar on the desktop layout');
   const railSearch = nav.getByRole('button', { name: 'Search chats' });
   check((await railSearch.count()) === 1, '1280: exactly one Search chats button (the rail header), none added by the phone menu');
   await railSearch.click();

@@ -330,7 +330,12 @@ pub(crate) async fn watch_peer_eof(
                     probe_opt = Some(p);
                     continue;
                 }
-                match AsyncFd::with_interest(p, Interest::READABLE | Interest::ERROR) {
+                // Deprecated since tokio 1.53.3 in favour of an `unsafe` constructor, which this
+                // workspace forbids. The rule that constructor states holds here: `PeerProbe` owns
+                // its socket until it is dropped and `as_raw_fd` always returns that one descriptor.
+                #[allow(deprecated)]
+                let registered = AsyncFd::with_interest(p, Interest::READABLE | Interest::ERROR);
+                match registered {
                     Ok(fd) => async_fd = Some(fd),
                     Err(_) => {
                         // Registration failed on this fd; fail open rather than risking false
