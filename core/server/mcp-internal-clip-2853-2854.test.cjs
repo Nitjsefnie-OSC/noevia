@@ -8,7 +8,7 @@ const { createInternalTools } = require('./mcp-internal-tools.cjs');
 const CTX = { userId: 'qa-user', projectId: 'qa-proj' };
 const MARK = '\n…[truncated]';
 
-function tools({ files = [{ name: 'QA.md', content: 'x' }], search = async () => [] } = {}) {
+function tools({ files = [{ name: 'QA.md', content: 'x' }], search = async () => [], rag = true } = {}) {
   const project = { id: 'qa-proj', files };
   const calls = [];
   const t = createInternalTools({
@@ -16,7 +16,7 @@ function tools({ files = [{ name: 'QA.md', content: 'x' }], search = async () =>
     getProject: (id) => (id === project.id ? project : null),
     diary: async () => ({}),
     readProjectFile: async () => '',
-    ragAvailable: () => true,
+    ragAvailable: () => rag,
     search: async (...args) => { calls.push(args); return search(...args); },
   });
   return { t, calls };
@@ -94,4 +94,13 @@ test('switch 1: the file list is cut the same way', withSwitch('1', async () => 
   const out = await t.project_list_files.handler({}, CTX);
   assert.equal(out, `${head}${'n'.repeat(8000 - head.length - 1)}${MARK}`);
   assert.ok(!`${head}${name}${tail}`.slice(0, 8000).isWellFormed(), 'today would halve it');
+}));
+
+test('switch 1: word-for-word excerpts without retrieval are cut the same way', withSwitch('1', async () => {
+  // The excerpt holds the whole query, so a long query carries it over the cap: unit 8 000 lands inside the emoji.
+  const query = HALVED;
+  const { t, calls } = tools({ files: [{ name: 'QA.md', content: query }], rag: false });
+  const out = await t.project_search.handler({ query }, CTX);
+  assert.equal(calls.length, 0, 'nothing is searched');
+  assert.equal(out, `[from QA.md] ${'a'.repeat(8000 - 13 - 1)}${MARK}`);
 }));
