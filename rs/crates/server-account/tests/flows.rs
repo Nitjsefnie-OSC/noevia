@@ -1771,6 +1771,67 @@ fn cookie_writes_without_an_origin_need_a_same_origin_fetch_site() {
     assert_eq!(v["user"]["displayName"], "qa-origin");
 }
 
+/// The routes that answer before a sign-in ask the same question from the headers alone: with no Origin,
+/// a `Sec-Fetch-Site` that is there must be `same-origin`. A client that sends neither (no browser) passes.
+#[test]
+fn open_writes_without_an_origin_need_a_same_origin_fetch_site_when_they_name_one() {
+    let w = world(true);
+    let mut owner = Browser::new("192.0.2.98");
+    setup(&w, &mut owner);
+    let from = |ip: &str, site: Option<&str>| Browser {
+        no_origin: true,
+        fetch_site: site.map(str::to_owned),
+        ..Browser::new(ip)
+    };
+    let refused = (403, serde_json::Value::from("origin not allowed"));
+    let paths = [
+        "/api/setup/complete",
+        "/api/auth/login/password",
+        "/api/auth/login/mfa",
+        "/api/auth/login/passkey/options",
+        "/api/auth/login/passkey/verify",
+        "/api/auth/invitations/accept",
+        "/api/auth/recovery/complete",
+        "/api/auth/device/code",
+        "/api/auth/device/token",
+    ];
+    for (i, path) in paths.into_iter().enumerate() {
+        let ip = format!("192.0.2.{i}");
+        for site in ["cross-site", "same-site", "none", ""] {
+            let (s, v, r) = call(&w, &mut from(&ip, Some(site)), "POST", path, "{}", T0 + 1);
+            assert_eq!((s, v["error"].clone()), refused, "{path} {site:?}");
+            assert!(r.cookies.is_empty(), "{path} {site:?}");
+        }
+        for site in [Some("same-origin"), None] {
+            let (s, v, _) = call(&w, &mut from(&ip, site), "POST", path, "{}", T0 + 1);
+            assert_ne!((s, v["error"].clone()), refused, "{path} {site:?}");
+        }
+    }
+    // The device routes give the same answer before their body is read.
+    let early = |site: Option<&str>| {
+        let req = Request {
+            method: "POST".into(),
+            path: "/api/auth/device/code".into(),
+            creds: Creds {
+                sec_fetch_site: site.map(str::to_owned),
+                method: "POST".into(),
+                ..Creds::default()
+            },
+            user_agent: "synthetic-test".into(),
+            content_type: "application/json".into(),
+            client_ip: "192.0.2.99".into(),
+            body: Body::default(),
+        };
+        match w.acct.device_preflight(&req, || T0 + 1) {
+            server_account::DevicePreflight::Refused(reply) => reply.status,
+            _ => 0,
+        }
+    };
+    assert_eq!(early(Some("cross-site")), 403);
+    assert_eq!(early(Some("same-origin")), 0);
+    assert_eq!(early(None), 0);
+}
+
 #[test]
 fn a_cookie_and_a_device_token_together_are_refused() {
     let w = world(true);

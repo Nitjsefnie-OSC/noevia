@@ -59,8 +59,8 @@ export { uid };
 export const KEPT_POLL_MS = 1500;
 const KEPT_WAIT_MS = 15 * 60_000;
 const KEPT_ENDED_WAIT_MS = 30_000;
-/** web#369: how long a steer looks for the stopped reply's saved copy. The server answers a Stop a moment before it saves, so one
- *  read straight away can come too early; past this, nothing was kept. */
+/** web#369: how long a steer looks for the stopped reply's saved copy when the server did not say what became of it: an older one
+ *  answers a Stop a moment before it saves, so one read straight away can come too early; past this, nothing was kept. */
 const STEER_SAVE_WAIT_MS = 2000;
 const STEER_SAVE_POLL_MS = 250;
 
@@ -84,6 +84,11 @@ function keptMessageMissing(entries: { role: string; content: unknown }[], kept:
 function withKeptPlaceholder(messages: Message[], kept: KeptTurn): Message[] {
   const ask: Message[] = keptMessageMissing(messages, kept) ? [{ id: uid(), role: 'user', content: kept.message }] : [];
   return [...messages, ...ask, { id: uid(), role: 'assistant', content: kept.partial, keptRunning: true, processingStatus: t('chat.keptRunning') }];
+}
+
+/** noevia#4497: the chat once the server's copy of a stopped reply was given up on: what was shown of it stays, as a stopped reply. */
+function keepShownReply(messages: Message[]): Message[] {
+  return messages.filter((m) => !m.keptRunning || m.content).map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, stopped: true } : m));
 }
 
 /** The saved copy, keeping the ids of the messages already on screen in the same places, so they are not drawn anew. */
@@ -224,6 +229,22 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     else if (loadedFor.current === chatId) { revBox.current = { chatId, rev }; setMessages(restored); }
   }, [chatId, currentMessages, setMessages]);
 
+  const persistLocal = useCallback((id: string, msgs: Message[]) => {
+    if (historyFailedRef.current) return;
+    if (hasChatStream(id)) { persistChatStream(id, msgs); return; }
+    const box = revBox.current;
+    saves.current = saves.current
+      .then(() => runTranscriptSave({
+        chatId: id,
+        messages: msgs,
+        getRevision: () => box.rev,
+        setRevision: (rev) => { box.rev = rev; },
+        onMerged: (merged) => { if (loadedFor.current === id) setMessages(merged); },
+        onError: (err) => { if (loadedFor.current === id) setSaveError(err); },
+      }))
+      .catch(() => { if (loadedFor.current === id) setSaveError(t('chat.saveFailed')); });
+  }, [setMessages]);
+
   // web#301: a kept turn that ended here without its `done`, or ran on while this chat was away or the page reloaded: the
   // server saves its reply (finished, or so far and marked interrupted). Its saved copy is read until it holds that reply,
   // then shown in place of this tab's own copy, so a shorter copy from here is never what the chat keeps (rs#951).
@@ -245,6 +266,13 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       // that had not answered when the page went (noevia-rs#1034) is shown as interrupted instead, with its Retry. When even its
       // message was never saved (#340), the chat also says it did not save.
       const kept = keptTurnOf(chatId);
+      if (kept?.unsaved && !kept.elsewhere && (hasChatStream(chatId) || loadedFor.current === chatId)) {
+        // noevia#4497: the server said that the stopped reply was not saved, and it never turned up: the copy here is the only one.
+        if (!hasChatStream(chatId)) setMessages(keepShownReply);
+        clearKeptTurn(chatId);
+        persistLocal(chatId, currentMessages());
+        return;
+      }
       if (!hasChatStream(chatId)) {
         setMessages((prev) => (kept?.unanswered
           ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
@@ -282,23 +310,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     };
     read();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [chatId, keptPending, streamLive, loadingState, setMessages, currentMessages, showSavedKept]);
-
-  const persistLocal = useCallback((id: string, msgs: Message[]) => {
-    if (historyFailedRef.current) return;
-    if (hasChatStream(id)) { persistChatStream(id, msgs); return; }
-    const box = revBox.current;
-    saves.current = saves.current
-      .then(() => runTranscriptSave({
-        chatId: id,
-        messages: msgs,
-        getRevision: () => box.rev,
-        setRevision: (rev) => { box.rev = rev; },
-        onMerged: (merged) => { if (loadedFor.current === id) setMessages(merged); },
-        onError: (err) => { if (loadedFor.current === id) setSaveError(err); },
-      }))
-      .catch(() => { if (loadedFor.current === id) setSaveError(t('chat.saveFailed')); });
-  }, [setMessages]);
+  }, [chatId, keptPending, streamLive, loadingState, setMessages, currentMessages, showSavedKept, persistLocal]);
 
   const send = useCallback(async (text: string, base?: Message[], turn: Turn = {}): Promise<StreamOutcome> => {
     // A stream in flight (its controller registered in chat-streams before any await) blocks a second send; the render-time `streaming` is stale here.
@@ -333,23 +345,28 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     else if (isKeptTurnPending(chatId)) {
       // Only an answered Stop ends the turn; a failed one leaves the long wait (the turn may still be running).
       const since = keptTurnOf(chatId)?.since;
-      void stopChatTurn(chatId, keptTurnOf(chatId)?.turn).then(() => { if (since !== undefined) markKeptTurnEnded(chatId, since); }, () => undefined);
+      void stopChatTurn(chatId, keptTurnOf(chatId)?.turn).then(({ save }) => { if (since !== undefined) markKeptTurnEnded(chatId, since, save); }, () => undefined);
     }
   }, [chatId]);
 
   /** Steer: stop the reply. A kept turn's saved copy is then read here, not waited for: when the Stop was answered and nothing was
-   *  saved, the wait ends, so that the steer is sent instead of failing. */
-  const stopForSteer = useCallback(() => stopChatStreamForSteer(chatId, async (deadline) => {
+   *  saved, the wait ends, so that the steer is sent instead of failing. noevia#4497: a server that says what became of the reply is
+   *  believed, so one read is enough; only a save still going on is looked for until the deadline, and if it does not land the wait
+   *  stands and nothing is sent over it. */
+  const stopForSteer = useCallback(() => stopChatStreamForSteer(chatId, async (deadline, save) => {
     const since = keptTurnOf(chatId)?.since;
-    const until = Math.min(Date.now() + STEER_SAVE_WAIT_MS, deadline - 2 * STEER_SAVE_POLL_MS);
+    const last = deadline - 2 * STEER_SAVE_POLL_MS;
+    const until = save === undefined ? Math.min(Date.now() + STEER_SAVE_WAIT_MS, last) : save === 'pending' ? last : 0;
     for (;;) {
       const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
       const kept = keptTurnOf(chatId);
       // Another chat is open now, the steer was given up, or the wait above has already read the reply.
       if (loadedFor.current !== chatId || Date.now() >= deadline || !kept || kept.since !== since) return;
-      if (!keptReplyMissing(history, kept)) showSavedKept(history, rev, kept);
+      if (save === 'saved' || !keptReplyMissing(history, kept)) showSavedKept(history, rev, kept);
       else if (Date.now() < until) { await new Promise((resolve) => window.setTimeout(resolve, STEER_SAVE_POLL_MS)); continue; }
-      else if (!hasChatStream(chatId)) setMessages((prev) => prev.filter((m) => !m.keptRunning));
+      else if (save === 'pending') return;
+      // The save failed: what this page has of the reply goes with the steer. A live stream's copy is already in the chat.
+      else if (!hasChatStream(chatId)) setMessages(save === 'failed' ? keepShownReply : (prev) => prev.filter((m) => !m.keptRunning));
       clearKeptTurn(chatId);
       return;
     }

@@ -335,10 +335,7 @@ impl Machines for FrontMachines {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, request.accept);
         if let Some(key) = request.local.as_ref().and_then(|l| l.key.as_ref()) {
-            let mut value =
-                reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key.expose()))
-                    .map_err(|_| Unsent(ConnectWhy::Other))?;
-            value.set_sensitive(true);
+            let value = crate::bearer::bearer(key.expose()).ok_or(Unsent(ConnectWhy::Other))?;
             post = post.header(reqwest::header::AUTHORIZATION, value);
         }
         let sent = post.body(request.body).send().await.map_err(|e| {

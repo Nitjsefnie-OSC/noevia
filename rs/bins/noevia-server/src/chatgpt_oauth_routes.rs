@@ -1854,11 +1854,11 @@ impl Broker {
                 .collect::<String>()
                 .replace('+', "%20")
         );
-        let mut request = client
+        let request = client
             .get(url)
             .header("content-type", "application/json")
-            .header("accept", "application/json")
-            .header("authorization", format!("Bearer {}", t.access.as_str()))
+            .header("accept", "application/json");
+        let mut request = crate::bearer::with_bearer(request, t.access.as_str())
             .header("chatgpt-account-id", t.account_id.as_str());
         if t.fed_ramp {
             request = request.header("x-openai-fedramp", "true");
