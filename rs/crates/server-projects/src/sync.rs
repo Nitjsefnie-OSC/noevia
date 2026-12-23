@@ -1715,7 +1715,11 @@ mod tests {
         rig.storage.put("docs/Diary/2031-01.md", b"entry");
         rig.storage.put("docs/Diary/old/2030.md", b"entry");
         rig.sync();
-        assert_eq!(rig.names().len(), 3, "without a Diary folder it is a folder like any other");
+        assert_eq!(
+            rig.names().len(),
+            3,
+            "without a Diary folder it is a folder like any other"
+        );
         rig.diary = Diary::of("webdav", "Docs/diary");
         let before = rig.storage.log().len();
         let (reply, body) = rig.sync();
@@ -1723,7 +1727,7 @@ mod tests {
         assert_eq!(rig.names(), ["docs/plan.md"], "earlier copies go too");
         let log = rig.storage.log();
         assert!(
-            !log[before..].iter().any(|l| l.contains("Diary/")),
+            !log[before..].iter().any(|l| l.contains("Diary")),
             "nothing in it is listed or read: {:?}",
             &log[before..]
         );

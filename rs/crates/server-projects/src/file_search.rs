@@ -16,6 +16,7 @@
 //! The query follows the chat search (`workspace::search`): trimmed, at most 200 UTF-16 units (400
 //! beyond that), fewer than two answers nothing, and the match is a plain substring under
 //! `String.prototype.toLowerCase` (never a pattern).
+use crate::diary_folder::Diary;
 use crate::{free_chats, sources, store, workspace, Ctx, Reply};
 use js_json::{wtf16, JValue};
 use std::io::Read;

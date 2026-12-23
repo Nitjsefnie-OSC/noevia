@@ -2498,7 +2498,10 @@ async fn copies_leave_the_projects_when_a_diary_folder_is_chosen_and_at_start_up
     let names = || -> Vec<String> {
         let all = j(&std::fs::read_to_string(dir.join("projects.json")).unwrap());
         let files = all["projects"][0]["files"].as_array().unwrap();
-        files.iter().map(|f| f["name"].as_str().unwrap().to_owned()).collect()
+        files
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect()
     };
     let left = ["Notes/plan.md", "upload.md"];
     write();

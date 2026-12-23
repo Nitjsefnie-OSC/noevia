@@ -208,7 +208,10 @@ mod tests {
     const USER: &str = "dddddddd-4444-4ddd-8ddd-dddddddddddd";
 
     fn file(name: &str, source: &str) -> JValue {
-        JValue::obj([("name", JValue::from(name)), ("source", JValue::from(source))])
+        JValue::obj([
+            ("name", JValue::from(name)),
+            ("source", JValue::from(source)),
+        ])
     }
 
     #[test]
@@ -225,7 +228,12 @@ mod tests {
         ] {
             assert!(d.keeps_out(p), "{p}");
         }
-        for p in ["Notes", "Notes/Diary-tips.md", "Notes/plan.md", "x/Notes/Diary/a.md"] {
+        for p in [
+            "Notes",
+            "Notes/Diary-tips.md",
+            "Notes/plan.md",
+            "x/Notes/Diary/a.md",
+        ] {
             assert!(!d.keeps_out(p), "{p}");
         }
         // Two spellings of one letter, and only where the letter is.
@@ -282,8 +290,14 @@ mod tests {
         };
         assert_eq!(names("p1"), ["Notes/plan.md", "Notes/Diary/upload.md"]);
         assert_eq!(names("p2"), ["Notes/Diary/p2/Text/own.md"]);
-        assert!(!texts.join(format!("{entry}.txt")).exists(), "its text is gone");
-        assert!(texts.join(format!("{shared}.txt")).exists(), "another file still has this one");
+        assert!(
+            !texts.join(format!("{entry}.txt")).exists(),
+            "its text is gone"
+        );
+        assert!(
+            texts.join(format!("{shared}.txt")).exists(),
+            "another file still has this one"
+        );
         let assets = store::find(&list, "p1").unwrap().get("assets").clone();
         assert!(!js_json::stringify(&assets).unwrap().contains("i1"));
         assert!(extract_queue::pending(&dir, "p1", "Notes/Diary/a.md").is_none());

@@ -46,7 +46,11 @@ pub async fn run(app: &Arc<App>) {
 }
 
 /// Takes copies of Diary entries out of the account's projects; the log gets the count, no name.
-pub(crate) fn drop_diary_copies(app: &App, user: &str, diary: &server_projects::diary_folder::Diary) {
+pub(crate) fn drop_diary_copies(
+    app: &App,
+    user: &str,
+    diary: &server_projects::diary_folder::Diary,
+) {
     let Some(data_dir) = app.config.data_dir.as_deref() else {
         return;
     };

@@ -450,10 +450,16 @@ pub(crate) fn remove_text(dir: &Path, project_id: &str, reference: &str) {
     if id.is_empty() {
         return;
     }
-    let file = dir.join("project-sources").join(id).join(format!("{reference}.txt"));
+    let file = dir
+        .join("project-sources")
+        .join(id)
+        .join(format!("{reference}.txt"));
     if let Err(e) = std::fs::remove_file(file) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("noevia-server: a stored source text could not be removed: {}", e.kind());
+            eprintln!(
+                "noevia-server: a stored source text could not be removed: {}",
+                e.kind()
+            );
         }
     }
 }
