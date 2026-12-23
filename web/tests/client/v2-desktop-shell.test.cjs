@@ -125,7 +125,7 @@ test("Chat's menu: Search with the close button on the same row, New chat, Proje
 
 test('decisions that wait for you are counted on Agents in the slim menu, where they show with every second menu away', async () => {
   const base = handlerWith(CHATS);
-  await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel.startsWith('/api/code/active') ? { tasks: ['t1', 't2'].map((id) => ({ id, projectId: 'p1', projectName: 'Weekend trips', title: 'A made-up task', status: 'waiting_approval', stage: 'edit', updatedAt: now, approvalAction: 'write file' })) } : base(rel)) }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/features' ? { flags: { agents: true, codeHarness: true }, features: [] } : rel.startsWith('/api/code/active') ? { tasks: ['t1', 't2'].map((id) => ({ id, projectId: 'p1', projectName: 'Weekend trips', title: 'A made-up task', status: 'waiting_approval', stage: 'edit', updatedAt: now, approvalAction: 'write file' })) } : base(rel)) }, async (d) => {
     await mountShell(d);
     const badge = await d.waitFor(() => entry(d, 'agent')?.querySelector('.slim-badge'), { what: 'the count', timeout: 4000 });
     assert.equal(badge.textContent, '2');
