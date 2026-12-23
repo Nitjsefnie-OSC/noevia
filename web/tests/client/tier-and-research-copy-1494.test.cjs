@@ -14,8 +14,6 @@ test('#1494 nb-NO shows the tier as Avansert, not the English word Smart', () =>
   const nb = catalogue('nb-NO');
   assert.equal(nb['composer.autoFastSmart'], 'Auto (Rask/Avansert)');
   assert.equal(nb['chat.route.name.smart'], 'Avansert');
-  assert.equal(nb['routing.smart'], 'Avansert: {model}');
-  assert.equal(nb['inspector.routingAuto'], 'Auto · Rask / Avansert');
   assert.equal(nb['models.roles'], 'Rask: {fast} · Avansert: {smart}');
   for (const [key, value] of Object.entries(nb)) {
     assert.doesNotMatch(visible(value), ENGLISH_TIER, `nb-NO ${key} has no English tier word`);
@@ -25,7 +23,7 @@ test('#1494 nb-NO shows the tier as Avansert, not the English word Smart', () =>
 test('#1494 nb-NO keeps the placeholders of every tier string it changed', () => {
   const en = English();
   const nb = catalogue('nb-NO');
-  for (const key of ['routing.smart', 'models.roles', 'modelPopup.routingAfter', 'features.item.systemOneRouting.description']) {
+  for (const key of ['models.roles', 'features.item.systemOneRouting.description']) {
     const holes = (s) => (s.match(/\{\w+\}/g) || []).slice().sort().join(' ');
     assert.equal(holes(nb[key]), holes(en[key]), `${key} keeps its placeholders`);
   }

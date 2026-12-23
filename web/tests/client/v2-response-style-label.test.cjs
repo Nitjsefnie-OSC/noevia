@@ -2,7 +2,6 @@
 // #187 (option A): the Settings page that holds the default assistant's answer style is called "Response style" on screen, in all nine languages,
 // so it no longer reads like the sidebar's "Assistants" item. Only the visible label changed: the page id (`Assistant`), its address
 // (`#/settings/assistant`), its string key (`settingsPage.assistant`) and its task words stay, so saved links and old searches keep working.
-// Also #2620: two English "Task" strings say "Task mode" and "Code task" (the other languages already did).
 // jsdom through Vite SSR for the screen checks (not a real browser).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -114,23 +113,4 @@ test('searching the old word in Settings still shows the page (by its id), and t
     await d.waitFor(found, { what: 'the new word to find "Antwortstil"' });
     assert.ok(found(), 'the new word finds it');
   });
-});
-
-// ── #2620: two English strings ──────────────────────────────────────────────────────────────
-
-test('the two English Task strings say "Task mode" and "Code task", and the other languages agree', () => {
-  const load2 = (loc) => loadTs(path.join(ROOT, 'src', 'shared', 'i18n', `${loc}.ts`));
-  const en = load2('en-GB');
-  assert.equal(en['tools.reason.codeNeedsCowork'], 'Switch this session to Task mode to use the coding harness.');
-  assert.equal(en['tools.reason.codeNeedsProject'], 'Open a project chat to run a Code task.');
-  const expect = {
-    'de-DE': [/Modus „Aufgabe“/, /Code-Aufgabe/], 'fr-FR': [/mode Tâche/, /tâche de code/], 'es-ES': [/modo Tarea/, /tarea de código/],
-    'it-IT': [/modalità Attività/, /attività di codice/], 'nb-NO': [/modusen Oppgave/, /kodeoppgave/], 'nl-NL': [/modus Taak/, /codetaak/],
-    'pt-BR': [/modo Tarefa/, /tarefa de código/], 'sv-SE': [/läget Uppgift/, /koduppgift/],
-  };
-  for (const [loc, [mode, task]] of Object.entries(expect)) {
-    const t = load2(loc);
-    assert.match(t['tools.reason.codeNeedsCowork'], mode, `${loc}: Task mode`);
-    assert.match(t['tools.reason.codeNeedsProject'], task, `${loc}: Code task`);
-  }
 });

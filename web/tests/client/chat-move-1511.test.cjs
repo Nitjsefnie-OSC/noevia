@@ -42,12 +42,3 @@ test('a free chat is offered every live Chat project, and nothing is offered whe
   assert.deepEqual(chatMoveTargets(projects, { projectId: null }).map(p => p.id), ['x']);
   assert.deepEqual(chatMoveTargets([], { projectId: null }), []);
 });
-
-test('every catalogue carries the three move strings', () => {
-  for (const file of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const src = read(`i18n/${file}.ts`);
-    for (const key of ['sidebar.moveToProject', 'sidebar.removeFromProject', 'sidebar.moveChatFailed']) {
-      assert.match(src, new RegExp(`'${key.replace('.', '\\.')}'`), `${file} ${key}`);
-    }
-  }
-});

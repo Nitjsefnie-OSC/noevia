@@ -17,6 +17,8 @@
 //! - a number under `updatedAt`, `observedAt`, `compactedAt`, `savedAt` or `startedAt` that lies inside
 //!   this case's run reads as the recording's fixed instant;
 //! - a number under `timeToFirstToken` or `elapsedMs` below a minute reads as 0;
+//! - a saved reply's `warning` and `stats.firstTokenSeconds` are taken off: Node kept neither (noevia#4498; asserted in
+//!   chat-turn's tests/record_notes_4498.rs);
 //! - the signed-in user's id reads as `qa-user`;
 //! - a uuid v4 string, bare or after `ap-` or `gate-`, reads as `<uuid>` (on both sides), and a `gate-` uuid
 //!   inside an engine request body is numbered by first appearance (`gate-<1>`).
@@ -2146,6 +2148,20 @@ fn gate_ids(text: &str) -> String {
 fn settle(v: &mut JValue, user: &str, window: (f64, f64)) {
     match v {
         JValue::Obj(pairs) => {
+            let reply = pairs
+                .iter()
+                .any(|(k, x)| k == "role" && x.as_str() == Some("assistant"));
+            if reply && !user.is_empty() {
+                for (k, x) in pairs.iter_mut() {
+                    if let ("stats", JValue::Obj(figures)) = (k.as_str(), x) {
+                        figures.retain(|(name, _)| name != "firstTokenSeconds");
+                    }
+                }
+                pairs.retain(|(k, x)| {
+                    k != "warning"
+                        && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
+                });
+            }
             for (k, x) in pairs.iter_mut() {
                 if let JValue::Num(n) = x {
                     let at = matches!(

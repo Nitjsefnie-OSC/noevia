@@ -15,6 +15,8 @@
 //! - `partial` (#1507) is the chat's saved partial reply (`chat-partials/<sha256 of id>.json`)
 //!   without its internal `running` marker, present only when it is a plain object and the reply
 //!   that wrote it is not still running ([`partial::state`]).
+//! - `archived` (sbstndalton/noevia#4499, not in Node) is how many of the chat's oldest messages were
+//!   moved to its archive file, present only when some were. Only the number: no text of theirs.
 //!
 //! Fixed against Node:
 //! - Node hid a partial while a reply ran for the same chat id in its own memory, a set shared by
@@ -55,10 +57,51 @@ pub fn history_file(dir: &Path, safe_id: &str) -> PathBuf {
 }
 
 /// The chat's archive, next to its transcript: the oldest entries the chat cap moved out of the
-/// transcript, one compact JSON entry a line, oldest first ([`crate::transcript`], #763). Never
-/// read by a route yet; removed with the chat.
+/// transcript, one compact JSON entry a line, oldest first ([`crate::transcript`], #763). A route
+/// answers only how many there are ([`archived_count`]); removed with the chat.
 pub fn archive_file(dir: &Path, safe_id: &str) -> PathBuf {
     dir.join(format!("history-{safe_id}.archive.jsonl"))
+}
+
+/// How many messages the chat's archive holds (sbstndalton/noevia#4499). Counted as different lines:
+/// before that change a page still showing messages it had already archived sent them again with its next save,
+/// and each such save archived them once more. No archive, or one that cannot be read, is 0.
+fn archived_count(dir: &Path, safe_id: &str) -> usize {
+    use std::io::BufRead;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(archive_file(dir, safe_id))
+    else {
+        return 0;
+    };
+    let mut lines = std::io::BufReader::with_capacity(256 * 1024, file);
+    let mut seen = std::collections::HashSet::new();
+    // A chunk at a time, so a message of many MiB is never held whole.
+    let mut line = Sha256::new();
+    let mut empty = true;
+    loop {
+        let Ok(chunk) = lines.fill_buf() else {
+            return 0;
+        };
+        if chunk.is_empty() {
+            return seen.len();
+        }
+        let end = chunk.iter().position(|b| *b == b'\n');
+        let text = chunk.get(..end.unwrap_or(chunk.len())).unwrap_or(chunk);
+        empty &= text.is_empty();
+        line.update(text);
+        let used = end.map_or(chunk.len(), |at| at + 1);
+        lines.consume(used);
+        if end.is_some() {
+            let done = line.finalize_reset();
+            if !empty {
+                seen.insert(done);
+            }
+            empty = true;
+        }
+    }
 }
 
 /// The revision Node's history routes answer: sha256 hex of `JSON.stringify(history)`.
@@ -95,7 +138,7 @@ fn offered_partial(dir: &Path, safe_id: &str, start_id: &str) -> Option<JValue> 
     }
 }
 
-fn answer(history: JValue, partial: Option<JValue>) -> Reply {
+fn answer(history: JValue, partial: Option<JValue>, archived: usize) -> Reply {
     let Some(revision) = revision_of(&history) else {
         return Reply::internal();
     };
@@ -105,6 +148,9 @@ fn answer(history: JValue, partial: Option<JValue>) -> Reply {
     ];
     if let Some(p) = partial {
         items.push(("partial".to_string(), p));
+    }
+    if archived > 0 {
+        items.push(("archived".to_string(), JValue::Num(archived as f64)));
     }
     match wtf16::stringify(&JValue::Obj(items)) {
         Some(text) => Reply::json(200, text),
@@ -132,14 +178,18 @@ pub fn get(ctx: Ctx<'_>, raw_chat: &str, start_id: &str) -> Reply {
     };
     if let Some(JValue::Arr(ids)) = &tombstones {
         if ids.iter().any(|t| t.as_str() == Some(safe.as_str())) {
-            return answer(JValue::Arr(Vec::new()), None);
+            return answer(JValue::Arr(Vec::new()), None, 0);
         }
     }
     let history = match read_history(&dir, &safe) {
         Ok(h) => h,
         Err(e) => return store_failure(&e),
     };
-    answer(history, offered_partial(&dir, &safe, start_id))
+    answer(
+        history,
+        offered_partial(&dir, &safe, start_id),
+        archived_count(&dir, &safe),
+    )
 }
 
 /// core index.cjs `STORED_HISTORY_BYTES`: the largest save body.
@@ -342,6 +392,48 @@ mod tests {
             200,
             format!("{{\"history\":[],\"revision\":\"{EMPTY_REVISION}\"}}"),
         )
+    }
+
+    /// The `archived` number of a GET, `None` when the answer has none.
+    fn archived_in(reply: &Reply) -> Option<f64> {
+        let crate::Body::Json(text) = &reply.body else {
+            panic!("not JSON: {reply:?}")
+        };
+        wtf16::parse(text).unwrap().get("archived").as_num()
+    }
+
+    /// noevia#4499: a chat whose oldest messages were archived says how many, and none of their text.
+    #[test]
+    fn the_answer_says_how_many_messages_were_archived() {
+        let (root, dir) = setup();
+        std::fs::write(
+            history_file(&dir, "c1"),
+            r#"{"history":[{"role":"user","content":"qa kept"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(archived_in(&call(root.path(), "c1")), None);
+        // Three messages, the first two stored twice (an open page saved them again before this change),
+        // and a long one that does not fit one read.
+        let (a, b) = (
+            r#"{"role":"user","content":"qa old question"}"#,
+            r#"{"role":"assistant","content":"qa old answer"}"#,
+        );
+        let long = format!(r#"{{"role":"user","content":"{}"}}"#, "x".repeat(700_000));
+        std::fs::write(
+            archive_file(&dir, "c1"),
+            format!("{a}\n{b}\n{a}\n{b}\n{long}\n"),
+        )
+        .unwrap();
+        let got = call(root.path(), "c1");
+        assert_eq!(archived_in(&got), Some(3.0));
+        assert!(!format!("{got:?}").contains("qa old"));
+        // Not another chat's, not another account's; an archive that cannot be read says nothing.
+        assert_eq!(archived_in(&call(root.path(), "c2")), None);
+        std::fs::create_dir(archive_file(&dir, "c3")).unwrap();
+        assert_eq!(archived_in(&call(root.path(), "c3")), None);
+        // A deleted chat answers like one that never was.
+        std::fs::write(dir.join(TOMBSTONES_FILE), r#"["c1"]"#).unwrap();
+        assert_eq!(call(root.path(), "c1"), empty());
     }
 
     fn write_partial(dir: &Path, id: &str, body: &str) {

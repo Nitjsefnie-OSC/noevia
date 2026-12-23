@@ -1335,6 +1335,35 @@ fn the_native_continuation_is_node_after_the_cut() {
 /// What a replayed turn did after the cut, against what Node did: the events, the engine requests (url, headers,
 /// body, deadline), the approval requests, the tools run, every bridge and stub answer asked for, the store calls and
 /// the workspace files.
+/// Named difference (noevia#4498): a saved reply keeps its note and the time to its first word; Node's kept neither.
+/// Both are taken off before the comparison (tests/record_notes_4498.rs asserts them).
+fn without_notes(v: &JValue) -> JValue {
+    let JValue::Obj(items) = v else {
+        return v.clone();
+    };
+    let reply = v.get("role").as_str() == Some("assistant");
+    let mut out = Vec::new();
+    for (k, x) in items {
+        let kept = match (k.as_str(), x) {
+            ("warning", _) if reply => continue,
+            ("stats", JValue::Obj(figures)) if reply => {
+                let figures: Vec<_> = figures
+                    .iter()
+                    .filter(|(name, _)| name != "firstTokenSeconds")
+                    .cloned()
+                    .collect();
+                if figures.is_empty() {
+                    continue;
+                }
+                JValue::Obj(figures)
+            }
+            _ => without_notes(x),
+        };
+        out.push((k.clone(), kept));
+    }
+    JValue::Obj(out)
+}
+
 fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str, idle: f64) {
     let JValue::Arr(events) = c.get("events") else {
         panic!()
@@ -1462,7 +1491,7 @@ fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str
             .lock()
             .unwrap()
             .iter()
-            .map(js::stringify)
+            .map(|s| js::stringify(&without_notes(s)))
             .collect();
         assert_eq!(got, want, "{name}: store calls");
         let JValue::Obj(files) = c.get("files") else {
@@ -1478,6 +1507,10 @@ fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str
             .clone()
             .into_iter()
             .filter(|(k, _)| !core_own(k))
+            .map(|(k, v)| {
+                let file = wtf16::parse(&v).unwrap();
+                (k, js::stringify(&without_notes(&file)))
+            })
             .collect();
         let want: BTreeMap<String, String> = files
             .iter()

@@ -146,6 +146,8 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Vraag een beheerder om er een toe te voegen.",
   "chat.homePlaceholder": "Waar werken we aan?",
   "chat.suggestions": "Suggesties",
+  "chat.archived.one": "{count} ouder bericht gearchiveerd",
+  "chat.archived.other": "{count} oudere berichten gearchiveerd",
   "chat.loadingChat": "Chat laden…",
   "chat.dropFiles": "Zet bestanden of afbeeldingen hier neer om ze aan je volgende bericht toe te voegen",
   "chat.composer.placeholder": "Antwoord aan Noevia…",

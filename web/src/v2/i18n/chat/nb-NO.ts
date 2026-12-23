@@ -146,6 +146,8 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Be en administrator om å legge til en.",
   "chat.homePlaceholder": "Hva jobber vi med?",
   "chat.suggestions": "Forslag",
+  "chat.archived.one": "{count} eldre melding arkivert",
+  "chat.archived.other": "{count} eldre meldinger arkivert",
   "chat.loadingChat": "Laster chatten …",
   "chat.dropFiles": "Slipp filer eller bilder her for å legge dem ved neste melding",
   "chat.composer.placeholder": "Svar til Noevia …",

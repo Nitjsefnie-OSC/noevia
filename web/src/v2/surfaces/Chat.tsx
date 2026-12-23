@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
+  Archive, ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
@@ -59,6 +59,7 @@ import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
 import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
+import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
@@ -865,6 +866,13 @@ function ChatScreen() {
                       <div className="nv-shimmer h-4 w-2/5 rounded-sm" />
                     </div>
                   </div>
+                )}
+                {/* noevia#4499: the oldest messages of a very long chat are kept in an archive file, not shown here. */}
+                {chat.archived > 0 && !chat.loading && messages.length > 0 && (
+                  <p role="note" data-chat-archived className="flex items-center justify-center gap-1.5 text-center text-xs text-fg-muted">
+                    <Archive aria-hidden className="size-3.5 shrink-0" strokeWidth={1.75} />
+                    <span className="min-w-0">{t.plural('chat.archived', chat.archived, { count: formatCount(chat.archived) })}</span>
+                  </p>
                 )}
                 {(() => {
                   // C17: the filing suggestion belongs to the first message, the one it was made from: it shows once, under that message, and

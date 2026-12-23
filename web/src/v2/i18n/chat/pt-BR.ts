@@ -146,6 +146,8 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Peça a um administrador para adicionar um.",
   "chat.homePlaceholder": "No que vamos trabalhar?",
   "chat.suggestions": "Sugestões",
+  "chat.archived.one": "{count} mensagem mais antiga arquivada",
+  "chat.archived.other": "{count} mensagens mais antigas arquivadas",
   "chat.loadingChat": "Carregando o chat…",
   "chat.dropFiles": "Solte arquivos ou imagens para anexá-los à sua próxima mensagem",
   "chat.composer.placeholder": "Responder ao Noevia…",

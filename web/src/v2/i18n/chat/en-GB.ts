@@ -145,6 +145,8 @@ export const EN_GB_CHAT = {
   "chat.askAdminToAdd": "Ask an administrator to add one.",
   "chat.homePlaceholder": "What are we working on?",
   "chat.suggestions": "Suggestions",
+  "chat.archived.one": "{count} older message archived",
+  "chat.archived.other": "{count} older messages archived",
   "chat.loadingChat": "Loading chat…",
   "chat.dropFiles": "Drop files or pictures to attach them to your next message",
   "chat.composer.placeholder": "Reply to Noevia…",
