@@ -1,9 +1,11 @@
-import { SERVICE_TOKEN_SCOPES, type ServiceToken, type ServiceTokenScope } from '../data/service-tokens-api';
+import { SERVICE_TOKEN_SCOPES, type ServiceToken, type ServiceTokenScope, type TokenDays } from '../data/service-tokens-api';
 
 export const SERVICE_TOKEN_MAX = 6;
 export const SERVICE_TOKEN_MIN_DAYS = 1;
 export const SERVICE_TOKEN_MAX_DAYS = 90;
 export const SERVICE_TOKEN_DEFAULT_DAYS = 90;
+/** A Hermes app key with an end: shorter, as on the server. */
+export const HERMES_TOKEN_MAX_DAYS = 30;
 export const SERVICE_TOKEN_LABEL_MAX = 32;
 export const SERVICE_TOKEN_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -35,11 +37,16 @@ export function isNeverExpiring(token: Pick<ServiceToken, 'never'>): boolean {
   return token.never === true;
 }
 
-export function parseDays(raw: string): number | null {
+/** The most days a key with these scopes may have, when it has an end. */
+export function maxDaysFor(scopes: readonly string[]): number {
+  return scopes.includes('workspace:hermes') ? HERMES_TOKEN_MAX_DAYS : SERVICE_TOKEN_MAX_DAYS;
+}
+
+export function parseDays(raw: string, max: number = SERVICE_TOKEN_MAX_DAYS): number | null {
   const trimmed = raw.trim();
   if (!/^[0-9]+$/.test(trimmed)) return null;
   const n = Number(trimmed);
-  if (!Number.isInteger(n) || n < SERVICE_TOKEN_MIN_DAYS || n > SERVICE_TOKEN_MAX_DAYS) return null;
+  if (!Number.isInteger(n) || n < SERVICE_TOKEN_MIN_DAYS || n > max) return null;
   return n;
 }
 
@@ -56,7 +63,7 @@ export type ServiceTokenValidationError =
   | 'days';
 
 export type ValidateCreateResult =
-  | { ok: true; label: string; scopes: ServiceTokenScope[]; days: number | 'never' }
+  | { ok: true; label: string; scopes: ServiceTokenScope[]; days: TokenDays }
   | { ok: false; code: ServiceTokenValidationError };
 
 export function validateCreateToken(input: {

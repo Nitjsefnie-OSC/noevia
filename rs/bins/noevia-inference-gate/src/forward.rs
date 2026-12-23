@@ -48,7 +48,8 @@ const GATE_HEADERS: &[&str] = &[
 
 enum Outgoing {
     Buffered(Bytes),
-    Streamed(Body),
+    /// GET, HEAD and DELETE: the gate reads no body of theirs, so it sends none.
+    Empty,
 }
 
 pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
@@ -85,11 +86,12 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             Err(refusal) => return refuse(&gate, refusal),
         }
     } else {
-        (Outgoing::Streamed(body), None)
+        drop(body);
+        (Outgoing::Empty, None)
     };
     let body_bytes = match &outgoing {
         Outgoing::Buffered(bytes) => Some(bytes.as_ref()),
-        Outgoing::Streamed(_) => None,
+        Outgoing::Empty => None,
     };
     let body_kib = body_bytes.map_or(0, |b| b.len().div_ceil(gate.buffer_unit));
     let class = classify(parts.method.as_str(), &path, query.as_deref(), body_bytes);
@@ -228,7 +230,9 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             } else {
                 None
             };
-            let meta = crate::queue::meta_for(&gate, &parts.headers, lane);
+            let mut meta = crate::queue::meta_for(&gate, &parts.headers, lane);
+            // Asking for a load is no use of the model that is loaded: it waits for the owner like any other.
+            meta.hold_exempt &= path != "/models/load";
             let (client, client_source) = crate::client_label_with_source(&parts.headers);
             if lane == crate::queue::Lane::HermesAgent {
                 gate.emit_log(
@@ -359,6 +363,10 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
             .await
             {
                 Ok(Some(mut guard)) => {
+                    if by_hold.is_none() && goes_on_in_owner_hold(&gate, &meta, guard.model()) {
+                        // The listing behind this can be some seconds old: the model may be gone.
+                        parts.uri = with_autoload_false(&parts.uri);
+                    }
                     if following.is_some() {
                         let active = guard.model().unwrap_or_default().to_owned();
                         let Ok(rewritten) = rewrite_body_model(outgoing, &active) else {
@@ -1265,16 +1273,23 @@ async fn forward(
     if let Some(headers) = builder.headers_mut() {
         for (name, value) in &parts.headers {
             // The gate frames the forwarded body itself (its length or chunking), and answers
-            // `expect` itself; neither is passed on.
+            // `expect` itself; neither is passed on. It has read the body as JSON, so it also says
+            // itself what the body is: no `content-*` header of the caller goes on.
             let skip = !forwardable(name, &listed)
                 || GATE_HEADERS.contains(&name.as_str())
                 || (gate.cfg.emit_no_persist && name == crate::prefill_policy::NO_PERSIST_HEADER)
                 || name == "host"
-                || name == "content-length"
+                || name.as_str().starts_with("content-")
                 || name == "expect";
             if !skip {
                 headers.append(name.clone(), value.clone());
             }
+        }
+        if matches!(outgoing, Outgoing::Buffered(_)) {
+            headers.insert(
+                "content-type",
+                axum::http::HeaderValue::from_static("application/json"),
+            );
         }
         // When INFERENCE_GATE_EMIT_NO_PERSIST=1, fail closed: insert canonical
         // `X-Noevia-No-Persist: 1` AFTER copying/filtering so neither caller-supplied `0`,
@@ -1293,7 +1308,7 @@ async fn forward(
     }
     let body = match outgoing {
         Outgoing::Buffered(bytes) => Body::from(bytes),
-        Outgoing::Streamed(body) => body,
+        Outgoing::Empty => Body::empty(),
     };
     let Ok(request) = builder.body(body) else {
         return Err(Refusal::InvalidPath);
@@ -1960,6 +1975,21 @@ fn with_model_param(uri: &axum::http::Uri, named: &str, active: &str) -> axum::h
     format!("{}?{}", uri.path(), pairs.join("&"))
         .parse()
         .unwrap_or_else(|_| uri.clone())
+}
+
+/// Whether this request may run on `model` only because its client is exempt from the owner hold that is on.
+/// Asked after the grant, so it does not look at the listing: a newer one may already show the model gone,
+/// and just then the request must not load it. Small models are not held and load as always.
+fn goes_on_in_owner_hold(
+    gate: &Arc<Gate>,
+    meta: &inference_admission::ArrivalMeta,
+    model: Option<&str>,
+) -> bool {
+    meta.hold_exempt
+        && meta.class != inference_admission::Priority::User
+        && gate.with(|inner, now| {
+            inner.sched.owner_hold_active(now) && model.is_some_and(|m| !inner.sched.exempt(m))
+        })
 }
 
 /// H5: Append `autoload=false` to an upstream URI, replacing any existing `autoload=` query

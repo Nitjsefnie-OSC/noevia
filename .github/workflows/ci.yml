@@ -35,6 +35,8 @@ jobs:
       rs: ${{ steps.filter.outputs.rs == 'true' || steps.filter.outputs.ci == 'true' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # The macOS client moved to its own repo (#900). Stop it creeping back in here.
       - name: Guard against a re-added macOS client
         run: |
@@ -79,6 +81,13 @@ jobs:
           adr=docs/adr-0001-rust-and-repo-split.md
           for needle in 'routes.toml' 'one owner' 'proxy is deleted' 'no interposer'; do
             grep -qi -- "$needle" "$adr" || { echo "::error::$adr must mention '$needle' (2026-10-10 amendment, milestone list)"; exit 1; }
+          done
+      # The client tests run laid out as in the release image, where this one skips itself; here it sees the whole repo (#4546, #4548).
+      - name: Client tests read only what the web image holds
+        run: |
+          node --test --test-reporter=tap web/tests/client/test-inputs-in-image.test.cjs | tee "$RUNNER_TEMP/inputs.tap"
+          for n in '# fail 0' '# skipped 0'; do
+            grep -qx "$n" "$RUNNER_TEMP/inputs.tap" || { echo "::error::a client test reads a file the web image lacks, or the check skipped itself (wanted '$n')"; exit 1; }
           done
       - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
         id: filter
@@ -172,6 +181,7 @@ jobs:
       - uses: actions/checkout@v4
         if: env.RUN_JOB == 'true'
         with:
+          persist-credentials: false
           fetch-depth: 0
       # php-cli: deploy/preflight/test_check.php. rclone (flock is part of util-linux):
       # deploy/tests/test_rclone_sync.py, which skips itself without both and would otherwise
@@ -437,6 +447,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Assemble release tarball from this commit
         if: env.RUN_JOB == 'true'
@@ -839,6 +850,8 @@ jobs:
         run: echo "No release-assembly changes; skipping."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
+        with:
+          persist-credentials: false
       - name: Docker Hub pull-through mirror
         if: env.RUN_JOB == 'true'
         run: .github/scripts/docker-hub-mirror.sh
@@ -925,6 +938,8 @@ jobs:
         run: echo "No core/server changes; skipping."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: env.RUN_JOB == 'true'
         with:
@@ -963,6 +978,10 @@ jobs:
           set -euo pipefail
           (cd web && npm ci --no-fund --no-audit)
           (cd core/server && npm ci --no-fund --no-audit)
+      # Tests of the workflow files themselves: no checkout may leave a token behind (#3049). A change to a workflow runs every job, so also this one.
+      - name: Workflow file tests (shard 1 only)
+        if: env.RUN_JOB == 'true' && matrix.shard == 1
+        run: node --test web/tests/workflow/*.test.cjs
       - name: Lay out apps/web workspace, stage dav-parse.wasm, and verify preflight
         if: env.RUN_JOB == 'true'
         env:
@@ -1063,6 +1082,8 @@ jobs:
         run: echo "No code-sandbox changes; skipping."
       - uses: actions/checkout@v4
         if: env.RUN_JOB == 'true'
+        with:
+          persist-credentials: false
       - run: node --test core/code-sandbox/native-supervisor-entrypoint.test.cjs
         if: env.RUN_JOB == 'true'
       - run: node --test core/code-sandbox/supervisor.test.cjs
@@ -1091,6 +1112,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         if: env.RUN_JOB == 'true'
@@ -1130,6 +1152,8 @@ jobs:
         run: echo "No rs/ changes; skipping."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         if: env.RUN_JOB == 'true'
         with:
@@ -1159,6 +1183,8 @@ jobs:
         run: echo "No rs/ or core/contracts/ changes; skipping."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         if: env.RUN_JOB == 'true'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -1201,6 +1227,8 @@ jobs:
         run: echo "CLI pins and runner unchanged; skipping."
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: env.RUN_JOB == 'true'
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91 # 1.99.0
         if: env.RUN_JOB == 'true'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2

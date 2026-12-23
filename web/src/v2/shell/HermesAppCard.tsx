@@ -4,9 +4,10 @@ import { Button } from '../components/ui/button';
 import type { ServiceToken } from '../data/service-tokens-api';
 import { useSession } from '../data/session';
 import { plainError } from '../lib/errors';
-import { HERMES_APP_DAYS, hermesGateway, isHermesAppToken } from '../lib/hermes-app-model';
-import { isNeverExpiring } from '../lib/service-tokens-model';
+import { hermesGateway, isHermesAppToken } from '../lib/hermes-app-model';
+import { HERMES_TOKEN_MAX_DAYS, isNeverExpiring } from '../lib/service-tokens-model';
 import { Confirm, SecretRow } from './DevicesPane';
+import { KeyExpirySwitch, NewKeyExpiry } from './KeyExpiry';
 import type { useHermesApp } from './use-hermes-app';
 import '../i18n/account';
 import '../i18n/common';
@@ -80,7 +81,7 @@ function HermesAppCardBody({
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-xs font-medium text-warning">{t('account.serviceTokens.onceWarning')}</p>
             {isNeverExpiring(created) && (
-              <Badge variant="warning" data-never-expires-badge="">
+              <Badge data-never-expires-badge="">
                 {t('account.serviceTokens.neverExpiresBadge')}
               </Badge>
             )}
@@ -97,53 +98,50 @@ function HermesAppCardBody({
       {mine.length > 0 && (
         <ul aria-label={t('account.hermesApp.tokens')} className="flex flex-col gap-2">
           {mine.map((tok) => (
-            <li key={tok.id} data-hermes-app-token={tok.label} className="flex items-center gap-3 rounded-lg bg-field p-3">
-              <span className="min-w-0 flex-1">
-                <span className="block break-all text-sm font-medium text-fg">{tok.label}</span>
-                <span className="block text-xs text-fg-subtle">
-                  {isNeverExpiring(tok)
-                    ? t('account.serviceTokens.neverExpiresBadge')
-                    : tok.expiresAt !== null && tok.expiresAt > 0
-                      ? t('account.serviceTokens.expiresAt', { when: formatDateTime(tok.expiresAt) })
-                      : '—'}
+            <li key={tok.id} data-hermes-app-token={tok.label} className="flex flex-col gap-2 rounded-lg bg-field p-3">
+              <div className="flex items-center gap-3">
+                <span className="min-w-0 flex-1">
+                  <span className="block break-all text-sm font-medium text-fg">{tok.label}</span>
+                  <span className="block text-xs text-fg-subtle">
+                    {/* Without an end the switch below says so: no need to say it twice. */}
+                    {isNeverExpiring(tok)
+                      ? `${t('account.serviceTokens.createdLabel')} ${tok.createdAt > 0 ? formatDateTime(tok.createdAt) : '—'}`
+                      : tok.expiresAt !== null && tok.expiresAt > 0
+                        ? t('account.serviceTokens.expiresAt', { when: formatDateTime(tok.expiresAt) })
+                        : '—'}
+                  </span>
                 </span>
-              </span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={app.busy}
-                aria-label={t('account.serviceTokens.revokeFor', { label: tok.label })}
-                className="shrink-0 bg-danger/10 text-danger hover:bg-hover max-md:min-h-touch"
-                onClick={() => setConfirm(tok)}
-              >
-                {t('account.serviceTokens.revoke')}
-              </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={app.busy}
+                  aria-label={t('account.serviceTokens.revokeFor', { label: tok.label })}
+                  className="shrink-0 bg-danger/10 text-danger hover:bg-hover max-md:min-h-touch"
+                  onClick={() => setConfirm(tok)}
+                >
+                  {t('account.serviceTokens.revoke')}
+                </Button>
+              </div>
+              <div className="border-t border-border pt-1">
+                <KeyExpirySwitch token={tok} disabled={app.busy} onSave={(days) => app.saveExpiry(tok, days)} />
+              </div>
             </li>
           ))}
         </ul>
       )}
 
-      <div className="flex flex-col gap-1.5">
-        <label className="flex min-h-touch cursor-pointer items-center gap-2 text-sm text-fg">
-          <input
-            type="checkbox"
-            name="hermesNeverExpires"
-            data-hermes-app-never=""
-            checked={app.neverExpires}
-            disabled={app.busy}
-            onChange={(e) => app.setNeverExpires(e.target.checked)}
-            className="size-4 shrink-0 accent-brand"
-          />
-          <span>{t('account.serviceTokens.neverExpiresOption')}</span>
-        </label>
-        {app.neverExpires ? (
-          <p role="note" data-hermes-app-never-warning="" className="text-xs text-warning">
-            {t('account.serviceTokens.neverExpiresWarning')}
-          </p>
-        ) : (
-          <p className="text-xs text-fg-subtle">{t('account.hermesApp.validity', { days: String(HERMES_APP_DAYS) })}</p>
-        )}
+      <div className="flex flex-col gap-1">
+        <h4 className="text-xs font-medium text-fg-muted">{t('account.hermesApp.newToken')}</h4>
+        <NewKeyExpiry
+          id="hermes-app"
+          never={app.neverExpires}
+          days={app.daysText}
+          max={HERMES_TOKEN_MAX_DAYS}
+          disabled={app.busy}
+          onNever={app.setNeverExpires}
+          onDays={app.setDaysText}
+        />
       </div>
 
       <Confirm

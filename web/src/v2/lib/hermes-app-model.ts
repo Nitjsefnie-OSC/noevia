@@ -1,7 +1,5 @@
 import type { ServiceToken } from '../data/service-tokens-api';
 
-export const HERMES_APP_DAYS = 30;
-
 /** What the app's Gateway field takes: this site's address and the Hermes path, no trailing slash. */
 export function hermesGateway(origin: string): string {
   return `${origin.replace(/\/+$/, '')}/app/hermes`;

@@ -45,6 +45,7 @@ fn named(s: &mut Scheduler, now: u64, model: &str, class: Priority) -> Arrival {
     let meta = ArrivalMeta {
         class,
         ticket: None,
+        ..Default::default()
     };
     s.arrive_meta(now, model, WaitKind::Request, None, WAIT, None, meta)
 }

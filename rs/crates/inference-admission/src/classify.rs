@@ -102,7 +102,7 @@ pub fn classify(method: &str, path: &str, query: Option<&str>, body: Option<&[u8
     if !allowed_method_path(method, path) {
         return Class::Invalid(Refusal::PathNotAllowed);
     }
-    let params = match query.map(first_params) {
+    let params = match query.map(query_params) {
         None => Vec::new(),
         Some(Some(params)) => params,
         Some(None) => return Class::Invalid(Refusal::InvalidQuery),
@@ -284,9 +284,9 @@ fn model_class(model: &str, explicit_load: bool, autoload: bool) -> Class {
     }
 }
 
-/// The router's `is_autoload`: absent means the router default (on); otherwise only `true`/`1`.
+/// The router's `is_autoload`: absent or empty means the router default (on); otherwise only `true`/`1`.
 fn autoload_loads(value: Option<&str>) -> bool {
-    matches!(value, None | Some("true" | "1"))
+    matches!(value, None | Some("" | "true" | "1"))
 }
 
 /// Longest query string the gate checks (bytes); a longer one is refused.
@@ -296,20 +296,22 @@ pub const MAX_QUERY_KEYS: usize = 64;
 /// Longest conversation id the gate tracks (bytes).
 pub const MAX_CONV_ID_BYTES: usize = 256;
 
-/// The first value of every query key, decoded as the router decodes it. `None` when the query is
-/// longer or has more distinct keys than the gate checks: the router reads every key, so a key
-/// past a cap must not go unseen.
-fn first_params(query: &str) -> Option<Vec<(String, String)>> {
+/// The value of every query key, decoded as the router decodes it. `None` when the query is longer
+/// or has more distinct keys than the gate checks: the router reads every key, so a key past a cap
+/// must not go unseen. `None` too when a key comes twice with different values: which one counts is
+/// up to the reader (the router drops exact repeats, then keeps the last), so the gate could judge
+/// one request and the router run another.
+fn query_params(query: &str) -> Option<Vec<(String, String)>> {
     if query.len() > MAX_QUERY_BYTES {
         return None;
     }
     let mut out: Vec<(String, String)> = Vec::new();
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-        if !out.iter().any(|(k, _)| k.as_str() == key.as_ref()) {
-            if out.len() >= MAX_QUERY_KEYS {
-                return None;
-            }
-            out.push((key.into_owned(), value.into_owned()));
+        match out.iter().find(|(k, _)| k.as_str() == key.as_ref()) {
+            Some((_, seen)) if seen.as_str() == value.as_ref() => {}
+            Some(_) => return None,
+            None if out.len() >= MAX_QUERY_KEYS => return None,
+            None => out.push((key.into_owned(), value.into_owned())),
         }
     }
     Some(out)
