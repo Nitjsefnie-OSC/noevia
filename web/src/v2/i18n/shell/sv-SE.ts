@@ -263,6 +263,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.showAll": "Visa allt",
   "shell.novieComputer.picture": "Livebild av Novies dator",
   "shell.novieComputer.takeOver": "Ta över",
+  "shell.novieComputer.before": "Program på Novies dator kan se vad du skriver där, och det går genom Cloudflare.",
   "shell.novieComputer.asking": "Frågar efter din passnyckel…",
   "shell.novieComputer.giveBack": "Ge tillbaka till Novie",
   "shell.novieComputer.keyboard": "Tangentbord",

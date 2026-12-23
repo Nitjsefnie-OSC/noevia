@@ -51,6 +51,13 @@ fn without_the_passkey_nothing_opens() {
         ..RIGHT
     })));
     c.ends(Over::Refused);
+    let (mut c, offer) = h.call();
+    c.say(&ToHand::Answer(h.phone.answer(&Says {
+        challenge: offer.challenge,
+        for_this: false,
+        ..RIGHT
+    })));
+    c.ends(Over::Refused);
     let (_other, others) = h.call();
     let (mut c, _) = h.call();
     c.say(&h.answer(&others));

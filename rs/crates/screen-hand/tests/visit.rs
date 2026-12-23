@@ -105,6 +105,7 @@ fn nothing_but_exactly_his_passkey_opens_it() {
             ToHand::Answer(forged.answer(&ok)),
         ),
         ("another challenge", with(|s| s.challenge = [43; 32])),
+        ("the bare bytes", with(|s| s.for_this = false)),
         ("another address", with(|s| s.origin = "https://evil.test")),
         (
             "the same name without TLS",

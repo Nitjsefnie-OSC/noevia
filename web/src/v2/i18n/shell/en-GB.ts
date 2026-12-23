@@ -262,6 +262,7 @@ export const EN_GB_SHELL = {
   "shell.novieComputer.showAll": "Show all",
   "shell.novieComputer.picture": "Live picture of Novie's computer",
   "shell.novieComputer.takeOver": "Take over",
+  "shell.novieComputer.before": "Programs on Novie's computer can see what you type there, and it travels through Cloudflare.",
   "shell.novieComputer.asking": "Asking for your passkey…",
   "shell.novieComputer.giveBack": "Give back to Novie",
   "shell.novieComputer.keyboard": "Keyboard",

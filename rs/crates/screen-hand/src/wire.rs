@@ -1,6 +1,7 @@
 //! The messages between the web server and the hand: one byte kind, two bytes length, the body. Every kind has its
 //! own smallest and largest length, looked at before the body is waited for, and nothing unknown is skipped over.
 
+use sha2::{Digest, Sha256};
 use std::marker::PhantomData;
 use zeroize::Zeroizing;
 
@@ -52,9 +53,20 @@ impl std::fmt::Debug for ToHand {
     }
 }
 
+/// What the passkey signs for this challenge: never the hand's own bytes, but a hash of them under a name of its own.
+/// The same passkey also signs in to the app, so a signature made here has to be good for taking over and for nothing
+/// else. Both sides use this function: the web server for what the browser gets, the hand for what it checks.
+pub fn to_sign(challenge: &[u8; 32]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"noevia/novie-hand/take-over/v1\0");
+    hash.update(challenge);
+    hash.finalize().into()
+}
+
 /// What the hand asks for before it lets anybody in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
+    /// Goes to the browser only as [`to_sign`].
     pub challenge: [u8; 32],
     pub rp_id: String,
     /// Ids (base64url) of the passkeys it knows.
@@ -391,6 +403,19 @@ mod tests {
         assert_eq!(text("ab").bytes(), [4, 0, 2, b'a', b'b']);
         assert_eq!(ToHand::StillHere.bytes(), [5, 0, 0]);
         assert_eq!(ToHand::GiveBack.bytes(), [6, 0, 0]);
+    }
+
+    #[test]
+    fn what_is_signed_is_the_named_hash() {
+        // printf 'noevia/novie-hand/take-over/v1\0' plus 32 times 07, through sha256sum.
+        let hex: String = to_sign(&[7; 32])
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "76ba93de42651b0aad0d569a5b1458236485504c37bb1b26409510ab1834c6fe"
+        );
     }
 
     #[test]

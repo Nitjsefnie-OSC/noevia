@@ -124,7 +124,7 @@ fn password_file(dir: &Path) -> String {
 
 /// The app; `screen` is the computer it watches, or nothing when the switch is off.
 async fn front(data: &Path, screen: Option<SocketAddr>, pin: &str) -> SocketAddr {
-    front_env(data, screen, pin, None).await
+    front_env(data, screen, pin, None, &[]).await
 }
 
 async fn front_env(
@@ -132,6 +132,7 @@ async fn front_env(
     screen: Option<SocketAddr>,
     pin: &str,
     hand: Option<u16>,
+    more: &[(&'static str, &str)],
 ) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::from([
         ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
@@ -156,6 +157,7 @@ async fn front_env(
             env.insert("NOEVIA_NOVIE_SCREEN_HAND_PORT", port.to_string());
         }
     }
+    env.extend(more.iter().map(|(k, v)| (*k, (*v).to_owned())));
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -440,6 +442,8 @@ use screen_hand::wire::{FromHand, Offer, Over, Reader, ToHand, Wire};
 /// A made-up hand: lets everybody in who sends an answer, and writes down what it hears.
 struct MadeUpHand {
     port: u16,
+    /// The bytes it offers.
+    challenge: Arc<Mutex<[u8; 32]>>,
     calls: Arc<Mutex<usize>>,
     heard: Arc<Mutex<Vec<ToHand>>>,
     /// Lines closed on it.
@@ -480,6 +484,7 @@ async fn made_up_hand(key: &'static [u8]) -> MadeUpHand {
     let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let hand = MadeUpHand {
         port,
+        challenge: Arc::new(Mutex::new([251; 32])),
         calls: Arc::default(),
         heard: Arc::default(),
         lost: Arc::default(),
@@ -490,10 +495,11 @@ async fn made_up_hand(key: &'static [u8]) -> MadeUpHand {
         Arc::clone(&hand.heard),
         Arc::clone(&hand.lost),
     );
-    let say = hand.say.clone();
+    let (say, challenge) = (hand.say.clone(), Arc::clone(&hand.challenge));
     tokio::spawn(async move {
         while let Ok((io, _)) = listener.accept().await {
             *calls.lock().unwrap() += 1;
+            let challenge = *challenge.lock().unwrap();
             let (tls, heard, lost, mut say) = (
                 tls.clone(),
                 Arc::clone(&heard),
@@ -505,7 +511,7 @@ async fn made_up_hand(key: &'static [u8]) -> MadeUpHand {
                     return;
                 };
                 let offer = FromHand::Offer(Offer {
-                    challenge: [251; 32],
+                    challenge,
                     rp_id: "app.example.test".into(),
                     passkeys: vec!["AAAA".into()],
                 });
@@ -544,8 +550,12 @@ async fn made_up_hand(key: &'static [u8]) -> MadeUpHand {
 
 /// The app with a screen nobody asks for and this hand.
 async fn front_with_hand(data: &Path, port: u16) -> SocketAddr {
+    front_with_hand_and(data, port, &[]).await
+}
+
+async fn front_with_hand_and(data: &Path, port: u16, more: &[(&'static str, &str)]) -> SocketAddr {
     let screen = SocketAddr::from(([127, 0, 0, 1], 1));
-    front_env(data, Some(screen), &pin(), Some(port)).await
+    front_env(data, Some(screen), &pin(), Some(port), more).await
 }
 
 async fn reach(front: SocketAddr) -> Page {
@@ -616,7 +626,7 @@ async fn he_takes_over_and_what_he_does_arrives_and_is_kept_nowhere() {
     assert_eq!(
         told(&mut page).await,
         Some(serde_json::json!({"offer": {
-            "challenge": "-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s",
+            "challenge": "q2yzOAeCGssGTyx7W1hjaTEe3XHg1u0ZiJFYvjPLG1s",
             "rpId": "app.example.test", "passkeys": ["AAAA"],
         }}))
     );
@@ -790,8 +800,167 @@ async fn he_is_told_when_there_is_no_hand_or_not_hers() {
     // Another computer: the certificate the settings name is not the one it shows.
     let hand = made_up_hand(KEY).await;
     let screen = SocketAddr::from(([127, 0, 0, 1], 1));
-    let front = front_env(data.path(), Some(screen), &"ab".repeat(32), Some(hand.port)).await;
+    let front = front_env(
+        data.path(),
+        Some(screen),
+        &"ab".repeat(32),
+        Some(hand.port),
+        &[],
+    )
+    .await;
     let mut page = reach(front).await;
     assert_eq!(told(&mut page).await.unwrap()["over"], "not-her");
     assert!(hand.heard().is_empty());
+}
+
+/// A lock on one key of this account, as on the live server; `whole`: on the account itself.
+fn lock_v4(data: &Path, account: &str, whole: bool) {
+    let (now, token) = (noevia_server::identity::now_ms(), "a".repeat(32));
+    let times = |on: bool| {
+        let at = if on { now - 60_000 } else { 0 };
+        serde_json::json!({"tainted": on, "firstTaintedAtMs": at, "lastReadAtMs": at, "minClearAtMs": at,
+            "lastGrantId": null, "clearedAtMs": null})
+    };
+    let mut acc = times(whole);
+    acc["lastTokenId"] = serde_json::Value::Null;
+    acc["migratedFromV3"] = false.into();
+    let mut one = times(true);
+    one["tokenId"] = token.clone().into();
+    one["labelSnapshot"] = "novie".into();
+    one["readCount"] = 1.into();
+    let dir = data.join("users").join(account);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("hermes-diary-tainted.json");
+    let doc = serde_json::json!({"version": 4, "accountTaint": acc, "tokens": {token: one}, "sessionLineages": {}});
+    std::fs::write(&file, doc.to_string()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[tokio::test]
+async fn with_only_her_key_locked_he_takes_over_and_with_his_account_locked_he_does_not() {
+    for (scope, whole, opens) in [
+        ("token", false, true),
+        ("token", true, false),
+        ("account", false, false),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        accounts(data.path());
+        lock_v4(data.path(), A, whole);
+        let hand = made_up_hand(KEY).await;
+        let front = front_with_hand_and(
+            data.path(),
+            hand.port,
+            &[("NOEVIA_DIARY_TAINT_SCOPE", scope)],
+        )
+        .await;
+        let (status, _, _) = ws_open(front, HAND, &[("cookie", ADMIN), OURS, SITE]).await;
+        assert_eq!(status == 101, opens, "{scope} {whole}");
+        if opens {
+            let mut page = taken_over(front).await;
+            send(&mut page, &typed("hello")).await;
+            assert_eq!(hand.hears(2).await.last(), Some(&typed("hello")));
+            // The lock is real: something without a sign-in is refused.
+            let (status, _, _) = call(front, "GET", "/api/providers", &[]).await;
+            assert_eq!(status, 403);
+            // And his whole account locked in the middle ends it.
+            lock_v4(data.path(), A, true);
+            send(&mut page, &typed("after")).await;
+            assert_eq!(
+                told(&mut page).await,
+                Some(serde_json::json!({"over": "diary"}))
+            );
+        }
+    }
+}
+
+async fn post(front: SocketAddr, path: &str, body: &str) -> (u16, String) {
+    let mut s = TcpStream::connect(front).await.unwrap();
+    let ask = format!("POST {path} HTTP/1.1\r\nhost: front.test\r\nconnection: close\r\norigin: https://app.example.test\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    s.write_all(ask.as_bytes()).await.unwrap();
+    let mut all = Vec::new();
+    let _ = s.read_to_end(&mut all).await;
+    let all = String::from_utf8_lossy(&all).into_owned();
+    (all.split(' ').nth(1).unwrap().parse().unwrap(), all)
+}
+
+/// What he signs to take over is good for that alone: the same passkey also signs in to the app, and there it is refused.
+#[tokio::test]
+async fn what_he_signs_here_is_good_for_nothing_else() {
+    use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+    use passkey::{
+        b64,
+        cbor::{encode, Cbor},
+    };
+    use sha2::{Digest, Sha256};
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let key = SigningKey::random(&mut rand_core::OsRng);
+    let point = key.verifying_key().to_encoded_point(false);
+    let cose = encode(&Cbor::Map(vec![
+        (Cbor::Num(1.0), Cbor::Num(2.0)),
+        (Cbor::Num(3.0), Cbor::Num(-7.0)),
+        (Cbor::Num(-1.0), Cbor::Num(1.0)),
+        (Cbor::Num(-2.0), Cbor::Bytes(point.x().unwrap().to_vec())),
+        (Cbor::Num(-3.0), Cbor::Bytes(point.y().unwrap().to_vec())),
+    ]));
+    let id = b64::from_buffer(&[7; 16]);
+    Connection::open(data.path().join("cowork.db")).unwrap().execute(
+        "INSERT INTO passkeys VALUES(?1,?2,'Phone',?3,?2,0,'singleDevice',0,'[]',1,NULL,'app.example.test')", (&id, A, &cose)).unwrap();
+    let hand = made_up_hand(KEY).await;
+    let front = front_with_hand_and(
+        data.path(),
+        hand.port,
+        &[("PUBLIC_ORIGIN", "https://app.example.test")],
+    )
+    .await;
+    // The app's own sign-in hands out bytes of the same length.
+    let (status, all) = post(
+        front,
+        "/api/auth/login/passkey/options",
+        &format!(r#"{{"username":"{A}"}}"#),
+    )
+    .await;
+    assert_eq!(status, 200, "{all}");
+    let body: serde_json::Value =
+        serde_json::from_str(all.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let wanted = body["options"]["challenge"].as_str().unwrap().to_owned();
+    let bytes: [u8; 32] = b64::to_buffer(&wanted).try_into().unwrap();
+    *hand.challenge.lock().unwrap() = bytes;
+    // He presses "Take over" and touches his phone, which signs what the page was told.
+    let ours = [
+        ("cookie", ADMIN),
+        ("origin", "https://app.example.test"),
+        SITE,
+    ];
+    let (status, head, io) = ws_open(front, HAND, &ours).await;
+    assert_eq!(status, 101, "{head}");
+    let mut page = WebSocketStream::from_raw_socket(io, Role::Client, None).await;
+    let offer = told(&mut page).await.unwrap()["offer"].clone();
+    let told_challenge = offer["challenge"].as_str().unwrap();
+    let client = format!(
+        r#"{{"type":"webauthn.get","challenge":"{told_challenge}","origin":"https://app.example.test","crossOrigin":false}}"#
+    );
+    let mut auth = Sha256::digest(b"app.example.test").to_vec();
+    auth.push(0x05);
+    auth.extend([0, 0, 0, 0]);
+    let mut signed = auth.clone();
+    signed.extend(Sha256::digest(client.as_bytes()));
+    let signature: Signature = key.sign(&signed);
+    let answer = serde_json::json!({"id": id, "rawId": id, "type": "public-key", "clientExtensionResults": {}, "response": {
+        "clientDataJSON": b64::from_buffer(client.as_bytes()), "authenticatorData": b64::from_buffer(&auth),
+        "signature": b64::from_buffer(signature.to_der().as_bytes())}}).to_string();
+    send(&mut page, &ToHand::Answer(answer)).await;
+    let ToHand::Answer(caught) = hand.hears(1).await[0].clone() else {
+        panic!()
+    };
+    let caught: serde_json::Value = serde_json::from_str(&caught).unwrap();
+    let (status, all) = post(
+        front,
+        "/api/auth/login/passkey/verify",
+        &serde_json::json!({"challengeToken": body["challengeToken"], "response": caught})
+            .to_string(),
+    )
+    .await;
+    assert_eq!(status, 401, "{all}");
+    assert!(!all.to_ascii_lowercase().contains("set-cookie: "));
 }

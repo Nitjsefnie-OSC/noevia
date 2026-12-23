@@ -78,6 +78,8 @@ What still holds, whatever happens to the web server:
 - The web server has no password or key for this. A program on her computer, the **hand**
   (`rs/bins/novie-hand`), makes the challenge, checks the passkey against its own list and keeps the
   time (`rs/crates/screen-hand`). Its times can be set shorter, not longer.
+- What the passkey signs is good for taking over and for nothing else: a hash of the hand's bytes
+  under a name of its own, made by the web server and checked by the hand.
 - The VNC server keeps refusing all input. The hand moves the pointer and presses keys on the screen
   itself (XTEST).
 - Every end lets go of all keys and buttons before the page hears of it.

@@ -147,6 +147,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
           </>}
         </div>
       )}
+      {buttons && <p className="her-screen-before">{t('shell.novieComputer.before')}</p>}
       <p aria-live="polite" className="her-screen-note">{note && t(note)}</p>
     </section>
   );

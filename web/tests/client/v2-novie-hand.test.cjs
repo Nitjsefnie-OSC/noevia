@@ -92,6 +92,7 @@ test('take over, touch, type, give back', async () => {
     const p = await page(d);
     assert.equal(p.go().textContent, 'Take over');
     assert.equal(p.status(), "Live. You're watching.");
+    assert.equal(d.q('.her-screen-before').textContent, "Programs on Novie's computer can see what you type there, and it travels through Cloudflare.", 'said before he starts');
     await d.click(p.go());
     assert.equal(p.go().textContent, 'Asking for your passkey…');
     const [line] = p.lines;
@@ -244,7 +245,7 @@ test('no switch, no button; and leaving the page closes the line', async () => {
     const p = await page(d, false);
     await d.act(quiet);
     assert.ok(p.go() === null);
-    assert.ok(!d.w.document.body.textContent.includes('Take over'));
+    assert.ok(!d.w.document.body.textContent.includes('Take over') && !d.q('.her-screen-before'));
   });
   await withDom(server, { handler: flags(true) }, async (d) => {
     const p = await inHand(d);

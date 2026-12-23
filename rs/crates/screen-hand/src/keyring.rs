@@ -1,6 +1,7 @@
 //! Whose passkey opens the hand. The list, the app's address and the rpId come from the hand's own settings file,
 //! put there by a person; the web server can neither read nor change them.
 
+use crate::wire::to_sign;
 use passkey::{b64, Expected, Stored};
 use serde::Deserialize;
 use std::sync::{Mutex, PoisonError};
@@ -116,7 +117,7 @@ impl Keyring {
     }
 
     /// Whether `answer` (the browser's JSON) is one of these passkeys, used by a verified person on the app's own
-    /// address, for exactly this challenge.
+    /// address, for taking over ([`to_sign`]) with exactly this challenge.
     pub fn check(&self, challenge: &[u8; 32], answer: &str) -> Result<(), No> {
         let answer = js_json::parse(answer).map_err(|_| No)?;
         let id = answer.get("id").as_str().ok_or(No)?;
@@ -125,7 +126,7 @@ impl Keyring {
         let counter = passkey::verify_authentication(
             &answer,
             Expected {
-                challenge: &b64::from_buffer(challenge),
+                challenge: &b64::from_buffer(&to_sign(challenge)),
                 origins: &self.origins,
                 rp_id: &self.rp_id,
             },

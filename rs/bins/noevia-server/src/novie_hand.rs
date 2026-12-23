@@ -5,6 +5,8 @@
 //!
 //! - The door is the one of `novie_screen.rs`: same account, same checks, asked again while it is open. For
 //!   everybody else the address does not exist.
+//! - What the passkey signs is made here from the hand's bytes (`screen_hand::wire::to_sign`), so the signature is good
+//!   for taking over and for nothing else. The bytes themselves never reach the browser.
 //! - Every message is read, checked and written anew in both directions; no bytes are passed on as they came.
 //! - **While the account's Diary lock is on, nothing goes out.** The address is on no list of exceptions, so the
 //!   general gate refuses it; and the lock is asked again before each single message, so one that comes on in the
@@ -14,7 +16,7 @@
 use crate::novie_screen::{Inside, Page};
 use crate::{egress, App};
 use futures_util::{SinkExt, StreamExt};
-use screen_hand::wire::{FromHand, Reader, ToHand, Wire};
+use screen_hand::wire::{to_sign, FromHand, Reader, ToHand, Wire};
 use screen_view::Why;
 use server_auth::Creds;
 use std::sync::Arc;
@@ -117,7 +119,7 @@ async fn both_ways(line: Inside, page: &mut Page) -> &'static str {
                     };
                     let said = match message {
                         FromHand::Offer(offer) => serde_json::json!({ "offer": {
-                            "challenge": passkey::b64::from_buffer(&offer.challenge),
+                            "challenge": passkey::b64::from_buffer(&to_sign(&offer.challenge)),
                             "rpId": offer.rp_id,
                             "passkeys": offer.passkeys,
                         }}),

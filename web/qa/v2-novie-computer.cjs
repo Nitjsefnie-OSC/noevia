@@ -73,6 +73,8 @@ async function takeOver(page, ctx, on, size, at, shot) {
   const note = () => page.locator('.her-screen-note').innerText();
   const settle = () => page.waitForTimeout(250);
   const tapAt = (x, y) => (touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+  const before = page.locator('.her-screen-before');
+  check((await before.innerText()).startsWith("Programs on Novie's computer can see what you type there") && await before.evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight), `${at}: says who can see what he types, before he starts`);
   await hand(on.base, 'wait');
   await go.click();
   await settle();
@@ -177,7 +179,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await page.waitForTimeout(400);
   check((await note()).startsWith('Your Diary was read in Noevia'), `${at}: the Diary lock in words`, await note());
   const end = await place(page);
-  check(end.over <= 1 && (await page.locator('.her-screen-note').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight)), `${at}: the words are on the page`, end);
+  check(end.over <= 1 && (await page.locator('.her-screen-note').evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight && e.scrollHeight <= e.clientHeight + 1)), `${at}: the words are on the page, all of them`, end);
   await shot('diary');
 }
 

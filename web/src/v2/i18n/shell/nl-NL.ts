@@ -263,6 +263,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.showAll": "Alles tonen",
   "shell.novieComputer.picture": "Livebeeld van de computer van Novie",
   "shell.novieComputer.takeOver": "Overnemen",
+  "shell.novieComputer.before": "Programma's op de computer van Novie kunnen zien wat je daar typt, en het gaat via Cloudflare.",
   "shell.novieComputer.asking": "Vraagt om je passkey…",
   "shell.novieComputer.giveBack": "Teruggeven aan Novie",
   "shell.novieComputer.keyboard": "Toetsenbord",

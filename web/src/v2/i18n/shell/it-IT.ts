@@ -263,6 +263,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.showAll": "Mostra tutto",
   "shell.novieComputer.picture": "Immagine in diretta del computer di Novie",
   "shell.novieComputer.takeOver": "Prendi il controllo",
+  "shell.novieComputer.before": "I programmi sul computer di Novie possono vedere ciò che scrivi lì, e passa da Cloudflare.",
   "shell.novieComputer.asking": "Richiesta della tua passkey…",
   "shell.novieComputer.giveBack": "Restituisci a Novie",
   "shell.novieComputer.keyboard": "Tastiera",

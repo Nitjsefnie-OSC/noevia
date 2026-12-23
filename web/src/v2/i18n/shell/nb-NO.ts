@@ -263,6 +263,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.showAll": "Vis alt",
   "shell.novieComputer.picture": "Direktebilde av maskinen til Novie",
   "shell.novieComputer.takeOver": "Ta over",
+  "shell.novieComputer.before": "Programmer på maskinen til Novie kan se det du skriver der, og det går gjennom Cloudflare.",
   "shell.novieComputer.asking": "Ber om tilgangsnøkkelen din…",
   "shell.novieComputer.giveBack": "Gi tilbake til Novie",
   "shell.novieComputer.keyboard": "Tastatur",

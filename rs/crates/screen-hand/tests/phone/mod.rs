@@ -4,6 +4,7 @@ use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use passkey::b64;
 use passkey::cbor::{encode, Cbor};
 use screen_hand::keyring::Entry;
+use screen_hand::wire::to_sign;
 use sha2::{Digest, Sha256};
 
 pub const RP: &str = "app.example.test";
@@ -19,7 +20,10 @@ pub struct Phone {
 /// What the phone signs. The default is what the hand wants.
 #[derive(Clone)]
 pub struct Says {
+    /// The hand's bytes.
     pub challenge: [u8; 32],
+    /// Signs them for taking over, as the page asks; otherwise just as they are.
+    pub for_this: bool,
     pub origin: &'static str,
     pub rp: &'static str,
     pub flags: u8,
@@ -29,6 +33,7 @@ pub struct Says {
 
 pub const RIGHT: Says = Says {
     challenge: CHALLENGE,
+    for_this: true,
     origin: ORIGIN,
     rp: RP,
     flags: 0x05, // present and verified
@@ -65,7 +70,11 @@ impl Phone {
         let client = format!(
             r#"{{"type":"{}","challenge":"{}","origin":"{}","crossOrigin":false}}"#,
             says.kind,
-            b64::from_buffer(&says.challenge),
+            b64::from_buffer(&if says.for_this {
+                to_sign(&says.challenge)
+            } else {
+                says.challenge
+            }),
             says.origin
         );
         let mut data = Sha256::digest(says.rp.as_bytes()).to_vec();
