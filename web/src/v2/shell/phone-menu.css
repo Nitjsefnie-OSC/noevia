@@ -1,0 +1,73 @@
+/* The phone's menu (owner, 22 Dec 2026): it lies under the page, and the page slides aside to show it. use-phone-menu.ts writes transform and opacity to the three
+   parts for as long as they move; everything here is where they rest. */
+.phone-shell { position: relative; overflow: clip }
+.phone-page { position: relative; background: var(--bg) }
+.phone-menu { position: absolute; inset-block: 0; inset-inline-start: 0; display: flex; flex-direction: column; width: min(18rem, 100% - 4.5rem); padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px); outline: none; background: var(--surface); visibility: hidden }
+.phone-shell[data-menu-out] { background: var(--surface) }
+.phone-shell[data-menu-out] > .phone-menu { visibility: visible }
+.phone-shell[data-menu-out] > .phone-page { overflow: clip; border-radius: var(--radius-xl); box-shadow: 0 0 0 1px var(--border), var(--shadow-overlay); will-change: transform }
+/* While the menu is out the page is one picture under the shade: nothing in it may come through. */
+.phone-shell[data-menu-out] main { isolation: isolate }
+.phone-shade { position: absolute; inset: 0; background: var(--glass-scrim); opacity: 0; pointer-events: none }
+.phone-shade[data-open] { pointer-events: auto }
+
+.phone-menu-head { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: calc(var(--topbar-h) + var(--sp-2)); padding: var(--sp-1) var(--sp-2) 0 }
+.phone-menu-head h2 { flex: 1; min-width: 0; overflow: hidden; font-size: 20px; font-weight: 600; letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap }
+.phone-menu .icon-btn { border-radius: var(--radius-full) }
+.phone-menu-head .icon-btn { width: var(--tap); height: var(--tap) }
+.phone-menu-head .icon-btn .i { width: 22px; height: 22px }
+.phone-menu-top { display: flex; flex: none; flex-direction: column; gap: var(--sp-2); padding: var(--sp-1) var(--sp-3) 0 }
+.phone-menu-scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding: 0 var(--sp-3) var(--sp-3) }
+.phone-menu > [data-agent-stop] { flex: none; margin: 0 var(--sp-3); padding-block: var(--sp-2) }
+/* In French this is long: two lines rather than cut off. */
+.phone-menu > [data-agent-stop] .nav-i > span { white-space: normal; overflow-wrap: anywhere }
+.phone-menu > [data-agent-stop] > [role="status"]:empty { display: none }
+
+/* Its rows: a finger's height, the page's text size, the same quiet marks as the computer's second menu. */
+.phone-menu :is(.nav-i, .recent, .rail-search) { min-height: 48px; padding-inline: var(--sp-3); border-radius: var(--radius-lg); font-size: 16px; text-align: start; -webkit-tap-highlight-color: transparent }
+.phone-menu .rail-search { min-height: 44px }
+.phone-menu .rail-search kbd { display: none }
+.phone-menu .nav-i { gap: var(--sp-3) }
+.phone-menu :is(.nav-i, .recent) { color: var(--text) }
+.phone-menu .nav-i.danger { color: var(--danger) }
+.phone-menu .nav-i > .i { width: 20px; height: 20px }
+.phone-menu :is(.nav-i, .recent, .rail-search):active { background: var(--selected) }
+.phone-menu .recent:has([data-row-menu]) { gap: 0; padding-inline-end: 0 }
+.phone-menu .recent:has([data-row-menu]) > a { gap: var(--sp-2); text-align: start }
+.phone-menu .recent.sub { padding-inline: var(--sp-3) }
+.phone-menu [data-rail-list] { gap: 0; padding-bottom: 0 }
+.phone-menu [data-rail-list] > section { margin-top: var(--sp-2) }
+.phone-menu [data-rail-list] > section + .nav-i { margin-top: var(--sp-2) }
+.phone-menu .side-label { min-height: 44px; margin-top: 0; padding-inline: var(--sp-3) 0; font-size: 13px }
+.phone-menu .side-link { min-height: 44px; flex: 1; text-align: start }
+.phone-menu .side-link .i { display: none }
+.phone-menu .icon-btn.xs { width: var(--tap); height: var(--tap) }
+/* Seen only by a screen reader, until a keyboard reaches it. */
+.phone-menu-close { position: absolute; inset-block-end: calc(var(--sp-3) + env(safe-area-inset-bottom, 0px)); inset-inline-start: var(--sp-3); min-height: var(--tap); padding: 0 var(--sp-4); border-radius: var(--radius-lg); background: var(--elevated); color: var(--text); font-size: 16px; box-shadow: var(--shadow-raised) }
+.phone-menu-close:not(:focus-visible) { width: 1px; min-height: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+
+/* The light on the Settings tab. */
+.tab-lit-icon { position: relative; display: grid }
+.tab-light { position: absolute; top: -1px; inset-inline-end: -5px; width: 8px; height: 8px; border-radius: 50%; background: var(--text-subtle); box-shadow: 0 0 0 2px var(--bg) }
+.tab-light[data-state="up"] { background: var(--success) }
+.tab-light[data-state="down"] { background: var(--danger) }
+
+/* The top of the phone's Settings: account, models, apps. The rows are the ones Settings itself uses for its groups. */
+/* Its page has no button at the start of the bar: the name lines up with the page. */
+.phone-page .top[data-mobile] > .title:first-child { padding-inline-start: var(--sp-3) }
+/* The bar of an open app: the menu, its name, its own tab. */
+.phone-page .app-head { gap: var(--sp-1); min-height: var(--topbar-h); padding-inline-start: var(--sp-1); font-size: 16px }
+.phone-page .app-head > span { flex: 1; min-width: 0 }
+.phone-page [data-novies-place-caption] { padding: 0 var(--sp-1) var(--sp-2) }
+.phone-page [data-novies-place-caption] .icon-btn { width: var(--tap); height: var(--tap); border-radius: var(--radius-full) }
+.phone-page [data-novies-place-caption] > .order-3 { padding-inline: var(--sp-3) }
+@media (max-height: 480px) { .phone-page [data-novies-place-caption] { padding-block: 0 } }
+.phone-links { padding: var(--sp-4) var(--sp-4) 0 }
+.phone-links button { align-items: center }
+.phone-link-text { display: flex; flex: 1; flex-direction: column; min-width: 0 }
+.phone-link-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.phone-link-text > span { font-weight: 500 }
+.phone-link-text small { color: var(--text-muted); font-size: 12px }
+.phone-links :is(.avatar, .phone-link-mark) { margin-inline: -4px }
+.phone-link-mark { display: grid; flex: none; place-items: center; width: 24px; color: var(--text-subtle) }
+.phone-links .avatar { flex: none }

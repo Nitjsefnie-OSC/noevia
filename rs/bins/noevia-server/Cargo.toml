@@ -104,7 +104,7 @@ zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
 s3-sign = { path = "../../crates/s3-sign" }
 storage-path = { path = "../../crates/storage-path", optional = true }
 rand_core = { version = "0.6", features = ["getrandom"] }
-rustix = { version = "=1.1.5", features = ["fs", "process"] }
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
 nix = { version = "0.30", features = ["fs", "dir"] }
 boot-schema = { path = "../../crates/boot-schema" }
 google-token-seal = { path = "../../crates/google-token-seal" }
@@ -215,7 +215,7 @@ rustix = { version = "1.1.5", features = ["process"] }
 egress = { path = "../../crates/egress" }
 egress-issuer = { path = "../../crates/egress-issuer", features = ["testing"] }
 # tests/storage_integrations.rs: a synthetic https Nextcloud on 127.0.0.1 (tests/fixtures/synthetic-tls).
-rustls = { version = "=0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 tenant-assertion = { path = "../../crates/tenant-assertion" }
 # tests/cli_providers.rs: the real runner in process, with its fake CLIs.

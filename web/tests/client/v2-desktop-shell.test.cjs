@@ -160,8 +160,8 @@ test('a phone keeps its own frame: no slim menu, Engine in the page bar as "Mode
     await mountShell(d, { mobile: true });
     assert.equal(d.q('[data-shell]').getAttribute('data-shell'), 'phone');
     assert.equal(d.q('header.top').lastElementChild.textContent, 'Models');
-    await d.click(d.q('[data-phone-tab="more"]'));
-    const sheet = await d.waitFor(() => d.q('[data-more-sheet]'), { what: 'More' });
+    await d.click(d.q('main [data-menu-button]'));
+    const sheet = await d.waitFor(() => d.q('[role="dialog"][data-phone-menu] [data-rail-list]'), { what: 'the menu' });
     assert.deepEqual([...sheet.querySelectorAll('.side-label > :first-child')].map((n) => n.textContent.trim()), ['Projects', 'All']);
     assert.equal(sheet.querySelectorAll('.side-archive').length, 0);
     assert.equal(d.qa('[data-slim-menu], #v2-second-menu').length, 0);
@@ -176,6 +176,6 @@ test('every desktop-only rule is scoped to the desktop frame, so a phone cannot 
   assert.match(tokens, /--rail-w: 260px/);
   assert.match(read('prototype.css'), /\[data-shell="desktop"\] \.dock \{ padding-bottom: var\(--sp-6\) \}/, '24px above the bottom edge');
   assert.match(tokens, /--slim-w: 66px/);
-  assert.match(read('shell/slim-menu.css'), /@media print \{ \[data-shell="desktop"\] \[data-menu-open\] > main \{ margin-inline-start: 0 \} \}/, 'paper has no menu to make room for');
+  assert.match(read('shell/slim-menu.css'), /@media print \{ \[data-shell="desktop"\] \[data-menu-open\] > main \{ margin-inline-start: 0 \} \.slim-menu \{ display: none \} \}/, 'paper has no menu, and no room for one');
   assert.match(tokens, /:root\[data-density="compact"\] \[data-shell="desktop"\] \.side \{ --row-h: 28px/, 'compact rows stay compact');
 });

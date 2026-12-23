@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 des = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-rustls = { version = "=0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "macros", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }

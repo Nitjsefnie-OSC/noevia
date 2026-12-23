@@ -26,6 +26,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 import { openSettingsPage } from '../shell/settings-nav';
+import { CodeFeatureRows } from '../shell/FeatureRows';
 
 const BOX = 'min-h-20 max-h-60 overflow-y-auto rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field';
 const SELECT = 'h-control w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
@@ -231,6 +232,8 @@ export function CodeTab({ project, initial, canAct }: { project: Project; initia
         {state.tasks.length === 0 && <p data-code-empty className="py-4 text-center text-sm text-fg-subtle">{t(canAct ? 'projects.code.noTasks' : 'projects.code.noTasksMember')}</p>}
         {state.tasks.map((task) => <CodeTaskCard key={task.id} task={task} busy={busy} onDecide={canAct ? decide : undefined} onStop={canAct ? setStopping : undefined} />)}
       </section>
+
+      {canAct && <CodeFeatureRows />}
 
       {canAct && <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>

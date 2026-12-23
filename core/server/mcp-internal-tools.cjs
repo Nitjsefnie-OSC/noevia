@@ -16,6 +16,7 @@
 
 const MAX_TEXT_BYTES = 256 * 1024;
 const { uploadPathFor, planEdit, targetDigest } = require('./project-edit-target.cjs');
+const { clipSafe, pairSafeEnd } = require('./read-cut.cjs');
 
 function requireProject(ports, ctx) {
   const project = ports.getProject(ctx.projectId);
@@ -266,6 +267,15 @@ function createInternalTools(ports) {
     const s = String(text == null ? '' : text);
     return s.length > cap ? `${s.slice(0, cap)}\n…[truncated]` : s;
   };
+  // noevia#2853/#2854, the project tools only, behind NOEVIA_INAPP_CLIP_SAFE=1 (off by default; the
+  // Rust front's in-app tools read the same switch, so both sides answer alike): the cut never ends on
+  // the first half of a surrogate pair (that lone half made the reply fail as "could not be checked"),
+  // and the search's no-match answer, which quotes the query, is clipped too.
+  const clipProject = (text) => {
+    if (!clipSafe()) return clip(text);
+    const s = String(text == null ? '' : text);
+    return s.length > cap ? `${s.slice(0, pairSafeEnd(s, 0, cap))}\n…[truncated]` : s;
+  };
 
   return {
     // ── Diary ────────────────────────────────────────────────────────────
@@ -339,7 +349,7 @@ function createInternalTools(ports) {
         const project = requireProject(ports, ctx);
         const files = Array.isArray(project.files) ? project.files : [];
         if (!files.length) return 'This project has no files attached.';
-        return clip('Pass a name exactly as shown (or just its file name, when unique) to project_read_file.\n' + files.map((f) => {
+        return clipProject('Pass a name exactly as shown (or just its file name, when unique) to project_read_file.\n' + files.map((f) => {
           const kind = f.source ? `from folder ${f.source}` : f.document ? 'document' : 'text';
           // #1806: the saved length of a text in its own file; the text is not read to list it.
           const size = require('./source-text.cjs').isExternal(f) || typeof f.content === 'string' ? `${require('./source-text.cjs').textLength(f)} chars` : 'no readable text';
@@ -371,13 +381,17 @@ function createInternalTools(ports) {
         // "there is nothing there", which is a different and wrong answer.
         if (!ports.ragAvailable()) {
           const words = literalMatches(project, query);
-          if (words.length) return clip(words.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
+          if (words.length) return clipProject(words.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
           return 'Retrieval is not available on this deployment, so the project could not be searched. Read a file by name instead.';
         }
-        const hits = await ports.search(project.id, query, ctx.userId);
         // A stale index row can outlive the file it came from; the project's
-        // current file list is the authority on what is attached.
-        const present = new Set((project.files || []).map((f) => f.name));
+        // current file list is the authority on what is attached. #2853: with the switch, a
+        // malformed list is noticed before anything is searched.
+        const safe = clipSafe();
+        const presentNow = () => new Set((project.files || []).map((f) => f.name));
+        const early = safe ? presentNow() : null;
+        const hits = await ports.search(project.id, query, ctx.userId);
+        const present = early || presentNow();
         // #3243: a small file is stored whole for direct injection and never embedded, so the vector search
         // cannot find its text, and an exact phrase can score under the search's floor. The project's own
         // texts are also searched word for word (ASCII case folded); those excerpts come first, and a
@@ -386,8 +400,11 @@ function createInternalTools(ports) {
         const needle = foldAscii(query);
         const covered = new Set(words.map((h) => h.file));
         const usable = [...words, ...hits.filter((h) => present.has(h.file) && !(covered.has(h.file) && foldAscii(String(h.body)).includes(needle)))];
-        if (!usable.length) return `Nothing in this project matched "${query}".`;
-        return clip(usable.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
+        if (!usable.length) {
+          const none = `Nothing in this project matched "${query}".`;
+          return safe ? clipProject(none) : none;
+        }
+        return clipProject(usable.map((h) => `[from ${h.file}] ${h.body}`).join('\n\n'));
       },
     },
 

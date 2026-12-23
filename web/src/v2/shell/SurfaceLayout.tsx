@@ -1,5 +1,5 @@
 import { AiBusyPill } from '../components/AiBusyPill';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react';
 import { ChevronLeft, PanelRight, SquarePen } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { ScrollArea } from '../components/ui/scroll-area';
@@ -8,10 +8,15 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { QuickToggles } from '../components/QuickToggles';
 import { PreviewNote } from '../components/PreviewNote';
+import { MenuButton } from './MenuButton';
+import { HeldHash } from './routes';
 import { useShell } from './shell-context';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
+
+/** Something the shell puts at the top of a page it does not draw itself (the phone's Settings list: account, models, apps). */
+export const PageLead = createContext<ReactNode>(null);
 
 interface Props {
   title: ReactNode;
@@ -89,12 +94,17 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const t = useT();
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
   const bar = usePhoneBar(isMobile);
+  // Null for the page you see; the address it is held at for one kept under Settings.
+  const under = useContext(HeldHash) !== null;
+  const pageLead = useContext(PageLead);
+  const lead = under ? null : pageLead;
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
-  // The tab and history entry name the page; a page whose title is not plain text falls back to the base title.
+  // The tab and history entry name the page; a page whose title is not plain text falls back to the base title. A page kept under Settings waits until it is back.
   useEffect(() => {
+    if (under) return;
     const base = 'noevia · v2 preview';
     document.title = typeof title === 'string' && title ? `${title} · ${base}` : base;
-  }, [title]);
+  }, [title, under]);
 
   // Opening or closing the panel moves the page into another layout, which draws the head again: the button that was pressed keeps the focus.
   const panelButton = useRef<HTMLButtonElement>(null);
@@ -113,6 +123,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       data-title-shown={isMobile && !bar.headingVisible ? '' : undefined}
       data-scrolled={isMobile && (bar.scrolled || !bar.headingVisible) ? '' : undefined}
     >
+      {isMobile && !back && <MenuButton />}
       {back && (
         <button type="button" className="back-btn" data-settings-back={back.testId === 'settings' ? '' : undefined} aria-label={`${t('common.back')}: ${back.label}`} onClick={back.onClick}>
           <ChevronLeft className="i" strokeWidth={2} aria-hidden />
@@ -141,7 +152,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <SquarePen className="i" strokeWidth={1.75} />
         </button>
       )}
-      {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer it is in the strip above (AppShell). */}
+      {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer its light is on Settings in the slim menu. */}
       {isMobile && <QuickToggles />}
     </header>
   );
@@ -149,7 +160,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const canvas = bare ? (
     <div className="flex min-h-0 flex-1 flex-col">{children}</div>
   ) : (
-    <ScrollArea className="flex-1">{children}</ScrollArea>
+    <ScrollArea className="flex-1">{lead}{children}</ScrollArea>
   );
 
   return (

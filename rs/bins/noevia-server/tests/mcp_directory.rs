@@ -120,7 +120,8 @@ async fn a_directory_add_cannot_take_an_operator_servers_id() {
             ("NOEVIA_QA_MCP_REGISTRY", up.base()),
             (
                 "MCP_SERVERS",
-                format!("dir-io-test-weather|{}/mcp|none", up.base()),
+                // Not the synthetic server: what reaches that one here can only come from the add.
+                "dir-io-test-weather|http://127.0.0.1:9/mcp|none".to_owned(),
             ),
         ],
     )
@@ -142,6 +143,25 @@ async fn a_directory_add_cannot_take_an_operator_servers_id() {
         "{body}"
     );
     assert_eq!(dir_count(&db), 0, "nothing was written");
+    // The same for an address already in the directory.
+    let url = format!("{}/mcp", up.base());
+    db.execute(
+        "INSERT INTO directory_mcp_servers(id,registry_name,title,url,added_by,added_at,oauth,personal,declared_json) VALUES('dir-there',?1,'There','http://127.0.0.1:9/mcp',?2,1,0,0,'[]')",
+        (format!("url:{url}"), A),
+    )
+    .unwrap();
+    let form = format!(r#"{{"title":"Again","url":"{url}"}}"#);
+    let (st, body) = write(f.addr, "POST", &format!("{LIST}/custom"), ADMIN, &form).await;
+    assert_eq!(
+        (st, body["error"].as_str()),
+        (409, Some("That server is already added.")),
+        "{body}"
+    );
+    let asked: Vec<String> = up.seen().iter().map(|r| r.path.clone()).collect();
+    assert!(
+        !asked.iter().any(|p| p == "/mcp"),
+        "refused before the server was asked anything: {asked:?}"
+    );
     assert!(audits(&db, "mcp.directory.add").is_empty());
 }
 

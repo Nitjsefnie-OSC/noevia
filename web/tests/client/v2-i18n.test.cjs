@@ -460,7 +460,7 @@ const EMPTY = () => undefined;
 /** Settings panes show a control only once its setting has loaded (a failed read is said, not shown as a default): answer those reads. */
 const PANE_SETTINGS = (rel) => ({
   '/api/chat-framing/preferences': { autoAccept: false, keepReasoningTraces: false },
-  '/api/chat-vault-mirror/preferences': { enabled: false, available: false },
+  '/api/chat-vault-mirror/preferences': { enabled: false, available: true },
   '/api/routing-default': { routing: 'auto' },
   '/api/reasoning-settings': { default: 'default', effort: 'default', mode: 'auto', admin: false },
   '/api/sampling-settings': { enabled: false, admin: false },
@@ -552,20 +552,19 @@ test('the connection, device and data helper sentences, and the import summary, 
 const CONVERTED = [
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
-  { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/SlimMenu.tsx' }, { file: 'surfaces/NovieComputer.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/ConstitutionPane.tsx' }, { file: 'shell/SettingsDialog.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
+  { file: 'shell/AppShell.tsx' }, { file: 'shell/Rail.tsx' }, { file: 'shell/CommandPalette.tsx' }, { file: 'shell/WorkspaceBar.tsx' }, { file: 'shell/SlimMenu.tsx' }, { file: 'shell/PhoneMenu.tsx' }, { file: 'shell/MenuButton.tsx' }, { file: 'surfaces/NovieComputer.tsx' }, { file: 'shell/SettingsPage.tsx' }, { file: 'shell/ConstitutionPane.tsx' }, { file: 'shell/SettingsDialog.tsx' }, { file: 'shell/SurfaceLayout.tsx' }, { file: 'shell/SignedIn.tsx' }, { file: 'data/workspace.tsx' },
   { file: 'surfaces/Chat.tsx' }, { file: 'surfaces/AgentsOff.tsx' }, { file: 'components/QueueStrip.tsx' }, { file: 'data/use-steer-queue.ts' }, { file: 'data/use-chat.ts' }, { file: 'data/chat-streams.ts' }, { file: 'data/context-meter.ts' }, { file: 'data/chat-attachments.ts' },
   { file: 'components/Composer.tsx' }, { file: 'components/ToolsSheet.tsx' },
   { file: 'components/ContextMeter.tsx' }, { file: 'components/ModelPicker.tsx' }, { file: 'components/ModelTierRows.tsx' }, { file: 'components/LoopDepthSwitch.tsx' }, { file: 'components/ModelSources.tsx' },
   { file: 'components/FrameChips.tsx' }, { file: 'components/ChatLinks.tsx' }, { file: 'components/AttachmentChips.tsx' },
   { file: 'components/SecretInput.tsx' }, { file: 'components/SkillPin.tsx' }, { file: 'components/RouteWhy.tsx' }, { file: 'components/QuickToggles.tsx' }, { file: 'components/ui/dialog.tsx' }, { file: 'components/ui/sheet.tsx' }, { file: 'components/ui/toast.tsx' },
   { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
-  // The Unfinished-features switch is an administrator's developer tool (sample data), not translated: its two sentences stay English.
   { file: 'shell/LayoutEditor.tsx' },
   { file: 'shell/ModsPane.tsx' }, { file: 'shell/DescribeChange.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
-  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/NovieDiarySwitch.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/DiaryTaintStatus.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
-  { file: 'shell/BackupsPane.tsx' }, { file: 'shell/WebAddressPane.tsx' }, { file: 'shell/StorageSection.tsx' }, { file: 'shell/ProvidersSection.tsx' }, { file: 'shell/ProvidersModelsPane.tsx' }, { file: 'shell/PlanUsage.tsx' },
+  { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/NovieDiarySwitch.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/FeatureRows.tsx' }, { file: 'data/server-switches.ts' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/DiaryTaintStatus.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
+  { file: 'shell/BackupsPane.tsx' }, { file: 'shell/WebAddressPane.tsx' }, { file: 'shell/StorageSection.tsx' }, { file: 'shell/ProvidersSection.tsx' }, { file: 'shell/ProvidersModelsPane.tsx' }, { file: 'shell/PlanUsage.tsx' }, { file: 'shell/StorageFolder.tsx' },
   { file: 'shell/settings-values.ts' }, { file: 'shell/AddProviderWizard.tsx' }, { file: 'shell/ChatGptSection.tsx' },
   { file: 'shell/ConnectorsSection.tsx', allow: ['Google Drive'] },
   { file: 'lib/connections-model.ts' }, { file: 'lib/devices-model.ts' }, { file: 'data/account-data.ts' }, { file: 'components/RouteBadge.tsx' }, { file: 'components/RouteFallbackNote.tsx' }, { file: 'lib/route-fallback-note.ts' },{ file: 'shell/ErrorBoundary.tsx' }, { file: 'data/backup-api.ts' }, { file: 'data/use-source-sync.ts' }, { file: 'data/connections-api.ts' },
@@ -636,7 +635,6 @@ test('every v2 file that routes text through the language layer is on the conver
 const SAMPLE_FILES = {};
 /** English sentences allowed in a file that is not on CONVERTED (so not checked by the list above): administrator-only "unfinished features" switches. */
 const WHOLE_TREE_ALLOW = {
-  'shell/SettingsPanes.tsx': ["Unfinished features (this browser only)", "For testing the parts of Noevia that are not connected yet. Saved in this browser only: it changes nothing on the server and nothing for anyone else. The server's own feature switches are under Features.", "Show unfinished features in this browser", "Shows features that work but are still in beta: the Stream and Console layouts and the Run panel on Agents, and Diary for an account that has it off. Off keeps only the finished ones."],
 };
 
 test('NO file under src/v2 holds an English sentence in JSX text, a text attribute, a status setter or a plainError fallback, except the listed sample screens (whole tree, not only the converted list)', () => {

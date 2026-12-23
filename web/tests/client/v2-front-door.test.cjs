@@ -371,7 +371,7 @@ test('the season: classic\'s calendar and hemisphere rules drive the spark colou
 
 // ── A16: settings search ────────────────────────────────────────────────────────────────────
 
-const PAGES = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Engine', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'];
+const PAGES = ['Appearance', 'Layout', 'Account', 'Devices', 'Assistant', 'Memory', 'Integrations', 'Privacy', 'Your data', 'Engine', 'Members', 'Backups', 'Web address'];
 
 test('search by task word: a name or a task word matches, and a word match says which word', async () => {
   const m = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');

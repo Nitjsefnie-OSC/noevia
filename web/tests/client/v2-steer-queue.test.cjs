@@ -1019,6 +1019,105 @@ test('web#369 F2: opening another chat during the wait sends nothing for the one
   });
 });
 
+// ---- noevia#4497: the server answers a Stop once the stopped reply is saved, and says what became of it (`save`). ----
+
+const KEPT_COPY = [{ role: 'user', content: 'Kept turn' }, { role: 'assistant', content: 'Part so far, and the words still on the way', stopped: true }];
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+async function steerKept(d, w, text) {
+  await mountChat(d);
+  await startTurn(d, 'Kept turn');
+  await d.waitFor(() => d.text().includes('Part so far'), { what: 'kept reply streaming' });
+  const at = Date.now();
+  await steer(d, text);
+  return at;
+}
+
+test('noevia#4497: a save that takes 3 seconds is waited for, and the steer carries the saved copy', async () => {
+  const w = steerWorld({ stop: async (saved) => { await wait(3000); saved.push(...KEPT_COPY); return { stopped: true, save: 'saved', revision: 'r4' }; } });
+  await withDom(server, { hash: `#/chat/${CHAT1.id}`, handler: w.handler }, async (d) => {
+    await steerKept(d, w, 'Steer after a slow save');
+    // The reply stops on screen at once; only the steer waits.
+    await d.settle(100);
+    const { getChatStreamSnapshot } = await d.ssr('/src/v2/data/chat-streams.ts');
+    const reply = getChatStreamSnapshot(CHAT1.id).messages.at(-1);
+    assert.deepEqual([reply.content, reply.stopped], ['Part so far', true]);
+    await d.settle(2400);
+    assert.deepEqual(w.sent(), ['Kept turn'], 'nothing is sent before the reply is saved');
+    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    assert.deepEqual(w.sent(), ['Kept turn', 'Steer after a slow save']);
+    assert.deepEqual(w.posts[1].history.map((h) => h.content), w.saved.map((h) => h.content));
+    assert.equal(box(d).value, '');
+    w.endAll();
+    await d.settle(80);
+  });
+});
+
+test('noevia#4497: a server that says there was nothing to save is believed at once', async () => {
+  const w = steerWorld({ stop: () => ({ stopped: true, save: 'none' }) });
+  await withDom(server, { hash: `#/chat/${CHAT1.id}`, handler: w.handler }, async (d) => {
+    const at = await steerKept(d, w, 'Steer at once');
+    await d.waitFor(() => w.posts.length === 2, { what: 'steer sent', timeout: 9000 });
+    assert.ok(Date.now() - at < 1500, `no 2 second search (${Date.now() - at} ms)`);
+    w.endAll();
+    await d.settle(80);
+  });
+});
+
+test('noevia#4497: at the limit with the save still going on, a copy that lands a moment later is still used', async () => {
+  const w = steerWorld({ stop: (saved) => { setTimeout(() => saved.push(...KEPT_COPY), 2600); return { stopped: true, save: 'pending' }; } });
+  await withDom(server, { hash: `#/chat/${CHAT1.id}`, handler: w.handler }, async (d) => {
+    await steerKept(d, w, 'Steer past the limit');
+    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    assert.deepEqual(w.sent(), ['Kept turn', 'Steer past the limit']);
+    assert.deepEqual(w.posts[1].history.map((h) => h.content), w.saved.map((h) => h.content));
+    w.endAll();
+    await d.settle(80);
+  });
+});
+
+test('noevia#4497: a save that does not end sends nothing over it: the steer says so, and the reply shows once it lands', async () => {
+  const w = steerWorld({ stop: () => ({ stopped: true, save: 'pending' }) });
+  await withDom(server, { hash: `#/chat/${CHAT1.id}`, handler: w.handler }, async (d) => {
+    await steerKept(d, w, 'Steer over an open save');
+    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    assert.deepEqual(w.sent(), ['Kept turn']);
+    assert.equal(box(d).value, 'Steer over an open save', 'the text stays to send again');
+    assert.match(d.text(), /Part so far/);
+    w.saved.push(...KEPT_COPY);
+    await d.waitFor(() => d.text().includes('the words still on the way'), { what: 'the saved copy shown', timeout: 5000 });
+    // The chat is free again, and the text can be sent as it is.
+    await d.waitFor(() => d.q('button[aria-label="Send"]')?.disabled === false, { what: 'Send is back' });
+    await d.click(d.q('button[aria-label="Send"]'));
+    await d.waitFor(() => w.posts.length === 2, { what: 'sent' });
+    assert.deepEqual(w.posts[1].history.map((h) => h.content), w.saved.map((h) => h.content));
+    w.endAll();
+    await d.settle(80);
+  });
+});
+
+test('noevia#4497: after a reload, a save that failed keeps the part of the reply this page has', async () => {
+  const w = steerWorld({ stop: () => ({ stopped: true, save: 'failed' }) });
+  w.saved.push({ role: 'user', content: 'Turn from before the reload' });
+  await withDom(server, { hash: `#/chat/${CHAT1.id}`, handler: w.handler }, async (d) => {
+    await mountChat(d);
+    await d.mount(null);
+    (await d.ssr('/src/v2/data/chat-streams.ts')).resetChatStreams();
+    d.w.sessionStorage.setItem(`noevia:kept-turn:${CHAT1.id}`, JSON.stringify({ message: 'Turn from before the reload', partial: 'Half a reply', finished: false, ended: false, since: Date.now(), turn: 'qa-turn' }));
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
+    await d.waitFor(() => d.text().includes('Half a reply') && stopButton(d), { what: 'waiting for the kept reply' });
+    await steer(d, 'Steer after reload');
+    await d.waitFor(() => w.posts.length === 1 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    assert.deepEqual(w.sent(), ['Steer after reload']);
+    assert.deepEqual(w.posts[0].history.map((h) => h.content), [...w.saved.map((h) => h.content), 'Half a reply']);
+    assert.match(d.text(), /Half a reply/);
+    w.endAll();
+    await d.settle(80);
+  });
+});
+
 test('web#369 F3: a queue that cannot be stored leaves no older copy to come back after a reload', async () => {
   const { resetSteerQueueState, forgetSteerQueueMemory, useSteerQueue } = await server.ssrLoadModule('/src/v2/data/use-steer-queue.ts');
   await withDom(server, {}, async (d) => {

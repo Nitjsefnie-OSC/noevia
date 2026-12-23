@@ -103,7 +103,7 @@ async function runViewport(browser, base, opts) {
   check(await p.locator('[data-everything-feed] [data-agent-section="needs"]').count() === 0, `${tag}: no duplicate Needs you section in centre`);
   check(await p.locator('[data-everything-feed] [data-agent-section="running"]').count() === 0, `${tag}: no duplicate Running section in centre`);
   check(await p.locator('[data-bare-composer]').count() === 1, `${tag}: bare composer present`);
-  check(await p.locator('[data-bare-mic]').isDisabled(), `${tag}: mic button honestly disabled`);
+  check(await p.locator('[data-bare-mic]').count() === 0, `${tag}: no greyed microphone`);
   check(await p.locator('[data-feed-card="briefing"]').count() >= 1, `${tag}: briefing check-in rendered in centre`);
   check(await p.locator('[data-feed-card="approval"]').count() >= 1, `${tag}: inline approval rendered in centre`);
   check(await p.locator('[role="tablist"]').count() === 0, `${tag}: no role=tablist on Agents home`);

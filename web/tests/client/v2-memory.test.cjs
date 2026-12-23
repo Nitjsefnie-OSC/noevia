@@ -42,7 +42,7 @@ test('a member sees what the assistant remembers, and no administrator request i
     assert.match(t, /2 of 4 lines used/);
     assert.match(t, /nothing is added automatically/i);
     assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []);
-    assert.deepEqual(d.requests.map((r) => `${r.method} ${r.url}`).sort(), ['GET /api/account/memory', 'GET /api/features', 'GET /api/workspace'], 'the account list, the projects\' own lines and the feature flags (for the Brain memory section), nothing else');
+    assert.deepEqual(d.requests.map((r) => `${r.method} ${r.url}`).sort(), ['GET /api/account/memory', 'GET /api/workspace'], 'the account list and the projects\' own lines, nothing else');
   });
 });
 

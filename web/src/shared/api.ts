@@ -1049,13 +1049,20 @@ export const DETACHED_HEADER = 'x-noevia-detached';
  *  answer has begun, so a connection lost then (a reload) does not end the turn. */
 export const TURN_HEADER = 'x-noevia-turn';
 
+/** noevia#4497: what became of a stopped reply. `saved`: the saved chat holds it. `none`: there was nothing to keep. `failed`: the
+ *  saved chat does not hold it. `pending`: it was still being saved when the server had to answer. */
+const STOPPED_SAVES = ['saved', 'none', 'failed', 'pending'] as const;
+export type StoppedSave = (typeof STOPPED_SAVES)[number];
+
 /** web#301: Stop for a kept turn (an aborted fetch no longer ends it). `stopped` is false when nothing was running. `turn`
- *  (noevia-rs#1034) stops only that turn, also one the server has not taken yet. */
-export async function stopChatTurn(chatId: string, turn?: string): Promise<{ stopped: boolean }> {
+ *  (noevia-rs#1034) stops only that turn, also one the server has not taken yet. `save` (noevia#4497): the server answers once
+ *  the stopped reply is saved, for a few seconds at most. Missing from an older server, or when it does not know. */
+export async function stopChatTurn(chatId: string, turn?: string): Promise<{ stopped: boolean; save?: StoppedSave }> {
   const res = await apiFetch('/api/chat/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chatId, ...(turn ? { turn } : {}) }) });
   if (!res.ok) throw new Error(await describeFailure(res, 'Stop failed'));
-  const body = await res.json().catch(() => ({})) as { stopped?: unknown };
-  return { stopped: body.stopped === true };
+  const body = await res.json().catch(() => ({})) as { stopped?: unknown; save?: unknown };
+  const save = STOPPED_SAVES.find((s) => s === body.save);
+  return { stopped: body.stopped === true, ...(save ? { save } : {}) };
 }
 
 /** noevia-rs#1034: whether the server is still preparing or running that turn. Without `turn` (web#364), any turn of the chat. */

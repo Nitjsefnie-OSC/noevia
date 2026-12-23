@@ -403,6 +403,157 @@ class GitTests(unittest.TestCase):
         self.assertIn("message", out)
         self.assertNotIn("testhost-alpha", out)
 
+    def _commit_with_meta(self, msg, author_name, author_email, committer_name=None, committer_email=None):
+        env = dict(self.env)
+        env["GIT_AUTHOR_NAME"] = author_name
+        env["GIT_AUTHOR_EMAIL"] = author_email
+        env["GIT_COMMITTER_NAME"] = committer_name if committer_name is not None else author_name
+        env["GIT_COMMITTER_EMAIL"] = committer_email if committer_email is not None else author_email
+        self.git("add", "-A")
+        subprocess.run(
+            ["git", "-C", self.repo, "commit", "-q", "-m", msg, "--no-verify"],
+            check=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        return self.git("rev-parse", "HEAD").strip()
+
+    def test_diff_commit_metadata_noreply_email_passes(self):
+        self.git("checkout", "-q", "-b", "topic-noreply")
+        self.write("a.txt", "fine\n")
+        self._commit_with_meta(
+            "clean change",
+            "Example User",
+            "123456+example-user@users.noreply.github.com",
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-noreply")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_diff_commit_metadata_ts_net_email_fails(self):
+        self.git("checkout", "-q", "-b", "topic-tsnet")
+        self.write("a.txt", "fine\n")
+        bad_host = dns("laptop", "ts.net")
+        self._commit_with_meta(
+            "clean change",
+            "Example User",
+            "dev@" + bad_host,
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-tsnet")
+        self.assertEqual(rc, 1)
+        self.assertIn("author-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn(bad_host, out + err)
+
+    def test_diff_commit_metadata_host_style_email_fails(self):
+        cases = (
+            ("local", "dev@" + dns("workstation", "local"), "local-hostname"),
+            ("lan", "dev@" + dns("mini-box", "lan"), "local-hostname"),
+            ("priv-ip", "dev@" + ip(192, 168, 1, 20), "private-ipv4"),
+            ("deny", "dev@testhost-alpha", "denylist"),
+        )
+        for label, email, rule in cases:
+            with self.subTest(label=label):
+                branch = "topic-meta-" + label
+                self.git("checkout", "-q", "-b", branch, "main")
+                self.write("a.txt", "fine-%s\n" % label)
+                self._commit_with_meta("clean change", "Example User", email)
+                rc, out, err = self.run_scan("--diff", "main.." + branch)
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn("author-email", out)
+                self.assertIn(rule, out)
+                self.assertNotIn(email.split("@", 1)[1], out + err)
+
+    def test_diff_commit_metadata_committer_and_name_are_scanned(self):
+        self.git("checkout", "-q", "-b", "topic-committer")
+        self.write("a.txt", "fine\n")
+        bad_host = dns("builder", "ts.net")
+        self._commit_with_meta(
+            "clean change",
+            "Build on testhost-alpha",
+            "123456+example-user@users.noreply.github.com",
+            committer_name="Example Committer",
+            committer_email="bot@" + bad_host,
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-committer")
+        self.assertEqual(rc, 1)
+        self.assertIn("author-name", out)
+        self.assertIn("denylist", out)
+        self.assertIn("committer-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn("testhost-alpha", out + err)
+        self.assertNotIn(bad_host, out + err)
+
+    def test_diff_commit_metadata_empty_range_passes(self):
+        rc, out, err = self.run_scan("--diff", "main..main")
+        self.assertEqual(rc, 0, out + err)
+
+    def test_diff_commit_metadata_merge_commit_is_scanned(self):
+        self.git("checkout", "-q", "-b", "side-meta", "main")
+        self.write("side.txt", "clean\n")
+        self.commit("side commit")
+        self.git("checkout", "-q", "main")
+        self.write("main.txt", "clean\n")
+        self.commit("main commit")
+        self.git("merge", "--no-ff", "--no-commit", "side-meta")
+        bad_host = dns("merger", "local")
+        self._commit_with_meta(
+            "merge side-meta",
+            "Example User",
+            "123456+example-user@users.noreply.github.com",
+            committer_name="Merge Bot",
+            committer_email="bot@" + bad_host,
+        )
+        rc, out, err = self.run_scan("--diff", "HEAD~1..HEAD")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("committer-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn(bad_host, out + err)
+
+    def test_diff_commit_metadata_allowlist_and_inline_marker_cannot_bypass(self):
+        self.write(
+            "tools/host-hygiene/allowlist.txt",
+            "commit/* local-hostname try bypass\n"
+            "commit-metadata local-hostname try bypass\n"
+            "commit/* private-ipv4 try bypass\n",
+        )
+        self.commit("add allowlist entries")
+        self.git("checkout", "-q", "-b", "topic-bypass", "main")
+        self.write("a.txt", "clean\n")
+        bad_host = dns("sneak", "local")
+        bad_ip = ip(10, 4, 4, 4)
+        self._commit_with_meta(
+            "clean change",
+            mk("Example # @@ allow local-hostname -- try bypass"),
+            "dev@" + bad_host,
+            committer_name="Example Committer",
+            committer_email="dev@" + bad_ip,
+        )
+        rc, out, err = self.run_scan("--diff", "main..topic-bypass")
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("author-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertIn("committer-email", out)
+        self.assertIn("private-ipv4", out)
+        self.assertNotIn(bad_host, out + err)
+        self.assertNotIn(bad_ip, out + err)
+
+    def test_push_scans_commit_metadata(self):
+        self.git("checkout", "-q", "-b", "topic-push-meta", "main")
+        self.write("a.txt", "clean\n")
+        bad_host = dns("pushbox", "ts.net")
+        head = self._commit_with_meta(
+            "clean change",
+            "Example User",
+            "dev@" + bad_host,
+        )
+        base = self.git("rev-parse", "main").strip()
+        rc, out, err = self.run_scan(
+            "--push",
+            stdin="refs/heads/topic-push-meta %s refs/heads/topic-push-meta %s\n" % (head, base),
+        )
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("author-email", out)
+        self.assertIn("local-hostname", out)
+        self.assertNotIn(bad_host, out + err)
+
     def test_diff_spec_validation(self):
         for bad in ("main", "main...topic"):
             self.assertEqual(self.run_scan("--diff", bad)[0], 2, bad)
@@ -416,6 +567,87 @@ class GitTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("denylist: ***", out)
         self.assertNotIn("testhost-alpha", out)
+
+    def bare(self, name):
+        path = os.path.join(self.tmp.name, name)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", path], check=True, env=self.env)
+        return path
+
+    def host_line(self):
+        return "ssh " + dns("box-1", "lan") + "\n"
+
+    def topic_and_main_with_a_line(self):
+        """origin has main and topic; main then gets a line the scan reports; topic merges main."""
+        pub = self.bare("pub.git")
+        self.git("remote", "add", "origin", pub)
+        self.git("checkout", "-q", "-b", "topic")
+        self.write("t.txt", "clean\n")
+        base = self.commit()
+        self.git("push", "-q", "--no-verify", "origin", "main", "topic")
+        self.git("checkout", "-q", "main")
+        self.write("m.py", "home = Path(" + dns("a", "home") + ")\n")
+        published = self.commit()
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        return pub, base, published
+
+    def push_check(self, old, url, head="HEAD"):
+        sha = self.git("rev-parse", head).strip()
+        args = ["--push", "origin"] + (["--push-url", url] if url else [])
+        rc, out, err = self.run_scan(*args, stdin="refs/heads/topic %s refs/heads/topic %s\n" % (sha, old))
+        return rc, out + err
+
+    def test_push_after_merging_main_leaves_out_only_what_the_remote_has_now(self):
+        pub, base, _ = self.topic_and_main_with_a_line()
+        for old in (base, ZERO):
+            self.assertEqual(self.push_check(old, pub)[0], 1, "main's line is not on the remote yet")
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        for old in (base, ZERO):
+            self.assertEqual(self.push_check(old, pub)[0], 0, "the remote has it")
+            self.assertEqual(self.push_check(old, None)[0], 1, "no address: nothing is left out")
+            rc, out = self.push_check(old, os.path.join(self.tmp.name, "gone.git"))
+            self.assertEqual(rc, 1, "the address does not answer")
+            self.assertIn("nothing is left out", out)
+        self.write("t.txt", self.host_line())
+        self.commit()
+        self.assertEqual(self.push_check(base, pub)[0], 1, "a new commit after the merge")
+        self.git("reset", "-q", "--hard", base)
+        self.git("merge", "-q", "--no-commit", "--no-ff", "main")
+        self.write("t.txt", self.host_line())
+        self.commit()
+        self.assertEqual(self.push_check(base, pub)[0], 1, "added inside the merge commit itself")
+
+    def test_push_does_not_trust_tracking_refs(self):
+        pub, base, _ = self.topic_and_main_with_a_line()
+        priv = self.bare("priv.git")
+        # left over: the branch was cleaned off the remote, the tracking ref is still here
+        self.git("push", "-q", "--no-verify", "origin", "main:bad")
+        self.git("fetch", "-q", "origin")
+        subprocess.run(["git", "-C", pub, "update-ref", "-d", "refs/heads/bad"], check=True, env=self.env)
+        self.assertTrue(self.git("rev-parse", "refs/remotes/origin/bad").strip())
+        for old in (base, ZERO):
+            self.assertEqual(self.push_check(old, pub)[0], 1, "left-over tracking ref")
+        # fetched from a private address, pushed to a public one (pushurl, or a changed url)
+        self.git("remote", "set-url", "origin", priv)
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        self.git("fetch", "-q", "origin")
+        self.git("remote", "set-url", "--push", "origin", pub)
+        for old in (base, ZERO):
+            self.assertEqual(self.push_check(old, pub)[0], 1, "only the private address has it")
+
+    def test_push_says_fetch_when_the_remote_moved_on(self):
+        pub, base, published = self.topic_and_main_with_a_line()
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        other = os.path.join(self.tmp.name, "other")
+        subprocess.run(["git", "clone", "-q", pub, other], check=True, env=self.env)
+        for c in (["config", "user.email", "t@example.com"], ["config", "user.name", "t"], ["checkout", "-q", "main"],
+                  ["commit", "-q", "--allow-empty", "-m", "newer"], ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", "-C", other, *c], check=True, env=self.env)
+        rc, out = self.push_check(base, pub)
+        self.assertEqual(rc, 1)
+        self.assertIn("git fetch", out)
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(self.push_check(base, pub)[0], 0)
 
     def test_push_new_branch_delete_and_bad_input(self):
         self.git("checkout", "-q", "-b", "topic")
@@ -709,6 +941,24 @@ class GitTests(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("private-ipv4", r.stdout + r.stderr)
+
+    def test_installed_hook_blocks_a_real_push_with_a_left_over_ref_and_lets_a_merged_main_through(self):
+        pub, _, _ = self.topic_and_main_with_a_line()
+        self.install()
+        self.env["HOST_DENYLIST_FILE"] = self.deny
+
+        def push():
+            return subprocess.run(["git", "-C", self.repo, "push", "origin", "topic"], env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        self.git("push", "-q", "--no-verify", "origin", "main:bad")
+        subprocess.run(["git", "-C", pub, "update-ref", "-d", "refs/heads/bad"], check=True, env=self.env)
+        r = push()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("local-hostname", r.stdout + r.stderr)
+        self.git("push", "-q", "--no-verify", "origin", "main")
+        r = push()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_hook_fails_when_scanner_copy_is_missing(self):
         self.install()

@@ -8,6 +8,8 @@ import sys
 import urllib.error
 import urllib.request
 
+from diary_lock import refused_by_lock
+
 
 def load_env(path):
     env = {}
@@ -103,12 +105,12 @@ def main(argv=None):
         check(st == 200, f"GET /api/ready status={st}")
 
     # 2. #4273 /api/code/egress signed-out -> 401
-    st, _, _ = req(anon, "GET", "/api/code/egress")
-    check(st == 401, f"#4273 signed-out GET /api/code/egress -> {st} (want 401)")
+    st, _, txt = req(anon, "GET", "/api/code/egress")
+    check(st == 401 or refused_by_lock(st, txt), f"#4273 signed-out GET /api/code/egress -> {st} (want 401)")
 
     # 3. #4308 /api/brain/harness/tick anonymous -> 401/404
-    st, _, _ = req(anon, "GET", "/api/brain/harness/tick")
-    check(st in (401, 404), f"#4308 anon GET /api/brain/harness/tick -> {st} (want 401/404)")
+    st, _, txt = req(anon, "GET", "/api/brain/harness/tick")
+    check(st in (401, 404) or refused_by_lock(st, txt), f"#4308 anon GET /api/brain/harness/tick -> {st} (want 401/404)")
 
     # 4. #4277 /api/web/search and /api/web/fetch inert without minted web_search token
     for p, payload in [

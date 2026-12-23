@@ -107,11 +107,7 @@ impl Hub {
         let plain = !token.is_empty()
             && token.len() as u64 <= TOKEN_CAP
             && token.bytes().all(|b| b.is_ascii_graphic());
-        let mut value = plain
-            .then(|| HeaderValue::from_str(&format!("Bearer {token}")))?
-            .ok()?;
-        value.set_sensitive(true);
-        Some(value)
+        plain.then(|| crate::bearer::bearer(token)).flatten()
     }
 
     async fn ask(&self) -> Result<Value, &'static str> {
