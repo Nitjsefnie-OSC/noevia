@@ -340,9 +340,17 @@ test('PR 2: progress, ContextMeter, and Rail eliminate transition-width and use 
 
   const rail = read('shell/Rail.tsx');
   assert.doesNotMatch(rail, /transition-width/);
-  assert.match(rail, /nv-rail-settle/);
-  assert.match(rail, /data-rail-collapsed/);
-  assert.match(rail, /data-rail-toggled/);
+
+  // The second menu: only transform and opacity move, for the 420ms and on the curve of the owner's sketch, the same in the styles and in the page's glide.
+  const slim = read('shell/slim-menu.css');
+  const moving = [...slim.matchAll(/\.second-menu[^{]*\{[^}]*?transition:([^;}]*)/g)].map((m) => m[1]);
+  assert.ok(moving.length >= 3);
+  for (const m of moving) assert.doesNotMatch(m, /width|left|right|margin|inset|all\b/, m);
+  const motion = await server.ssrLoadModule('/src/v2/lib/motion.ts');
+  assert.equal(motion.MOTION_MENU_MS, 420);
+  assert.match(read('tokens.css'), /--dur-menu: 420ms/);
+  assert.ok(read('tokens.css').includes(`--ease-menu: ${motion.MOTION_EASE_MENU}`));
+  assert.equal((read('tokens.css').match(/--dur-menu: 0ms/g) || []).length, 2, 'instant with either reduced-motion setting');
 
   // Verify Progress renders clamped scaleX transform inline
   await withDom(server, { hash: '#/chat' }, async (d) => {
@@ -406,7 +414,6 @@ test('PR 2: collapsible disclosures animate with nv-collapsible-content, synced 
     assert.match(slice, /\.nv-shimmer/);
     assert.match(slice, /\.nv-shimmer-bar/);
     assert.match(slice, /\.nv-mark-pulse/);
-    assert.match(slice, /\.nv-rail-settle/);
   }
 });
 
@@ -477,12 +484,11 @@ test('PR 2: mark-wake removes overshoot and nv-sheet open rules use backwards fi
   assert.match(css, /\.nv-sheet-right\[data-state="open"\]\s*\{[^}]*backwards;/);
 });
 
-test('PR 2 r2: Rail clears newChatIds after nv-list-in while keeping seenChatIds, and tracks collapsed prop changes', () => {
+test('PR 2 r2: Rail clears newChatIds after nv-list-in while keeping seenChatIds', () => {
   const rail = read('shell/Rail.tsx');
   assert.match(rail, /const clearNewChatId = useCallback/);
   assert.match(rail, /e\.animationName === 'nv-list-in'\) clearNewChatId\(c\.id\)/);
   assert.match(rail, /window\.setTimeout\(\(\) => clearNewChatId\(id\), MOTION_DURATION\.sm \+ 80\)/);
-  assert.match(rail, /prevCollapsed\.current !== collapsed/);
 });
 
 test('PR 2 r2: TasksPanel avoids double enter animation inside CollapsibleContent, Chat loading avoids duplicate aria-label, ContextMeter guards NaN', () => {

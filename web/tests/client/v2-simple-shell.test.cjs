@@ -42,7 +42,7 @@ test('10c + L43: Simple preset has no duplicate second row; Make lives in the si
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'simple' }));
     await mountShell(d);
 
-    const bar = await d.waitFor(() => d.q('.mode-switch [data-mode="make"]') && d.q('.mode-switch'), { what: 'single top mode switch with Make', timeout: 2500 });
+    const bar = await d.waitFor(() => d.q('[data-slim-menu] [data-mode="make"]') && d.q('[data-slim-menu]'), { what: 'single top mode switch with Make', timeout: 2500 });
     assert.equal(d.q('[data-simple-bar]'), null, 'duplicate second mode bar removed');
     assert.ok(bar.querySelector('[data-mode="classic"]'), 'Chat segment present');
     assert.ok(bar.querySelector('[data-mode="agent"]'), 'Agents segment present for admin');
@@ -75,7 +75,7 @@ test('10c + L43: member without Agents access sees Chat and Make in top mode bar
   await withDom(server, { role: 'member', hash: '#/chat', handler: memberHandler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.layout', JSON.stringify({ preset: 'simple' }));
     await mountShell(d);
-    const bar = await d.waitFor(() => d.q('.mode-switch [data-mode="make"]') && d.q('.mode-switch'), { what: 'top mode bar for member', timeout: 2500 });
+    const bar = await d.waitFor(() => d.q('[data-slim-menu] [data-mode="make"]') && d.q('[data-slim-menu]'), { what: 'top mode bar for member', timeout: 2500 });
     assert.equal(d.q('[data-simple-bar]'), null, 'no duplicate second mode bar');
     assert.ok(bar.querySelector('[data-mode="classic"]'));
     assert.ok(bar.querySelector('[data-mode="make"]'));

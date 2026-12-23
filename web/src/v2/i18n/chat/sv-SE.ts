@@ -90,6 +90,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.links.graph": "Graf",
   "chat.links.graphAria": "Direkt graf över chattar länkade till och från den här chatten",
   "chat.engine.label": "Modeller",
+  "chat.engine.name": "Motor",
   "chat.notify.approvalTitle": "Godkännande krävs",
   "chat.greeting.lateNight": "Dags för ett nattpass.",
   "chat.greeting.lateNightAlt": "Stilla timmar, {name}. Bra tid att tänka.",

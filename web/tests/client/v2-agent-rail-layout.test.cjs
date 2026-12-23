@@ -50,11 +50,11 @@ async function mountRail(d, agentNav) {
 }
 const rowText = (d) => [...d.qa('nav[data-rail-mode] .side-top button, nav[data-rail-mode] [data-rail-list] > div > .nav-i, nav[data-rail-mode] [data-rail-list] > .nav-i')].map((b) => b.textContent.trim()).filter((t) => t && !/^Search chats/.test(t));
 
-test('rail: Everything, Tasks and Make stay at the top, and Sessions can be switched off', async () => {
+test('rail: Everything and Tasks stay at the top, and Sessions can be switched off', async () => {
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { recent: 'hide' });
     await d.waitFor(() => d.q('[data-rail-list="agents"]'), { what: 'agent rail' });
-    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'exact 3 top items');
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks'], 'the two top items (Make is in the slim menu)');
     await d.settle(150);
     assert.equal(d.q('[data-agent-recent]'), null, 'Sessions is off');
     assert.equal(d.q('[data-agent-rail-more]'), null, 'no More fold');
@@ -62,7 +62,7 @@ test('rail: Everything, Tasks and Make stay at the top, and Sessions can be swit
   await withDom(server, { hash: '#/agents', handler }, async (d) => {
     await mountRail(d, { recent: 'show' });
     await d.waitFor(() => d.q('[data-agent-recent] button'), { what: 'Sessions by default' });
-    assert.deepEqual(rowText(d), ['Everything', 'Tasks', 'Make'], 'exact 3 top items by default');
+    assert.deepEqual(rowText(d), ['Everything', 'Tasks'], 'the same by default');
   });
 });
 

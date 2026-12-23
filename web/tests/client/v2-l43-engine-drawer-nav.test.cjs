@@ -142,7 +142,10 @@ async function mountShell(d) {
   await d.settle(120);
 }
 
-test('L43 D1/D2/D3: single mode row with Make, no waveform icon, QuickToggles aria-controls gating, consistent telemetry, two honest role pickers (fast & smart), Manual hint, and single-refresh mutations', async () => {
+/** The engine drawer's shortcut: the way in that is the same on every page. */
+const openEngine = (d) => d.act(async () => { d.w.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'E', metaKey: true, shiftKey: true, bubbles: true, cancelable: true })); });
+
+test('L43 D1/D2/D3: single mode row with Make, no waveform icon, consistent telemetry, two honest role pickers (fast & smart), Manual hint, and single-refresh mutations', async () => {
   let releaseRoles;
   let releaseRouting;
   const rolesGate = new Promise((r) => { releaseRoles = r; });
@@ -150,24 +153,20 @@ test('L43 D1/D2/D3: single mode row with Make, no waveform icon, QuickToggles ar
   const { handler, calls } = makeHandler({ admin: true, rolesGate, routingGate, devicesCpu: null, includeOtherGpu: true });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    await d.waitFor(() => d.q('.mode-switch button'), { what: 'mode switch' });
+    await d.waitFor(() => d.q('[data-slim-menu] a'), { what: 'the menu' });
 
     // D1: No duplicate simple bar; Make is in the single top mode row
     assert.equal(d.q('[data-simple-bar]'), null, 'no duplicate second mode bar');
-    const modeBtns = d.qa('.mode-switch button').map((b) => b.textContent.trim());
-    assert.deepEqual(modeBtns, ['Agents', 'Chat', 'Diary', 'Make'], 'single top mode row includes Make');
+    const modeBtns = d.qa('[data-slim-menu] a').map((b) => b.getAttribute('data-mode'));
+    assert.deepEqual(modeBtns, ['agent', 'classic', 'diary', 'make', 'settings'], 'the one menu includes Make');
 
-    // D2: No sidebar waveform icon; QuickToggles has NO orphan aria-controls while closed
+    // D2: No sidebar waveform icon
     assert.equal(d.q('[data-live-panel-toggle]'), null, 'sidebar waveform icon removed');
-    const engineBtn = d.q('[data-engine-entry] button');
-    assert.ok(engineBtn, 'top-right Engine pill present');
-    assert.equal(engineBtn.getAttribute('aria-controls'), null, 'no orphan aria-controls while drawer is closed');
 
-    // D3: Click Engine pill -> opens drawer over #/chat without navigating away
-    await d.click(engineBtn);
+    // D3: the shortcut opens the drawer over #/chat without navigating away
+    await openEngine(d);
     await d.waitFor(() => d.q('[data-engine-drawer]'), { what: 'Engine drawer opened' });
     assert.equal(d.w.location.hash, '#/chat', 'opening drawer stays on current page');
-    assert.equal(engineBtn.getAttribute('aria-controls'), 'v2-engine-drawer', 'aria-controls points to open drawer');
     assert.ok(d.w.document.getElementById('v2-engine-drawer'), 'referenced drawer id exists');
 
     // Routing buttons start disabled (null initial state) and role pickers stay disabled until roles load
@@ -244,7 +243,7 @@ test('L43 D3 role guards: backfills unset fast on fresh accounts, blocks remote-
   const unsetFast = makeHandler({ admin: true, initialRoles: { fast: '', smart: 'synth-smart' } });
   await withDom(server, { role: 'admin', hash: '#/chat', handler: unsetFast.handler }, async (d) => {
     await mountShell(d);
-    await d.click(d.q('[data-engine-entry] button'));
+    await openEngine(d);
     await d.waitFor(() => d.q('[data-drawer-role-picker="smart"]') && !d.q('[data-drawer-role-picker="smart"]').disabled, { what: 'smart picker ready' });
     await selectValue(d, d.q('[data-drawer-role-picker="smart"]'), 'synth-fast');
     await d.waitFor(() => unsetFast.calls.roles.length === 1, { what: 'role saved with fast backfilled' });
@@ -260,7 +259,7 @@ test('L43 D3 role guards: backfills unset fast on fresh accounts, blocks remote-
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler: remoteRole.handler }, async (d) => {
     await mountShell(d);
-    await d.click(d.q('[data-engine-entry] button'));
+    await openEngine(d);
     await d.waitFor(() => d.q('[data-drawer-role-picker="fast"]') && !d.q('[data-drawer-role-picker="fast"]').disabled, { what: 'fast picker ready' });
     await selectValue(d, d.q('[data-drawer-role-picker="fast"]'), 'synth-smart');
     await d.waitFor(() => d.q('[data-engine-drawer] [role="alert"]'), { what: 'remote-machine block alert' });
@@ -277,7 +276,7 @@ test('L43 D3 role guards: backfills unset fast on fresh accounts, blocks remote-
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler: remoteRequired.handler }, async (d) => {
     await mountShell(d);
-    await d.click(d.q('[data-engine-entry] button'));
+    await openEngine(d);
     await d.waitFor(() => d.q('[data-drawer-role-picker="fast"]') && !d.q('[data-drawer-role-picker="fast"]').disabled, { what: 'fast picker ready' });
     await selectValue(d, d.q('[data-drawer-role-picker="fast"]'), 'synth-smart');
     await d.waitFor(() => d.q('[data-engine-drawer] [role="alert"]'), { what: 'remote required-role block alert' });
@@ -290,7 +289,7 @@ test('L43 D3 role guards: backfills unset fast on fresh accounts, blocks remote-
   const failing = makeHandler({ admin: true, failRolesPut: true, failLoadCode: 'engine_unavailable' });
   await withDom(server, { role: 'admin', hash: '#/chat', handler: failing.handler }, async (d) => {
     await mountShell(d);
-    await d.click(d.q('[data-engine-entry] button'));
+    await openEngine(d);
     await d.waitFor(() => d.q('[data-drawer-role-picker="smart"]') && !d.q('[data-drawer-role-picker="smart"]').disabled, { what: 'picker ready' });
     await selectValue(d, d.q('[data-drawer-role-picker="smart"]'), 'synth-fast');
     await d.waitFor(() => d.q('[data-engine-drawer] [role="alert"]'), { what: 'error alert shown on save failure' });
@@ -306,7 +305,7 @@ test('L43 D3 role guards: backfills unset fast on fresh accounts, blocks remote-
   const failInit = makeHandler({ admin: true, failRoutingGet: true });
   await withDom(server, { role: 'admin', hash: '#/chat', handler: failInit.handler }, async (d) => {
     await mountShell(d);
-    await d.click(d.q('[data-engine-entry] button'));
+    await openEngine(d);
     await d.waitFor(() => d.q('[data-drawer-load-error]'), { what: 'load error alert displayed' });
     assert.equal(d.q('[data-routing-option="auto"]').disabled, true, 'routing stays disabled when load fails');
   });
@@ -376,7 +375,7 @@ test('L43 D3 authz: non-admin member hides Load/Unload, disables reasoning effor
   const { handler, calls } = makeHandler({ admin: false });
   await withDom(server, { role: 'member', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
-    await d.click(d.q('[data-engine-entry] button'));
+    await openEngine(d);
     await d.waitFor(() => d.q('[data-engine-drawer]'), { what: 'drawer open for member' });
     await d.settle(200);
 
@@ -409,31 +408,24 @@ test('L43 D3/D5 phone: Engine drawer renders bottom sheet with max-h-sheet + Clo
   });
 });
 
-test('L43 D5: Hermes/n8n auto-collapses sidebar, restores expanded pref, and preserves saved railCollapsed=true across workspace switches', async () => {
+test("L43 D5: an open app starts with the second menu away; leaving it brings each entry's remembered state back", async () => {
   const { handler } = makeHandler({ admin: true });
-  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
-    await mountShell(d);
-    await d.waitFor(() => d.q('[data-workspace="hermes"]'), { what: 'Hermes workspace button' });
-    assert.equal(d.q('nav.side').classList.contains('collapsed'), false, 'sidebar expanded in Noevia');
-    await d.click(d.q('[data-workspace="hermes"]'));
+  const out = (d) => d.q('#v2-second-menu')?.hasAttribute('data-open') ?? false;
+  const visit = async (d, before) => {
+    await d.waitFor(() => d.q('[data-slim-menu] [data-mode="classic"][aria-current]'), { what: 'the menu' });
+    assert.equal(out(d), before, 'in Chat');
+    d.w.location.hash = '#/workspace/hermes';
     await d.waitFor(() => d.q('[data-workspace-frame="hermes"]'), { what: 'Hermes frame mounted' });
-    assert.equal(d.q('nav.side').classList.contains('collapsed'), true, 'sidebar collapsed in Hermes');
-    assert.ok(d.q('[data-engine-entry] button'), 'Engine pill reachable inside Hermes');
-    await d.click(d.q('[data-workspace="noevia"]'));
-    await d.waitFor(() => d.q('[data-workspace-frame="hermes"]') === null, { what: 'returned to Noevia' });
-    assert.equal(d.q('nav.side').classList.contains('collapsed'), false, 'sidebar restored expanded in Noevia');
-  });
-
+    assert.equal(out(d), false, 'away in Hermes');
+    assert.equal(d.q('#v2-second-menu').hasAttribute('inert'), true, 'and out of the tab order');
+    await d.click(d.q('[data-slim-menu] [data-mode="classic"]'));
+    await d.waitFor(() => d.q('[data-workspace-frame="hermes"]') === null, { what: 'back in Chat' });
+    assert.equal(out(d), before, 'back in Chat');
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => { await mountShell(d); await visit(d, true); });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     d.w.localStorage.setItem('noevia.v2.railCollapsed', JSON.stringify(true));
     await mountShell(d);
-    await d.waitFor(() => d.q('[data-workspace="hermes"]'), { what: 'Hermes workspace button' });
-    assert.equal(d.q('nav.side').classList.contains('collapsed'), true, 'saved collapsed rail honored in Noevia');
-    await d.click(d.q('[data-workspace="hermes"]'));
-    await d.waitFor(() => d.q('[data-workspace-frame="hermes"]'), { what: 'Hermes frame mounted' });
-    assert.equal(d.q('nav.side').classList.contains('collapsed'), true, 'sidebar collapsed in Hermes');
-    await d.click(d.q('[data-workspace="noevia"]'));
-    await d.waitFor(() => d.q('[data-workspace-frame="hermes"]') === null, { what: 'returned to Noevia' });
-    assert.equal(d.q('nav.side').classList.contains('collapsed'), true, 'saved railCollapsed=true preserved on return to Noevia');
+    await visit(d, false); // someone who had the old sidebar collapsed starts with the menus away
   });
 });
