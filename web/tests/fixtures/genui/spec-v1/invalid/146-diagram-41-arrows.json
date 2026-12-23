@@ -1,0 +1,204 @@
+{
+  "description": "One arrow more than allowed.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "title": "From order to door",
+      "summary": "Two checks run side by side.",
+      "nodes": [
+        {
+          "id": "order",
+          "label": "Order"
+        },
+        {
+          "id": "payment",
+          "label": "Payment"
+        },
+        {
+          "id": "stock",
+          "label": "Stock"
+        },
+        {
+          "id": "parcel",
+          "label": "Parcel"
+        },
+        {
+          "id": "refund",
+          "label": "Refund"
+        }
+      ],
+      "edges": [
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "list_too_long",
+    "path": "spec.root.edges"
+  }
+}

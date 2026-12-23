@@ -150,6 +150,12 @@ client = false
 path = "/api/engine/devices"
 owner = "rust"
 
+# Work mode: whether the chat model's sessions share one memory (bins/noevia-server brain_mode_routes.rs).
+# Signed-in accounts, GET only, 404 while the engineView switch is off. Node never had it.
+[[route]]
+path = "/api/engine/brain-mode"
+owner = "rust"
+
 [[route]]
 path = "/api/admin/features"
 owner = "rust"

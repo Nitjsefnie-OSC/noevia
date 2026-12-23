@@ -429,7 +429,7 @@ export function ProjectsSurface() {
   const dialog = <NewProjectDialog open={sub === 'new'} onOpenChange={(o) => { if (!o) go('projects'); }} onCreated={(p) => go('projects', p.id)} />;
 
   if (!project) {
-    return <SurfaceLayout title={t('shell.nav.projects')}><Library onOpen={(p) => go('projects', p.id)} onNew={() => go('projects', 'new')} />{dialog}</SurfaceLayout>;
+    return <SurfaceLayout title={t('shell.nav.projects')} ownHeading><Library onOpen={(p) => go('projects', p.id)} onNew={() => go('projects', 'new')} />{dialog}</SurfaceLayout>;
   }
 
   const title = (
@@ -439,5 +439,5 @@ export function ProjectsSurface() {
     </span>
   );
 
-  return <SurfaceLayout title={title}><ProjectHome project={project} />{dialog}</SurfaceLayout>;
+  return <SurfaceLayout title={title} headWidth="page"><ProjectHome project={project} />{dialog}</SurfaceLayout>;
 }

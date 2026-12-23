@@ -50,6 +50,10 @@ pub mod limits {
     pub const POINTS: usize = 40;
     pub const UNIT: usize = 20;
     pub const STEPS: usize = 12;
+    pub const ITEMS: usize = 30;
+    pub const DIAGRAM_NODES: usize = 20;
+    pub const DIAGRAM_EDGES: usize = 40;
+    pub const EDGE_LABEL: usize = 30;
     /// A text with a cap of this or less (a label, key, button, unit or hint) holds no line feed.
     pub const ONE_LINE: usize = 100;
     pub const MARKS: usize = 4;
@@ -77,7 +81,7 @@ codes! {
     SecretLabel = "secret_label", RoleWord = "role_word", BadFieldOptions = "bad_field_options",
     BadFieldRange = "bad_field_range", RowWidth = "row_width", DuplicateKey = "duplicate_key", BadJson = "bad_json",
     TooManyMarks = "too_many_marks", NumberOutOfRange = "number_out_of_range", TooDeep = "too_deep",
-    BadRecommended = "bad_recommended",
+    BadRecommended = "bad_recommended", UnknownReference = "unknown_reference",
 }
 
 /// A refused card: what rule, and where. Safe to log and to send back to the model.
@@ -127,10 +131,18 @@ impl Spec {
     }
 }
 
-const TYPES: [&str; 7] = [
-    "choices", "confirm", "form", "table", "chart", "progress", "keyvalue",
+const TYPES: [&str; 9] = [
+    "choices",
+    "confirm",
+    "form",
+    "table",
+    "chart",
+    "progress",
+    "keyvalue",
+    "checklist",
+    "diagram",
 ];
-const EXPERIMENTAL: [&str; 5] = ["checklist", "diagram", "code", "diff", "explainer"];
+const EXPERIMENTAL: [&str; 3] = ["code", "diff", "explainer"];
 
 /// Checks a card given as JSON text. Every check of the web validator, in the same order.
 pub fn validate(text: &str) -> Check<Spec> {
@@ -611,6 +623,73 @@ impl Checker<'_> {
                     )?;
                 }
                 self.title(o, path, false)?;
+                Ok(None)
+            }
+            "checklist" => {
+                let o = rec(v, path, &["type", "id", "items"], &["title"])?;
+                let items = at("items");
+                let mut ids = Vec::new();
+                for (i, x) in list(o.get("items"), &items, L::ITEMS, 1, Code::ListTooLong)?
+                    .iter()
+                    .enumerate()
+                {
+                    let here = format!("{items}[{i}]");
+                    let it = rec(x, &here, &["id", "label"], &["checked"])?;
+                    ids.push(self.id(it.get("id"), &format!("{here}.id"))?);
+                    self.text(it.get("label"), &format!("{here}.label"), Text::default())?;
+                    flag(it, &here, "checked")?;
+                }
+                unique(&ids, &items)?;
+                let id = self.id(o.get("id"), &at("id"))?;
+                self.title(o, path, false)?;
+                Ok(Some(id))
+            }
+            "diagram" => {
+                let o = rec(v, path, &["type", "nodes", "edges"], &["title", "summary"])?;
+                let nodes = at("nodes");
+                let mut ids = Vec::new();
+                for (i, x) in list(
+                    o.get("nodes"),
+                    &nodes,
+                    L::DIAGRAM_NODES,
+                    1,
+                    Code::ListTooLong,
+                )?
+                .iter()
+                .enumerate()
+                {
+                    let here = format!("{nodes}[{i}]");
+                    let p = rec(x, &here, &["id", "label"], &[])?;
+                    ids.push(self.id(p.get("id"), &format!("{here}.id"))?);
+                    self.text(
+                        p.get("label"),
+                        &format!("{here}.label"),
+                        Text::cap(L::LABEL),
+                    )?;
+                }
+                unique(&ids, &nodes)?;
+                let edges = at("edges");
+                for (i, x) in list(
+                    o.get("edges"),
+                    &edges,
+                    L::DIAGRAM_EDGES,
+                    0,
+                    Code::ListTooLong,
+                )?
+                .iter()
+                .enumerate()
+                {
+                    let here = format!("{edges}[{i}]");
+                    let e = rec(x, &here, &["from", "to"], &["label"])?;
+                    let from = self.id(e.get("from"), &format!("{here}.from"))?;
+                    let to = self.id(e.get("to"), &format!("{here}.to"))?;
+                    if !ids.contains(&from) || !ids.contains(&to) {
+                        return refuse(Code::UnknownReference, here);
+                    }
+                    self.maybe(e, &here, "label", Text::cap(L::EDGE_LABEL))?;
+                }
+                self.title(o, path, false)?;
+                self.maybe(o, path, "summary", Text::default())?;
                 Ok(None)
             }
             _ => {

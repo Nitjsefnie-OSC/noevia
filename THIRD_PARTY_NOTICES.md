@@ -33,6 +33,14 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## noVNC (MPL-2.0)
+
+The "Novie's computer" page uses noVNC (npm `@novnc/novnc` 1.7.0, unchanged), https://novnc.com,
+Copyright (C) 2022 The noVNC authors, under the Mozilla Public License 2.0
+(https://www.mozilla.org/MPL/2.0/). It is bundled into the web app's JavaScript. Its source is
+https://github.com/novnc/noVNC/tree/v1.7.0. It contains pako, Copyright (C) 2014-2016 Vitaly Puzrin
+and Andrei Tuputcyn, MIT License.
+
 ## Motion (MIT)
 
 `apps/web/src/motion/` uses Motion (npm `motion` 14.0.0 and its `framer-motion` and

@@ -63,12 +63,13 @@ test('the rail is one skeleton: the same parts in the same order in Chat, Agents
       await mountShell(d);
       await d.waitFor(() => rail(d)?.getAttribute('data-rail-mode') === mode, { what: `the ${mode} rail` });
       seen[mode] = skeleton(d);
-      assert.equal(rail(d).querySelectorAll('[data-rail-search]').length, 1, `${mode}: one Search`);
+      assert.equal(rail(d).querySelectorAll('[data-rail-search]').length, mode === 'chat' ? 1 : 0, `${mode}: Search is in Chat's menu (⌘K works everywhere)`);
+      if (mode !== 'chat') assert.equal(rail(d).querySelector('h2').textContent, mode === 'agents' ? 'Agents' : 'Diary', 'elsewhere the menu says whose it is');
       assert.equal(rail(d).querySelectorAll('[data-profile-button]').length, 1, `${mode}: one profile button`);
       assert.equal(rail(d).querySelector('[data-rail-list]').getAttribute('data-rail-list'), mode);
       // Search first, then the primary action, then the mode's list, then the profile button last.
       const all = [...rail(d).querySelectorAll('[data-rail-search], [data-rail-list], [data-profile-button]')].map((n) => (n.hasAttribute('data-rail-search') ? 'search' : n.hasAttribute('data-rail-list') ? 'list' : 'profile'));
-      assert.deepEqual(all, ['search', 'list', 'profile'], `${mode}: search, list, profile`);
+      assert.deepEqual(all, mode === 'chat' ? ['search', 'list', 'profile'] : ['list', 'profile'], `${mode}: in order`);
     });
   }
   assert.deepEqual(seen.chat, ['side-head', 'side-top', 'side-scroll', 'side-foot']);
@@ -83,7 +84,7 @@ test('no More fold and no Models, Hermes, Scheduled or Assistants rows, in Chat 
       await d.waitFor(() => rail(d), { what: 'the rail' });
       await d.settle(200);
       const names = railButtons(d);
-      for (const banned of ['More', 'Models', 'Hermes', 'Scheduled', 'Assistants', 'Settings']) {
+      for (const banned of ['More', 'Models', 'Hermes', 'Scheduled', 'Assistants']) {
         assert.ok(!names.includes(banned), `${hash}: the rail has no "${banned}" row (${names.join(' | ')})`);
       }
       assert.equal(rail(d).querySelector('[data-rail-more], .more-fold, [aria-controls="rail-more"]'), null, `${hash}: no More fold`);
@@ -93,29 +94,30 @@ test('no More fold and no Models, Hermes, Scheduled or Assistants rows, in Chat 
   }
 });
 
-test('Agents: Everything, Tasks and Make are the 3 top rail entries; Chat has none of them', async () => {
+test('Agents: Everything and Tasks lead its menu; Make is its own entry in the slim menu; Chat has none of them', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
     assert.deepEqual(railButtons(d).filter((n) => n === 'Everything' || n === 'Tasks' || n === 'Make'), [], 'Chat has no Agents top entries');
-    await d.click(d.byText('[data-mode="agent"]', 'Agents'));
+    await d.click(d.q('[data-slim-menu] [data-mode="agent"]'));
     await d.waitFor(() => rail(d)?.getAttribute('data-rail-mode') === 'agents', { what: 'the Agents rail' });
-    assert.deepEqual(railButtons(d).filter((n) => n === 'Everything' || n === 'Tasks' || n === 'Make'), ['Everything', 'Tasks', 'Make'], 'exact 3 top entries in Agents mode');
+    assert.deepEqual(railButtons(d).filter((n) => n === 'Everything' || n === 'Tasks' || n === 'Make'), ['Everything', 'Tasks'], 'Agents');
     d.w.location.hash = '#/agents/tasks';
     await d.settle(60);
     await d.click(d.byText('nav[data-rail-mode] button', 'Everything'));
     assert.equal(d.w.location.hash, '#/agents', 'Everything goes to the feed and composer');
     await d.click(d.byText('nav[data-rail-mode] button', 'Tasks'));
     assert.equal(d.w.location.hash, '#/agents/tasks', 'Tasks goes to the list');
-    await d.click(d.byText('nav[data-rail-mode] button', 'Make'));
+    await d.click(d.q('[data-slim-menu] [data-mode="make"]'));
     assert.equal(d.w.location.hash, '#/make', 'Make opens #/make');
   });
 });
 
-test('one profile button, and it is the only control in the rail that opens Settings (Settings from Agents keeps the Agents rail)', async () => {
+test('Settings is at the foot of the slim menu and in the account menu, and both keep the menu you were in', async () => {
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => rail(d)?.getAttribute('data-rail-mode') === 'agents', { what: 'the Agents rail' });
-    assert.equal([...rail(d).querySelectorAll('button')].filter((b) => /^Settings$/.test((b.getAttribute('aria-label') || b.textContent).trim())).length, 0, 'no Settings row or gear in the rail itself');
+    assert.equal(d.q('[data-slim-menu]').lastElementChild.getAttribute('data-mode'), 'settings');
+    assert.equal([...rail(d).querySelectorAll('button')].filter((b) => /^Settings$/.test(b.textContent.trim())).length, 0, 'not a second time in the menu beside it');
     const profile = rail(d).querySelector('[data-profile-button]');
     assert.match(profile.getAttribute('aria-label'), /^Account: /);
     // Radix opens a menu on Enter (jsdom has no pointer events).
@@ -127,7 +129,13 @@ test('one profile button, and it is the only control in the rail that opens Sett
     await d.settle(100);
     assert.equal(rail(d).getAttribute('data-rail-mode'), 'agents', 'Settings opened from Agents keeps the Agents rail');
     assert.ok(rail(d).querySelector('[data-rail-list="agents"]'), 'and the Agents list');
-    assert.equal(d.q('.mode-switch [data-mode][aria-current]').getAttribute('data-mode'), 'agent', 'the mode switch still says Agents');
+    assert.equal(d.q('[data-slim-menu] [aria-current]').getAttribute('data-mode'), 'settings');
+  });
+  await withDom(server, { role: 'admin', hash: '#/diary', handler }, async (d) => {
+    await mountShell(d);
+    await d.click(await d.waitFor(() => d.q('[data-slim-menu] [data-mode="settings"]'), { what: 'the Settings entry' }));
+    await d.waitFor(() => d.w.location.hash.startsWith('#/settings'), { what: 'Settings from the button' });
+    assert.equal(rail(d).getAttribute('data-rail-mode'), 'diary');
   });
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
@@ -182,7 +190,7 @@ test('T2 L3: the palette finds Settings and the other pages by their name ("sett
 });
 
 test('the rail Search button opens the same palette (and the Rail has no inline filter field of its own any more)', async () => {
-  await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => rail(d), { what: 'the rail' });
     await d.click(rail(d).querySelector('[data-rail-search]'));
@@ -206,29 +214,28 @@ test('No duplicate Simple bar, no sidebar waveform icon, and no second Engine en
   });
 });
 
-test('the Engine pill is always drawn, for everyone, whether the engine is up or down: it is the one way into Engine', async () => {
+test("the engine's light is on Settings, up or down, for everyone; the drawer opens from the Settings window and with its shortcut", async () => {
   for (const up of [true, false]) {
     await withDom(server, { role: 'member', hash: '#/chat', handler: (rel) => (rel.startsWith('/api/stats') ? { up, gpuPercent: 0 } : handler(rel)) }, async (d) => {
       await mountShell(d);
-      await d.waitFor(() => rail(d), { what: 'the shell' });
-      await d.settle(150);
-      const pill = d.q('[data-engine-entry] button');
-      assert.ok(pill, `engine ${up ? 'up' : 'down'}: the Engine pill is there`);
-      assert.match(pill.textContent, /Models/, 'one name for the page: Models');
-      assert.doesNotMatch(pill.textContent, /Engine/);
-      await d.click(pill);
-      assert.equal(d.w.location.hash, '#/chat', 'clicking the Engine pill opens the drawer over the current page without navigating away');
-      const settingsBtn = await d.waitFor(() => d.q('[data-engine-drawer-settings]'), { what: 'Engine drawer Model settings button', timeout: 3000 });
+      const light = await d.waitFor(() => d.q(`[data-slim-menu] [data-mode="settings"] [data-engine-light][data-state="${up ? 'up' : 'down'}"]`), { what: 'the light' });
+      assert.match(light.parentElement.textContent, up ? /Engine idle/ : /Engine down/, 'said in words too');
+      await d.act(async () => { d.w.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'E', metaKey: true, shiftKey: true, bubbles: true, cancelable: true })); });
+      await d.click(await d.waitFor(() => d.q('[data-engine-drawer-close]'), { what: 'the drawer, from the shortcut', timeout: 3000 }));
+      assert.equal(d.w.location.hash, '#/chat', 'over the page, without leaving it');
+      await d.click(d.q('[data-slim-menu] [data-mode="settings"]'));
+      await d.click(await d.waitFor(() => d.q('[data-settings-engine]'), { what: 'Engine in the Settings window', timeout: 3000 }));
+      const settingsBtn = await d.waitFor(() => d.q('[data-engine-drawer-settings]'), { what: 'the drawer, from Settings', timeout: 3000 });
       await d.click(settingsBtn);
       await d.waitFor(() => d.w.location.hash === '#/settings/engine', { what: 'Model settings opens the Models page', timeout: 3000 });
     });
   }
 });
 
-test('source: the rail has one Settings opener, no Models/Hermes/Scheduled/Assistants entries and no More fold', () => {
+test('source: the rail opens Settings from the account menu only, and has no Models/Hermes/Scheduled/Assistants entries and no More fold', () => {
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.doesNotMatch(rail, /more-fold|rail-more|\bAgentRailSections|\bRailSections|AccountRow|RAIL_SEARCH_EVENT/);
   assert.doesNotMatch(rail, /'rail\.scheduled'|TOP_ACTIONS|pick\('hermes'\)|setModeIntent/);
-  assert.equal((rail.match(/onSelect=\{onSettings\}/g) || []).length, 1, 'exactly one control in the rail opens Settings');
-  assert.doesNotMatch(rail, /onClick=\{onSettings\}/, 'and it is not a row or a gear');
+  assert.equal((rail.match(/onSelect=\{onSettings\}/g) || []).length, 1, 'once in the account menu');
+  assert.doesNotMatch(rail, /onClick=\{onSettings\}/, 'the slim menu has the button');
 });

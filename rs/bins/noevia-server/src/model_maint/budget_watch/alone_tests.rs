@@ -233,7 +233,8 @@ async fn watchdog_unload_authenticates_without_elevating_an_idle_unload() {
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server =
+        crate::egress::spawn_in_context(async move { axum::serve(listener, app).await.unwrap() });
     for (admin, lane, force) in [
         (None, None, false),
         (None, Some("synthetic-agent"), false),

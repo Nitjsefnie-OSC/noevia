@@ -17,8 +17,9 @@ export const LIMITS = {
   options: 8, otherLength: 200, optionLabel: 80, selectOptions: 12, buttonLabel: 30, confirmRows: 8, kvRows: 16, keyLabel: 80,
   fields: 8, fieldLabel: 80, textLength: 200, longtextLength: 2000, placeholder: 100,
   columns: 6, columnLabel: 80, tableRows: 30, points: 40, pointLabel: 80, axisLabel: 80, unit: 20, steps: 12,
+  items: 30, diagramNodes: 20, nodeLabel: 80, diagramEdges: 40, edgeLabel: 30,
   // experimental types (only with `experimental: true`)
-  longText: 2000, diagramNodes: 20, diagramEdges: 40, items: 30, blocks: 8,
+  longText: 2000, blocks: 8,
   idLen: 64,
   // a text with a cap of this or less (a label, key, button, unit or hint) is one line: it may not hold a line feed
   oneLine: 100,
@@ -52,9 +53,10 @@ export interface TableNode { type: 'table'; title?: string; columns: { id: strin
 export interface ChartNode { type: 'chart'; title?: string; kind: 'bar' | 'line'; xLabel: string; yLabel: string; points: { label: string; value: number }[]; summary?: string; unit?: string }
 export interface ProgressNode { type: 'progress'; title?: string; steps: { label: string; state: 'pending' | 'active' | 'done' | 'failed' }[] }
 export interface KeyValueNode { type: 'keyvalue'; title?: string; rows: { key: string; value: string }[] }
-// Experimental: drawn only in the front-end preview. The server's v1 tool schema refuses them.
+/** `checked`: ticked when the card arrives. The person's own ticks stay on their device and are never sent. */
 export interface ChecklistNode { type: 'checklist'; id: string; title?: string; items: { id: string; label: string; checked?: boolean }[] }
 export interface DiagramNode { type: 'diagram'; title?: string; nodes: { id: string; label: string }[]; edges: { from: string; to: string; label?: string }[]; summary?: string }
+// Experimental: drawn only in the front-end preview. The server's v1 tool schema refuses them.
 export interface CodeNode { type: 'code'; title?: string; language?: string; text: string }
 export interface DiffNode { type: 'diff'; title?: string; text: string }
 export interface ExplainerNode { type: 'explainer'; heading: string; blocks: string[]; tryIt?: ChoicesNode }
@@ -62,10 +64,10 @@ export type UiNode = ChoicesNode | ConfirmNode | FormNode | TableNode | ChartNod
 /** `fallback` is the plain text an old client, a switched-off client or an invalid card shows. The server writes it; here it is only checked. */
 export interface UiSpec { v: 1; nodes: UiNode[]; fallback?: string }
 export type ValidateResult = { ok: true; spec: UiSpec } | { ok: false; reason: string; code: ReasonCode; path: string };
-export interface ValidateOptions { /** Accept the experimental types too (checklist, diagram, code, diff, explainer). Off = what the server accepts. */ experimental?: boolean }
+export interface ValidateOptions { /** Accept the experimental types too (code, diff, explainer). Off = what the server accepts. */ experimental?: boolean }
 
-export const V1_TYPES = ['choices', 'confirm', 'form', 'table', 'chart', 'progress', 'keyvalue'] as const;
-export const EXPERIMENTAL_TYPES = ['checklist', 'diagram', 'code', 'diff', 'explainer'] as const;
+export const V1_TYPES = ['choices', 'confirm', 'form', 'table', 'chart', 'progress', 'keyvalue', 'checklist', 'diagram'] as const;
+export const EXPERIMENTAL_TYPES = ['code', 'diff', 'explainer'] as const;
 
 // ---- Shared data (kept equal to tests/fixtures/genui/spec-v1/words.json by a test) -------------------------------------
 
@@ -447,7 +449,7 @@ function node(v: unknown, path: string, counter: { n: number }, ids: string[], e
     }
     case 'diagram': {
       const o = rec(v, path, ['type', 'nodes', 'edges'], ['title', 'summary']);
-      const nodes = arr(o.nodes, `${path}.nodes`, LIMITS.diagramNodes).map((x, i) => { const p = rec(x, `${path}.nodes[${i}]`, ['id', 'label']); return { id: id(p.id, `${path}.nodes[${i}].id`), label: str(p.label, `${path}.nodes[${i}].label`) }; });
+      const nodes = arr(o.nodes, `${path}.nodes`, LIMITS.diagramNodes).map((x, i) => { const p = rec(x, `${path}.nodes[${i}]`, ['id', 'label']); return { id: id(p.id, `${path}.nodes[${i}].id`), label: str(p.label, `${path}.nodes[${i}].label`, { cap: LIMITS.nodeLabel }) }; });
       unique(nodes.map((x) => x.id), `${path}.nodes`);
       const known = new Set(nodes.map((x) => x.id));
       const edges = arr(o.edges, `${path}.edges`, LIMITS.diagramEdges, 0).map((x, i) => {
@@ -455,7 +457,7 @@ function node(v: unknown, path: string, counter: { n: number }, ids: string[], e
         const e = rec(x, p, ['from', 'to'], ['label']);
         const from = id(e.from, `${p}.from`); const to = id(e.to, `${p}.to`);
         if (!known.has(from) || !known.has(to)) bad('unknown_reference', p, 'edge points at an unknown node');
-        return { from, to, ...(e.label !== undefined ? { label: str(e.label, `${p}.label`) } : {}) };
+        return { from, to, ...(e.label !== undefined ? { label: str(e.label, `${p}.label`, { cap: LIMITS.edgeLabel }) } : {}) };
       });
       return { type: 'diagram', nodes, edges, ...title(o, path), ...(o.summary !== undefined ? { summary: str(o.summary, `${path}.summary`) } : {}) };
     }

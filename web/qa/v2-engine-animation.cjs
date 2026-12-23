@@ -14,6 +14,8 @@ let PORT = Number(process.env.QA_PORT || 31897);
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let BASE = `http://127.0.0.1:${PORT}`;
+/** A phone opens the engine by the light in its bar; a computer by the shortcut (its button is in the Settings window). */
+const openEngine = async (p) => { const light = p.locator('[data-engine-entry] button'); if (await light.count()) await light.first().click(); else await p.keyboard.press('Control+Shift+E'); };
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 const SIZES = { wide: { viewport: { width: 1600, height: 900 } }, desktop: { viewport: { width: 1280, height: 800 } }, phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } };
 
@@ -74,9 +76,9 @@ const motion = (p, sel) => p.locator(`${sel} [data-silicon]`).first().getAttribu
     server = await startStub({ QA_ENGINE_VIEW: '1', QA_ENGINE_PLACEMENT: 'measured' });
 
     for (const scheme of ['light', 'dark']) {
-      // Right-side Engine drawer opened from the single top-right Engine pill.
+      // Right-side Engine drawer opened by its shortcut.
       const { ctx, p, seen } = await open(browser, 'wide', scheme, '#/chat');
-      await p.locator('[data-engine-entry] button').first().click();
+      await openEngine(p);
       await p.locator('[data-engine-drawer] [data-silicon]').waitFor({ state: 'visible', timeout: 30000 });
       const at = `wide ${scheme}`;
       check(await p.locator('[data-engine-drawer]').count() === 1, `${at}: the Engine drawer is open`);
@@ -88,13 +90,13 @@ const motion = (p, sel) => p.locator(`${sel} [data-silicon]`).first().getAttribu
       check(/Busy|Idle|Not measured/.test(words), `${at}: the state is in words ("${words.split('\n')[1] || ''}")`);
       check(await overflow(p) <= 0, `${at}: no sideways scroll`);
       await shot(p, `anim-side-${scheme}`);
-      // Close button hides the drawer, Engine pill opens it again.
+      // Close hides the drawer, the shortcut opens it again.
       await p.locator('[data-engine-drawer-close]').click();
       await p.locator('[data-engine-drawer]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
       check(await p.locator('[data-engine-drawer]').count() === 0, `${at}: close hides the Engine drawer`);
-      await p.locator('[data-engine-entry] button').first().click();
+      await openEngine(p);
       await p.locator('[data-engine-drawer] [data-silicon]').waitFor({ state: 'visible', timeout: 15000 });
-      check(true, `${at}: the Engine pill opens it again`);
+      check(true, `${at}: the shortcut opens it again`);
       await p.locator('[data-engine-drawer-close]').click();
       // Not drawn twice on the Engine Live page.
       await p.goto(`${BASE}/#/engine/live`);
@@ -110,7 +112,7 @@ const motion = (p, sel) => p.locator(`${sel} [data-silicon]`).first().getAttribu
     for (const size of ['desktop', 'phone']) {
       const { ctx, p, seen } = await open(browser, size, 'dark', '#/chat');
       check(await p.locator('[data-live-panel]').count() === 0 && await p.locator('[data-live-panel-toggle]').count() === 0, `${size}: no docked side panel or sidebar waveform switch`);
-      await p.locator('[data-engine-entry] button').first().click();
+      await openEngine(p);
       await p.locator('[data-engine-drawer] [data-silicon]').waitFor({ state: 'visible', timeout: 15000 });
       await p.locator('[data-engine-drawer-close]').click();
       check(await overflow(p) <= 0, `${size}: no sideways scroll on chat`);

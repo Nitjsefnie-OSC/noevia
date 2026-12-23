@@ -1,0 +1,23 @@
+{
+  "description": "A box label holds an HTML tag.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "title": "From order to door",
+      "summary": "Two checks run side by side.",
+      "nodes": [
+        {
+          "id": "a",
+          "label": "<b>Order</b>"
+        }
+      ],
+      "edges": []
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "html_markup",
+    "path": "spec.root.nodes[0].label"
+  }
+}

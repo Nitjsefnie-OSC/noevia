@@ -3,7 +3,6 @@ import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { useIsMobile } from '../lib/use-mobile';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
 import { QueueStrip } from '../components/QueueStrip';
@@ -292,7 +291,7 @@ function ReplyCard({ m, last, live, chat }: { m: Message; last: boolean; live: b
   // #342: a card this page does not draw (the switch is off) is unavailable here, not broken.
   const fallback = ui.fallback || (m.content ? undefined : t(drawable && !chat.genUi ? 'chat.ui.unavailable' : 'chat.ui.failed'));
   if (drawable && chat.genUi) {
-    return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
+    return <GenUi key={ui.uiId} uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
       answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live} held={openApproval(m)}
       onAnswer={(answer, line) => chat.answerUi(m.id, answer, line)} />;
   }
@@ -314,7 +313,9 @@ function cardAnnouncement(t: Translate, spec: unknown): string {
 }
 function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
-  const openSettings = useContext(ShellContext)?.openSettings;
+  const shell = useContext(ShellContext);
+  const openSettings = shell?.openSettings;
+  const isMobile = shell?.isMobile ?? true;
   const live = last && chat.streaming;
   const cutOff = !live && last && (m.interrupted || m.stopped);
   const answers = answerCount(prev);
@@ -323,6 +324,7 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
   const web = live ? [] : webSources(m.toolCalls);
   return (
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
+      {!isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
       {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
@@ -423,7 +425,7 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
           contextLimit,
         });
         return (
-          <div className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
+          <div data-reply-actions="" className="flex min-w-0 items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
             {m.content && <CopyButton text={m.content} />}
             {last && !m.error && !m.coworkTask && <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={() => chat.regenerate(m.id)}><RotateCcw /></Button>}
             {prev && <Stepper kind="answer" index={prev.answer ?? 0} count={answers} onPick={(n) => chat.chooseAnswer(prev.id, n)} disabled={chat.streaming} />}
@@ -520,7 +522,6 @@ export function ChatSurface() {
 function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
-  const isMobile = useIsMobile();
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
   const sub = useSubroute();
@@ -806,9 +807,9 @@ function ChatScreen() {
           <Button variant="secondary" onClick={() => go('chat')}>{t('chat.startNew')}</Button>
         </div>
       ) : empty ? (
-        // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it on a phone
-        // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending; wider screens keep it under the greeting.
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked={isMobile ? '' : undefined} onMouseDown={keepMessageFocus}>
+        // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it at the bottom
+        // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending.
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
           <div className="chat-home">
             <div className="chat-home-body">
               <Greet className="greet">
@@ -824,7 +825,7 @@ function ChatScreen() {
                 </p>
               )}
               <div ref={homeBoxHeight} className="home-box">
-                {healthBanner && <div className={isMobile ? 'mb-2' : undefined}>{healthBanner}</div>}
+                {healthBanner && <div className="mb-2">{healthBanner}</div>}
                 <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               </div>
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">

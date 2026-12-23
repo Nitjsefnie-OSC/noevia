@@ -1,0 +1,3 @@
+Synthetic test-only TLS material for tests/watch.rs and noevia-server's tests/suite_2/novie_screen.rs: a throwaway
+self-signed certificate (screen.der, valid for one day in 2020 on purpose), its key (screen.key.der, PKCS#8), and a key
+that does not belong to it (other.key.der). Generated with openssl on 2026-12-22; used nowhere else.

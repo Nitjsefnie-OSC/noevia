@@ -39,8 +39,8 @@ for (const f of all) {
 }
 
 test('the corpus is big enough and well formed: every file has a description, a spec and an expectation, with known reason codes', () => {
-  assert.ok(all.length >= 157, `only ${all.length} fixtures`);
-  assert.ok(valid.length >= 26 && invalid.length >= 131);
+  assert.ok(all.length >= 200, `only ${all.length} fixtures`);
+  assert.ok(valid.length >= 35 && invalid.length >= 165);
   // the README states the counts, and they must be right
   const readme = fs.readFileSync(path.join(DIR, 'README.md'), 'utf8');
   assert.ok(readme.includes(`${all.length} cases (${valid.length} valid, ${invalid.length} invalid)`), `README must say "${all.length} cases (${valid.length} valid, ${invalid.length} invalid)"`);
@@ -69,7 +69,7 @@ test('the corpus covers the rules that matter: every secret language, hidden cha
   const has = (re) => assert.ok(invalid.some((f) => re.test(f.file)), `no fixture ${re}`);
   for (const lang of ['en', 'de', 'es', 'fr', 'it', 'nb', 'nl', 'pt', 'sv']) has(new RegExp(`secret-label-${lang}\\.json`));
   for (const re of [/hidden-zero-width-space/, /hidden-zero-width-joiner/, /hidden-bidi-override/, /hidden-bidi-isolate/, /hidden-byte-order-mark/, /hidden-tag-character/, /markup-html-tag/, /markup-entity/, /markup-javascript-scheme/, /mixed-latin-and-cyrillic/,
-    /confirm-yes-label-approve/, /confirm-no-label-deny-german/, /confirm-question-starts-with-system/, /title-starts-with-system-spanish/, /seven-parts/, /size-16385/, /approval-component-is-gone/, /experimental-checklist/,
+    /confirm-yes-label-approve/, /confirm-no-label-deny-german/, /confirm-question-starts-with-system/, /title-starts-with-system-spanish/, /seven-parts/, /size-16385/, /approval-component-is-gone/, /experimental-code/, /diagram-arrow-to-a-box-that-is-not-there/, /checklist-row-with-an-action/,
     // W1.1: one fixture per class of hole
     /duplicate-key-hides-9000-levels/, /duplicate-key-hides-8000-levels/, /nesting-exactly-32-levels/, /nesting-33-levels/, /nesting-8000-levels-without-duplicates/, /text-padded-with-spaces-to-16385-bytes/, /text-is-not-json/,
     /negative-squared/, /negative-circled/, /secret-written-in-circled/, /regional-indicator/, /cherokee/, /secret-pin-spelled-with-dots/, /secret-iban-spelled-with-spaces/, /secret-word-spelled-with-dots/, /enclosing-mark-inside/, /spacing-mark-inside/,

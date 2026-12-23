@@ -90,6 +90,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.links.graph": "Graf",
   "chat.links.graphAria": "Direkte koblingsgraf for chatter knyttet til og fra denne chatten",
   "chat.engine.label": "Modeller",
+  "chat.engine.name": "Motor",
   "chat.notify.approvalTitle": "Godkjenning trengs",
   "chat.greeting.lateNight": "Det er tid for en nattøkt.",
   "chat.greeting.lateNightAlt": "Stille timer, {name}. God tid å tenke.",

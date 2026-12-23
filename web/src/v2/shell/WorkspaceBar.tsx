@@ -1,10 +1,9 @@
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, ShieldAlert, Waves } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
-import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
-import { EMBEDDED, WORKSPACES, NO_APPS_UP, probeAll, visibleWorkspaces, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { EMBEDDED, NO_APPS_UP, probeAll, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
 import { useT } from '../i18n';
 import '../i18n/shell';
 
@@ -64,83 +63,16 @@ export function useActiveWorkspace(): Exclude<WorkspaceId, 'noevia'> | null {
   );
 }
 
-/**
- * The mode switch stands alone unless at least one embedded workspace answers its health check. `active` is the open workspace; `onPick` opens one (Noevia means "back to where I was").
- * Alt + 1/2/3 does the same from the keyboard (AppShell). The link on the right opens the app on its own page, for when it needs the whole window.
- */
-export function WorkspaceBar({ health, active, onPick, isMobile, modeSwitch, right, homeHref = '#/agents' }: { modeSwitch?: ReactNode; right?: ReactNode; health: Health; active: WorkspaceId; onPick: (id: WorkspaceId) => void; isMobile: boolean; homeHref?: string }) {
+/** The head of an app open inside the shell: its name, and a link that opens it on its own page, for when it needs the whole window. */
+export function WorkspaceHead({ workspace }: { workspace: Workspace }) {
   const t = useT();
-  const tabs = visibleWorkspaces(health);
-  if (!tabs.length && !modeSwitch) return null;
-  const current = WORKSPACES.find((w) => w.id === active) ?? WORKSPACES[0];
   return (
-    <div data-workspace-bar={tabs.length ? '' : undefined} className={modeSwitch ? 'mode-header' : 'flex shrink-0 items-center gap-2 border-b border-border bg-surface px-2'}>
-      {!!tabs.length && <nav aria-label={t('shell.workspaces.label')} className={cn('flex items-center gap-0.5 py-1', isMobile ? 'min-h-touch' : 'h-10')}>
-        {tabs.map((w) => {
-          const cls = cn(
-            'inline-flex h-8 items-center rounded-md px-3 text-sm font-medium transition-colors duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            isMobile && 'min-h-touch min-w-touch justify-center',
-            active === w.id ? 'bg-hover text-fg' : 'text-fg-muted hover:bg-hover hover:text-fg',
-          );
-          if (w.id === 'noevia') {
-            return (
-              <a
-                key={w.id}
-                href={homeHref}
-                data-workspace={w.id}
-                data-brand-home=""
-                aria-label={t('shell.nav.homeLink')}
-                aria-current={active === w.id ? 'page' : undefined}
-                title={`${w.name} (Alt+${w.key})`}
-                onClick={(e) => {
-                  // Middle-click / modifier-click always opens home in a new tab; plain click returns from an embedded app, or navigates home when already in Noevia.
-                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                  if (active !== 'noevia') { e.preventDefault(); onPick(w.id); }
-                }}
-                className={cn(cls, 'no-underline')}
-              >
-                {modeSwitch ? (
-                  <><NoeviaMark className="workspace-mark" /><span className="workspace-name">noevia</span></>
-                ) : w.name}
-              </a>
-            );
-          }
-          return (
-            <button
-              key={w.id}
-              type="button"
-              data-workspace={w.id}
-              aria-current={active === w.id ? 'page' : undefined}
-              title={`${w.name} (Alt+${w.key})`}
-              onClick={() => onPick(w.id)}
-              className={cls}
-            >
-              {w.name}
-            </button>
-          );
-        })}
-      </nav>}
-      {modeSwitch}
-      {((!!tabs.length && current.id !== 'noevia') || right) && (
-        <div data-workspace-right="" className="ml-auto flex items-center justify-end gap-2">
-          {!!tabs.length && current.id !== 'noevia' && (
-            <a
-              data-workspace-new-tab
-              // A sandboxed page opens inside Noevia in the new tab too: on its own it has no caption, no "Show more" and no way to ask for either.
-              href={current.sandboxed ? workspaceHash(current.id) : current.path}
-              target="_blank"
-              rel="noopener"
-              title={t('shell.workspaces.newTab')}
-              aria-label={t('shell.workspaces.newTab')}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs text-fg-muted hover:bg-hover hover:text-fg"
-            >
-              <ExternalLink className="size-3.5 shrink-0" strokeWidth={1.75} />
-              <span className={cn('workspace-new-tab-label', isMobile && 'sr-only')}>{t('shell.workspaces.newTab')}</span>
-            </a>
-          )}
-          {right}
-        </div>
-      )}
+    <div className="app-head" data-workspace-head={workspace.id}>
+      <span className="truncate">{workspace.name}</span>
+      {/* A sandboxed page opens inside Noevia in the new tab too: on its own it has no caption, no "Show more" and no way to ask for either. */}
+      <a data-workspace-new-tab="" href={workspace.sandboxed ? workspaceHash(workspace.id) : workspace.path} target="_blank" rel="noopener">
+        <ExternalLink className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden /> {t('shell.workspaces.newTab')}
+      </a>
     </div>
   );
 }

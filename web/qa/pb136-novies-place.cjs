@@ -79,8 +79,8 @@ async function setLocale(base, locale) {
 }
 
 async function signIn(page) {
-  await page.locator('[data-snapshot-state], [data-workspace-bar], textarea, input[autocomplete^="username"], button:has-text("Use a password instead")').first().waitFor({ state: 'visible', timeout: 30000 });
-  if (await page.locator('[data-snapshot-state], [data-workspace-bar], textarea').count()) return;
+  await page.locator('[data-snapshot-state], .slim-menu, textarea, input[autocomplete^="username"], button:has-text("Use a password instead")').first().waitFor({ state: 'visible', timeout: 30000 });
+  if (await page.locator('[data-snapshot-state], .slim-menu, textarea').count()) return;
   const use = page.getByRole('button', { name: 'Use a password instead' });
   if (await use.count()) await use.click();
   await page.locator('input[autocomplete^="username"]').fill('qa-v2');
@@ -164,37 +164,12 @@ async function checkLongPage(page, base, vp, scheme, check) {
   await setState(base, { ...ONE_PART, snapshot: 'qa00000000000001', caption: 'Morning walk - clear tide, smooth stones by the jetty' });
 }
 
-async function checkHeaderNoCollision(page) {
+/** The slim menu, the app's head (its name, "open in a new tab") and the page do not cover one another. */
+async function checkHead(page) {
   return page.evaluate(() => {
-    const bar = document.querySelector('.mode-header');
-    if (!bar) return { ok: true, skipped: true };
-    const nav = bar.querySelector('nav:not(.mode-switch)');
-    const sw = bar.querySelector('.mode-switch');
-    const right = bar.querySelector('[data-workspace-right]');
-    if (!nav || !sw) return { ok: true, skipped: true };
-    const nr = nav.getBoundingClientRect();
-    const sr = sw.getBoundingClientRect();
-    const overlapLeft = !(nr.right <= sr.left + 1 || nr.left >= sr.right - 1 || nr.bottom <= sr.top + 1 || nr.top >= sr.bottom - 1);
-    let overlapRight = false;
-    if (right) {
-      const rr = right.getBoundingClientRect();
-      overlapRight = !(sr.right <= rr.left + 1 || sr.left >= rr.right - 1 || sr.bottom <= rr.top + 1 || sr.top >= rr.bottom - 1);
-    }
-    // Also ensure tab labels are not clipped outside the header box horizontally.
-    const br = bar.getBoundingClientRect();
-    const navOutOfBounds = nr.right > br.right + 1 || nr.left < br.left - 1;
-    const swOutOfBounds = sr.right > br.right + 1 || sr.left < br.left - 1;
-    return {
-      ok: !overlapLeft && !overlapRight && !navOutOfBounds && !swOutOfBounds,
-      overlapLeft,
-      overlapRight,
-      navOutOfBounds,
-      swOutOfBounds,
-      barW: Math.round(br.width),
-      navRect: { l: Math.round(nr.left), r: Math.round(nr.right), t: Math.round(nr.top), b: Math.round(nr.bottom) },
-      swRect: { l: Math.round(sr.left), r: Math.round(sr.right), t: Math.round(sr.top), b: Math.round(sr.bottom) },
-      rightRect: right ? { l: Math.round(right.getBoundingClientRect().left), r: Math.round(right.getBoundingClientRect().right), t: Math.round(right.getBoundingClientRect().top), b: Math.round(right.getBoundingClientRect().bottom) } : null,
-    };
+    const r = (q) => { const e = document.querySelector(q); if (!e) return null; const b = e.getBoundingClientRect(); return { l: Math.round(b.left), r: Math.round(b.right), t: Math.round(b.top), b: Math.round(b.bottom) }; };
+    const slim = r('.slim-menu'); const head = r('.app-head'); const frame = r('[data-workspace-frame]');
+    return { ok: !!slim && !!head && head.l >= slim.r - 1 && head.r <= innerWidth + 1 && (!frame || (frame.l >= slim.r - 1 && frame.t >= head.b - 1)), slim, head, frame };
   });
 }
 
@@ -280,10 +255,8 @@ async function checkHeaderNoCollision(page) {
         check(ov <= 1, `${vp.name}/${scheme} ok: no horizontal overflow`, { ov });
 
         if (!vp.isMobile) {
-          const col = await checkHeaderNoCollision(page);
-          check(col.ok, `${vp.name}/${scheme} ok: header tabs do not collide with mode switch`, col);
-          const tabIds = await page.locator('[data-workspace]').evaluateAll((els) => els.map((e) => e.getAttribute('data-workspace')));
-          check(tabIds.includes('novies-place') && !tabIds.includes('n8n'), `${vp.name}/${scheme} shows novies-place and not n8n`, { tabIds });
+          const col = await checkHead(page);
+          check(col.ok, `${vp.name}/${scheme} ok: menu, head and page sit side by side`, col);
           const newTabLink = page.locator('[data-workspace-new-tab]');
           check((await newTabLink.count()) === 1 && (await newTabLink.getAttribute('href')) === '#/workspace/novies-place', `${vp.name}/${scheme} Open in a new tab opens the Noevia page`);
         }
@@ -378,7 +351,7 @@ async function checkHeaderNoCollision(page) {
         if (!page.url().includes('#/workspace/novies-place')) await page.goto(`${base}/#/workspace/novies-place`);
         await page.waitForSelector('[data-snapshot-state="ok"]', { timeout: 15000 });
         await page.waitForTimeout(300);
-        const col = await checkHeaderNoCollision(page);
+        const col = await checkHead(page);
         check(col.ok, `${vp.name}/${loc} header no collision`, col);
         if (loc === 'de-DE' && (vp.name === '1280x720' || vp.name === '820x1180')) {
           await page.screenshot({ path: path.join(OUT, `${vp.name}-${loc}-header.png`), fullPage: false });

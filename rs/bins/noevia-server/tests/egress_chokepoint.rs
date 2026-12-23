@@ -1048,6 +1048,58 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
                 "Local system process probe + authenticated Unix domain socket to sealed tick executor sidecar (no TCP/UDP/DNS/external egress)",
             ),
         ),
+        (
+            "bins/noevia-server/src/code_worktree_helper.rs",
+            (
+                &["UnixStream::connect"][..],
+                "Operator-configured absolute path of the code worktree helper's Unix socket on this host; sends only a fixed op, run id, path/scope and the helper token (no TCP/UDP/DNS/external egress)",
+            ),
+        ),
+        (
+            "bins/noevia-server/src/hermes_diary_bridge.rs",
+            (
+                &["UdpSocket"][..],
+                "Startup-only bind-address probe: a UDP socket is connect()ed to the default gateway to read its own local address; nothing is ever sent on it, so no packet and no data leave",
+            ),
+        ),
+        // web-tools-mcp: a separate, default-off process that exists to reach the web. noevia-server
+        // reaches it only as an MCP server through egress.rs, whose strict pre-DNS rule refuses its
+        // host name to a Diary-tainted turn (asserted in egress.rs's classification test).
+        (
+            "bins/web-tools-mcp/src/fetcher.rs",
+            (
+                &["TcpStream::connect", "hyper/h2 client"][..],
+                "web_read: GET without a body to the one public address ssrf.rs resolved and pinned; every redirect hop is checked and pinned again, and secret-bearing URLs are refused",
+            ),
+        ),
+        (
+            "bins/web-tools-mcp/src/ssrf.rs",
+            (
+                &["lookup_host"][..],
+                "The single DNS lookup behind that pin: syntax, host and port rules run first, and every answer must be public",
+            ),
+        ),
+        (
+            "bins/web-tools-mcp/src/searxng.rs",
+            (
+                &["TcpStream::connect", "hyper/h2 client"][..],
+                "web_search: POST of the scrubbed query to the operator-configured internal SearXNG (plain http only), whose own way out is the domain-allowlisted search-egress proxy",
+            ),
+        ),
+        (
+            "bins/web-tools-mcp/src/renderer.rs",
+            (
+                &["UnixStream::connect", "hyper/h2 client"][..],
+                "Fixed-path Unix socket to the network-isolated page renderer; sends already fetched HTML",
+            ),
+        ),
+        (
+            "bins/web-tools-mcp/src/main.rs",
+            (
+                &["TcpStream::connect", "TcpStream::connect_timeout"][..],
+                "--healthcheck only: GET /healthz on the process's own listen address",
+            ),
+        ),
         // Path-dependency binaries of noevia-server (R6-3)
         (
             "bins/noevia-browser-sidecar/src/lib.rs",
@@ -1106,6 +1158,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         // Audited workspace crates (guarded or strictly local-only)
+        (
+            "crates/screen-view/src/relay.rs",
+            (
+                &["alternate_http_ws_crate"][..],
+                "Watching Novie's screen: only constants go to the other computer. The crate frames the server's end of the page's WebSocket and opens no connection; novie_screen.rs connects through egress::tcp_connect_checked, and no byte from the browser gets there (tests/suite_2/novie_screen.rs)",
+            ),
+        ),
         (
             "crates/server-storage-reads/src/transport.rs",
             (

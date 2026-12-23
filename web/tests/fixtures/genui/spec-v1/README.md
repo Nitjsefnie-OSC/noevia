@@ -31,7 +31,7 @@ Every fixture file is one JSON object:
 - Invisible characters are written as `\uXXXX` escapes, so that they show up in a review. A character outside the basic plane is a surrogate pair of escapes.
 - Each case holds **exactly one fault**. When a card has two faults, which of the two is reported is not part of the contract. The one-fault verdicts are.
 
-This folder holds **172 cases (31 valid, 141 invalid)** and **19 answers**. Files are static. To add a case, add a file with the next number. Names are lower-case words with dashes. Use only synthetic model names (for example `Synthetic-Chat-A`), never real ones.
+This folder holds **200 cases (35 valid, 165 invalid)** and **20 answers**. Files are static. To add a case, add a file with the next number. Names are lower-case words with dashes. Use only synthetic model names (for example `Synthetic-Chat-A`), never real ones.
 
 ## Unicode version
 
@@ -41,7 +41,7 @@ Everything that depends on Unicode data (NFKD, lower-casing, the mark category `
 
 `{ "v": 1, "root": <node> }` or `{ "v": 1, "nodes": [<node>, …] }`, with an optional top-level `"fallback"` (plain text for old clients, written by the server). Exactly one of `root` and `nodes`. Unknown keys are refused at every level (`unknown_key`), and a missing required key is `missing_key`.
 
-Format 1 has seven component types. Five more (`checklist`, `diagram`, `code`, `diff`, `explainer`) are **experimental**: only the web preview draws them, and a v1 validator answers `experimental_component` for them. Any other `type`, including the old `approval`, is `unknown_component`.
+Format 1 has nine component types. Three more (`code`, `diff`, `explainer`) are **experimental**: only the web preview draws them, and a v1 validator answers `experimental_component` for them. Any other `type`, including the old `approval`, is `unknown_component`.
 
 | `type` | Required | Optional | Caps |
 |---|---|---|---|
@@ -52,6 +52,8 @@ Format 1 has seven component types. Five more (`checklist`, `diagram`, `code`, `
 | `chart` | `kind` (`bar`\|`line`), `xLabel`, `yLabel`, `points` | `title`, `summary`, `unit` | 1 to 40 points (`label` ≤ 80, finite `value`); axis labels ≤ 80; `unit` ≤ 20 |
 | `progress` | `steps` | `title` | 1 to 12 steps (`label`, `state` of `pending`\|`active`\|`done`\|`failed`) |
 | `keyvalue` | `rows` | `title` | 1 to 16 rows (`key` ≤ 80, `value` ≤ 500, may be empty) |
+| `checklist` | `id`, `items` | `title` | 1 to 30 rows (`id`, `label` ≤ 500, optional `checked` boolean). It asks nothing: ticks stay on the person's device and no answer to it is taken |
+| `diagram` | `nodes`, `edges` | `title`, `summary` | 1 to 20 boxes (`id`, `label` ≤ 80); 0 to 40 arrows (`from`, `to`, optional `label` ≤ 30), each between boxes of this diagram. No look, no address: the app draws it |
 
 **Recommended.** At most one option of a `choices` part has `recommended: true`, and only with `mode: "single"`; anything else is `bad_recommended` at the first option that breaks the rule (`spec.root.options[2].recommended`). It is shown first, with the word "Recommended". That is display only: the ids, the saved card and the order in the plain text stay as sent. `false` says nothing. A form's `select` options have no such key.
 
@@ -119,7 +121,7 @@ Then:
 | `bad_version` | `v` is not `1`. |
 | `root_or_nodes` | Not exactly one of `root` and `nodes`. |
 | `unknown_component` | The `type` is not one of the twelve names (this includes the old `approval`). |
-| `experimental_component` | The `type` is one of the five experimental ones, and the validator is in v1 mode. |
+| `experimental_component` | The `type` is one of the three experimental ones, and the validator is in v1 mode. |
 | `too_many_nodes` | More than 6 parts. |
 | `too_large` | More than 16384 bytes: of raw text (when the card arrives as text), or of compact JSON. |
 | `string_too_long` | A text is over its cap, counted in code points. |
@@ -137,7 +139,7 @@ Then:
 | `role_word` | A title starts with a system, admin or permission word, or a button says approve, allow or deny. |
 | `bad_field_options` | `options` on a field that is not a `select`, none on a `select`, or a `placeholder` on a `select` or `checkbox`. |
 | `bad_field_range` | `min` or `max` on a field that is not a `number`, `min` above `max`, or a `maxLength` that is not allowed or out of range. |
-| `unknown_reference` | An experimental diagram edge names a node that is not there. |
+| `unknown_reference` | A diagram arrow names a box that is not there. |
 | `row_width` | A table row does not have one cell per column. |
 | `duplicate_key` | A key is given twice in one JSON object (only when the card is given as JSON text). |
 | `bad_json` | The text is not valid JSON (only when the card is given as JSON text). |
@@ -177,6 +179,8 @@ Inside a node, after `unknown_key` and `missing_key`:
 | `chart` | `points` (the list; each point's `label`, `value`), then `kind`, `xLabel`, `yLabel`, `title`, `summary`, `unit` |
 | `progress` | `steps` (the list; each step's `label`, `state`), `title` |
 | `keyvalue` | `rows` (the list; each row's `key`, `value`), `title` |
+| `checklist` | `items` (the list; each row's `id`, `label`, `checked`; then unique row ids), then the checklist's own `id`, `title` |
+| `diagram` | `nodes` (the list; each box's `id`, `label`; then unique ids), `edges` (the list; for each arrow `from`, `to`, then `unknown_reference` at the arrow, then `label`), `title`, `summary` |
 
 Inside one text, the order is the list under "Text rules". Message wording is not part of the contract. Only `valid`, `code` and `path` are.
 
@@ -214,6 +218,6 @@ These are known, accepted and written down, so nobody is surprised by them later
 ## What is deliberately not in here
 
 - Rendering and the fixed card chrome.
-- The experimental types' own fixtures: the web preview has tests of its own for them. Only the refusal in v1 mode is shared (`experimental-checklist`).
+- The experimental types' own fixtures: the web preview has tests of its own for them. Only the refusal in v1 mode is shared (`experimental-code`).
 - Values that JSON cannot carry (`NaN`, infinities) and lone surrogates: a Rust JSON reader refuses them before the validator runs. (The web tests still check `NaN` and infinities directly, because a JavaScript caller can hand them in.)
 - The fixed form note, `dir="auto"`, the reduced-motion spinner and the other rendering rules: plan W2.

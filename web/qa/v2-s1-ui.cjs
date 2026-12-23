@@ -44,14 +44,12 @@ async function signIn(p) {
   if (await later.count()) { await later.click(); await p.waitForTimeout(1000); }
 }
 
+/** The second menu, out or away: a press on the current entry of the slim menu turns it. */
 async function setDesktopSidebar(p, open) {
-  const collapseBtn = p.locator('button[aria-label*="Collapse"], button[aria-label*="Hide"]').first();
-  const expandBtn = p.locator('button[aria-label*="Expand"], button[aria-label*="Show"]').first();
-  if (open) {
-    if (await expandBtn.count() && await expandBtn.isVisible()) { await expandBtn.click(); await p.waitForTimeout(250); }
-  } else {
-    if (await collapseBtn.count() && await collapseBtn.isVisible()) { await collapseBtn.click(); await p.waitForTimeout(250); }
-  }
+  const entry = p.locator('.slim-menu [aria-expanded]');
+  if (!(await entry.count()) || (await entry.getAttribute('aria-expanded')) === String(open)) return;
+  await entry.click();
+  await p.waitForTimeout(600);
 }
 
 async function measureToolbar(p) {
