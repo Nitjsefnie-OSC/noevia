@@ -145,13 +145,16 @@ home; run; old9; bin ssh "cat $B/x; exit 1"; run; is "a whole copy with a failur
 home; run; old9; mkdir "$B/elsewhere"; bin ssh "tar -czf - -C $H/memories ."; run; is "an archive without a record, too" "$RC $(her)" "1 2"
 rec() { home; mkdir -p "$B/elsewhere/a"; echo 123456789 >"$B/elsewhere/a/f"; printf "$1" >"$B/elsewhere/.copy-record"; bin ssh "tar -czf - -C $B/elsewhere ./a .copy-record"; run; is "$2" "$RC $(her)" "$3"; }
 rec '1 10 0\n' "a true record is taken" "0 1"; rec '2 10 0\n' "a file too few is refused" "1 0"; rec '1 11 0\n' "a byte too few is refused" "1 0"; rec '1 10 1\n' "a database that is not listed is refused" "1 0"
-rec '1 10 0\nrubbish\n' "a line too many is refused" "1 0"; rec '' "an empty record is refused" "1 0"; rec '0 0 0\n' "an empty home is refused" "1 0"; rec "1 10 0 \$(touch $B/ran) \`touch $B/ran\`\\n" "a record with more in it is refused" "1 0"; is "and nothing in it is ever run" "$([ -e "$B/ran" ] && echo ran || echo no)" no
+rec '1 10 0\nrubbish\n' "a line too many is refused" "1 0"; rec '' "an empty record is refused" "1 0"; rec '0 0 0\n' "an empty home is refused" "1 0"; rec "1 10 0 \$(touch $B/ran) \`touch $B/ran\`\\n" "a record with more in it is refused" "1 0"; rec '1 10 1\nrubbish\n' "a database line that says nothing is refused" "1 0"; is "and nothing in it is ever run" "$([ -e "$B/ran" ] && echo ran || echo no)" no
+home; mkdir -p "$B/elsewhere/a"; echo 123456789 >"$B/elsewhere/a/f"; echo '1 10 0' >"$B/elsewhere/.copy-record"; bin ssh "tar -czf - -C $B/elsewhere .copy-record ./a"; run; is "a record that isn't the last thing is refused" "$RC $(her)" "1 0"
 home; echo NOVIE_MAX_MB=1 >>"$B/conf"; head -c 1500000 /dev/urandom >"$H/huge"; run; is "too much is refused, with the reason" "$RC $(her) $(printf '%s' "$OUT" | grep -c 'more than 1 MB')" "1 0 1"
 home; bin df 'echo h; echo "x 1 1 5000 1% /"'; run; is "no room: she is not even asked" "$RC $([ -e "$B/asked" ] && echo asked || echo no)" "1 no"
 home; run; rm "$H/state.db" "$H/second"; for i in 1 2; do head -c 60000 /dev/urandom >"$H/f$i"; done; run; is "all databases gone while the rest grew: refused" "$RC $(sent) $(printf '%s' "$OUT" | grep -c 'half as big')" "1 1 1"
 home; run; rm "$H/second"; big "$H/second" 3; head -c 90000 /dev/urandom >"$H/f"; run; is "one database made anew: refused" "$RC $(printf '%s' "$OUT" | grep -c 'half as big')" "1 1"
 home; for i in $(seq 9); do echo x >"$H/n$i"; done; run; rm "$H"/n* "$H"/memories/*/*; run; is "most files gone: refused" "$RC $(printf '%s' "$OUT" | grep -c 'last time')" "1 1"
 home; dd if=/dev/urandom of="$H/state.db" bs=1 seek=4096 count=3000 conv=notrunc 2>/dev/null; run; is "a broken database: refused, nothing left in her home" "$RC $(her) $(work)" "1 0 0"; is "and no name gets out" "$(leak)" 0
+home; sqlite3 -cmd '.dbconfig defensive off' "$H/state.db" "create table n(x); insert into n values(null); pragma writable_schema=1; update sqlite_schema set sql='create table n(x not null)' where name='n'"; run; is "a database that can be copied but fails its check: refused" "$RC $(her) $(work)" "1 0 0"
+home; mkdir "$H/drive"; bin ssh "exec unshare -Urm sh -c 'mount -t tmpfs none \"$H/drive\" && echo other >\"$H/drive/f\" && exec python3 \"$K\" --home \"$H\" --skip mac'"; run; is "another drive inside her home stays out" "$RC $(her) $(tar -tzf "$D/novie-$T.tar.gz" | grep -c drive)" "0 1 0"
 home; chmod 000 "$H/memories/QA private folder/3.md"; run; is "a file she cannot read: refused" "$RC $(her)" "1 0"; is "without its name" "$(leak)$(python3 "$K" --home "$H" --skip mac 2>&1 >/dev/null | grep -cE 'QA|md')" 00
 for bad in '-oProxyCommand=x|/k' 'her@-x|/k' 'her@engine|key' 'engine|/k' '|/k' 'her@engine|'; do home; sed -i '/^NOVIE/d' "$B/conf"; printf '%s\n' "NOVIE_HOST=${bad%|*}" "NOVIE_KEY=${bad#*|}" >>"$B/conf"; run; is "a wrong setting ($bad) stops it" "$RC $([ -e "$B/asked" ] && echo asked || echo no)" "1 no"; done
 home; bin notified 'sleep 40; echo x >>'"$B"'/sent'; sed -i "s#^NOTIFY=.*#NOTIFY=$B/bin/notified#" "$B/conf"; bin ssh 'exit 255'; [ -n "${QUIET:-}" ] && [ -z "${SLOW:-}" ] || { run; is "an alarm that takes 40 seconds still arrives" "$(sent)" 1; }
@@ -163,22 +166,23 @@ if [ -n "${MUTANTS:-}" ]; then
   m() {
     n=$((n + 1)); local one=$B/m/$n
     local from=${F:-$S} sc=$one.sh pa=$K; [ "$from" = "$S" ] || { sc=$S pa=$one.sh; } # F names the packer when that one is to be broken
-    python3 - "$from" "$one.sh" "$1" "$2" <<'P' || { echo "NOT FOUND: $1" >"$one.out"; return; }
+    python3 - "$from" "$one.sh" "$1" "$2" <<'P' || { echo "NOT FOUND: ${1%%$'\n'*}" >"$one.out"; return; }
 import sys
 s=open(sys.argv[1]).read(); a,b=sys.argv[3:]
 if s.count(a)<1: sys.exit(1)
 open(sys.argv[2],'w').write(s.replace(a,b))
 P
     while [ "$(jobs -rp | wc -l)" -ge 8 ]; do wait -n; done
-    { if MUTANTS='' QUIET=1 SCRIPT=$sc PACKER=$pa timeout 300 bash "$0" >/dev/null 2>&1 </dev/null; then echo "SURVIVED: $1"; else echo "caught: $1"; fi >"$one.out"; } &
+    { if MUTANTS='' QUIET=1 SCRIPT=$sc PACKER=$pa timeout 300 bash "$0" >/dev/null 2>&1 </dev/null; then echo "SURVIVED: ${1%%$'\n'*}"; else echo "caught: ${1%%$'\n'*}"; fi >"$one.out"; } &
   }
-  m 'exec 2>/dev/null' 'true'; m 'umask 077' 'umask 022'; m '&& [ "$b" -gt 0 ] ||' '||'; m '[ $(($2 * 2)) -ge "$had_n" ] ||' 'true ||'; m '[ $(($3 * 2)) -ge "$had_b" ] ||' 'true ||'
+  # Not in the list, because nothing would change: !($0 in now) (a missing database counts as size 0) and [ "$b" -gt 0 ] (only files with something in them are counted)
+  m 'exec 2>/dev/null' 'true'; m 'umask 077' 'umask 022'; m '[ $(($2 * 2)) -ge "$had_n" ] ||' 'true ||'; m '[ $(($3 * 2)) -ge "$had_b" ] ||' 'true ||'
   m '&& tar -dzf "$new" -C "$src" >/dev/null ||' '||'; m "[ \"\$(tar -tzf \"\$new\" | grep -vc '/\$')\" = \"\$(entries \"\$src\")\" ] ||" 'true ||'; m '[[ $day > $cut ]] && continue' 'true'; m '&& ! -L $f ]]' ']]'
   m 'if "$part"; then prune "$part"; else' 'prune "$part"; if "$part"; then :; else'; m '[ "${#found[@]}" = 1 ] &&' ''; m "= ok ] || return 1" '= ok ] || true'; m '*.lock | *-wal' '*-wal'
   m 'mountpoint -q -- "$DEST_MOUNT" ||' 'true ||'; m 'flock -n 9 ||' 'true ||'; m '*) wrong=true ;;' '*) ;;'; m 'rm -rf -- "$DEST"/.work-* "$DEST"/.new-*' 'true'; m "trap 'rm -rf -- \"\$work\"; " "trap '"
-  m '-le $((MAX_AGE_H * 3600))' '-ge 0'; m '[ "$age" -ge -3600 ] &&' ''; m '!($0 in now) ||' ''; m '|| now[$0] * 2 < size' ''; m '! -size 0 ' ''; m "{ why='the record of the last good copy is damaged'; return 1; }
-  # For" 'return 0
-  # For'; m '[ "$1" = notes ] || [ "$(tail' 'true || [ "$(tail'; m '&& sync -- "$DEST/.new-good" &&' '&&'; m '"$DEST/last-good-$part" && [ -s "$DEST/last-good-$part" ] && sync -- "$DEST" || return 1' '"$DEST/last-good-$part"'; m 'while [[ ${!k} == ?*/ ]]' 'while false'
+  m '-le $((MAX_AGE_H * 3600))' '-ge 0'; m '[ "$age" -ge -3600 ] &&' ''; m '|| now[$0] * 2 < size' ''; m '! -size 0 ' ''; m "{ why='the record of the last good copy is damaged'; return 1; }
+  # Except" 'return 0; }
+  # Except'; m '[ "$1" = notes ] || [ "$(tail' 'true || [ "$(tail'; m '&& sync -- "$DEST/.new-good" &&' '&&'; m '"$DEST/last-good-$part" && [ -s "$DEST/last-good-$part" ] && sync -- "$DEST" || return 1' '"$DEST/last-good-$part"'; m 'while [[ ${!k} == ?*/ ]]' 'while false'
   m '&& [ -s "$work/databases" ] ||' '||'; m '|| [ ! -e "$f" ] || return 1' '|| return 1'
   m '[ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] ||' '[ -d "$APP_DIR" ] ||'; m '[ ! -L "$DEST" ] && mkdir' 'mkdir'; m '&& chmod 700 -- "$DEST" ||' '||'; m '&& [ "$free" -gt $((kb * 2 + 1048576)) ]' ''; m 'mv -fT -- "$new"' 'mv -f -- "$new"'
   m "sqlite3 -batch -readonly -cmd '.timeout 30000' \"\$f\"" "sqlite3 -batch -cmd '.timeout 30000' \"\$f\""; m "timeout 300 sqlite3 -batch -readonly -cmd '.timeout 30000' \"\$f\" \".backup '\$out'\"" 'cp -- "$f" "$out"'
