@@ -66,6 +66,12 @@ owner = "rust"
 path = "/api/admin/quota-hub"
 owner = "rust"
 
+# A look described in words, answered as a theme mod to preview (bins/noevia-server
+# mods_describe_routes.rs): signed-in accounts, POST only, the already loaded local model only.
+[[route]]
+path = "/api/mods/describe"
+owner = "rust"
+
 # The Brain (Logseq graph) status line and activity feed (bins/noevia-server brain_routes.rs): signed-in
 # accounts read their own graph's state; 405 for anything but GET. Node never had them.
 [[route]]
@@ -142,6 +148,12 @@ client = false
 
 [[route]]
 path = "/api/engine/devices"
+owner = "rust"
+
+# Work mode: whether the chat model's sessions share one memory (bins/noevia-server brain_mode_routes.rs).
+# Signed-in accounts, GET only, 404 while the engineView switch is off. Node never had it.
+[[route]]
+path = "/api/engine/brain-mode"
 owner = "rust"
 
 [[route]]

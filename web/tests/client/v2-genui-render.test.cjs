@@ -306,3 +306,42 @@ test('a choices card beside an open approval says why it waits, and stops saying
     assert.equal(note().textContent, '');
   });
 });
+
+test('diagram: one picture named by its boxes, the arrows in words for a screen reader, nothing to press and no fallback text', async () => {
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent('diagram')) }) }, async (d) => {
+    const c = await cardFor(d, 'diagram');
+    const svg = c.querySelectorAll('svg[role="img"]');
+    assert.equal(svg.length, 1);
+    assert.match(svg[0].getAttribute('aria-label'), /3 steps: Browser, Web server, Model/);
+    assert.deepEqual([...c.querySelectorAll('ul.sr-only li')].map((l) => l.textContent), ['Browser → Web server', 'Web server → Model: question', 'Model → Browser']);
+    assert.equal(c.querySelectorAll('button, a, foreignObject, image, use, script').length, 0);
+  });
+});
+
+test('checklist: ticks stay on this device, are never sent, come back after a reload, and the card never reads "Not answered"', async () => {
+  let kept;
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent('checklist')) }) }, async (d) => {
+    const c = await cardFor(d, 'checklist');
+    const boxes = () => [...h.card(d, 'checklist').querySelectorAll('input[type="checkbox"]')];
+    assert.deepEqual(boxes().map((b) => b.checked), [true, false]);
+    await d.click(boxes()[1]);
+    assert.deepEqual(boxes().map((b) => b.checked), [true, true]);
+    kept = d.w.localStorage.getItem('noevia.v2.card-ticks');
+    assert.deepEqual(JSON.parse(kept), [['ui_checklist:0', '11']], 'the card id and one digit per row, no words');
+    await h.sendText(d, 'thanks');
+    await h.until(d, () => d.requests.filter((r) => r.url === '/api/chat').length === 2, 'the next message');
+    assert.equal(c.querySelectorAll('[data-genui-status], [data-genui-fold]').length, 0);
+    await d.click(boxes()[0]);
+    assert.deepEqual(boxes().map((b) => b.checked), [false, true], 'an older list can still be ticked');
+    assert.equal(d.requests.some((r) => JSON.stringify(r.body ?? '').includes('uiAnswer"')), false, 'nothing was sent as an answer');
+  });
+});
+
+test('a card that only shows something never reads "Not answered" once another message follows', async () => {
+  await withDom(server, { hash: '#/chat/c1', handler: h.world({ chat: reply(h.uiEvent('chart')) }) }, async (d) => {
+    await cardFor(d, 'chart');
+    await h.sendText(d, 'thanks');
+    await h.until(d, () => d.requests.filter((r) => r.url === '/api/chat').length === 2, 'the next message');
+    assert.equal(h.card(d, 'chart').querySelectorAll('[data-genui-status], [data-genui-fold]').length, 0);
+  });
+});

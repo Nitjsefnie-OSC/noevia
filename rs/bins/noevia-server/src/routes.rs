@@ -86,12 +86,16 @@ pub enum Native {
     ChatgptStatus,
     /// The QuotaLB hub read (quota_hub_routes.rs).
     QuotaHub,
+    /// A look described in words, as a theme mod (mods_describe_routes.rs).
+    ModsDescribe,
     /// The Brain (Logseq graph) status line and activity (brain_routes.rs).
     Brain,
     /// Engine Live's device readings and activity (engine_devices_routes.rs).
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness read-only admin views (brain_harness.rs).
     BrainHarness,
     EngineDevices,
+    /// How the chat model's sessions share its memory (brain_mode_routes.rs).
+    BrainMode,
     /// GET and PUT /api/code/policy (#4089): the per-user Always / Ask / Never profile of the Code harness (code_policy_routes.rs).
     CodePolicy,
     /// GET /api/code/harnesses (#4204): the harness registry and the account's own sign-in state (code_harness_routes.rs).
@@ -553,6 +557,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         EXPORT if auth => return Some(Native::Export),
         p if auth && DIARY_ROUTES.contains(&p) => return Some(Native::Diary),
         p if auth && p == crate::quota_hub_routes::PATH => return Some(Native::QuotaHub),
+        p if auth && p == crate::mods_describe_routes::PATH => return Some(Native::ModsDescribe),
         p if auth
             && (crate::brain_routes::PATHS.contains(&p)
                 || p == crate::brain_routes::PAGES_ROUTE) =>
@@ -561,6 +566,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         }
         p if auth && crate::brain_harness::PATHS.contains(&p) => return Some(Native::BrainHarness),
         p if auth && p == crate::engine_devices_routes::PATH => return Some(Native::EngineDevices),
+        p if auth && p == crate::brain_mode_routes::PATH => return Some(Native::BrainMode),
         p if auth && p == crate::code_policy_routes::PATH => return Some(Native::CodePolicy),
         p if auth && p == crate::code_harness_routes::PATH => return Some(Native::CodeHarnesses),
         p if auth && p == crate::code_egress::STATUS_PATH => return Some(Native::CodeEgressStatus),
@@ -784,7 +790,9 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
         || route.path == crate::preset_read_routes::PATH
         || route.path == crate::reranker_routes::PATH
         || route.path == crate::quota_hub_routes::PATH
+        || route.path == crate::mods_describe_routes::PATH
         || route.path == crate::engine_devices_routes::PATH
+        || route.path == crate::brain_mode_routes::PATH
         || route.path == crate::code_policy_routes::PATH
         || route.path == crate::tool_approval_routes::LIST)
         && path != route.path
@@ -1013,11 +1021,13 @@ mod tests {
                 Some(Native::ToolboxPicker) if r.path == "/api/toolboxes" => {}
                 Some(Native::ToolboxesPermitted) if r.path == TOOLBOXES_PERMITTED => {}
                 Some(Native::QuotaHub) if r.path == crate::quota_hub_routes::PATH => {}
+                Some(Native::ModsDescribe) if r.path == crate::mods_describe_routes::PATH => {}
                 Some(Native::Brain)
                     if crate::brain_routes::PATHS.contains(&r.path)
                         || r.path == crate::brain_routes::PAGES_ROUTE => {}
                 Some(Native::BrainHarness) if crate::brain_harness::PATHS.contains(&r.path) => {}
                 Some(Native::EngineDevices) if r.path == crate::engine_devices_routes::PATH => {}
+                Some(Native::BrainMode) if r.path == crate::brain_mode_routes::PATH => {}
                 Some(Native::CodePolicy) if r.path == crate::code_policy_routes::PATH => {}
                 Some(Native::CodeHarnesses) if r.path == crate::code_harness_routes::PATH => {}
                 Some(Native::CodeEgressStatus) if r.path == crate::code_egress::STATUS_PATH => {}
@@ -2188,6 +2198,7 @@ mod tests {
             ("GET", "/api/routing-default", Native::RoutingDefault),
             ("GET", "/api/stats", Native::Stats),
             ("GET", "/api/admin/quota-hub", Native::QuotaHub),
+            ("POST", "/api/mods/describe", Native::ModsDescribe),
             ("GET", "/api/brain/status", Native::Brain),
             ("GET", "/api/brain/activity", Native::Brain),
             ("GET", "/api/brain/views", Native::Brain),
@@ -2201,6 +2212,7 @@ mod tests {
             ("GET", "/api/brain/harness/now", Native::BrainHarness),
             ("GET", "/api/brain/harness/who", Native::BrainHarness),
             ("GET", "/api/engine/devices", Native::EngineDevices),
+            ("GET", "/api/engine/brain-mode", Native::BrainMode),
             ("GET", "/api/code/policy", Native::CodePolicy),
             ("PUT", "/api/code/policy", Native::CodePolicy),
             ("GET", "/api/code/harnesses", Native::CodeHarnesses),

@@ -375,10 +375,15 @@ async fn a_token_opens_the_gateway_socket_with_a_one_use_ticket() {
     let mut names: Vec<String> = s.seen.lock().unwrap()[0].1.keys().cloned().collect();
     names.sort();
     names.retain(|n| n != "content-length");
+    // The front's own header, not the caller's: plain Hermes requests close their upstream
+    // connection (noevia#3870).
+    let connection = s.seen.lock().unwrap()[0].1.get("connection").cloned();
+    assert_eq!(connection.as_deref(), Some("close"));
     assert_eq!(
         names,
         [
             "authorization",
+            "connection",
             "host",
             "x-forwarded-for",
             "x-forwarded-host",

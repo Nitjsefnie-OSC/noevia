@@ -58,6 +58,7 @@
 //! logged).
 
 mod agent_status;
+mod body_json;
 pub mod env;
 pub(crate) mod eof_watch;
 mod forward;

@@ -157,62 +157,22 @@ test('keyboard: Alt + 1/2/3 only; Ctrl, Cmd and Shift combinations are left to t
   assert.equal(key({ altKey: true, code: 'Digit2', getModifierState: (k) => k === 'AltGraph' }), null, 'AltGraph types a character');
 });
 
-async function bar(d, { health, active = 'noevia', isMobile = false }) {
-  const { WorkspaceBar } = await d.ssr('/src/v2/shell/WorkspaceBar.tsx');
-  const picked = [];
-  await d.mount(d.React.createElement(WorkspaceBar, { health, active, onPick: (id) => picked.push(id), isMobile }));
-  await d.settle(30);
-  return picked;
-}
-const tabs = (d) => d.qa('[data-workspace]').map((b) => b.getAttribute('data-workspace'));
-
-test('the strip is absent while no app answers (the shell looks as it always did)', async () => {
-  await withDom(server, {}, async (d) => {
-    await bar(d, { health: { noevia: true, hermes: false, n8n: false } });
-    assert.equal(d.q('[data-workspace-bar]'), null);
-    assert.equal(d.text().trim(), '');
-  });
-});
-
-test('the strip shows Noevia and each app that answered, marks the open one, and picking one tells the shell', async () => {
-  await withDom(server, {}, async (d) => {
-    const picked = await bar(d, { health: { noevia: true, hermes: true, n8n: false }, active: 'hermes' });
-    assert.deepEqual(tabs(d), ['noevia', 'hermes']);
-    assert.equal(d.q('[data-workspace="hermes"]').getAttribute('aria-current'), 'page');
-    assert.equal(d.q('[data-workspace="noevia"]').getAttribute('aria-current'), null);
-    assert.equal(d.q('nav').getAttribute('aria-label'), 'Workspaces');
-    assert.match(d.q('[data-workspace="hermes"]').getAttribute('title'), /Alt\+2/);
-    await d.click(d.q('[data-workspace="noevia"]'));
-    assert.deepEqual(picked, ['noevia']);
-  });
-});
-
-test('"Open in a new tab" is only on an open app, points at its own subpath (a sandboxed page: at its tab in Noevia), and never at a raw port', async () => {
-  await withDom(server, {}, async (d) => {
-    await bar(d, { health: ALL_UP, active: 'noevia' });
-    assert.equal(d.q('[data-workspace-new-tab]'), null, 'Noevia itself has no second tab to open');
-  });
-  await withDom(server, {}, async (d) => {
-    await bar(d, { health: ALL_UP, active: 'novies-place' });
-    const a = d.q('[data-workspace-new-tab]');
-    assert.equal(a.getAttribute('href'), '#/workspace/novies-place', 'on its own the page has no "Show more"');
-    assert.equal(a.getAttribute('target'), '_blank');
-    assert.match(a.getAttribute('rel'), /noopener/);
-    assert.doesNotMatch(d.w.document.body.innerHTML, /:(18000|11434|18001|5678)\b/);
-  });
-  await withDom(server, {}, async (d) => {
-    await bar(d, { health: ALL_UP, active: 'hermes' });
-    assert.equal(d.q('[data-workspace-new-tab]').getAttribute('href'), '/app/hermes/');
-  });
-});
-
-test('on a phone the tabs are touch-sized and the link keeps its words for screen readers', async () => {
-  await withDom(server, {}, async (d) => {
-    await bar(d, { health: ALL_UP, active: 'hermes', isMobile: true });
-    for (const b of d.qa('[data-workspace]')) assert.match(b.className, /min-h-touch/);
-    assert.match(d.q('[data-workspace-new-tab] span').className, /sr-only/);
-    assert.equal(d.q('[data-workspace-new-tab] span').textContent, 'Open in a new tab');
-  });
+test('an app open in the shell has a head with its name and "Open in a new tab", at its own subpath (a sandboxed page: at its place in Noevia), never at a raw port', async () => {
+  const W = await load();
+  for (const [id, href] of [['novies-place', '#/workspace/novies-place'], ['hermes', '/app/hermes/']]) {
+    await withDom(server, {}, async (d) => {
+      const { WorkspaceHead } = await d.ssr('/src/v2/shell/WorkspaceBar.tsx');
+      const workspace = W.WORKSPACES.find((w) => w.id === id);
+      await d.mount(d.React.createElement(WorkspaceHead, { workspace }));
+      const a = d.q('[data-workspace-new-tab]');
+      assert.equal(a.getAttribute('href'), href);
+      assert.equal(a.getAttribute('target'), '_blank');
+      assert.match(a.getAttribute('rel'), /noopener/);
+      assert.equal(a.textContent.trim(), 'Open in a new tab');
+      assert.ok(d.q('[data-workspace-head]').textContent.startsWith(workspace.name));
+      assert.doesNotMatch(d.w.document.body.innerHTML, /:(18000|11434|18001|5678)\b/);
+    });
+  }
 });
 
 test('the app frame is a same-origin iframe titled for the app, no raw port, and says it is deliberately unsandboxed', async () => {

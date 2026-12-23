@@ -1,0 +1,142 @@
+{
+  "description": "One row more than allowed.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "checklist",
+      "id": "pack",
+      "title": "Pack for the weekend",
+      "items": [
+        {
+          "id": "i0",
+          "label": "x"
+        },
+        {
+          "id": "i1",
+          "label": "x"
+        },
+        {
+          "id": "i2",
+          "label": "x"
+        },
+        {
+          "id": "i3",
+          "label": "x"
+        },
+        {
+          "id": "i4",
+          "label": "x"
+        },
+        {
+          "id": "i5",
+          "label": "x"
+        },
+        {
+          "id": "i6",
+          "label": "x"
+        },
+        {
+          "id": "i7",
+          "label": "x"
+        },
+        {
+          "id": "i8",
+          "label": "x"
+        },
+        {
+          "id": "i9",
+          "label": "x"
+        },
+        {
+          "id": "i10",
+          "label": "x"
+        },
+        {
+          "id": "i11",
+          "label": "x"
+        },
+        {
+          "id": "i12",
+          "label": "x"
+        },
+        {
+          "id": "i13",
+          "label": "x"
+        },
+        {
+          "id": "i14",
+          "label": "x"
+        },
+        {
+          "id": "i15",
+          "label": "x"
+        },
+        {
+          "id": "i16",
+          "label": "x"
+        },
+        {
+          "id": "i17",
+          "label": "x"
+        },
+        {
+          "id": "i18",
+          "label": "x"
+        },
+        {
+          "id": "i19",
+          "label": "x"
+        },
+        {
+          "id": "i20",
+          "label": "x"
+        },
+        {
+          "id": "i21",
+          "label": "x"
+        },
+        {
+          "id": "i22",
+          "label": "x"
+        },
+        {
+          "id": "i23",
+          "label": "x"
+        },
+        {
+          "id": "i24",
+          "label": "x"
+        },
+        {
+          "id": "i25",
+          "label": "x"
+        },
+        {
+          "id": "i26",
+          "label": "x"
+        },
+        {
+          "id": "i27",
+          "label": "x"
+        },
+        {
+          "id": "i28",
+          "label": "x"
+        },
+        {
+          "id": "i29",
+          "label": "x"
+        },
+        {
+          "id": "i30",
+          "label": "x"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "list_too_long",
+    "path": "spec.root.items"
+  }
+}

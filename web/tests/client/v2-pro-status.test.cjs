@@ -37,8 +37,8 @@ test('10d: Pro preset renders live status bar and opens Settings > Layout; Stand
     await mountShell(d);
     const bar = await d.waitFor(() => d.q('[data-pro-status-bar]'), { what: 'Pro status bar', timeout: 2500 });
     assert.ok(bar.querySelector('[data-pro-status-layout]'));
-    assert.equal(bar.querySelector('[data-pro-status-engine]'), null, 'the bar has no Engine entry of its own: the top-right Engine pill is the one entry (L38 PR 3)');
-    assert.ok(d.q('[data-engine-entry] button'), 'the one Engine entry is drawn');
+    assert.equal(bar.querySelector('[data-pro-status-engine]'), null, 'the bar has no Engine entry of its own: the light on Settings leads to it');
+    assert.ok(d.q('[data-slim-menu] [data-engine-light]'), 'the engine light is drawn');
     assert.ok(bar.querySelector('[data-pro-status-tasks]'));
     await d.click(bar.querySelector('[data-pro-status-layout]'));
     await d.waitFor(() => d.q('[data-layout-history]'), { what: 'Settings > Layout opened', timeout: 3000 });

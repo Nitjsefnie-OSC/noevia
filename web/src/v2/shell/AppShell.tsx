@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect, type MouseEvent } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
 import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Waves, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -11,7 +11,7 @@ import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } fr
 import { ToastViewport } from '../components/ui/toast';
 import { ProfileButton, Rail, RailList, RailPrimary, SURFACE_META } from './Rail';
 import { CommandPalette, openPalette } from './CommandPalette';
-import { railModeOf } from './rail-mode';
+import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { go, hashIsUnknownSurface, useSurface, type Surface, HeldHash, parseHash, useBeneathHash, redirectModelsHash } from './routes';
@@ -29,11 +29,12 @@ import { importAccountAppearance } from '../lib/appearance-import';
 import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
-import { QuickToggles } from '../components/QuickToggles';
 const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'EngineDrawer');
-import { MODE_LABEL, ModeSwitch, ModeSwitchPending, useStartMode } from './ModeSwitch';
+import { MODE_LABEL, useStartMode } from './ModeSwitch';
+import { SECOND_MENU_ID, SlimMenu, type MenuEntry } from './SlimMenu';
+import { usePageSlide } from './use-page-slide';
 import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
-import { WorkspaceBar, WorkspaceFrame, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
+import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
@@ -186,7 +187,9 @@ export function AppShell() {
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
   const setThemeChoice = themeState.setTheme;
   useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
+  // Which second menus are out, one answer per entry and kept. The old single answer (the sidebar collapsed or not) is where each starts.
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
+  const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
   // Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill on every page.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
@@ -217,12 +220,12 @@ export function AppShell() {
       const cmd = hashCommand(window.location.hash);
       if (!cmd) return;
       window.location.replace('#/chat');
-      setRailCollapsed(false); requestArchivedList(); if (isMobile) setMoreOpen(true);
+      setMenus({ ...menus, chat: true }); requestArchivedList(); if (isMobile) setMoreOpen(true);
     };
     run();
     window.addEventListener('hashchange', run);
     return () => window.removeEventListener('hashchange', run);
-  }, [isMobile, setRailCollapsed]);
+  }, [isMobile, menus, setMenus]);
 
   // The Noevia | Hermes | Novie's Place strip at the very top (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
   const lastNoevia = useRef('#/chat');
@@ -253,7 +256,7 @@ export function AppShell() {
     return () => window.removeEventListener('keydown', onWorkspaceKey);
   }, [onWorkspaceKey]);
 
-  // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat, ⌘/ or ? keybindings.
+  // Global shortcuts (legacy parity): ⌘K search chats, ⌘, settings, ⌘⇧O new chat, ⌘/ or ? keybindings, ⌘⇧E the engine.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.altKey) return;
@@ -273,6 +276,9 @@ export function AppShell() {
       } else if (k === '/' && !e.shiftKey) {
         e.preventDefault();
         openSettingsPage('Keybindings');
+      } else if (k === 'e' && e.shiftKey) {
+        e.preventDefault();
+        toggleEngineDrawer();
       } else if (k === 'o' && e.shiftKey) {
         e.preventDefault();
         go('chat');
@@ -280,7 +286,7 @@ export function AppShell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [toggleEngineDrawer]);
 
   /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
   const resetUi = () => {
@@ -288,18 +294,51 @@ export function AppShell() {
     themeState.setAppearance(DEFAULT_APPEARANCE);
     layoutState.setLayout(DEFAULT_LAYOUT);
     modsState.clearMods();
+    setMenus({});
     setRailCollapsed(false);
     setInspectorOpen(true);
     clearUiPrefs(safeLocal);
     safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 
-  // Embedded workspaces (Hermes, Novie's Place, or fallback n8n) auto-collapse the Noevia left sidebar so they get full width with no double sidebars;
-  // returning to Noevia restores the remembered rail state. On a tablet the rail also starts collapsed.
+  // An app open in the shell (Hermes, Novie's Place, or fallback n8n) starts with the second menu away, for its full width; leaving it brings the remembered state
+  // back. On a tablet the second menu starts away too. Make has no second menu: everything it offers is on its page.
   const [tabletRailOpen, setTabletRailOpen] = useState(false);
   const [workspaceRailOpen, setWorkspaceRailOpen] = useState(false);
   useEffect(() => { setWorkspaceRailOpen(false); }, [activeApp]);
-  const collapsed = activeApp ? !workspaceRailOpen : isTablet ? !tabletRailOpen : railCollapsed;
+  const hasMenu = navSurface !== 'make';
+  const menuOpen = hasMenu && (activeApp ? workspaceRailOpen : isTablet ? tabletRailOpen : menus[railMode] ?? !railCollapsed);
+  const showMenu = (open: boolean) => {
+    if (activeApp) setWorkspaceRailOpen(open); else if (isTablet) setTabletRailOpen(open); else setMenus({ ...menus, [railMode]: open });
+  };
+  const pageRef = useRef<HTMLElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  usePageSlide(pageRef, menuRef, !isMobile && menuOpen);
+  const currentEntry: MenuEntry = surface === 'settings' && !activeApp ? 'settings' : navSurface === 'make' ? 'make' : switchMode;
+  const pickEntry = (entry: MenuEntry) => {
+    if (entry === 'settings') { openSettingsPage(); return; }
+    if (entry === 'make') { go('make'); return; }
+    if (entry === currentEntry && !activeApp) { showMenu(!menuOpen); return; }
+    if (entry === currentEntry && !workspaceRailOpen) { showMenu(true); return; }
+    startMode.choose(entry);
+  };
+  // Closing from inside the second menu would leave the focus on something no longer there: it goes to the menu's own entry.
+  const leaveMenu = () => {
+    if (menuRef.current?.contains(document.activeElement)) document.querySelector<HTMLElement>('[data-slim-menu] [aria-expanded]')?.focus();
+  };
+  const closeMenu = () => {
+    leaveMenu();
+    showMenu(false);
+  };
+  // A click on the page itself puts the second menu away. Not one on something that does its own job, nor on words: they are there to be selected, and the
+  // first click of a double click would already move them away.
+  const onPageClick = (e: MouseEvent<HTMLElement>) => {
+    const target = e.target as Element;
+    if (!menuOpen || isMobile || e.defaultPrevented || !e.currentTarget.contains(target) || !!window.getSelection()?.toString()) return;
+    if (target.closest('a, button, input, textarea, select, label, summary, form, iframe, [contenteditable], [role="button"], [role="separator"], [role="grid"], [tabindex="0"], .composer, .msg-a, .msg-u')) return;
+    if ([...target.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.nodeValue?.trim())) return;
+    closeMenu();
+  };
   // Small screens open the inspector as a sheet on demand, so it never starts open there.
   const [smallInspector, setSmallInspector] = useState(false);
   const small = isMobile || isTablet;
@@ -322,33 +361,25 @@ export function AppShell() {
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
-          {/* On a phone the bottom bar is the one mode control and the workspace row lives in More (L38 PR 4), so the header row is not drawn at all. */}
-          {!isMobile && <div className="mode-container print:hidden">
-            <WorkspaceBar
-              health={health}
-              active={activeApp ?? 'noevia'}
-              onPick={pickWorkspace}
-              isMobile={isMobile}
-              homeHref={homeHref}
-              right={activeApp ? <QuickToggles /> : undefined}
-              modeSwitch={!agentsProbed ? <ModeSwitchPending /> : <ModeSwitch mode={switchMode} modes={switchModes} choose={startMode.choose} onModePage={routedMode !== null} includeMake onMake={() => go('make')} onMakePage={navSurface === 'make'} />}
-            />
-          </div>}
-          <div className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'md:flex-row')}>
-          {!isMobile && (
-            <Rail
-              surface={navSurface}
-              mode={railMode}
-              collapsed={collapsed}
-              rail={layout.rail}
-              onToggle={() => (activeApp ? setWorkspaceRailOpen((v) => !v) : isTablet ? setTabletRailOpen(!tabletRailOpen) : setRailCollapsed(!railCollapsed))}
-              onSettings={() => openSettingsPage()}
-              agentNav={{ recent: layout.agentRecent }}
-              homeHref={homeHref}
-            />
+        <div data-shell={isMobile ? 'phone' : 'desktop'} className="flex h-dvh-shell w-full flex-col bg-bg text-fg">
+          <div data-menu-open={!isMobile && menuOpen ? '' : undefined} className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? '' : 'shell-row md:flex-row')}>
+          {/* On a phone the bottom bar is the one mode control and the apps live in More (L38 PR 4), so neither menu is drawn. */}
+          {!isMobile && <SlimMenu modes={switchModes} pending={!agentsProbed} current={currentEntry} onPage={currentEntry === 'make' || currentEntry === 'settings' || routedMode !== null}
+            menuOpen={hasMenu && currentEntry !== 'settings' ? menuOpen : undefined} needsYou={activeTasks.needsYou} onPick={pickEntry} />}
+          {!isMobile && hasMenu && (
+            <div ref={menuRef} id={SECOND_MENU_ID} className="second-menu print:hidden" data-open={menuOpen ? '' : undefined} inert={!menuOpen}>
+              <Rail
+                surface={navSurface}
+                mode={railMode}
+                rail={layout.rail}
+                onClose={closeMenu}
+                onSettings={() => openSettingsPage()}
+                agentNav={{ recent: layout.agentRecent }}
+                place={visibleWorkspaces(health).some((w) => w.id === 'novies-place') ? { name: WORKSPACES.find((w) => w.id === 'novies-place')!.name, open: activeApp === 'novies-place', go: () => { leaveMenu(); pickWorkspace('novies-place'); } } : undefined}
+              />
+            </div>
           )}
-          <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <main ref={pageRef} onClick={onPageClick} className="flex min-h-0 min-w-0 flex-1 flex-col">
             {notice && (
               <div role="status" className="nv-toast flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
                 <span className="min-w-0 flex-1">{notice}</span>
@@ -359,7 +390,7 @@ export function AppShell() {
             {!onAgentsHome && <Later fallback={null}><ActiveTasksBanner /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp
-              ? (healthSettled && health[activeApp] ? <WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /> : null)
+              ? (healthSettled && health[activeApp] ? <>{!isMobile && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

@@ -111,6 +111,45 @@ fn part(n: &JValue) -> String {
                 .iter()
                 .map(|s| format!("[{}] {}", text(s, "state"), text(s, "label"))),
         ),
+        "checklist" => lines.extend(items(n, "items").iter().map(|i| {
+            let mark = if i.get("checked").as_bool() == Some(true) {
+                'x'
+            } else {
+                ' '
+            };
+            format!("[{mark}] {}", text(i, "label"))
+        })),
+        "diagram" => {
+            let nodes = items(n, "nodes");
+            let edges = items(n, "edges");
+            let label = |id: &str| {
+                nodes
+                    .iter()
+                    .find(|v| text(v, "id") == id)
+                    .map_or("", |v| text(v, "label"))
+            };
+            for e in edges {
+                let mut line = format!("{} → {}", label(text(e, "from")), label(text(e, "to")));
+                if !text(e, "label").is_empty() {
+                    line.push_str(&format!(" ({})", text(e, "label")));
+                }
+                lines.push(line);
+            }
+            // A box no arrow touches would be lost otherwise.
+            lines.extend(
+                nodes
+                    .iter()
+                    .filter(|v| {
+                        !edges.iter().any(|e| {
+                            text(e, "from") == text(v, "id") || text(e, "to") == text(v, "id")
+                        })
+                    })
+                    .map(|v| text(v, "label").to_owned()),
+            );
+            if !text(n, "summary").is_empty() {
+                lines.push(text(n, "summary").to_owned());
+            }
+        }
         _ => lines.extend(pairs(items(n, "rows"))),
     }
     lines.join("\n")

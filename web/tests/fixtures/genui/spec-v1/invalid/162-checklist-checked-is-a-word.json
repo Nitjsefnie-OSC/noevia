@@ -1,0 +1,23 @@
+{
+  "description": "Ticked is yes or no, not a text.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "checklist",
+      "id": "pack",
+      "title": "Pack for the weekend",
+      "items": [
+        {
+          "id": "1",
+          "label": "a",
+          "checked": "yes"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "bad_type",
+    "path": "spec.root.items[0].checked"
+  }
+}

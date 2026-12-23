@@ -119,3 +119,20 @@ test('sign-out also removes the unsaved text of Space pages (#2446)', () => {
   device.clearDeviceState();
   assert.deepEqual(storage.keys().filter((k) => k.startsWith('noevia:space-page-draft:')), [], 'nothing of the page text stays on the device');
 });
+
+test('the ticks on checklist cards go at sign-out and when another account signs in, and stay for the same account', () => {
+  const { device, storage } = fresh();
+  const KEY = 'noevia.v2.card-ticks';
+  const signedInWithTicks = () => { device.claimDeviceState('user-a'); storage.setItem(KEY, '[["ui_x:0","101"]]'); };
+  signedInWithTicks();
+  device.claimDeviceState('user-a');
+  assert.equal(storage.getItem(KEY), '[["ui_x:0","101"]]');
+  device.claimDeviceState('user-b');
+  assert.equal(storage.getItem(KEY), null, 'the next person finds none');
+  signedInWithTicks();
+  device.clearDeviceState();
+  assert.equal(storage.getItem(KEY), null);
+  storage.setItem(KEY, '[["ui_x:0","101"]]');
+  device.claimDeviceState('user-a');
+  assert.equal(storage.getItem(KEY), null, 'ticks nobody owns are nobody\'s');
+});

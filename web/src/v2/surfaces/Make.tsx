@@ -318,7 +318,7 @@ export function MakeSurface() {
   const locale = activeLocale();
 
   return (
-    <SurfaceLayout title={t('shell.make.title')}>
+    <SurfaceLayout title={t('shell.make.title')} ownHeading>
       <Column width="page" className="py-8">
         <div data-surface="make" className="flex flex-col gap-7">
           <header className="flex flex-col gap-2">
