@@ -33,72 +33,54 @@ async function phone(d) {
   await d.waitFor(() => bar(d), { what: 'the bottom bar' });
   await d.settle(300);
 }
-const bar = (d) => d.q('nav[aria-label="Main"]');
+const bar = (d) => d.q('nav[data-phone-tabs]');
 const barButton = (d, label) => [...bar(d).querySelectorAll('button')].find((b) => b.textContent.trim() === label);
 const trimmed = (el) => [...el.querySelectorAll('button')].map((b) => b.textContent.trim());
 
-test('phone: the bottom bar is Agents, Chat, Diary and More, in that order (the desktop switch order, L38 PR 4)', async () => {
+test('phone: the bottom bar is Agents, Chat, Diary and Settings, in that order (the order of the slim menu)', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
     assert.ok(bar(d), 'the bottom bar is there');
-    assert.deepEqual(trimmed(bar(d)), ['Agents', 'Chat', 'Diary', 'More']);
+    assert.deepEqual(trimmed(bar(d)), ['Agents', 'Chat', 'Diary', 'Settings']);
   });
 });
 
-test('phone: on #/projects the mode you came from stays lit and More is not a place (L38 PR 4)', async () => {
+test('phone: on #/projects one tab is lit, the mode you came from', async () => {
   await withDom(server, { role: 'admin', hash: '#/projects', handler }, async (d) => {
     await phone(d);
-    assert.equal(barButton(d, 'More').getAttribute('aria-current'), null);
+    assert.equal(barButton(d, 'Settings').getAttribute('aria-current'), null);
     assert.equal(bar(d).querySelectorAll('[aria-current]').length, 1, 'exactly one tab is lit');
   });
 });
 
-test('phone: More lists Projects, Models and Settings, and keeps the profile button', async () => {
+test('phone: the menu is under the page until it is asked for, then a dialog with the chats, and it repeats no tab', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await phone(d);
-    await d.click(barButton(d, 'More'));
+    assert.equal(d.q('[role="dialog"]'), null);
+    await d.click(d.q('main [data-menu-button]'));
     const dlg = d.q('[role="dialog"]');
-    assert.ok(dlg, 'More opens a drawer');
-    const tiles = [...dlg.querySelectorAll('.more-tile[data-more-page], .more-tile[data-more-engine]')].map((n) => n.textContent.trim());
-    // The Engine page is called Models (Models & connections) in the navigation since 2026-12-01.
-    assert.ok(tiles.includes('Projects') && tiles.includes('Models'), `the pages: ${tiles.join('|')}`);
-    // L48 (live use): the sheet says it has settings, so Settings is a tile of its own on a phone, not only in the profile menu.
-    assert.ok(tiles.includes('Settings'), `a Settings tile: ${tiles.join('|')}`);
-    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
-  });
-});
-
-test('phone: there is no sidebar; More lists the chats and repeats no bottom-bar entry as a page', async () => {
-  await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
-    await phone(d);
-    assert.equal(d.q('button[aria-label="Chats"]'), null, 'no hamburger');
-    await d.click(barButton(d, 'More'));
-    const dlg = d.q('[role="dialog"]');
+    assert.equal(dlg.getAttribute('aria-label'), 'Chat menu');
     await d.waitFor(() => /Live chat/.test(dlg.textContent), { what: 'the chats' });
-    const labels = [...dlg.querySelectorAll('.more-tile')].map((n) => n.textContent.trim());
-    for (const gone of ['Chat', 'Agents', 'Diary']) assert.equal(labels.includes(gone), false, `${gone} is not a tile: ${labels.join('|')}`);
+    const labels = [...dlg.querySelectorAll('.nav-i')].map((n) => n.textContent.trim());
+    for (const gone of ['Chat', 'Agents', 'Diary', 'Settings']) assert.equal(labels.includes(gone), false, `${gone} is not a row: ${labels.join('|')}`);
   });
 });
 
 // The Settings page is its own lazy chunk: wait for it instead of a fixed pause, so a slow build box does not fail the test.
 const until = (d, check, what) => d.waitFor(check, { what });
 const searchBox = (d) => d.q('input[type="search"][aria-label="Search settings"]');
-// Settings is the profile button's menu in the More sheet (the one way in, L38 PR 3).
-async function chooseSettingsInMore(d) {
-  await d.click(barButton(d, 'More'));
-  const profile = await d.waitFor(() => d.q('[role="dialog"] [data-profile-button]'), { what: 'the profile button in More' });
-  await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
-  await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
+async function chooseSettings(d) {
+  await d.click(barButton(d, 'Settings'));
 }
-async function openSettingsFromMore(d) {
+async function openSettingsTab(d) {
   await phone(d);
-  await chooseSettingsInMore(d);
+  await chooseSettings(d);
   await until(d, () => searchBox(d), 'the Settings search field');
 }
 
 test('phone: a Settings search with no match says so and shows no stale page; reopening starts with an empty search', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
-    await openSettingsFromMore(d);
+    await openSettingsTab(d);
     const page = () => d.q('[data-settings-page]');
     assert.ok(searchBox(d), 'the search field is there');
     assert.ok(page().textContent.includes('Appearance'), 'the list of pages is showing before the search');
@@ -112,7 +94,7 @@ test('phone: a Settings search with no match says so and shows no stale page; re
     // Leave with Escape, then reopen.
     await d.act(async () => { d.w.document.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     await d.waitFor(() => !searchBox(d), { what: 'Settings to close' });
-    await chooseSettingsInMore(d);
+    await chooseSettings(d);
     await until(d, () => searchBox(d), 'the Settings search field after reopening');
     assert.equal(searchBox(d).value, '', 'the search field is empty after reopening');
   });

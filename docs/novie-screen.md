@@ -1,7 +1,7 @@
 # Novie's computer: watching and taking over
 
 One account can watch the screen of the computer Novie works on, live, inside Noevia: **Agents >
-Novie's computer**, or **More** on a phone. Off by default. With the switch for watching alone,
+Novie's computer**. Off by default. With the switch for watching alone,
 nothing on the page can click, type or paste there. [Taking over](#taking-over) is a second switch
 and needs a small program on that computer.
 

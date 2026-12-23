@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ExternalLink, ShieldAlert, Waves } from 'lucide-react';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { EMBEDDED, NO_APPS_UP, probeAll, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { MenuButton } from './MenuButton';
+import { ShellContext } from './shell-context';
 import { useT } from '../i18n';
 import '../i18n/shell';
 
@@ -68,6 +70,7 @@ export function WorkspaceHead({ workspace }: { workspace: Workspace }) {
   const t = useT();
   return (
     <div className="app-head" data-workspace-head={workspace.id}>
+      <MenuButton />
       <span className="truncate">{workspace.name}</span>
       {/* A sandboxed page opens inside Noevia in the new tab too: on its own it has no caption, no "Show more" and no way to ask for either. */}
       <a data-workspace-new-tab="" href={workspace.sandboxed ? workspaceHash(workspace.id) : workspace.path} target="_blank" rel="noopener">
@@ -124,6 +127,8 @@ function formatSize(bytes: number): string {
 
 function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   const t = useT();
+  // On a phone its own caption line is the bar as well: a second bar over it would take the page's room on a phone held sideways.
+  const isMobile = useContext(ShellContext)?.isMobile === true;
   const [meta, setMeta] = useState<SnapshotMeta | null>(null);
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<SnapshotView>({ of: '', parts: 1, showCovered: false });
@@ -200,6 +205,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   if (loading && !meta) {
     return (
       <div data-workspace-sandbox={workspace.id} data-snapshot-state="loading" className="flex min-h-0 flex-1 flex-col bg-bg">
+        {isMobile && <WorkspaceHead workspace={workspace} />}
         <div className="flex h-10 shrink-0 items-center border-b border-border bg-surface px-4">
           <span className="h-3 w-48 rounded bg-hover" aria-hidden="true" />
         </div>
@@ -212,7 +218,8 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
 
   const state = meta?.state ?? 'invalid';
   if (state === 'missing' || state === 'invalid') {
-    return (
+    return (<>
+      {isMobile && <WorkspaceHead workspace={workspace} />}
       <div
         data-workspace-sandbox={workspace.id}
         data-snapshot-state={state}
@@ -228,7 +235,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
           </p>
         </div>
       </div>
-    );
+    </>);
   }
 
   const captionText = meta?.caption?.trim() || t('shell.workspaces.noviesPlace.captionFallback');
@@ -260,6 +267,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
         data-novies-place-caption=""
         className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-surface px-4 py-2 text-xs text-fg-muted sm:flex-nowrap sm:gap-x-3 [@media(max-height:480px)]:flex-nowrap [@media(max-height:480px)]:py-1.5"
       >
+        <MenuButton />
         <span className="order-1 shrink-0 font-medium text-fg">
           {t('shell.workspaces.noviesPlace.captionLabel')}<span className="hidden sm:inline">:</span>
         </span>
@@ -269,6 +277,9 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
             <Badge variant="warning" data-novies-place-stale="">
               {staleLabel}
             </Badge>
+          )}
+          {isMobile && (
+            <a data-workspace-new-tab="" href={workspaceHash(workspace.id)} target="_blank" rel="noopener" className="icon-btn" aria-label={t('shell.workspaces.newTab')}><ExternalLink className="i s" strokeWidth={1.75} aria-hidden /></a>
           )}
         </div>
         {longCaption ? (

@@ -79,12 +79,9 @@ const hashOf = (p) => p.evaluate(() => window.location.hash);
 const back = async (p) => { await p.goBack(); await p.waitForTimeout(600); };
 
 async function openSettings(p, phone) {
-  // L38 PR 3: Settings is the profile button's menu (on a phone, the profile button in the More sheet).
-  if (phone) await p.locator('nav[aria-label] button', { hasText: 'More' }).tap();
-  const profile = p.locator('[data-profile-button]:visible').first();
-  if (phone) await profile.tap(); else await profile.click();
-  const item = p.getByRole('menuitem', { name: 'Settings', exact: true });
-  if (phone) await item.tap(); else await item.click();
+  // L38 PR 3: Settings is the profile button's menu; on a phone it is a tab.
+  if (phone) await p.locator('[data-phone-tab="settings"]').tap();
+  else { await p.locator('[data-profile-button]:visible').first().click(); await p.getByRole('menuitem', { name: 'Settings', exact: true }).click(); }
   // Settings is a page, not a dialog: the address becomes #/settings and the chat is no longer on screen. Escape (or Back) leaves it.
   await p.waitForFunction(() => window.location.hash.startsWith('#/settings'), null, { timeout: 15000 });
   await p.locator('[data-settings-page]:visible').waitFor({ state: 'visible', timeout: 15000 });

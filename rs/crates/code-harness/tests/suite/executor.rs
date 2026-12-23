@@ -801,3 +801,102 @@ fn turn_times_state_the_requesters_zone_and_send_time() {
     assert!(got.starts_with("Turn times (Europe/Berlin, UTC+01:00): sent not stated (the client sent no time); received 2026-12-14 10:21:03 +01:00;"), "{got}");
     assert_eq!(run_prompt("do it", &named, None, T, T), "do it");
 }
+
+/// Counts who was asked for a grant.
+struct Asked(std::sync::atomic::AtomicUsize);
+
+impl Egress for Asked {
+    fn endpoint(&self) -> Option<String> {
+        None
+    }
+    fn grant(&self, _: &str, _: &[String]) -> Result<JValue, Fail> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(JValue::obj([("token", JValue::Str("qa-token".into()))]))
+    }
+    fn revoke(&self, _: &JValue) -> Result<JValue, Fail> {
+        Ok(JValue::Null)
+    }
+    fn forget(&self, _: &JValue, _: &str) -> Result<JValue, Fail> {
+        Ok(JValue::Null)
+    }
+}
+
+/// A planned task claims its run on a thread of its own, long after the request that started it: the grant
+/// is still asked for as that request's caller, when the host gave one.
+#[test]
+fn a_planned_runs_grant_is_asked_for_by_the_starts_own_caller() {
+    use code_harness::pipeline_host::PipeHarness;
+    use code_pipeline::driver::Harness as _;
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let repo = base.join("qa-repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "--template=", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "QA first"]);
+    let tenant = base.join("tenant");
+    fs::create_dir_all(&tenant).unwrap();
+    let store = Store::with(
+        &tenant,
+        StoreOptions {
+            kinds: Some(vec!["code".into()]),
+            durable: false,
+            retain_ms: 86_400_000.0,
+            max_jobs: 50,
+        },
+        Box::new(|| 5000.0),
+        Box::new(|| TASK.to_string()),
+    );
+    let workspaces = Arc::new(Workspaces::with(
+        WsOptions {
+            dir: tenant.to_str().unwrap().to_string(),
+            tree_root: None,
+            owner: None,
+            noevia: None,
+            mode: None,
+            epoch: "qa-epoch".into(),
+            change_max_buffer: None,
+        },
+        Box::new(|| 5000.0),
+        Git::default(),
+        Box::new(chown_tree),
+    ));
+    let (nobody, caller) = (Arc::new(Asked(0.into())), Arc::new(Asked(0.into())));
+    let executor = Executor::new(Deps {
+        turn_times: None,
+        jobs: Arc::new(StoreJobs(store)),
+        workspaces,
+        egress: Some(nobody.clone()),
+        approvals: Arc::new(Scripted {
+            answers: Mutex::new(VecDeque::new()),
+            asked: Mutex::new(Vec::new()),
+        }),
+        engine: Box::new(Engine::default),
+        transport: None,
+        log: Box::new(|_| {}),
+        now: Box::new(|| 5000.0),
+        inference: None,
+        guard: Box::new(|| false),
+        owner: None,
+        base_path: None,
+        base_lang: None,
+    });
+    let claim = |task: &str, grants: Option<Arc<dyn Egress>>| {
+        let harness = PipeHarness::new(executor.clone(), None, false).with_grants(grants);
+        let list = |v: &str| JValue::Arr(vec![JValue::Str(v.into())]);
+        let req = JValue::obj([
+            ("taskId", JValue::Str(task.into())),
+            ("repoPath", JValue::Str(repo.to_str().unwrap().into())),
+            ("harness", JValue::Str("opencode".into())),
+            ("capabilities", list("network")),
+            ("domains", list("example.com")),
+        ]);
+        std::thread::spawn(move || harness.claim_run(&req).map(|_| ()).map_err(|e| e.message))
+            .join()
+            .unwrap()
+            .unwrap();
+        [&nobody, &caller].map(|e| e.0.load(Ordering::SeqCst))
+    };
+    let other = "00000000-0000-4000-8000-0000000000cc";
+    assert_eq!(claim(TASK, Some(caller.clone())), [0, 1]);
+    assert_eq!(claim(other, None), [1, 1], "without one, as before");
+}

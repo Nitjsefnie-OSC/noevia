@@ -1,7 +1,7 @@
 'use strict';
 // #4201: Sidebar All chats virtualization — bounded DOM with 1,300 synthetic chats,
 // keyboard navigation (ArrowDown/ArrowUp/Home/End), scroll-to-active, scroll preservation,
-// search/filter, small-list compatibility, and mobile .more-scroll drawer support.
+// search/filter, small-list compatibility, and mobile .phone-menu-scroll drawer support.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
@@ -182,12 +182,12 @@ test('#4201 1,300 synthetic chats stay bounded <=80 DOM links across scroll, key
   });
 });
 
-test('#4201 mobile More drawer (.more-scroll) virtualizes 1,300 synthetic chats cleanly', async () => {
+test('#4201 mobile More drawer (.phone-menu-scroll) virtualizes 1,300 synthetic chats cleanly', async () => {
   const chats = makeSyntheticChats(5, 1295);
   await withDom(server, { hash: '#/chat', handler: world(chats).handler }, async (d) => {
-    await mountSidebar(d, { scrollerClass: 'more-scroll', height: 640 });
+    await mountSidebar(d, { scrollerClass: 'phone-menu-scroll', height: 640 });
     const list = d.q('[data-virtual-chat-list][role="list"]');
-    assert.ok(list, 'virtual list activates inside mobile .more-scroll');
+    assert.ok(list, 'virtual list activates inside mobile .phone-menu-scroll');
     const links = d.qa('section[aria-label="All chats"] a[href^="#/chat/"]');
     assert.ok(links.length > 5 && links.length <= 80, `mobile drawer links bounded: ${links.length}`);
   });

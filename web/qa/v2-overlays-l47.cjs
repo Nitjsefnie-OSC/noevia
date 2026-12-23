@@ -22,7 +22,6 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
 
 const button = (name) => async (p) => p.getByRole('button', { name, exact: typeof name === 'string' }).filter({ visible: true }).first().click();
 const menu = (trigger, item) => async (p) => { await button(trigger)(p); await p.getByRole('menuitem', { name: item }).click(); };
-const more = (tile) => async (p) => { await p.locator('nav[data-phone-tabs] button').last().click(); if (tile) await p.locator('[data-slot="drawer-content"]').getByRole('button', { name: tile }).first().click(); };
 
 // Noevia's own workflows are off on the test server: the page is told they are on, with none saved yet.
 const withWorkflows = async (p) => {
@@ -49,9 +48,9 @@ const CASES = [
   ['settings modal', '#/settings', async () => {}, 'dialog', [[820, 1180], ...DESKTOPS]],
   ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [[900, 320], [820, 1180]]],
   ['engine sheet', '#/chat', async (p) => openEngine(p), 'sheet', DESKTOPS],
-  ['more drawer', '#/chat', more(), 'drawer'],
   ['tools drawer', '#/chat', button('Tools'), 'drawer'],
-  ['engine drawer', '#/chat', async (p) => { await more()(p); await p.locator('[data-more-engine]').click(); }, 'drawer'],
+  ['engine drawer from Settings', '#/settings', async (p) => p.locator('[data-phone-link="engine"]').click(), 'drawer'],
+  ['engine drawer', '#/chat', async (p) => openEngine(p), 'drawer'],
   ['diary calendar drawer', '#/diary', button(/This month/), 'drawer'],
 ];
 

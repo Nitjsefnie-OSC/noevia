@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Browser check and screenshots of "Novie's computer" (#/workspace/novie-computer), on the stub server's drawn screen.
-// - reached by hand: Agents menu on a computer, More on a phone; nowhere to be found when the server doesn't offer it
+// - reached by hand: the Agents menu, on a computer and on a phone; nowhere to be found when the server doesn't offer it
 // - the picture has colour and moves, keeps its shape, fits, and nothing scrolls sideways, at five sizes in light and dark
 // - a tap says "You're only watching"; keys, clicks and the wheel send nothing beyond "next picture"
 // - "Take over": the frame, the buttons and the words; clicks, keys, a phone's keyboard and Paste arrive as messages on the other line, at the right place, also
@@ -141,6 +141,19 @@ async function takeOver(page, ctx, on, size, at, shot) {
     await settle();
   }
 
+  if (touch) {
+    // A finger that drags across the picture drags there. It must not pull the phone's menu in.
+    const cdp = await ctx.newCDPSession(page);
+    const finger = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: cy }] });
+    await hand(on.base);
+    await finger('touchStart', cx);
+    for (let i = 1; i <= 8; i += 1) { await finger('touchMove', cx + i * 14); await page.waitForTimeout(20); }
+    await finger('touchEnd');
+    await page.waitForTimeout(500);
+    const drag = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer);
+    check(drag.some((m) => m.buttons === 1) && drag.at(-1)?.buttons === 0 && drag.at(-1).x > drag[0].x + 50, `${at}: a finger drags on her screen`, drag);
+    check(await page.evaluate(() => { const m = document.querySelector('.phone-menu'); return !m || m.inert; }), `${at}: and the phone's menu stays away`);
+  }
   await hand(on.base, JSON.stringify({ soon: 30 }));
   await settle();
   check(/^Goes back to Novie in (30|29) s\. Touch the picture/.test(await status()), `${at}: warns before the end`, await status());
@@ -188,11 +201,13 @@ async function takeOver(page, ctx, on, size, at, shot) {
       await page.goto(`${on.base}/`);
       await signIn(page);
       if (size.phone) {
-        await page.locator('[data-mobile-more], button:has-text("More")').first().click();
-        const tile = page.locator('[data-more-workspace="novie-computer"]');
+        await page.goto(`${on.base}/#/agents`);
+        await page.locator('[data-menu-button]').first().click();
+        const tile = page.locator('[data-phone-menu="agents"]').getByRole('button', { name: "Novie's computer" });
         await tile.waitFor();
+        await page.waitForTimeout(700);
         const box = await tile.boundingBox();
-        check(box.height >= 44 && box.width >= 44, `${at}: her computer is a tile under More, big enough`, box);
+        check(box.height >= 44 && box.width >= 44, `${at}: her computer is a row of the Agents menu, big enough`, box);
         await shot('menu');
         await tile.click();
       } else {

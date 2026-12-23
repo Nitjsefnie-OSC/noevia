@@ -47,6 +47,10 @@ ref lines for pre-push, and is idempotent. A missing scanner fails the hook. Re-
 update the scanner copy. Do not use `git commit --no-verify`: the pre-push hook and CI scan the
 same lines again. Commit messages are checked at pre-push and in CI (not at pre-commit).
 
+Pre-push asks the address you push to which branches it has now (`git ls-remote`) and leaves out only commits those
+branches already hold. Local tracking refs don't count. If the address doesn't answer, nothing is left out. If main
+moved on since your last fetch, its lines may be reported: run `git fetch` and push again.
+
 ## The private denylist
 
 The specific machine names of the owner's own network live in a file **outside every repo**:
@@ -98,7 +102,7 @@ decides each exception.
 ## Modes
 
     python3 tools/host-hygiene/scan.py --staged            # what the pre-commit hook runs
-    python3 tools/host-hygiene/scan.py --push <remote>     # pre-push: reads ref lines on stdin
+    python3 tools/host-hygiene/scan.py --push <remote> --push-url <url>   # pre-push: reads ref lines on stdin
     python3 tools/host-hygiene/scan.py --diff A..B         # every commit and message in a range
     python3 tools/host-hygiene/scan.py --tree              # every tracked file and path
     python3 tools/host-hygiene/scan.py --history           # report: every line ever added

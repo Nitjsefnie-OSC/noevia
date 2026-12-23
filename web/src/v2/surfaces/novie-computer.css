@@ -40,16 +40,20 @@
 @media (pointer: coarse) { .her-screen-touch { display: inline-flex } .her-screen-out { display: none } }
 /* Two lines are kept free on a phone, so that the picture stays where it is when the words get longer. */
 @media (max-width: 767px) { .her-screen { padding-inline: var(--sp-3) } .her-screen-head { align-items: flex-start } .her-screen-line { align-items: flex-start; min-height: 40px } .her-screen-line > .contents > * { margin-top: 6px } .her-screen-go { flex: 1 1 100% } .her-screen-act > :not(.her-screen-go) { flex: 1 1 0 } }
+/* The menu button takes room on a phone: the glass alone says what it does. */
+@media (max-width: 767px) { .her-screen-zoom .her-screen-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
 /* A phone on its side: the picture needs the height, so everything else stands beside it. */
 @media (max-height: 480px) {
   .her-screen { display: grid; grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) 168px; column-gap: var(--sp-3); row-gap: var(--sp-2); padding-block: var(--sp-2) }
   .her-screen-room { grid-area: 1 / 1 / -1 / 2; height: 100%; aspect-ratio: auto }
-  .her-screen-head { flex-direction: column; align-items: stretch; gap: var(--sp-2); grid-area: 1 / 2 }
+  .her-screen-head { flex-wrap: wrap; gap: var(--sp-2); grid-area: 1 / 2 }
+  .her-screen-head > .min-w-0 { display: contents }
+  .her-screen-line { flex: 1 1 100%; order: 1 }
   .her-screen-act { grid-area: 2 / 2; align-content: start }
   .her-screen-note { grid-area: 3 / 2; min-height: 0; overflow-y: auto }
   .her-screen-line { min-height: 0 }
   .her-screen-go { flex: 1 1 100%; min-width: 0; white-space: normal }
   .her-screen-act > :not(.her-screen-go) { flex: 1 1 0 }
-  .her-screen-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .her-screen-word, .her-screen-head h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
 }
 @media (prefers-reduced-motion: reduce) { .her-screen-frame, .her-screen-picture, .her-screen-tip { transition: none } }
