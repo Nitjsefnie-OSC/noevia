@@ -45,6 +45,7 @@ async function signIn(p) {
 async function run(browser, [width, height, touch], colorScheme, offered) {
   const tag = `${width} ${colorScheme}${offered ? '' : ' without'}`;
   const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, ...(touch ? { isMobile: true, hasTouch: true } : {}) });
+  await ctx.addInitScript((s) => localStorage.setItem('noevia.v2.theme', JSON.stringify(s)), colorScheme);
   const p = await ctx.newPage();
   const asked = [], errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
@@ -95,7 +96,7 @@ async function run(browser, [width, height, touch], colorScheme, offered) {
     await shot('b-opened');
     await p.locator('[role="dialog"]').getByRole('button', { name: 'Close', exact: true }).click();
     await p.waitForFunction(() => location.hash === '#/projects/qa-garden', null, { timeout: 3000 });
-    check(await p.getByRole('heading', { name: 'Garden' }).first().isVisible(), `${tag}: closing it leaves the project`);
+    check(await p.getByRole('heading', { name: 'Garden' }).first().waitFor({ timeout: 3000 }).then(() => true, () => false) && await p.locator('[data-preview-text]').count() === 0, `${tag}: closing it leaves the project`);
     check(errors.length === 0, `${tag}: no page errors (${errors.join(' | ')})`);
   } catch (e) { check(false, `${tag}: ${e.message.split('\n')[0]}`); await shot('z-failed'); } finally { await ctx.close(); }
 }

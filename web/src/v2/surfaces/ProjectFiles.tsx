@@ -17,7 +17,7 @@ import { filesAfterRemoval } from '../../shared/project-files';
 import { dragHasFiles, fromDrop, fromInput } from '../../shared/folder-import';
 import type { Project } from '../../shared/types';
 import '../i18n/common';
-import { goPath, useHashParts } from '../shell/routes';
+import { useHashParts } from '../shell/routes';
 import '../i18n/projects';
 import { useT } from '../i18n';
 

@@ -106,7 +106,7 @@ async function project(d, hash) {
   d.w.location.hash = hash;
   await d.mount(h(TooltipProvider, null, h(WorkspaceProvider, null, h(ProjectsSurface))));
 }
-const texts = (rel) => (rel === '/api/workspace' ? { projects: [{ ...PROJECTS[0], files: [...PROJECTS[0].files, { name: 'scan.png', attachment: { status: 'unsupported', bytes: 9 } }] }], freeChats: [] }
+const texts = (rel) => (rel === '/api/workspace' ? { projects: [{ ...PROJECTS[0], files: [...PROJECTS[0].files, { name: 'scan.pdf', attachment: { state: 'stored', group: 'Documents', bytes: 9 } }] }], freeChats: [] }
   : rel === '/api/projects/p1/sources/text?name=lists%2Fweek%201.txt' ? { content: 'beans and rice' } : undefined);
 
 test('the address of a file opens it in its project; closing it leaves the project', async () => {
@@ -118,7 +118,7 @@ test('the address of a file opens it in its project; closing it leaves the proje
     await d.waitFor(() => !d.q('[data-preview-text]'), { what: 'the file to close' });
     assert.equal(d.w.location.hash, '#/projects/p1');
   });
-  for (const gone of ['gone.md', 'scan.png']) {
+  for (const gone of ['gone.md', 'scan.pdf']) {
     await withDom(server, { handler: texts }, async (d) => {
       await project(d, `#/projects/p1/file/${gone}`);
       await d.waitFor(() => d.w.location.hash === '#/projects/p1', { what: `${gone}: the plain project page` });
