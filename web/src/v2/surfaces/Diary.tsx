@@ -188,7 +188,7 @@ export function DiarySurface() {
         <StorageBanner storage={storage} />
         {tab !== 'storage' && <ImportOfferNote storage={storage} onOpen={() => setTab('storage')} />}
 
-        <Tabs value={tab} onValueChange={setTab} className="narrow:gap-6">
+        <Tabs value={tab} onValueChange={setTab}>
           <TabsList className="max-w-full overflow-x-auto">
             <TabsTrigger value="journal">{t('diary.tab.journal')}</TabsTrigger>
             <TabsTrigger value="files">{t('diary.tab.files')}</TabsTrigger>

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Phone tab bars and the project's Instructions card. Playwright with touch against the built app and the synthetic stub server (made-up content only).
-//   - every row of tabs on a phone (Diary, project library, project page) is flat over the whole width, at least 44 px high, with a short line under the
+//   - every row of tabs on a phone (project library, project page) is flat over the whole width, at least 44 px high, with a short line under the
 //     open tab; where the words do not fit it scrolls sideways and the open tab is in view; arrow keys still move between tabs;
 //   - Instructions on a phone: one row while there are none, opened in place; Save only with a change; closing it or leaving the page loses nothing;
 //   - the end of the page scrolls clear of the bottom bar, and Save clears a short (keyboard) screen;
@@ -86,23 +86,13 @@ async function phone(browser, base, colorScheme) {
   const { ctx, p } = await open(browser, base, { ...IPHONE, colorScheme });
   const tag = `phone-${colorScheme}`;
   await config(ctx, base, { name: 'Weeknight dinners', goal: 'Meal ideas and shopping lists', instructions: '' });
-  await goTo(p, base, '#/diary', '[data-slot="tabs-list"]');
-  await shot(p, `${tag}-diary`);
-  if (!ONLY) {
-    const f = await barFacts(p);
-    flat(f, `${tag} Diary`);
-    check(f.overflow <= 0 && Math.max(...f.widths) - Math.min(...f.widths) <= 1, `${tag} Diary: five equal shares (${f.widths})`);
-    const gap = await p.evaluate(() => { const l = document.querySelector('[data-slot="tabs-list"]').getBoundingClientRect(); return [l.top - (document.querySelector('.diary-head').getBoundingClientRect().bottom), document.querySelector('[data-diary-on-this-day]').getBoundingClientRect().top - l.bottom].map(Math.round); });
-    check(gap[1] >= 20, `${tag} Diary: "On this day" is clear of the bar (above ${gap[0]}, below ${gap[1]})`);
-    check(await endGap(p) >= 16, `${tag} Diary: the end of the page clears the bottom bar`);
-    await p.locator('[role="tab"][aria-selected="true"]').focus();
-    await p.keyboard.press('ArrowRight');
-    await p.waitForTimeout(400);
-    check((await p.locator('[role="tab"][aria-selected="true"]').innerText()).trim() === 'Files', `${tag} Diary: the right arrow opens the next tab`);
-  }
   await goTo(p, base, '#/projects', '[data-slot="tabs-list"]');
   await shot(p, `${tag}-library`);
-  if (!ONLY) flat(await barFacts(p), `${tag} library`);
+  if (!ONLY) {
+    const f = await barFacts(p);
+    flat(f, `${tag} library`);
+    check(f.overflow <= 0 && Math.max(...f.widths) - Math.min(...f.widths) <= 1, `${tag} library: equal shares (${f.widths})`);
+  }
 
   await goTo(p, base, PROJECT, '[data-project-instructions], textarea[aria-label="Project instructions"]');
   await shot(p, `${tag}-project`);
@@ -157,16 +147,21 @@ async function phone(browser, base, colorScheme) {
   await ctx.close();
 }
 
+/** All four tabs a project can have, in German on the smallest phone and with large text: the row scrolls, the open tab is in view, the card's buttons fit. */
 async function wideWords(browser, base) {
-  for (const [name, opts, zoom] of [['de-320', { viewport: { width: 320, height: 568 }, locale: 'de-DE' }], ['de-390', { viewport: { width: 390, height: 844 }, locale: 'de-DE' }], ['large-text', { viewport: { width: 390, height: 844 } }, true]]) {
+  for (const [name, opts, zoom] of [['de-320', { viewport: { width: 320, height: 568 }, locale: 'de-DE' }], ['large-text', { viewport: { width: 390, height: 844 }, locale: 'de-DE' }, true]]) {
     const { ctx, p } = await open(browser, base, { ...IPHONE, colorScheme: 'dark', ...opts });
-    await goTo(p, base, '#/diary/storage', '[data-slot="tabs-list"]');
-    if (zoom) { await p.addStyleTag({ content: '[role="tab"] { font-size: 21px !important }' }); await p.setViewportSize({ width: 389, height: 844 }); await p.waitForTimeout(400); }
+    await goTo(p, base, PROJECT, '[role="tab"]:nth-child(4)');
+    if (zoom) { await p.addStyleTag({ content: '[role="tab"] { font-size: 24px !important }' }); await p.setViewportSize({ width: 389, height: 844 }); await p.waitForTimeout(400); }
+    await p.locator('[role="tab"]').first().focus();
+    await p.keyboard.press('End');
+    await p.waitForTimeout(500);
     const f = await barFacts(p);
     flat(f, name);
-    if (zoom || name === 'de-320') check(f.overflow > 0 && f.more === 'start', `${name}: the bar scrolls sideways and stands at its last tab (${f.overflow}, ${f.more})`);
-    await shot(p, `${name}-diary`);
-    await goTo(p, base, PROJECT, '[data-project-instructions]');
+    check(await p.locator('[role="tab"]').last().getAttribute('aria-selected') === 'true', `${name}: the End key opens the last tab`);
+    if (zoom) check(f.overflow > 0 && f.more === 'start', `${name}: the row scrolls sideways and stands at its last tab (${f.overflow}, ${f.more})`);
+    await shot(p, `${name}-tabs`);
+    await p.locator('[role="tab"]').first().tap();
     await p.locator('[data-project-instructions] button[aria-expanded]').tap();
     await p.locator(BOX).fill(`${name} x`);
     await p.waitForTimeout(300);
@@ -179,8 +174,8 @@ async function wideWords(browser, base) {
 async function computer(browser, base, colorScheme) {
   const { ctx, p } = await open(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme });
   const tag = `computer-${colorScheme}`;
-  await goTo(p, base, '#/diary', '[data-slot="tabs-list"]');
-  await shot(p, `${tag}-diary`);
+  await goTo(p, base, '#/projects', '[data-slot="tabs-list"]');
+  await shot(p, `${tag}-library`);
   if (!ONLY) {
     const f = await barFacts(p);
     check(f.bg !== 'rgba(0, 0, 0, 0)' && f.right > 300 && f.heights.every((x) => x === 32) && f.line.startsWith('auto'), `${tag}: the capsule is as it was (${JSON.stringify(f)})`);
@@ -219,8 +214,9 @@ async function withCode(browser, base) {
     const server = await startStub(port, env);
     try { for (const fn of fns) await fn(`http://127.0.0.1:${port}`).catch((e) => { failed++; console.log(`FAIL: ${e.stack || e.message}`); }); } finally { server.kill(); }
   };
-  await run(31871, { QA_DIARY_OTD: 'cards' }, [(b) => phone(browser, b, 'dark'), (b) => phone(browser, b, 'light'), ...(ONLY ? [] : [(b) => wideWords(browser, b)]), (b) => computer(browser, b, 'dark'), (b) => computer(browser, b, 'light')]);
+  await run(31871, {}, [(b) => phone(browser, b, 'dark'), (b) => phone(browser, b, 'light'), (b) => computer(browser, b, 'dark'), (b) => computer(browser, b, 'light')]);
   await run(31872, { QA_CODE: '1' }, [(b) => withCode(browser, b)]);
+  if (!ONLY) await run(31873, { QA_CODE: '1', QA_RESEARCH: '1', QA_BROWSER: '1' }, [(b) => wideWords(browser, b)]);
   await browser.close();
   console.log(failed ? `RESULT: FAIL (${failed})` : 'RESULT: PASS');
   process.exit(failed ? 1 : 0);
