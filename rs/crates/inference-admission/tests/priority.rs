@@ -68,6 +68,7 @@ fn meta(class: Priority, ticket: &str) -> ArrivalMeta {
     ArrivalMeta {
         class,
         ticket: (!ticket.is_empty()).then(|| ticket.to_owned()),
+        ..Default::default()
     }
 }
 

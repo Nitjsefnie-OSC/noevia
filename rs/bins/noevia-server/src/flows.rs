@@ -36,6 +36,8 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 pub const LOCK_FILE: &str = "workflows.lock";
 /// Runs that execute at once; the rest wait as `queued`.
 const RUN_SLOTS: usize = 2;
+/// The trigger of a run that a webhook call started.
+pub(crate) const BY_WEBHOOK: &str = "webhook";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_CAP: usize = 2 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(20);
@@ -317,7 +319,8 @@ impl Service {
         self.cancels.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records a run and starts it in the background. Call from inside the runtime.
+    /// Records a run and starts it in the background. Call from inside the runtime. `trigger`: who started
+    /// it (`manual`, `schedule`, [`BY_WEBHOOK`]).
     pub fn start(
         self: &Arc<Self>,
         user: &str,
@@ -345,14 +348,17 @@ impl Service {
         self.cancels().insert(run_id.clone(), stop);
         let today = today(now_ms(), timezone);
         let svc = Arc::clone(self);
-        let owner_for_ctx = user.to_owned();
+        // For the Diary lock a webhook's run belongs to nobody. Its text comes from a caller nobody signed in,
+        // who may hold another account's locked key, so a lock on any account stops its outside calls. Every
+        // other run is its owner's, and only that account's lock counts.
+        let owner_for_ctx = (trigger != BY_WEBHOOK).then(|| user.to_owned());
         let (user, id, trigger) = (user.to_owned(), run_id.clone(), trigger.to_owned());
         let fut = async move {
             svc.run(user, id, trigger, workflow, inputs, today, cancel)
                 .await;
         };
         if let Some(src) = self.egress_source.get().cloned() {
-            crate::egress::spawn_for_source(src, Some(owner_for_ctx), fut);
+            crate::egress::spawn_for_source(src, owner_for_ctx, fut);
         } else {
             crate::egress::spawn_in_context(fut);
         }

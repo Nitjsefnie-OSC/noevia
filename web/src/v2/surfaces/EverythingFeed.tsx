@@ -10,7 +10,6 @@ import {
   Hash,
   History,
   ListChecks,
-  MicOff,
   Paperclip,
   Pause,
   Pencil,
@@ -1304,17 +1303,6 @@ export function EverythingFeed({
               placeholder={activeChannel ? t('agents.channel.composerPlaceholder', { name: activeChannel.name }) : t('agents.feed.composerPlaceholder')}
               className="max-h-32 min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-sm text-fg outline-none placeholder:text-fg-subtle"
             />
-
-            <button
-              type="button"
-              disabled
-              data-bare-mic=""
-              title={t('agents.feed.micUnavailable')}
-              aria-label={t('agents.feed.micUnavailable')}
-              className="inline-flex size-8 phone:min-h-touch phone:min-w-touch shrink-0 items-center justify-center rounded-full text-fg-subtle opacity-50"
-            >
-              <MicOff className="size-4" aria-hidden />
-            </button>
 
             <button
               type="submit"

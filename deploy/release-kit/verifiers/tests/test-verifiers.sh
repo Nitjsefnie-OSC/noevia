@@ -107,6 +107,12 @@ assert.strictEqual(lm.parseArgs(["--shots-dir", "/tmp/s", "--base-url", "https:/
 const cm = require(path.join(dir, "verify-code-mode-e2e.cjs"));
 assert.strictEqual(cm.parseArgs(["--base-url", "https://example.invalid", "--accounts-env", "/tmp/a.env", "--project-id", "p1"]).projectId, "p1");
 const npu = require(path.join(dir, "verify-npu-tool-gate.cjs"));
+const eq = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) { console.error("FAIL: npu newest " + what + " got " + JSON.stringify(got)); process.exit(1); } };
+const full = Array.from({ length: 200 }, (_, i) => i);
+eq(npu.newest(full, { classify_ok: 500 }, { classify_ok: 503 }), [197, 198, 199], "full list");
+eq(npu.newest([1, 2, 3], { classify_ok: 1 }, { classify_ok: 3 }), [2, 3], "growing list");
+eq(npu.newest(full, { classify_ok: 5 }, { classify_ok: 5 }), [], "nothing new");
+eq(npu.newest(undefined, {}, { classify_ok: 2 }), [], "no list");
 assert.strictEqual(npu.percentile([10, 2, 30, 4], 50), 7);
 const app = require(path.join(dir, "app-canary.cjs"));
 assert.strictEqual(app.norm("  *Red.* "), "red");

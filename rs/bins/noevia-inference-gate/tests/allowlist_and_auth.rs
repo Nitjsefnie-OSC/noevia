@@ -44,7 +44,7 @@ async fn non_allowlisted_paths_return_403_and_never_reach_router() {
         "/slots/0",
         "/props?model=route-code",
         "/props?model=route-smart&autoload=true",
-        "/props?model=route-smart&autoload=1&autoload=false",
+        "/props?model=route-smart&autoload=",
         "/metrics?model=route-code",
         "/metrics?model=route-smart&autoload=1",
         "/lora-adapters?model=route-code&autoload=false",

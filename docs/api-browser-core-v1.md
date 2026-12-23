@@ -75,7 +75,7 @@ allowed one. When the public origin is https, the session cookies are `Secure`, 
 client on a LAN `http://` address cannot keep this session.
 
 **Device sign-in (preferred).** This is available while the `nativeClientAuth` feature is
-on (`NOEVIA_FEATURE_NATIVE_CLIENT_AUTH`, or Settings → Features). It is **off by default**,
+on (`NOEVIA_FEATURE_NATIVE_CLIENT_AUTH`, or Settings → Devices). It is **off by default**,
 and it **can only be switched on while `TRUST_PROXY=true`**. Otherwise it is reported as
 unavailable ("Needs TRUST_PROXY on so sign-in limits can tell clients apart"), and even the
 environment variable cannot enable it. Behind a reverse proxy such as the Cloudflare tunnel

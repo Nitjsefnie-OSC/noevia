@@ -483,7 +483,8 @@ const state = {
     { id: 'u-qa-sam', username: 'qa-sam', displayName: 'QA Sam', role: 'member', disabled: false },
     { id: 'u-qa-off', username: 'qa-off', displayName: 'QA Switched Off', role: 'member', disabled: true },
   ],
-  features: [
+  // QA_ALL_FEATURES=on|off: the server's whole catalogue, every switch on or off, instead of the four below.
+  features: process.env.QA_ALL_FEATURES ? require('../../rs/contracts/features/catalog.json').features.map((f) => ({ id: f.id, name: f.id, label: f.label, description: f.description, enabled: process.env.QA_ALL_FEATURES === 'on', source: 'default', locked: false, env: f.env, experimental: f.experimental })) : [
     { id: 'previews', name: 'previews', label: 'Previews', description: 'Show previews of files in chat.', enabled: true, source: 'admin', locked: false, env: 'QA_PREVIEWS' },
     { id: 'deepResearch', name: 'deepResearch', label: 'Deep research', description: 'Let the assistant research a question for a long time.', enabled: false, source: 'default', locked: false, env: 'QA_DEEP_RESEARCH', pendingRestart: false },
     { id: 'kiwix', name: 'kiwix', label: 'Offline encyclopedia', description: 'Search an offline encyclopedia.', enabled: false, source: 'env', locked: true, env: 'QA_KIWIX' },
@@ -2433,7 +2434,16 @@ http.createServer(async (req, res) => {
   if (p === '/api/connectors/gdrive/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.drive.tools = state.drive.tools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json(state.drive); }
   if (p === '/api/connectors/gdrive/backup-copy' && req.method === 'PUT') { if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403); state.drive.backup = { ...state.drive.backup, copyEnabled: !!b.enabled }; return json(state.drive); }
   if (p === '/api/connectors/nextcloud/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.ncTools = state.ncTools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json({ id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [], tools: state.ncTools }); }
-  if (p === '/api/integrations/storage' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.storage = { kind: b.kind || 'local', baseUrl: b.baseUrl || '', username: b.username || '', corpusRoot: b.corpusRoot || '', secretConfigured: !!b.secret || state.storage.secretConfigured }; return json(state.storage); }
+  if (p === '/api/integrations/storage' && req.method === 'PUT') {
+    if (failWrite) return json({ error: 'boom' }, 500);
+    // The server's rule: without a password the saved one is kept only for the same kind, address and username (S3: bucket and region too).
+    const same = (k) => String(b[k] || '').replace(/\/+$/, '') === String(state.storage[k] || '').replace(/\/+$/, '');
+    if (b.kind !== 'local' && !b.secret) {
+      if (!b.baseUrl || !b.username || !state.storage.secretConfigured) return json({ error: 'server URL, username, and app password are required' }, 400);
+      if (!['kind', 'baseUrl', 'username', ...(b.kind === 's3' ? ['bucket', 'region'] : [])].every(same)) return json({ error: 'Enter the password again.', code: 'storageSecretRequired' }, 400);
+    }
+    state.storage = { kind: b.kind || 'local', baseUrl: b.baseUrl || '', username: b.username || '', corpusRoot: b.corpusRoot || '', bucket: b.bucket || '', region: b.region || '', secretConfigured: b.kind !== 'local' }; return json(state.storage);
+  }
   if (p === '/api/integrations/storage/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 500) : json({ ok: true });
   if (p === '/api/integrations/storage/nextcloud/start' && req.method === 'POST') { if (failWrite) return json({ error: 'boom', code: 'nextcloudUnreachable', reason: 'timeout' }, 400); state.ncPolls = 0; return json({ flowId: 'qa-flow-1', loginUrl: 'https://cloud.qa.invalid/index.php/login/v2/flow/qa', expiresAt: Date.now() + 600000 }); }
   if (p === '/api/integrations/storage/nextcloud/poll' && req.method === 'POST') {
@@ -2446,8 +2456,9 @@ http.createServer(async (req, res) => {
     if (failWrite) return json({ error: 'Storage is not connected.' }, 503);
     const sub = m[1] ? decodeURIComponent(m[1]).replace(/^\/+|\/+$/g, '') : '';
     const tree = {
-      '': [{ name: 'QA', path: 'QA', isDir: true, size: null, ext: '' }, { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' }, { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' }],
+      '': [{ name: 'QA', path: 'QA', isDir: true, size: null, ext: '' }, { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' }, { name: 'Noevia', path: 'Noevia', isDir: true, size: null, ext: '' }, { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' }],
       'QA': [{ name: 'Docs', path: 'QA/Docs', isDir: true, size: null, ext: '' }],
+      'Noevia': [{ name: 'Diary', path: 'Noevia/Diary', isDir: true, size: null, ext: '' }, { name: 'Journal 2027', path: 'Noevia/Journal 2027', isDir: true, size: null, ext: '' }, { name: 'list.txt', path: 'Noevia/list.txt', isDir: false, size: 40, ext: '.txt' }],
       'Notes': [{ name: 'Work', path: 'Notes/Work', isDir: true, size: null, ext: '' }],
     };
     return json({ entries: tree[sub] || [] });
