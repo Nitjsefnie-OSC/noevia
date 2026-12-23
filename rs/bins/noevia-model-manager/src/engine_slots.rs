@@ -211,9 +211,8 @@ fn fingerprint(line: &str) -> u64 {
 /// What one container's log has said so far.
 #[derive(Default)]
 struct Follower {
-    id: String,
     /// The last line read (its fingerprint: the text itself is not kept). Docker's time is part of
-    /// it, so no two lines are the same.
+    /// it, so no two lines are the same, and the log of a new container never has it.
     last: Option<u64>,
     reading: Reading,
 }
@@ -232,11 +231,8 @@ impl Follower {
         true
     }
 
-    fn restart(&mut self, id: String, text: &str) {
-        *self = Follower {
-            id,
-            ..Follower::default()
-        };
+    fn restart(&mut self, text: &str) {
+        *self = Follower::default();
         self.take(&text.lines().collect::<Vec<_>>());
     }
 
@@ -326,16 +322,14 @@ impl EngineSlots {
     async fn follow(&self, name: &str, follower: &mut Follower) -> bool {
         if follower.last.is_some() {
             match self.stats.log_tail(name, SHORT_LINES).await {
-                Some((id, Logs::Text(text))) if id == follower.id && follower.advance(&text) => {
-                    return true
-                }
-                Some((_, Logs::Text(_))) => {}
+                Logs::Text(text) if follower.advance(&text) => return true,
+                Logs::Text(_) => {}
                 _ => return false,
             }
         }
         match self.stats.log_tail(name, 20_000).await {
-            Some((id, Logs::Text(text))) => {
-                follower.restart(id, &text);
+            Logs::Text(text) => {
+                follower.restart(&text);
                 true
             }
             _ => false,

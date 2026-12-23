@@ -281,12 +281,12 @@ async fn the_log_is_read_whole_once_and_then_only_its_end() {
     assert_eq!(slots.get().await.unwrap(), first);
     assert_eq!(docker.tails(), ["20000"]);
     // One reply is counted once, however often the same lines come back.
+    docker.write(&says(2, 0, "stop processing: n_tokens = 77, truncated = 0"));
     docker.write(&says(
         1,
         0,
         "draft acceptance = 0.50000 (    5 accepted /    10 generated), mean len =  1.00",
     ));
-    docker.write(&says(2, 0, "stop processing: n_tokens = 77, truncated = 0"));
     for _ in 0..3 {
         let slot = again(&slots).await.unwrap()["engines"][0]["slots"][0].clone();
         assert_eq!(
