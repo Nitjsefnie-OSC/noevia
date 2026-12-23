@@ -46,6 +46,14 @@ fn main() {
         eprintln!("cli-runner: no_new_privs failed: {e}");
         std::process::exit(2);
     }
+    // Before any other thread starts, so that none has it: the runner does its work on an account's files with that
+    // account's own rights (home.rs) and needs none over everybody's.
+    if cfg.privileged {
+        if let Err(e) = cli_runner::home::give_up_file_override() {
+            eprintln!("cli-runner: could not give up CAP_DAC_OVERRIDE: {e}");
+            std::process::exit(2);
+        }
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

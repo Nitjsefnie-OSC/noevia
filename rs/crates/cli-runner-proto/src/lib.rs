@@ -2,9 +2,11 @@
 //! subscription sign-in slice 1 (plan 2026-12-04 §D; contract `2026-12-04-cli-runner-contract.md`).
 //!
 //! - [`Cli`]: the official programs the runner may start (`claude`, `agy`, `freebuff`, `codex`).
-//! - [`Capability`]: what web signs for every request, `{userId, op, cli, exp}` under an HMAC-SHA256
-//!   key the runner makes at each start ([`sign`], [`verify`]). The runner takes the account only from
-//!   a capability that verifies, never from anything else in a request.
+//! - [`Capability`]: what web signs for every request, `{userId, op, cli, req, nonce, exp}` under an
+//!   HMAC-SHA256 key the runner makes at each start ([`sign`], [`verify`]). The runner takes the account
+//!   only from a capability that verifies, never from anything else in a request. `req` is the digest of
+//!   the request it was signed for ([`Request::digest`]: the login, the input, the turn), and the runner
+//!   takes each `nonce` once.
 //! - [`Request`] / [`Answer`] / [`Event`]: one JSON line each over the runner's Unix socket.
 //! - [`sign_in_url`]: the `https` sign-in URL allowlist (contract §6).
 //!
@@ -15,12 +17,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 /// The capability key's length in bytes (a fresh random key each time the runner starts).
 pub const KEY_LEN: usize = 32;
 /// The longest a capability may live (web signs 30 s; the runner refuses anything longer).
-pub const MAX_CAP_MS: i64 = 5 * 60 * 1000;
+pub const MAX_CAP_MS: i64 = 60 * 1000;
 /// The largest request line the runner reads: a `turn` whose prompt is [`MAX_TURN_PROMPT`] bytes still fits when every
 /// byte is JSON-escaped (`\u00XX`, 6 bytes), so the prompt cap is measured on the prompt itself, never on its encoding.
 pub const MAX_REQUEST_LINE: usize = 6 * MAX_TURN_PROMPT + 16 * 1024;
@@ -101,8 +103,40 @@ pub struct Capability {
     pub user_id: String,
     pub op: Op,
     pub cli: Option<Cli>,
+    /// The request this was signed for ([`Request::digest`]).
+    pub req: String,
+    /// 32 lower-case hex characters, new for every request: the runner takes each once.
+    pub nonce: String,
     /// Expiry, epoch milliseconds.
     pub exp: i64,
+}
+
+impl Capability {
+    /// The capability for exactly `req`, asked by `user_id`. `None`: `req` names no operation.
+    pub fn for_request(
+        user_id: &str,
+        req: &Request,
+        nonce: [u8; 16],
+        exp: i64,
+    ) -> Option<Capability> {
+        Some(Capability {
+            user_id: user_id.to_owned(),
+            op: req.op?,
+            cli: req.cli,
+            req: req.digest(),
+            nonce: hex(&nonce),
+            exp,
+        })
+    }
+
+    /// Whether this was signed for `req`.
+    pub fn covers(&self, req: &Request) -> bool {
+        Some(self.op) == req.op && self.cli == req.cli && self.req == req.digest()
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +180,8 @@ pub fn verify(key: &[u8], token: &str, now_ms: i64) -> Result<Capability, CapErr
     let mac = mac_of(key, &payload).ok_or(CapError::Malformed)?;
     mac.verify_slice(&tag).map_err(|_| CapError::BadMac)?;
     let cap: Capability = serde_json::from_slice(&payload).map_err(|_| CapError::Malformed)?;
-    if cap.user_id.is_empty() {
+    let nonce_ok = cap.nonce.len() == 32 && cap.nonce.bytes().all(|b| b.is_ascii_hexdigit());
+    if cap.user_id.is_empty() || !nonce_ok {
         return Err(CapError::Malformed);
     }
     if cap.exp < now_ms {
@@ -158,7 +193,7 @@ pub fn verify(key: &[u8], token: &str, now_ms: i64) -> Result<Capability, CapErr
     Ok(cap)
 }
 
-/// One request line. Only `cap` says who is asking; `op` and `cli` must equal the capability's.
+/// One request line. Only `cap` says who is asking; everything else must be what the capability was signed for.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -185,6 +220,61 @@ pub struct Request {
     /// does nothing, so it can never stop the next one. Without it, whatever turn the account runs now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<u64>,
+}
+
+impl Request {
+    /// The SHA-256 (hex) of everything the request says but `cap`: each field that is there, by name, with the lengths
+    /// of its name and value in front, so no two requests read the same.
+    pub fn digest(&self) -> String {
+        // Named one by one: a field added to the request does not compile until it is part of the digest.
+        let Request {
+            cap: _,
+            op,
+            cli,
+            login_id,
+            after,
+            d,
+            cols,
+            rows,
+            turn,
+            turn_id,
+        } = self;
+        let mut sha = Sha256::new();
+        let mut field = |name: &str, value: Option<&[u8]>| {
+            if let Some(value) = value {
+                for part in [name.as_bytes(), value] {
+                    sha.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
+                    sha.update(part);
+                }
+            }
+        };
+        let op = op.and_then(|op| serde_json::to_vec(&op).ok());
+        field("op", op.as_deref());
+        field("cli", cli.map(|c| c.as_str().as_bytes()));
+        field("loginId", login_id.as_deref().map(str::as_bytes));
+        field(
+            "after",
+            after.map(u64::to_be_bytes).as_ref().map(|b| &b[..]),
+        );
+        field("d", d.as_deref().map(str::as_bytes));
+        field("cols", cols.map(u16::to_be_bytes).as_ref().map(|b| &b[..]));
+        field("rows", rows.map(u16::to_be_bytes).as_ref().map(|b| &b[..]));
+        if let Some(TurnRequest {
+            prompt,
+            model,
+            effort,
+        }) = turn
+        {
+            field("prompt", Some(prompt.as_bytes()));
+            field("model", model.as_deref().map(str::as_bytes));
+            field("effort", effort.as_deref().map(str::as_bytes));
+        }
+        field(
+            "turnId",
+            turn_id.map(u64::to_be_bytes).as_ref().map(|b| &b[..]),
+        );
+        hex(&sha.finalize())
+    }
 }
 
 /// One owner-started turn. `prompt` is what the owner sent (at most [`MAX_TURN_PROMPT`] bytes); `model` and `effort`
@@ -459,7 +549,117 @@ mod tests {
             user_id: "u1".into(),
             op: Op::Login,
             cli: Some(Cli::Claude),
+            req: login_request().digest(),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
             exp,
+        }
+    }
+
+    fn login_request() -> Request {
+        Request {
+            op: Some(Op::Login),
+            cli: Some(Cli::Claude),
+            ..Request::default()
+        }
+    }
+
+    /// Every field of a request is part of what was signed, and none can stand in for another.
+    #[test]
+    fn a_capability_covers_only_the_request_it_was_signed_for() {
+        let turn = |prompt: &str, model: Option<&str>| {
+            Some(TurnRequest {
+                prompt: prompt.into(),
+                model: model.map(str::to_owned),
+                effort: None,
+            })
+        };
+        let base = login_request();
+        let variants = [
+            base.clone(),
+            Request {
+                op: Some(Op::Logout),
+                ..base.clone()
+            },
+            Request {
+                cli: Some(Cli::Codex),
+                ..base.clone()
+            },
+            Request {
+                login_id: Some("lg_a".into()),
+                ..base.clone()
+            },
+            Request {
+                login_id: Some("lg_b".into()),
+                ..base.clone()
+            },
+            Request {
+                after: Some(7),
+                ..base.clone()
+            },
+            Request {
+                d: Some("lg_a".into()),
+                ..base.clone()
+            },
+            Request {
+                d: Some("x".into()),
+                ..base.clone()
+            },
+            Request {
+                cols: Some(80),
+                ..base.clone()
+            },
+            Request {
+                rows: Some(80),
+                ..base.clone()
+            },
+            Request {
+                turn: turn("hi", None),
+                ..base.clone()
+            },
+            Request {
+                turn: turn("ho", None),
+                ..base.clone()
+            },
+            Request {
+                turn: turn("hi", Some("m")),
+                ..base.clone()
+            },
+            Request {
+                turn_id: Some(7),
+                ..base.clone()
+            },
+        ];
+        for (i, signed) in variants.iter().enumerate() {
+            let cap = Capability::for_request("u1", signed, [3; 16], 10_000).unwrap();
+            for (j, sent) in variants.iter().enumerate() {
+                assert_eq!(cap.covers(sent), i == j, "{signed:?} / {sent:?}");
+            }
+            // What travels is what was signed, whatever its text holds.
+            let line = serde_json::to_string(&Request {
+                cap: "c".into(),
+                ..signed.clone()
+            })
+            .unwrap();
+            assert!(cap.covers(&serde_json::from_str(&line).unwrap()), "{line}");
+        }
+        assert!(Capability::for_request("u1", &Request::default(), [3; 16], 1).is_none());
+    }
+
+    #[test]
+    fn a_capability_lives_a_minute_at_most_and_needs_its_one_time_value() {
+        let key = [7u8; KEY_LEN];
+        let at = |exp, nonce: &str| {
+            let cap = Capability {
+                nonce: nonce.into(),
+                ..cap(exp)
+            };
+            verify(&key, &sign(&key, &cap).unwrap(), 10_000).map(|_| ())
+        };
+        let nonce = cap(0).nonce;
+        assert_eq!(at(70_000, &nonce), Ok(()));
+        assert_eq!(at(70_001, &nonce), Err(CapError::TooLong));
+        for bad in ["", "short", "zz23456789abcdef0123456789abcdef"] {
+            assert_eq!(at(70_000, bad), Err(CapError::Malformed), "{bad}");
         }
     }
 

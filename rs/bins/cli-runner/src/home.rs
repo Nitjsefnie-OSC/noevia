@@ -7,10 +7,14 @@
 //! reads, copies or lists a file's contents. Whole homes are removed with `remove_dir_all`, which
 //! does not follow symbolic links (a link an account's CLI planted is removed, never its target).
 //!
-//! The runner is root, and an account's uid owns everything below `<homes>/<uid>`: it can rename a
-//! directory there and put a link in its place at any moment. So nothing below the account's home
-//! is reached by walking a path. Each step opens a directory without following a link and works
-//! relative to that handle (T2 #4063 M2).
+//! An account's uid owns everything below `<homes>/<uid>`: it can rename a directory there and put a
+//! link in its place at any moment. So nothing below the account's home is reached by walking a
+//! path. Each step opens a directory without following a link and works relative to that handle
+//! (T2 #4063 M2).
+//!
+//! The runner itself only makes, gives away and removes `<homes>/<uid>`. Everything below it is done
+//! with that account's own file rights ([`as_account`]), so the runner needs no right over other
+//! users' files (CAP_DAC_OVERRIDE), and a step that goes wrong can reach nothing the account could not.
 
 use std::ffi::CStr;
 use std::io;
@@ -18,7 +22,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, Gid, Mode, OFlags, Uid, CWD};
+use rustix::fs::{AtFlags, FileType, Gid, Mode, OFlags, Uid, CWD};
 use rustix::io::Errno;
 
 /// `<homes>/<uid>`.
@@ -42,41 +46,116 @@ fn open_dir(parent: BorrowedFd<'_>, name: impl rustix::path::Arg) -> io::Result<
     Ok(rustix::fs::openat(parent, name, DIRECTORY_ONLY, Mode::empty())?) // guard:directory-only
 }
 
-/// Make `name` under `parent` a real directory (never a link) with `mode`, owned by `owner` when
-/// given, and return a handle on it.
+/// Gives up the right to pass over file permissions (CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH) for this thread and every
+/// thread it starts from now on.
+pub fn give_up_file_override() -> io::Result<()> {
+    use rustix::thread::{capabilities, set_capabilities, CapabilitySet};
+    let gone = CapabilitySet::DAC_OVERRIDE | CapabilitySet::DAC_READ_SEARCH;
+    let mut sets = capabilities(None)?;
+    for set in [
+        &mut sets.effective,
+        &mut sets.permitted,
+        &mut sets.inheritable,
+    ] {
+        set.remove(gone);
+    }
+    Ok(set_capabilities(None, sets)?)
+}
+
+/// Runs `work` with the file rights of the account `owner` and nothing more (`None`, the unprivileged test mode: as
+/// this process). It runs on a thread of its own, which ends with it: only that thread's effective ids change, so no
+/// other work ever runs with them, and nothing has to be changed back. The thread's real and saved ids stay the
+/// runner's, so the account's processes cannot signal it.
+pub fn as_account<T: Send>(
+    owner: Option<u32>,
+    work: impl FnOnce() -> io::Result<T> + Send,
+) -> io::Result<T> {
+    let Some(uid) = owner else {
+        return work();
+    };
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("account-files".to_owned())
+            .spawn_scoped(scope, move || {
+                rustix::thread::set_thread_groups(&[])?;
+                rustix::thread::set_thread_res_gid(None::<Gid>, Gid::from_raw(uid), None::<Gid>)?;
+                rustix::thread::set_thread_res_uid(None::<Uid>, Uid::from_raw(uid), None::<Uid>)?;
+                work()
+            })?
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the work on a home did not finish")))
+    })
+}
+
+/// [`open_dir`] for a directory of the caller's own: one it was left no access to (its owner may take that away from
+/// itself) is opened up first.
+fn open_own_dir(
+    parent: BorrowedFd<'_>,
+    name: impl rustix::path::Arg + Copy,
+) -> io::Result<OwnedFd> {
+    match open_dir(parent, name) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            rustix::fs::chmodat(parent, name, Mode::RWXU, AtFlags::empty())?;
+            open_dir(parent, name)
+        }
+        other => other,
+    }
+}
+
+fn not_a_directory() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "a home path is not a directory",
+    )
+}
+
+/// Make `name` under `parent` a real directory (never a link) of the caller's own with `mode`, and return a handle on
+/// it.
 fn ensure_at(
     parent: BorrowedFd<'_>,
     name: impl rustix::path::Arg + Copy,
     mode: u32,
-    owner: Option<u32>,
 ) -> io::Result<OwnedFd> {
     match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(mode)) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(e) => return Err(e.into()),
     }
-    let dir = open_dir(parent, name).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "a home path is not a directory",
-        )
-    })?;
-    // The mode is set while the runner owns the directory, then it is given to the account: so the
-    // runner needs CAP_CHOWN for this, never CAP_FOWNER (a directory made before is tightened the
-    // same way: back to the runner, chmod, back to the account).
-    let meta = rustix::fs::fstat(&dir)?;
-    let me = rustix::process::geteuid().as_raw();
-    if meta.st_mode & 0o7777 != mode {
-        if meta.st_uid != me {
-            rustix::fs::fchown(&dir, Some(Uid::from_raw(me)), None)?;
-        }
+    let dir = open_own_dir(parent, name).map_err(|_| not_a_directory())?;
+    if rustix::fs::fstat(&dir)?.st_mode & 0o7777 != mode {
         rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
     }
-    if let Some(uid) = owner {
-        if meta.st_uid != uid || meta.st_gid != uid || meta.st_mode & 0o7777 != mode {
-            rustix::fs::fchown(&dir, Some(Uid::from_raw(uid)), Some(Gid::from_raw(uid)))?;
-        }
-    }
     Ok(dir)
+}
+
+/// Make `<homes>/<uid>` a real directory, 0700 and the account's own (`owner`; `None`: the runner's, in the test mode).
+/// `homes` is the runner's, so no account can change what the entry is between these steps. The mode is set while the
+/// runner owns the directory, then it is given to the account: this needs CAP_CHOWN, never CAP_FOWNER.
+fn ensure_account(homes: BorrowedFd<'_>, uid: u32, owner: Option<u32>) -> io::Result<()> {
+    let name = uid.to_string();
+    let name = name.as_str();
+    let Some(owner) = owner else {
+        return ensure_at(homes, name, 0o700).map(drop);
+    };
+    match rustix::fs::mkdirat(homes, name, Mode::RWXU) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let meta = rustix::fs::statat(homes, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(meta.st_mode) != FileType::Directory {
+        return Err(not_a_directory());
+    }
+    if meta.st_uid == owner && meta.st_gid == owner && meta.st_mode & 0o7777 == 0o700 {
+        return Ok(());
+    }
+    let nofollow = AtFlags::SYMLINK_NOFOLLOW;
+    let me = rustix::process::geteuid();
+    if meta.st_uid != me.as_raw() {
+        rustix::fs::chownat(homes, name, Some(me), None, nofollow)?;
+    }
+    rustix::fs::chmodat(homes, name, Mode::RWXU, AtFlags::empty())?;
+    let (uid, gid) = (Uid::from_raw(owner), Gid::from_raw(owner));
+    rustix::fs::chownat(homes, name, Some(uid), Some(gid), nofollow)?;
+    Ok(())
 }
 
 /// The homes root (`0711`: anyone may pass through to their own home, nobody may list it) and the
@@ -87,7 +166,7 @@ pub fn ensure_root(homes: &Path, state: &Path) -> io::Result<()> {
     let (Some(parent), Some(name)) = (state.parent(), state.file_name()) else {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     };
-    ensure_at(open_dir(CWD, parent)?.as_fd(), name, 0o700, None)?;
+    ensure_at(open_dir(CWD, parent)?.as_fd(), name, 0o700)?;
     Ok(())
 }
 
@@ -131,9 +210,31 @@ pub fn ensure_cli_home(
 /// [`ensure_cli_home`], returning a handle on the cli directory's `.tmp`.
 fn open_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> io::Result<OwnedFd> {
     let root = open_dir(CWD, homes)?;
-    let account = ensure_at(root.as_fd(), uid.to_string().as_str(), 0o700, owner)?;
-    let dir = ensure_at(account.as_fd(), cli, 0o700, owner)?;
-    ensure_at(dir.as_fd(), ".tmp", 0o700, owner)
+    ensure_account(root.as_fd(), uid, owner)?;
+    as_account(owner, || {
+        let account = open_dir(root.as_fd(), uid.to_string().as_str())?;
+        let dir = ensure_at(account.as_fd(), cli, 0o700)?;
+        ensure_at(dir.as_fd(), ".tmp", 0o700)
+    })
+}
+
+/// Whether the account has a `cli` home. One that cannot be looked at counts as there, so that a sign-out still tries to
+/// end the sign-in in it.
+pub fn has_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> bool {
+    let dir = cli_dir(homes, uid, cli);
+    as_account(owner, || match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => Ok(meta.is_dir()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    })
+    .unwrap_or(true)
 }
 
 /// What a Codex home keeps between turns: the sign-in and the installation id.
@@ -143,9 +244,11 @@ const CODEX_KEPT: [&str; 2] = ["auth.json", "installation_id"];
 /// its config (MCP servers it would start), `.env` and more from there and has no switch to ignore them, so only the
 /// sign-in carries over into a turn, or out of it. A link is removed, never followed. `dir` is `<homes>/<uid>/codex`:
 /// its parents are the runner's homes root and a name in it, neither of which an account can replace.
-pub fn sweep_codex_home(dir: &Path) -> io::Result<()> {
-    let home = open_dir(CWD, dir)?;
-    empty(home.as_fd(), &CODEX_KEPT, 0)
+pub fn sweep_codex_home(dir: &Path, owner: Option<u32>) -> io::Result<()> {
+    as_account(owner, || {
+        let home = open_own_dir(CWD, dir)?;
+        empty(home.as_fd(), &CODEX_KEPT, MAX_DEPTH)
+    })
 }
 
 /// Where agy keeps its sign-in (`--app-data-dir`), and what of it a turn may find there: the sign-in and the two
@@ -157,22 +260,24 @@ const AGY_CACHE_KEPT: [&str; 2] = ["acp-auth-state.json", "onboarding.json"];
 
 /// Empties an agy home of everything but the sign-in, by name: nothing in it is opened. A link is removed, never
 /// followed; a link where a kept directory belongs fails the sweep. `dir` is `<homes>/<uid>/agy`.
-pub fn sweep_agy_home(dir: &Path) -> io::Result<()> {
-    let home = open_dir(CWD, dir)?;
-    empty(home.as_fd(), &[AGY_STORE], 0)?;
-    let Some(store) = kept_dir(home.as_fd(), AGY_STORE)? else {
-        return Ok(());
-    };
-    empty(store.as_fd(), &AGY_STORE_KEPT, 1)?;
-    if let Some(cache) = kept_dir(store.as_fd(), "cache")? {
-        empty(cache.as_fd(), &AGY_CACHE_KEPT, 2)?;
-    }
-    Ok(())
+pub fn sweep_agy_home(dir: &Path, owner: Option<u32>) -> io::Result<()> {
+    as_account(owner, || {
+        let home = open_own_dir(CWD, dir)?;
+        empty(home.as_fd(), &[AGY_STORE], MAX_DEPTH)?;
+        let Some(store) = kept_dir(home.as_fd(), AGY_STORE)? else {
+            return Ok(());
+        };
+        empty(store.as_fd(), &AGY_STORE_KEPT, MAX_DEPTH)?;
+        if let Some(cache) = kept_dir(store.as_fd(), "cache")? {
+            empty(cache.as_fd(), &AGY_CACHE_KEPT, MAX_DEPTH)?;
+        }
+        Ok(())
+    })
 }
 
 /// A handle on a directory a sweep keeps, if it is there.
 fn kept_dir(parent: BorrowedFd<'_>, name: &str) -> io::Result<Option<OwnedFd>> {
-    match open_dir(parent, name) {
+    match open_own_dir(parent, name) {
         Ok(dir) => Ok(Some(dir)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -181,11 +286,16 @@ fn kept_dir(parent: BorrowedFd<'_>, name: &str) -> io::Result<Option<OwnedFd>> {
 
 /// How deep a home may nest before a sweep gives up (codex's own layout is a few levels).
 const MAX_DEPTH: usize = 64;
+/// The same for a removal, which should not give up where a sweep does: it holds two descriptors per level, and the
+/// runner may have no more than 1024.
+const REMOVE_DEPTH: usize = 400;
 
-/// Removes everything in the open directory `dir` but the names in `keep`.
+/// Removes everything in the caller's own open directory `dir` but the names in `keep`, at most `depth` levels down.
 fn empty(dir: BorrowedFd<'_>, keep: &[&str], depth: usize) -> io::Result<()> {
-    if depth > MAX_DEPTH {
-        return Err(io::Error::other("a home is nested too deeply"));
+    // Its owner may have made it read-only.
+    let mode = Mode::from_raw_mode(rustix::fs::fstat(dir)?.st_mode);
+    if !mode.contains(Mode::RWXU) {
+        rustix::fs::fchmod(dir, Mode::RWXU)?;
     }
     let entries = rustix::fs::Dir::read_from(dir)?; // guard:names-only
     for entry in entries {
@@ -207,8 +317,11 @@ fn remove_at(dir: BorrowedFd<'_>, name: &CStr, depth: usize) -> io::Result<()> {
         Err(Errno::ISDIR | Errno::PERM) => {}
         Err(e) => return Err(e.into()),
     }
-    let sub = open_dir(dir, name)?;
-    empty(sub.as_fd(), &[], depth + 1)?;
+    let depth = depth
+        .checked_sub(1)
+        .ok_or_else(|| io::Error::other("a home is nested too deeply"))?;
+    let sub = open_own_dir(dir, name)?;
+    empty(sub.as_fd(), &[], depth)?;
     rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
     Ok(())
 }
@@ -225,7 +338,7 @@ pub struct TurnDirs {
 /// The account's Codex home, swept, with an empty scratch and working directory.
 pub fn fresh_codex_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
     let home = ensure_cli_home(homes, uid, "codex", owner)?;
-    sweep_codex_home(&home)?;
+    sweep_codex_home(&home, owner)?;
     turn_dirs(homes, uid, "codex", owner, home)
 }
 
@@ -238,7 +351,7 @@ fn turn_dirs(
     home: PathBuf,
 ) -> io::Result<TurnDirs> {
     let tmp = open_cli_home(homes, uid, cli, owner)?;
-    ensure_at(tmp.as_fd(), "work", 0o700, owner)?;
+    as_account(owner, || ensure_at(tmp.as_fd(), "work", 0o700))?;
     let scratch = home.join(".tmp");
     Ok(TurnDirs {
         work: scratch.join("work"),
@@ -250,27 +363,52 @@ fn turn_dirs(
 /// The account's agy home, swept, with an empty scratch and working directory.
 pub fn fresh_agy_home(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<TurnDirs> {
     let home = ensure_cli_home(homes, uid, "agy", owner)?;
-    sweep_agy_home(&home)?;
+    sweep_agy_home(&home, owner)?;
     turn_dirs(homes, uid, "agy", owner, home)
 }
 
 /// Delete one cli's directory of an account, without reading it. Missing is done.
-pub fn remove_cli_home(homes: &Path, uid: u32, cli: &str) -> io::Result<()> {
-    remove(&cli_dir(homes, uid, cli))
+pub fn remove_cli_home(homes: &Path, uid: u32, cli: &str, owner: Option<u32>) -> io::Result<()> {
+    if entry(&account_dir(homes, uid))?.is_none() {
+        return Ok(());
+    }
+    ensure_account(open_dir(CWD, homes)?.as_fd(), uid, owner)?;
+    let dir = cli_dir(homes, uid, cli);
+    as_account(owner, || remove(&dir))
 }
 
 /// Delete an account's whole home (account deletion), without reading it. Missing is done.
-pub fn remove_account(homes: &Path, uid: u32) -> io::Result<()> {
-    remove(&account_dir(homes, uid))
+pub fn remove_account(homes: &Path, uid: u32, owner: Option<u32>) -> io::Result<()> {
+    let dir = account_dir(homes, uid);
+    if entry(&dir)?.is_some_and(|kind| kind.is_dir()) {
+        ensure_account(open_dir(CWD, homes)?.as_fd(), uid, owner)?;
+        // What is in it goes with the account's rights; the empty directory itself is in the runner's own.
+        as_account(owner, || {
+            empty(open_dir(CWD, &dir)?.as_fd(), &[], REMOVE_DEPTH)
+        })?;
+        return std::fs::remove_dir(&dir);
+    }
+    remove(&dir)
+}
+
+/// What is at `path` itself (never what a link there leads to), if anything is.
+fn entry(path: &Path) -> io::Result<Option<std::fs::FileType>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta.file_type())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-        Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(path),
+    match entry(path)? {
+        None => Ok(()),
+        Some(kind) if kind.is_dir() => {
+            empty(open_own_dir(CWD, path)?.as_fd(), &[], REMOVE_DEPTH)?;
+            std::fs::remove_dir(path)
+        }
         // A link or file where a directory should be: remove the entry itself, never its target.
-        Ok(_) => std::fs::remove_file(path),
+        Some(_) => std::fs::remove_file(path),
     }
 }
 
@@ -298,12 +436,12 @@ mod tests {
         let secret = dir.join("unreadable");
         std::fs::write(&secret, b"x").unwrap();
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
-        remove_cli_home(&homes, 20001, "claude").unwrap();
+        remove_cli_home(&homes, 20001, "claude", None).unwrap();
         assert!(!dir.exists());
         assert!(account_dir(&homes, 20001).exists());
-        remove_account(&homes, 20001).unwrap();
+        remove_account(&homes, 20001, None).unwrap();
         assert!(!account_dir(&homes, 20001).exists());
-        remove_account(&homes, 20001).unwrap();
+        remove_account(&homes, 20001, None).unwrap();
     }
 
     #[test]
@@ -367,7 +505,7 @@ mod tests {
             other.join("keep").exists(),
             "the link's target is untouched"
         );
-        sweep_codex_home(&dirs.cli_home).unwrap();
+        sweep_codex_home(&dirs.cli_home, None).unwrap();
         assert!(!dirs.scratch.exists(), "nothing of a turn stays");
     }
 
@@ -409,12 +547,12 @@ mod tests {
         }
         // A home that never signed in sweeps too.
         std::fs::remove_dir_all(&store).unwrap();
-        sweep_agy_home(&dir).unwrap();
+        sweep_agy_home(&dir, None).unwrap();
         // A link where the store belongs is not gone through.
         let other = ensure_cli_home(&homes, 20002, "agy", None).unwrap();
         std::fs::write(other.join("keep"), b"other account").unwrap();
         std::os::unix::fs::symlink(&other, &store).unwrap();
-        assert!(sweep_agy_home(&dir).is_err());
+        assert!(sweep_agy_home(&dir, None).is_err());
         assert!(
             other.join("keep").exists(),
             "the link's target is untouched"
@@ -431,7 +569,7 @@ mod tests {
         std::fs::create_dir_all(account_dir(&homes, 20001)).unwrap();
         std::os::unix::fs::symlink(&other, cli_dir(&homes, 20001, "claude")).unwrap();
         assert!(ensure_cli_home(&homes, 20001, "claude", None).is_err());
-        remove_cli_home(&homes, 20001, "claude").unwrap();
+        remove_cli_home(&homes, 20001, "claude", None).unwrap();
         assert!(
             other.join("keep").exists(),
             "the link's target is untouched"
@@ -466,11 +604,11 @@ mod tests {
         let moved = account_dir(&homes, 20001).join("moved");
         std::fs::rename(&mine, &moved).unwrap();
         std::os::unix::fs::symlink(&other, &mine).unwrap();
-        empty(held.as_fd(), &CODEX_KEPT, 0).unwrap();
+        empty(held.as_fd(), &CODEX_KEPT, MAX_DEPTH).unwrap();
         assert!(untouched(&other));
         assert!(!moved.join("config.toml").exists() && !moved.join("sessions").exists());
         // Found already swapped: refused.
-        assert!(sweep_codex_home(&mine).is_err());
+        assert!(sweep_codex_home(&mine, None).is_err());
         assert!(untouched(&other));
     }
 
@@ -494,7 +632,7 @@ mod tests {
             });
             for _ in 0..20000 {
                 // A lost race is an error (the turn is refused); reaching the other home would not be.
-                let _ = sweep_codex_home(&mine);
+                let _ = sweep_codex_home(&mine, None);
             }
             done.store(true, Ordering::Relaxed);
         });
@@ -511,9 +649,9 @@ mod tests {
             deep.push("d");
         }
         std::fs::create_dir_all(&deep).unwrap();
-        assert!(sweep_codex_home(&mine).is_err());
+        assert!(sweep_codex_home(&mine, None).is_err());
         // Sign-out still removes it.
-        remove_cli_home(&homes, 20001, "codex").unwrap();
+        remove_cli_home(&homes, 20001, "codex", None).unwrap();
         assert!(!mine.exists());
     }
 }

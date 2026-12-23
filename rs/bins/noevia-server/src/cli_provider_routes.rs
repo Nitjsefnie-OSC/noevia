@@ -7,8 +7,9 @@
 //!   login id is 404, then a method the path does not take is 405. A login id that is another
 //!   account's is 404 from the runner, never 403.
 //! - The account comes only from the session. Every runner request carries a capability
-//!   `{userId, op, cli, exp}` signed with the key the runner made at its start (`cap.key`, readable by
-//!   this process only); the runner takes the account from that and nothing else.
+//!   for that one request (its account, operation, login and contents), good once and for 30 s, signed
+//!   with the key the runner made at its start (`cap.key`, readable by this process only); the runner
+//!   takes the account from that and nothing else.
 //! - Members and administrators alike reach only their own sign-in. There is no account parameter.
 //! - The email is masked here (`server_chatgpt_status::mask_email`) before it leaves the server.
 //! - Error bodies never carry tokens, home paths, CLI stderr or a sign-in URL.
@@ -499,15 +500,14 @@ async fn call_once(
     let key = tokio::fs::read(&paths.key_file)
         .await
         .map_err(|_| CallError::Unavailable)?;
-    let cap = Capability {
-        user_id: user.to_owned(),
-        op,
-        cli,
-        exp: identity::now_ms() + CAP_MS,
-    };
-    req.cap = cli_runner_proto::sign(&key, &cap).ok_or(CallError::Unavailable)?;
     req.op = Some(op);
     req.cli = cli;
+    let mut nonce = [0u8; 16];
+    rand_core::RngCore::try_fill_bytes(&mut rand_core::OsRng, &mut nonce)
+        .map_err(|_| CallError::Unavailable)?;
+    req.cap = Capability::for_request(user, &req, nonce, identity::now_ms() + CAP_MS)
+        .and_then(|cap| cli_runner_proto::sign(&key, &cap))
+        .ok_or(CallError::Unavailable)?;
     let stream = tokio::net::UnixStream::connect(&paths.socket)
         .await
         .map_err(|_| CallError::Unavailable)?;
@@ -772,6 +772,9 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             }
         }
         Target::Events(cli, login) => {
+            if let Err(rejection) = same_site(app, identity::creds_of(&parts)).await {
+                return rejection.into_response();
+            }
             events(&paths, &user, cli, login, &parts.headers, parts.uri.query()).await
         }
         Target::Turn(cli) => {
@@ -1008,6 +1011,24 @@ fn frame(e: &Event) -> Option<String> {
         Event::End => return None,
     };
     Some(format!("id: {id}\ndata: {data}\n\n"))
+}
+
+/// The sign-in terminal is read with a GET, which the session gate lets through from anywhere. It shows a running
+/// sign-in, so it is held to where a write may come from: an `Origin` must be one of this server's, and without one a
+/// `Sec-Fetch-Site` must say `same-origin` (a client that sends neither is no browser and passes).
+async fn same_site(
+    app: &Arc<App>,
+    creds: server_auth::request::Creds,
+) -> Result<(), identity::Rejection> {
+    let layer = Arc::clone(&app.identity);
+    let ok = tokio::task::spawn_blocking(move || layer.from_here_blocking(&creds))
+        .await
+        .map_err(|_| identity::Rejection::Unavailable)??;
+    if ok {
+        Ok(())
+    } else {
+        Err(identity::Rejection::Refused(server_auth::Refusal::Csrf))
+    }
 }
 
 async fn events(
