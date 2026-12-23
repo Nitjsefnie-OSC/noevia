@@ -48,7 +48,8 @@ struct Model {
     id: String,
     /// Loaded, being loaded or asleep: the one that answers next.
     active: bool,
-    /// Its file or the last installed list says what it is. Without either, any model looks like a chat model.
+    /// Its file is there to say what it is. Without it, any model looks like a chat model; the installed list
+    /// then says "chat" too, so its answer is no proof.
     known: bool,
     split: bool,
     /// What each session has now, and what the setting gives when it is not shared out.
@@ -58,10 +59,8 @@ struct Model {
 
 /// The chat model that runs, `None` inside when none does. `None`: more than one row could be it.
 fn running(models: &[Model]) -> Option<Option<&Model>> {
-    let mut active = models.iter().filter(|m| m.active);
-    if let Some(known) = active.clone().find(|m| m.known) {
-        return Some(Some(known));
-    }
+    let known = models.iter().any(|m| m.active && m.known);
+    let mut active = models.iter().filter(|m| m.active && m.known == known);
     match (active.next(), active.next()) {
         (first, None) => Some(first),
         _ => None,
@@ -111,8 +110,7 @@ fn models(sizing: &Sizing, sources: &SidecarSources, listing: &Read) -> Option<V
                 let share = if split { sessions } else { 1 };
                 Some(Model {
                     active: resident(row),
-                    known: cached_row_kind(&id).is_some()
-                        || file.is_some_and(|f| sizing.local_file_path(&f).is_some()),
+                    known: file.is_some_and(|f| sizing.local_file_path(&f).is_some()),
                     split,
                     context,
                     whole: context.and_then(|c| u32::try_from(u64::from(c) * share).ok()),

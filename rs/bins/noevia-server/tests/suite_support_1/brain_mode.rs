@@ -63,6 +63,10 @@ struct Rig {
 }
 
 async fn rig(answer: Option<Value>, on: bool) -> Rig {
+    rig_with(answer, on, &[]).await
+}
+
+async fn rig_with(answer: Option<Value>, on: bool, more: &[(&str, String)]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
     let files = dir.path().join("models");
@@ -94,6 +98,7 @@ async fn rig(answer: Option<Value>, on: bool) -> Rig {
     if on {
         env.push(("NOEVIA_FEATURE_ENGINE_VIEW", "1".to_owned()));
     }
+    env.extend_from_slice(more);
     let front = front_env(dir.path(), true, &env).await;
     Rig {
         _dir: dir,
@@ -360,4 +365,50 @@ async fn odd_rows_do_not_break_the_answer() {
     assert!(body["model"]["contextPerSession"].is_null());
     // "no-status" is listed, and it is not the one that runs
     assert_eq!(body["models"].as_array().unwrap().len(), 2);
+}
+
+/// The installed list calls a model "chat" when nothing says what it is. That must not count as knowing it.
+#[tokio::test]
+async fn opening_the_model_list_does_not_make_a_helper_the_chat_model() {
+    let gone = |id| row(id, "loaded", &["--model", "/models/gone.gguf"]);
+    let chat = |id| row(id, "loaded", &["--model", "/models/o.gguf"]);
+    for (rows, state, model) in [
+        (
+            json!([gone("ql-1"), chat("ql-chat")]),
+            "ready",
+            json!("ql-chat"),
+        ),
+        (
+            json!([gone("ql-1"), gone("ql-2")]),
+            "unavailable",
+            json!(null),
+        ),
+        (
+            json!([chat("ql-3"), chat("ql-4")]),
+            "unavailable",
+            json!(null),
+        ),
+    ] {
+        // the installed list asks core which models are helpers
+        let core = upstream().await;
+        core.set(|_| {
+            reply(
+                "200 OK",
+                r#"{"sidecarNames":[],"sidecarLoaded":[],"scan":null}"#,
+            )
+        });
+        let more = [
+            ("NOEVIA_LEGACY_UPSTREAM", core.base()),
+            ("NOEVIA_PROJECT_STORE_TOKEN", STORE_TOKEN.to_owned()),
+        ];
+        let rig = rig_with(Some(json!({ "data": rows })), true, &more).await;
+        let (code, _) = get(rig.front.addr, "/api/models/installed", ADMIN).await;
+        assert_eq!(code, 200);
+        let (_, body) = get(rig.front.addr, ROUTE, ADMIN).await;
+        assert_eq!(
+            (&body["state"], &body["model"]["id"]),
+            (&json!(state), &model),
+            "{body}"
+        );
+    }
 }
