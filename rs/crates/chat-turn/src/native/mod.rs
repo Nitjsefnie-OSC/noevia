@@ -346,8 +346,8 @@ struct Rounds {
     tools: Vec<JValue>,
     /// `more_tools` ran in this turn (chat.cjs `widened`).
     widened: bool,
-    /// render_ui: this reply already shows its one card.
-    card_shown: bool,
+    /// render_ui: cards this reply has shown. It keeps one: each replaces the one before, up to [`CARDS_PER_REPLY`].
+    cards_shown: u8,
     /// render_ui: cards refused in this reply; the second one ends the offer.
     cards_refused: u8,
     /// #1456 `roundWrote`: a write was about to run in this round's tools.
@@ -406,6 +406,8 @@ fn is_card_tool(t: &JValue) -> bool {
     t.get("function").get("name").as_str() == Some(RENDER_UI)
 }
 
+/// A model that sent the wrong card may put it right in the same reply, so a later card takes the place of the one before.
+const CARDS_PER_REPLY: u8 = 3;
 const CARDS_OVER: &str =
     "ERROR: cards are not available for the rest of this reply; answer in text.";
 
@@ -825,7 +827,7 @@ impl<H: Host> Turn<'_, H> {
             messages: fit.messages.clone(),
             tools: initial_tools,
             widened: false,
-            card_shown: false,
+            cards_shown: 0,
             cards_refused: 0,
             round_wrote: false,
             gate_retried: false,
@@ -2247,10 +2249,12 @@ impl<H: Host> Turn<'_, H> {
 
     /// Checks and shows the card of a `render_ui` call, and gives back what the model is told. It reaches nothing else: no
     /// tool gate, approval, grant, audit row or core bridge, and it never counts as a write. A refusal names the rule and
-    /// the place, never text from the card. One card per reply; after a second refused card the tool is taken away.
+    /// the place, never text from the card. A reply keeps one card, the last good one: the client and the record both take
+    /// the newest, and nothing can be answered before the reply is over. After a second refused card the tool is taken away.
     fn card(&self, s: &mut Rounds, call: &Call) -> String {
-        if s.card_shown {
-            return "ERROR: one interactive card per reply.".to_string();
+        if s.cards_shown >= CARDS_PER_REPLY {
+            return "ERROR: no more cards in this reply. The person sees the last one; finish your answer in text."
+                .to_string();
         }
         // Not offered (any more): refused twice, or the tools were taken from this turn after it was prepared.
         if s.tools_off || !s.tools.iter().any(is_card_tool) {
@@ -2276,7 +2280,7 @@ impl<H: Host> Turn<'_, H> {
                 return CARDS_OVER.to_string();
             }
         };
-        s.card_shown = true;
+        s.cards_shown += 1;
         // This reply read outside content before the card (a web tool, or a result framed as untrusted): the client says so
         // on the card. A display note, not a gate.
         let untrusted =
@@ -2307,7 +2311,16 @@ impl<H: Host> Turn<'_, H> {
             fields.push(("untrusted", JValue::Bool(true)));
         }
         self.host.emit(&event("ui", fields));
-        format!("Shown to the person ({ui_id}). Their answer will arrive as their next message. Do not assume an answer.")
+        const ONE: &str = "This reply shows one card: another render_ui call replaces this one.";
+        if spec
+            .types()
+            .iter()
+            .any(|t| matches!(*t, "choices" | "confirm" | "form"))
+        {
+            format!("Shown to the person ({ui_id}). Their answer will arrive as their next message. Do not assume an answer. {ONE}")
+        } else {
+            format!("Shown to the person. It asks nothing, so expect no answer to it; do not repeat what it shows. {ONE}")
+        }
     }
 
     /// chat.cjs's `more_tools` answer: the first call widens the offered tools to the project's whole selection

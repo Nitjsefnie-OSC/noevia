@@ -1,0 +1,6 @@
+# Copy to diary-nightly-copy.conf next to the script. Values are taken as they are: no quotes.
+NOTES_GLOB=/path/to/storage/users/*/Documents/Diary
+APP_DIR=/path/to/state/diary/users/ACCOUNT-ID
+DEST_MOUNT=/mnt/BACKUP-DRIVE
+DEST=/mnt/BACKUP-DRIVE/backups/diary-nightly
+NOTIFY=/usr/local/emhttp/webGui/scripts/notify

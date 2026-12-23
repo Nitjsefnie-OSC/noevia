@@ -86,6 +86,8 @@ pub enum Native {
     ChatgptStatus,
     /// The QuotaLB hub read (quota_hub_routes.rs).
     QuotaHub,
+    /// A look described in words, as a theme mod (mods_describe_routes.rs).
+    ModsDescribe,
     /// The Brain (Logseq graph) status line and activity (brain_routes.rs).
     Brain,
     /// Engine Live's device readings and activity (engine_devices_routes.rs).
@@ -555,6 +557,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         EXPORT if auth => return Some(Native::Export),
         p if auth && DIARY_ROUTES.contains(&p) => return Some(Native::Diary),
         p if auth && p == crate::quota_hub_routes::PATH => return Some(Native::QuotaHub),
+        p if auth && p == crate::mods_describe_routes::PATH => return Some(Native::ModsDescribe),
         p if auth
             && (crate::brain_routes::PATHS.contains(&p)
                 || p == crate::brain_routes::PAGES_ROUTE) =>
@@ -787,6 +790,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
         || route.path == crate::preset_read_routes::PATH
         || route.path == crate::reranker_routes::PATH
         || route.path == crate::quota_hub_routes::PATH
+        || route.path == crate::mods_describe_routes::PATH
         || route.path == crate::engine_devices_routes::PATH
         || route.path == crate::brain_mode_routes::PATH
         || route.path == crate::code_policy_routes::PATH
@@ -1017,6 +1021,7 @@ mod tests {
                 Some(Native::ToolboxPicker) if r.path == "/api/toolboxes" => {}
                 Some(Native::ToolboxesPermitted) if r.path == TOOLBOXES_PERMITTED => {}
                 Some(Native::QuotaHub) if r.path == crate::quota_hub_routes::PATH => {}
+                Some(Native::ModsDescribe) if r.path == crate::mods_describe_routes::PATH => {}
                 Some(Native::Brain)
                     if crate::brain_routes::PATHS.contains(&r.path)
                         || r.path == crate::brain_routes::PAGES_ROUTE => {}
@@ -2193,6 +2198,7 @@ mod tests {
             ("GET", "/api/routing-default", Native::RoutingDefault),
             ("GET", "/api/stats", Native::Stats),
             ("GET", "/api/admin/quota-hub", Native::QuotaHub),
+            ("POST", "/api/mods/describe", Native::ModsDescribe),
             ("GET", "/api/brain/status", Native::Brain),
             ("GET", "/api/brain/activity", Native::Brain),
             ("GET", "/api/brain/views", Native::Brain),

@@ -1,0 +1,17 @@
+{
+  "description": "A checklist needs at least one row.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "checklist",
+      "id": "pack",
+      "title": "Pack for the weekend",
+      "items": []
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "list_too_short",
+    "path": "spec.root.items"
+  }
+}

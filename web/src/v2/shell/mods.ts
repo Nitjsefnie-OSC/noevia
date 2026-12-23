@@ -12,6 +12,7 @@ import {
 } from './mods-model';
 
 export {
+  MAX_INSTALLED_MODS,
   MOD_DISPLAY_FONTS,
   MOD_MONO_FONTS,
   MOD_RADII,
