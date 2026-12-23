@@ -863,6 +863,13 @@ async fn route(
                 let Some(model) = resolve(&state.lock().unwrap(), &name) else {
                     return error(400, "model is not found");
                 };
+                let autoload = query.get("autoload").map(String::as_str);
+                if !matches!(autoload, None | Some("true" | "1")) {
+                    let s = state.lock().unwrap();
+                    if !s.models.get(&model).is_some_and(|m| running(m.status)) {
+                        return error(400, "model is not loaded");
+                    }
+                }
                 if let Err(e) = ensure_loaded(&state, &changed, &model).await {
                     return error(400, &e);
                 }
