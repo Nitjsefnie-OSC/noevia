@@ -272,6 +272,7 @@ export const EN_GB_SHELL = {
   "shell.novieComputer.mine": "You have it. It goes back to Novie after 5 minutes without a touch.",
   "shell.novieComputer.backSoon": "Goes back to Novie in {seconds} s. Touch the picture to keep it.",
   "shell.novieComputer.leavePicture": "Shift + Esc leaves the picture",
+  "shell.novieComputer.notSent": "No live picture right now. Nothing you type is sent.",
   "shell.novieComputer.typeHere": "Type on Novie's computer",
   "shell.novieComputer.endIdle": "5 minutes without a touch: Novie has it again.",
   "shell.novieComputer.endLongest": "The hour is over: Novie has it again. Take over again if you need it.",

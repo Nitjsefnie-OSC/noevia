@@ -273,6 +273,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.mine": "Du har den. Den går tillbaka till Novie efter 5 minuter utan beröring.",
   "shell.novieComputer.backSoon": "Går tillbaka till Novie om {seconds} s. Tryck på bilden för att behålla den.",
   "shell.novieComputer.leavePicture": "Skift + Esc lämnar bilden",
+  "shell.novieComputer.notSent": "Ingen livebild just nu. Inget du skriver skickas.",
   "shell.novieComputer.typeHere": "Skriv på Novies dator",
   "shell.novieComputer.endIdle": "5 minuter utan beröring: Novie har den igen.",
   "shell.novieComputer.endLongest": "Timmen är slut: Novie har den igen. Ta över på nytt om du behöver den.",

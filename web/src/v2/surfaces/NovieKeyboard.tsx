@@ -1,6 +1,6 @@
 // The phone's keyboard on Novie's computer. A phone opens it only for a text field, so there is one, unseen, in the picture. What the keyboard does to its text (also
 // corrections, swiping and dictation) goes over as "so many back, then this text"; nothing stays in the field.
-import { useEffect, useRef, type Ref } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { KEYS, typedInto } from '../data/novie-hand';
 import { useT } from '../i18n';
 import '../i18n/shell';
@@ -8,11 +8,13 @@ import '../i18n/shell';
 /** Something to delete: with an empty field a phone doesn't report "back". */
 const FILL = '_'.repeat(24);
 
-export function TypeHere({ ref, type, tap, onOpen }: { ref: Ref<HTMLTextAreaElement>; type: (text: string) => void; tap: (sym: number) => void; onOpen: (open: boolean) => void }) {
+/** `blind`: no live picture, so what is typed is thrown away, here too: a later correction must not bring it back. */
+export function TypeHere({ ref, blind, type, tap, onOpen }: { ref: RefObject<HTMLTextAreaElement | null>; blind: boolean; type: (text: string) => void; tap: (sym: number) => void; onOpen: (open: boolean) => void }) {
   const t = useT();
   const before = useRef(FILL);
   useEffect(() => () => onOpen(false), [onOpen]);
   const empty = (el: HTMLTextAreaElement) => { el.value = FILL; before.current = FILL; el.setSelectionRange(FILL.length, FILL.length); };
+  useEffect(() => { if (ref.current) empty(ref.current); }, [blind, ref]);
   return (
     <textarea ref={ref} className="her-screen-keys" defaultValue={FILL} aria-label={t('shell.novieComputer.typeHere')} tabIndex={-1}
       autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false} data-1p-ignore data-lpignore="true"
@@ -27,6 +29,7 @@ export function TypeHere({ ref, type, tap, onOpen }: { ref: Ref<HTMLTextAreaElem
       }}
       onInput={(e) => {
         const el = e.currentTarget;
+        if (blind) { empty(el); return; }
         const { back, text } = typedInto(before.current, el.value);
         before.current = el.value;
         for (let i = 0; i < back; i += 1) tap(KEYS.Backspace!);

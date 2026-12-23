@@ -273,6 +273,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.mine": "Tu as la main. Novie la reprend après 5 minutes sans contact.",
   "shell.novieComputer.backSoon": "Novie reprend la main dans {seconds} s. Touche l'image pour la garder.",
   "shell.novieComputer.leavePicture": "Maj + Échap quitte l'image",
+  "shell.novieComputer.notSent": "Pas d’image en direct pour le moment. Rien de ce que vous tapez n’est envoyé.",
   "shell.novieComputer.typeHere": "Écrire sur l'ordinateur de Novie",
   "shell.novieComputer.endIdle": "5 minutes sans contact : Novie a repris la main.",
   "shell.novieComputer.endLongest": "L'heure est écoulée : Novie a repris la main. Reprends-la si besoin.",
