@@ -92,11 +92,11 @@ def database(path, work):
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--home", default=os.path.expanduser("~"))
+    a.add_argument("--home", dest="base", default=str(Path.home()))
     a.add_argument("--skip", action="append", default=[])
     a.add_argument("--skip-name", action="append", default=[])
     a = a.parse_args()
-    home = Path(a.home)
+    home = Path(a.base)
     skip = {home / s for s in a.skip}
     files = size = 0
     databases = []

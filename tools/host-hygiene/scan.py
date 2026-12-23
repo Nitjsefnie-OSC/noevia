@@ -802,11 +802,13 @@ def main(argv=None):
                 kind = git.text("cat-file", "-t", lsha).strip()
             if kind != "commit":
                 die("cannot inspect a pushed %s object" % kind)
+            remote = a.push
             if rsha == zero:
-                remote = a.push
                 rng = [lsha, "--not", "--remotes=%s" % remote] if remote else [lsha, "--not", "--remotes"]
             else:
-                rng = ["%s..%s" % (rsha, lsha)]
+                # Merging main brings commits that are already on this remote; only what the push adds is looked at.
+                # Without a named remote nothing is left out.
+                rng = ["%s..%s" % (rsha, lsha)] + (["--not", "--remotes=%s" % remote] if remote else [])
             rep, scn = range_scan(git, deny, rng, a.reveal)
             for rule, tok in scn.hits(rref):
                 rep.add("ref", rule, tok)

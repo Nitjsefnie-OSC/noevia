@@ -568,6 +568,37 @@ class GitTests(unittest.TestCase):
         self.assertIn("denylist: ***", out)
         self.assertNotIn("testhost-alpha", out)
 
+    def test_push_after_merging_main_looks_only_at_what_is_new_on_that_remote(self):
+        old = self.git("rev-parse", "main").strip()
+        self.git("checkout", "-q", "-b", "topic", "main")
+        self.write("t.txt", "clean\n")
+        base = self.commit()
+        self.git("checkout", "-q", "main")
+        self.write("m.py", "home = Path(" + dns("a", "home") + ")\n")
+        published = self.commit()
+        self.git("checkout", "-q", "topic")
+        self.git("merge", "-q", "--no-edit", "main")
+        merged = self.git("rev-parse", "HEAD").strip()
+
+        def push(head, remote="origin"):
+            args = ["--push"] + ([remote] if remote else [])
+            return self.run_scan(*args, stdin="refs/heads/topic %s refs/heads/topic %s\n" % (head, base))[0]
+
+        self.assertEqual(push(merged), 1, "main's commit is not on the remote yet")
+        self.git("update-ref", "refs/remotes/other/main", published)
+        self.assertEqual(push(merged), 1, "on another remote only")
+        self.git("update-ref", "refs/remotes/origin/main", old)
+        self.assertEqual(push(merged), 1, "the remote has an older main")
+        self.git("update-ref", "refs/remotes/origin/main", published)
+        self.assertEqual(push(merged), 0, "already on this remote")
+        self.assertEqual(push(merged, None), 1, "no remote named: nothing is left out")
+        self.write("t.txt", "ssh " + dns("box-1", "lan") + "\n")
+        self.assertEqual(push(self.commit()), 1, "a new commit after the merge")
+        self.git("reset", "-q", "--hard", base)
+        self.git("merge", "-q", "--no-commit", "--no-ff", "main")
+        self.write("t.txt", "ssh " + dns("box-1", "lan") + "\n")
+        self.assertEqual(push(self.commit()), 1, "added inside the merge commit itself")
+
     def test_push_new_branch_delete_and_bad_input(self):
         self.git("checkout", "-q", "-b", "topic")
         self.write("a.txt", "x " + ip(10, 9, 9, 9) + "\n")
