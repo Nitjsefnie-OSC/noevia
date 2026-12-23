@@ -1420,7 +1420,11 @@ async fn native_retrieval_answers_a_job_when_on_and_runs_beside_the_bridge_in_sh
             .as_str()
             .unwrap()
             .contains("qa-long-a.md");
-        assert_eq!(cited, mode == "on" && !deferred && listed, "{mode} {listed}: {done}");
+        assert_eq!(
+            cited,
+            mode == "on" && !deferred && listed,
+            "{mode} {listed}: {done}"
+        );
         let bridge = f.node.count("POST /internal/research/retrieve");
         if mode == "shadow" {
             // The native search runs beside the bridge, detached: it may finish after the job.
