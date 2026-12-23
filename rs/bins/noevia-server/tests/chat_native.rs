@@ -2854,7 +2854,26 @@ async fn run_case(
         .into_iter()
         .find(|s| s.get("op").as_str() == Some("transcripts.appendIfLast"))
         .filter(|_| chat_id.is_some() && input.get("appendOutcome").as_str().is_none())
-        .map(|kept| texts(&[kept.get("entry").clone()], "", (0.0, 0.0)));
+        .map(|kept| {
+            let mut entry = kept.get("entry").clone();
+            // Named difference (noevia#2968): Node kept a reply whose client left at its card as interrupted. Here the card
+            // runs out unanswered, and the reply says so.
+            if case.get("name").as_str() == Some("approval_left") {
+                let mut call = arr(entry.get("toolCalls"))[0].clone();
+                js::set(&mut call, "status", js::s("denied"));
+                js::set(&mut call, "result", js::s("ERROR: the user did not respond in time, so drive_trash_file was not run. Ask before trying again."));
+                js::set(&mut entry, "toolCalls", JValue::Arr(vec![call]));
+                if let JValue::Obj(fields) = &mut entry {
+                    fields.retain(|(k, _)| k != "interrupted");
+                }
+                js::set(&mut entry, "paused", js::obj([
+                    ("reason", js::s("unanswered")),
+                    ("applied", js::n(0.0)),
+                    ("declined", JValue::Arr(vec![js::s("drive_trash_file")])),
+                ]));
+            }
+            texts(&[entry], "", (0.0, 0.0))
+        });
     let kept_now = |window: (f64, f64)| -> Result<Vec<String>, String> {
         let chat = chat_id.as_deref().unwrap_or_default();
         let now = server_projects::transcript::read(&f.data, &f.user, chat)

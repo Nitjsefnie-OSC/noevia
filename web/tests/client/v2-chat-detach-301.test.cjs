@@ -649,7 +649,11 @@ for (const partial of ['', 'Let me add that.']) {
       await d.act(async () => { s.push({ type: 'detach', kept: true }); if (partial) s.push({ type: 'delta', text: partial }); s.push({ type: 'tool_pending', ...card }); });
       world.opts.pending = [{ id: 'ap-kept', kind: 'write', card }];
       await d.waitFor(() => h.chat.messages.at(-1).toolCalls?.[0]?.status === 'pending', { what: 'the card in the live reply' });
-      assert.equal(d.requests.some((r) => r.url.startsWith('/api/tool-approvals?')), false, 'this tab has the card in its stream: nothing is asked');
+      const asked = () => d.requests.filter((r) => r.url.startsWith('/api/tool-approvals?')).length;
+      const before = asked();
+      await d.act(async () => { await new Promise((r) => setTimeout(r, 4300)); });
+      assert.equal(asked(), before, 'this tab has the card in its stream: nothing more is asked');
+      assert.equal(h.chat.approvalsElsewhere.waiting, false, 'and the card is not shown twice');
       await reload(d, h, s);
       await d.waitFor(() => h.chat.approvalsElsewhere.cards[0]?.approvalId === 'ap-kept', { what: 'the card after the reload', timeout: 8000 });
       assert.equal(h.chat.streaming, true, 'the turn still counts as running');

@@ -85,7 +85,6 @@ export interface DiffLine { kind: 'same' | 'add' | 'del'; text: string }
 const SIGN = { same: ' ', add: '+', del: '−' } as const;
 /** The lines somebody wants to change, under the same rule as WholeText: every line wraps, nothing scrolls, and a cut says so (#4465). */
 export function WholeDiff({ file, lines }: { file: string; lines: readonly DiffLine[] }) {
-  const t = useT();
   const [all, setAll] = useState(false);
   const part = all ? null : firstPart(lines.map((l) => l.text).join('\n'));
   // The cut falls between lines. A single line longer than the limit is still shown whole.

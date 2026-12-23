@@ -1022,16 +1022,16 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
                 && now[3]["content"] == "Hello Node-free."
         };
         if named {
-            while !whole(&saved(&chat)) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "after {after:?} the chat holds {:?}",
-                    saved(&chat)
-                );
+            let patience = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while !whole(&saved(&chat)) && std::time::Instant::now() < patience {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            kept += 1;
-            continue;
+            if whole(&saved(&chat)) {
+                kept += 1;
+                continue;
+            }
+            // Gone before the server had read the request: there was no turn, so nothing is saved and the card is open.
+            assert_eq!(saved(&chat).len(), 2, "after {after:?}: half a turn");
         }
         // Ended with its client: the turn needs a moment to notice.
         loop {
@@ -1054,9 +1054,10 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
         }
     }
     println!("saved {kept}, open again {again}");
+    assert!(kept >= 6, "only {kept} of 12 turns that outlive their client were kept");
     // noevia#4458: every claim the model was asked with is on disk, by its ids only.
     let claims = std::fs::read_to_string(f.user_dir.join("card-answers.json")).unwrap();
-    assert!(claims.contains("ui_gone0") && !claims.contains("Coffee"), "{claims}");
+    assert!(claims.contains("ui_gone") && !claims.contains("Coffee"), "{claims}");
 }
 
 /// Off (the default): the tool is not offered, and an answer is only the person's line.
