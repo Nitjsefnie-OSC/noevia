@@ -1215,8 +1215,8 @@ async fn drive_prepared(
     // text), not chat.cjs's chatId, which a new project chat gets made up for it.
     let turn_chat = Some(p.title.chat_id.clone()).filter(|c| !c.is_empty());
     let record = p.record;
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(saving) = keep.saving.lock() {
+    let finished = tokio::task::spawn_blocking(move || {
+        keep.saving.lock().is_ok_and(|saving| {
             saving.finish(
                 &*keep,
                 turn_chat.as_deref(),
@@ -1225,9 +1225,14 @@ async fn drive_prepared(
                 client,
                 crate::identity::now_ms(),
             );
-        }
+            true
+        })
     })
     .await;
+    // noevia#4497: a Stop of this turn is answered now, before the title and whatever else follows.
+    if let Some(d) = &detach {
+        d.saved(finished.unwrap_or(false));
+    }
     // #3546: await any generated title save AFTER journal.finish() and saving.finish() have
     // persisted the kept reply, bounded by TITLE_SAVE_WAIT (2 s, below shutdown DRAIN = 5 s), so
     // a stalled save never loses the reply or stalls the drain guard.
@@ -3833,15 +3838,26 @@ impl FrontHost {
 
 impl Keep for FrontHost {
     fn append_if_last(&self, chat: &str, message: &str, entry: &JValue) -> Result<String, String> {
+        use crate::chat_detach::Save;
         use server_projects::transcript::{append_if_last_as, Appended};
-        match append_if_last_as(
+        let appended = append_if_last_as(
             &self.data_dir,
             &self.user,
             chat,
             message,
             entry,
             server_projects::journal::Origin::Turn,
-        ) {
+        );
+        if let Some(d) = &self.detach {
+            d.note_save(match &appended {
+                Ok(Appended::Saved { revision }) => Save::Saved {
+                    revision: revision.clone(),
+                },
+                Ok(Appended::Deleted) => Save::Nothing,
+                Ok(Appended::NotLast | Appended::NoUserMessage) | Err(_) => Save::Failed,
+            });
+        }
+        match appended {
             Ok(Appended::Saved { .. }) => Ok("saved".into()),
             Ok(Appended::NotLast) => Ok("not-last".into()),
             Ok(Appended::NoUserMessage) => Ok("no-user-message".into()),
