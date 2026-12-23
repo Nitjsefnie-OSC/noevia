@@ -115,6 +115,40 @@ async fn through_every_helper(b: &Booted, ctx: EgressContext) -> Vec<(&'static s
     .await
 }
 
+/// The live fault of 2026-12-23: after the first read the container turned "unhealthy", because its health check asks
+/// without a sign-in and an unknown caller is refused while any token is locked.
+#[tokio::test]
+async fn what_works_without_a_sign_in_still_does_after_a_read_and_nothing_else_opened() {
+    let d = tempfile::tempdir().unwrap();
+    let b = after_a_read(d.path()).await;
+    let locked = |r: &Reply| r.body.contains("diary_tainted_external_refused");
+    for path in ["/api/setup/status", "/about", "/privacy"] {
+        let r = send(b.public_addr, "GET", path, &[], "").await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+    }
+    for path in [
+        "/device",
+        "/.well-known/webauthn",
+        "/viewport.js",
+        "/icon-192.png",
+    ] {
+        let r = send(b.public_addr, "GET", path, &[], "").await;
+        assert!(!locked(&r), "{path}: {}", r.body);
+    }
+    for (method, path) in [
+        ("POST", "/api/chat"),
+        ("GET", "/api/providers"),
+        ("GET", "/api/setup"),
+        ("GET", "/api/setup/statuses"),
+        ("GET", "/.well-known/other"),
+        ("GET", "/app/n8n/"),
+        ("GET", "/about/../api/providers"),
+    ] {
+        let r = send(b.public_addr, method, path, &[], "").await;
+        assert!(r.status == 403 && locked(&r), "{path}: {} {}", r.status, r.body);
+    }
+}
+
 #[tokio::test]
 async fn the_owners_own_work_keeps_its_caller_through_every_helper() {
     let d = tempfile::tempdir().unwrap();
