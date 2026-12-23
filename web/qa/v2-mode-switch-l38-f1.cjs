@@ -117,7 +117,7 @@ async function widthsAndFlow(browser, base) {
   check(await phone.p.locator('.slim-menu').count() === 0, '390: no slim menu (the bottom bar is the one mode control)');
   const barNames = (await phone.p.locator('nav[data-phone-tabs] button').allInnerTexts()).map((x) => x.trim().split('\n')[0]);
   // The same order in every mode; a mode the account does not have (Agents off, Diary off) has no tab.
-  check(['Agents', 'Chat', 'Diary', 'More'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'More', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Diary, More in that order)`);
+  check(['Agents', 'Chat', 'Diary', 'Settings'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'Settings', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Diary, Settings in that order)`);
   await shot(phone.p, 'fix-f1-switch-390');
   await phone.ctx.close();
 }
@@ -137,14 +137,14 @@ async function workspaces(browser, base) {
     });
     await p.goto(`${base}/ui-v2.html#/chat`);
     if (width < 768) {
-      // Phone layout (L38 PR 4): no top switch and no workspace row; the apps are rows in More.
+      // Phone layout (L38 PR 4): no top switch and no workspace row; the apps are rows at the top of Settings.
       await p.locator('nav[data-phone-tabs]').waitFor({ state: 'visible', timeout: 15000 });
       await p.waitForTimeout(900);
       check(await p.locator('.slim-menu, .mode-header').count() === 0, `${width}: no slim menu and no header row`);
       check(await p.locator('[data-workspace]').count() === 0, `${width}: the workspace row is not at the top`);
-      await p.locator('button[data-phone-tab="more"]').click();
-      await p.locator('[data-more-workspaces]').waitFor({ state: 'visible', timeout: 15000 });
-      check(await p.locator('[data-more-workspace]').count() === 3, `${width}: Noevia, Hermes and n8n are rows in More`);
+      await p.locator('button[data-phone-tab="settings"]').click();
+      await p.locator('[data-phone-link="hermes"]').waitFor({ state: 'visible', timeout: 15000 });
+      check(await p.locator('[data-phone-link="hermes"], [data-phone-link="n8n"]').count() === 2, `${width}: Hermes and n8n are rows at the top of Settings`);
       if (width === 390) await shot(p, 'fix-f1-ws-390');
       await ctx.close();
       continue;

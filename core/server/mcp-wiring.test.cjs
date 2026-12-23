@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { createMcpWiring, createDirectoryUrlAllowed, createCredentialOriginCheck, parseNextcloudOrigins } = require('../tests/server/oracle/mcp-wiring-with-reference.cjs');
+const { createMcpWiring, createDirectoryUrlAllowed, createCredentialOriginCheck, parseNextcloudOrigins, withoutUserinfo } = require('../tests/server/oracle/mcp-wiring-with-reference.cjs');
 
 const rawTool = (name, readOnly) => ({ name, description: name, inputSchema: { type: 'object', properties: {} }, annotations: readOnly === undefined ? undefined : { readOnlyHint: readOnly } });
 
@@ -27,6 +27,7 @@ function build({ servers, catalogues, directoryServers = [], env = {}, storage =
   const mcp = mcpOverride || fakeMcp(catalogues);
   const scope = new AsyncLocalStorage();
   const minted = [];
+  const warnings = [];
   // The directory is the Rust front's table, re-read through `signal` (directory-mcp.cjs): a test moves it by bumping `version`.
   const dirState = { version: 0, servers: directoryServers, looks: 0 };
   const wiring = createMcpWiring({
@@ -41,13 +42,13 @@ function build({ servers, catalogues, directoryServers = [], env = {}, storage =
     credentialOriginAllowed: createCredentialOriginCheck(origins),
     scope, storageFor: () => storage, isWriteTool: (name) => name.endsWith('_write'),
     internal: { mintToken: (_k, claims) => { minted.push(claims); return 'cap' } }, internalKey: 'k',
-    reduceToolResult: (text) => ({ text, reduced: false }), env, logger: { log() {}, warn() {} },
+    reduceToolResult: (text) => ({ text, reduced: false }), env, logger: { log() {}, warn(line) { warnings.push(String(line)); } },
     ...(isUserDisabled ? { isUserDisabled } : {}),
     ...(discoveryFailTtlMs !== undefined ? { discoveryFailTtlMs } : {}),
     ...(discoveryTtlMs !== undefined ? { discoveryTtlMs } : {}),
     ...(discoveryRetryMs !== undefined ? { discoveryRetryMs } : {}),
   });
-  return { wiring, mcp, scope, minted, dirState };
+  return { wiring, mcp, scope, minted, warnings, dirState };
 }
 
 const asUser = (scope, userId, fn) => scope.run({ workspace: { userId }, authn: { user: { id: userId } } }, fn);
@@ -250,6 +251,39 @@ test('the pure helpers: loopback only for QA, origins parsed with trailing slash
   assert.equal(allowed('https://a.example/remote.php/dav'), true);
   assert.equal(allowed('https://b.example/'), false);
   assert.equal(allowed('not a url'), false);
+});
+
+test('the origin warning names the address without its user part (#2904)', async () => {
+  for (const [from, to] of [
+    ['https://qa:pw@other.test/dav', 'https://other.test/dav'],
+    ['https://qa@x:pw@other.test/dav?a@b', 'https://other.test/dav?a@b'],
+    ['https:\\\\qa:pw@other.test\\dav', 'https:\\\\other.test\\dav'],
+    ['dav://qa:pw@cloud.example.test/', 'dav://cloud.example.test/'],
+    ['https://other.test/a@b', 'https://other.test/a@b'],
+    ['https://other.test#qa:pw@x', 'https://other.test#qa:pw@x'],
+    ['https://ü:pw@other.test/', 'https://other.test/'],
+    ['https://qa:pw@', 'https://'],
+    ['', ''],
+  ]) assert.equal(withoutUserinfo(from), to, from);
+  // The line the wiring itself logs.
+  const servers = [{ id: 'nc', url: 'http://nc/mcp', auth: 'nextcloud' }];
+  const { wiring, scope, mcp, warnings } = build({ servers, catalogues: { 'http://nc/mcp': [rawTool('nc_read')] }, storage: { kind: 'nextcloud', baseUrl: 'https://qa-user:qa-pass@elsewhere.example/dav', username: 'u', secret: 'p' }, origins: 'https://cloud.example' });
+  await wiring.discoverMcpTools();
+  await asUser(scope, 'alice', () => wiring.executeMcpToolCall('nc_read', {}));
+  assert.equal(mcp.calls.length, 0);
+  const lines = warnings.filter((l) => l.includes('origin not in MCP_NEXTCLOUD_ORIGINS'));
+  assert.ok(lines.length > 0, 'the warning is logged');
+  for (const l of lines) { assert.ok(l.includes('https://elsewhere.example/dav'), l); assert.doesNotMatch(l, /qa-user|qa-pass/); }
+});
+
+test('the origin check matches only a real origin (#2900)', () => {
+  const allowed = createCredentialOriginCheck('null, https://a.example');
+  for (const url of ['dav://a.example/remote.php/dav', 'webdav://qa-nextcloud.test/', 'data:text/plain,qa', 'file:///srv/qa']) {
+    assert.equal(new URL(url).origin, 'null', url);
+    assert.equal(allowed(url), false, url);
+  }
+  assert.equal(allowed('https://a.example/remote.php/dav'), true);
+  assert.equal(createCredentialOriginCheck(['null'])('dav://a.example/'), false);
 });
 
 test('an MCP HTTP failure reaches the model as a neutral status line; the body goes only to the log (#185)', async () => {

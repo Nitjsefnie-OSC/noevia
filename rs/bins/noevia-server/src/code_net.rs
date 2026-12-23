@@ -73,9 +73,9 @@ pub type Lookup = Arc<
 pub fn system_lookup() -> Lookup {
     Arc::new(|host: String| {
         Box::pin(async move {
-            crate::egress::lookup_host(host.as_str(), 0)
+            crate::egress::lookup_own_name(host.as_str())
                 .await
-                .map(|it| it.into_iter().map(|a| a.ip().to_string()).collect())
+                .map(|it| it.into_iter().map(|a| a.to_string()).collect())
                 .map_err(|e| e.to_string())
         })
     })

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Playwright check + pictures of the glass recipe (.nv-glass): Settings over a chat (1440x900, 1280x800), and on a phone (390x844, 667x375 touch) the
-// More sheet, the model sheet and the tools sheet; dark, true black and light, and one bright picture behind. Synthetic data.
+// engine sheet, the model sheet and the tools sheet; dark, true black and light, and one bright picture behind. Synthetic data.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-glass.cjs
 'use strict';
 const path = require('node:path');
@@ -64,9 +64,9 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
           await shot(p, `settings-${page}-${at}`);
         }
       } else {
-        await press(p.locator('[data-phone-tab="more"]')); await p.locator('[data-more-sheet]').waitFor({ state: 'visible' });
-        if (BEFORE) await dress(); else await glassy('[data-slot="drawer-content"]', 'More'); await shot(p, `more-${at}`);
-        await p.keyboard.press('Escape'); await p.locator('[data-more-sheet]').waitFor({ state: 'detached', timeout: 5000 });
+        await press(p.locator('main [data-engine-entry] button').first()); await p.locator('[data-engine-drawer]').waitFor({ state: 'visible' });
+        if (BEFORE) await dress(); else await glassy('[data-slot="drawer-content"]', 'the engine'); await shot(p, `engine-${at}`);
+        await p.keyboard.press('Escape'); await p.locator('[data-engine-drawer]').waitFor({ state: 'detached', timeout: 5000 });
         const model = p.locator('button[aria-label^="Model "]:visible').first();
         if (await model.count()) {
           await press(model);

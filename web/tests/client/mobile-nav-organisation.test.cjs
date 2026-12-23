@@ -1,6 +1,6 @@
 'use strict';
-// Mobile navigation organisation: the bottom bar owns Chat, Agents, Diary and More; there is no sidebar on a phone (L47): More
-// holds the pages and the mode's list; the Settings dialog has a search field, and on a phone its page chooser keeps clear of the close button.
+// Mobile navigation organisation: the bottom bar owns Agents, Chat, Diary and Settings; each of the first three has a menu under its page, with
+// the same list as the computer's second menu; the Settings dialog has a search field, and on a phone its page chooser keeps clear of the close button.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,21 +11,17 @@ const appShell = read('v2/shell/AppShell.tsx');
 const settings = read('v2/shell/SettingsPage.tsx');
 const agents = read('v2/surfaces/Agents.tsx');
 
-test('the mobile bottom bar is Agents, Chat, Diary and More, one definition for every mode (L38 PR 4)', () => {
+test('the mobile bottom bar is Agents, Chat, Diary and Settings, one definition for every mode (L38 PR 4)', () => {
   const tabs = appShell.slice(appShell.indexOf('const PHONE_TABS = ['), appShell.indexOf('] as const;', appShell.indexOf('const PHONE_TABS = [')));
   assert.deepEqual([...tabs.matchAll(/surface: '([a-z]+)'/g)].map((m) => m[1]), ['agents', 'chat', 'diary'], 'the order of the desktop mode switch');
-  assert.match(appShell, /data-phone-tab="more"/);
+  assert.match(appShell, /data-phone-tab="settings"/);
 });
 
-test('a phone has no sidebar: More draws the same mode list as the desktop rail', () => {
-  assert.match(appShell, /<RailList mode=\{railMode\}[^>]*rail=\{layout\.rail\}/, 'More draws the mode list; the modes are the bottom bar');
+test("the phone's menu draws the same mode list as the computer's second menu", () => {
+  const menu = read('v2/shell/PhoneMenu.tsx');
+  assert.match(menu, /<RailPrimary mode=\{mode\}/);
+  assert.match(menu, /<RailList mode=\{mode\}[^>]*rail=\{rail\}/);
   assert.doesNotMatch(appShell, /RailSections|SheetContent side="left"/);
-});
-
-test('More is one tile grid (apps, then pages), then the mode list, with the profile button pinned last', () => {
-  const at = (s) => appShell.indexOf(s);
-  const order = [at('className="more-tiles"'), at('data-more-workspaces=""'), at("go('projects'); setMoreOpen(false);"), at('setMoreOpen(false); setEngineDrawerOpen(true);'), at('data-more-mode={railMode}'), at('className="more-foot"')];
-  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), `order: ${order.join(', ')}`);
 });
 
 test('the Settings page has a search field, and on a phone the list of pages is its own screen', () => {
