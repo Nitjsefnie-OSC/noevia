@@ -50,8 +50,16 @@ function world(over = {}) {
     if (rel === '/api/integrations/storage' && method === 'GET') return st.storage;
     if (rel === '/api/integrations/storage' && method === 'PUT') {
       if (st.saveError) return json({ error: 'raw server words', code: st.saveError }, 401);
+      // The server's rule: no password keeps the saved one only for the same kind, address and username.
+      if (body.kind !== 'local' && !body.secret && !(st.storage.secretConfigured && ['kind', 'baseUrl', 'username'].every((k) => body[k] === st.storage[k]))) return json({ error: 'raw server words', code: 'storageSecretRequired' }, 400);
       st.storage = { kind: body.kind, baseUrl: body.baseUrl, username: body.username, corpusRoot: body.corpusRoot, secretConfigured: !!body.secret || st.storage.secretConfigured };
       return st.storage;
+    }
+    if (rel.startsWith('/api/integrations/storage/files')) {
+      if (st.browseError) return json({ error: st.browseError }, 502);
+      const at = decodeURIComponent(rel.slice('/api/integrations/storage/files'.length)).replace(/^\//, '');
+      const dir = (path) => ({ name: path.split('/').pop(), path, isDir: true, size: null, ext: '' });
+      return { entries: { '': [dir('Alpha'), dir('Noevia'), { name: 'loose.md', path: 'loose.md', isDir: false, size: 3, ext: '.md' }], Noevia: [dir('Noevia/Diary'), dir('Noevia/Pages & more')] }[at] ?? [] };
     }
     if (rel === '/api/integrations/storage/test' && method === 'POST') return st.saveError ? json({ error: 'HTTP 401 /api/integrations/storage/test', code: st.saveError }, 401) : { ok: true };
     if (rel === '/api/integrations/storage/nextcloud/start' && method === 'POST') {
@@ -445,7 +453,7 @@ test('Storage: a WebDAV save sends the secret once, clears the box, and a reject
   const { st, handler } = world({ storage: { kind: 'webdav', baseUrl: 'https://dav.example.com/files', username: 'sam', corpusRoot: 'Notes', secretConfigured: true } });
   await withDom(server, { handler }, async (d) => {
     await openStorage(d);
-    await d.click(button(d, 'Change storage'));
+    await d.click(button(d, 'Change connection'));
     const pw = d.q('input[type="password"]');
     await d.setValue(pw, 'new-app-password-77');
     await d.click(button(d, 'Test connection'));
@@ -468,6 +476,161 @@ test('Storage: a WebDAV save sends the secret once, clears the box, and a reject
   });
 });
 
+const DAV = { kind: 'webdav', baseUrl: 'https://dav.example.com/files', username: 'sam', corpusRoot: 'Noevia/Diary', secretConfigured: true };
+const puts = (d) => d.requests.filter((r) => r.url === '/api/integrations/storage' && r.method === 'PUT');
+const folderRow = (d, name) => d.qa('[data-storage-folder] li button').find((b) => b.querySelector('span').textContent === name);
+
+test('Storage: the Diary folder is picked from a list of folder names, one level at a time, and saved with no address or password asked', async () => {
+  const { handler } = world({ storage: { ...DAV } });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    assert.match(d.text(), /Diary folderNoevia\/Diary/);
+    await d.click(button(d, 'Change folder'));
+    await d.settle();
+    assert.equal(d.qa('input').length, 0, 'nothing to type');
+    assert.deepEqual(d.qa('[data-storage-folder] li button').map((b) => b.textContent), ['DiaryIn use now', 'Pages & more'], 'it opens beside the folder in use');
+    await d.click(d.q('button[aria-label="Up one folder"]'));
+    await d.settle();
+    assert.deepEqual(d.qa('[data-storage-folder] li button').map((b) => b.textContent), ['Alpha', 'Noevia'], 'files are not shown');
+    assert.equal(d.q('button[aria-label="Up one folder"]'), null, 'nothing above the top');
+    assert.ok(!d.qa('[data-storage-folder] button').some((b) => /^Use /.test(b.textContent)), 'the whole storage is never offered');
+    await d.click(folderRow(d, 'Alpha'));
+    await d.settle();
+    assert.match(d.text(), /There are no folders in here/);
+    assert.equal(d.w.document.activeElement, d.q('[data-storage-open="Alpha"]'), 'the focus follows to the folder now open');
+    await d.click(d.q('button[aria-label="Up one folder"]'));
+    await d.settle();
+    await d.click(folderRow(d, 'Noevia'));
+    await d.settle();
+    await d.click(folderRow(d, 'Pages & more'));
+    await d.settle();
+    assert.ok(d.requests.some((r) => r.url === '/api/integrations/storage/files/Noevia/Pages%20%26%20more'));
+    await d.click(button(d, 'Use “Pages & more”'));
+    await d.settle();
+    assert.equal(puts(d).length, 1);
+    const { body } = puts(d)[0];
+    assert.deepEqual([body.kind, body.baseUrl, body.username, body.corpusRoot, body.secret], ['webdav', DAV.baseUrl, 'sam', 'Noevia/Pages & more', undefined]);
+    assert.match(d.text(), /Saved\. The Diary now uses Noevia\/Pages & more\./);
+    assert.equal(d.q('[data-storage-folder]'), null);
+    assert.equal(d.w.document.activeElement, button(d, 'Change folder'));
+  });
+});
+
+test('Storage: a folder list or a folder save that fails says what went wrong and what to do, never the server\'s words', async () => {
+  const { st, handler } = world({ storage: { ...DAV }, browseError: 'storage returned 404' });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change folder'));
+    await d.settle();
+    for (const [error, words] of [
+      ['storage returned 401', /no longer accepts the saved sign-in\. Choose Change connection/],
+      ['storage returned 403', /this account may not open that folder/],
+      ['storage returned 404', /That folder is not there/],
+      ['storage returned 429', /Wait a few minutes/],
+      ['storage returned 503', /a problem of its own/],
+      ['the storage server did not answer in time', /took too long to answer/],
+      ['the storage server could not be reached', /could not be reached\. Check that it is switched on/],
+      ['storage listing could not be read', /folders could not be loaded/],
+    ]) {
+      st.browseError = error;
+      await d.click(button(d, 'Try again'));
+      await d.settle();
+      assert.match(d.q('[role="alert"]').textContent, words, error);
+      assert.ok(!d.text().includes(error));
+      assert.ok(!d.qa('button').some((b) => /^Use /.test(b.textContent)), 'a folder that could not be opened cannot be chosen');
+    }
+    st.browseError = null;
+    await d.click(button(d, 'Try again'));
+    await d.settle();
+    await d.click(folderRow(d, 'Pages & more'));
+    await d.settle();
+    for (const [code, words] of [['storageLoginRejected', /no longer accepts the saved sign-in/], ['storageChanged', /changed somewhere else/], ['storageSecretRequired', /changed somewhere else/]]) {
+      st.saveError = code;
+      await d.click(button(d, 'Use “Pages & more”'));
+      await d.settle();
+      assert.match(d.q('[role="alert"]').textContent, words, code);
+    }
+    assert.match(d.text(), /Diary folderNoevia\/Diary/, 'the folder in use did not change');
+  });
+});
+
+test('Storage: Change connection keeps the saved password while nothing else changed, and asks for it when something did', async () => {
+  const { handler } = world({ storage: { ...DAV } });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change connection'));
+    await d.settle();
+    assert.match(d.text(), /One is saved already/);
+    await d.click(button(d, 'Test connection'));
+    await d.settle();
+    assert.equal(d.requests.find((r) => r.url.endsWith('/storage/test')).body.useSavedSecret, true);
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.equal(puts(d).length, 1);
+    assert.match(d.text(), /Saved\./);
+    const [address] = d.qa('input');
+    await d.setValue(address, 'https://elsewhere.example.com/files');
+    assert.doesNotMatch(d.text(), /One is saved already/);
+    const before = d.requests.length;
+    for (const name of ['Save', 'Test connection']) {
+      await d.click(button(d, name));
+      await d.settle();
+      assert.match(d.q('[role="alert"]').textContent, /saved password or key is not used\. Enter it again/, name);
+    }
+    assert.equal(d.requests.length, before, 'nothing is sent to the new address without a password');
+    await d.setValue(d.q('input[type="password"]'), 'typed-again-1');
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.equal(puts(d).length, 2);
+    assert.equal(puts(d)[1].body.secret, 'typed-again-1');
+  });
+});
+
+test('Storage: setting one up for the first time asks for everything in one form, folder included; S3 types its folder', async () => {
+  const { st, handler } = world({ storage: { kind: 'local', baseUrl: '', username: '', corpusRoot: '' } });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    assert.equal(button(d, 'Change folder'), undefined);
+    await d.click(button(d, 'Change storage'));
+    await d.settle();
+    await d.setValue(d.q('select'), 'webdav');
+    assert.equal(d.qa('input').length, 4, 'address, folder, username, password');
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.match(d.q('[role="alert"]').textContent, /Fill in the address/);
+    assert.equal(puts(d).length, 0);
+  });
+  st.storage = { ...DAV, kind: 's3', bucket: 'notes', region: 'us-east-1', corpusRoot: 'diary' };
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change folder'));
+    await d.settle();
+    await d.setValue(d.q('[data-storage-folder] input'), '/diary/new/');
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.equal(puts(d)[0].body.corpusRoot, 'diary/new');
+    assert.ok(!d.requests.some((r) => r.url.includes('/storage/files')), 'a bucket is listed from the saved folder down, so it is not offered as a list');
+  });
+});
+
+test('the keep-the-password rule and the failure sentences, field by field', async () => {
+  const m = await server.ssrLoadModule('/src/v2/lib/connections-model.ts');
+  const s3 = { ...DAV, kind: 's3', bucket: 'notes', region: 'us-east-1' };
+  assert.equal(m.keepsSavedSecret({ ...DAV, baseUrl: `${DAV.baseUrl}/`, corpusRoot: 'X' }, DAV), true);
+  assert.equal(m.keepsSavedSecret({ ...s3, region: '' }, s3), true, 'an empty region is the default one');
+  for (const change of [{ kind: 'nextcloud' }, { baseUrl: 'https://dav.example.com' }, { username: 'Sam' }]) assert.equal(m.keepsSavedSecret({ ...DAV, ...change }, DAV), false, JSON.stringify(change));
+  for (const change of [{ bucket: 'other' }, { region: 'eu-west-1' }]) assert.equal(m.keepsSavedSecret({ ...s3, ...change }, s3), false, JSON.stringify(change));
+  assert.equal(m.keepsSavedSecret(DAV, { ...DAV, secretConfigured: false }), false);
+  assert.match(m.storageProblem(new Error('WebDAV returned 401'), 'test'), /did not accept that username and password/);
+  assert.match(m.storageProblem(new Error('WebDAV returned 404'), 'test'), /address or the folder is not there/);
+  assert.match(m.storageProblem(new Error('S3 returned 403 — check the access key and secret'), 'test'), /did not accept/);
+  assert.match(m.storageProblem(new Error('S3 returned 404 — no such bucket'), 'test'), /no bucket with that name/);
+  assert.match(m.storageProblem(new Error('fetch failed'), 'test'), /could not be reached/);
+  assert.match(m.storageProblem(new Error('The operation was aborted due to timeout'), 'test'), /too long to answer/);
+  assert.equal(m.parentFolder('a/b/c'), 'a/b');
+  assert.equal(m.parentFolder('a'), '');
+});
+
 test('Storage: with the Diary off the editor is not offered (as in classic); a member sees no server address before opening it', async () => {
   const { handler } = world();
   await withDom(server, { role: 'member', handler }, async (d) => {
@@ -477,7 +640,7 @@ test('Storage: with the Diary off the editor is not offered (as in classic); a m
     await d.mount(d.React.createElement(SessionContext.Provider, { value: { user: { id: 'u', username: 's', displayName: 'S', role: 'member', diaryEnabled: false }, signOut: async () => {} } }, d.React.createElement(StorageSection)));
     await d.settle();
     assert.match(d.text(), /Turn the Diary on under Account/);
-    assert.equal(button(d, 'Change storage'), undefined);
+    for (const name of ['Change storage', 'Change connection', 'Change folder']) assert.equal(button(d, name), undefined);
     assert.ok(!d.text().includes('cloud.example.com'));
     assert.equal(adminCalls(d).length, 0);
   });

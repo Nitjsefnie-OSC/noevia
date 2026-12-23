@@ -55,11 +55,48 @@ export function savedNote(saved: StorageSaveResult, ok: string): string {
   return ok;
 }
 
-/** A failed save or test: the rejected sign-in has its own sentence; anything else is a fixed one. */
-export function storageProblem(e: unknown, action: 'save' | 'test'): string {
-  if ((e as { code?: string } | null)?.code === 'storageLoginRejected') return t('account.conn.storageRejected');
-  return plainError(e, action === 'save' ? t('account.conn.storageSaveFailed') : t('account.conn.storageTestFailed'));
+/** A failed save or test in the connection form ('save', 'test'), or a folder that could not be listed or saved with the saved sign-in
+ *  ('browse', 'folder'): what went wrong and what to do. The save route sends codes. The folder list and the test send only a fixed text with
+ *  the storage server's answer in it ("storage returned 404", "WebDAV returned 401", "S3 returned 403 …", pinned by the server's own tests),
+ *  so the number is read from there; the text itself is never shown. */
+export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 'folder'): string {
+  const { code, message = '' } = (e ?? {}) as { code?: string; message?: string };
+  const picking = action === 'browse' || action === 'folder';
+  const rejected = () => t(picking ? 'account.conn.stSavedRejected' : 'account.conn.storageRejected');
+  if (code === 'storageLoginRejected') return rejected();
+  if (code === 'storageChanged' || (picking && code === 'storageSecretRequired')) return t('account.conn.stChanged');
+  if (code === 'storageSecretRequired') return t('account.conn.stNeedSecret');
+  const answered = /^(storage|WebDAV|S3) returned (\d{3})\b/.exec(message);
+  if (answered) {
+    const [s3, status] = [answered[1] === 'S3', Number(answered[2])];
+    if (status === 401 || (s3 && status === 403)) return rejected();
+    if (status === 403) return t('account.conn.stNoPermission');
+    if (status === 404) return t(s3 ? 'account.conn.stNoBucket' : picking ? 'account.conn.stNoFolder' : 'account.conn.stNotThere');
+    if (status === 429) return t('account.conn.stThrottled');
+    if (status >= 500) return t('account.conn.stServerTrouble');
+  }
+  if (/did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
+  if (/could not be reached|^fetch failed$/.test(message)) return t('account.conn.stUnreachable');
+  if (/not approved for member connections/.test(message)) return t('account.conn.stNotAllowed');
+  return plainError(e, t(action === 'test' ? 'account.conn.storageTestFailed' : action === 'browse' ? 'account.conn.stBrowseFailed' : 'account.conn.storageSaveFailed'));
 }
+
+const bare = (s?: string) => String(s ?? '').replace(/\/+$/, '');
+/** Would the server keep the saved password for this connection? The same rule as its save route: only while the kind, the address and the
+ *  username (for S3 also the bucket and region) are the saved ones. The server decides; this only words the form before anything is sent. */
+export function keepsSavedSecret(next: StorageConnection, saved: StorageConnection | null): boolean {
+  return !!saved?.secretConfigured && next.kind === saved.kind && next.kind !== 'local' && bare(next.baseUrl) === bare(saved.baseUrl) && next.username === saved.username
+    && (next.kind !== 's3' || (bare(next.bucket) === bare(saved.bucket) && (next.region || 'us-east-1') === (saved.region || 'us-east-1')));
+}
+
+/** What is still missing before a WebDAV or S3 connection can be tested or saved, or null. */
+export function storageMissing(next: StorageConnection, secret: string, saved: StorageConnection | null): string | null {
+  if (next.kind === 'local' || secret || keepsSavedSecret(next, saved)) return next.kind === 'local' || (next.baseUrl.trim() && next.username) ? null : t('account.conn.stNeedDetails');
+  return t(saved?.secretConfigured && saved.kind === next.kind && next.baseUrl.trim() && next.username ? 'account.conn.stNeedSecret' : 'account.conn.stNeedDetails');
+}
+
+/** The folder above, '' for the top. */
+export const parentFolder = (path: string): string => { const clean = path.replace(/^\/+|\/+$/g, ''); return clean.includes('/') ? clean.slice(0, clean.lastIndexOf('/')) : ''; };
 
 export const storageKinds = (): readonly (readonly [StorageConnection['kind'], string])[] => [
   ['local', t('account.conn.kindLocal')], ['nextcloud', t('account.conn.kindNextcloud')], ['webdav', t('account.conn.kindWebdav')], ['s3', t('account.conn.kindS3')],

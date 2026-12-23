@@ -1891,11 +1891,49 @@ pub enum When {
     /// Only while the account has no row or a `local` one (core index.cjs's legacy WebDAV setup,
     /// which checked `getStorage(id).kind === 'local'` first; checked here inside the write).
     Local,
+    /// Only while the account's row still holds this row's connection and secret (a save that kept
+    /// the saved secret): one changed meanwhile is never put back.
+    SameConnection,
+}
+
+/// Whether the account's row, read inside the write, still is `row`'s connection and secret.
+fn same_connection(
+    reader: &server_store::Reader<'_>,
+    keys: &SecretKeys,
+    user: &str,
+    row: &Row,
+) -> Result<bool, StoreError> {
+    let current: Option<[String; 6]> = reader.row(
+        "SELECT kind,base_url,bucket,region,username,secret FROM storage_connections WHERE user_id=?1",
+        server_store::rusqlite::params![user],
+        |r| {
+            Ok([
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ])
+        },
+    )?;
+    let Some([kind, base_url, bucket, region, username, sealed]) = current else {
+        return Ok(false);
+    };
+    Ok(kind == row.kind
+        && strip_slashes(&base_url) == row.base_url
+        && strip_slashes(&bucket) == row.bucket
+        && s3_sign::normalize_region(&region) == row.region
+        && username == row.username
+        && keys
+            .open(&sealed, Some(user))
+            .is_ok_and(|(plain, _)| *plain == *row.secret))
 }
 
 /// core auth.cjs `saveStorage(userId, value)`'s upsert and its `storage.update` audit row, in one
 /// transaction of the cowork.db writer (sbstndalton/noevia#2190: the Rust front is the only writer
-/// of the row). `Ok(false)`: [`When::Local`] found a configured row and changed nothing.
+/// of the row). `Ok(false)`: [`When::Local`] found a configured row, or [`When::SameConnection`] a
+/// changed one, and nothing was written.
 pub fn write_row(
     app: &App,
     keys: &SecretKeys,
@@ -1919,6 +1957,9 @@ pub fn write_row(
             if kind.is_some_and(|k| k != "local") {
                 return Ok(false);
             }
+        }
+        if when == When::SameConnection && !same_connection(&tx.reader(), keys, user, row)? {
+            return Ok(false);
         }
         tx.save_storage_connection(
             RustStorageIntegrations::owned(),
@@ -1958,28 +1999,39 @@ async fn save(
         secret: Zeroizing::new(secret.to_string()),
         corpus_root: corpus_root.to_string(),
     };
-    save_row(ctx, row).await
+    save_row(ctx, row, When::Always).await.ok()
+}
+
+/// Why [`save_row`] saved nothing.
+enum NotSaved {
+    Unavailable,
+    /// [`When::SameConnection`]: the row was changed meanwhile.
+    Changed,
 }
 
 /// [`write_row`] for the signed-in account, then `getStorage(userId)` (no secret).
-async fn save_row(ctx: &Arc<Ctx>, row: Row) -> Option<JValue> {
+async fn save_row(ctx: &Arc<Ctx>, row: Row, when: When) -> Result<JValue, NotSaved> {
     let ctx2 = Arc::clone(ctx);
     let written = tokio::task::spawn_blocking(move || -> Result<bool, StoreError> {
         let keys = ctx2.keys().ok_or(StoreError::Poisoned)?;
-        write_row(&ctx2.app, &keys, &ctx2.user(), &row, When::Always)
+        write_row(&ctx2.app, &keys, &ctx2.user(), &row, when)
     })
     .await
-    .ok()?;
-    if written.is_err() {
-        eprintln!("noevia-server: storage connection could not be saved");
-        return None;
+    .map_err(|_| NotSaved::Unavailable)?;
+    match written {
+        Ok(true) => {}
+        Ok(false) => return Err(NotSaved::Changed),
+        Err(_) => {
+            eprintln!("noevia-server: storage connection could not be saved");
+            return Err(NotSaved::Unavailable);
+        }
     }
-    let mut saved = ctx.saved().await?;
+    let mut saved = ctx.saved().await.ok_or(NotSaved::Unavailable)?;
     // getStorage(userId) without the secret.
     if let JValue::Obj(items) = &mut saved {
         items.retain(|(k, _)| k != "secret");
     }
-    Some(saved)
+    Ok(saved)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1991,6 +2043,10 @@ const STORAGE_REDIRECTED: &str =
     "Saved, but the server redirected the login check. Check the URL (https, trailing slash).";
 const STORAGE_THROTTLED: &str = "Saved, but the storage server is throttling logins from noevia after too many failed attempts, so the login was not checked. Wait, then press Test.";
 const FIELDS_REQUIRED: &str = "server URL, username, and app password are required";
+const SECRET_NEEDED_AGAIN: &str =
+    "Enter the password again. The saved one is only used while the address, username and storage type stay the same.";
+const CHANGED_MEANWHILE: &str =
+    "The storage connection was changed somewhere else just now. Load it again, then try once more.";
 const REGION_INVALID: &str =
     "Region must be 1-32 lowercase letters, digits, or dashes (for example eu-west-1)";
 
@@ -2046,18 +2102,71 @@ fn warning_of(check: &Check) -> Option<Vec<(String, JValue)>> {
     })
 }
 
+/// A save without a secret: the body with this account's saved secret in it, only while the kind,
+/// address and username (for S3 the bucket and region too) are the saved row's own, compared as
+/// they would be stored. Anything else is refused before any server is contacted, so the saved
+/// secret never goes to a new address or with another name.
+async fn with_kept_secret(ctx: &Arc<Ctx>, body: &JValue) -> Result<JValue, Box<Response<Body>>> {
+    let Some(stored) = ctx.saved().await else {
+        return Err(Box::new(unavailable()));
+    };
+    if !stored.get("secret").truthy() {
+        return Err(Box::new(error(400, FIELDS_REQUIRED)));
+    }
+    let kind = stored.get("kind").as_str().unwrap_or("local");
+    let stripped = |v: &JValue, key: &str| strip_slashes(&or_empty(v.get(key))).to_string();
+    let region = |v: &JValue| s3_sign::normalize_region(&or_empty(v.get("region")));
+    let same = matches!(kind, "webdav" | "nextcloud" | "s3")
+        && body.get("kind").as_str() == Some(kind)
+        && stripped(body, "baseUrl") == stripped(&stored, "baseUrl")
+        && or_empty(body.get("username")) == or_empty(stored.get("username"))
+        && (kind != "s3"
+            || (stripped(body, "bucket") == stripped(&stored, "bucket")
+                && region(body) == region(&stored)));
+    if !same {
+        return Err(Box::new(coded(
+            400,
+            SECRET_NEEDED_AGAIN,
+            "storageSecretRequired",
+        )));
+    }
+    let mut items = match body {
+        JValue::Obj(items) => items.clone(),
+        _ => Vec::new(),
+    };
+    for key in ["secret", "bucket", "region"] {
+        js_json::wtf16::set(&mut items, key, stored.get(key).clone());
+    }
+    Ok(JValue::Obj(items))
+}
+
 /// core routes/storage.cjs PUT, in its order: the fields, the member-origin rule, the region, the
 /// login check for WebDAV kinds (a rejected login keeps the old row; an unreachable server still
-/// saves with a warning), the save, and the proof the latch clears its hold by.
+/// saves with a warning), the save, and the proof the latch clears its hold by. Without a secret the
+/// saved one is kept under [`with_kept_secret`]'s rule.
 async fn put_connection(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
     let local = body.get("kind").as_str() == Some("local");
     if !local
         && (!http_prefixed(&or_empty(body.get("baseUrl")))
-            || !body.get("username").truthy()
-            || !body.get("secret").truthy())
+            || !body.get("username").truthy())
     {
         return error(400, FIELDS_REQUIRED);
     }
+    let given = body.get("secret");
+    let kept =
+        !local && (matches!(given, JValue::Undefined | JValue::Null) || given.as_str() == Some(""));
+    let with_secret;
+    let body = if kept {
+        with_secret = match with_kept_secret(ctx, body).await {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
+        &with_secret
+    } else if !local && !given.truthy() {
+        return error(400, FIELDS_REQUIRED);
+    } else {
+        body
+    };
     // The choke point: everything downstream fetches the saved baseUrl.
     if !local && !endpoint_approved(ctx.admin(), &js_string(body.get("baseUrl"))) {
         return error(400, PRIVATE_URL);
@@ -2083,7 +2192,8 @@ async fn put_connection(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
             return login_rejected();
         }
         warning = warning_of(&check);
-        space = found;
+        // A kept secret stays with the saved address: only a typed one moves it to the space.
+        space = found.filter(|_| !kept);
     }
     let kind = match body.get("kind").as_str() {
         Some("nextcloud") => "nextcloud",
@@ -2123,8 +2233,15 @@ async fn put_connection(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
         secret: Zeroizing::new(or_empty(body.get("secret"))),
         corpus_root: or_empty(body.get("corpusRoot")),
     };
-    let Some(saved) = save_row(ctx, row).await else {
-        return unavailable();
+    let when = if kept {
+        When::SameConnection
+    } else {
+        When::Always
+    };
+    let saved = match save_row(ctx, row, when).await {
+        Ok(saved) => saved,
+        Err(NotSaved::Changed) => return coded(409, CHANGED_MEANWHILE, "storageChanged"),
+        Err(NotSaved::Unavailable) => return unavailable(),
     };
     // A login that was just checked and accepted ends the hold even when the credentials are unchanged.
     if dav && warning.is_none() {

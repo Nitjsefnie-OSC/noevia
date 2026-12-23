@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUp, ChevronRight, Folder } from 'lucide-react';
+import { listStorageFiles, saveStorage, type StorageConnection, type StorageSaveResult } from '../../shared/api';
+import { Button } from '../components/ui/button';
+import { Input } from '../components/ui/input';
+import '../i18n/common';
+import '../i18n/account';
+import { useT } from '../i18n';
+import { parentFolder, storageProblem } from '../lib/connections-model';
+import { DEFAULT_DIARY_FOLDER } from '../../shared/legacy-wire-names';
+
+// Settings > Integrations > Storage: change the Diary folder by picking it. The list is the connected storage's own (GET /api/integrations/
+// storage/files/<path>), one level at a time, folder names only. Saving sends the connection as it was loaded with the new folder and no
+// password: the server keeps the saved one for the same connection. S3 has no list here, because the server lists a bucket from the saved
+// folder down and never what lies beside it, so its folder is typed.
+
+const tidy = (path: string) => path.trim().replace(/^\/+|\/+$/g, '');
+
+export function StorageFolder({ storage, onSaved, onCancel }: { storage: StorageConnection; onSaved: (c: StorageSaveResult) => void; onCancel: () => void }) {
+  const t = useT();
+  const current = tidy(storage.corpusRoot);
+  const canList = storage.kind !== 's3';
+  const [typing, setTyping] = useState(!canList);
+  const [typed, setTyped] = useState(storage.corpusRoot);
+  const [path, setPath] = useState(() => parentFolder(current));
+  const [attempt, setAttempt] = useState(0);
+  const [folders, setFolders] = useState<{ name: string; path: string }[] | null>(null);
+  const [listProblem, setListProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState('');
+  const heading = useRef<HTMLParagraphElement>(null);
+  const moved = useRef(false);
+
+  useEffect(() => {
+    if (typing) return;
+    let live = true;
+    setFolders(null); setListProblem('');
+    listStorageFiles(path)
+      .then((r) => { if (live) setFolders(r.entries.filter((e) => e.isDir).map(({ name, path: at }) => ({ name, path: at }))); })
+      .catch((e) => { if (live) setListProblem(storageProblem(e, 'browse')); });
+    return () => { live = false; };
+  }, [path, attempt, typing]);
+
+  // The button that was pressed goes away with its list, so the focus moves to the name of the folder now open.
+  useEffect(() => { if (moved.current) heading.current?.focus(); }, [path]);
+  const open = (next: string) => { moved.current = true; setProblem(''); setPath(next); };
+  const save = async (folder: string) => {
+    setProblem(''); setBusy(true);
+    try { onSaved(await saveStorage({ ...storage, corpusRoot: folder })); }
+    catch (e) { setProblem(storageProblem(e, 'folder')); setBusy(false); }
+  };
+
+  const here = path ? path.slice(path.lastIndexOf('/') + 1) : t('account.storage.folderTop');
+  return (
+    <div data-storage-folder="" className="flex flex-col gap-3 rounded-lg bg-surface p-3">
+      <p className="text-xs text-fg-subtle">{t('account.storage.folderMoves')}</p>
+      {typing ? (
+        <label className="flex min-w-0 flex-col gap-1.5 text-sm">
+          <span className="text-xs text-fg-muted">{storage.kind === 's3' ? t('account.storage.bucketFolder') : t('account.storage.folderTitle')}</span>
+          <Input className="phone:min-h-touch" autoCapitalize="none" spellCheck={false} placeholder={DEFAULT_DIARY_FOLDER} value={typed} onChange={(e) => setTyped(e.target.value)} />
+        </label>
+      ) : (
+        <>
+          <div className="flex min-h-touch items-center gap-2">
+            {path && <Button variant="ghost" size="icon" aria-label={t('account.storage.folderUp')} disabled={busy} onClick={() => open(parentFolder(path))}><ArrowUp aria-hidden strokeWidth={1.75} /></Button>}
+            <p ref={heading} tabIndex={-1} data-storage-open={path} className="min-w-0 flex-1 rounded-md text-sm font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span className="block truncate">{here}</span>
+              {path.includes('/') && <span className="block truncate text-xs font-normal text-fg-subtle">{path}</span>}
+            </p>
+          </div>
+          {!folders && !listProblem && <p role="status" className="text-xs text-fg-subtle">{t('account.storage.folderLoading')}</p>}
+          {listProblem && (
+            <div role="alert" className="flex flex-col gap-2">
+              <p className="text-xs text-danger">{listProblem}</p>
+              <Button size="sm" variant="outline" className="self-start" onClick={() => setAttempt((n) => n + 1)}>{t('common.tryAgain')}</Button>
+            </div>
+          )}
+          {folders?.length === 0 && <p role="status" className="text-xs text-fg-subtle">{t('account.storage.folderEmpty')}</p>}
+          {!!folders?.length && (
+            <ul aria-label={t('account.storage.folderList', { name: here })} className="flex max-h-72 flex-col overflow-y-auto">
+              {folders.map((f) => (
+                <li key={f.path}>
+                  <button type="button" disabled={busy} onClick={() => open(f.path)}
+                    className="flex min-h-touch w-full items-center gap-2 rounded-md px-2 text-left text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50">
+                    <Folder aria-hidden className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+                    <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                    {f.path === current && <span className="shrink-0 text-xs text-fg-subtle">{t('account.storage.folderInUse')}</span>}
+                    <ChevronRight aria-hidden className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {/* The top itself is never offered: a Diary spread over the whole storage could not be told apart from everything else in it. */}
+          {!path && !!folders?.length && <p className="text-xs text-fg-subtle">{t('account.storage.folderOpenOne')}</p>}
+        </>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {typing
+          ? <Button variant="brand" disabled={busy || tidy(typed) === current || (canList && !tidy(typed))} onClick={() => void save(tidy(typed))}>{busy ? t('account.devices.working') : t('common.save')}</Button>
+          : path && folders && <Button variant="brand" className="max-w-full shrink" disabled={busy || path === current} onClick={() => void save(path)}><span className="truncate">{busy ? t('account.devices.working') : path === current ? t('account.storage.folderInUse') : t('account.storage.folderUse', { name: here })}</span></Button>}
+        <Button variant="ghost" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>
+      </div>
+      {problem && <p role="alert" className="text-xs text-danger">{problem}</p>}
+      {canList && <button type="button" disabled={busy} className="flex items-center self-start text-xs text-brand underline-offset-4 hover:underline phone:min-h-touch" onClick={() => { setProblem(''); setTyping(!typing); }}>{typing ? t('account.storage.folderPick') : t('account.storage.folderType')}</button>}
+    </div>
+  );
+}

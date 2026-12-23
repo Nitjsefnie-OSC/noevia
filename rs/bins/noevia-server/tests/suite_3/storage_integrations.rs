@@ -1937,6 +1937,211 @@ async fn put_connection_saves_a_files_address_as_the_space_the_server_names() {
     );
 }
 
+fn authorization(seen: &Seen) -> String {
+    seen.headers
+        .lines()
+        .find_map(|l| l.strip_prefix("authorization: "))
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+// A save without a secret (a folder change) keeps the saved one while the connection is the same.
+#[tokio::test]
+async fn put_connection_without_a_secret_keeps_the_saved_one_for_the_same_connection() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let dav = upstream(false).await;
+    let base = dav.base("http");
+    let f = front(d.path()).await;
+    let addr = f.addr;
+    let home = format!("{base}/remote.php/dav/files/alice");
+    // The server names a space: a kept secret still saves the saved address, unchanged.
+    dav.set(|_: &Seen| {
+        now(reply(
+            "207 Multi-Status",
+            "Content-Type: application/xml\r\n",
+            r#"<d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:response><d:propstat><d:prop><oc:spaceid>qa-storage$qa-space</oc:spaceid></d:prop></d:propstat></d:response></d:multistatus>"#,
+        ))
+    });
+    for (kind, secret_json) in [
+        ("webdav", r#","secret":"""#),
+        ("nextcloud", ""),
+        ("webdav", r#","secret":null"#),
+    ] {
+        save_row(&db, A, kind, &home, "", "kept-secret");
+        let _ = std::fs::remove_file(d.path().join("storage-login-proofs.json"));
+        dav.clear();
+        let body = format!(
+            r#"{{"kind":"{kind}","baseUrl":"{home}/","username":"alice","corpusRoot":"Notes/New"{secret_json}}}"#
+        );
+        let text = put_text(addr, ADMIN, &body).await;
+        assert!(!text.contains("kept-secret"), "never answered: {text}");
+        let out = j(&text);
+        assert_eq!(out["corpusRoot"], "Notes/New", "{out}");
+        assert_eq!(out["secretConfigured"], true);
+        let saved = row(&db, A).unwrap();
+        assert_eq!(
+            (saved.0.as_str(), saved.1.as_str(), saved.2.as_str()),
+            (kind, home.as_str(), "alice")
+        );
+        assert_eq!(
+            (open(&saved.3, A).as_str(), saved.4.as_str()),
+            ("kept-secret", "Notes/New")
+        );
+        // The login check ran, once, at the saved address, with the saved secret.
+        let seen = dav.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].path, "/remote.php/dav/files/alice/");
+        // base64("alice:kept-secret"), lowercased by the recorder
+        assert_eq!(authorization(&seen[0]), "basic ywxpy2u6a2vwdc1zzwnyzxq=");
+    }
+    // The login was accepted at the saved address as saved: the hold ends as with a typed secret.
+    let same = format!(
+        r#"{{"kind":"webdav","baseUrl":"{home}","username":"alice","corpusRoot":"Notes/Other"}}"#
+    );
+    assert_eq!(put(addr, ADMIN, &same).await.0, 200);
+    assert!(proofs(d.path()).unwrap()["proofs"][A].is_number());
+
+    // A saved secret the server now rejects keeps the old row.
+    dav.set(|_: &Seen| now(reply("401 Unauthorized", "", "")));
+    let moved = same.replace("Notes/Other", "Notes/Third");
+    let (status, out) = put(addr, ADMIN, &moved).await;
+    assert_eq!(
+        (status, out["code"].clone()),
+        (400, serde_json::json!("storageLoginRejected"))
+    );
+    assert_eq!(row(&db, A).unwrap().4, "Notes/Other");
+
+    // S3: bucket and region as they are stored count as the same; nothing is contacted.
+    save_row(&db, A, "s3", &base, "notes", "kept-key");
+    dav.clear();
+    let (status, out) = put(
+        addr,
+        ADMIN,
+        &format!(
+            r#"{{"kind":"s3","baseUrl":"{base}/","bucket":"notes/","region":"","username":"alice","secret":"","corpusRoot":"diary"}}"#
+        ),
+    )
+    .await;
+    assert_eq!((status, out["corpusRoot"].as_str()), (200, Some("diary")));
+    assert_eq!(open(&row(&db, A).unwrap().3, A), "kept-key");
+    assert!(dav.seen().is_empty());
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn put_connection_without_a_secret_refuses_every_changed_field() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let dav = upstream(false).await;
+    let other = upstream(false).await;
+    for u in [&dav, &other] {
+        u.set(|_: &Seen| now(reply("207 Multi-Status", "", "")));
+    }
+    let base = dav.base("http");
+    let f = front(d.path()).await;
+    let addr = f.addr;
+    let body = |kind: &str, url: &str, user: &str, bucket: &str, region: &str| {
+        serde_json::json!({"kind":kind,"baseUrl":url,"username":user,"bucket":bucket,"region":region,"secret":"","corpusRoot":"Moved"}).to_string()
+    };
+    let (dav_url, elsewhere) = (format!("{base}/dav"), format!("{}/dav", other.base("http")));
+    let deeper = format!("{base}/dav/deeper");
+    let with_login = dav_url.replace("http://", "http://alice@");
+    let cases: Vec<(&str, &str, String)> = vec![
+        ("webdav", "address", body("webdav", &elsewhere, "alice", "", "")),
+        ("webdav", "path", body("webdav", &deeper, "alice", "", "")),
+        ("webdav", "login in it", body("webdav", &with_login, "alice", "", "")),
+        ("webdav", "username", body("webdav", &dav_url, "bob", "", "")),
+        ("webdav", "username case", body("webdav", &dav_url, "Alice", "", "")),
+        ("webdav", "kind", body("nextcloud", &dav_url, "alice", "", "")),
+        ("webdav", "kind s3", body("s3", &dav_url, "alice", "", "")),
+        ("webdav", "kind unknown", body("bogus", &dav_url, "alice", "", "")),
+        ("s3", "address", body("s3", &elsewhere, "alice", "notes", "us-east-1")),
+        ("s3", "username", body("s3", &dav_url, "bob", "notes", "us-east-1")),
+        ("s3", "bucket", body("s3", &dav_url, "alice", "other", "us-east-1")),
+        ("s3", "region", body("s3", &dav_url, "alice", "notes", "eu-west-1")),
+        ("s3", "kind", body("webdav", &dav_url, "alice", "notes", "us-east-1")),
+    ];
+    for (saved_kind, what, sent) in cases {
+        let bucket = if saved_kind == "s3" { "notes" } else { "" };
+        save_row(&db, A, saved_kind, &dav_url, bucket, "kept-secret");
+        let before = row(&db, A);
+        let (status, out) = put(addr, ADMIN, &sent).await;
+        assert_eq!(
+            (status, out["code"].clone()),
+            (400, serde_json::json!("storageSecretRequired")),
+            "{saved_kind} {what}: {out}"
+        );
+        assert!(!out.to_string().contains("kept-secret"));
+        assert_eq!(row(&db, A), before, "{saved_kind} {what}");
+    }
+    assert!(dav.seen().is_empty() && other.seen().is_empty(), "nothing is contacted");
+    assert!(audits(&db).is_empty());
+    f.stop().await;
+}
+
+#[tokio::test]
+async fn put_connection_never_keeps_another_accounts_secret_or_a_replaced_one() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let dav = upstream(false).await;
+    dav.set(|_: &Seen| now(reply("207 Multi-Status", "", "")));
+    let url = format!("{}/dav", dav.base("http"));
+    let f = front(d.path()).await;
+    let addr = f.addr;
+    let sent = serde_json::json!({"kind":"webdav","baseUrl":url,"username":"alice","secret":"","corpusRoot":"Moved","userId":B}).to_string();
+    let required = j(r#"{"error":"server URL, username, and app password are required"}"#);
+
+    // Only the other account has this very connection: this one has nothing to keep.
+    save_row(&db, B, "webdav", &url, "", "other-secret");
+    let other = row(&db, B);
+    assert_eq!(put(addr, ADMIN, &sent).await, (400, required.clone()));
+    assert!(row(&db, A).is_none());
+    // The other account's sealed value copied into this row does not open here, so it is not used.
+    db.execute(
+        "INSERT INTO storage_connections SELECT ?1,kind,base_url,bucket,region,username,secret,corpus_root,updated_at FROM storage_connections WHERE user_id=?2",
+        [A, B],
+    )
+    .unwrap();
+    assert_eq!(put(addr, ADMIN, &sent).await, (400, required));
+    assert!(dav.seen().is_empty());
+    assert_eq!(row(&db, B), other);
+
+    // A member's own row at an address that is not approved: refused before it is contacted.
+    let (status, out) = put(addr, MEMBER, &sent).await;
+    assert_eq!((status, out), (400, serde_json::json!({ "error": PRIVATE })));
+    assert!(dav.seen().is_empty());
+    assert_eq!(row(&db, B), other);
+
+    // The password is replaced while the login check runs: the older one is not put back.
+    save_row(&db, A, "webdav", &url, "", "older-secret");
+    let file = d.path().join("cowork.db");
+    dav.set(move |_: &Seen| {
+        let db = Connection::open(&file).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute(
+            "UPDATE storage_connections SET secret=?1 WHERE user_id=?2",
+            (seal("newer-secret-2", A), A),
+        )
+        .unwrap();
+        now(reply("207 Multi-Status", "", ""))
+    });
+    let (status, out) = put(addr, ADMIN, &sent).await;
+    assert_eq!(
+        (status, out["code"].clone()),
+        (409, serde_json::json!("storageChanged")),
+        "{out}"
+    );
+    let kept = row(&db, A).unwrap();
+    assert_eq!(
+        (open(&kept.3, A).as_str(), kept.4.as_str()),
+        ("newer-secret-2", "Notes")
+    );
+    assert!(audits(&db).is_empty());
+    f.stop().await;
+}
+
 const SPACE: &str = "/api/integrations/storage/space";
 const DRIVES: &str = "/graph/v1.0/me/drives";
 const NOT_OFFERED: &str = "This server does not offer a space address; keep the address as typed.";
