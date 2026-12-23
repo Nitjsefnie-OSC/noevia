@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2, Waves,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Play , Workflow } from 'lucide-react';
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
 import {
@@ -1009,11 +1009,11 @@ function ChannelsList({
   );
 }
 
-/** Novie's Place in the Agents menu: drawn only while it answers (AppShell). */
+/** Novie's Place, and her computer, in the Agents menu: drawn only while there is one (AppShell). */
 export interface RailPlace { name: string; open: boolean; go: () => void }
 
 /** Agents' list: Everything (RailPrimary, above), Tasks, Novie's Place while it answers, #Channels, Sessions, and Stop all agents. */
-function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace }) {
+function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place, computer }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace; computer?: RailPlace }) {
   const t = useT();
   const parts = useHashParts();
   const onAgents = surface === 'agents';
@@ -1052,6 +1052,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
           onClick={() => nav('agents', 'workflows')} />
       )}
       {place && <RailRow icon={Waves} label={place.name} collapsed={collapsed} active={place.open} onClick={place.go} />}
+      {computer && <RailRow icon={Monitor} label={computer.name} collapsed={collapsed} active={computer.open} onClick={computer.go} />}
       {!collapsed && agentsAvailable && (
         <ChannelsList
           activeChannel={activeChannel}
@@ -1124,15 +1125,15 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
 }
 
 /** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
-export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place }: {
-  mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void; place?: RailPlace;
+export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place, computer }: {
+  mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void; place?: RailPlace; computer?: RailPlace;
   /** Drawn in the phone's More sheet: Stop all comes first (seen without scrolling) and pages that are already tiles are left out. */
   sheet?: boolean;
 }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} />
+      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} />}
     </div>
@@ -1186,8 +1187,8 @@ export function RailSearch() {
  * list, then the account. Only the list changes with the entry, and a page that belongs to none (Settings, Engine) keeps the one you were in.
  */
 export function Rail({
-  surface, mode, rail, onClose, onSettings, agentNav, place,
-}: { surface: Surface | null; mode: RailMode; rail: RailEntry[]; onClose: () => void; onSettings: () => void; agentNav: AgentNav; place?: RailPlace }) {
+  surface, mode, rail, onClose, onSettings, agentNav, place, computer,
+}: { surface: Surface | null; mode: RailMode; rail: RailEntry[]; onClose: () => void; onSettings: () => void; agentNav: AgentNav; place?: RailPlace; computer?: RailPlace }) {
   const t = useT();
   return (
     <nav aria-label={t('shell.nav.main')} data-rail-mode={mode} className="side print:hidden">
@@ -1199,7 +1200,7 @@ export function Rail({
         <RailPrimary mode={mode} collapsed={false} />
       </div>
       <div className="side-scroll">
-        <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} />
+        <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} computer={computer} />
       </div>
       <div className="side-foot">
         <ProfileButton collapsed={false} onSettings={onSettings} sidebar />

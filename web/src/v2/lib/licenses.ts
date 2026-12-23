@@ -10,6 +10,7 @@ export const NOTICES: readonly Notice[] = [
   { name: 'Vaul', license: 'MIT', holder: 'Emil Kowalski' },
   { name: 'KaTeX', license: 'MIT', holder: 'Khan Academy and other contributors' },
   { name: 'xterm.js', license: 'MIT', holder: 'The xterm.js authors' },
+  { name: 'noVNC', license: 'MPL-2.0', holder: 'The noVNC authors' },
   { name: 'SimpleWebAuthn', license: 'MIT', holder: 'Matthew Miller' },
   { name: 'react-resizable-panels', license: 'MIT', holder: 'Brian Vaughn' },
   { name: 'class-variance-authority', license: 'Apache-2.0', holder: 'Joe Bell' },

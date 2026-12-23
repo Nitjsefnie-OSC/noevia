@@ -19,6 +19,7 @@
     "lint:v2": "node scripts/lint-v2.cjs"
   },
   "dependencies": {
+    "@novnc/novnc": "1.7.0",
     "@simplewebauthn/browser": "^14.0.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",

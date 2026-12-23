@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// Browser check and screenshots of "Novie's computer" (#/workspace/novie-computer), on the stub server's drawn screen.
+// - reached by hand: Agents menu on a computer, More on a phone; nowhere to be found when the server doesn't offer it
+// - the picture has colour and moves, keeps its shape, fits, and nothing scrolls sideways, at five sizes in light and dark
+// - a tap says "You're only watching"; keys, clicks and the wheel send nothing beyond "next picture"
+// - "Zoom in" can be scrolled; every reason for no picture has its words, and the page comes back by itself
+// - no console error, no request elsewhere
+'use strict';
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-computer'));
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const SIZES = [
+  { name: '1280x720', width: 1280, height: 720 }, { name: '1440x900', width: 1440, height: 900 },
+  { name: '390x844', width: 390, height: 844, phone: true }, { name: '568x320', width: 568, height: 320, phone: true },
+  { name: '820x1180', width: 820, height: 1180, touch: true },
+];
+const ADDRESS = '#/workspace/novie-computer';
+let failed = 0, passed = 0;
+const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
+
+async function stub(mode) {
+  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_AGENTS: '1', QA_NOVIE_SCREEN: mode }, stdio: 'ignore' });
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
+  throw new Error('stub server did not start');
+}
+const say = async (base, mode) => (await (await fetch(`${base}/api/qa-novie-screen`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode }) })).json()).heard;
+
+async function signIn(page) {
+  await page.locator('.slim-menu, textarea, input[autocomplete^="username"], button:has-text("Use a password instead")').first().waitFor({ timeout: 30000 });
+  if (await page.locator('.slim-menu, textarea').count()) return;
+  const use = page.getByRole('button', { name: 'Use a password instead' });
+  if (await use.count()) await use.click();
+  await page.locator('input[autocomplete^="username"]').fill('qa-v2');
+  await page.locator('input[autocomplete="current-password"]').fill('qa-v2-password');
+  await page.locator('button[type=submit]').click();
+  await page.waitForTimeout(1200);
+  const later = page.getByRole('button', { name: 'Set up later' });
+  if (await later.count()) await later.click();
+}
+/** Colours on a coarse grid of the picture, as one text. */
+const look = (page) => page.evaluate(() => {
+  const c = document.querySelector('.her-screen-picture canvas');
+  if (!c) return null;
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  const at = [];
+  for (let y = 5; y < c.height; y += 10) for (let x = 5; x < c.width; x += 10) { const o = (y * c.width + x) * 4; at.push(`${d[o]},${d[o + 1]},${d[o + 2]}`); }
+  return { width: c.width, height: c.height, colours: new Set(at).size, all: at.join(' ') };
+});
+const place = (page) => page.evaluate(() => {
+  const r = (q) => { const b = document.querySelector(q)?.getBoundingClientRect(); return b ? { x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom } : null; };
+  return { frame: r('.her-screen-frame'), canvas: r('.her-screen-picture canvas'), room: r('.her-screen-room'), zoom: r('.her-screen-zoom'), over: document.documentElement.scrollWidth - document.documentElement.clientWidth, w: innerWidth, h: innerHeight };
+});
+const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ timeout: 20000 });
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
+  const on = await stub('live');
+  const off = await stub('');
+  try {
+    for (const size of SIZES) for (const scheme of ['dark', 'light']) {
+      const at = `${size.name}/${scheme}`;
+      const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!(size.phone || size.touch), reducedMotion: 'reduce' });
+      await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', s); } catch { /* none */ } }, scheme);
+      const page = await ctx.newPage();
+      const wrong = [];
+      page.on('pageerror', (e) => wrong.push(String(e)));
+      page.on('console', (m) => { if (m.type() === 'error') wrong.push(m.text()); });
+      page.on('request', (r) => { if (!r.url().startsWith(on.base) && !/^(data|blob):/.test(r.url())) wrong.push(`elsewhere: ${r.url()}`); });
+      const shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-${name}.png`) });
+      await say(on.base, 'live');
+      await page.goto(`${on.base}/`);
+      await signIn(page);
+      if (size.phone) {
+        await page.locator('[data-mobile-more], button:has-text("More")').first().click();
+        const tile = page.locator('[data-more-workspace="novie-computer"]');
+        await tile.waitFor();
+        const box = await tile.boundingBox();
+        check(box.height >= 44 && box.width >= 44, `${at}: her computer is a tile under More, big enough`, box);
+        await shot('menu');
+        await tile.click();
+      } else {
+        await page.goto(`${on.base}/#/agents`);
+        const row = page.getByRole('button', { name: "Novie's computer" });
+        if (!(await row.isVisible().catch(() => false))) await page.locator('.slim-item', { hasText: 'Agents' }).first().click();
+        await row.waitFor();
+        await row.click();
+      }
+      await live(page);
+      check(page.url().endsWith(ADDRESS), `${at}: found by hand`, page.url());
+      await page.waitForTimeout(400);
+      const a = await look(page);
+      await page.waitForTimeout(500);
+      const b = await look(page);
+      check(a && a.width === 1280 && a.height === 800 && a.colours > 12, `${at}: a picture in colour`, a && { ...a, all: undefined });
+      check(a && b && a.all !== b.all, `${at}: it moves`);
+      const p = await place(page);
+      check(p.over <= 1 && p.frame.right <= p.w + 1 && p.frame.bottom <= p.h + 1 && p.frame.x >= 0, `${at}: all of it is on the page`, p);
+      check(Math.abs(p.frame.w / p.frame.h - 1.6) < 0.03 && p.canvas.w > p.frame.w * 0.97 && p.canvas.h > p.frame.h * 0.97, `${at}: its own shape, filled`, p);
+      check(Math.max(p.frame.w / p.room.w, p.frame.h / p.room.h) > 0.98, `${at}: as large as there is room`, p);
+      check((await page.locator('[role=status]').filter({ hasText: "Live. You're watching." }).count()) === 1, `${at}: says it is live`);
+      check(!/Take over|Keyboard|Paste|Restart/.test(await page.locator('[data-novie-computer]').innerText()), `${at}: offers nothing but watching`);
+      check(!size.phone || (p.zoom.h >= 44 && p.zoom.w >= 44), `${at}: the button is big enough`, p.zoom);
+      await shot('live');
+
+      const sizes = [];
+      page.on('websocket', () => {});
+      const cdp = await ctx.newCDPSession(page);
+      await cdp.send('Network.enable');
+      cdp.on('Network.webSocketFrameSent', (e) => sizes.push(Buffer.from(e.response.payloadData, 'base64')));
+      await page.mouse.click(p.frame.x + p.frame.w / 2, p.frame.y + p.frame.h / 2);
+      await page.waitForTimeout(80);
+      check((await page.locator('.her-screen-tip').innerText()) === "You're only watching", `${at}: a tap says it only watches`);
+      await shot('tap');
+      await page.keyboard.type('secret');
+      await page.mouse.wheel(0, 200);
+      await page.waitForTimeout(500);
+      check(sizes.length > 0 && sizes.every((m) => m[0] === 3 && m.length === 10), `${at}: taps, keys and the wheel send nothing`, sizes.filter((m) => m[0] !== 3).map((m) => [...m]));
+
+      await page.locator('.her-screen-zoom').click();
+      await page.waitForTimeout(300);
+      const near = await page.evaluate(() => { const s = document.querySelector('.her-screen-scroll'); s.scrollTo(200, 150); const c = s.querySelector('canvas').getBoundingClientRect(); return { left: s.scrollLeft, top: s.scrollTop, w: Math.round(c.width), room: [s.clientWidth, s.clientHeight], over: document.documentElement.scrollWidth - innerWidth }; });
+      check(near.w === 1280 && near.over <= 1 && (near.room[0] >= 1280 || near.left > 0) && (near.room[1] >= 800 || near.top > 0), `${at}: nearer, and it can be moved about`, near);
+      await shot('near');
+      await page.locator('.her-screen-zoom').click();
+
+      for (const [code, words] of [['4001', "Her computer isn't answering"], ['4002', "Her computer didn't let Noevia in"], ['4004', 'Already open in three places']]) {
+        await say(on.base, code);
+        await page.locator('.her-screen-off b', { hasText: words }).waitFor({ timeout: 20000 });
+        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await shot('silent'); }
+        check(true, `${at}: ${words}`);
+      }
+      await say(on.base, 'live');
+      await live(page).catch(() => {});
+      check(await page.locator('[data-novie-computer="live"]').count() === 1, `${at}: comes back by itself`);
+      check(wrong.length === 0, `${at}: no errors, nothing asked elsewhere`, wrong.slice(0, 4));
+      await ctx.close();
+    }
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const page = await ctx.newPage();
+    await page.goto(`${off.base}/`);
+    await signIn(page);
+    await page.goto(`${off.base}/#/agents`);
+    await page.waitForTimeout(1500);
+    check(!(await page.locator('body').innerText()).includes("Novie's computer"), 'not offered: no row');
+    await page.goto(`${off.base}/${ADDRESS}`);
+    await page.waitForTimeout(1500);
+    check(await page.locator('[data-novie-computer]').count() === 0, 'not offered: no page');
+  } finally {
+    await browser.close();
+    on.child.kill(); off.child.kill();
+  }
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });

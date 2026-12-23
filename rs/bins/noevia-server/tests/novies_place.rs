@@ -26,9 +26,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
 const OWNER_A: &str = "00000000-0000-4000-8000-0000000000a1";
+const OTHER_ADMIN: &str = "00000000-0000-4000-8000-0000000000b2";
 const MEMBER: &str = "00000000-0000-4000-8000-0000000000c3";
 
 const COOKIE_OWNER: &str = "cowork_session=qa-np-owner; cowork_csrf=csrf";
+const COOKIE_OTHER_ADMIN: &str = "cowork_session=qa-np-other-admin; cowork_csrf=csrf";
 const COOKIE_MEMBER: &str = "cowork_session=qa-np-member; cowork_csrf=csrf";
 const SERVICE_TOKEN: &str = "nvs_qa-np-service-inference";
 const DEVICE_TOKEN: &str = "nva_qa-np-device-owner";
@@ -126,6 +128,7 @@ fn seed(dir: &Path, taint_owner: bool) {
     let n = now_ms();
     for (id, role, tok) in [
         (OWNER_A, "admin", "qa-np-owner"),
+        (OTHER_ADMIN, "admin", "qa-np-other-admin"),
         (MEMBER, "member", "qa-np-member"),
     ] {
         db.execute(
@@ -212,6 +215,21 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
             "NOEVIA_WORKSPACE_NOVIE_PLACE_DIR".into(),
             d.display().to_string(),
         );
+        // Novie's screen (novie_screen.rs) is on too, for OWNER_A: its flag is checked beside the others.
+        let password = data_dir.join("screen-password");
+        std::fs::write(&password, "testpass").unwrap();
+        std::fs::set_permissions(&password, std::os::unix::fs::PermissionsExt::from_mode(0o400))
+            .unwrap();
+        env.extend([
+            ("NOEVIA_NOVIE_SCREEN".into(), "1".into()),
+            ("NOEVIA_NOVIE_SCREEN_ACCOUNT".into(), OWNER_A.into()),
+            ("NOEVIA_NOVIE_SCREEN_TARGET".into(), "127.0.0.1:9".into()),
+            ("NOEVIA_NOVIE_SCREEN_CERT_SHA256".into(), "ab".repeat(32)),
+            (
+                "NOEVIA_NOVIE_SCREEN_PASSWORD_FILE".into(),
+                password.display().to_string(),
+            ),
+        ]);
     }
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = noevia_server::App::new(config);
@@ -302,6 +320,7 @@ async fn flag_off_returns_404_and_omits_feature_flag() {
     );
     let v = f.json();
     assert_ne!(v["flags"]["workspaceNoviesPlace"], json!(true));
+    assert!(!f.body.to_lowercase().contains("noviecomputer"));
 }
 
 #[tokio::test]
@@ -612,6 +631,18 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     let f = send(addr, "GET", "/api/features", &[("Cookie", COOKIE_OWNER)]).await;
     assert_eq!(f.status, 200, "GET /api/features body: {}", f.body);
     assert_eq!(f.json()["flags"]["workspaceNoviesPlace"], json!(true));
+    // Her computer's screen is for one account. Nobody else finds as much as the word in the answer.
+    assert_eq!(f.json()["flags"]["workspaceNovieComputer"], json!(true));
+    let bearer = format!("Bearer {DEVICE_TOKEN}");
+    for (name, value) in [
+        ("Cookie", COOKIE_OTHER_ADMIN),
+        ("Cookie", COOKIE_MEMBER),
+        ("Authorization", bearer.as_str()),
+    ] {
+        let f = send(addr, "GET", "/api/features", &[(name, value)]).await;
+        assert_eq!(f.status, 200, "{value}: {}", f.body);
+        assert!(!f.body.to_lowercase().contains("noviecomputer"), "{value}");
+    }
 
     // Direct WHATWG mismatch without forbidden characters returns 400 from novies_place_routes
     // (kills M11_path_skip_whatwg).

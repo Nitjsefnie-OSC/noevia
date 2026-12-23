@@ -654,6 +654,24 @@ impl Authenticator {
         }
         Ok(Ok(authn))
     }
+
+    /// [`gate_embedded_in`](Self::gate_embedded_in) for a WebSocket that only our own pages may open. Neither CORS nor
+    /// the CSRF token covers a WebSocket, so its `Origin` has to be there and be one of the app's configured
+    /// addresses, compared with those and not with `Host`. An app that knows no address of its own lets nobody in.
+    pub fn gate_own_page_in(
+        &self,
+        r: &Reader<'_>,
+        creds: &Creds,
+        now_ms: i64,
+    ) -> Result<Result<Identity, Refusal>, StoreError> {
+        let named = creds.origin.as_deref().is_some_and(|o| !o.is_empty())
+            && self.current_origin(r)? != CurrentOrigin::Unset
+            && self.origin_valid(r, creds)?;
+        if !named {
+            return Ok(Err(Refusal::Csrf));
+        }
+        self.gate_embedded_in(r, creds, now_ms)
+    }
 }
 
 /// `Sec-Fetch-Site` of an embedded-workspace request: absent (not a browser), `same-origin`, or `none`
