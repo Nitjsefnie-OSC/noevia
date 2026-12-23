@@ -63,13 +63,14 @@ const VALIDATION_KEYS: Record<ServiceTokenValidationError, V2Key> = {
   days: 'account.serviceTokens.errDays',
 };
 
-export function ServiceTokensPane({ onChanged }: { onChanged?: () => void } = {}) {
+/** `refresh`: a new number has the list read again, for when a key was changed somewhere else on the page. */
+export function ServiceTokensPane({ onChanged, refresh = 0 }: { onChanged?: () => void; refresh?: number } = {}) {
   const { user } = useSession();
   if (user.role !== 'admin') return null;
-  return <ServiceTokens onChanged={onChanged} />;
+  return <ServiceTokens onChanged={onChanged} refresh={refresh} />;
 }
 
-function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
+function ServiceTokens({ onChanged, refresh }: { onChanged?: () => void; refresh: number }) {
   const { user } = useSession();
   const t = useT();
   const [lockedTokenIds, setLockedTokenIds] = useState<Set<string>>(() => new Set());
@@ -111,7 +112,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
     return () => {
       asked.current += 1;
     };
-  }, [load]);
+  }, [load, refresh]);
 
   const scopeList = orderedScopes(selectedScopes);
   const ownerRuleBroken = hasOwnerScope(scopeList) && !ownerScopeSatisfied(scopeList);
