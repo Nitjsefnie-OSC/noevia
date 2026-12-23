@@ -768,7 +768,7 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Dossier du journal",
   "account.storage.folderNone": "Aucun dossier choisi pour l’instant",
   "account.storage.folderChange": "Changer de dossier",
-  "account.storage.folderMoves": "Choisir un autre dossier ne déplace rien. Le contenu de l’ancien dossier y reste.",
+  "account.storage.folderMoves": "Choisir un autre dossier ne déplace rien. Le contenu de l’ancien dossier y reste et est alors traité comme n’importe quel autre dossier : les discussions avec un modèle cloud et les agents peuvent le lire.",
   "account.storage.folderTop": "Tous les dossiers",
   "account.storage.folderUp": "Remonter d’un dossier",
   "account.storage.folderLoading": "Chargement des dossiers…",

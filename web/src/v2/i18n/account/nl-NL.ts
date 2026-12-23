@@ -768,7 +768,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Dagboekmap",
   "account.storage.folderNone": "Nog geen map gekozen",
   "account.storage.folderChange": "Map wijzigen",
-  "account.storage.folderMoves": "Een andere map kiezen verplaatst niets. Wat in de oude map staat, blijft daar.",
+  "account.storage.folderMoves": "Een andere map kiezen verplaatst niets. Wat in de oude map staat, blijft daar en geldt dan als een gewone map: chats met een cloudmodel en agents mogen het lezen.",
   "account.storage.folderTop": "Alle mappen",
   "account.storage.folderUp": "Eén map omhoog",
   "account.storage.folderLoading": "Mappen laden…",

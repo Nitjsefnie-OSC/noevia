@@ -768,7 +768,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Dagboksmapp",
   "account.storage.folderNone": "Ingen mapp vald än",
   "account.storage.folderChange": "Ändra mapp",
-  "account.storage.folderMoves": "Inget flyttas när du väljer en annan mapp. Det som ligger i den gamla mappen blir kvar där.",
+  "account.storage.folderMoves": "Inget flyttas när du väljer en annan mapp. Det som ligger i den gamla mappen blir kvar där och behandlas sedan som vilken mapp som helst: chattar med en molnmodell och agenter får läsa det.",
   "account.storage.folderTop": "Alla mappar",
   "account.storage.folderUp": "Upp en mapp",
   "account.storage.folderLoading": "Läser in mappar…",

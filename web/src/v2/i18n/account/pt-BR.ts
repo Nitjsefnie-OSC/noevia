@@ -768,7 +768,7 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Pasta do diário",
   "account.storage.folderNone": "Nenhuma pasta escolhida ainda",
   "account.storage.folderChange": "Alterar pasta",
-  "account.storage.folderMoves": "Escolher outra pasta não move nada. O que está na pasta antiga continua lá.",
+  "account.storage.folderMoves": "Escolher outra pasta não move nada. O que está na pasta antiga continua lá e passa a ser tratado como qualquer outra pasta: chats com um modelo na nuvem e agentes podem ler.",
   "account.storage.folderTop": "Todas as pastas",
   "account.storage.folderUp": "Subir uma pasta",
   "account.storage.folderLoading": "Carregando pastas…",

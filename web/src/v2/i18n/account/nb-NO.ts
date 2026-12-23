@@ -768,7 +768,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Dagbokmappe",
   "account.storage.folderNone": "Ingen mappe valgt ennå",
   "account.storage.folderChange": "Endre mappe",
-  "account.storage.folderMoves": "Ingenting flyttes når du velger en annen mappe. Det som ligger i den gamle mappen, blir der.",
+  "account.storage.folderMoves": "Ingenting flyttes når du velger en annen mappe. Det som ligger i den gamle mappen, blir der og behandles da som en hvilken som helst mappe: chatter med en skymodell og agenter kan lese det.",
   "account.storage.folderTop": "Alle mapper",
   "account.storage.folderUp": "Opp én mappe",
   "account.storage.folderLoading": "Laster inn mapper…",

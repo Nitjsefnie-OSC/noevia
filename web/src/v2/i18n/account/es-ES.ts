@@ -768,7 +768,7 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Carpeta del diario",
   "account.storage.folderNone": "Aún no has elegido una carpeta",
   "account.storage.folderChange": "Cambiar carpeta",
-  "account.storage.folderMoves": "Elegir otra carpeta no mueve nada. Lo que hay en la carpeta anterior se queda ahí.",
+  "account.storage.folderMoves": "Elegir otra carpeta no mueve nada. Lo que hay en la carpeta anterior se queda ahí y pasa a tratarse como cualquier otra carpeta: los chats con un modelo en la nube y los agentes pueden leerlo.",
   "account.storage.folderTop": "Todas las carpetas",
   "account.storage.folderUp": "Subir una carpeta",
   "account.storage.folderLoading": "Cargando carpetas…",

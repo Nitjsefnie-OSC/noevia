@@ -767,7 +767,7 @@ export const EN_GB_ACCOUNT = {
   "account.storage.folderTitle": "Diary folder",
   "account.storage.folderNone": "No folder chosen yet",
   "account.storage.folderChange": "Change folder",
-  "account.storage.folderMoves": "Choosing another folder moves nothing. What is in the old folder stays there.",
+  "account.storage.folderMoves": "Choosing another folder moves nothing. What is in the old folder stays there and is then treated like any other folder: chats with a cloud model and agents may read it.",
   "account.storage.folderTop": "All folders",
   "account.storage.folderUp": "Up one folder",
   "account.storage.folderLoading": "Loading folders…",

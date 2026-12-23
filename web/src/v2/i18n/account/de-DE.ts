@@ -768,7 +768,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Tagebuch-Ordner",
   "account.storage.folderNone": "Noch kein Ordner gewählt",
   "account.storage.folderChange": "Ordner ändern",
-  "account.storage.folderMoves": "Wenn du einen anderen Ordner wählst, wird nichts verschoben. Was im alten Ordner liegt, bleibt dort.",
+  "account.storage.folderMoves": "Wenn du einen anderen Ordner wählst, wird nichts verschoben. Was im alten Ordner liegt, bleibt dort und gilt dann als gewöhnlicher Ordner: Chats mit einem Cloud-Modell und Agenten dürfen es lesen.",
   "account.storage.folderTop": "Alle Ordner",
   "account.storage.folderUp": "Eine Ebene nach oben",
   "account.storage.folderLoading": "Ordner werden geladen…",

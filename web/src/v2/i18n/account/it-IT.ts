@@ -768,7 +768,7 @@ export const IT_IT_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderTitle": "Cartella del diario",
   "account.storage.folderNone": "Nessuna cartella scelta",
   "account.storage.folderChange": "Cambia cartella",
-  "account.storage.folderMoves": "Scegliere un’altra cartella non sposta nulla. Quello che c’è nella vecchia cartella resta lì.",
+  "account.storage.folderMoves": "Scegliere un’altra cartella non sposta nulla. Quello che c’è nella vecchia cartella resta lì e viene poi trattato come una cartella qualsiasi: le chat con un modello cloud e gli agenti possono leggerlo.",
   "account.storage.folderTop": "Tutte le cartelle",
   "account.storage.folderUp": "Su di una cartella",
   "account.storage.folderLoading": "Caricamento delle cartelle…",
