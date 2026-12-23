@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { cancelNextcloud, fetchStorage, pollNextcloud, saveStorage, startNextcloud, testStorage, type StorageConnection, type StorageSaveResult } from '../../shared/api';
+import { cancelNextcloud, fetchStorage, findStorageSpace, pollNextcloud, saveStorage, startNextcloud, testStorage, type StorageConnection, type StorageSaveResult } from '../../shared/api';
 import { Button } from '../components/ui/button';
 import { webUrl } from '../lib/safe-url';
 import { Input } from '../components/ui/input';
@@ -38,6 +38,10 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
   const [starting, setStarting] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [finding, setFinding] = useState(false);
+  const [found, setFound] = useState<{ ok: boolean; text: string } | null>(null);
+  const latest = useRef({ value, secret });
+  latest.current = { value, secret };
   const [message, setMessage] = useState('');
   const [problem, setProblem] = useState('');
   const inFlight = useRef<Promise<unknown> | null>(null);
@@ -56,7 +60,7 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
   const patch = (next: Partial<StorageConnection>) => setValue((v) => (v ? { ...v, ...next } : v));
   const switchKind = (kind: StorageConnection['kind']) => {
     if (kind === 'nextcloud' && !server && value) setServer(nextcloudSignInAddress(value.baseUrl));
-    setProblem(''); setMessage(''); patch({ kind });
+    setProblem(''); setMessage(''); setFound(null); patch({ kind });
   };
 
   // The sign-in tab is opened inside the click, before any await: opened after the server answers, Safari and Brave block it.
@@ -125,7 +129,7 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
   const askFolder = kind !== loadedKind || !loaded?.corpusRoot;
   const signedIn = kind === 'nextcloud' && loadedKind === 'nextcloud' && !!value.secretConfigured && !value.secretNeedsReauth;
   // Said here before anything is sent; the server applies the same rule.
-  const missing = () => { const m = storageMissing(value, secret, loaded); setMessage(''); setProblem(m ?? ''); return !!m; };
+  const missing = () => { const m = storageMissing(value, secret, loaded); setFound(null); setMessage(''); setProblem(m ?? ''); return !!m; };
   const save = async () => {
     if (missing()) return;
     setBusy(true);
@@ -141,6 +145,23 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
     setBusy(true);
     try { await testStorage({ ...value, secret, useSavedSecret: keeps && !secret }); setMessage(t('account.storage.works')); }
     catch (e) { setProblem(storageProblem(e, 'test')); } finally { setBusy(false); }
+  };
+
+  // Asked only when the button is pressed, with what Test would send. The answer fills the address field and nothing else; Save keeps it. When
+  // what was asked about changed in the meantime (another address, name, password or kind), the answer is dropped.
+  const find = async () => {
+    if (missing()) return;
+    const asked = value;
+    const stale = () => { const now = latest.current; return !now.value || now.secret !== secret || (['kind', 'baseUrl', 'username'] as const).some((k) => now.value?.[k] !== asked[k]); };
+    setFinding(true);
+    try {
+      const { webDavUrl } = await findStorageSpace({ ...asked, secret, useSavedSecret: keeps && !secret });
+      if (stale()) return;
+      if (!webUrl(webDavUrl)) throw new Error('no address in the answer');
+      const same = webDavUrl.replace(/\/+$/, '') === asked.baseUrl.trim().replace(/\/+$/, '');
+      if (!same) patch({ baseUrl: webDavUrl });
+      setFound({ ok: true, text: t(same ? 'account.storage.findSame' : 'account.storage.findDone') });
+    } catch (e) { if (!stale()) setFound({ ok: false, text: storageProblem(e, 'find') }); } finally { setFinding(false); }
   };
 
   return (
@@ -173,13 +194,19 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
       )}
       {(kind === 'webdav' || kind === 's3') && (
         <>
-          <Field label={kind === 's3' ? t('account.storage.endpoint') : t('account.storage.webdavAddress')}><Input value={value.baseUrl} autoCapitalize="none" spellCheck={false} onChange={(e) => patch({ baseUrl: e.target.value })} /></Field>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-0 flex-1 basis-60"><Field label={kind === 's3' ? t('account.storage.endpoint') : t('account.storage.webdavAddress')}><Input value={value.baseUrl} autoCapitalize="none" spellCheck={false} onChange={(e) => { setFound(null); patch({ baseUrl: e.target.value }); }} /></Field></div>
+              {kind === 'webdav' && <Button variant="outline" disabled={busy || finding} aria-describedby={found ? 'storage-find-note' : undefined} onClick={() => void find()}>{finding ? t('account.storage.finding') : t('account.storage.find')}</Button>}
+            </div>
+            {kind === 'webdav' && found && <p id="storage-find-note" role={found.ok ? 'status' : 'alert'} className={found.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{found.text}</p>}
+          </div>
           {kind === 'webdav' && looksLikeNextcloud(value.baseUrl) && <p className={note}>{t('account.storage.looksNextcloud')} <button type="button" className="text-brand underline-offset-4 hover:underline" onClick={() => switchKind('nextcloud')}>{t('account.storage.easier')}</button></p>}
           {kind === 's3' && <Field label={t('account.storage.bucket')}><Input value={value.bucket ?? ''} onChange={(e) => patch({ bucket: e.target.value })} /></Field>}
           {kind === 's3' && <Field label={t('account.storage.region')}><Input placeholder="us-east-1" value={value.region ?? ''} onChange={(e) => patch({ region: e.target.value.trim().toLowerCase() })} /></Field>}
           {askFolder && <Field label={kind === 's3' ? t('account.storage.bucketFolder') : t('account.storage.folder')}><Input value={value.corpusRoot} onChange={(e) => patch({ corpusRoot: e.target.value })} /></Field>}
           <Field label={kind === 's3' ? t('account.storage.accessKey') : t('account.devices.username')}><Input autoComplete="off" value={value.username} onChange={(e) => patch({ username: e.target.value })} /></Field>
-          <Field label={kind === 's3' ? t('account.storage.secretKey') : t('account.devices.appPassword')} hint={keeps ? t('account.storage.keepSaved') : kind === loadedKind && loaded?.secretConfigured ? (problem ? undefined : t('account.conn.stNeedSecret')) : t('account.storage.sentOnce')}>
+          <Field label={kind === 's3' ? t('account.storage.secretKey') : t('account.devices.appPassword')} hint={keeps ? t('account.storage.keepSaved') : kind === loadedKind && loaded?.secretConfigured && !secret ? (problem ? undefined : t('account.conn.stNeedSecret')) : t('account.storage.sentOnce')}>
             <Input type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} />
           </Field>
           {kind === loadedKind && value.secretNeedsReauth && <p className="text-xs text-warning">{t('account.storage.stopped')}</p>}
