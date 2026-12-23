@@ -102,6 +102,15 @@ async function walk(browser, size, scheme) {
     check((await ctx.cookies(`${base}/api/chat`)).every((c) => c.name !== 'noevia_novie_pass'), `${at}: and no other route gets it`);
     await fits('hello');
     await shot('2-hello');
+    if (size.phone) {
+      await page.locator('[data-phone-tab="agent"]').tap();
+      const menu = page.locator('[data-phone-menu]');
+      await page.waitForTimeout(500);
+      check(/Novie/.test(await menu.locator('h2').first().innerText()), `${at}: the phone's menu is called Novie`);
+      await shot('12-menu');
+      await page.locator('[data-menu-close]').evaluate((b) => b.click());
+      await page.waitForTimeout(500);
+    }
 
     await say(`what's up ${WORD}`);
     await answered(1);
