@@ -59,14 +59,15 @@ export function savedNote(saved: StorageSaveResult, ok: string): string {
  *  ('browse', 'folder'): what went wrong and what to do. The save route sends codes. The folder list and the test send only a fixed text with
  *  the storage server's answer in it ("storage returned 404", "WebDAV returned 401", "S3 returned 403 …", pinned by the server's own tests),
  *  so the number is read from there; the text itself is never shown. */
-export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 'folder'): string {
+export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 'folder' | 'find'): string {
   const { code, message = '' } = (e ?? {}) as { code?: string; message?: string };
   const picking = action === 'browse' || action === 'folder';
   const rejected = () => t(picking ? 'account.conn.stSavedRejected' : 'account.conn.storageRejected');
   if (code === 'storageLoginRejected') return rejected();
   if (code === 'storageChanged' || (picking && code === 'storageSecretRequired')) return t('account.conn.stChanged');
+  if (code === 'storageSpaceNotOffered') return t('account.storage.findNone');
   if (code === 'storageSecretRequired') return t('account.conn.stNeedSecret');
-  const answered = /^(storage|WebDAV|S3) returned (\d{3})\b/.exec(message);
+  const answered = /^(storage|the storage server|WebDAV|S3) returned (\d{3})\b/.exec(message);
   if (answered) {
     const [s3, status] = [answered[1] === 'S3', Number(answered[2])];
     if (status === 401 || (s3 && status === 403)) return rejected();
@@ -78,7 +79,7 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
   if (/did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
   if (/could not be reached|^fetch failed$/.test(message)) return t('account.conn.stUnreachable');
   if (/not approved for member connections/.test(message)) return t('account.conn.stNotAllowed');
-  return plainError(e, t(action === 'test' ? 'account.conn.storageTestFailed' : action === 'browse' ? 'account.conn.stBrowseFailed' : 'account.conn.storageSaveFailed'));
+  return plainError(e, t(action === 'find' ? 'account.storage.findFailed' : action === 'test' ? 'account.conn.storageTestFailed' : action === 'browse' ? 'account.conn.stBrowseFailed' : 'account.conn.storageSaveFailed'));
 }
 
 const bare = (s?: string) => String(s ?? '').replace(/\/+$/, '');

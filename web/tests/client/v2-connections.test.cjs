@@ -62,6 +62,7 @@ function world(over = {}) {
       return { entries: { '': [dir('Alpha'), dir('Noevia'), { name: 'loose.md', path: 'loose.md', isDir: false, size: 3, ext: '.md' }], Noevia: [dir('Noevia/Diary'), dir('Noevia/Pages & more')] }[at] ?? [] };
     }
     if (rel === '/api/integrations/storage/test' && method === 'POST') return st.saveError ? json({ error: 'HTTP 401 /api/integrations/storage/test', code: st.saveError }, 401) : { ok: true };
+    if (rel === '/api/integrations/storage/space' && method === 'POST') return st.space ? st.space(body) : json({ error: 'raw server words', code: 'storageSpaceNotOffered' }, 404);
     if (rel === '/api/integrations/storage/nextcloud/start' && method === 'POST') {
       if (st.ncStartError) return json({ error: 'raw words', code: st.ncStartError.code, reason: st.ncStartError.reason, retryAfter: st.ncStartError.retryAfter }, 400);
       return { flowId: 'flow-secret-1', loginUrl: 'https://cloud.example.com/index.php/login/flow/abc', expiresAt: Date.now() + 600000 };
@@ -478,6 +479,116 @@ test('Storage: a WebDAV save sends the secret once, clears the box, and a reject
 
 const DAV = { kind: 'webdav', baseUrl: 'https://dav.example.com/files', username: 'sam', corpusRoot: 'Noevia/Diary', secretConfigured: true };
 const puts = (d) => d.requests.filter((r) => r.url === '/api/integrations/storage' && r.method === 'PUT');
+
+// sbstndalton/noevia#4500: "Find my address" asks the storage server for the address of the account's own space.
+const SPACE = 'https://dav.example.com/dav/spaces/qa-made-up';
+const spaces = (d) => d.requests.filter((r) => r.url === '/api/integrations/storage/space');
+const addressBox = (d) => d.qa('label').find((l) => l.textContent.startsWith('WebDAV address')).querySelector('input');
+const nameBox = (d) => d.qa('label').find((l) => l.textContent.startsWith('Username')).querySelector('input');
+
+test('Storage: Find my address asks only when pressed, fills the address and nothing else, and saves nothing', async () => {
+  const { st, handler } = world({ storage: { ...DAV } });
+  st.space = () => ({ webDavUrl: SPACE });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change connection'));
+    await d.setValue(d.q('input[type="password"]'), 'made-up-77');
+    await d.settle();
+    assert.equal(spaces(d).length, 0, 'nothing is looked up before the press');
+    await d.click(button(d, 'Find my address'));
+    await d.settle();
+    assert.equal(spaces(d).length, 1);
+    const { kind, baseUrl, username, secret, useSavedSecret } = spaces(d)[0].body;
+    assert.deepEqual({ kind, baseUrl, username, secret, useSavedSecret }, { kind: 'webdav', baseUrl: DAV.baseUrl, username: 'sam', secret: 'made-up-77', useSavedSecret: false });
+    assert.equal(addressBox(d).value, SPACE);
+    assert.equal(nameBox(d).value, 'sam');
+    assert.equal(d.q('input[type="password"]').value, 'made-up-77', 'the typed password stays for Save');
+    assert.match(d.text(), /Address filled in\. Press Save to keep it\./);
+    assert.equal(puts(d).length, 0, 'nothing is saved');
+    assert.ok(!stored(d).includes('made-up-77'));
+    await d.click(button(d, 'Find my address'));
+    await d.settle();
+    assert.match(d.text(), /This is already your address\./);
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.equal(puts(d).length, 1);
+    assert.equal(puts(d)[0].body.baseUrl, SPACE);
+  });
+});
+
+test('Storage: Find my address uses the saved password under the same rule as Test, and says when it may not', async () => {
+  const { st, handler } = world({ storage: { ...DAV } });
+  st.space = () => ({ webDavUrl: SPACE });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change connection'));
+    await d.setValue(addressBox(d), 'https://other.example.com/dav');
+    await d.click(button(d, 'Find my address'));
+    await d.settle();
+    assert.equal(spaces(d).length, 0, 'the saved password goes to no other address');
+    assert.match(d.q('[role="alert"]').textContent, /Enter it again/);
+    await d.setValue(addressBox(d), DAV.baseUrl);
+    await d.click(button(d, 'Find my address'));
+    await d.settle();
+    assert.equal(spaces(d).length, 1);
+    assert.equal(spaces(d)[0].body.useSavedSecret, true);
+    assert.equal(spaces(d)[0].body.secret, '');
+    assert.equal(addressBox(d).value, SPACE);
+    assert.match(d.text(), /the saved password or key is not used\. Enter it again/, 'the found address is a new one, so Save will ask for the password');
+  });
+});
+
+test('Storage: an answer that comes after the address or the kind changed is dropped', async () => {
+  const { st, handler } = world({ storage: { ...DAV } });
+  let answer;
+  st.space = () => new Promise((resolve) => { answer = resolve; });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change connection'));
+    await d.setValue(d.q('input[type="password"]'), 'made-up-77');
+    await d.click(button(d, 'Find my address'));
+    await d.settle();
+    assert.ok(button(d, 'Looking…').disabled);
+    await d.setValue(addressBox(d), 'https://dav.example.com/typed');
+    await d.act(async () => { answer({ webDavUrl: SPACE }); });
+    await d.settle();
+    assert.equal(addressBox(d).value, 'https://dav.example.com/typed');
+    assert.doesNotMatch(d.text(), /Address filled in/);
+    await d.click(button(d, 'Find my address'));
+    await d.settle();
+    const kinds = d.q('select');
+    await d.act(async () => { kinds.value = 's3'; kinds.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
+    assert.equal(button(d, 'Find my address') || button(d, 'Looking…'), undefined, 'only for WebDAV');
+    await d.act(async () => { answer({ webDavUrl: SPACE }); });
+    await d.settle();
+    assert.ok(!d.qa('input').some((i) => i.value === SPACE));
+  });
+});
+
+test('Storage: what Find my address could not do is said in plain words, and an odd answer is never filled in', async () => {
+  const { st, handler } = world({ storage: { ...DAV } });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change connection'));
+    await d.setValue(d.q('input[type="password"]'), 'made-up-77');
+    for (const [reply, words] of [
+      [() => json({ error: 'raw server words', code: 'storageSpaceNotOffered' }, 404), /does not say what your address is\. Keep the one you typed/],
+      [() => json({ error: 'raw server words', code: 'storageLoginRejected' }, 400), /did not accept that username and password/],
+      [() => json({ error: 'the storage server could not be reached' }, 502), /could not be reached\. Check that it is switched on/],
+      [() => json({ error: 'the storage server did not answer in time' }, 504), /took too long to answer/],
+      [() => json({ error: 'the storage server returned 503' }, 502), /a problem of its own/],
+      [() => ({}), /Your address could not be found/],
+      [() => ({ webDavUrl: 'javascript:alert(1)' }), /Your address could not be found/],
+    ]) {
+      st.space = reply;
+      await d.click(button(d, 'Find my address'));
+      await d.settle();
+      assert.match(d.q('[role="alert"]').textContent, words);
+      assert.ok(!d.text().includes('raw server words'));
+      assert.equal(addressBox(d).value, DAV.baseUrl);
+    }
+  });
+});
 const folderRow = (d, name) => d.qa('[data-storage-folder] li button').find((b) => b.querySelector('span').textContent === name);
 
 test('Storage: the Diary folder is picked from a list of folder names, one level at a time, and saved with no address or password asked', async () => {
