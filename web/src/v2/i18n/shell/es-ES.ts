@@ -273,6 +273,7 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.mine": "Lo tienes tú. Vuelve a Novie tras 5 minutos sin tocarlo.",
   "shell.novieComputer.backSoon": "Vuelve a Novie en {seconds} s. Toca la imagen para conservarlo.",
   "shell.novieComputer.leavePicture": "Mayús + Esc sale de la imagen",
+  "shell.novieComputer.notSent": "Ahora no hay imagen en directo. No se envía nada de lo que escribas.",
   "shell.novieComputer.typeHere": "Escribir en el ordenador de Novie",
   "shell.novieComputer.endIdle": "5 minutos sin tocarlo: vuelve a tenerlo Novie.",
   "shell.novieComputer.endLongest": "Ha pasado la hora: vuelve a tenerlo Novie. Toma el control otra vez si lo necesitas.",

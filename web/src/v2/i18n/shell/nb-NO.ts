@@ -273,6 +273,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.mine": "Du har den. Den går tilbake til Novie etter 5 minutter uten berøring.",
   "shell.novieComputer.backSoon": "Går tilbake til Novie om {seconds} s. Trykk på bildet for å beholde den.",
   "shell.novieComputer.leavePicture": "Shift + Esc går ut av bildet",
+  "shell.novieComputer.notSent": "Ikke noe direktebilde akkurat nå. Ingenting av det du skriver, blir sendt.",
   "shell.novieComputer.typeHere": "Skriv på maskinen til Novie",
   "shell.novieComputer.endIdle": "5 minutter uten berøring: Novie har den igjen.",
   "shell.novieComputer.endLongest": "Timen er over: Novie har den igjen. Ta over på nytt hvis du trenger den.",

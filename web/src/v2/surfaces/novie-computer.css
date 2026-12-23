@@ -13,6 +13,8 @@
 .her-screen-picture canvas[data-still] { position: absolute; inset: 0; width: 100%; height: 100% }
 .her-screen-picture[data-old="connecting"] { opacity: .5; transition-delay: calc(var(--dur-menu) * 3) }
 .her-screen-picture[data-old="off"] { opacity: .3 }
+/* While he has it, an old picture must never pass for the real one, not for a moment. */
+.her-screen-frame[data-mine] .her-screen-picture[data-old] { opacity: .3; transition: none }
 /* Nearer: the frame takes the whole room and the picture its own size, moved about by scrolling. */
 .her-screen-frame[data-near] { width: 100%; height: 100%; aspect-ratio: auto }
 .her-screen-frame[data-near] .her-screen-scroll { overflow: auto; overscroll-behavior: contain }

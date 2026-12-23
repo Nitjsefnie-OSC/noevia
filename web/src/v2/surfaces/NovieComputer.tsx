@@ -40,6 +40,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
   const [typing, setTyping] = useState(false);
   const screen = useRef<Watching | null>(null);
   const hand = useRef<Hand | null>(null);
+  const seeing = useRef(false);
   const main = useRef<HTMLButtonElement>(null);
   const keys = useRef<HTMLTextAreaElement>(null);
   const mine = who.at === 'mine';
@@ -47,6 +48,8 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
   useEffect(() => {
     if (!picture.current) return undefined;
     const watching = watchScreen(picture.current, (next) => {
+      seeing.current = next.at === 'live';
+      hand.current?.sees(seeing.current);
       setState(next);
       if (next.at === 'live') setSize({ width: next.width, height: next.height });
     }, tools);
@@ -82,8 +85,10 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
       setTyping(false);
       setNote(next.why && END_NOTE[next.why]);
     }, handTools);
+    hand.current.sees(seeing.current);
   };
   const paste = async () => {
+    if (!seeing.current) return;
     let text: string;
     try { text = await navigator.clipboard.readText(); } catch { setNote('shell.novieComputer.pasteNo'); return; }
     if ([...text].length > PASTE_MAX) { setNote('shell.novieComputer.pasteLong'); return; }
@@ -96,7 +101,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
 
   const live = state.at === 'live';
   const still = !live && !!state.still;
-  const line = who.at === 'mine' ? (who.backIn === null ? t('shell.novieComputer.mine') : t('shell.novieComputer.backSoon', { seconds: who.backIn }))
+  const line = who.at === 'mine' && (live || who.backIn !== null) ? (who.backIn === null ? t('shell.novieComputer.mine') : t('shell.novieComputer.backSoon', { seconds: who.backIn }))
     : live ? t('shell.novieComputer.live')
       : state.at === 'off' ? t('shell.novieComputer.since', { time: formatTime(state.since) })
         : t('shell.novieComputer.connecting');
@@ -128,11 +133,12 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
           </div>
           {!live && (
             <div className="her-screen-off" data-over={still ? '' : undefined}>
-              {state.at === 'connecting' && !still && <span>{t('shell.novieComputer.connecting')}</span>}
+              {state.at === 'connecting' && (mine ? <b>{t('shell.novieComputer.connecting')}</b> : !still && <span>{t('shell.novieComputer.connecting')}</span>)}
               {state.at === 'off' && <><b>{t(OFF_TITLE[state.why])}</b><span>{t('shell.novieComputer.retrying')}</span></>}
+              {mine && <span role="alert">{t('shell.novieComputer.notSent')}</span>}
             </div>
           )}
-          {mine && <TypeHere ref={keys} type={type} tap={tap} onOpen={setTyping} />}
+          {mine && <TypeHere ref={keys} blind={!live} type={type} tap={tap} onOpen={setTyping} />}
           <span className="her-screen-tip" aria-live="polite" data-shown={tip && live && !mine ? '' : undefined}>{tip && live && !mine ? t('shell.novieComputer.onlyWatching') : ''}</span>
         </div>
       </div>
@@ -144,7 +150,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
           </Button>
           {mine && <>
             <Button variant="secondary" className="her-screen-touch" aria-pressed={typing} onPointerDown={(e) => e.preventDefault()} onClick={() => { if (typing) keys.current?.blur(); else keys.current?.focus(); }}><Keyboard /> <span className="her-screen-word">{t('shell.novieComputer.keyboard')}</span></Button>
-            <Button variant="secondary" onPointerDown={(e) => { if (typing) e.preventDefault(); }} onClick={() => void paste()}><ClipboardPaste /> <span className="her-screen-word">{t('shell.novieComputer.paste')}</span></Button>
+            <Button variant="secondary" aria-disabled={!live || undefined} onPointerDown={(e) => { if (typing) e.preventDefault(); }} onClick={() => void paste()}><ClipboardPaste /> <span className="her-screen-word">{t('shell.novieComputer.paste')}</span></Button>
             <span className="her-screen-out">{t('shell.novieComputer.leavePicture')}</span>
           </>}
         </div>

@@ -25,7 +25,7 @@ export const waitBefore = (n: number): number => [1, 2, 4, 8, 15][n] * 1000 || 3
 const SILENCE_MS = 35_000;
 /** A phone that comes back from another app can hang while it opens the line. The first try is given up after this; the server itself needs ten seconds at most. */
 const OPEN_MS = 12_000;
-/** How long the last picture stays while there is no new one. */
+/** How long the last picture stays while there is no new one, counted from the last word of its view. A sleeping phone's timers stand still, so the clock decides. */
 const STILL_MS = 60_000;
 /** A new view counts as live once there is something to see on it; until then the last picture covers it. Looked at this often. Half of it is enough; after a
  *  second anything is; and after eight seconds her screen really is black. */
@@ -97,6 +97,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   let heardAt = 0;
   let canvas: HTMLCanvasElement | null = null; // of the view that is live
   let still: HTMLCanvasElement | null = null; // the last picture of the one before
+  let stillAt = 0;
   let old: number | undefined;
   let now: ScreenState = { at: 'connecting' };
 
@@ -108,18 +109,20 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     end?.();
     end = null;
     shown = null;
+    if (still && Date.now() - stillAt >= STILL_MS) { dropStill(); if (now.at !== 'live') say(now); }
     if (!canvas) return;
     // The viewer takes its canvas off the page. A copy stays until the next picture is there; without it every break is a blank. A view that ended before
     // anything was drawn leaves the older copy where it is.
-    if (drawn(canvas) > 0) {
+    if (drawn(canvas) > 0 && Date.now() - heardAt < STILL_MS) {
       dropStill();
+      stillAt = heardAt;
       still = copyOf(canvas);
       target.append(still);
     }
     canvas = null;
     if (!still) return;
     window.clearTimeout(old);
-    old = window.setTimeout(() => { dropStill(); if (now.at !== 'live') say(now); }, STILL_MS);
+    old = window.setTimeout(() => { dropStill(); if (now.at !== 'live') say(now); }, Math.max(0, stillAt + STILL_MS - Date.now()));
   };
   const fit = (viewer: Viewer) => {
     const near = !!grip?.near;

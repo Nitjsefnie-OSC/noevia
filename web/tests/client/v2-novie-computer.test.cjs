@@ -300,6 +300,35 @@ test('while he has her computer a look elsewhere keeps the view, and after a bre
   });
 });
 
+test('a phone that slept shows no picture older than a minute, however it wakes', async () => {
+  for (const [name, asleep, wake, grip] of [['hidden, then shown', 'hidden', 'visible', false], ['woken without a word', null, 'pageshow', false], ['while he has it', 'hidden', 'visible', true]]) {
+    for (const [hours, left] of [[3, 0], [40 / 3600, 1]]) {
+      await withDom(server, {}, async (d) => {
+        const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
+        const { views, tools } = madeUp(d);
+        let seen = 'visible', later = 0;
+        const clock = Date.now;
+        Date.now = () => clock() + later;
+        Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, get: () => seen });
+        const turn = (to) => { if (to === 'pageshow') { d.w.dispatchEvent(new d.w.Event(to)); return; } seen = to; d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); };
+        const box = d.w.document.createElement('div');
+        const told = [];
+        const watching = watchScreen(box, (s) => told.push(s), tools);
+        try {
+          await until(d, views, 1);
+          views[0].line.say(2);
+          if (grip) watching.grip({ touch() {}, near: false, fingers: true });
+          if (asleep) turn(asleep);
+          later = hours * 3600_000;
+          turn(wake);
+          assert.equal(box.querySelectorAll('canvas[data-still]').length, left, `${name}, ${hours} hours`);
+          assert.deepEqual([told.at(-1).at, !!told.at(-1).still], ['connecting', !!left], `${name}, ${hours} hours`);
+        } finally { watching.stop(); Date.now = clock; }
+      });
+    }
+  }
+});
+
 test('nothing reads or writes a clipboard while watching, and the picture takes no events', () => {
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', f), 'utf8').replace(/^\s*(\/\/|\/\*|\*).*$/gm, '');
   const code = read('data/novie-screen.ts');
