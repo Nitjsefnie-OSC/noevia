@@ -58,7 +58,7 @@ const TEXT_EXTENSIONS: [&str; 15] = [
     ".css",
 ];
 const DIARY_STAYS_OUT: &str = "Your Diary folder is never copied into a project.";
-const DIARY_EVERYWHERE: &str = "Your Diary has no folder of its own in this storage, so linked folders are not copied into projects. Give it one under Settings, Storage.";
+const DIARY_EVERYWHERE: &str = "Your Diary has no folder of its own in this storage, so linked folders are not copied into projects. With WebDAV or Nextcloud you can give it one under Settings, Storage.";
 const DIARY_UNREADABLE: &str =
     "Where your Diary is could not be read, so nothing was refreshed. Try again shortly.";
 const BUSY_CODE: &str = "large-document-busy";
@@ -1831,7 +1831,11 @@ mod tests {
                 asked.set(asked.get() + 1);
                 Some(Diary::of(
                     "webdav",
-                    if asked.get() == 1 { "Elsewhere" } else { "docs/Diary" },
+                    if asked.get() == 1 {
+                        "Elsewhere"
+                    } else {
+                        "docs/Diary"
+                    },
                 ))
             },
         });

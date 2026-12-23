@@ -125,9 +125,9 @@ fn normalise(path: &str) -> Option<String> {
 fn inside(path: &str, root: &str) -> bool {
     root.is_empty()
         || normalise(path).filter(|p| !p.is_empty()).is_none_or(|p| {
-        p.strip_prefix(root)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
+            p.strip_prefix(root)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
 /// The name of a file's stored text, when it is one Noevia gives.
@@ -290,9 +290,17 @@ mod tests {
                 && Diary::of("webdav", "A /Diary").keeps_out("A /Diary/x")
         );
         // No folder of its own: everything may be the Diary's.
-        for (kind, folder) in [("webdav", ""), ("nextcloud", "/"), ("nextcloud", "../x"), ("s3", "Notes/Diary")] {
+        for (kind, folder) in [
+            ("webdav", ""),
+            ("nextcloud", "/"),
+            ("nextcloud", "../x"),
+            ("s3", "Notes/Diary"),
+        ] {
             let d = Diary::of(kind, folder);
-            assert!(d.everywhere() && d.keeps_out("Work/a.md") && d.hides(&file("a.md", "Work")), "{kind} {folder}");
+            assert!(
+                d.everywhere() && d.keeps_out("Work/a.md") && d.hides(&file("a.md", "Work")),
+                "{kind} {folder}"
+            );
         }
         for kind in ["local", ""] {
             assert_eq!(Diary::of(kind, "Notes"), Diary::Unknown);
@@ -302,18 +310,36 @@ mod tests {
 
     #[test]
     fn without_a_folder_of_its_own_linked_copies_go_and_the_projects_own_folder_stays() {
-        let (root, dir) = account(serde_json::json!({"projects":[{"id":"p1","projectFolder":"noevia projects/p1","files":[
+        let (root, dir) = account(
+            serde_json::json!({"projects":[{"id":"p1","projectFolder":"noevia projects/p1","files":[
             {"name":"Work/plan.md","source":"Work","content":"may be anything"},
             {"name":"noevia projects/p1/Text/up.md","source":"noevia projects/p1","content":"upload"},
-            {"name":"upload.md","content":"upload"}]}]}));
+            {"name":"upload.md","content":"upload"}]}]}),
+        );
         for kind in ["local", ""] {
             assert_eq!(drop_copies(at(root.path()), &Diary::of(kind, "")), Ok(0));
         }
-        assert_eq!(drop_copies(at(root.path()), &Diary::of("s3", "diary")), Ok(1));
+        assert_eq!(
+            drop_copies(at(root.path()), &Diary::of("s3", "diary")),
+            Ok(1)
+        );
         assert_eq!(
             listed(&dir),
-            ["noevia projects/p1/Text/up.md from noevia projects/p1", "upload.md from -"]
+            [
+                "noevia projects/p1/Text/up.md from noevia projects/p1",
+                "upload.md from -"
+            ]
         );
+        // A project folder of one name is no Diary folder either: what is loose in it stays.
+        let (root, dir) = account(
+            serde_json::json!({"projects":[{"id":"p1","projectFolder":"p1","files":[
+            {"name":"p1/plan.md","source":"p1","content":"loose"}]}]}),
+        );
+        assert_eq!(
+            drop_copies(at(root.path()), &Diary::of("webdav", "")),
+            Ok(0)
+        );
+        assert_eq!(listed(&dir), ["p1/plan.md from p1"]);
     }
 
     #[test]
