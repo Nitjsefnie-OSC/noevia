@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { createInvitation, createRecovery, deleteUser, fetchUsers, setUserDisabled, type AuthUser } from '../../shared/api';
 import { useSession } from '../data/session';
 import { plainError } from '../lib/errors';
-import { Choice, Row, Section } from './SettingsPanes';
+import { Choice, Section } from './SettingsPanes';
 import '../i18n/common';
 import '../i18n/account';
 import { t as tNow, useT } from '../i18n';

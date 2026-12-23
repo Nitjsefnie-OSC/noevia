@@ -460,7 +460,7 @@ const EMPTY = () => undefined;
 /** Settings panes show a control only once its setting has loaded (a failed read is said, not shown as a default): answer those reads. */
 const PANE_SETTINGS = (rel) => ({
   '/api/chat-framing/preferences': { autoAccept: false, keepReasoningTraces: false },
-  '/api/chat-vault-mirror/preferences': { enabled: false, available: false },
+  '/api/chat-vault-mirror/preferences': { enabled: false, available: true },
   '/api/routing-default': { routing: 'auto' },
   '/api/reasoning-settings': { default: 'default', effort: 'default', mode: 'auto', admin: false },
   '/api/sampling-settings': { enabled: false, admin: false },

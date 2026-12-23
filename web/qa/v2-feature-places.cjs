@@ -16,7 +16,7 @@ const check = (ok, msg) => { if (!ok) failed += 1; console.log(`${ok ? 'PASS' : 
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 async function start(env) {
   const port = await freePort();
-  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_AGENT: '1', QA_CODE: '1', ...env }, stdio: 'ignore' });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_AI_PANE: '1', QA_CLI_RUNNER: '1', QA_AGENT: '1', QA_CODE: '1', QA_MEMORY_SETTINGS: '1', ...env }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
   child.kill(); throw new Error('the stub server did not start');
@@ -33,6 +33,8 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
         const at = `${size} ${colorScheme}, all ${state}`;
         const ctx = await browser.newContext({ ...opts, colorScheme });
         if (state === 'on') await ctx.addInitScript(() => { try { if (!sessionStorage.getItem('qa')) { sessionStorage.setItem('qa', '1'); localStorage.setItem('noevia.v2.showUnfinished', 'true'); } } catch { /* ignore */ } });
+        const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+        if (login.status() !== 200) throw new Error(`login ${login.status()}`);
         const p = await ctx.newPage();
         const errors = []; const puts = [];
         p.on('pageerror', (e) => errors.push(e.message));
@@ -45,6 +47,7 @@ const PLACES = { assistant: 'Assistant', engine: 'Engine', privacy: 'Privacy', m
           const rows = p.locator(`[data-feature-rows="${place}"]`);
           const n = await rows.locator('[data-feature-switch]').count();
           if (state === 'on') check(n > 0, `${at}: ${place} has its switches (${n})`);
+          if (slug === 'memory') check(await p.locator('[data-brain-flag]').count() === 0, `${at}: Memory leaves out the switches nothing uses yet`);
           if (n === 0) continue;
           seen.push(...await rows.locator('[data-feature-switch]').evaluateAll((all) => all.map((b) => b.getAttribute('data-feature-switch'))));
           await p.mouse.move(5, 5); await rows.scrollIntoViewIfNeeded(); await p.waitForTimeout(300);
