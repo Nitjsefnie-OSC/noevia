@@ -55,6 +55,7 @@ rust-project-writes = []
 harness-client = ["dep:harness-client"]
 
 [dependencies]
+model-family = { path = "../../crates/model-family" }
 chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
 chrono-tz = "=0.10.4"
 noevia-browser-sidecar = { path = "../noevia-browser-sidecar" }

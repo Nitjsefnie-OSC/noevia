@@ -617,6 +617,7 @@ dependencies = [
  "futures-util",
  "genui-spec",
  "js-json",
+ "model-family",
  "prompt-framing",
  "provider-error",
  "regex",
@@ -2570,6 +2571,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "model-family"
+version = "0.1.0"
+
+[[package]]
 name = "model-files"
 version = "0.1.0"
 dependencies = [
@@ -2929,6 +2934,7 @@ dependencies = [
  "mcp-servers",
  "model-card-settings",
  "model-decider",
+ "model-family",
  "model-manager-proxy",
  "model-pull",
  "model-stream",
@@ -3804,6 +3810,7 @@ name = "role-engine"
 version = "0.1.0"
 dependencies = [
  "js-json",
+ "model-family",
  "role-context",
  "sha2",
  "stream-guard",
@@ -4415,6 +4422,7 @@ name = "server-reasoning-settings"
 version = "0.1.0"
 dependencies = [
  "js-json",
+ "model-family",
  "proptest",
  "serde_json",
  "server-store",
