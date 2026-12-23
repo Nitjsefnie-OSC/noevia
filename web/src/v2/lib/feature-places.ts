@@ -6,9 +6,11 @@
 //   (who finishes what: the goal document).
 // A switch the server's own set-up fixes is not shown: nobody can change it here.
 
-export type FeaturePlace = 'Assistant' | 'Engine' | 'Privacy' | 'Memory' | 'Providers' | 'Devices' | 'Agent' | 'Code' | 'Backups';
-const PLACES: readonly string[] = ['Assistant', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Code', 'Backups'] satisfies FeaturePlace[];
+export type FeaturePlace = 'Assistant' | 'Layout' | 'Engine' | 'Privacy' | 'Memory' | 'Providers' | 'Devices' | 'Agent' | 'Code' | 'Backups';
+const PLACES: readonly string[] = ['Assistant', 'Layout', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Code', 'Backups'] satisfies FeaturePlace[];
 export const isFeaturePlace = (page: string): page is FeaturePlace => PLACES.includes(page);
+/** The part of a page that holds its switches, so a search can go right to it. */
+export const switchSection = (place: FeaturePlace) => `switches-${place.toLowerCase()}`;
 export interface FeatureHome { place: FeaturePlace; ready: boolean }
 
 export const FEATURE_HOMES: Readonly<Record<string, FeatureHome>> = {
@@ -16,7 +18,7 @@ export const FEATURE_HOMES: Readonly<Record<string, FeatureHome>> = {
   steerQueue: { place: 'Assistant', ready: true },
   chatFraming: { place: 'Assistant', ready: false },
   framingReasoner: { place: 'Assistant', ready: false },
-  previews: { place: 'Assistant', ready: false },
+  previews: { place: 'Layout', ready: false },
   kiwix: { place: 'Assistant', ready: true },
   routingModes: { place: 'Engine', ready: true },
   engineView: { place: 'Engine', ready: true },
