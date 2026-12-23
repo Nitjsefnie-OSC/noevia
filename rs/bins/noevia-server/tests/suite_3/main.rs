@@ -6,7 +6,6 @@ mod system_one_roles;
 mod auto_roles;
 mod change_journal;
 mod chat_framing_native;
-mod chat_wire_memory;
 mod cli_providers;
 mod decision_settings;
 mod diary_follow_up_920;

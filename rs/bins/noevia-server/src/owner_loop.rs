@@ -384,10 +384,14 @@ pub fn resolve_signing_key_from_fd(
         }
         Err(_) => Err(REASON_SECRET),
     };
-    let _ = nix::unistd::close(fd);
 
+    // Close `fd` exactly once: `close_all_sibling_fds` covers it on refusal, and a second close
+    // could hit an unrelated descriptor that was given the same number in between.
     match read_res {
-        Ok(sk) => Ok(Some(Arc::new(sk))),
+        Ok(sk) => {
+            let _ = nix::unistd::close(fd);
+            Ok(Some(Arc::new(sk)))
+        }
         Err(_) => {
             close_all_sibling_fds(get);
             eprintln!("noevia-server: owner_loop.refused reason=secret");
@@ -1423,6 +1427,34 @@ mod tests {
         assert!(s
             .mint_turn_capability(good_sid, br#"{}"#, 1_000_000_000_000_000)
             .is_err());
+    }
+
+    /// A bad key on a real pipe is refused and its descriptor closed once, not twice: when the
+    /// refusal looks the number up again to close it, it must still be the inherited pipe.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_key_pipe_is_closed_exactly_once() {
+        let _guard = FD_LOCK.lock().unwrap();
+        let (r_fd, w_fd) = nix::unistd::pipe().unwrap();
+        File::from(w_fd).write_all(b"not a key").unwrap();
+        let raw = r_fd.into_raw_fd();
+        let link = || fs::read_link(format!("/proc/self/fd/{raw}")).ok();
+        let pipe = link().unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let get = |k: &str| {
+            (k == OWNER_LOOP_SIGNING_KEY_FD_ENV).then(|| {
+                seen.borrow_mut().push(link());
+                raw.to_string()
+            })
+        };
+        assert!(resolve_signing_key_from_fd(&get).unwrap().is_none());
+        let seen = seen.into_inner();
+        assert!(
+            seen.len() >= 2,
+            "the refusal closes by looking up: {seen:?}"
+        );
+        assert!(seen.iter().all(|l| l.as_ref() == Some(&pipe)), "{seen:?}");
+        assert_ne!(link(), Some(pipe), "fd must be closed after the refusal");
     }
 
     #[test]

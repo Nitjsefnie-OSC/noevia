@@ -3,6 +3,9 @@
 //! nothing else moves it: a line whose key is far larger than the budget passes through the front, with
 //! the budget spent (the held start and the line's end checked apart) and as a whole line with escaped
 //! keys, and the peak grows by much less than that key. Synthetic data only.
+//!
+//! Keep this file its own test target, holding only this test: inside a grouped suite the other
+//! tests' memory counts against its limits.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
