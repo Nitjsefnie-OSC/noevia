@@ -64,6 +64,7 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
   const picking = action === 'browse' || action === 'folder';
   const rejected = () => t(picking ? 'account.conn.stSavedRejected' : 'account.conn.storageRejected');
   if (code === 'storageLoginRejected') return rejected();
+  if (code === 'diary_tainted_external_refused') return t('account.conn.stDiaryLock');
   if (code === 'storageChanged' || (picking && code === 'storageSecretRequired')) return t('account.conn.stChanged');
   if (code === 'storageSecretRequired') return t('account.conn.stNeedSecret');
   const answered = /^(storage|WebDAV|S3) returned (\d{3})\b/.exec(message);
@@ -87,6 +88,16 @@ const bare = (s?: string) => String(s ?? '').replace(/\/+$/, '');
 export function keepsSavedSecret(next: StorageConnection, saved: StorageConnection | null): boolean {
   return !!saved?.secretConfigured && next.kind === saved.kind && next.kind !== 'local' && bare(next.baseUrl) === bare(saved.baseUrl) && next.username === saved.username
     && (next.kind !== 's3' || (bare(next.bucket) === bare(saved.bucket) && (next.region || 'us-east-1') === (saved.region || 'us-east-1')));
+}
+
+/** Does this form lead to another place than the saved one? Then the Diary and the files stay behind, and the form says so before anything is saved.
+ *  `signIn` is the address in the Nextcloud box, which is not part of the connection until the sign-in is done. */
+export function leadsElsewhere(next: StorageConnection, saved: StorageConnection | null, signIn = ''): boolean {
+  if (!saved) return false;
+  if (next.kind !== saved.kind) return true;
+  if (next.kind === 'local') return false;
+  if (next.kind === 'nextcloud') return !!signIn.trim() && bare(signIn.trim()) !== nextcloudSignInAddress(saved.baseUrl);
+  return bare(next.baseUrl) !== bare(saved.baseUrl) || next.username !== saved.username || (next.kind === 's3' && bare(next.bucket) !== bare(saved.bucket));
 }
 
 /** What is still missing before a WebDAV or S3 connection can be tested or saved, or null. */

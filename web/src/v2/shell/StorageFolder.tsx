@@ -93,7 +93,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
       )}
       <div className="flex flex-wrap gap-2">
         {typing
-          ? <Button variant="brand" disabled={busy || tidy(typed) === current || (canList && !tidy(typed))} onClick={() => void save(tidy(typed))}>{busy ? t('account.devices.working') : t('common.save')}</Button>
+          ? <Button variant="brand" disabled={busy || tidy(typed) === current || !tidy(typed)} onClick={() => void save(tidy(typed))}>{busy ? t('account.devices.working') : t('common.save')}</Button>
           : moved && path && folders && <Button variant="brand" className="max-w-full shrink" disabled={busy || path === current} onClick={() => void save(path)}><span className="truncate">{busy ? t('account.devices.working') : path === current ? t('account.storage.folderInUse') : t('account.storage.folderUse', { name: here })}</span></Button>}
         {!typing && listProblem && <Button variant="outline" onClick={() => { heading.current?.focus(); setAttempt((n) => n + 1); }}>{t('common.tryAgain')}</Button>}
         <Button variant="outline" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>

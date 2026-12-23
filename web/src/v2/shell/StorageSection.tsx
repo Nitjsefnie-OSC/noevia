@@ -7,7 +7,7 @@ import { SessionContext } from '../data/session';
 import '../i18n/common';
 import '../i18n/account';
 import { t as tNow, useT } from '../i18n';
-import { storageKinds, canStartSignIn, keepsSavedSecret, looksLikeNextcloud, nextcloudProblem, nextcloudSignInAddress, savedNote, storageKindName, storageMissing, storageProblem } from '../lib/connections-model';
+import { storageKinds, canStartSignIn, keepsSavedSecret, leadsElsewhere, looksLikeNextcloud, nextcloudProblem, nextcloudSignInAddress, savedNote, storageKindName, storageMissing, storageProblem } from '../lib/connections-model';
 import { Row, Section } from './settings-ui';
 import { StorageFolder } from './StorageFolder';
 import { DEFAULT_DIARY_FOLDER } from '../../shared/legacy-wire-names';
@@ -185,6 +185,8 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
           {kind === loadedKind && value.secretNeedsReauth && <p className="text-xs text-warning">{t('account.storage.stopped')}</p>}
         </>
       )}
+      {/* The one place where a Diary could seem to vanish: said before saving, not after. */}
+      {leadsElsewhere(value, loaded, server) && !waiting && <p data-storage-elsewhere="" className="text-xs text-warning">{t('account.storage.elsewhere')}{kind === 'local' && loaded?.secretConfigured ? ` ${t('account.storage.forgets')}` : ''}</p>}
       {kind !== 'nextcloud' && (
         <div className="flex flex-wrap gap-2">
           <Button variant="brand" disabled={busy} onClick={() => void save()}>{busy ? t('account.devices.working') : t('common.save')}</Button>
@@ -220,7 +222,7 @@ export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS, onChanged }: { poll
   return (
     <Section title={t('account.storage.title')} hint={t('account.storage.hint')}>
       <Row label={storage ? storageKindName(storage.kind) : error ? t('account.storage.notAvailable') : t('common.loading')}
-        hint={storage ? (isAdmin ? storage.baseUrl : '') || undefined : error || undefined}>
+        hint={storage ? (isAdmin && remote ? storage.baseUrl : '') || undefined : error || undefined}>
         {storage?.secretNeedsReauth && <span className="text-xs text-warning">{t('account.storage.signInAgain')}</span>}
       </Row>
       {remote && (
