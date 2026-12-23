@@ -31,7 +31,14 @@
 .second-menu[data-open] > .side > :nth-child(3) { transition-delay: calc(var(--dur-instant) * 2.5) }
 .second-menu[data-open] > .side > :nth-child(4) { transition-delay: calc(var(--dur-instant) * 3) }
 [data-shell="desktop"] [data-menu-open] > main { margin-inline-start: var(--rail-w) }
-@media print { [data-shell="desktop"] [data-menu-open] > main { margin-inline-start: 0 } }
+@media print { [data-shell="desktop"] [data-menu-open] > main { margin-inline-start: 0 } .slim-menu { display: none } }
+/* Forced colours drop every background: the entry you are on gets an outline, the count and the engine's light keep a visible shape. */
+@media (forced-colors: active) {
+  .slim-item[aria-current] { outline: 2px solid Highlight; outline-offset: -2px }
+  .slim-item:focus-visible { outline: 3px solid CanvasText; outline-offset: -3px }
+  .slim-badge { border: 1px solid CanvasText; color: CanvasText }
+  .slim-dot { forced-color-adjust: none }
+}
 
 /* The head of an app open inside the shell (Hermes, Novie's Place): its name, and the way to give it a whole tab. */
 .app-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3); min-height: 44px; padding: 0 var(--sp-2) 0 var(--sp-4); border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 600 }
