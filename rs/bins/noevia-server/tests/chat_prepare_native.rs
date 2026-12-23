@@ -170,6 +170,8 @@ struct MockEngine {
     held: std::sync::atomic::AtomicUsize,
     /// Optional custom SSE body for streaming `/v1/chat/completions` replies (e.g. looping/CSV fake model).
     stream_override: Mutex<Option<String>>,
+    /// noevia#4497: a streaming reply sends its first words and then nothing more.
+    stream_stays_open: AtomicBool,
 }
 
 async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
@@ -194,6 +196,7 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
         hold: tokio::sync::watch::Sender::new(None),
         held: std::sync::atomic::AtomicUsize::new(0),
         stream_override: Mutex::new(None),
+        stream_stays_open: AtomicBool::new(false),
     });
     let e = Arc::clone(&eng);
     tokio::spawn(async move {
@@ -333,6 +336,21 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                                     })
                                     .to_string(),
                                 ));
+                            }
+                            if e.stream_stays_open.load(Ordering::SeqCst) {
+                                let first = format!("data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{HELLO}\"}},\"finish_reason\":null}}]}}\n\n");
+                                let (mut tx, body) =
+                                    http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                                tx.send_data(Bytes::from(first)).await.unwrap();
+                                tokio::spawn(async move {
+                                    let _open = tx;
+                                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                                });
+                                return Ok(Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/event-stream")
+                                    .body(body.boxed())
+                                    .unwrap());
                             }
                             let sse = e
                                 .stream_override
@@ -4205,6 +4223,131 @@ async fn a_stop_that_arrives_before_its_turn_still_stops_it() {
     let next = send_turn(&f, chat, message, Some("qa-turn-5b")).await;
     until("the reply was saved", || replied(&f, chat)).await;
     drop(next);
+}
+
+/// noevia#4497: a kept turn whose reply has begun and does not end by itself; its client, still reading.
+async fn turn_that_goes_on(f: &TestFront, chat: &str, turn: &str) -> TcpStream {
+    seed_turn(f, chat, "QA synthetic: stop me");
+    f.engine.stream_stays_open.store(true, Ordering::SeqCst);
+    let mut client = send_turn(f, chat, "QA synthetic: stop me", Some(turn)).await;
+    let mut read = Vec::new();
+    let mut buf = [0u8; 4096];
+    let reading = async {
+        while !String::from_utf8_lossy(&read).contains(HELLO) {
+            let n = client.read(&mut buf).await.unwrap();
+            assert!(n > 0, "ended early: {}", String::from_utf8_lossy(&read));
+            read.extend_from_slice(&buf[..n]);
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), reading)
+        .await
+        .unwrap();
+    client
+}
+
+/// The Stop's answer as JSON, and how long it took.
+async fn stop_answer(
+    f: &TestFront,
+    chat: &str,
+    turn: &str,
+) -> (serde_json::Value, std::time::Duration) {
+    let asked = std::time::Instant::now();
+    let (status, answer) = ask_turn(f, "/api/chat/stop", chat, turn).await;
+    assert_eq!(status, 200, "{answer}");
+    (serde_json::from_str(&answer).unwrap(), asked.elapsed())
+}
+
+/// The account's transcripts held by another writer, as a slow disk or a long save holds them.
+fn hold_transcripts(f: &TestFront) -> server_projects::lock::FileLock {
+    let name = server_projects::transcript::LOCK_NAME;
+    server_projects::lock::acquire(&f.user_dir.join(name)).unwrap()
+}
+
+/// noevia#4497: the save takes longer than the 2 seconds the web client used to look for it. The client's stream ends
+/// at once; the Stop's answer comes with the save, so the chat read right after it holds the stopped reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_answers_once_the_slowly_saved_reply_is_there() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let chat = "qa-stop-slow";
+    let mut client = turn_that_goes_on(&f, chat, "qa-stop-1").await;
+    let held = hold_transcripts(&f);
+    let release = async {
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let mut buf = [0u8; 4096];
+            let mut all = Vec::new();
+            // The answer's last chunk: the stream has ended.
+            while !all.ends_with(b"0\r\n\r\n") {
+                let n = client.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                all.extend_from_slice(&buf[..n]);
+            }
+        })
+        .await;
+        assert!(ended.is_ok(), "the stream waits for the save");
+        tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
+        assert_eq!(saved_turns(&f, chat).len(), 1, "saved too early");
+        drop(held);
+    };
+    let ((answer, took), ()) = tokio::join!(stop_answer(&f, chat, "qa-stop-1"), release);
+    assert!(took > std::time::Duration::from_secs(2), "{took:?}");
+    assert_eq!(answer["stopped"], true, "{answer}");
+    assert_eq!(answer["save"], "saved", "{answer}");
+    assert!(replied(&f, chat));
+    let data = f.user_dir.parent().unwrap().parent().unwrap();
+    let now = server_projects::transcript::read(data, &f.user, chat).unwrap();
+    assert_eq!(answer["revision"], now.revision.as_str());
+}
+
+/// noevia#4497: the store gives up (its lock stays taken): the Stop says so, and the reply is kept beside the chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_says_that_the_save_failed() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let chat = "qa-stop-fails";
+    let _client = turn_that_goes_on(&f, chat, "qa-stop-2").await;
+    let held = hold_transcripts(&f);
+    let (answer, _) = stop_answer(&f, chat, "qa-stop-2").await;
+    drop(held);
+    assert_eq!(
+        answer,
+        serde_json::json!({ "stopped": true, "save": "failed" })
+    );
+    assert_eq!(saved_turns(&f, chat).len(), 1);
+    let partial = server_projects::partial::file_for(&f.user_dir, chat);
+    let kept = std::fs::read_to_string(partial).unwrap();
+    assert!(kept.contains(HELLO), "{kept}");
+}
+
+/// noevia#4497: the save never ends (its file does not answer): the Stop is answered at its limit all the same, and
+/// says that the save goes on. It is a real one: once the file answers, the turn ends.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_is_answered_though_the_save_never_ends() {
+    let f = spawn_front(true, true, false, &[]).await;
+    let chat = "qa-stop-never";
+    let _client = turn_that_goes_on(&f, chat, "qa-stop-3").await;
+    // Reading a FIFO nobody writes to waits for ever.
+    let file = f.user_dir.join(format!("history-{chat}.json"));
+    std::fs::remove_file(&file).unwrap();
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&file)
+        .status()
+        .unwrap()
+        .success());
+    let (answer, took) = stop_answer(&f, chat, "qa-stop-3").await;
+    // The blocked read is let go before anything is asserted, or the test could not end.
+    let writer = file.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(writer, "{}"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({ "stopped": true, "save": "pending" })
+    );
+    assert!(took >= std::time::Duration::from_secs(4), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

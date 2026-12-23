@@ -1,4 +1,4 @@
-import { decideToolApproval, fetchChatHistoryRevision, saveChatHistory, startCodeTask, stopChatTurn, streamChat } from '../../shared/api';
+import { decideToolApproval, fetchChatHistoryRevision, saveChatHistory, startCodeTask, stopChatTurn, streamChat, type StoppedSave } from '../../shared/api';
 import { safeSession } from '../../shared/safe-storage';
 import { webModeRequest } from './chat-tools';
 import { parseAnsweredBy, parseOverflow } from '../../shared/answered-by';
@@ -171,6 +171,9 @@ export interface KeptTurn {
   /** web#364: the turn was sent from another tab or device, so this page has no name for it: the server is asked whether
    *  the chat has a turn running while waiting. */
   elsewhere?: boolean;
+  /** noevia#4497: the server answered the Stop and said that the reply is not saved (yet). When it never turns up, the copy shown
+   *  here is the only one, so it is saved instead of being dropped. */
+  unsaved?: boolean;
 }
 const KEPT_KEY = 'noevia:kept-turn:';
 const keptTurns = new Map<string, KeptTurn | null>();
@@ -181,7 +184,7 @@ function keptFromStorage(chatId: string): KeptTurn | null {
     if (!raw) return null;
     const v = JSON.parse(raw) as Partial<KeptTurn>;
     if (typeof v?.message !== 'string' || typeof v.since !== 'number') return null;
-    return { message: v.message, partial: typeof v.partial === 'string' ? v.partial : '', finished: v.finished === true, ended: v.ended === true || v.finished === true, ...(typeof v.endedAt === 'number' ? { endedAt: v.endedAt } : {}), since: v.since, ...(typeof v.turn === 'string' ? { turn: v.turn } : {}), ...(v.unanswered === true ? { unanswered: true } : {}), ...(v.elsewhere === true ? { elsewhere: true } : {}) };
+    return { message: v.message, partial: typeof v.partial === 'string' ? v.partial : '', finished: v.finished === true, ended: v.ended === true || v.finished === true, ...(typeof v.endedAt === 'number' ? { endedAt: v.endedAt } : {}), since: v.since, ...(typeof v.turn === 'string' ? { turn: v.turn } : {}), ...(v.unanswered === true ? { unanswered: true } : {}), ...(v.elsewhere === true ? { elsewhere: true } : {}), ...(v.unsaved === true ? { unsaved: true } : {}) };
   } catch { return null; }
 }
 
@@ -205,16 +208,18 @@ function writeKeptTurn(chatId: string, turn: KeptTurn | null): void {
 /** web#301: the kept turn started at `since` has ended while this tab was connected (an error, a close or an answered Stop): its
  *  saved reply is waited for only briefly, since the server may have kept nothing. `done` also sets `finished`. A newer kept turn
  *  in the same chat is left alone. */
-function markKeptEnded(chatId: string, since: number, done = false): void {
+function markKeptEnded(chatId: string, since: number, done = false, save?: StoppedSave): void {
   const kept = keptTurnOf(chatId);
   if (!kept || kept.since !== since) return;
-  if (!kept.ended || (done && !kept.finished)) writeKeptTurn(chatId, { ...kept, ended: true, endedAt: kept.endedAt ?? Date.now(), ...(done ? { finished: true } : {}) });
+  const unsaved = save === 'failed' || save === 'pending';
+  if (!kept.ended || (done && !kept.finished) || (unsaved && !kept.unsaved)) writeKeptTurn(chatId, { ...kept, ended: true, endedAt: kept.endedAt ?? Date.now(), ...(done ? { finished: true } : {}), ...(unsaved ? { unsaved: true } : {}) });
 }
 
 /** web#301: a Stop the server answered for the chat's kept turn, sent with no stream in this tab (after a reload): the turn has
- *  ended, so its saved reply is waited for only briefly. `since` is the kept turn the Stop was sent for. */
-export function markKeptTurnEnded(chatId: string, since: number): void {
-  markKeptEnded(chatId, since);
+ *  ended, so its saved reply is waited for only briefly. `since` is the kept turn the Stop was sent for, `save` what the server
+ *  said became of its reply. */
+export function markKeptTurnEnded(chatId: string, since: number, save?: StoppedSave): void {
+  markKeptEnded(chatId, since, false, save);
 }
 
 /** web#364: the server is running a turn of this chat that this page did not send: wait for its saved reply. */
@@ -800,18 +805,21 @@ async function savedAnswerChat(chatId: string, uiId: string): Promise<{ messages
   }
 }
 
-function stopChatStreamInternal(chatId: string): Promise<boolean> {
+/** A Stop's outcome: whether it was answered (or needed no asking), and what the server said became of the reply. */
+interface Stopped { ok: boolean; save?: StoppedSave }
+
+function stopChatStreamInternal(chatId: string): Promise<Stopped> {
   const entry = entries.get(chatId);
   if (!entry || !entry.streaming) {
     if (isKeptTurnPending(chatId)) {
       const kept = keptTurnOf(chatId);
       const since = kept?.since;
-      return stopChatTurn(chatId, kept?.turn).then(() => {
-        if (since !== undefined) markKeptEnded(chatId, since);
-        return true;
-      }, () => false);
+      return stopChatTurn(chatId, kept?.turn).then(({ save }) => {
+        if (since !== undefined) markKeptEnded(chatId, since, false, save);
+        return { ok: true, save };
+      }, () => ({ ok: false }));
     }
-    return Promise.resolve(true);
+    return Promise.resolve({ ok: true });
   }
   const replyId = entry.streamingReplyId;
   const replyMsg = replyId ? entry.messages.find((m) => m.id === replyId) : undefined;
@@ -846,7 +854,7 @@ function stopChatStreamInternal(chatId: string): Promise<boolean> {
     const since = run.keptSince;
     if (wasRoutePending) clearKeptTurn(chatId);
     const settled = stopChatTurn(chatId, run.turnId)
-      .then(() => { if (!wasRoutePending && since !== null) markKeptEnded(chatId, since); return true; }, () => false)
+      .then(({ save }): Stopped => { if (!wasRoutePending && since !== null) markKeptEnded(chatId, since, false, save); return { ok: true, save }; }, () => ({ ok: false }))
       .finally(() => { ctrl?.abort(); });
     run.stopping = settled.then(() => undefined);
     return settled;
@@ -857,14 +865,14 @@ function stopChatStreamInternal(chatId: string): Promise<boolean> {
     dropUnanswered(chatId, run.turnId);
     persistEntry(entry, entry.messages);
     const settled = stopChatTurn(chatId, run.turnId)
-      .then(() => true, () => false)
+      .then((): Stopped => ({ ok: true }), () => ({ ok: false }))
       .finally(() => { ctrl?.abort(); });
     run.stopping = settled.then(() => undefined);
     return settled;
   }
   persistEntry(entry, entry.messages);
   ctrl?.abort();
-  return Promise.resolve(true);
+  return Promise.resolve({ ok: true });
 }
 
 /** Stop: start a deny post for each approval card the streaming reply waits on (not for one whose answer is already on its way),
@@ -876,8 +884,9 @@ export function stopChatStream(chatId: string): void {
 /** `superseded`: another turn began in this chat while the old one was being stopped, so nothing may be sent for this steer. */
 export type SteerStop = 'stopped' | 'failed' | 'superseded';
 
-/** web#369: for a kept turn whose Stop was answered: reads the saved chat and ends the wait for it, by `deadline` (use-chat.ts). */
-export type SettleKept = (deadline: number) => Promise<void>;
+/** web#369: for a kept turn whose Stop was answered: reads the saved chat and ends the wait for it, by `deadline` (use-chat.ts).
+ *  `save` is what the server said became of the reply. A wait it leaves standing makes the steer fail. */
+export type SettleKept = (deadline: number, save?: StoppedSave) => Promise<void>;
 
 /** Stops any active or kept turn for `chatId` so that a steer can be sent at once. All of it is bounded: a Stop or a history
  *  read that never answers gives `failed` after `timeoutMs`, so the composer is never left locked. */
@@ -892,8 +901,8 @@ export async function stopChatStreamForSteer(chatId: string, settleKept?: Settle
     const stopped = await stopChatStreamInternal(chatId);
     if (superseded()) return 'superseded';
     // `over`: the steer was already given up, so a Stop answered this late changes nothing here.
-    if (!stopped || over) return 'failed';
-    if (isKeptTurnPending(chatId)) await settleKept?.(deadline);
+    if (!stopped.ok || over) return 'failed';
+    if (isKeptTurnPending(chatId)) await settleKept?.(deadline, stopped.save);
     if (superseded()) return 'superseded';
     return isChatStreaming(chatId) ? 'failed' : 'stopped';
   };
