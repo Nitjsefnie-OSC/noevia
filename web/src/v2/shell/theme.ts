@@ -72,6 +72,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
 const HEX6 = /^#?([0-9a-f]{6})$/i;
+const SHORT_HEX = /^#([0-9a-f]{3,4}|[0-9a-f]{8})$/i;
 
 export function parseHex(value: string): [number, number, number] | null {
   const m = HEX6.exec(value.trim());
@@ -155,6 +156,13 @@ function parseColorRgba(
   if (v.toLowerCase() === 'transparent') return { rgb: [0, 0, 0], alpha: 0 };
   const parsedHex = parseHex(v);
   if (parsedHex) return { rgb: parsedHex, alpha: 1 };
+  // The build writes a colour as short as it can (`#000000` becomes `#000`), so a computed value may have three digits, or carry its alpha as a digit.
+  const short = SHORT_HEX.exec(v);
+  if (short) {
+    const digits = short[1].length === 8 ? short[1] : [...short[1]].map((d) => d + d).join('');
+    const rgb = parseHex(digits.slice(0, 6));
+    return rgb && { rgb, alpha: digits.length === 8 ? parseInt(digits.slice(6), 16) / 255 : 1 };
+  }
 
   const rgbMatch = RGB_COMMA_RE.exec(v) ?? RGB_SPACE_RE.exec(v);
   if (rgbMatch) {
@@ -296,6 +304,13 @@ export function contrastIssues(c: CustomColors): ContrastIssue[] {
   return checks.map(([label, ratio, floor]) => ({ label, ratio, floor })).filter((i) => i.ratio < i.floor);
 }
 
+/** The four colours on the page right now, mods and the person's own theme included, or null when one cannot be read. */
+export function readScreenColors(): CustomColors | null {
+  const cs = getComputedStyle(document.documentElement);
+  const out = CUSTOM_KEYS.map((k) => [k, normalizeColor(cs.getPropertyValue(`--${k}`).trim(), (name) => cs.getPropertyValue(name))] as const);
+  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as CustomColors) : null;
+}
+
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
 export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false): CustomColors | null {
   const probe = document.createElement('div');
@@ -363,6 +378,19 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   return merged;
 }
 
+/** A Theme Studio palette as it is drawn: true black takes the page and the cards of a dark one from tokens.css (`[data-oled]`). */
+export function studioOnScreen(custom: CustomColors, trueBlack: boolean): CustomColors {
+  if (!customRootState(custom, trueBlack).oled) return custom;
+  return { ...custom, bg: BLACK_HEX, surface: normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface };
+}
+
+/** The page's four colours with a mod's over them, or null when the mod leaves the page, the cards and the text alone (or a colour is not known). */
+export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): CustomColors | null {
+  if (!mod.bg && !mod.surface && !mod.text) return null;
+  const out = CUSTOM_KEYS.map((k) => [k, mod[k] ?? base?.[k]] as const);
+  return out.every(([, v]) => v) ? (Object.fromEntries(out) as CustomColors) : null;
+}
+
 /** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own. */
 export type Look = Pick<Appearance, 'preset' | 'custom'>;
 
@@ -387,9 +415,12 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const ds = root.dataset;
-      const state = custom ? customRootState(custom, appearance.trueBlack) : null;
+      // A mod that changes the page, the cards or the text is a palette of its own: light or dark, the quiet greys, the lines and the warnings follow
+      // it, as they do for the person's own colours. Otherwise a light look on the dark theme would keep the dark theme's light greys.
+      const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
+      const state = modded ? customRootState(modded, false) : custom ? customRootState(custom, appearance.trueBlack) : null;
       const resolved = state ? state.mode : resolveMode(theme, mql.matches);
-      const oled = appearance.trueBlack && resolved === 'dark';
+      const oled = !modded && appearance.trueBlack && resolved === 'dark';
       if (oled) ds.oled = 'on'; else delete ds.oled;
       if (state) {
         ds.theme = state.mode;

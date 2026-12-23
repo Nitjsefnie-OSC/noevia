@@ -882,7 +882,6 @@
 /* L31: a corner control that clears the notch in an installed app (12 px under the safe-area inset). */
 @utility top-safe-3 { top: calc(env(safe-area-inset-top, 0px) + 0.75rem); }
 @utility min-w-chart { min-width: 30rem; }
-@utility min-w-diagram { min-width: 31.25rem; }
 @utility accent-brand { accent-color: var(--accent); }
 @utility grid-cols-fact { grid-template-columns: minmax(0, 1fr) auto; }
 @utility grid-cols-now-anim { grid-template-columns: minmax(0, 1fr) minmax(0, 20rem); }
