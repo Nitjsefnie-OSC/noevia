@@ -188,7 +188,7 @@ export function AppShell() {
   const setThemeChoice = themeState.setTheme;
   useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
   // Which second menus are out, one answer per entry and kept. The old single answer (the sidebar collapsed or not) is where each starts.
-  const [railCollapsed] = usePref('railCollapsed', false);
+  const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
   // Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill on every page.
@@ -295,6 +295,7 @@ export function AppShell() {
     layoutState.setLayout(DEFAULT_LAYOUT);
     modsState.clearMods();
     setMenus({});
+    setRailCollapsed(false);
     setInspectorOpen(true);
     clearUiPrefs(safeLocal);
     safeLocal.removeItem('noevia.v2.' + startMode.key);
@@ -322,16 +323,20 @@ export function AppShell() {
     startMode.choose(entry);
   };
   // Closing from inside the second menu would leave the focus on something no longer there: it goes to the menu's own entry.
-  const closeMenu = () => {
+  const leaveMenu = () => {
     if (menuRef.current?.contains(document.activeElement)) document.querySelector<HTMLElement>('[data-slim-menu] [aria-expanded]')?.focus();
+  };
+  const closeMenu = () => {
+    leaveMenu();
     showMenu(false);
   };
-  // A click on the page itself puts the second menu away. Not one on something that does its own job, nor on a message: its words are there to be selected, and
-  // the first click of a double click would already move them away.
+  // A click on the page itself puts the second menu away. Not one on something that does its own job, nor on words: they are there to be selected, and the
+  // first click of a double click would already move them away.
   const onPageClick = (e: MouseEvent<HTMLElement>) => {
     const target = e.target as Element;
     if (!menuOpen || isMobile || e.defaultPrevented || !e.currentTarget.contains(target) || !!window.getSelection()?.toString()) return;
     if (target.closest('a, button, input, textarea, select, label, summary, form, iframe, [contenteditable], [role="button"], [role="separator"], [role="grid"], [tabindex="0"], .composer, .msg-a, .msg-u')) return;
+    if ([...target.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.nodeValue?.trim())) return;
     closeMenu();
   };
   // Small screens open the inspector as a sheet on demand, so it never starts open there.
@@ -370,7 +375,7 @@ export function AppShell() {
                 onClose={closeMenu}
                 onSettings={() => openSettingsPage()}
                 agentNav={{ recent: layout.agentRecent }}
-                place={visibleWorkspaces(health).some((w) => w.id === 'novies-place') ? { name: WORKSPACES.find((w) => w.id === 'novies-place')!.name, open: activeApp === 'novies-place', go: () => pickWorkspace('novies-place') } : undefined}
+                place={visibleWorkspaces(health).some((w) => w.id === 'novies-place') ? { name: WORKSPACES.find((w) => w.id === 'novies-place')!.name, open: activeApp === 'novies-place', go: () => { leaveMenu(); pickWorkspace('novies-place'); } } : undefined}
               />
             </div>
           )}

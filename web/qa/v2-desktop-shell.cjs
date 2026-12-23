@@ -135,6 +135,22 @@ async function menu(browser) {
   check(await isOut(), 'menu: a click in the writing box does not');
   await p.locator('.msg-a p').first().dblclick(); await settle();
   check(await isOut(), 'menu: selecting text does not');
+  await p.emulateMedia({ media: 'print' });
+  check(near((await rect(p, 'main')).x, 0), 'menu: on paper the page starts at the edge');
+  await p.emulateMedia({ media: null });
+  // Words on any page can be double clicked: nothing moves under the second click.
+  const words = await open(browser, { viewport: { width: 1440, height: 900 } }, '#/agents');
+  const word = words.p.locator('main', { hasText: 'Pelican' }).getByText(/^Pelican (expired|denied)$/).first();
+  await word.waitFor({ state: 'visible', timeout: 15000 });
+  await word.dblclick({ position: { x: 12, y: 8 } });
+  await words.p.waitForTimeout(650);
+  check(await words.p.evaluate(() => window.getSelection().toString().trim()) === 'Pelican' && await words.p.locator('.second-menu[data-open]').count() === 1, 'menu: a double click on a word in Agents selects it, and the menu stays');
+  // By keyboard into Novie's Place: the focus goes to the entry, not nowhere.
+  await words.p.locator('nav[data-rail-mode="agents"] button', { hasText: "Novie's Place" }).focus();
+  await words.p.keyboard.press('Enter');
+  await words.p.waitForTimeout(700);
+  check(await words.p.evaluate(() => document.activeElement?.getAttribute('data-mode')) === 'agent', "menu: opening Novie's Place by keyboard keeps the focus");
+  await words.ctx.close();
   // What it remembers: per entry, and across a reload.
   await p.evaluate(() => window.getSelection().removeAllRanges());
   await chat.click(); await settle();
