@@ -24,9 +24,20 @@ function world(over = {}) {
   };
   return { st, handler };
 }
-const mountPane = async (d) => { (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); const m = await d.ssr('/src/v2/shell/MemoryPane.tsx'); await d.mount(d.React.createElement(m.MemoryPane)); await d.settle(); await d.settle(); };
+const mountPane = async (d) => { (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache(); const m = await d.ssr('/src/v2/shell/BrainMemorySection.tsx'); await d.mount(d.React.createElement(m.BrainMemorySection)); await d.settle(); await d.settle(); };
 const flag = (d, name) => d.q(`[data-brain-flag="${name}"]`);
 const puts = (d) => d.requests.filter((r) => r.method === 'PUT' && r.url === '/api/memory/settings');
+
+test('Settings > Memory does not show them while nothing uses them (the section below is kept for when Novie\'s memory does)', async () => {
+  const { handler } = world();
+  await withDom(server, { role: 'admin', handler }, async (d) => {
+    const m = await d.ssr('/src/v2/shell/MemoryPane.tsx');
+    await d.mount(d.React.createElement(m.MemoryPane));
+    await d.settle();
+    assert.deepEqual(d.qa('[data-brain-flag]'), []);
+    assert.deepEqual(d.requests.filter((r) => r.url === '/api/memory/settings'), []);
+  });
+});
 
 test('both roles see their own seven switches, all off, with the cloud line', async () => {
   for (const role of ['member', 'admin']) {

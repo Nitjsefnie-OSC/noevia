@@ -110,7 +110,7 @@ test('agent home renders Everything feed, bare composer, inline approval, and si
     assert.ok(comp, 'bare composer present');
     const ta = comp.querySelector('textarea#agent-home-draft');
     assert.ok(ta, 'draft textarea present');
-    assert.ok(comp.querySelector('[data-bare-mic]').disabled, 'unavailable mic is disabled');
+    assert.equal(comp.querySelector('[data-bare-mic]'), null, 'no greyed microphone');
     const send = comp.querySelector('[data-draft-send]');
     assert.ok(send.disabled, 'empty draft cannot be sent');
 

@@ -11,7 +11,7 @@
 // - API provider count excludes built-in default & chatgpt-oauth
 // - Phone search inside a group page renders results above content
 // - Single archive list inside Privacy & Data
-// - Non-admin hides all 7 admin sections, admin hashes land without admin content, and sends no admin-only requests
+// - Non-admin hides all 5 admin sections, admin hashes land without admin content, and sends no admin-only requests
 // - Ai.tsx live-status link card handles loading state, Freebuff-only list, and removes duplicate sign-in UI
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -321,7 +321,7 @@ test('every legacy hash jumps to its own section, not to the top of its group', 
       }
     });
   }
-  assert.equal(checked, 25, 'all but "appearance", which is its group');
+  assert.equal(checked, 22, 'all but "appearance", which is its group');
 });
 
 test('content that grows above the section after the jump is corrected, until the person takes over', async () => {
@@ -414,9 +414,9 @@ test('a stuck account can still be signed out, while an unchecked (unknown) acco
   }
 });
 
-test('all 26 legacy category hashes redirect in DOM and land on their target section (0 settings lost) + single archive list', async () => {
+test('all 23 legacy category hashes redirect in DOM and land on their target section (0 settings lost) + single archive list', async () => {
   const { SETTINGS_PAGE_LIST, resolveSettingsRoute } = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');
-  assert.equal(SETTINGS_PAGE_LIST.length, 26, 'all 26 settings categories accounted for');
+  assert.equal(SETTINGS_PAGE_LIST.length, 23, 'all 23 settings categories accounted for (Features, Advanced and Chat moved: v2-feature-places.test.cjs)');
 
   for (const page of SETTINGS_PAGE_LIST) {
     const slug = page.toLowerCase().replace(/ /g, '-');
@@ -437,10 +437,10 @@ test('all 26 legacy category hashes redirect in DOM and land on their target sec
   }
 });
 
-test('non-admin role check: hides all 7 admin sections, admin legacy hashes land without admin content, and sends ZERO /api/admin/* requests', async () => {
+test('non-admin role check: hides all 5 admin sections, admin legacy hashes land without admin content, and sends ZERO /api/admin/* requests', async () => {
   const { SETTINGS_ADMIN_ONLY, resolveSettingsRoute } = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');
   const adminSlugs = SETTINGS_ADMIN_ONLY.map((p) => p.toLowerCase().replace(/ /g, '-'));
-  assert.equal(adminSlugs.length, 7);
+  assert.equal(adminSlugs.length, 5);
 
   for (const slug of adminSlugs) {
     const expectedGroup = resolveSettingsRoute(slug, false).groupId;
