@@ -818,6 +818,7 @@ fn a_refresh_of_the_projects_own_folder_keeps_a_folder_imports_nested_files() {
         project_root: "root",
         progress: &progress,
         lock_wait: std::time::Duration::from_secs(5),
+        diary: &|| Some(crate::diary_folder::Diary::Unknown),
     });
     assert_eq!(reply.status, 200);
     let mut after: Vec<String> = rig

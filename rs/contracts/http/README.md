@@ -507,8 +507,8 @@ answers its 404, so routes.toml lists the row as Node's. Other methods are never
   extraction has not finished, a text file that is gone), anything in connected storage that was not copied into
   the project (no outbound request is made, nothing is extracted on demand), the internal projects (Diary extras,
   chat attachments, specialists) and archived projects.
-- The Diary: a linked storage folder can be, or hold, the Diary folder, and a refresh copies its text into the
-  project. Files with a `source` in the account's Diary folder (`storage_connections.corpus_root`, compared as the
+- The Diary: a linked storage folder can be, or hold, the Diary folder. A refresh leaves that folder out and copies
+  of it go (`server-projects` `diary_folder`, #4557); should one be there all the same, files with a `source` in the account's Diary folder (`storage_connections.corpus_root`, compared as the
   storage file tools compare it) are left out. When it cannot be set apart (no storage row, a kind other than
   WebDAV or Nextcloud, a Diary folder at the storage root) every file with a `source` is left out.
 - Caps (crates/server-projects `file_search::Limits::DEFAULT`): 20 files in the answer, 2000 files read, the

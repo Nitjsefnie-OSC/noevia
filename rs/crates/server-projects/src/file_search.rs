@@ -11,11 +11,12 @@
 //!
 //! The Diary is not searched either. Its own service keeps it, so it is never a project's file by
 //! itself, but a person can link a storage folder that is, or holds, the Diary folder, and a refresh
-//! then copies those entries into the project. [`Diary`] leaves them out (sbstndalton/noevia#4500).
+//! then copied those entries into the project (since #4557 it does not). [`Diary`] leaves them out (sbstndalton/noevia#4500).
 //!
 //! The query follows the chat search (`workspace::search`): trimmed, at most 200 UTF-16 units (400
 //! beyond that), fewer than two answers nothing, and the match is a plain substring under
 //! `String.prototype.toLowerCase` (never a pattern).
+use crate::diary_folder::Diary;
 use crate::{free_chats, sources, store, workspace, Ctx, Reply};
 use js_json::{wtf16, JValue};
 use std::io::Read;
@@ -50,64 +51,6 @@ impl Limits {
         total_bytes: 48 * 1024 * 1024,
         time: Duration::from_secs(2),
     };
-}
-
-/// Which files that came from a linked storage folder may hold Diary entries. A file the person
-/// uploaded came from no folder and is always searched.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Diary {
-    /// The Diary folder, normalised: that folder and everything in it is left out.
-    Folder(String),
-    /// Where the Diary is cannot be told, so every file from a linked folder is left out.
-    Unknown,
-}
-
-impl Diary {
-    /// From the account's storage connection: its kind and its Diary folder. The rule is the one the
-    /// storage file tools follow (crates/storage-tools `Guard`): only WebDAV and Nextcloud list paths
-    /// from a root that holds the Diary folder; anything else, or a Diary folder at the root of the
-    /// storage, cannot be set apart.
-    pub fn of(kind: &str, folder: &str) -> Self {
-        if !matches!(kind, "webdav" | "nextcloud") {
-            return Self::Unknown;
-        }
-        match normalise(folder) {
-            Some(root) if !root.is_empty() => Self::Folder(root),
-            _ => Self::Unknown,
-        }
-    }
-
-    fn holds(&self, file: &JValue) -> bool {
-        let source = file.get("source");
-        if !source.truthy() {
-            return false;
-        }
-        let Self::Folder(root) = self else {
-            return true;
-        };
-        // The file's own path decides; the linked folder is asked too, so a file renamed on its way
-        // in stays out. No path at all: left out.
-        [file.get("name"), source]
-            .iter()
-            .any(|p| p.as_str().is_none_or(|p| inside(p, root)))
-    }
-}
-
-/// A path as it is compared: outer slashes off, the storage path rule applied, ASCII lower case.
-fn normalise(path: &str) -> Option<String> {
-    storage_path::safe_relative_path(path.trim_matches('/'))
-        .ok()
-        .map(|p| p.to_ascii_lowercase())
-}
-
-/// Whether `path` is `root` or in it. A path the storage rule refuses counts as inside. One accented
-/// letter has two spellings in bytes, so a root with any blocks every path with any.
-fn inside(path: &str, root: &str) -> bool {
-    normalise(path).filter(|p| !p.is_empty()).is_none_or(|p| {
-        (!root.is_ascii() && !p.is_ascii())
-            || p.strip_prefix(root)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
 }
 
 /// GET /api/workspace/search?q= under [`Limits::DEFAULT`].
@@ -166,7 +109,7 @@ pub fn search_within(ctx: Ctx<'_>, query: &str, diary: &Diary, limits: &Limits) 
             let Some(name) = file.get("name").as_str().filter(|n| !n.is_empty()) else {
                 continue;
             };
-            if diary.holds(file) {
+            if diary.hides(file) {
                 continue;
             }
             let Some(stored) = Stored::of(file) else {
@@ -564,7 +507,7 @@ mod tests {
         // One name, two spellings in bytes (composed and decomposed): both stay out.
         let accented = Diary::of("webdav", "Tageb\u{fc}cher");
         for name in ["Tageb\u{fc}cher/a.md", "Tagebu\u{308}cher/a.md"] {
-            assert!(accented.holds(&JValue::obj([
+            assert!(accented.hides(&JValue::obj([
                 ("name", JValue::from(name)),
                 ("source", JValue::from("Notes")),
             ])));
