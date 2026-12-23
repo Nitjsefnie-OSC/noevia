@@ -424,7 +424,7 @@ pub fn sanitize_buffered_json_slot_keys(
     }
     let mut val = parse_json_for_slot_sanitization(&raw_bytes)?;
     if strip_slot_keys_recursive(&mut val) {
-        serde_json::to_vec(&val)
+        crate::body_json::encode(&raw_bytes, &val)
             .map(bytes::Bytes::from)
             .map_err(|_| SlotSanitizeError::SerializeFailed)
     } else {
