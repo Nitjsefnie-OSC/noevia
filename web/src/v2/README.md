@@ -17,8 +17,9 @@ dialog. `surfaces/` holds one file per surface.
 
 ## Unfinished features (2026-11-29)
 
-Nothing that looks real but does nothing is shown to a normal user. Settings > Advanced (administrators only) has
-**Show unfinished features**, stored as `noevia.v2.showUnfinished`, **off by default**. One hook, `useShowUnfinished()`
+Nothing that looks real but does nothing is shown to a normal user. **Show unfinished features** (administrators only)
+is stored as `noevia.v2.showUnfinished`, **off by default**; Settings > Layout has its switch while it is on. The server's own switches are on the page
+each belongs to (`lib/feature-places.ts`, drawn by `shell/FeatureRows.tsx`); a new one in `contracts/features/catalog.json` needs a place there and a sentence `settings.switch.<id>`. One hook, `useShowUnfinished()`
 (`lib/unfinished.tsx`), reads it; the rules for which surfaces and quick actions exist live in
 `lib/unfinished-model.ts` (pure, unit-tested). With it off: Agents shows only the live code tasks, the tools list and,
 when `/api/agents/*` answers, the feed and runs; the sample composer, run, access rules, connectors, routines, outputs,

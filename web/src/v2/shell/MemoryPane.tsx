@@ -11,7 +11,6 @@ import { editOutcome, isCommitKey } from '../../shared/memory-edit';
 import { fetchAccountMemory, saveAccountMemory, type AccountMemory } from '../data/account-data';
 import { plainError } from '../lib/errors';
 import { Row, Section } from './settings-ui';
-import { BrainMemorySection } from './BrainMemorySection';
 import '../i18n/common';
 import '../i18n/account';
 import { t as tNow, useT } from '../i18n';
@@ -198,8 +197,6 @@ export function MemoryPane() {
         )}
         {message && <p role={message.ok ? 'status' : 'alert'} className={message.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{message.text}</p>}
       </Section>
-
-      <BrainMemorySection />
 
       <Section title={t('account.memory.projectsTitle')} hint={t('account.memory.projectsHint')}>
         <Row label={t('account.memory.useProjects')} hint={useProject ? t('account.memory.useProjectsOn') : t('account.memory.useProjectsOff')}>

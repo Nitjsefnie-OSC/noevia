@@ -24,7 +24,6 @@ import { SessionContext, useSession } from '../data/session';
 import { useChatGptAccountModels } from '../data/chatgpt-models';
 import { addPasskey } from '../data/passkeys';
 import { cleanPasskeyName, currentPasskeySupport, defaultPasskeyName, passkeyIpNote, PASSKEY_NAME_MAX } from '../lib/get-in-model';
-import { useUnfinishedSetting } from '../lib/unfinished';
 import { LOCALE_OPTIONS, NOTIFICATION_EVENTS, applyPreferencesLocally, savePreferences, useAccountPreferences, type NotificationEvent } from '../../shared/user-preferences';
 import '../i18n/common';
 import '../i18n/auth';
@@ -371,9 +370,9 @@ export function PrivacyPane({ onOpenData }: { onOpenData?: () => void } = {}) {
             </Row>
           </>
         )}
-        {!mirrorError && (
-          <Row label={t('settings.privacy.mirror')} hint={mirror && !mirror.available ? t('settings.privacy.mirrorNeeds') : t('settings.privacy.mirrorHint')}>
-            <Switch aria-label={t('settings.privacy.mirror')} checked={!!mirror?.enabled} disabled={!mirror?.available}
+        {!mirrorError && mirror && (mirror.available || mirror.enabled) && (
+          <Row label={t('settings.privacy.mirror')} hint={!mirror.available ? t('settings.privacy.mirrorNeeds') : t('settings.privacy.mirrorHint')}>
+            <Switch aria-label={t('settings.privacy.mirror')} checked={!!mirror.enabled} disabled={!mirror.available}
               onCheckedChange={(v) => void saveVaultMirrorPreferences({ enabled: v }).then((r) => setMirror(r)).catch(fail)} />
           </Row>
         )}
@@ -449,17 +448,5 @@ export function EnginePane() {
       </Section>
       {status && <p role="status" className="text-xs text-fg-muted">{status}</p>}
     </>
-  );
-}
-
-/** Advanced: the one switch that brings back the parts that are not connected yet (administrators only; off by default). */
-export function AdvancedPane() {
-  const [on, setOn] = useUnfinishedSetting();
-  return (
-    <Section title="Unfinished features (this browser only)" hint="For testing the parts of Noevia that are not connected yet. Saved in this browser only: it changes nothing on the server and nothing for anyone else. The server's own feature switches are under Features.">
-      <Row label="Show unfinished features in this browser" hint="Shows features that work but are still in beta: the Stream and Console layouts and the Run panel on Agents, and Diary for an account that has it off. Off keeps only the finished ones.">
-        <Switch aria-label="Show unfinished features in this browser" checked={on} onCheckedChange={setOn} />
-      </Row>
-    </Section>
   );
 }

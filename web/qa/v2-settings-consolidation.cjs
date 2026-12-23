@@ -169,9 +169,8 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       }
 
       // Every old address, loaded cold, ends up with its own section at the top of the pane (or as high as the pane can go)
-      const legacy = ['providers', 'engine', 'integrations', 'service-tokens', 'account', 'general', 'chat', 'assistant', 'memory', 'keybindings',
-        'agent', 'environments', 'layout', 'mods', 'privacy', 'your-data', 'archive', 'backups', 'devices', 'members', 'web-address', 'features',
-        'advanced', 'about'];
+      const legacy = ['providers', 'engine', 'integrations', 'service-tokens', 'account', 'general', 'assistant', 'memory', 'keybindings',
+        'agent', 'environments', 'layout', 'mods', 'privacy', 'your-data', 'archive', 'backups', 'devices', 'members', 'web-address', 'about'];
       const missed = [];
       const history = [];
       p.on('request', (r) => {
@@ -307,13 +306,13 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       await go('#/settings/chat-assistant#general', '[data-general-pane]');
       check((await p.locator('[data-general-pane] select').count()) === 1 && (await p.locator('[data-general-pane] [data-restore-defaults]').count()) === 1, `${at}: General has the language, notifications and Restore defaults`);
 
-      await go('#/settings/chat-assistant#chat', '[data-chat-pane]');
-      await p.locator('[data-chat-pane] [role=radio]').nth(1).click();
+      await go('#/settings/chat-assistant#chat', '[data-general-pane]');
+      await p.locator('[data-general-pane] [role=radio]').nth(1).click();
       await p.waitForTimeout(1200);
-      check((await p.locator('[data-chat-pane] [data-setting-reset]').count()) >= 1, `${at}: a changed send key shows its reset icon`);
-      await p.locator('[data-chat-pane] [data-setting-reset]').first().click();
+      check((await p.locator('[data-general-pane] [data-setting-reset]').count()) >= 1, `${at}: a changed send key shows its reset icon`);
+      await p.locator('[data-general-pane] [data-setting-reset]').first().click();
       await p.waitForTimeout(1200);
-      check((await p.locator('[data-chat-pane] [role=radio]').first().getAttribute('aria-checked')) === 'true', `${at}: the reset icon puts the send key back to Enter`);
+      check((await p.locator('[data-general-pane] [role=radio]').first().getAttribute('aria-checked')) === 'true', `${at}: the reset icon puts the send key back to Enter`);
 
       await go('#/settings/chat-assistant#keybindings', '[data-keybindings-pane]');
       const keys = await p.locator('[data-keys]').allInnerTexts();
