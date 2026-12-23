@@ -1,0 +1,71 @@
+'use strict';
+// `/api/novie-tab/*` for the stub server: the same addresses, statuses and cookie as the front (rs/bins/noevia-server/src/novie_tab.rs), with the made-up door behind
+// it in place of `ssh`. The passkey is a real one of the browser: the script puts the door's made-up key into Chrome's virtual authenticator.
+const crypto = require('node:crypto');
+const path = require('node:path');
+
+const PREFIX = '/api/novie-tab';
+const COOKIE = 'noevia_novie_pass';
+const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429 };
+
+module.exports = (on, port) => {
+  if (!on) return { flag: {}, serve: () => false };
+  const { makeDoor } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+  const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
+  let gone = false;
+  /** The door's lines for one request, without what belongs to the line itself. */
+  const ask = (fields, each, over) => {
+    if (gone) { over('lost'); return; }
+    let last = null;
+    door.handle(JSON.stringify({ v: 1, id: crypto.randomUUID(), ...fields }), (text) => {
+      const { v, id, n, ...line } = JSON.parse(text);
+      last = line.event;
+      each(line);
+    }, () => over(last === 'end' || last === 'error' ? null : 'lost'));
+  };
+  const all = (fields) => new Promise((resolve) => { const lines = []; ask(fields, (l) => lines.push(l), (lost) => resolve(lost ? [{ event: 'error', code: lost, retry_after: null }] : lines)); });
+  const cookies = (value, age) => [PREFIX, '/api/auth/logout'].map((at) => `${COOKIE}=${value}; Path=${at}; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict`);
+
+  async function answer(req, res, route, b, query) {
+    const said = (status, body, more = {}) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', date: new Date().toUTCString(), ...more }); res.end(JSON.stringify(body)); };
+    const pass = (/(?:^|;\s*)noevia_novie_pass=([^;]+)/.exec(req.headers.cookie || '') || [])[1];
+    const refuse = (e) => said(STATUS[e.code] ?? 503, e, e.code === 'locked' ? { 'set-cookie': cookies('', 0) } : {});
+    const locked = () => refuse({ event: 'error', code: 'locked', retry_after: null });
+    const one = async (fields, good) => { const [first] = await all(fields); if (first.event === 'error') refuse(first); else { const { event, for: _, ...rest } = first; good(rest); } };
+    if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s)); return; }
+    if (route === 'GET /history') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'history', pass, limit: Number(query.get('limit') || 50), ...(query.get('before') ? { before: query.get('before') } : {}) });
+      if (lines[0].event === 'error') { refuse(lines[0]); return; }
+      said(200, { messages: lines.filter((l) => l.event === 'message').map(({ event, ...m }) => m), older: lines.find((l) => l.event === 'page').older });
+      return;
+    }
+    if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x))); return; }
+    if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
+    if (route === 'POST /approval') {
+      if (b.choice === 'once' && !pass) { locked(); return; }
+      await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : x));
+      return;
+    }
+    if (route !== 'POST /send') { said(404, { error: 'Not found' }); return; }
+    if (!pass) { locked(); return; }
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', date: new Date().toUTCString() });
+    const tell = (l) => { if (!res.destroyed) res.write(`data: ${JSON.stringify(l)}\n\n`); };
+    ask({ do: 'send', pass, ...b }, tell, (lost) => { if (lost) tell({ event: 'error', code: lost, retry_after: null }); res.end(); });
+  }
+
+  return {
+    flag: { novieTab: true },
+    serve(req, res, p, b) {
+      if (p === '/api/qa-novie-tab') {
+        if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history }));
+        return true;
+      }
+      if (!p.startsWith(`${PREFIX}/`)) return false;
+      void answer(req, res, `${req.method} ${p.slice(PREFIX.length)}`, b, new URL(req.url, 'http://h').searchParams);
+      return true;
+    },
+  };
+};

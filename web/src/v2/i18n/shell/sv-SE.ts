@@ -264,4 +264,5 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.zoomIn": "Zooma in",
   "shell.novieComputer.showAll": "Visa allt",
   "shell.novieComputer.picture": "Livebild av Novies dator",
+  "shell.mode.novie": "Novie",
 };

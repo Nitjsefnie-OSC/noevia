@@ -263,5 +263,6 @@ export const EN_GB_SHELL = {
   "shell.novieComputer.zoomIn": "Zoom in",
   "shell.novieComputer.showAll": "Show all",
   "shell.novieComputer.picture": "Live picture of Novie's computer",
+  "shell.mode.novie": "Novie",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

@@ -264,4 +264,5 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.zoomIn": "Inzoomen",
   "shell.novieComputer.showAll": "Alles tonen",
   "shell.novieComputer.picture": "Livebeeld van de computer van Novie",
+  "shell.mode.novie": "Novie",
 };

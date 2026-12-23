@@ -38,7 +38,7 @@ import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { currentRoute, go, goPath, useHashParts, useSubroute, useSurface, type Surface } from './routes';
 import { visibleRailSections, type RailEntry } from './layout-model';
 import { useAgentStop } from './AgentStop';
-import { MODE_LABEL } from './ModeSwitch';
+import { useAgentLabel } from './ModeSwitch';
 import { RECENT_RUNS, useRecentRuns } from './agent-recent';
 import {
   createAgentChannel,
@@ -1190,10 +1190,11 @@ export function Rail({
   surface, mode, rail, onClose, onSettings, agentNav, place, computer,
 }: { surface: Surface | null; mode: RailMode; rail: RailEntry[]; onClose: () => void; onSettings: () => void; agentNav: AgentNav; place?: RailPlace; computer?: RailPlace }) {
   const t = useT();
+  const agentLabel = useAgentLabel();
   return (
     <nav aria-label={t('shell.nav.main')} data-rail-mode={mode} className="side print:hidden">
       <div className="side-head">
-        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' ? surfaceLabel(t, 'diary') : t(MODE_LABEL.agent)}</h2>}
+        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' ? surfaceLabel(t, 'diary') : t(agentLabel)}</h2>}
         <button type="button" className="icon-btn" aria-label={t('rail.collapse')} onClick={onClose}><PanelLeftClose className="i" strokeWidth={1.6} /></button>
       </div>
       <div className="side-top">

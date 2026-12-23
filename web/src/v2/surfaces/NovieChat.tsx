@@ -1,0 +1,274 @@
+// The Agents tab as a plain chat with Novie (`#/agents` for the one account whose switch is on). Her answers go through the chat's own safe renderer; what
+// she asks to run is shown as plain text, by this app, from the real command.
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowDown, ArrowUp, KeyRound, Square } from 'lucide-react';
+import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
+import { NoeviaMark } from '../components/NoeviaMark';
+import { StatusDot } from '../components/StatusDot';
+import { Button } from '../components/ui/button';
+import { Textarea } from '../components/ui/textarea';
+import { SessionContext } from '../data/session';
+import { useIsMobile } from '../lib/use-mobile';
+import { useNovieTab, type Card, type Code, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { SurfaceLayout } from '../shell/SurfaceLayout';
+import { MarkdownPreview } from '../../shared/markdown-preview';
+import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
+import { showDirectionControls } from '../../shared/visible-controls';
+import { useT } from '../i18n';
+import { formatClock, formatDay } from '../i18n/format';
+import '../i18n/common';
+import '../i18n/novie';
+import './novie-chat.css';
+
+const WHY = {
+  bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
+  touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
+  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey',
+} as const satisfies Record<Code, string>;
+const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
+
+export function NovieChat({ tab: given }: { tab?: NovieTab }) {
+  const t = useT();
+  const user = useContext(SessionContext)?.user;
+  const [state, tab] = useNovieTab(user?.id ?? '', given);
+  const isMobile = useIsMobile();
+  const { at } = state;
+  const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
+    : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
+    : state.live && !state.live.asleepUntil ? t('novie.answering')
+    : state.mood === 'asleep' && state.wakes ? t('novie.asleepUntil', { time: formatClock(new Date(state.wakes)) })
+    : t('novie.here');
+  const dot = at === 'open' && state.mood !== 'away' ? (state.live ? 'running' : state.mood === 'asleep' ? 'idle' : 'connected') : 'idle';
+  const how = <><span aria-hidden className="contents"><StatusDot state={dot} /></span>{line}</>;
+  return (
+    <SurfaceLayout bare ownHeading title={isMobile ? <span className="nt-bar"><NoeviaMark className="size-5" /><span><b>Novie</b><small>{how}</small></span></span> : 'Novie'}>
+      <section className="nt" data-novie-tab={at} aria-label="Novie">
+        {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-head"><NoeviaMark className="size-5" /><h1>Novie</h1><p>{how}</p></header>}
+        <p role="status" className="sr-only">{line}</p>
+        {at === 'checking' ? null
+          : at === 'locked' ? <Locked state={state} tab={tab} />
+          : at === 'unreachable' ? <Unreachable why={state.why ?? 'lost'} tab={tab} />
+          : <Talk state={state} tab={tab} name={user?.displayName || user?.username || ''} />}
+      </section>
+    </SurfaceLayout>
+  );
+}
+
+function Middle({ title, children }: { title: string; children: ReactNode }) {
+  return <div className="nt-middle"><NoeviaMark className="size-10" /><h2>{title}</h2>{children}</div>;
+}
+
+/** One button. The sentence about a finger asked for out of nowhere is there until he has unlocked once. */
+function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT();
+  const [first] = useState(() => !tab.heard());
+  return (
+    <div className="nt-scroll">
+      <Middle title={t('novie.lock.title')}>
+        <p>{t('novie.lock.body')}</p>
+        {first && <p className="nt-heard" data-novie-first="">{t('novie.lock.first')}</p>}
+        <Button type="button" variant="brand" className="pointer-coarse:min-h-touch" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
+          <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
+        </Button>
+        <p role="alert" className="nt-why">{state.unlockWhy ? t(WHY[state.unlockWhy]) : ''}</p>
+        {state.draft.trim() && <p className="nt-kept">{t('novie.lock.kept')}</p>}
+        {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
+        {state.live?.run && <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
+      </Middle>
+    </div>
+  );
+}
+
+function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="nt-scroll">
+      <Middle title={t(why === 'update' ? 'novie.reach.updateTitle' : 'novie.reach.title')}>
+        <p role="alert">{t(why === 'update' ? 'novie.why.update' : why === 'too_many' ? 'novie.why.tooMany' : why === 'lost' || why === 'away' ? 'novie.reach.body' : 'novie.why.wrong')}</p>
+        <Button type="button" variant="secondary" className="pointer-coarse:min-h-touch" data-novie-retry="" disabled={busy} onClick={() => { setBusy(true); void tab.open().finally(() => setBusy(false)); }}>{t('common.tryAgain')}</Button>
+      </Middle>
+    </div>
+  );
+}
+
+function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: string }) {
+  const t = useT();
+  const scroll = useRef<HTMLDivElement>(null);
+  const atEnd = useRef(true);
+  const height = useRef<number | null>(null);
+  const { lines, live, card } = state;
+  const last = lines[lines.length - 1];
+  const newest = last?.id;
+  // Follows her words while he is at the end; never pulls him down when he has scrolled up, and never past a question to its end (it must be read there).
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (!el) return;
+    if (height.current !== null) { el.scrollTop += el.scrollHeight - height.current; height.current = null; return; }
+    if (card) { const top = el.querySelector<HTMLElement>('[data-novie-ask]'); if (top && atEnd.current) { el.scrollTop = Math.min(top.offsetTop - 24, el.scrollHeight); atEnd.current = false; } return; }
+    if (atEnd.current || (last?.kind === 'said' && last.who === 'him' && live && !live.text)) el.scrollTop = el.scrollHeight;
+  }, [newest, last, live, card]);
+  const older = () => { height.current = scroll.current?.scrollHeight ?? null; void tab.loadOlder(); };
+
+  return (
+    <>
+      <div ref={scroll} className="nt-scroll" tabIndex={-1} onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }}>
+        <div className="nt-col">
+          {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={older}>{t('novie.older')}</Button>}
+          {!lines.length && !live && <Hello name={name} />}
+          {lines.map((l, i) => <Said key={l.id} line={l} day={dayBefore(lines, i)} />)}
+          {live && (
+            <article className="nt-her" data-novie-live="" aria-busy="true">
+              <Name />
+              {live.aside && <p className="nt-aside">{live.aside}</p>}
+              {live.text && <div dir="auto" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
+              <Doing state={state} />
+            </article>
+          )}
+          {card && <Ask key={card.request} card={card} state={state} tab={tab} scroller={scroll} />}
+        </div>
+      </div>
+      <Box state={state} tab={tab} />
+    </>
+  );
+}
+
+const Name = ({ at }: { at?: string }) => <p className="nt-name"><NoeviaMark className="size-4" /><b>Novie</b>{at && <time dateTime={at}>{formatClock(new Date(at))}</time>}</p>;
+
+/** The first time, and whenever there is nothing here: her own hello. */
+function Hello({ name }: { name: string }) {
+  const t = useT();
+  return (
+    <article className="nt-her" data-novie-hello="">
+      <Name />
+      <h2 className="font-display font-display-greeting nt-hello">{name ? t('novie.hello.title', { name }) : t('novie.hello.titleNoName')}</h2>
+      <p className="text-prose text-fg">{t('novie.hello.body')}</p>
+    </article>
+  );
+}
+
+/** What she is doing while there are no new words. */
+function Doing({ state }: { state: NovieState }) {
+  const t = useT();
+  const live = state.live!;
+  const words = live.stopping ? t('novie.stopping')
+    : live.asleepUntil ? t('novie.keptUntil', { time: formatClock(new Date(live.asleepUntil)) })
+    : state.card ? t('novie.waitsForYou')
+    : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
+    : live.run && !live.attached ? t('novie.stillAnswering')
+    : live.text ? '' : live.run ? t('novie.thinking') : t('novie.sending');
+  return words ? <p className="nt-doing">{!live.asleepUntil && !state.card && <i aria-hidden />}{words}</p> : null;
+}
+
+const dayBefore = (lines: Line[], i: number): string | null => {
+  const line = lines[i]!;
+  if (line.kind !== 'said') return null;
+  const day = formatDay(new Date(line.at));
+  for (let j = i - 1; j >= 0; j -= 1) { const l = lines[j]!; if (l.kind === 'said') return formatDay(new Date(l.at)) === day ? null : day; }
+  return day;
+};
+
+function Said({ line, day }: { line: Line; day: string | null }) {
+  const t = useT();
+  if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
+  const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' ');
+  return (
+    <>
+      {day && <p className="nt-day">{day}</p>}
+      {line.who === 'him'
+        ? <div dir="auto" data-novie-him="" className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div>
+        : (
+          <article className="nt-her" data-novie-said={line.result ?? 'completed'}>
+            <Name at={line.at} />
+            {line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>}
+            {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
+            {line.result === 'failed' && <p className="nt-over" role="alert">{t('novie.failed')}</p>}
+          </article>
+        )}
+      {more && <p className="nt-over">{more}</p>}
+    </>
+  );
+}
+
+/**
+ * Her question. The command is plain text and whole, empty lines too; "Allow once" works only after its end was in view, and a line says that it goes on. The
+ * two buttons stay in sight meanwhile, so "Deny" is always one press away.
+ */
+function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state: NovieState; tab: NovieTab; scroller?: RefObject<HTMLDivElement | null>; locked?: boolean }) {
+  const t = useT();
+  const end = useRef<HTMLSpanElement>(null);
+  const foot = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  const [left, setLeft] = useState(() => Math.max(0, state.cardEnds - Date.now()));
+  const may = card.choices.includes('once');
+  useEffect(() => {
+    const timer = window.setInterval(() => setLeft(Math.max(0, state.cardEnds - Date.now())), 500);
+    return () => window.clearInterval(timer);
+  }, [state.cardEnds]);
+  useEffect(() => {
+    if (!end.current || typeof IntersectionObserver === 'undefined') return undefined;
+    // What lies under the row of buttons is not in view yet.
+    const under = Math.ceil(foot.current?.getBoundingClientRect().height ?? 0);
+    const look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting)) setSeen(true); }, { root: scroller?.current ?? null, rootMargin: `0px 0px -${under}px 0px` });
+    look.observe(end.current);
+    return () => look.disconnect();
+  }, [scroller]);
+  const over = left === 0;
+  const command = showDirectionControls(card.command);
+  const count = card.command.split('\n').length;
+  const toEnd = useCallback(() => {
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    end.current?.scrollIntoView({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
+  }, []);
+  const minutes = `${Math.floor(Math.ceil(left / 1000) / 60)}:${String(Math.ceil(left / 1000) % 60).padStart(2, '0')}`;
+  return (
+    <ApprovalCard as="section" data-novie-ask={card.request} aria-label={t('novie.ask.label')} title={t('novie.ask.title')} className="nt-ask">
+      {card.reason && <p className="nt-reason">{t('novie.ask.why')} <bdi>{showDirectionControls(card.reason)}</bdi></p>}
+      {card.command && <pre aria-label={t('novie.ask.command')} tabIndex={0} className="nt-command">{command}</pre>}
+      {!may && <p className="nt-reason">{t('novie.ask.unreadable')}</p>}
+      <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
+      <div ref={foot} className="nt-foot">
+        {may && !seen && (
+          <button type="button" className="nt-more" data-novie-more="" onClick={toEnd}><ArrowDown aria-hidden className="size-4" /> {t('novie.ask.goesOn', { count })}</button>
+        )}
+        <div className="nt-acts">
+          {may && !locked && <ApproveButton data-novie-allow="" disabled={!seen || over || state.cardBusy} title={seen ? undefined : t('novie.ask.readFirst')} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
+          <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
+          <span className="nt-left" role="timer" aria-live="off">{over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
+        </div>
+        <p role="alert" className="nt-why">{state.cardWhy ? t(state.cardWhy === 'cancelled' ? 'novie.ask.cancelled' : WHY[state.cardWhy]) : ''}</p>
+      </div>
+    </ApprovalCard>
+  );
+}
+
+/** The message box. While she answers it holds what he types next, and its button is Stop. */
+function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT();
+  const { sendKey } = useAccountPreferences();
+  const { draft, live, note } = state;
+  const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
+  return (
+    <div className="nt-box">
+      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')}</>}</p>
+      <form className="composer forced-outline" onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
+        <Textarea
+          rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
+          className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
+          onChange={(e) => tab.type(e.target.value)}
+          onKeyDown={(e) => {
+            if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return;
+            e.preventDefault();
+            void tab.send();
+          }}
+        />
+        <div className="comp-row">
+          <span className="flex-1" />
+          {live
+            ? <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>
+            : <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
+        </div>
+      </form>
+    </div>
+  );
+}

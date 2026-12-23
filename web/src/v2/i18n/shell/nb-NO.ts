@@ -264,4 +264,5 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.zoomIn": "Zoom inn",
   "shell.novieComputer.showAll": "Vis alt",
   "shell.novieComputer.picture": "Direktebilde av maskinen til Novie",
+  "shell.mode.novie": "Novie",
 };

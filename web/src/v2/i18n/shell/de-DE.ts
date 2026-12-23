@@ -264,4 +264,5 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.zoomIn": "Vergrößern",
   "shell.novieComputer.showAll": "Alles zeigen",
   "shell.novieComputer.picture": "Live-Bild von Novies Computer",
+  "shell.mode.novie": "Novie",
 };

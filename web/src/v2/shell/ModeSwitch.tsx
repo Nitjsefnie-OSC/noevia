@@ -2,12 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import { readPref, writePref } from '../lib/persist';
 import { parseHash } from './routes';
 import { modeOfRoute, setModeIntent, type ModeIntent } from './mode-intent';
+import { useFeature } from '../data/features';
 import '../i18n/shell';
 
 type Mode = ModeIntent;
 
 /** The mode names, for places that label a mode outside the switch (the phone More sheet). */
 export const MODE_LABEL = { agent: 'shell.mode.agent', classic: 'shell.mode.classic' } as const;
+/** Agents is called Novie for the one account whose tab is her (`novieTab`, said by the server; never from this browser's remembered switches). */
+export function useAgentLabel(): typeof MODE_LABEL.agent | 'shell.mode.novie' {
+  return useFeature('novieTab').on ? 'shell.mode.novie' : MODE_LABEL.agent;
+}
 /** A mode is a view of the current route. Only an explicit choice changes the next
  * start page. Return addresses stay in this tab and never enter preferences.
  * Each mode returns to the last page OF THAT MODE: Chat to a chat or a project, Agents to an Agents page, Diary to a Diary page. Engine, Settings,
