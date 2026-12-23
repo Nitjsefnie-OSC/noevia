@@ -104,7 +104,7 @@ test('leaving the page ends the view, and an older line can no longer speak', as
     const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
     const { views, tools } = madeUp(d);
     const heard = [];
-    const stop = watchScreen(d.w.document.body, (s) => heard.push(s.at), tools);
+    const { stop } = watchScreen(d.w.document.body, (s) => heard.push(s.at), tools);
     await until(d, views, 1);
     stop();
     assert.ok(views[0].gone);
@@ -161,7 +161,7 @@ test('a view is live only once something is drawn on it; until then the last pic
     const box = d.w.document.createElement('div');
     const stills = () => box.querySelectorAll('canvas[data-still]').length;
     const told = [];
-    const stop = watchScreen(box, (s) => told.push(s.at), tools);
+    const { stop } = watchScreen(box, (s) => told.push(s.at), tools);
     await until(d, views, 1);
     views[0].line.say(2);
     views[0].line.shut(1006);
@@ -203,7 +203,7 @@ test('a page woken without a word starts again when its line is dead, and a line
     d.w.setTimeout = global.window.setTimeout = (f, ms, ...a) => { if (ms === 12_000) waits.push(f); return slow.call(d.w, f, ms, ...a); };
     tc.after(() => { Date.now = clock; });
     const box = d.w.document.createElement('div');
-    const stop = watchScreen(box, (s) => told.push(s.at), tools);
+    const { stop } = watchScreen(box, (s) => told.push(s.at), tools);
     try {
       await until(d, views, 1);
       assert.ok(waits.length, 'the first answer is waited for 12 seconds, not 35');
@@ -230,7 +230,7 @@ test('a hidden tab watches nothing', async () => {
     const { views, tools } = madeUp(d);
     let seen = 'visible';
     Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, get: () => seen });
-    const stop = watchScreen(d.w.document.body, () => {}, tools);
+    const { stop } = watchScreen(d.w.document.body, () => {}, tools);
     await until(d, views, 1);
     seen = 'hidden';
     d.w.document.dispatchEvent(new d.w.Event('visibilitychange'));
@@ -242,10 +242,69 @@ test('a hidden tab watches nothing', async () => {
   });
 });
 
-test('the page cannot send: no clipboard, no keys, no pointer, and the picture takes no events', () => {
+test('the watching line never carries a key or the pointer, and without the switch nothing is offered', async () => {
+  await withDom(server, {}, async (d) => {
+    const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
+    const { views, tools } = madeUp(d);
+    const watching = watchScreen(d.w.document.body, () => {}, tools);
+    await until(d, views, 1);
+    const [view] = views;
+    const key = Uint8Array.of(4, 1, 0, 0, 0, 0, 0, 65), pointer = Uint8Array.of(5, 1, 0, 9, 0, 9), ready = Uint8Array.of(3, 1, 0, 0, 0, 0, 5, 0, 3, 32);
+    for (const m of [key, pointer, ready]) view.line.send(m);
+    assert.deepEqual(view.line.sent, [ready], 'dropped while watching');
+    const touched = [];
+    watching.grip({ touch: (m) => touched.push(m), near: false, fingers: false });
+    assert.deepEqual([view.viewOnly, view.focusOnClick, view.scaleViewport, view.clipViewport, view.dragViewport], [false, true, true, false, false]);
+    for (const m of [key, pointer, ready]) view.line.send(m);
+    assert.deepEqual(touched, [key, pointer]);
+    assert.deepEqual(view.line.sent, [ready, ready]);
+    watching.grip({ touch: (m) => touched.push(m), near: true, fingers: true });
+    assert.deepEqual([view.viewOnly, view.focusOnClick, view.scaleViewport, view.clipViewport, view.dragViewport], [false, false, false, true, true]);
+    watching.grip(null);
+    assert.equal(view.viewOnly, true);
+    view.line.send(key);
+    assert.equal(touched.length, 2);
+    watching.stop();
+  });
+});
+
+test('while he has her computer a look elsewhere keeps the view, and after a break the last picture stays', async () => {
+  await withDom(server, {}, async (d) => {
+    const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
+    const { views, tools } = madeUp(d);
+    let seen = 'visible';
+    Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, get: () => seen });
+    const turn = (to) => { seen = to; d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); };
+    const box = d.w.document.createElement('div');
+    const told = [];
+    const watching = watchScreen(box, (s) => told.push(s.at), tools);
+    await until(d, views, 1);
+    views[0].line.say(2);
+    watching.grip({ touch() {}, near: false, fingers: true });
+    turn('hidden');
+    turn('visible');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(views.length, 1, 'the same view goes on');
+    assert.equal(told.at(-1), 'live');
+    views[0].line.shut(1006);
+    assert.equal(box.querySelectorAll('canvas[data-still]').length, 1);
+    await until(d, views, 2);
+    assert.equal(views[1].viewOnly, false, 'the next view is his too');
+    views[1].line.say(2);
+    assert.equal(told.at(-1), 'live');
+    watching.grip(null);
+    turn('hidden');
+    assert.ok(views[1].gone, 'watching again: a hidden page watches nothing');
+    watching.stop();
+    assert.equal(box.children.length, 0);
+  });
+});
+
+test('nothing reads or writes a clipboard while watching, and the picture takes no events', () => {
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', f), 'utf8').replace(/^\s*(\/\/|\/\*|\*).*$/gm, '');
-  const code = read('data/novie-screen.ts') + read('surfaces/NovieComputer.tsx');
-  for (const no of [/clipboard/i, /sendKey/, /\.send\(/, /viewOnly\s*=\s*false/, /onKey/, /onPointer/]) assert.doesNotMatch(code, no);
-  assert.match(code, /viewOnly = true/);
-  assert.match(read('surfaces/novie-computer.css'), /\.her-screen-picture \{[^}]*pointer-events: none/);
+  const code = read('data/novie-screen.ts');
+  for (const no of [/clipboard/i, /sendKey/, /onKey/, /onPointer/]) assert.doesNotMatch(code, no);
+  const css = read('surfaces/novie-computer.css');
+  assert.match(css, /\.her-screen-picture \{[^}]*pointer-events: none/);
+  assert.match(css, /\[data-mine\] \.her-screen-picture \{ pointer-events: auto/);
 });

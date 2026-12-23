@@ -1,6 +1,6 @@
-// The live picture of Novie's computer: opens the view, draws it into an element with noVNC, and comes back by itself after a break. Watching only. The server
-// never passes on what a page sends (rs/crates/screen-view); this file has no way to send a key, a click or the clipboard either, and does nothing with a
-// clipboard text that might arrive.
+// The live picture of Novie's computer: opens the view, draws it into an element with noVNC, and comes back by itself after a break. This line is for watching only:
+// the server never passes on what a page sends here (rs/crates/screen-view). While he has taken over, noVNC also turns touches and keys into messages; they are taken
+// off this line and handed to the other one (novie-hand.ts). Nothing is done with a clipboard text that might arrive.
 import type RFB from '@novnc/novnc';
 
 export const SCREEN_PATH = '/api/novie-screen/live';
@@ -56,7 +56,7 @@ function copyOf(canvas: HTMLCanvasElement): HTMLCanvasElement {
   return copy;
 }
 
-type Viewer = Pick<RFB, 'viewOnly' | 'scaleViewport' | 'focusOnClick' | 'background' | 'disconnect'>;
+type Viewer = Pick<RFB, 'viewOnly' | 'scaleViewport' | 'clipViewport' | 'dragViewport' | 'focusOnClick' | 'background' | 'disconnect' | 'focus'>;
 export interface ScreenTools {
   load: () => Promise<new (target: HTMLElement, channel: WebSocket, options: { shared: boolean }) => Viewer>;
   open: () => WebSocket;
@@ -66,9 +66,28 @@ const TOOLS: ScreenTools = {
   open: () => new WebSocket(new URL(SCREEN_PATH, window.location.href.replace(/^http/, 'ws'))),
 };
 
-/** Shows the screen in `target` until the returned function is called. A hidden tab watches nothing; coming back opens the view again. */
-export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => void, tools: ScreenTools = TOOLS): () => void {
+/** What he does on the picture while he has it. */
+export interface Grip {
+  /** noVNC's key and pointer messages. */
+  touch: (message: Uint8Array) => void;
+  /** Real size, moved about by dragging, instead of all of it. */
+  near: boolean;
+  /** Fingers instead of a mouse: tapping the picture must not close the phone's keyboard. */
+  fingers: boolean;
+}
+export interface Watching {
+  stop: () => void;
+  /** Lets him use the picture, or only watch again (`null`). Holds for later views too. */
+  grip: (grip: Grip | null) => void;
+  /** Sends the keyboard to the picture. */
+  focus: () => void;
+}
+
+/** Shows the screen in `target` until it is stopped. A hidden tab watches nothing, unless he has her computer; coming back opens the view again. */
+export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => void, tools: ScreenTools = TOOLS): Watching {
   let over = false;
+  let grip: Grip | null = null;
+  let shown: Viewer | null = null;
   let turn = 0; // the attempt that counts; an older one that answers late is ignored
   let end: (() => void) | null = null;
   let tries = 0;
@@ -88,6 +107,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     window.clearTimeout(timer);
     end?.();
     end = null;
+    shown = null;
     if (!canvas) return;
     // The viewer takes its canvas off the page. A copy stays until the next picture is there; without it every break is a blank. A view that ended before
     // anything was drawn leaves the older copy where it is.
@@ -101,6 +121,14 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     window.clearTimeout(old);
     old = window.setTimeout(() => { dropStill(); if (now.at !== 'live') say(now); }, STILL_MS);
   };
+  const fit = (viewer: Viewer) => {
+    const near = !!grip?.near;
+    viewer.viewOnly = !grip;
+    viewer.focusOnClick = !!grip && !grip.fingers;
+    viewer.scaleViewport = !near;
+    viewer.clipViewport = near;
+    viewer.dragViewport = near;
+  };
   const failed = (why: NoPicture | null) => {
     leave();
     if (why === null && tries === 0) { tries = 1; say({ at: 'connecting' }); void connect(); return; }
@@ -112,18 +140,23 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   };
   const connect = async () => {
     leave();
-    if (over || document.visibilityState === 'hidden') return;
+    if (over || (document.visibilityState === 'hidden' && !grip)) return;
     const mine = turn;
     let Screen: Awaited<ReturnType<ScreenTools['load']>>;
     try { Screen = await tools.load(); } catch { if (mine === turn) failed('lost'); return; }
     if (mine !== turn) return;
     const line = tools.open();
     line.binaryType = 'arraybuffer';
+    // Keys (4) and the pointer (5) never go out on this line, whoever asks for it.
+    const watch = line.send.bind(line);
+    line.send = (data) => {
+      const m = data instanceof Uint8Array ? data : null;
+      if (m?.[0] === 4 || m?.[0] === 5) grip?.touch(m); else watch(data);
+    };
     const viewer = new Screen(target, line, { shared: true });
-    viewer.viewOnly = true;
-    viewer.focusOnClick = false;
-    viewer.scaleViewport = true;
+    fit(viewer);
     viewer.background = 'transparent';
+    shown = viewer;
     let quiet: number | undefined;
     let shut = false; // the viewer cleans up after itself when the line closes, and complains when asked again
     end = () => { window.clearTimeout(quiet); if (!shut) viewer.disconnect(); };
@@ -153,9 +186,16 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   };
   // Going away and coming back is no failure: it starts again without the waits of an earlier one, and says that it is connecting, not that it is live.
   const again = () => { leave(); tries = 0; since = 0; say({ at: 'connecting' }); void connect(); };
-  const seen = () => { if (document.visibilityState !== 'hidden') again(); else if (end) { leave(); say({ at: 'connecting' }); } else leave(); };
   // A phone can wake the page without saying that it had been hidden. Then the line is dead, and its timers stood still too.
   const awake = () => { if (document.visibilityState !== 'hidden' && end && Date.now() - heardAt > SILENCE_MS) again(); };
+  // While he has her computer, a look elsewhere (a password, a code) doesn't end the view.
+  const seen = () => {
+    if (document.visibilityState !== 'hidden') { if (end) awake(); else again(); return; }
+    if (grip) return;
+    const open = !!end;
+    leave();
+    if (open) say({ at: 'connecting' });
+  };
   const online = () => again();
 
   say({ at: 'connecting' });
@@ -164,13 +204,17 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   window.addEventListener('online', online);
   window.addEventListener('pageshow', awake);
   window.addEventListener('focus', awake);
-  return () => {
-    over = true;
-    leave();
-    dropStill();
-    document.removeEventListener('visibilitychange', seen);
-    window.removeEventListener('online', online);
-    window.removeEventListener('pageshow', awake);
-    window.removeEventListener('focus', awake);
+  return {
+    stop: () => {
+      over = true;
+      leave();
+      dropStill();
+      document.removeEventListener('visibilitychange', seen);
+      window.removeEventListener('online', online);
+      window.removeEventListener('pageshow', awake);
+      window.removeEventListener('focus', awake);
+    },
+    grip: (next) => { grip = next; if (shown) fit(shown); },
+    focus: () => shown?.focus(),
   };
 }

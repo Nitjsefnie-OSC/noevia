@@ -417,6 +417,7 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Guardado, pero esa dirección lleva a otro sitio, así que no se pudo comprobar. Asegúrate de usar la dirección con la que lo abres.",
   "account.conn.savedTimeout": "Guardado, pero el almacenamiento tardó demasiado en responder, así que no se pudo comprobar.",
   "account.conn.savedUnverified": "Guardado, pero Noevia no pudo comprobar que funciona. Prueba «Probar conexión».",
+  "account.conn.savedUnlisted": "Guardado, pero Noevia no pudo comprobar que funciona. Abre «Cambiar carpeta» para ver si la carpeta está ahí.",
   "account.conn.storageRejected": "El almacenamiento no aceptó ese usuario y contraseña. Revísalos e inténtalo de nuevo.",
   "account.conn.storageSaveFailed": "No se pudo guardar el almacenamiento. Revisa los datos e inténtalo de nuevo.",
   "account.conn.storageTestFailed": "La prueba no funcionó. Revisa los datos e inténtalo de nuevo.",
@@ -784,4 +785,5 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Escribir la carpeta",
   "account.storage.folderPick": "Elegir de la lista",
   "account.storage.folderSaved": "Guardado. El diario usa ahora {name}.",
+  "account.storage.folderNotThere": "«{name}» no está en tu almacenamiento. Revisa cómo está escrito o pulsa Guardar otra vez para usarla de todos modos.",
 };

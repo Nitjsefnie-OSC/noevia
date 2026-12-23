@@ -170,7 +170,10 @@ code-engine-relay = { path = "../../crates/code-engine-relay" }
 # Track R11: the Code engine facts the front can answer for itself (code_facts.rs).
 engine-facts = { path = "../../crates/engine-facts" }
 # Watching Novie's screen (novie_screen.rs, NOEVIA_NOVIE_SCREEN): the VNC and TLS side, watch-only by construction.
+passkey = { path = "../../crates/passkey" }
+screen-hand = { path = "../../crates/screen-hand" }
 screen-view = { path = "../../crates/screen-view" }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 # area-ct: the framing reasoner of the native turn (chat_framing_native.rs).
 framing-reasoner = { path = "../../crates/framing-reasoner" }
@@ -227,6 +230,9 @@ egress-proxy = { path = "../egress-proxy" }
 noevia-inference-gate = { path = "../noevia-inference-gate" }
 # tests/gateway.rs: the sandbox model proxy against the real gateway.
 sandbox-model-proxy = { path = "../sandbox-model-proxy" }
+# tests/suite_2/novie_screen.rs: a made-up passkey.
+p256 = { version = "0.13", features = ["ecdsa", "std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
 tempfile = "3"
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1", features = ["http1", "client", "server"] }

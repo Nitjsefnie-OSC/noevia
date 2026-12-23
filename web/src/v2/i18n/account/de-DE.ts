@@ -417,6 +417,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Gespeichert, aber diese Adresse leitet woanders hin und konnte daher nicht geprüft werden. Achte darauf, die Adresse zu verwenden, mit der du sie öffnest.",
   "account.conn.savedTimeout": "Gespeichert, aber der Speicher hat zu lange nicht geantwortet und konnte daher nicht geprüft werden.",
   "account.conn.savedUnverified": "Gespeichert, aber Noevia konnte nicht prüfen, ob es funktioniert. Versuche „Verbindung testen“.",
+  "account.conn.savedUnlisted": "Gespeichert, aber Noevia konnte nicht prüfen, ob es funktioniert. Öffne „Ordner ändern“ und sieh nach, ob der Ordner da ist.",
   "account.conn.storageRejected": "Der Speicher hat diesen Benutzernamen und dieses Passwort nicht akzeptiert. Prüfe sie und versuche es noch einmal.",
   "account.conn.storageSaveFailed": "Der Speicher konnte nicht gespeichert werden. Prüfe die Angaben und versuche es noch einmal.",
   "account.conn.storageTestFailed": "Der Test hat nicht geklappt. Prüfe die Angaben und versuche es noch einmal.",
@@ -784,4 +785,5 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Ordner stattdessen eintippen",
   "account.storage.folderPick": "Stattdessen aus der Liste wählen",
   "account.storage.folderSaved": "Gespeichert. Das Tagebuch verwendet jetzt {name}.",
+  "account.storage.folderNotThere": "„{name}“ gibt es in deinem Speicher nicht. Prüfe die Schreibweise oder drücke noch einmal auf Speichern, um ihn trotzdem zu verwenden.",
 };
