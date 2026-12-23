@@ -103,7 +103,8 @@ export function matchingProjectFiles(
 
 /** #2953: a project file whose text holds the query, as `GET /api/workspace/search` answers it. */
 export interface ProjectFileTextHit { projectId: string; name: string; excerpt: string }
-export interface ProjectFileTextSearch { files: ProjectFileTextHit[]; truncated: boolean }
+/** `failed`: the files could not be searched, which is not the same as nothing found. */
+export interface ProjectFileTextSearch { files: ProjectFileTextHit[]; truncated: boolean; failed?: boolean }
 
 /** #2953: the server's answer read strictly. Anything that is not `{ files: [{ projectId, name, excerpt }], truncated }`
  *  is no hit, so an older server, a proxy's page or a half answer never puts a broken row in the list. */
@@ -130,20 +131,21 @@ export function createProjectFileTextSearch(get: (url: string) => Promise<{ stat
     async search(text: string): Promise<ProjectFileTextSearch> {
       if (absent) return { files: [], truncated: false };
       const res = await get(`/api/workspace/search?q=${encodeURIComponent(text)}`);
-      if (res.status === 404) absent = true;
-      if (res.status !== 200) return { files: [], truncated: false };
-      return parseProjectFileTextSearch(await res.json().catch(() => null));
+      if (res.status === 404) { absent = true; return { files: [], truncated: false }; }
+      const answer: unknown = res.status === 200 ? await res.json().catch(() => null) : null;
+      return answer === null ? { files: [], truncated: false, failed: true } : parseProjectFileTextSearch(answer);
     },
   };
 }
 
 /** #2953: one Files group. The files matched by name come first; the files the server found by their text follow. One
  *  row per file: a file matched both ways keeps its place among the names and gains the excerpt. A text match in a
- *  project the person does not see (archived, or gone since) is dropped. At most FILE_RESULTS_MAX. */
+ *  project the person does not see (archived, or gone since) is dropped. At most `max`: whoever shows the list asks for one more, to know that it is cut. */
 export function mergeProjectFileHits(
   nameHits: readonly ProjectFileHit[],
   textHits: readonly ProjectFileTextHit[],
   projects: readonly { id: string; name: string; archived?: boolean }[],
+  max: number = FILE_RESULTS_MAX,
 ): ProjectFileHit[] {
   const live = new Map(projects.filter((p) => !p.archived).map((p) => [p.id, p.name]));
   const merged = new Map<string, ProjectFileHit>();
@@ -155,7 +157,7 @@ export function mergeProjectFileHits(
     if (projectName === undefined || known?.excerpt) continue;
     merged.set(id, { ...(known ?? { id, projectId, projectName, name }), ...(excerpt ? { excerpt } : {}) });
   }
-  return [...merged.values()].slice(0, FILE_RESULTS_MAX);
+  return [...merged.values()].slice(0, max);
 }
 
 /** Match the label the person can actually see, including the current interface locale. */

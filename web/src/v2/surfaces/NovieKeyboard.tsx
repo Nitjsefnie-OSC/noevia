@@ -13,7 +13,8 @@ export function TypeHere({ ref, blind, type, tap, onOpen }: { ref: RefObject<HTM
   const t = useT();
   const before = useRef(FILL);
   useEffect(() => () => onOpen(false), [onOpen]);
-  const empty = (el: HTMLTextAreaElement) => { el.value = FILL; before.current = FILL; el.setSelectionRange(FILL.length, FILL.length); };
+  // The cursor only while the field has the focus: moving it takes the focus along in some browsers.
+  const empty = (el: HTMLTextAreaElement) => { el.value = FILL; before.current = FILL; if (document.activeElement === el) el.setSelectionRange(FILL.length, FILL.length); };
   useEffect(() => { if (ref.current) empty(ref.current); }, [blind, ref]);
   return (
     <textarea ref={ref} className="her-screen-keys" defaultValue={FILL} aria-label={t('shell.novieComputer.typeHere')} tabIndex={-1}

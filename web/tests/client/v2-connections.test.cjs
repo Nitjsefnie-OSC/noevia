@@ -132,7 +132,8 @@ test('a Nextcloud or storage failure is worded from its code, never from the ser
   const unchecked = (kind, folder) => m.savedNote({ kind, warningCode: 'storageUnverified', reason: 'network' }, 'Saved.', folder);
   assert.match(unchecked('webdav', false), /Try Test connection/, 'the button is right there');
   for (const [kind, folder] of [['webdav', true], ['nextcloud', true], ['nextcloud', false]]) assert.match(unchecked(kind, folder), /Open “Change folder” to see whether the folder is there/, `${kind} ${folder}`);
-  assert.match(unchecked('s3', true), /Try Test connection/, 'S3 has no folder list');
+  assert.match(unchecked('s3', true), /Open “Change connection”, then “Test connection”/, 'S3 has no folder list, and its button is behind another');
+  assert.match(unchecked('s3', false), /Try Test connection/);
 });
 
 test('tool choices: a write never gets Allow, groups are searchable, a shared mode is found', async () => {

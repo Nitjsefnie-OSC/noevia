@@ -70,7 +70,7 @@ async function run(browser, [width, height, touch], colorScheme, offered) {
       await p.waitForTimeout(700);
       check(await files.count() === 1 && await p.getByTestId('palette-excerpt').count() === 0, `${tag}: only the file whose name matches`);
       await input.fill('compost');
-      await p.getByText('No chats match “compost”').waitFor({ timeout: 3000 });
+      await p.getByText('Nothing matches “compost”').waitFor({ timeout: 3000 });
       await p.waitForTimeout(500);
       check(asked.length === 1, `${tag}: asked once (${asked.join(', ')})`);
       check(errors.length === 0, `${tag}: no page errors`);
