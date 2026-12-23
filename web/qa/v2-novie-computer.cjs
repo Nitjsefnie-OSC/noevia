@@ -62,10 +62,10 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
-  const on = await stub('live');
   const off = await stub('');
   try {
-    for (const size of SIZES) for (const scheme of ['dark', 'light']) {
+    // Every size has its own server, so they can go side by side.
+    await Promise.all(SIZES.map(async (size) => { const on = await stub('live'); try { for (const scheme of ['dark', 'light']) {
       const at = `${size.name}/${scheme}`;
       const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!(size.phone || size.touch), reducedMotion: 'reduce' });
       await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
@@ -147,7 +147,7 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       check(await page.locator('[data-novie-computer="live"]').count() === 1, `${at}: comes back by itself`);
       check(wrong.length === 0, `${at}: no errors, nothing asked elsewhere`, wrong.slice(0, 4));
       await ctx.close();
-    }
+    } } finally { on.child.kill(); } }));
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await ctx.newPage();
     await page.goto(`${off.base}/`);
@@ -160,7 +160,7 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
     check(await page.locator('[data-novie-computer]').count() === 0, 'not offered: no page');
   } finally {
     await browser.close();
-    on.child.kill(); off.child.kill();
+    off.child.kill();
   }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
