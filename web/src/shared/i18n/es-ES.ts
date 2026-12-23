@@ -1313,6 +1313,7 @@ export const ES_ES: Catalogue = {
   'chat.paused.stoppedApplied.other': "Se guardaron {count} cambios antes de que terminara esta respuesta.",
   'chat.paused.declined': "No se cambió nada: rechazaste {tools}.",
   'chat.paused.declinedNone': "No se cambió nada.",
+  'chat.paused.unanswered': "No se cambió nada: {tools} necesitaba tu respuesta y se acabó el tiempo.",
   'chat.paused.declinedApplied.one': "Se guardó {count} cambio. Rechazaste {tools}, así que no se cambió nada más.",
   'chat.paused.declinedApplied.other': "Se guardaron {count} cambios. Rechazaste {tools}, así que no se cambió nada más.",
   'chat.approval.allowOnce': "Permitir una vez",

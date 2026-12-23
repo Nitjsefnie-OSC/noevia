@@ -30,8 +30,9 @@ function createWorld() {
   const chatRequests = [];
   const streams = [];
   const conflicts = [];
-  const opts = { stopStatus: 200, stopDelayMs: 0, stopSave: null, holdPost: null, holdAnswer: false, running: true };
+  const opts = { stopStatus: 200, stopDelayMs: 0, stopSave: null, holdPost: null, holdAnswer: false, running: true, pending: [] };
   const runningPosts = [];
+  const decisions = [];
 
   const handler = async (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: CHAT, title: 'Detach chat', updatedAt: 100, createdAt: 100 }] };
@@ -47,7 +48,8 @@ function createWorld() {
         return { ok: true, revision: store.revision };
       }
     }
-    if (rel.startsWith('/api/tool-approvals')) return { pending: [] };
+    if (rel.startsWith('/api/tool-approvals?')) return { pending: opts.pending };
+    if (rel.startsWith('/api/tool-approvals/')) { decisions.push([rel.split('/').pop(), body.decision]); opts.pending = []; return { ok: true }; }
     if (rel.startsWith('/api/toolboxes/permitted')) return { mode: 'chat', boxes: [] };
     if (rel === '/api/freechats' && method === 'POST') return { ok: true, skipped: [] };
     if (rel === '/api/auth/session') return { user: { id: 'u1', username: 'someone', displayName: 'Someone', role: 'admin', disabled: false, diaryEnabled: true } };
@@ -126,7 +128,7 @@ function createWorld() {
   }
 
   const assistantPosts = () => posts.filter((p) => p.history.length > EARLIER.length + 1 && p.history.slice(EARLIER.length).some((e) => e.role === 'assistant'));
-  return { store, posts, appends, historyGets, stopPosts, order, chatRequests, streams, handler, install, assistantPosts, conflicts, opts, serverAppend, runningPosts };
+  return { store, posts, appends, historyGets, stopPosts, order, chatRequests, streams, handler, install, assistantPosts, conflicts, opts, serverAppend, runningPosts, decisions };
 }
 
 async function setup(d, world) {
@@ -631,6 +633,32 @@ for (const [name, holdAnswer] of [['before the response headers', true], ['befor
       world.serverAppend(s.message, { role: 'assistant', content: FULL, model: 'm' });
       await d.waitFor(() => h.reply() === FULL && h.chat.streaming === false, { what: 'the server reply shown', timeout: 20000 });
       assert.deepEqual(h.flags(), { interrupted: false, stopped: false });
+    });
+  });
+}
+
+for (const partial of ['', 'Let me add that.']) {
+  test(`#2968: a reload while a kept turn waits on its card${partial ? ', with text before it' : ''}: the card is there again, Decline goes out, and the reply says declined`, async () => {
+    const world = createWorld();
+    await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+      const h = await setup(d, world);
+      await d.act(async () => { void h.chat.send('Add oat milk'); });
+      await d.waitFor(() => world.streams.length === 1 && world.posts.length === 1, { what: 'the turn started and its message saved' });
+      const s = world.streams[0];
+      const card = { id: 'ap-kept', index: 0, name: 'project_append_file', args: '{"path":"list.md"}', target: 'list.md', targetKind: 'other' };
+      await d.act(async () => { s.push({ type: 'detach', kept: true }); if (partial) s.push({ type: 'delta', text: partial }); s.push({ type: 'tool_pending', ...card }); });
+      world.opts.pending = [{ id: 'ap-kept', kind: 'write', card }];
+      await d.waitFor(() => h.chat.messages.at(-1).toolCalls?.[0]?.status === 'pending', { what: 'the card in the live reply' });
+      assert.equal(d.requests.some((r) => r.url.startsWith('/api/tool-approvals?')), false, 'this tab has the card in its stream: nothing is asked');
+      await reload(d, h, s);
+      await d.waitFor(() => h.chat.approvalsElsewhere.cards[0]?.approvalId === 'ap-kept', { what: 'the card after the reload', timeout: 8000 });
+      assert.equal(h.chat.streaming, true, 'the turn still counts as running');
+      await d.act(async () => { await h.chat.approvalsElsewhere.answer('ap-kept', 'deny'); });
+      assert.deepEqual(world.decisions, [['ap-kept', 'deny']]);
+      world.serverAppend('Add oat milk', { role: 'assistant', content: partial, model: 'm', toolCalls: [{ name: card.name, args: card.args, status: 'denied', result: 'ERROR: declined' }], paused: { reason: 'declined', applied: 0, declined: [card.name] } });
+      await d.waitFor(() => h.chat.streaming === false && h.chat.messages.at(-1).paused?.reason === 'declined', { what: 'the declined reply', timeout: 20000 });
+      assert.deepEqual(h.flags(), { interrupted: false, stopped: false });
+      assert.equal(h.chat.approvalsElsewhere.waiting, false, 'no card is left waiting');
     });
   });
 }

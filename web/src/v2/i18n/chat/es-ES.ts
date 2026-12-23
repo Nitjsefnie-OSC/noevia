@@ -371,7 +371,7 @@ export const ES_ES_CHAT: Record<ChatKey, string> = {
   "chat.genui.sendFailed": "No se pudo enviar. Inténtalo de nuevo.",
   "chat.genui.answerInvalid": "El asistente no pudo aceptar esa respuesta. Revísala e inténtalo de nuevo.",
   "chat.genui.notAnswered": "Sin responder",
-  "chat.genui.answerForm": "{label}: {value}",
+  "chat.genui.answerForm": "«{label}»: {value}",
   "chat.genui.answerFormEmpty": "Formulario enviado sin respuestas.",
   "chat.genui.announce.question": "El asistente añadió una pregunta",
   "chat.genui.announce.chart": "El asistente añadió un gráfico",

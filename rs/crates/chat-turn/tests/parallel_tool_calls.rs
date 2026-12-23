@@ -136,6 +136,8 @@ struct ParallelTestHost {
     uuids: AtomicUsize,
     /// The names of the calls of each `batch_planned`, in order.
     planned: Mutex<Vec<Vec<String>>>,
+    /// The client goes while a card is open; the card is answered all the same (#2936).
+    leaves_at_the_card: bool,
 }
 
 impl ParallelTestHost {
@@ -168,6 +170,7 @@ impl ParallelTestHost {
             clock_base: Instant::now(),
             uuids: AtomicUsize::new(0),
             planned: Mutex::new(Vec::new()),
+            leaves_at_the_card: false,
         }
     }
 
@@ -402,6 +405,9 @@ impl Host for ParallelTestHost {
     }
 
     async fn await_approval(&self, _request: &JValue) -> String {
+        if self.leaves_at_the_card {
+            self.cancel_run();
+        }
         let active = self.active_now.load(Ordering::SeqCst);
         self.approval_active_during_wait
             .fetch_max(active, Ordering::SeqCst);
@@ -2079,4 +2085,34 @@ async fn a_revoked_skill_outranks_a_block_inside_a_batch() {
     assert_eq!(sent[1], sent[0]);
     assert_eq!(sent[0].len(), 2);
     assert!(sent[0][1].1.contains("synth-skill"), "got: {:?}", sent[0]);
+}
+
+/// #2968: the client left while the card was open. Declined, or not answered in time, the reply ends saying so, with or
+/// without `declineEndsReply`: no second model round, and nothing runs.
+#[tokio::test]
+async fn a_card_answered_after_the_client_left_ends_the_reply_with_what_happened_2968() {
+    let calls = [("c1", "project_read_file", r#"{"name":"qa.md"}"#)];
+    for (decision, reason) in [("deny", "declined"), ("timeout", "unanswered")] {
+        let mut host = ParallelTestHost::new(vec![sse_tool_calls_lines(&calls)], HashMap::new())
+            .with_policy("project_read_file", "ask")
+            .with_approval_decision(decision);
+        host.leaves_at_the_card = true;
+        let prepared = prepared_with_tools(&["project_read_file"], &[]);
+        let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
+        assert_eq!(ended, Ended::Left, "{decision}");
+        assert_eq!(host.requests().len(), 1, "{decision}: no second model round");
+        assert!(host.records().is_empty(), "{decision}: nothing ran");
+        let events = host.events();
+        let paused = events
+            .iter()
+            .find(|e| e.get("type").as_str() == Some("paused"))
+            .unwrap_or_else(|| panic!("{decision}: no paused event"));
+        assert_eq!(paused.get("reason").as_str(), Some(reason));
+        assert_eq!(
+            js::stringify(paused.get("declined")),
+            r#"["project_read_file"]"#
+        );
+        assert!(events.iter().any(|e| e.get("type").as_str() == Some("tool_result")
+            && e.get("declined") == &JValue::Bool(true)));
+    }
 }

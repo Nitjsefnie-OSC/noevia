@@ -29,6 +29,9 @@ interface Options {
   existing: boolean;
   /** This tab is running the chat's reply itself: its own stream carries the card, so nothing is asked. */
   streaming: boolean;
+  /** The server runs on with this chat's turn and no tab here is connected to it (after a reload, #2968): the turn may be
+   *  waiting on its card, whatever the last entry shown is. */
+  serverRuns: boolean;
   /** The chat's transcript is on screen (loaded). */
   loading: boolean;
   messages: () => Message[];
@@ -38,11 +41,11 @@ interface Options {
 
 const NONE: Pick<OpenApprovalsState, 'waiting' | 'cards'> = { waiting: false, cards: [] };
 
-export function useOpenApprovals({ chatId, existing, streaming, loading, messages, adopt }: Options): OpenApprovalsState {
+export function useOpenApprovals({ chatId, existing, streaming, serverRuns, loading, messages, adopt }: Options): OpenApprovalsState {
   const [state, setState] = useState(NONE);
   const [error, setError] = useState<string | null>(null);
-  const live = useRef({ messages, adopt });
-  live.current = { messages, adopt };
+  const live = useRef({ messages, adopt, serverRuns });
+  live.current = { messages, adopt, serverRuns };
 
   useEffect(() => {
     setState(NONE);
@@ -66,7 +69,7 @@ export function useOpenApprovals({ chatId, existing, streaming, loading, message
     };
     const ask = () => {
       if (!alive || asking || document.visibilityState === 'hidden') return;
-      if (!waiting && !blankTail()) return;
+      if (!waiting && !live.current.serverRuns && !blankTail()) return;
       asking = true;
       void fetchOpenApprovals(chatId).then((open) => {
         asking = false;

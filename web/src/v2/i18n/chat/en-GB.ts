@@ -370,7 +370,7 @@ export const EN_GB_CHAT = {
   "chat.genui.sendFailed": "Could not send. Try again.",
   "chat.genui.answerInvalid": "The assistant could not accept that answer. Check it and try again.",
   "chat.genui.notAnswered": "Not answered",
-  "chat.genui.answerForm": "{label}: {value}",
+  "chat.genui.answerForm": "“{label}”: {value}",
   "chat.genui.answerFormEmpty": "Sent the form without answers.",
   "chat.genui.announce.question": "The assistant added a question",
   "chat.genui.announce.chart": "The assistant added a chart",

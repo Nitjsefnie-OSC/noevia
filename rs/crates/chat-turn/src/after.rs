@@ -145,6 +145,8 @@ impl Saving {
                         .map(|f| self.record.repetition_entry(f))
                 }
                 Client::Detached { done: true } => self.record.assistant_entry(),
+                // #2968: a card declined (or left unanswered) after the client went ended the reply: nothing was cut off.
+                Client::Left if self.record.ended_on_a_card() => self.record.assistant_entry(),
                 Client::Stopped => self
                     .record
                     .stopped_entry()
@@ -275,6 +277,29 @@ mod tests {
         assert_eq!(left.get("interrupted"), &JValue::Bool(true));
         assert_eq!(left.get("stopped"), &JValue::Undefined);
         assert_eq!(failed.get("stopped"), &JValue::Undefined);
+    }
+
+    /// #2968: a reply that ended on its card's answer after the client left is kept as that, not as interrupted.
+    #[test]
+    fn a_card_answered_after_the_client_left_is_not_an_interruption() {
+        for reason in ["declined", "unanswered"] {
+            let mut saving = Saving::new(TurnRecord::at(1));
+            for event in [
+                r#"{"type":"tool","index":0,"name":"qa_write","args":"{}"}"#.to_owned(),
+                r#"{"type":"tool_result","index":0,"name":"qa_write","text":"ERROR: not run","declined":true}"#.to_owned(),
+                format!(r#"{{"type":"paused","reason":"{reason}","applied":0,"declined":["qa_write"]}}"#),
+            ] {
+                saving.observe(&js_json::parse(&event).unwrap(), true);
+            }
+            let store = Store::default();
+            saving.finish(&store, Some("qa-chat"), true, "QA", Client::Left, 2);
+            let entry = store.appended.borrow()[0].clone();
+            assert_eq!(entry.get("interrupted"), &JValue::Undefined, "{reason}");
+            assert_eq!(entry.get("paused").get("reason").as_str(), Some(reason));
+            assert_eq!(js_json::stringify(entry.get("paused").get("declined")).unwrap(), r#"["qa_write"]"#);
+            let JValue::Arr(calls) = entry.get("toolCalls") else { panic!("{reason}: no calls") };
+            assert_eq!(calls[0].get("status").as_str(), Some("denied"));
+        }
     }
 
     /// noevia-rs#974: a kept turn ended by `POST /api/chat/stop` keeps its reply so far marked `stopped`, never

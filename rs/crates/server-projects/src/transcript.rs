@@ -685,6 +685,36 @@ pub fn append_if_last_as(
     entry: &JValue,
     origin: Origin,
 ) -> Result<Appended, TranscriptError> {
+    append_behind(data_dir, user, chat, entry, origin, |last| {
+        last.get("role").as_str() == Some("user") && last.get("content").as_str() == Some(message)
+    })
+}
+
+/// Appends the person's answer to the card `ui_id` (a user entry with `uiAnswer`) while the reply that shows the card is
+/// still the chat's last entry (noevia#4459: its client left before it saved the answer itself).
+pub fn append_card_answer(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    ui_id: &str,
+    entry: &JValue,
+    origin: Origin,
+) -> Result<Appended, TranscriptError> {
+    append_behind(data_dir, user, chat, entry, origin, |last| {
+        last.get("role").as_str() == Some("assistant")
+            && last.get("ui").get("uiId").as_str() == Some(ui_id)
+    })
+}
+
+/// Appends `entry` when `follows` says that it belongs behind the chat's last entry.
+fn append_behind(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    entry: &JValue,
+    origin: Origin,
+    follows: impl Fn(&JValue) -> bool,
+) -> Result<Appended, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;
     let file = history_file(&dir, &safe);
     let _held = lock_user(&dir)?;
@@ -696,11 +726,9 @@ pub fn append_if_last_as(
     let Some(JValue::Arr(history)) = parsed.as_ref().map(|v| v.get("history")) else {
         return Ok(Appended::NoUserMessage);
     };
-    let is_turn = history.last().is_some_and(|last| {
-        last.truthy()
-            && last.get("role").as_str() == Some("user")
-            && last.get("content").as_str() == Some(message)
-    });
+    let is_turn = history
+        .last()
+        .is_some_and(|last| last.truthy() && follows(last));
     if !is_turn {
         return Ok(Appended::NotLast);
     }

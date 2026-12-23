@@ -1313,6 +1313,7 @@ export const IT_IT: Catalogue = {
   'chat.paused.stoppedApplied.other': "{count} modifiche sono state salvate prima che questa risposta terminasse.",
   'chat.paused.declined': "Non è stato modificato nulla: hai rifiutato {tools}.",
   'chat.paused.declinedNone': "Non è stato modificato nulla.",
+  'chat.paused.unanswered': "Non è stato modificato nulla: {tools} attendeva la tua risposta e il tempo è scaduto.",
   'chat.paused.declinedApplied.one': "{count} modifica è stata salvata. Hai rifiutato {tools}, quindi non è stato modificato nient’altro.",
   'chat.paused.declinedApplied.other': "{count} modifiche sono state salvate. Hai rifiutato {tools}, quindi non è stato modificato nient’altro.",
   'chat.approval.allowOnce': "Consenti una volta",

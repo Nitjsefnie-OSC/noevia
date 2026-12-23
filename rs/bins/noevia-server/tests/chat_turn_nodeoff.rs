@@ -961,6 +961,104 @@ async fn a_card_is_shown_saved_and_answered_once() {
     assert!(body.contains("uiAnswerUsed"), "{body}");
 }
 
+/// Sends a card answer and drops the connection `after` that, without reading a byte. `named`: as the web app sends it, a
+/// turn the server goes on with; otherwise leaving ends the turn.
+async fn answer_and_leave(
+    f: &TestFront,
+    body: &serde_json::Value,
+    named: Option<&str>,
+    after: std::time::Duration,
+) {
+    let body = body.to_string();
+    let detach = named.map_or_else(String::new, |turn| {
+        format!("x-noevia-detach: 1\r\nx-noevia-turn: {turn}\r\n")
+    });
+    let mut s = TcpStream::connect(f.addr).await.unwrap();
+    let head = format!(
+        "POST /api/chat HTTP/1.1\r\nhost: front.test\r\norigin: {ORIGIN}\r\ncontent-type: application/json\r\ncookie: {}\r\nx-csrf-token: {}\r\n{detach}content-length: {}\r\n\r\n",
+        f.jar, f.csrf, body.len()
+    );
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(body.as_bytes()).await.unwrap();
+    tokio::time::sleep(after).await;
+    drop(s);
+}
+
+/// noevia#4458, noevia#4459: the client is gone right after it sent its answer, at any moment. A turn the server goes on
+/// with keeps the answer and the reply. A turn that ended with its client either never asked the model, and the card can be
+/// answered again, or did, and then the answer is in the chat. No card stays closed with nothing to show for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering() {
+    let mut switches = CARD_SWITCHES.to_vec();
+    switches.push(("NOEVIA_FEATURE_GENERATIVE_UI", Some("true")));
+    let f = spawn_front(true, &switches).await;
+    let user = f.user_dir.file_name().unwrap().to_str().unwrap().to_owned();
+    let spec: serde_json::Value = serde_json::from_str(CARD).unwrap();
+    let saved = |chat: &str| -> Vec<serde_json::Value> {
+        let now = server_projects::transcript::read(&f.data, &user, chat).unwrap();
+        serde_json::from_str(&js_json::wtf16::stringify(&now.history).unwrap()).unwrap()
+    };
+    let (mut kept, mut again) = (0, 0);
+    for step in 0..24_u32 {
+        let named = step % 2 == 0;
+        let chat = format!("6f0c1a52-3d0e-4c57-9a55-0b1f6f2a98{step:02}");
+        let ui_id = format!("ui_gone{step}");
+        let history = serde_json::json!({"history": [
+            {"role": "user", "content": CARD_ASK},
+            {"role": "assistant", "content": "Pick one.", "ui": {"v": 1, "uiId": ui_id, "spec": spec, "fallback": "x"}}]});
+        let (status, body) = post(&f, &format!("/api/chats/{chat}/history"), &history).await;
+        assert_eq!(status, 200, "{body}");
+        let answer = serde_json::json!({"chatId": chat, "message": "Coffee", "history": [],
+            "uiAnswer": {"uiId": ui_id, "nodeId": "drink", "event": "choice", "value": {"selected": ["b"]}}});
+        let turn = format!("qa-gone-{step}");
+        let after = std::time::Duration::from_millis(u64::from(step / 2) * 3 / 2);
+        answer_and_leave(&f, &answer, named.then_some(turn.as_str()), after).await;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let whole = |now: &[serde_json::Value]| {
+            now.len() == 4
+                && now[2]["uiAnswer"]["uiId"] == ui_id.as_str()
+                && now[2]["content"] == "Coffee"
+                && now[3]["content"] == "Hello Node-free."
+        };
+        if named {
+            while !whole(&saved(&chat)) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "after {after:?} the chat holds {:?}",
+                    saved(&chat)
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            kept += 1;
+            continue;
+        }
+        // Ended with its client: the turn needs a moment to notice.
+        loop {
+            if saved(&chat).len() > 2 {
+                assert_eq!(saved(&chat)[2]["uiAnswer"]["uiId"], ui_id.as_str());
+                kept += 1;
+                break;
+            }
+            let (status, body) = post(&f, "/api/chat", &answer).await;
+            if status == 200 {
+                again += 1;
+                break;
+            }
+            assert!(
+                status == 409 && std::time::Instant::now() < deadline,
+                "after {after:?}: {status} {body}, and the chat holds {:?}",
+                saved(&chat)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+    println!("saved {kept}, open again {again}");
+    // noevia#4458: every claim the model was asked with is on disk, by its ids only.
+    let claims = std::fs::read_to_string(f.user_dir.join("card-answers.json")).unwrap();
+    assert!(claims.contains("ui_gone0") && !claims.contains("Coffee"), "{claims}");
+}
+
 /// Off (the default): the tool is not offered, and an answer is only the person's line.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_card_switch_off_nothing_is_offered_or_checked() {

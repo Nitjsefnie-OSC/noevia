@@ -17,8 +17,9 @@
 //! How: [`drain`] wraps the turn's whole answer (the event stream chat_wire.rs writes, under the gate's lease that
 //! chat_admission.rs holds) and polls it from a task of its own, forwarding each frame while the client reads.
 //! When the client of a kept turn goes, the task goes on reading and dropping frames, so the lease, the wire and the
-//! native turn see nothing change and the turn ends as it would have; only a card the turn waits on is withdrawn
-//! (nobody is left to answer it, and the turn must not hold the gate for the card's 5 minutes). A turn not yet
+//! native turn see nothing change and the turn ends as it would have. Only at a card is the answer let go
+//! ([`Detach::let_go`], #2968): the gate gets its lease back, and the card stays open for its own 5 minutes, so the
+//! reloaded page or another tab can answer it, as for a client that left without asking to be detached. A turn not yet
 //! kept when its client goes (core still preparing), or one core keeps for itself ([`Detach::disown`]), ends with
 //! its client, as before. Shutdown waits for running drains ([`idle`]).
 //!
@@ -90,6 +91,8 @@ enum State {
     Held,
     /// Core runs the turn itself: its client leaving ends it, as before.
     Disowned,
+    /// The client has gone and the turn waits on a card ([`Detach::let_go`]).
+    Released,
     /// An explicit Stop.
     Stopped,
 }
@@ -306,6 +309,29 @@ impl Detach {
     /// Whether the front keeps the turn.
     pub fn kept(&self) -> bool {
         *self.state.borrow() == State::Kept
+    }
+
+    /// The kept turn's client has gone and it waits on a card: the drain drops the answer, which gives the gate's
+    /// lease back. The turn itself waits on (chat_native.rs `wait_after_leaving`), and a Stop still ends it.
+    pub fn let_go(&self) {
+        self.state.send_if_modified(|s| {
+            let kept = *s == State::Kept;
+            if kept {
+                *s = State::Released;
+            }
+            kept
+        });
+    }
+
+    /// Resolves once an explicit Stop ended the turn.
+    pub async fn until_stopped(&self) {
+        let mut state = self.state.subscribe();
+        let _ = state.wait_for(|s| *s == State::Stopped).await;
+    }
+
+    /// Whether the client of this turn has gone.
+    pub fn is_client_gone(&self) -> bool {
+        *self.gone.borrow()
     }
 
     /// Whether the turn was ended by an explicit Stop ([`STOP_PATH`]): its reply is kept as stopped, not interrupted
@@ -550,7 +576,8 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
         // client body, keep draining until upstream EOF so persistence finishes before DRAINS drops (#3627).
         if client.is_none()
             && !errored.load(Ordering::Acquire)
-            && (now == State::Disowned || (now == State::Pending && !d.named()))
+            && (matches!(now, State::Disowned | State::Released)
+                || (now == State::Pending && !d.named()))
         {
             break;
         }

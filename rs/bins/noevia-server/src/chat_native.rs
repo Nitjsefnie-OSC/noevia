@@ -509,7 +509,11 @@ pub(crate) fn stage_prepared(
 
 impl Staged {
     /// Runs the staged turn ([`chat_turn::native::run`] through [`FrontHost`] and [`Wire`]).
-    pub(crate) fn start(self) -> Response<Body> {
+    /// `card`: the turn answers a card ([`crate::chat_card_answer`]).
+    pub(crate) fn start(
+        self,
+        card: Option<crate::chat_card_answer::Answered>,
+    ) -> Response<Body> {
         // noevia-rs#918: the front runs this turn, so it keeps a detached one's reply; settled before the answer goes
         // out, so it carries the kept header (chat_detach.rs `drain`) and its client is told first.
         if let Some(d) = &self.detach {
@@ -531,6 +535,7 @@ impl Staged {
             self.parsed,
             None,
             self.detach,
+            card,
         ));
         self.res
     }
@@ -825,6 +830,7 @@ async fn drive(
     drive_prepared(
         app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p,
         shadow, detach,
+        None,
     )
     .await;
 }
@@ -907,6 +913,7 @@ async fn drive_prepared(
     mut p: Prepared,
     shadow: Option<Bytes>,
     detach: Option<Arc<crate::chat_detach::Detach>>,
+    card: Option<crate::chat_card_answer::Answered>,
 ) {
     // noevia-rs#918: the front runs this turn, so it keeps the reply of a detached one (told once: a staged turn
     // was settled as it started).
@@ -1133,6 +1140,7 @@ async fn drive_prepared(
         context_size: AtomicU64::new(model_ctx),
         terminal_error_emitted: AtomicBool::new(false),
         title_save_task: Mutex::new(None),
+        card: Mutex::new(card.into()),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1216,6 +1224,11 @@ async fn drive_prepared(
     let turn_chat = Some(p.title.chat_id.clone()).filter(|c| !c.is_empty());
     let record = p.record;
     let finished = tokio::task::spawn_blocking(move || {
+        // noevia#4459: the reply goes behind the answer, so the answer is saved first when its client could not.
+        let asked = keep.card.lock().ok().and_then(|card| card.asked());
+        if let Some(asked) = asked.filter(|_| keep.client_gone()) {
+            asked.save();
+        }
         keep.saving.lock().is_ok_and(|saving| {
             saving.finish(
                 &*keep,
@@ -1688,6 +1701,8 @@ pub(crate) struct FrontHost {
     terminal_error_emitted: AtomicBool,
     /// #3546: in-flight `title_save` task awaited before `drive_prepared` closes the stream / drain guard.
     title_save_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The card this turn answers, until the turn ends.
+    card: Mutex<crate::chat_card_answer::Turn>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -2027,6 +2042,14 @@ impl FrontHost {
         }
     }
 
+    /// Resolves once an explicit Stop ended a detached turn (never for any other turn).
+    async fn until_stopped(&self) {
+        match &self.detach {
+            Some(d) => d.until_stopped().await,
+            None => std::future::pending().await,
+        }
+    }
+
     /// Resolves once a kept detached turn's client has gone (never for any other turn).
     async fn detached_client_gone(&self) {
         match self.detach.as_ref().filter(|d| d.kept()) {
@@ -2086,6 +2109,41 @@ impl FrontHost {
         }
     }
 
+    /// The model is about to be asked: a card this turn answers is now answered for good, on disk too (noevia#4458). False
+    /// when the client went before that: the card is given back and nothing is asked (noevia#4459).
+    async fn card_asked(&self) -> bool {
+        use crate::chat_card_answer::Turn;
+        let pending = self.card.lock().ok().and_then(|mut card| card.pending());
+        let Some(answered) = pending else {
+            return true;
+        };
+        if self.left() {
+            return false;
+        }
+        let asked = tokio::task::spawn_blocking(move || answered.asked()).await;
+        let Ok(Some(asked)) = asked else {
+            return true;
+        };
+        if self.left() {
+            let _ = tokio::task::spawn_blocking(move || asked.give_back()).await;
+            return false;
+        }
+        let asked = Arc::new(asked);
+        if let Ok(mut card) = self.card.lock() {
+            *card = Turn::Asked(Arc::clone(&asked));
+        }
+        // Saved at once when nobody is there to save it, so a page that comes back finds its answer.
+        if self.client_gone() {
+            let _ = tokio::task::spawn_blocking(move || asked.save()).await;
+        }
+        true
+    }
+
+    /// Whether the client has gone, a kept detached turn's too.
+    fn client_gone(&self) -> bool {
+        self.tx.is_closed() || self.detach.as_ref().is_some_and(|d| d.is_client_gone())
+    }
+
     /// Ends [`Self::hold`]: from now on the turn is left again if its client is gone.
     fn end_hold(&self) {
         if *self.hold.borrow() {
@@ -2102,8 +2160,9 @@ impl FrontHost {
 
     /// The client left while the card `id` was open (#2936, #2490): the turn waits on for the question's own
     /// timeout, so a reloaded or another tab can answer it. Approved while the transcript still ends with this
-    /// turn's user message at the position it had when the turn started, the turn runs that one call ([`Self::hold`] until then) and ends; any other
-    /// answer, silence, or a newer message in the chat ends it as stopped, without writing anything.
+    /// turn's user message at the position it had when the turn started, the turn runs that one call ([`Self::hold`] until then) and ends.
+    /// Declined, or unanswered until the card ran out, the reply ends saying that (#2968). A Stop or a newer message in the chat
+    /// ends it as stopped. None of these writes anything.
     async fn wait_after_leaving(
         &self,
         id: &str,
@@ -2118,10 +2177,18 @@ impl FrontHost {
         let CardAnswer {
             outcome: answer,
             at: accepted,
-        } = wait.await;
+        } = tokio::select! {
+            answer = wait => answer,
+            () = self.until_stopped() => {
+                self.approvals.cancel(&self.user, id);
+                CardAnswer::new("aborted", None)
+            }
+        };
         // noevia-rs#566: the approval's time is the registry's acceptance, never this delivery's (an answer without
         // one approves nothing).
-        if let (true, Some(accepted)) = (answer == "approve", accepted.filter(|t| *t > 0)) {
+        let approved = accepted.filter(|t| *t > 0 && answer == "approve");
+        let refused = matches!(answer.as_str(), "deny" | "timeout");
+        if approved.is_some() || refused {
             let (data, user) = (self.data_dir.clone(), self.user.clone());
             let now =
                 tokio::task::spawn_blocking(move || ends_with_user(&data, &user, &chat, &message))
@@ -2129,8 +2196,14 @@ impl FrontHost {
                     .ok()
                     .flatten();
             let last = at.is_some() && now == at && mark.latest();
-            if last {
+            if let (true, Some(accepted)) = (last, approved) {
                 self.approved_at.store(accepted, Ordering::SeqCst);
+                return answer;
+            }
+            // Nothing runs, so a turn that started before its own message was saved may say it too: the reply is only
+            // appended behind that message anyway.
+            if refused && now.is_some() && (last || at.is_none()) && mark.latest() {
+                self.hold.send_replace(false);
                 return answer;
             }
         }
@@ -2675,6 +2748,9 @@ impl Host for FrontHost {
 
     async fn request(&self, request: &EngineRequest) -> Result<Answer<EngineBody>, String> {
         self.end_hold();
+        if !self.card_asked().await {
+            return Err("This operation was aborted".into());
+        }
         let slot = self.take_or_enter_slot();
         let answer = with_lease_renewal(
             || self.send_engine(request),
@@ -3413,12 +3489,19 @@ impl Host for FrontHost {
             return "aborted".into();
         }
         // #2936, #2490: the client leaving while the card is open no longer withdraws it at once.
-        // noevia-rs#918 review m1: a kept detached turn whose client has gone has nobody to answer its card, and must
-        // not hold the gate for the card's 5 minutes: the card is withdrawn.
+        // noevia-rs#918 review m1: a kept detached turn whose client has gone must not hold the gate for the card's 5
+        // minutes. #2968: its card is not withdrawn for that, the answer is let go instead (the drain drops it, and the
+        // lease with it), so the reloaded page finds the card and can answer it.
         let answer = tokio::select! {
             d = &mut wait => d.outcome,
             () = closed(&self.tx) => self.wait_after_leaving(&id, wait).await,
-            () = self.detached_client_gone() => "aborted".to_string(),
+            () = self.detached_client_gone() => {
+                if let Some(d) = &self.detach {
+                    d.let_go();
+                }
+                closed(&self.tx).await;
+                self.wait_after_leaving(&id, wait).await
+            }
         };
         if answer == "aborted" {
             self.approvals.cancel(&self.user, &id);
@@ -4765,6 +4848,7 @@ mod tests {
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
+            card: Mutex::new(crate::chat_card_answer::Turn::None),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -5280,6 +5364,7 @@ mod tests {
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
+            card: Mutex::new(crate::chat_card_answer::Turn::None),
         };
         (host, rx)
     }
@@ -5809,6 +5894,7 @@ mod tests {
                 context_size: AtomicU64::new(0),
                 terminal_error_emitted: AtomicBool::new(false),
                 title_save_task: Mutex::new(None),
+                card: Mutex::new(crate::chat_card_answer::Turn::None),
             };
             (host, rx)
         };
@@ -6121,6 +6207,7 @@ mod tests {
                 prepared,
                 None,
                 None,
+                None,
             ));
             assert!(
                 tokio::time::timeout(Duration::from_secs(5), lease_arrived.notified())
@@ -6166,6 +6253,7 @@ mod tests {
                 Vec::new(),
                 frame,
                 prepared,
+                None,
                 None,
                 None,
             ));
@@ -6264,6 +6352,7 @@ mod tests {
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
+            card: Mutex::new(crate::chat_card_answer::Turn::None),
         });
 
         let host_in = Arc::clone(&host);
@@ -6439,6 +6528,7 @@ mod tests {
                 context_size: AtomicU64::new(0),
                 terminal_error_emitted: AtomicBool::new(false),
                 title_save_task: Mutex::new(None),
+                card: Mutex::new(crate::chat_card_answer::Turn::None),
             };
             (Arc::new(host), rx)
         };
@@ -6716,6 +6806,7 @@ mod engine_metrics_captured_fixture_tests {
             context_size: AtomicU64::new(0),
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
+            card: Mutex::new(crate::chat_card_answer::Turn::None),
         };
         host.emit(&js::obj([
             ("type", js::s("error")),
@@ -6896,6 +6987,7 @@ mod engine_metrics_captured_fixture_tests {
             Vec::new(),
             frame,
             prepared,
+            None,
             None,
             None,
         )
@@ -7091,6 +7183,7 @@ mod engine_metrics_captured_fixture_tests {
             prepared,
             None,
             Some(Arc::clone(&detach)),
+            None,
         ));
 
         // Wait until the stalled title-save handler is hit, then verify saving.finish() ALREADY

@@ -156,6 +156,8 @@ impl Slot {
 #[derive(Debug, Clone)]
 enum Paused {
     Declined { applied: f64, declined: Vec<String> },
+    /// #2968: the client had left and the card ran out; the writes that did not run.
+    Unanswered { applied: f64, declined: Vec<String> },
     Sensitive(f64),
     Supervision(f64),
 }
@@ -164,6 +166,7 @@ impl Paused {
     fn to_value(&self) -> JValue {
         let (reason, applied) = match self {
             Paused::Declined { applied, .. } => ("declined", applied),
+            Paused::Unanswered { applied, .. } => ("unanswered", applied),
             Paused::Sensitive(applied) => ("sensitive", applied),
             Paused::Supervision(applied) => ("supervision", applied),
         };
@@ -171,7 +174,7 @@ impl Paused {
             ("reason".to_owned(), reason.into()),
             ("applied".to_owned(), JValue::Num(*applied)),
         ];
-        if let Paused::Declined { declined, .. } = self {
+        if let Paused::Declined { declined, .. } | Paused::Unanswered { declined, .. } = self {
             let names = declined.iter().map(|n| str_value(n)).collect::<Vec<_>>();
             m.push(("declined".into(), JValue::Arr(names)));
         }
@@ -564,7 +567,7 @@ impl TurnRecord {
                 .collect::<Vec<_>>();
             entry.push(("toolCalls".into(), JValue::Arr(kept)));
             let note = match &self.paused {
-                Some(p @ Paused::Declined { .. }) => p.to_value(),
+                Some(p @ (Paused::Declined { .. } | Paused::Unanswered { .. })) => p.to_value(),
                 _ => stopped_note(),
             };
             entry.push(("paused".into(), note));
@@ -629,6 +632,15 @@ impl TurnRecord {
     /// when no answer was written; a failed reply, or one with nothing at all, is `None`.
     pub fn partial_entry(&self) -> Option<JValue> {
         self.cut_short("interrupted")
+    }
+
+    /// #2968: the reply ended on its card's answer (declined, or nobody answered in time). It is whole as it stands,
+    /// whether or not its client was still there.
+    pub fn ended_on_a_card(&self) -> bool {
+        matches!(
+            self.paused,
+            Some(Paused::Declined { .. } | Paused::Unanswered { .. })
+        )
     }
 
     /// The same reply so far marked `stopped` instead (noevia-rs#974), for a kept turn ended by an explicit Stop
@@ -835,7 +847,7 @@ fn paused_of(ev: &JValue) -> Paused {
         .filter(|x| x.is_finite() && x.fract() == 0.0 && *x >= 0.0)
         .unwrap_or(0.0);
     match ev.get("reason").as_str() {
-        Some("declined") => {
+        Some(reason @ ("declined" | "unanswered")) => {
             let mut declined: Vec<String> = Vec::new();
             let list = match ev.get("declined") {
                 JValue::Arr(items) => items.as_slice(),
@@ -851,7 +863,11 @@ fn paused_of(ev: &JValue) -> Paused {
                 }
             }
             declined.truncate(DECLINED_CAP);
-            Paused::Declined { applied, declined }
+            if reason == "declined" {
+                Paused::Declined { applied, declined }
+            } else {
+                Paused::Unanswered { applied, declined }
+            }
         }
         Some("sensitive-tool-result") => Paused::Sensitive(applied),
         _ => Paused::Supervision(applied),
