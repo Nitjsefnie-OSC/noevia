@@ -121,6 +121,22 @@ impl IdentityLayer {
         }
     }
 
+    /// [`gate_embedded_blocking`](Self::gate_embedded_blocking) for a WebSocket that only our own pages may open
+    /// (`server_auth::Authenticator::gate_own_page_in`). Blocking (SQLite).
+    pub fn gate_own_page_blocking(
+        &self,
+        creds: &Creds,
+        now_ms: i64,
+    ) -> Result<Identity, Rejection> {
+        let auth = self.auth.as_ref().map_err(|_| Rejection::Unavailable)?;
+        let store = self.store().map_err(|_| Rejection::Unavailable)?;
+        match store.read(|reader| auth.gate_own_page_in(reader, creds, now_ms)) {
+            Ok(Ok(id)) => Ok(id),
+            Ok(Err(refusal)) => Err(Rejection::Refused(refusal)),
+            Err(_) => Err(Rejection::Unavailable),
+        }
+    }
+
     /// Node's gate for an /api/ request outside publicAuthRoutes. Blocking (SQLite).
     pub fn gate_blocking(
         &self,

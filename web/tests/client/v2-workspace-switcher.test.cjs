@@ -23,10 +23,12 @@ test('the workspaces are same-origin subpaths: no scheme, no host, no port, and 
       ['noevia', '/', '1'],
       ['hermes', '/app/hermes/', '2'],
       ['novies-place', '/app/novies-place/', '3'],
+      ['novie-computer', '', '4'],
       ['n8n', '/app/n8n/', '3'],
     ],
   );
-  for (const w of W.WORKSPACES) assert.match(w.path, /^\/[a-z0-9/-]*$/, `${w.id} must be a plain absolute path`);
+  for (const w of W.WORKSPACES.filter((x) => !x.own)) assert.match(w.path, /^\/[a-z0-9/-]*$/, `${w.id} must be a plain absolute path`);
+  assert.deepEqual(W.WORKSPACES.filter((w) => w.own).map((w) => w.id), ['novie-computer'], 'the one page of Noevia itself among them');
   assert.equal(W.WORKSPACES.find((w) => w.id === 'novies-place').sandboxed, true);
   assert.equal(W.WORKSPACES.find((w) => w.id === 'hermes').sandboxed, undefined);
 });
@@ -90,6 +92,20 @@ test('#3777 probeAll asks only the apps it is told are offered; none offered mea
   assert.deepEqual(none, W.NO_APPS_UP);
 });
 
+test('her computer is there exactly when the server says so for this account, without asking any address', async () => {
+  const W = await load();
+  const asked = [];
+  const fetcher = async (url) => { asked.push(url); return res(200); };
+  assert.deepEqual(W.offeredWorkspaces({ workspaceNovieComputer: true }), ['novie-computer']);
+  assert.deepEqual(W.offeredWorkspaces({ workspaceNovieComputer: 'yes' }), []);
+  const health = await W.probeAll(fetcher, 500, ['novie-computer']);
+  assert.equal(health['novie-computer'], true);
+  assert.deepEqual(asked, []);
+  assert.equal((await W.probeAll(fetcher, 500))['novie-computer'], undefined, 'not offered, not there');
+  assert.deepEqual(W.visibleWorkspaces({ ...ALL_UP, 'novie-computer': true }).map((w) => w.id), ['noevia', 'hermes', 'novies-place', 'novie-computer']);
+  assert.equal(W.workspaceFromHash('#/workspace/novie-computer'), 'novie-computer');
+});
+
 test('#3777 an app is offered only when the server flag for it is on', async () => {
   const W = await load();
   assert.deepEqual(W.offeredWorkspaces({}), []);
@@ -148,7 +164,9 @@ test('keyboard: Alt + 1/2/3 only; Ctrl, Cmd and Shift combinations are left to t
   assert.equal(key({ altKey: true, code: 'Digit2' }), 'hermes');
   assert.equal(key({ altKey: true, key: '3' }), 'novies-place');
   assert.equal(W.workspaceForKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: '3' }, ALL_UP_LEGACY), 'n8n', 'fallback slot 3 still responds to Alt+3 when novies-place is off');
-  assert.equal(key({ altKey: true, code: 'Digit4' }), null);
+  assert.equal(key({ altKey: true, code: 'Digit4' }), 'novie-computer');
+  assert.equal(W.workspaceForKey({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: '4' }, ALL_UP), null, 'not there, no shortcut');
+  assert.equal(key({ altKey: true, code: 'Digit5' }), null);
   assert.equal(key({ code: 'Digit2' }), null, 'a plain digit is typing');
   assert.equal(key({ ctrlKey: true, code: 'Digit2' }), null);
   assert.equal(key({ metaKey: true, code: 'Digit2' }), null);

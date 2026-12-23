@@ -9,7 +9,7 @@ import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { ToastViewport } from '../components/ui/toast';
-import { Rail, SURFACE_META } from './Rail';
+import { Rail, SURFACE_META, type RailPlace } from './Rail';
 import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
 import { PageLead } from './SurfaceLayout';
@@ -47,6 +47,7 @@ const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface'
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
+const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -261,8 +262,17 @@ export function AppShell() {
     window.location.replace('#/chat');
   }, [activeApp, healthSettled, health, t]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
-  const place = visibleApps.some((w) => w.id === 'novies-place') ? { name: WORKSPACES.find((w) => w.id === 'novies-place')!.name, open: activeApp === 'novies-place', go: () => pickWorkspace('novies-place') } : undefined;
-  // Alt + 1/2/3 opens the first, second or third tab, for the ones that are showing. The same handler is given to the app frame, because a key pressed
+  /** An app as a row of the Agents menu, while there is one. */
+  const railPlace = (id: WorkspaceId): RailPlace | undefined => {
+    const app = visibleApps.find((w) => w.id === id);
+    return app && { name: app.name, open: activeApp === id, go: () => pickWorkspace(id) };
+  };
+  /** The same in the computer's second menu, which goes away while an app is open: the focus must not go with it. */
+  const menuPlace = (id: WorkspaceId): RailPlace | undefined => {
+    const row = railPlace(id);
+    return row && { ...row, go: () => { leaveMenu(); row.go(); } };
+  };
+  // Alt + 1/2/3/4 opens the first, second, third or fourth tab, for the ones that are showing. The same handler is given to the app frame, because a key pressed
   // inside the app never reaches this window. Where Option types a character (a Mac), a text field keeps its own keys.
   const onWorkspaceKey = useCallback((e: KeyboardEvent) => {
     const id = workspaceForKey(e, health);
@@ -363,7 +373,7 @@ export function AppShell() {
   };
   // What the phone's old More sheet held beside the pages: the account, the models with the engine's light, and the apps that answer. Novie's Place is in the Agents menu.
   const settingsLinks = (
-    <PhoneSettingsLinks apps={visibleApps.filter((w) => w.id !== 'novies-place' || !canOpenAgent)} onAccount={() => openSettingsPage('Account')} onEngine={() => setEngineDrawerOpen(true)} onApp={pickWorkspace} />
+    <PhoneSettingsLinks apps={visibleApps.filter((w) => !canOpenAgent || (w.id !== 'novies-place' && w.id !== 'novie-computer'))} onAccount={() => openSettingsPage('Account')} onEngine={() => setEngineDrawerOpen(true)} onApp={pickWorkspace} />
   );
   // Small screens open the inspector as a sheet on demand, so it never starts open there.
   const [smallInspector, setSmallInspector] = useState(false);
@@ -398,7 +408,7 @@ export function AppShell() {
               mounted={phoneMenu.mounted}
               rail={layout.rail}
               agentNav={{ recent: layout.agentRecent }}
-              places={{ projects: surfaceVisible('projects', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent, place }}
+              places={{ projects: surfaceVisible('projects', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent, place: railPlace('novies-place'), computer: railPlace('novie-computer') }}
               homeHref={homeHref}
               onHome={() => { if (!activeApp) return false; pickWorkspace('noevia'); return true; }}
               onClose={() => showPhoneMenu(false)}
@@ -417,7 +427,8 @@ export function AppShell() {
                 onClose={closeMenu}
                 onSettings={() => openSettingsPage()}
                 agentNav={{ recent: layout.agentRecent }}
-                place={place && { ...place, go: () => { leaveMenu(); place.go(); } }}
+                place={menuPlace('novies-place')}
+                computer={menuPlace('novie-computer')}
               />
             </div>
           )}
@@ -432,7 +443,9 @@ export function AppShell() {
             {/* The Agents page lists a task that needs you itself; the banner would only say it twice. */}
             {!onAgentsHome && <Later fallback={null}><ActiveTasksBanner /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
-            {activeApp
+            {activeApp === 'novie-computer'
+              ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
+              : activeApp
               ? (healthSettled && health[activeApp] ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>

@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react';
-import { Bot, FolderKanban, LayoutGrid, Search, Users, Waves, Workflow } from 'lucide-react';
+import { Bot, FolderKanban, LayoutGrid, Monitor, Search, Users, Waves, Workflow } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { cn } from '../lib/utils';
 import { useEngineStats } from '../data/engine-status';
@@ -22,10 +22,12 @@ import './phone-menu.css';
 export interface PhonePlaces {
   projects: boolean;
   assistants: boolean;
-  /** Whether there is an Agents tab: without one, Make sits in Chat's menu and Novie's Place in Settings. */
+  /** Whether there is an Agents tab: without one, Make sits in Chat's menu, and Novie's Place and her computer in Settings. */
   agents: boolean;
   /** Novie's Place, while it answers. */
   place?: RailPlace;
+  /** Her computer, for the one account that has it. */
+  computer?: RailPlace;
 }
 
 /**
@@ -45,6 +47,7 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
   const extra: ReactNode = mode === 'agents' ? (
     <>
       {places.place && <RailRow icon={Waves} label={places.place.name} collapsed={false} active={places.place.open} onClick={() => { places.place?.go(); onClose(); }} />}
+      {places.computer && <RailRow icon={Monitor} label={places.computer.name} collapsed={false} active={places.computer.open} onClick={() => { places.computer?.go(); onClose(); }} />}
       {make}
     </>
   ) : mode === 'chat' ? (
@@ -107,7 +110,7 @@ export function PhoneSettingsLinks({ apps, onAccount, onEngine, onApp }: {
           <span className="phone-link-text"><span>{surfaceLabel(t, 'engine')}</span>{state && <small className={state === 'up' ? 'sr-only' : undefined}>{t(state === 'down' ? 'rail.engineDown' : 'rail.engineIdle')}</small>}</span>
         </button>
         {apps.map((w) => {
-          const Icon = w.id === 'hermes' ? Bot : w.id === 'novies-place' ? Waves : Workflow;
+          const Icon = w.id === 'hermes' ? Bot : w.id === 'novies-place' ? Waves : w.id === 'novie-computer' ? Monitor : Workflow;
           return (
             <button key={w.id} type="button" data-phone-link={w.id} onClick={() => onApp(w.id)}>
               <span aria-hidden className="phone-link-mark"><Icon className="i" strokeWidth={1.75} /></span>
