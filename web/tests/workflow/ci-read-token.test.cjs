@@ -9,10 +9,8 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
 const YAML = require('yaml');
 
-// The checkout itself, or (in the laid-out workspace, where this runs from ws/apps/web) the `self` checkout beside it.
-const web = path.resolve(__dirname, '../..');
-const self = fs.existsSync(path.join(web, '.github/workflows/ci.yml')) ? web : path.resolve(web, '../../../self');
-const dir = path.join(self, '.github/workflows');
+// The repo's own workflows, the only ones GitHub runs. web/.github is a leftover of the old split repo; reading that kept this green for nothing.
+const dir = path.resolve(__dirname, '../../../.github/workflows');
 
 /** A workflow's checkout steps and the problems with them (empty when every checkout is safe). */
 function checkoutReport(text, name = 'workflow') {
