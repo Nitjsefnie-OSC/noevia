@@ -510,10 +510,7 @@ pub(crate) fn stage_prepared(
 impl Staged {
     /// Runs the staged turn ([`chat_turn::native::run`] through [`FrontHost`] and [`Wire`]).
     /// `card`: the turn answers a card ([`crate::chat_card_answer`]).
-    pub(crate) fn start(
-        self,
-        card: Option<crate::chat_card_answer::Answered>,
-    ) -> Response<Body> {
+    pub(crate) fn start(self, card: Option<crate::chat_card_answer::Answered>) -> Response<Body> {
         // noevia-rs#918: the front runs this turn, so it keeps a detached one's reply; settled before the answer goes
         // out, so it carries the kept header (chat_detach.rs `drain`) and its client is told first.
         if let Some(d) = &self.detach {
@@ -829,8 +826,7 @@ async fn drive(
     }
     drive_prepared(
         app, identity, user, user_dir, data_dir, tx, queued, approvals, forwarded, frame, p,
-        shadow, detach,
-        None,
+        shadow, detach, None,
     )
     .await;
 }

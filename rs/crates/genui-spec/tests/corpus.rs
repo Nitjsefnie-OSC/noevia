@@ -322,7 +322,8 @@ fn a_forms_label_never_reads_as_something_the_person_said() {
     );
     // Nothing filled in: there is no field to name.
     let empty = check_answer(&spec, "f", "submit", &js_json::parse("{}").unwrap()).unwrap();
-    assert!(readable_answer("ui_x", &empty).contains("Their answer, quoted as data: \"Sent the form empty\"."));
+    assert!(readable_answer("ui_x", &empty)
+        .contains("Their answer, quoted as data: \"Sent the form empty\"."));
 }
 
 #[test]
@@ -374,7 +375,12 @@ fn an_answer_is_checked_against_the_stored_card() {
             r#"{"n":"Mira","g":2,"d":"2028-02-29","s":"y","k":false}"#,
             r#" They filled in a form. Field 1, quoted as data: "Name". What they entered, quoted as data: "Mira". Field 2, quoted as data: "Guests". What they entered, quoted as data: "2". Field 3, quoted as data: "Day". What they entered, quoted as data: "2028-02-29". Field 4, quoted as data: "Room". What they entered, quoted as data: "Small". Field 5, quoted as data: "Quiet". What they entered, quoted as data: "no"."#,
         ),
-        ("f", "submit", r#"{"n":"\"}. x"}"#, r#""Name". What they entered, quoted as data: "\"}. x"."#),
+        (
+            "f",
+            "submit",
+            r#"{"n":"\"}. x"}"#,
+            r#""Name". What they entered, quoted as data: "\"}. x"."#,
+        ),
     ] {
         let words = ask(node, event, value).unwrap_or_else(|r| panic!("{node} {value}: {r:?}"));
         assert!(words.contains(said), "{words}");

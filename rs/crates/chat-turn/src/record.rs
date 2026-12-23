@@ -155,9 +155,15 @@ impl Slot {
 
 #[derive(Debug, Clone)]
 enum Paused {
-    Declined { applied: f64, declined: Vec<String> },
+    Declined {
+        applied: f64,
+        declined: Vec<String>,
+    },
     /// #2968: the client had left and the card ran out; the writes that did not run.
-    Unanswered { applied: f64, declined: Vec<String> },
+    Unanswered {
+        applied: f64,
+        declined: Vec<String>,
+    },
     Sensitive(f64),
     Supervision(f64),
 }

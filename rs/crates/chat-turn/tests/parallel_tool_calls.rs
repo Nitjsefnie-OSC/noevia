@@ -2100,7 +2100,11 @@ async fn a_card_answered_after_the_client_left_ends_the_reply_with_what_happened
         let prepared = prepared_with_tools(&["project_read_file"], &[]);
         let ended = native::run(&host, &Process::default(), &helpers(), &prepared).await;
         assert_eq!(ended, Ended::Left, "{decision}");
-        assert_eq!(host.requests().len(), 1, "{decision}: no second model round");
+        assert_eq!(
+            host.requests().len(),
+            1,
+            "{decision}: no second model round"
+        );
         assert!(host.records().is_empty(), "{decision}: nothing ran");
         let events = host.events();
         let paused = events
@@ -2112,7 +2116,9 @@ async fn a_card_answered_after_the_client_left_ends_the_reply_with_what_happened
             js::stringify(paused.get("declined")),
             r#"["project_read_file"]"#
         );
-        assert!(events.iter().any(|e| e.get("type").as_str() == Some("tool_result")
-            && e.get("declined") == &JValue::Bool(true)));
+        assert!(events
+            .iter()
+            .any(|e| e.get("type").as_str() == Some("tool_result")
+                && e.get("declined") == &JValue::Bool(true)));
     }
 }

@@ -296,8 +296,13 @@ mod tests {
             let entry = store.appended.borrow()[0].clone();
             assert_eq!(entry.get("interrupted"), &JValue::Undefined, "{reason}");
             assert_eq!(entry.get("paused").get("reason").as_str(), Some(reason));
-            assert_eq!(js_json::stringify(entry.get("paused").get("declined")).unwrap(), r#"["qa_write"]"#);
-            let JValue::Arr(calls) = entry.get("toolCalls") else { panic!("{reason}: no calls") };
+            assert_eq!(
+                js_json::stringify(entry.get("paused").get("declined")).unwrap(),
+                r#"["qa_write"]"#
+            );
+            let JValue::Arr(calls) = entry.get("toolCalls") else {
+                panic!("{reason}: no calls")
+            };
             assert_eq!(calls[0].get("status").as_str(), Some("denied"));
         }
     }

@@ -44,8 +44,8 @@ const NONE: Pick<OpenApprovalsState, 'waiting' | 'cards'> = { waiting: false, ca
 export function useOpenApprovals({ chatId, existing, streaming, serverRuns, loading, messages, adopt }: Options): OpenApprovalsState {
   const [state, setState] = useState(NONE);
   const [error, setError] = useState<string | null>(null);
-  const live = useRef({ messages, adopt, serverRuns });
-  live.current = { messages, adopt, serverRuns };
+  const live = useRef({ messages, adopt });
+  live.current = { messages, adopt };
 
   useEffect(() => {
     setState(NONE);
@@ -69,7 +69,7 @@ export function useOpenApprovals({ chatId, existing, streaming, serverRuns, load
     };
     const ask = () => {
       if (!alive || asking || document.visibilityState === 'hidden') return;
-      if (!waiting && !live.current.serverRuns && !blankTail()) return;
+      if (!waiting && !serverRuns && !blankTail()) return;
       asking = true;
       void fetchOpenApprovals(chatId).then((open) => {
         asking = false;
@@ -88,7 +88,7 @@ export function useOpenApprovals({ chatId, existing, streaming, serverRuns, load
     const timer = window.setInterval(ask, OPEN_APPROVALS_POLL_MS);
     document.addEventListener('visibilitychange', ask);
     return () => { alive = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', ask); };
-  }, [chatId, existing, streaming, loading]);
+  }, [chatId, existing, streaming, serverRuns, loading]); // serverRuns: the turn ended, so its answered card goes as its reply comes
 
   const answer = useCallback(async (approvalId: string, decision: 'approve' | 'deny' | 'approve_all') => {
     setError(null);

@@ -50,7 +50,7 @@ async function run(browser, viewport, theme) {
     await p.screenshot({ path: path.join(SHOTS, `${name}-${tag}.png`) });
   };
   const fits = async (what) => check(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${tag} ${what}: the page does not scroll sideways`);
-  await p.goto(`${BASE}/ui-v2.html`);
+  await p.goto(`${BASE}/ui-v2.html#/chat`);
   await signIn(p);
   await p.evaluate((v) => localStorage.setItem('noevia.v2.theme', JSON.stringify(v)), theme);
 
@@ -91,6 +91,7 @@ async function run(browser, viewport, theme) {
   const card = p.locator('[data-genui^="ui_"]');
   await card.locator('input[type="text"]').first().waitFor({ timeout: 15000 });
   await card.locator('input[type="text"]').first().fill('Night run');
+  await card.getByLabel('Context (K tokens)').fill('32');
   for (const s of await card.locator('select').all()) await s.selectOption({ index: 1 });
   await tap(card.locator('button[type="submit"]'));
   const mine = p.locator('[data-role="user"]', { hasText: 'Night run' });
@@ -121,7 +122,7 @@ async function changes(browser, viewport, theme) {
     if (Array.isArray(items)) for (const it of items) if (it?.kind === 'approval' || it?.type === 'approval') { it.diff = given++ % 2 ? { file: 'scripts/long.sh', lines: long } : { file: 'scripts/backup.sh', lines: short }; }
     return route.fulfill({ response: res, json: body });
   });
-  await p.goto(`${BASE}/ui-v2.html`);
+  await p.goto(`${BASE}/ui-v2.html#/chat`);
   await signIn(p);
   await p.evaluate((v) => localStorage.setItem('noevia.v2.theme', JSON.stringify(v)), theme);
   await p.goto(`${BASE}/ui-v2.html#/agents`);

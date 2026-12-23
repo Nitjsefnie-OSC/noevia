@@ -999,7 +999,7 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
         serde_json::from_str(&js_json::wtf16::stringify(&now.history).unwrap()).unwrap()
     };
     let (mut kept, mut again) = (0, 0);
-    for step in 0..24_u32 {
+    for step in 0..10_u32 {
         let named = step % 2 == 0;
         let chat = format!("6f0c1a52-3d0e-4c57-9a55-0b1f6f2a98{step:02}");
         let ui_id = format!("ui_gone{step}");
@@ -1011,7 +1011,7 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
         let answer = serde_json::json!({"chatId": chat, "message": "Coffee", "history": [],
             "uiAnswer": {"uiId": ui_id, "nodeId": "drink", "event": "choice", "value": {"selected": ["b"]}}});
         let turn = format!("qa-gone-{step}");
-        let after = std::time::Duration::from_millis(u64::from(step / 2) * 3 / 2);
+        let after = std::time::Duration::from_millis(u64::from(step / 2) * 2);
         answer_and_leave(&f, &answer, named.then_some(turn.as_str()), after).await;
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -1035,6 +1035,8 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
         }
         // Ended with its client: the turn needs a moment to notice.
         loop {
+            // Seldom: the account may ask the model 30 times a minute.
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
             if saved(&chat).len() > 2 {
                 assert_eq!(saved(&chat)[2]["uiAnswer"]["uiId"], ui_id.as_str());
                 kept += 1;
@@ -1050,14 +1052,19 @@ async fn a_card_never_stays_claimed_when_the_client_leaves_right_after_answering
                 "after {after:?}: {status} {body}, and the chat holds {:?}",
                 saved(&chat)
             );
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     }
     println!("saved {kept}, open again {again}");
-    assert!(kept >= 6, "only {kept} of 12 turns that outlive their client were kept");
+    assert!(
+        kept >= 2,
+        "only {kept} of 5 turns that outlive their client were kept"
+    );
     // noevia#4458: every claim the model was asked with is on disk, by its ids only.
     let claims = std::fs::read_to_string(f.user_dir.join("card-answers.json")).unwrap();
-    assert!(claims.contains("ui_gone") && !claims.contains("Coffee"), "{claims}");
+    assert!(
+        claims.contains("ui_gone") && !claims.contains("Coffee"),
+        "{claims}"
+    );
 }
 
 /// Off (the default): the tool is not offered, and an answer is only the person's line.

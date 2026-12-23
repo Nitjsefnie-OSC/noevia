@@ -463,7 +463,10 @@ mod tests {
         // A card of its own: the other tests share this account's table.
         save(data.path(), &CARD.replace("ui_1", "ui_restart"));
         let answer = wtf16::parse(&ANSWER.replace("ui_1", "ui_restart")).unwrap();
-        let first = claim(&app, USER, "qa-c", "Coffee", &answer).await.ok().unwrap();
+        let first = claim(&app, USER, "qa-c", "Coffee", &answer)
+            .await
+            .ok()
+            .unwrap();
         let asked = first.asked().unwrap();
         // The restart: the table in memory is gone.
         let_go(&asked.key);
@@ -495,9 +498,15 @@ mod tests {
         assert_eq!(now.len(), 2, "once");
         assert_eq!(now[1].get("role").as_str(), Some("user"));
         assert_eq!(now[1].get("content").as_str(), Some("Coffee"));
-        assert_eq!(check(&JValue::Arr(now), &wtf16::parse(ANSWER).unwrap()), Err(Refused::Used));
+        assert_eq!(
+            check(&JValue::Arr(now), &wtf16::parse(ANSWER).unwrap()),
+            Err(Refused::Used)
+        );
         // The person moved on meanwhile: nothing is put behind their newer message.
-        save(data.path(), &format!(r#"{CARD},{{"role":"user","content":"never mind"}}"#));
+        save(
+            data.path(),
+            &format!(r#"{CARD},{{"role":"user","content":"never mind"}}"#),
+        );
         asked.save();
         assert_eq!(saved(data.path()).len(), 2);
         asked.give_back();

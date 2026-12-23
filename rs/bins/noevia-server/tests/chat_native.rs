@@ -632,7 +632,11 @@ async fn a_detached_turns_card_outlives_its_client(
     let mut input = case.get("input").clone();
     js::set(&mut input, "detach", JValue::Bool(true));
     js::set(&mut case, "input", input);
-    for how in ["leave_detached", "leave_detached_approve", "leave_detached_stop"] {
+    for how in [
+        "leave_detached",
+        "leave_detached_approve",
+        "leave_detached_stop",
+    ] {
         run_case(fixture, &case, current, Some(how), false, false)
             .await
             .map_err(|e| format!("detached card turn, {how}: {e}"))?;
@@ -2460,9 +2464,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         }
         // Last: before review m1 its turn held the gate for the card's 5 minutes, which starved every later turn.
         noevia_server::chat_native::install_approvals(None);
-        if let Err(e) =
-            a_detached_turns_card_outlives_its_client(&fixture, &cases, &current)
-                .await
+        if let Err(e) = a_detached_turns_card_outlives_its_client(&fixture, &cases, &current).await
         {
             failures.push(e);
         }
