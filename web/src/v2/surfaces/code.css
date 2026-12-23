@@ -1,0 +1,78 @@
+/* The Code page (surfaces/Code.tsx): a conversation that scrolls, the box under it. */
+.code-scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable }
+.code-column, .code-box-wrap, .code-error, .code-reads { width: 100%; max-width: var(--composer-max); margin-inline: auto; padding-inline: var(--sp-4) }
+.code-column { padding-block: var(--sp-5) var(--sp-6) }
+.code-where { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; color: var(--text-subtle); font-size: 13px; white-space: nowrap }
+.code-where > span:first-child { max-width: 28ch; overflow: hidden; text-overflow: ellipsis }
+[data-shell="phone"] .code-where > span:first-child { display: none }
+.code-note { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: var(--sp-9) var(--sp-4); color: var(--text-muted); font-size: 15px; text-align: center }
+.code-note p { margin: 0 }
+
+.code-talk { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0 }
+.code-said { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-1); padding-inline-start: 15% }
+.code-said > .msg-u { overflow-wrap: anywhere; white-space: pre-wrap }
+.code-said > p, .code-quiet { margin: 0; color: var(--text-subtle); font-size: 13px; line-height: 19px }
+.code-steps { color: var(--text-muted); font-size: 14px }
+.code-steps li, .code-steps > button { display: flex; align-items: center; gap: var(--sp-2); min-height: 28px; min-width: 0 }
+.code-steps > button { border-radius: var(--radius-sm); color: var(--text-subtle) }
+.code-steps li > span { min-width: 0; overflow-wrap: anywhere }
+.code-steps svg { flex: none; width: 15px; height: 15px; color: var(--text-subtle) }
+.code-steps [data-status="failed"] svg { color: var(--danger) }
+.code-steps [aria-expanded="true"] > svg, .code-changes details[open] > summary > svg { transform: rotate(90deg) }
+.code-answer { min-width: 0; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere }
+[data-shell="desktop"] :is(.code-answer, .code-said > .msg-u) { font-size: 16px }
+.code-fold { color: var(--text-muted); font-size: 13px }
+.code-fold summary { display: inline-flex; align-items: center; min-height: 32px; cursor: pointer }
+.code-changes { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0 }
+.code-changes h2 { display: flex; align-items: center; gap: var(--sp-2); margin: 0; font-size: 15px; font-weight: 600 }
+.code-changes h2 svg { width: 16px; height: 16px; color: var(--text-subtle) }
+.code-changes details { overflow: hidden; border-radius: var(--radius-lg); background: var(--surface) }
+.code-changes summary { display: flex; align-items: center; gap: var(--sp-2); min-height: 40px; padding: 0 var(--sp-3); cursor: pointer; list-style: none }
+.code-changes summary::-webkit-details-marker { display: none }
+.code-changes summary > svg { flex: none; width: 15px; height: 15px; color: var(--text-subtle); transition: transform var(--dur-fast) var(--ease-out) }
+.code-path { flex: 1; min-width: 0; font-family: var(--mono-font); font-size: 13px; overflow-wrap: anywhere }
+.code-changes .diff-view { margin: 0 var(--sp-2) var(--sp-2) }
+.code-changes details > .code-quiet { padding: 0 var(--sp-3) var(--sp-3) }
+:is(.code-changes, .code-fold) summary:focus-visible, .code-steps > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-md) }
+
+.code-intro { padding-block: var(--sp-5) var(--sp-6) }
+.code-intro h1 { margin: 0 0 var(--sp-2); font-size: 28px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2 }
+.code-intro p { max-width: 62ch; margin: 0; color: var(--text-muted); font-size: 15px; line-height: 1.55 }
+.code-intro p > span { color: var(--text) }
+.code-tasks { padding-bottom: var(--sp-5) }
+.code-tasks-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding-bottom: var(--sp-1) }
+.code-tasks-head h2 { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere }
+.code-tasks-head p, .code-empty { margin: 0; color: var(--text-subtle); font-size: 13px }
+.code-empty { padding-block: var(--sp-4) }
+.code-tasks > .code-row { margin-inline: calc(-1 * var(--sp-3)); width: calc(100% + var(--sp-6)) }
+
+.code-box-wrap { flex: none; display: flex; flex-direction: column; gap: var(--sp-2); padding-block: var(--sp-2) var(--sp-3) }
+.code-box-wrap .composer textarea { font-size: 16px }
+.code-box-foot, .code-box-note, .code-box-busy { margin: 0; font-size: 12.5px; line-height: 18px }
+.code-box-foot { padding-inline: var(--sp-3); color: var(--text-subtle) }
+.code-box-foot.text-danger { color: var(--danger) }
+.code-box-note { padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: var(--field); color: var(--text-muted); font-size: 13.5px }
+.code-box-note a, .code-box-busy button { color: var(--text); text-decoration: underline; text-underline-offset: 3px }
+.code-box-busy { padding: var(--sp-1) var(--sp-2); color: var(--text-muted); font-size: 15px; line-height: 22px }
+.code-box-busy button { min-height: 32px }
+.code-paused { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--warn-soft); font-size: 14px; line-height: 20px }
+.code-paused p { flex: 1; min-width: 0; margin: 0 }
+.code-paused button { flex: none }
+.code-options { display: flex; flex-direction: column; gap: var(--sp-4); max-height: 46dvh; overflow: hidden auto; overscroll-behavior: contain; padding: var(--sp-4); border-radius: var(--radius-xl); background: var(--surface) }
+.code-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; height: var(--control-sm); border-radius: var(--radius-md); color: var(--text-muted) }
+.code-pick select { width: 100%; min-width: 0; height: 100%; padding-inline: var(--sp-2) 22px; border-radius: inherit; background: transparent; color: inherit; font-size: 14px; text-overflow: ellipsis; appearance: none; cursor: pointer }
+.code-pick select option { background: var(--elevated); color: var(--text) }
+.code-pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.code-pick select:disabled { cursor: default; opacity: .6 }
+.code-pick > svg { position: absolute; width: 14px; height: 14px; pointer-events: none }
+.code-pick > svg:first-child { inset-inline-start: var(--sp-2); width: 16px; height: 16px }
+.code-pick > svg:first-child + select { padding-inline-start: 30px }
+.code-pick > svg:last-child { inset-inline-end: 6px }
+@media (hover: hover) and (pointer: fine) { .code-pick:has(select:enabled):hover { background: var(--hover); color: var(--text) } }
+.code-error { color: var(--danger); font-size: 14px }
+.code-reads { padding-block: var(--sp-3) var(--sp-4); color: var(--text-muted); font-size: 14px }
+[data-shell="phone"] .code-box-wrap { padding-block: var(--sp-1) var(--sp-2) }
+[data-shell="phone"] .code-pick { height: var(--tap) }
+[data-shell="phone"] .code-options-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+@media (pointer: coarse) { .code-changes summary, .code-fold summary, .code-steps > button, .code-box-busy button { min-height: 44px } }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .code-changes summary > svg { transition: none } }

@@ -1,0 +1,206 @@
+'use strict';
+// Code as a tab of its own (owner, 23 Dec 2026): in the phone's bar and the slim menu for whoever has Code, its menu with the tasks of all projects, the count
+// of tasks that wait, the old addresses, a server without GET /api/code/tasks, and the reason while the Diary is open to Novie. jsdom through Vite SSR
+// (not a real browser: qa/v2-code-tab.cjs looks at sizes); synthetic data.
+if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { Object.assign(this, { x, y, width: w, height: h, top: y, left: x, right: x + w, bottom: y + h }); } }; }
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { openCode, count } = require('./v2-project-world.cjs');
+const { task, APPROVAL, codeServer } = require('./v2-code-fixtures.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const NOW = Date.now();
+const row = (id, projectId, status, min, over = {}) => ({ id, projectId, projectName: { p1: 'Kitchen', p2: 'Garage' }[projectId], title: `Task ${id}`, status, stage: null, updatedAt: NOW - min * 60000, approvalAction: null, ...over });
+const ROWS = [row('a', 'p1', 'completed', 90), row('b', 'p2', 'waiting_approval', 5, { approvalAction: 'edit_file' }), row('c', 'p1', 'running', 10), row('d', 'p2', 'failed', 3000)];
+const project = (id, name) => ({ id, name, goal: '', instructions: '', memories: [], files: [], chats: [], createdAt: 1, updatedAt: 1 });
+const missing = () => json({ error: 'Not found.' }, 404);
+/** The whole shell. `tasks`: what GET /api/code/tasks answers (a response, or rows). */
+async function shell({ role = 'admin', phone = false, flags = { codeHarness: true }, hash = '#/chat', tasks = ROWS, active = ROWS.filter((r) => ['running', 'waiting_approval'].includes(r.status)), routes = () => undefined } = {}, fn) {
+  const c = codeServer();
+  const handler = (rel, method, body) => {
+    const own = routes(rel, method, body); if (own !== undefined) return own;
+    if (rel === '/api/workspace') return { chats: [], freeChats: [], projects: [project('p1', 'Kitchen'), project('p2', 'Garage')], folders: [] };
+    if (rel === '/api/features') return { flags, features: [] };
+    if (rel === '/api/code/tasks') return typeof tasks === 'function' ? tasks() : { tasks, total: tasks.length };
+    if (rel === '/api/code/active') return role === 'admin' ? { tasks: active, total: active.length } : json({ error: 'Administrator required' }, 403);
+    return c.routes(rel, method, body);
+  };
+  return withDom(server, { role, hash, handler }, async (d) => {
+    d.w.matchMedia = (q) => ({ matches: phone && q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} });
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    const { setModeIntent } = await d.ssr('/src/v2/shell/mode-intent.ts'); setModeIntent('classic');
+    const { AppShell } = await d.ssr('/src/v2/shell/AppShell.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
+    const { AgentsAvailabilityProvider } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const { UnfinishedProvider } = await d.ssr('/src/v2/lib/unfinished.tsx');
+    const E = d.React.createElement;
+    await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(AppShell))))));
+    await d.settle(400);
+    const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); }); await d.settle(250); };
+    return fn({ ...d, goTo });
+  });
+}
+const slim = (d) => d.qa('[data-slim-menu] a').map((a) => a.dataset.mode);
+const bar = (d) => d.qa('[data-phone-tabs] button').map((b) => b.dataset.phoneTab);
+const menu = (d) => d.q('[data-rail-list="code"]');
+const listed = (d) => [...menu(d).querySelectorAll('section')].map((s) => [s.getAttribute('aria-label'), [...s.querySelectorAll('[data-task-id]')].map((x) => x.dataset.taskId).join('')]);
+
+test('Code sits between Chat and Diary, on both screens; without the server\'s switch it is not there and nothing is asked', async () => {
+  await shell({}, async (d) => { assert.deepEqual(slim(d), ['classic', 'code', 'diary', 'make', 'settings']); });
+  await shell({ phone: true }, async (d) => { assert.deepEqual(bar(d), ['classic', 'code', 'diary', 'settings']); });
+  for (const phone of [false, true]) {
+    await shell({ phone, flags: {} }, async (d) => {
+      assert.ok(!slim(d).includes('code') && !bar(d).includes('code'));
+      assert.equal(count(d.requests, /\/code/), 0);
+      await d.goTo('#/code');
+      assert.ok(d.q('[data-code-off]'), 'the address says why');
+      assert.match(d.q('[data-code-off]').textContent, /Code is switched off/);
+    });
+  }
+});
+
+test('the menu lists the tasks of all projects, newest first, under their project, with how each stands; one opens as its own page', async () => {
+  await shell({ hash: '#/code' }, async (d) => {
+    assert.deepEqual(listed(d), [['Garage', 'bd'], ['Kitchen', 'ca']]);
+    const state = (id) => { const r = menu(d).querySelector(`[data-task-id="${id}"]`); return [r.dataset.tone, r.querySelector('.code-row-state > span').textContent]; };
+    assert.deepEqual(['b', 'c', 'a', 'd'].map(state), [['waits', 'Waiting for you'], ['works', 'Running'], ['done', 'Finished'], ['failed', 'Stopped with an error']]);
+    assert.equal(d.q('[data-rail-mode="code"] .side-top button').textContent, 'New task');
+    await d.click(menu(d).querySelector('[data-task-id="b"]'));
+    assert.equal(d.w.location.hash, '#/code/p2/b');
+    await d.settle(100);
+    assert.equal(menu(d).querySelector('[data-task-id="b"]').getAttribute('aria-current'), 'page');
+  });
+});
+
+test('a project with many tasks shows its five newest and the rest on request; the open one is always there', async () => {
+  const many = Array.from({ length: 9 }, (_, i) => row(`m${i}`, 'p1', 'completed', i + 1));
+  await shell({ hash: '#/code/p1/m8', tasks: many }, async (d) => {
+    const ids = () => [...menu(d).querySelectorAll('[data-task-id]')].map((x) => x.dataset.taskId);
+    assert.deepEqual(ids(), ['m0', 'm1', 'm2', 'm3', 'm4', 'm8']);
+    await d.click(d.byText('button', 'Show all 9'));
+    assert.equal(ids().length, 9);
+  });
+});
+
+test('on a phone the lit tab opens the menu, and choosing a task closes it and goes there', async () => {
+  await shell({ phone: true, hash: '#/code' }, async (d) => {
+    await d.click(d.q('[data-phone-tab="code"]'));
+    await d.waitFor(() => d.q('[role="dialog"][data-phone-menu="code"] [data-task-id="c"]'), { what: 'the menu' });
+    await d.click(d.q('[data-phone-menu="code"] [data-task-id="c"]'));
+    await d.settle(400);
+    assert.equal(d.w.location.hash, '#/code/p1/c');
+    assert.equal(d.q('[role="dialog"][data-phone-menu]'), null);
+  });
+});
+
+test('the count on Code is of tasks that wait for him, not of those that work; Agents carries none of them', async () => {
+  for (const phone of [false, true]) {
+    await shell({ phone }, async (d) => {
+      const entry = d.q(phone ? '[data-phone-tab="code"]' : '[data-slim-menu] [data-mode="code"]');
+      assert.match(entry.textContent, /^Code11 waiting for you$/);
+      assert.equal(d.qa('.slim-badge, .tbadge').length, 1);
+    });
+    await shell({ phone, active: [ROWS[2]] }, async (d) => { assert.equal(d.qa('.slim-badge, .tbadge').length, 0, 'one works, none waits'); });
+  }
+});
+
+test('a server without the list: an administrator gets the unfinished tasks, told so, and no error', async () => {
+  for (const status of [404, 405]) {
+    await shell({ hash: '#/code', tasks: () => json({ error: 'x' }, status) }, async (d) => {
+      assert.deepEqual(listed(d), [['Garage', 'b'], ['Kitchen', 'c']]);
+      assert.match(menu(d).textContent, /Only unfinished tasks are listed here/);
+      assert.equal(menu(d).querySelector('[role="alert"]'), null);
+      assert.equal(count(d.requests, /\/api\/code\/tasks$/), 1, 'not asked again');
+    });
+  }
+});
+
+test('a list that fails says so, keeps what was shown, and can be asked again; it is not taken for an older server', async () => {
+  let fail = true;
+  await shell({ hash: '#/code', tasks: () => (fail ? json({ error: 'boom' }, 500) : { tasks: ROWS, total: 4 }) }, async (d) => {
+    assert.match(menu(d).querySelector('[role="alert"]').textContent, /Could not load the tasks\./);
+    assert.doesNotMatch(menu(d).textContent, /boom/);
+    fail = false;
+    await d.click(menu(d).querySelector('[role="alert"] button'));
+    await d.settle(100);
+    assert.equal(listed(d).length, 2);
+  });
+});
+
+test('a member has Code once the server lets them read a list, new server or old; one it refuses has not, and gets no error', async () => {
+  const mine = codeServer({ tasks: [task({ id: 'm1', status: 'completed', task: 'Tidy the readme' })] });
+  await shell({ role: 'member', tasks: [ROWS[0]] }, async (d) => {
+    assert.ok(slim(d).includes('code'));
+    assert.equal(count(d.requests, /\/api\/code\/active/), 0);
+    await d.goTo('#/code');
+    assert.deepEqual(listed(d), [['Kitchen', 'a']]);
+    assert.equal(d.byText('button', 'New task'), undefined, 'only an administrator starts one');
+  });
+  const old = { role: 'member', tasks: missing };
+  await shell({ ...old, routes: (rel, m, b) => (rel === '/api/projects/p1/code' ? mine.routes(rel, m, b) : rel === '/api/projects/p2/code' ? missing() : undefined) }, async (d) => {
+    assert.ok(slim(d).includes('code'));
+    await d.goTo('#/code');
+    assert.deepEqual(listed(d), [['Kitchen', 'm1']]);
+  });
+  await shell({ ...old, routes: (rel) => (/^\/api\/projects\/p\d\/code$/.test(rel) ? json({ error: 'Administrator required' }, 403) : undefined) }, async (d) => {
+    assert.ok(!slim(d).includes('code'));
+    assert.doesNotMatch(d.text(), /Administrator required/);
+  });
+});
+
+test('the old address of a project\'s code opens the same project here', async () => {
+  await shell({ hash: '#/projects/p2/code', tasks: ROWS }, async (d) => {
+    assert.equal(d.w.location.hash, '#/code/p2');
+    await d.goTo('#/projects/p1/code');
+    assert.equal(d.w.location.hash, '#/code/p1');
+    assert.equal(d.q('select[aria-label="Project"]').value, 'p1');
+  });
+  const { renamedHash } = await server.ssrLoadModule('/src/v2/lib/entry-routes.ts');
+  assert.equal(renamedHash('#/projects/p1'), null);
+  assert.equal(renamedHash('#/projects/p1/research'), null);
+});
+
+const diary = (jobsPaused) => ({ available: true, enabled: jobsPaused, state: jobsPaused ? 'on' : 'off', candidateTokens: [], jobsPaused });
+test('while the Diary is open to Novie, New task says that Code is paused and why; a refused start or answer says it too, never "only an administrator"', async () => {
+  const c = codeServer({ tasks: [] });
+  const withDiary = (paused, routes) => (rel, m, b) => (rel === '/api/diary/hermes-bridge/novie-switch' ? diary(paused) : routes(rel, m, b));
+  await openCode(server, { flags: { codeHarness: true }, routes: withDiary(true, c.routes) }, async (d) => {
+    assert.match(d.q('[data-code-paused]').textContent, /paused while Novie can use your Diary/);
+  });
+  const refuse = codeServer({ fail: { start: { status: 403, error: 'diary_tainted_external_refused' } } });
+  await openCode(server, { flags: { codeHarness: true }, routes: withDiary(false, refuse.routes) }, async (d) => {
+    assert.equal(d.q('[data-code-paused]'), null, 'nothing to say while it is closed');
+    await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it');
+    await d.click(d.button('Start task'));
+    await d.settle(100);
+    assert.match(d.q('[data-code-paused]').textContent, /paused while Novie/);
+    assert.doesNotMatch(d.text(), /Only an administrator|diary_tainted/);
+    assert.equal(d.q('textarea[aria-label="What the task should do"]').value, 'Do it', 'his words stay');
+  });
+  const asks = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })] });
+  await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: withDiary(false, (rel, m, b) => (/approve$/.test(rel) ? json({ error: 'diary_tainted_external_refused' }, 403) : asks.routes(rel, m, b))) }, async (d) => {
+    await d.click(d.button('Allow once'));
+    await d.settle(100);
+    assert.match(d.q('[role="alert"]').textContent, /paused while Novie/);
+  });
+});
+
+test('the project is chosen in the box and kept for the next task; from a finished task the box starts a new one in the same project', async () => {
+  const c = codeServer({ tasks: [task({ status: 'completed', result: { tools: 1 } })] });
+  const routes = (rel, m, b) => c.routes(rel.replace('/projects/p2/', '/projects/p1/'), m, b);
+  await openCode(server, { flags: { codeHarness: true }, projects: [project('p1', 'Kitchen'), project('p2', 'Garage')], task: 't1', routes }, async (d) => {
+    const box = d.q('textarea[aria-label="What the task should do"]');
+    assert.equal(box.placeholder, 'Describe a new task in Kitchen');
+    const pick = d.q('select[aria-label="Project"]');
+    await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(pick, 'p2'); pick.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
+    await d.settle(100);
+    assert.equal(d.w.location.hash, '#/code/p2');
+    await d.goTo('#/code');
+    assert.equal(d.q('select[aria-label="Project"]').value, 'p2');
+  });
+});

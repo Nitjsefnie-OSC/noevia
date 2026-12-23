@@ -23,6 +23,7 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
   const last = useRef<Record<Mode, string>>({
     agent: '#/agents',
     classic: '#/chat',
+    code: '#/code',
     diary: '#/diary',
   });
 
@@ -51,8 +52,8 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
 
   const choose = (mode: Mode) => {
     setModeIntent(mode);
-    // Diary is a place to go, not a start page: only Agents and Chat are remembered as where the next visit begins.
-    if (mode !== 'diary') writePref(key, mode);
+    // Code and Diary are places to go, not a start page: only Agents and Chat are remembered as where the next visit begins.
+    if (mode !== 'diary' && mode !== 'code') writePref(key, mode);
     window.location.hash = last.current[mode];
   };
   return { landing, choose, key };

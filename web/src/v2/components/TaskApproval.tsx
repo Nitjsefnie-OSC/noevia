@@ -7,6 +7,8 @@ import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
 import { acceptLabel, isPipelineCard, planView } from '../lib/pipeline-model';
+import { approvalRows } from '../lib/code-diff';
+import { DiffView } from './DiffView';
 import { AcceptSummary, AcceptWhat, ReviewVerdict } from './PipelineCards';
 
 const hasDetails = (a: unknown) => a !== null && a !== undefined && !(typeof a === 'object' && Object.keys(a as object).length === 0);
@@ -72,6 +74,8 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
   const noChange = review && isNoChange(approval);
   const pipeline = review && isPipelineCard(approval);
   const permission = !review && !plan;
+  // Removed and added lines where both texts are whole; otherwise the new text, as before.
+  const rows = approvalRows(approval.diff);
   const paths = Array.isArray(approval.paths) ? approval.paths.filter((p) => typeof p === 'string' && p !== '') : [];
   const more = approval.title && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
@@ -94,7 +98,9 @@ export function TaskApproval({ approval, busy, onDecide }: { approval: CodeAppro
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
       {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
       {permission && paths.length > 0 && <TargetFiles paths={paths} />}
-      {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
+      {approval.diff && (rows
+        ? <DiffView label={t('projects.approval.changesTo', { path: approval.diff.path })} rows={rows} />
+        : <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />)}
       {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
         ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
         : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}

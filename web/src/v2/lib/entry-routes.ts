@@ -13,7 +13,8 @@ import { codeFromSearch, isDevicePath } from './device-route';
 //   /c/<chat>                                     #/chat/<chat>
 //   /p/<project>  /chats  /new  /sources          #/projects/<project>   (its page: the chat box starts a chat there, and the Context card holds the sources)
 //   /p/<project>/research  /browser               #/projects/<project>/research  /browser
-//   /p/<project>/code  and  /code                 #/agents/tasks
+//   /p/<project>/code  and  /code                 #/code/<project>  #/code
+//   #/projects/<project>/code                     #/code/<project>       (also while the app is open: AppShell)
 //   /projects                                     #/projects
 //   /diary                                        #/diary
 //   /archived                                     #/archived             (chat home with the archived list open)
@@ -93,6 +94,9 @@ function modelsSectionHash(search: string, bare: boolean): string {
 /** An address under the Assistants feature's old name (LEGACY_ASSISTANTS_ROUTE: `#/<old>`, `#/<old>/<id>`) → the same address under `#/assistants`; anything else → null.
  *  main.tsx applies it before the first render and AppShell when such a hash is pasted into an open tab, both replacing the history entry so Back skips it. */
 export function renamedHash(hash: string): string | null {
+  // Code was a tab of each project until 23 Dec 2026.
+  const code = /^#\/?projects\/([^/?#]+)\/code\/?$/.exec(hash ?? '');
+  if (code) return `#/code/${code[1]}`;
   const m = /^#\/?([^/?]*)(.*)$/.exec(hash ?? '');
   return m && m[1] === LEGACY_ASSISTANTS_ROUTE ? `#/assistants${m[2]}` : null;
 }
@@ -126,12 +130,12 @@ export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean }
       if (!a || !ID.test(a) || s.length > 3) return to('');
       if (s.length === 2) return withHash(`#/projects/${encodeURIComponent(a)}`);
       if (!PROJECT_TABS.includes(b) && b !== 'new') return to('');
-      return withHash(b === 'code' ? '#/agents/tasks' : (b === 'research' || b === 'browser') ? `#/projects/${encodeURIComponent(a)}/${b}` : `#/projects/${encodeURIComponent(a)}`);
+      return withHash(b === 'code' ? `#/code/${encodeURIComponent(a)}` : (b === 'research' || b === 'browser') ? `#/projects/${encodeURIComponent(a)}/${b}` : `#/projects/${encodeURIComponent(a)}`);
     }
     case 'projects': return s.length === 1 ? withHash('#/projects') : to('');
     case 'diary': return s.length === 1 ? withHash('#/diary') : to('');
     case 'archived': return s.length === 1 ? withHash('#/archived') : to('');
-    case 'code': return s.length === 1 ? withHash('#/agents/tasks') : to('');
+    case 'code': return s.length === 1 ? withHash('#/code') : to('');
     case 'models': return s.length <= 2 && !(a && /[\u0000-\u001f\u007f]/.test(a)) ? withHash(modelsSectionHash(search, s.length === 1)) : to('');
     case 'settings': {
       if (s.length > 2 || (a && !SECTION.test(a))) return to('');

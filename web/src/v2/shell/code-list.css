@@ -1,0 +1,28 @@
+/* Code's rows, in the tab's menu and on its page (shell/CodeList.tsx): the task in one line, how it stands under it. */
+.code-row { display: flex; flex-direction: column; justify-content: center; gap: 1px; width: 100%; min-width: 0; min-height: 50px; padding: var(--sp-1) var(--sp-3); border-radius: var(--radius-lg); color: var(--text); text-align: start; transition: background-color var(--dur-fast) ease; -webkit-tap-highlight-color: transparent }
+.code-row-title { overflow: hidden; font-size: 14px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap }
+.code-row-state { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-subtle); font-size: 12.5px; line-height: 18px; white-space: nowrap }
+.code-row-state > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong) }
+.code-row-state > i + span { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.code-row-state > time { flex: none }
+.code-row[data-tone="waits"] .code-row-state > i { background: var(--warning) }
+.code-row[data-tone="waits"] .code-row-state > i + span { color: var(--warning) }
+.code-row[data-tone="works"] .code-row-state > i { background: var(--success) }
+.code-row[data-tone="works"] .code-row-state > i + span { color: var(--success) }
+.code-row[data-tone="failed"] .code-row-state > i { background: var(--danger) }
+.code-row[data-tone="failed"] .code-row-state > i + span { color: var(--danger) }
+.code-row[aria-current] { background: var(--selected) }
+.code-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (hover: hover) and (pointer: fine) { .code-row:not([aria-current]):hover { background: var(--hover) } }
+.phone-menu .code-row { min-height: 56px }
+.phone-menu .code-row-title { font-size: 16px; line-height: 22px }
+.phone-menu .code-row-state { font-size: 13px }
+.phone-menu .code-row:active { background: var(--selected) }
+.side-label > .code-group { min-width: 0; flex: 1; justify-content: flex-start; text-align: start }
+.code-group > svg { flex: none; width: 16px; height: 16px }
+.code-group > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.code-group[aria-current] { color: var(--text) }
+.code-list-note { margin: 0; padding: var(--sp-2) var(--sp-3); color: var(--text-subtle); font-size: 13px; line-height: 19px }
+.code-list-note > button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
+@media (pointer: coarse) { .code-list-note > button { min-height: 44px } }
+@media (forced-colors: active) { .code-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px } .code-row-state > i { forced-color-adjust: none } }

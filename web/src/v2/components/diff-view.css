@@ -1,0 +1,16 @@
+/* Removed and added lines (components/DiffView.tsx): a tint and a sign, never the colour alone. */
+.diff-view { min-width: 0; overflow: hidden; border-radius: var(--radius-md); background: var(--bg) }
+.diff-lines { padding-block: var(--sp-1); font-family: var(--mono-font); font-size: 12px; line-height: 20px }
+.diff-lines:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.diff-lines > div { display: grid; grid-template-columns: 3.5ch 2ch minmax(0, 1fr); padding-inline: var(--sp-1) var(--sp-2) }
+.diff-no { color: var(--text-subtle); text-align: end; user-select: none; -webkit-user-select: none }
+.diff-mark { text-align: center; user-select: none; -webkit-user-select: none }
+.diff-text { white-space: pre-wrap; overflow-wrap: anywhere }
+.diff-lines > [data-line="add"] { background: color-mix(in oklab, var(--success) 16%, transparent) }
+.diff-lines > [data-line="del"] { background: color-mix(in oklab, var(--danger) 16%, transparent) }
+.diff-lines > [data-line="add"] .diff-mark, .diff-count > [data-line="add"] { color: var(--success) }
+.diff-lines > [data-line="del"] .diff-mark, .diff-count > [data-line="del"] { color: var(--danger) }
+.diff-lines > [data-line="gap"] { margin-block: var(--sp-1); color: var(--text-subtle); background: var(--field) }
+.diff-count { display: inline-flex; gap: var(--sp-2); font-size: 12px; font-variant-numeric: tabular-nums }
+.diff-rest { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0; padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--border); color: var(--warning); font-size: 14px; font-weight: 500 }
+@media (forced-colors: active) { .diff-lines > :is([data-line="add"], [data-line="del"]) .diff-mark { color: CanvasText; font-weight: 700 } }

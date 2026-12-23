@@ -49,6 +49,7 @@ import {
 import { useAgentsAvailable } from '../data/agents-availability';
 import { ARCHIVED_EVENT, takeArchivedRequest } from '../lib/entry-routes';
 import '../i18n/common';
+import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
 import '../i18n/engine';
@@ -57,6 +58,7 @@ import { surfaceLabel } from '../i18n/labels';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { openPalette } from './CommandPalette';
 import type { RailMode } from './rail-mode';
+import { CodeList } from './CodeList';
 
 /** Each surface's icon. Its name comes from surfaceLabel(t, id): the interface language, not a string kept here. */
 export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
@@ -1107,14 +1109,17 @@ function DiaryList({ collapsed, nav }: { collapsed: boolean; nav: Nav }) {
 }
 
 /**
- * The slot under Search that follows the mode: New chat, New task, or nothing in Diary (its list is the two things you do there).
+ * The slot under Search that follows the mode: New chat, Everything, Code's New task, or nothing in Diary (its list is the two things you do there).
  * Agents' New task opens the composer; the Tasks row under it is the task list page (#/agents/tasks), a different page.
  */
 export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; collapsed: boolean; onNavigate?: () => void }) {
   const t = useT();
+  const admin = useSession().user.role === 'admin';
   const parts = useHashParts();
   const surface = useSurface();
   if (mode === 'diary') return null;
+  // Only an administrator starts a task.
+  if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && !parts[0]} onClick={() => { go('code'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
   const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (
@@ -1129,7 +1134,7 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   );
 }
 
-/** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
+/** The mode's own list: the only part of the rail that differs between Chat, Agents, Code and Diary. */
 export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place, computer, extra }: {
   mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void; place?: RailPlace; computer?: RailPlace;
   /** Drawn in the phone's menu, which has its own place for Stop all agents. */
@@ -1141,6 +1146,7 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
       {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
+        : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
         : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} extra={extra} />}
     </div>
@@ -1197,7 +1203,7 @@ export function Rail({
   return (
     <nav aria-label={t('shell.nav.main')} data-rail-mode={mode} className="side print:hidden">
       <div className="side-head">
-        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' ? surfaceLabel(t, 'diary') : t(MODE_LABEL.agent)}</h2>}
+        {mode === 'chat' ? <RailSearch /> : <h2 className="side-title">{mode === 'diary' || mode === 'code' ? surfaceLabel(t, mode) : t(MODE_LABEL.agent)}</h2>}
         <button type="button" className="icon-btn" aria-label={t('rail.collapse')} onClick={onClose}><PanelLeftClose className="i" strokeWidth={1.6} /></button>
       </div>
       <div className="side-top">
