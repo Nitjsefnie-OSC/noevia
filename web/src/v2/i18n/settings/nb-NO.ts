@@ -48,6 +48,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.show": "Vis {name}",
   "settings.theme.showing": "Viser {name}",
   "settings.theme.showingBefore": "Viser det forrige",
+  "settings.theme.rich": "Rikere farger",
   "settings.preset.burgundy": "Noevia Burgunder",
   "settings.preset.cobalt": "Midnattskobolt",
   "settings.preset.terracotta": "Varm terrakotta",

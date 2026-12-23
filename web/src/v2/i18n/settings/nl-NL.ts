@@ -48,6 +48,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.show": "{name} tonen",
   "settings.theme.showing": "Toont {name}",
   "settings.theme.showingBefore": "Toont het vorige thema",
+  "settings.theme.rich": "Rijkere kleuren",
   "settings.preset.burgundy": "Noevia Bordeaux",
   "settings.preset.cobalt": "Middernachtkobalt",
   "settings.preset.terracotta": "Warm terracotta",

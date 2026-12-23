@@ -424,6 +424,87 @@
   --border: color-mix(in oklab, #000000 78%, var(--text));
 }
 
+/* Richer colors (Settings > Themes, off until switched on): Cobalt, Pine and Terracotta with a page, cards and lines of their own tint, over the preset of the same
+   name, which stays as it was. data-rich carries the theme's name. True black keeps the page #000000. Approvals, warnings and Stop take nothing from here.
+   Contrast on every surface and on the brightest point of the glow: tests/client/v2-theme-rich.test.cjs. */
+[data-theme="dark"][data-preset][data-rich="cobalt"] {
+  --bg: #0a0f1a;
+  --surface: #101725;
+  --elevated: #16203a;
+  --border: #26344f;
+  --border-strong: #5f6f94;
+  --text: #f5f5f5;
+  --text-muted: #bdbdbd;
+  --text-subtle: #a8a8a8;
+  --glass-base: #111827;
+  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
+}
+[data-theme="light"][data-preset][data-rich="cobalt"] {
+  --bg: #f4f7ff;
+  --surface: #e6edfc;
+  --elevated: #fbfcff;
+  --border: #cfdbf4;
+  --border-strong: #7484a8;
+  --text: #222222;
+  --text-muted: #555555;
+  --text-subtle: #5c5c5c;
+  --send-glow: color-mix(in oklab, #578aff 12%, transparent);
+}
+[data-theme="dark"][data-preset][data-rich="pine"] {
+  --bg: #0a120e;
+  --surface: #101c17;
+  --elevated: #16261e;
+  --border: #274034;
+  --border-strong: #57715f;
+  --text: #f5f5f5;
+  --text-muted: #bdbdbd;
+  --text-subtle: #a8a8a8;
+  --glass-base: #101914;
+  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
+}
+[data-theme="light"][data-preset][data-rich="pine"] {
+  --bg: #f4f8f2;
+  --surface: #e4eee6;
+  --elevated: #fbfdfa;
+  --border: #cbdccf;
+  --border-strong: #6f8777;
+  --text: #222222;
+  --text-muted: #555555;
+  --text-subtle: #5c5c5c;
+  --accent: #28704b;
+  --send-glow: color-mix(in oklab, #54c794 8%, transparent);
+}
+[data-theme="dark"][data-preset][data-rich="terracotta"] {
+  --bg: #170f0c;
+  --surface: #211713;
+  --elevated: #2d1f19;
+  --border: #48342a;
+  --border-strong: #806757;
+  --text: #f5f5f5;
+  --text-muted: #bdbdbd;
+  --text-subtle: #a8a8a8;
+  --glass-base: #1f1713;
+}
+[data-theme="light"][data-preset][data-rich="terracotta"] {
+  --bg: #fff7ef;
+  --surface: #f4e6da;
+  --elevated: #fffcf8;
+  --border: #e6d2c1;
+  --border-strong: #93796a;
+  --text: #222222;
+  --text-muted: #555555;
+  --text-subtle: #5c5c5c;
+}
+:root[data-theme="dark"][data-oled][data-rich] { --bg: #000000; }
+/* An amber notice on a tinted card would lose contrast, so its ground is its own. */
+[data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: color-mix(in oklab, var(--warning) 9%, #ffffff); }
+/* The glow behind Send: inside the message box, 160px at most, still. It goes out while Stop is there, so Stop always looks the same. */
+:root[data-rich]:not([data-ambient="off"]) .composer:has([data-control="send"]):not(:has(.stop)) {
+  background-image: radial-gradient(circle 160px at right 30px bottom 28px, var(--send-glow, transparent) 0%, color-mix(in oklab, var(--send-glow, transparent) 58%, transparent) 40%, color-mix(in oklab, var(--send-glow, transparent) 20%, transparent) 72%, transparent 100%);
+}
+@media (prefers-reduced-transparency: reduce) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
+@media (forced-colors: active) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
+
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
 :root[data-custom] {
   --elevated: color-mix(in oklab, var(--surface) 90%, var(--text));

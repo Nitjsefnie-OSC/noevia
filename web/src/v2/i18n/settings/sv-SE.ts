@@ -48,6 +48,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.show": "Visa {name}",
   "settings.theme.showing": "Visar {name}",
   "settings.theme.showingBefore": "Visar det föregående",
+  "settings.theme.rich": "Rikare färger",
   "settings.preset.burgundy": "Noevia Burgundy",
   "settings.preset.cobalt": "Midnattskobolt",
   "settings.preset.terracotta": "Varm terrakotta",
