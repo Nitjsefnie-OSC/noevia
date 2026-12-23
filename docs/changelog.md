@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Keys without an end date: a new app access key or Hermes phone app key never expires unless you choose a number of days, and an existing key has a “Never expires” switch in its row (`PATCH /api/admin/service-tokens/<id>`). The key, its name and its rights stay the same. A revoked or ended key cannot be switched back on, and each change is in the audit log. No database change.
+
 Novie's computer (off unless `NOEVIA_NOVIE_SCREEN=1`): one account, named in the settings, can watch the screen of the computer Novie works on, live, from the Agents menu or More on a phone. Watching only. The web server is the only viewer that computer sees and writes only its own fixed messages, over TLS to one pinned certificate; nothing a page sends is passed on. For every other account the address and the menu entry don't exist. Nothing of the picture is stored or logged. Setup: [novie-screen.md](novie-screen.md).
 
 Diary text stays out of notes, titles and other chats. A chat that ever used the Diary is no longer named after its reply: it takes its name from your own first message. Its title is left out of the project's notes page, the shared project context a Code task gets (title and last line), and the related-chat suggestions, and notes an older version wrote about it are not shown to a model. This also holds when the Diary call itself is no longer in the chat's history. A chat in no list any more is not shown from the notes either.
