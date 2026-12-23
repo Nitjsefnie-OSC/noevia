@@ -91,12 +91,13 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     if (!canvas) return;
     // The viewer takes its canvas off the page. A copy stays until the next picture is there; without it every break is a blank. A view that ended before
     // anything was drawn leaves the older copy where it is.
-    if (!still || drawn(canvas) > 0) {
+    if (drawn(canvas) > 0) {
       dropStill();
       still = copyOf(canvas);
       target.append(still);
     }
     canvas = null;
+    if (!still) return;
     window.clearTimeout(old);
     old = window.setTimeout(() => { dropStill(); if (now.at !== 'live') say(now); }, STILL_MS);
   };
