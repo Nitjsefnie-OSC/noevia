@@ -9,7 +9,7 @@ import { notifyIfAway } from '../../shared/notify';
 import { declinedNames, modelHistory } from '../../shared/applied-writes';
 import { deriveChatTitle, titleAfterSend, adoptGeneratedTitle } from '../../shared/chat-title';
 import { STOPPED_SENDER, CODE_TASK_SENDER, statusDetail } from '../../shared/chat-labels';
-import { parseQueueEvent } from './inference-queue';
+import { endsQueue, parseQueueEvent } from './inference-queue';
 import { WIRE_CODE_TASK_MODE } from '../../shared/legacy-wire-names';
 import { codeTaskStartFailure, failedReply, failureCopy, isChatModelRefusal } from '../../shared/failure-copy';
 import { startFailureText } from '../lib/task-start-failure';
@@ -643,8 +643,8 @@ export async function startChatStream(opts: {
       // Plan 2026-12-03 §2.3: the reply's own `answeredBy` may also ride on its meta event.
       if (ev.type === 'meta' && ev.brain === 'off') patchEntryReply(entry, replyId, { warning: t('chat.cloud.brainOff') });
       if (ev.type === 'meta' && ev.answeredBy !== undefined) { const by = parseAnsweredBy(ev.answeredBy); if (by) patchEntryReply(entry, replyId, { answeredBy: by }); }
-      if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text, processingStatusId: typeof ev.id === 'string' ? ev.id : undefined, processingStatusDetail: statusDetail(ev.detail) });
-      else if (ev.type === 'queue') { const queue = parseQueueEvent(ev); if (queue) patchEntryReply(entry, replyId, { queue }); }
+      if (ev.type === 'status' && ev.text) patchEntryReply(entry, replyId, { processingStatus: ev.text, processingStatusId: typeof ev.id === 'string' ? ev.id : undefined, processingStatusDetail: statusDetail(ev.detail), ...(endsQueue(ev.id) ? { queue: undefined } : {}) });
+      else if (ev.type === 'queue') { const queue = parseQueueEvent(ev); if (queue || ev.state === 'prefill') patchEntryReply(entry, replyId, { queue: queue ?? undefined }); }
       else if (ev.type === 'meta' && ev.model) {
         // #3505: roles whose saved model is gone answered with another model; read defensively (an older server sends none).
         const fallbacks = fallbacksFromMeta(ev);

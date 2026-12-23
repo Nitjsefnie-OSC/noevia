@@ -804,17 +804,22 @@ function genuiCheck(chatId, a) {
 if (process.env.QA_SYNC === '1') state.projects[0].sourceFolders = ['QA/Docs'];
 // QA_QUEUE=1 makes a chat turn wait for the model first, as the router will tell it: a `queue` event with place 2 and about 40 s, then place 1 and about 18 s, then a model
 // switch (about 8 s), then the reply; GET /api/inference/queue says two are waiting meanwhile. QA_QUEUE=status sends the older `waitingForModel` status (place 2, waited 12 s)
-// for 3.6 s instead. QA_QUEUE=noeta sends a place with no wait. Unset: no queue events and no /api/inference/queue route.
+// for 3.6 s instead. QA_QUEUE=cold is a model that has to be loaded first: place 1 during the switch, the load (about 38 s expected, 3 s here), the prompt being read, the reply;
+// QA_QUEUE=coldfirst is the same without a switch or an expected wait. QA_QUEUE=noeta sends a place with no wait. Unset: no queue events and no /api/inference/queue route.
 const queueDemo = { until: 0 };
+const LOADING = (expectedSeconds) => ({ type: 'status', text: 'Loading the selected model Synthetic-27B-Q4_K_M and checking its context allocation…', id: 'loadingModel', detail: { model: 'Synthetic-27B-Q4_K_M', ...(expectedSeconds ? { expectedSeconds } : {}) } });
+const READY = { type: 'status', text: 'The model is ready and is reading your message…', id: 'modelReady' };
 function streamReply(res, text, opts = {}) {
   const mode = process.env.QA_QUEUE;
   if (!mode || opts.detach || opts.noQueue) return streamReplyNow(res, text, opts);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
   const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
   const steps = mode === 'status' ? [[0, { type: 'status', text: 'Waiting for another chat to finish with the local model…', id: 'waitingForModel', detail: { model: 'Synthetic-27B', position: 2, waitedSeconds: 12 } }]]
+    : mode === 'cold' ? [[0, { type: 'queue', state: 'swapping', position: 1, etaS: 8 }], [1500, LOADING(38)], [4500, READY], [4600, { type: 'queue', state: 'prefill', position: 0, etaS: null }]]
+    : mode === 'coldfirst' ? [[0, LOADING()], [4500, READY]]
     : mode === 'noeta' ? [[0, { type: 'queue', state: 'queued', position: 3 }]]
     : [[0, { type: 'queue', state: 'queued', position: 2, etaS: 40 }], [1800, { type: 'queue', state: 'queued', position: 1, etaS: 18 }], [3600, { type: 'queue', state: 'swapping', position: 1, etaS: 8 }]];
-  const hold = mode === 'status' || mode === 'noeta' ? 3600 : 5400;
+  const hold = mode.startsWith('cold') ? 6500 : mode === 'status' || mode === 'noeta' ? 3600 : 5400;
   queueDemo.until = Date.now() + hold;
   for (const [at, ev] of steps) setTimeout(() => send(ev), at);
   setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
@@ -2316,8 +2321,14 @@ http.createServer(async (req, res) => {
         { model: 'Synthetic-Rerank', machineId: 'engine', state: 'unknown', tokensPerSecond: null },
       ], machines: [{ machineId: 'engine', name: 'engine', kind: 'engine', source: 'agent', reason: 'unsupportedDriver', windowMs: 2000, devices: admin ? real : real.map(reduced) }] });
     }
+    // QA_ENGINE_SLOTS=1: the slots of the big model, for an administrator; =new: a model that was just loaded; =part: the engine's log does not say everything.
+    const slot = (id, working, contextUsed, drafts) => ({ id, working, contextUsed, contextSize: 262144, draftAccepted: drafts?.[0] ?? null, draftGenerated: drafts?.[1] ?? null, draftReplies: drafts?.[2] ?? 0 });
+    const slotMode = admin && process.env.QA_ENGINE_SLOTS;
+    const slots = !slotMode ? {} : { sharedContext: true, slots: slotMode === 'new' ? [slot(0, false, 0), slot(1, false, 0)]
+      : slotMode === 'part' ? [slot(0, false, 9412, [96, 190, 1]), { id: 1, working: null, contextUsed: null, contextSize: 262144, draftAccepted: null, draftGenerated: null, draftReplies: null }]
+      : [slot(0, doing === 'busy', 151240, [5751, 9637, 20]), slot(1, false, 9412, [96, 190, 7])] };
     const activity = [
-      { model: 'Synthetic-27B', machineId: 'local', state: doing, tokensPerSecond: null },
+      { model: 'Synthetic-27B', machineId: 'local', state: doing, tokensPerSecond: null, ...slots },
       { model: 'Synthetic-Embed', machineId: 'local', state: 'idle', tokensPerSecond: Math.round((42 + 6 * wave) * 10) / 10 },
     ];
     return json({ measuredAt, ...(doing === 'none' ? {} : { activity }), machines: [

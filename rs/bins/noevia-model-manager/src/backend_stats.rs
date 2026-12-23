@@ -1546,16 +1546,26 @@ impl BackendStats {
     /// `client.containers.get(name).logs(tail=20000, stdout=True, stderr=True,
     /// timestamps=True).decode("utf-8", errors="replace")`.
     pub async fn telemetry_logs(&self, name: &str) -> Logs {
+        self.log_tail(name, 20_000)
+            .await
+            .map_or(Logs::Skip, |(_, logs)| logs)
+    }
+
+    /// The last `lines` lines of a container's log with Docker's times, and the container's id
+    /// (`None`: it could not be inspected). Docker reads outside the allowlist
+    /// ([`crate::docker::allowed_backend_read`]) are refused, so `lines` is 400, 800 or 20,000.
+    pub(crate) async fn log_tail(&self, name: &str, lines: usize) -> Option<(String, Logs)> {
         let docker = self.docker.as_ref();
-        let Some(api) = client(docker).await else {
-            return Logs::Skip;
-        };
-        let Ok(attrs) = inspect(docker, &api, name).await else {
-            return Logs::Skip;
-        };
+        let api = client(docker).await?;
+        let attrs = inspect(docker, &api, name).await.ok()?;
         let Some(J::Str(id)) = attrs.get("Id") else {
-            return Logs::Skip;
+            return None;
         };
+        Some((id.to_string(), self.tail_of(id, &attrs, lines).await))
+    }
+
+    async fn tail_of(&self, id: &str, attrs: &J, lines: usize) -> Logs {
+        let docker = self.docker.as_ref();
         // `_check_is_tty`: `inspect_container(id)['Config']['Tty']` (a KeyError is the except).
         let tty = match attrs.get("Config") {
             Some(c @ J::Obj(_)) => match c.get("Tty") {
@@ -1568,9 +1578,8 @@ impl BackendStats {
             return Logs::Skip;
         }
         let path = format!(
-            "/containers/{}/logs?{}",
-            quote(id),
-            crate::docker::TELEMETRY_LOGS_QUERY
+            "/containers/{}/logs?stderr=1&stdout=1&timestamps=1&follow=0&tail={lines}",
+            quote(id)
         );
         let raw = match docker.get(&path).await {
             Ok(raw) => raw,

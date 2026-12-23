@@ -8,6 +8,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '.
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { StatusDot } from '../components/StatusDot';
 import { EngineAnimation } from './EngineAnimation';
+import { EngineSlots } from './EngineSlots';
 import { modelErrorText } from './EngineAdmin';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { engineGpus, engineMachine, engineRam } from '../data/engine-health';
@@ -566,6 +567,13 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
               )}
             </div>
           </div>
+
+          {(devices.reading?.activity ?? []).filter((m) => m.slots?.length).map((m) => (
+            <div key={`${m.machineId ?? ''}:${m.model}`} data-drawer-slots="" className="flex min-w-0 flex-col gap-2 rounded-lg bg-bg p-2.5">
+              <span className="truncate text-xs font-medium text-fg" title={m.model}>{modelDisplayName(m.model)}</span>
+              <EngineSlots activity={m} />
+            </div>
+          ))}
         </section>
 
         {/* 2. Quick model settings */}
