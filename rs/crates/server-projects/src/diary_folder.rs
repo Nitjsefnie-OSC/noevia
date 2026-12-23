@@ -55,7 +55,8 @@ impl Diary {
     /// Whether a refresh of `project` leaves this path of its storage out: what is in the Diary folder, but
     /// for the project's own uploads ([`own_upload`]).
     pub(crate) fn leaves_out(&self, project: &JValue, path: &str) -> bool {
-        self.keeps_out(path) && !matches!(self, Self::Folder(root) if own_upload(project, path, root))
+        self.keeps_out(path)
+            && !matches!(self, Self::Folder(root) if own_upload(project, path, root))
     }
 
     /// Whether `file` of `project` is a copy a refresh made of something in the Diary folder.
@@ -176,7 +177,9 @@ pub fn drop_copies(ctx: Ctx<'_>, diary: &Diary) -> Result<usize, String> {
                     .into_iter()
                     .filter(|a| {
                         a.get("sourceName").as_str().is_none_or(|s| {
-                            !names.iter().any(|(q, n, stays)| *q == id && n == s && !stays)
+                            !names
+                                .iter()
+                                .any(|(q, n, stays)| *q == id && n == s && !stays)
                         })
                     })
                     .collect();
@@ -198,7 +201,10 @@ pub fn drop_copies(ctx: Ctx<'_>, diary: &Diary) -> Result<usize, String> {
             })
             .collect();
         if let Err(e) = outbox::enqueue(&dir, &jobs, ctx.now_ms) {
-            return (Err(format!("the search index could not be told: {e:?}")), false);
+            return (
+                Err(format!("the search index could not be told: {e:?}")),
+                false,
+            );
         }
         for (project, name, _) in names.iter().filter(|(_, _, stays)| !stays) {
             if extract_queue::pending(&dir, project, name).is_some() {
@@ -276,7 +282,10 @@ mod tests {
         assert!(!Diary::of("webdav", "Tageb\u{fc}cher").keeps_out("B\u{fc}ro/plan.md"));
         assert!(Diary::of("webdav", "TAGEB\u{dc}CHER").keeps_out("Tageb\u{fc}cher/a.md"));
         // A space at the end of a folder name.
-        assert!(Diary::of("webdav", "Diary ").keeps_out("Diary /a.md") && Diary::of("webdav", "A /Diary").keeps_out("A /Diary/x"));
+        assert!(
+            Diary::of("webdav", "Diary ").keeps_out("Diary /a.md")
+                && Diary::of("webdav", "A /Diary").keeps_out("A /Diary/x")
+        );
         // Where it cannot be told a refresh goes on as before; the search hides every linked file.
         for (kind, folder) in [("webdav", ""), ("nextcloud", "../x"), ("s3", "Notes/Diary")] {
             let d = Diary::of(kind, folder);
@@ -380,7 +389,10 @@ mod tests {
         let before = std::fs::read(dir.join(store::PROJECTS_FILE)).unwrap();
         std::fs::create_dir(dir.join(outbox::OUTBOX_FILE)).unwrap();
         assert!(drop_copies(at(root.path()), &diary).is_err());
-        assert_eq!(std::fs::read(dir.join(store::PROJECTS_FILE)).unwrap(), before);
+        assert_eq!(
+            std::fs::read(dir.join(store::PROJECTS_FILE)).unwrap(),
+            before
+        );
         std::fs::remove_dir(dir.join(outbox::OUTBOX_FILE)).unwrap();
         assert_eq!(drop_copies(at(root.path()), &diary), Ok(1));
         assert!(listed(&dir).is_empty());
@@ -395,7 +407,10 @@ mod tests {
             {"name":"Notes/Diary/a.md","content":"an upload"}],
             "assets":[{"id":"i1","sourceName":"Notes/Diary/a.md"}]}]}));
         extract_queue::enqueue(&dir, "p1", "Notes/Diary/a.md", "h", "v", None, 1).unwrap();
-        assert_eq!(drop_copies(at(root.path()), &Diary::of("webdav", "Notes/Diary")), Ok(1));
+        assert_eq!(
+            drop_copies(at(root.path()), &Diary::of("webdav", "Notes/Diary")),
+            Ok(1)
+        );
         assert_eq!(listed(&dir), ["Notes/Diary/a.md from -"]);
         let db = rusqlite::Connection::open(dir.join(outbox::OUTBOX_FILE)).unwrap();
         let kinds: Vec<String> = db
@@ -411,12 +426,17 @@ mod tests {
 
     #[test]
     fn a_project_folder_that_is_the_diary_folder_keeps_its_uploads_only() {
-        let (root, dir) = account(serde_json::json!({"projects":[{"id":"p1","projectFolder":"Cowork/Diary","files":[
+        let (root, dir) = account(
+            serde_json::json!({"projects":[{"id":"p1","projectFolder":"Cowork/Diary","files":[
             {"name":"Cowork/Diary/2031-01.md","source":"Cowork/Diary","content":"made-up entry"},
             {"name":"Cowork/Diary/2031/Text/x.md","source":"Cowork/Diary","content":"made-up entry"},
             {"name":"Cowork/Diary/Text/up.md","source":"Cowork/Diary","content":"upload"},
-            {"name":"Cowork/Diary/Text/linked.md","source":"Cowork","content":"by way of a linked folder"}]}]}));
-        assert_eq!(drop_copies(at(root.path()), &Diary::of("webdav", "cowork/diary")), Ok(3));
+            {"name":"Cowork/Diary/Text/linked.md","source":"Cowork","content":"by way of a linked folder"}]}]}),
+        );
+        assert_eq!(
+            drop_copies(at(root.path()), &Diary::of("webdav", "cowork/diary")),
+            Ok(3)
+        );
         assert_eq!(listed(&dir), ["Cowork/Diary/Text/up.md from Cowork/Diary"]);
     }
 }

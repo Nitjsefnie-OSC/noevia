@@ -1177,10 +1177,7 @@ fn finish(
         };
         let prev = files_of(p);
         let Some(diary) = (env.diary)() else {
-            return (
-                Err(reply::error_reply(503, DIARY_UNREADABLE, None)),
-                false,
-            );
+            return (Err(reply::error_reply(503, DIARY_UNREADABLE, None)), false);
         };
         // An upload or folder edit may have completed while storage was being read. Preserve current
         // uploads and never reattach a detached folder.
@@ -1767,7 +1764,11 @@ mod tests {
         rig.diary = Some(Diary::of("webdav", "docs"));
         assert_eq!(rig.sync().0.status, 200);
         assert_eq!(rig.names(), ["docs/Text/up.md"]);
-        assert!(!rig.storage.log().iter().any(|l| l.contains("2031-01") || l.contains("2031/02")));
+        assert!(!rig
+            .storage
+            .log()
+            .iter()
+            .any(|l| l.contains("2031-01") || l.contains("2031/02")));
     }
 
     #[test]
@@ -1799,7 +1800,10 @@ mod tests {
             lock_wait: Duration::from_secs(5),
             diary: &|| {
                 asked.set(asked.get() + 1);
-                Some(Diary::of("webdav", if asked.get() == 1 { "" } else { "docs/Diary" }))
+                Some(Diary::of(
+                    "webdav",
+                    if asked.get() == 1 { "" } else { "docs/Diary" },
+                ))
             },
         });
         assert_eq!(reply.status, 200);

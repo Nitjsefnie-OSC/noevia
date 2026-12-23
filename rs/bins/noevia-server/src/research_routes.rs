@@ -2095,7 +2095,10 @@ mod tests {
                 .map(|h| h.file)
                 .collect()
         };
-        assert_eq!(names(r#"{"files":[{"name":"a.md"},{"name":"b.md"}]}"#), ["b.md", "a.md"]);
+        assert_eq!(
+            names(r#"{"files":[{"name":"a.md"},{"name":"b.md"}]}"#),
+            ["b.md", "a.md"]
+        );
         assert!(names("{}").is_empty() && names(r#"{"files":[]}"#).is_empty());
     }
 
