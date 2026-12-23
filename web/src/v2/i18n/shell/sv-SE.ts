@@ -100,6 +100,8 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.matchesWord": "matchar ”{word}”",
   "rail.filesInProjects": "Filer i dina projekt",
   "rail.fileInProject": "{file} i {project}",
+  "rail.searching": "Söker …",
+  "rail.filesTruncated": "Det kan finnas fler träffar. Skriv mer för att begränsa sökningen.",
   "rail.recent": "Senaste",
   "rail.recentChats": "Senaste chattar",
   "rail.loadingChats": "Läser in chattar …",
