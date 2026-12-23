@@ -869,7 +869,7 @@ function ChatScreen() {
                 )}
                 {/* noevia#4499: the oldest messages of a very long chat are kept in an archive file, not shown here. */}
                 {chat.archived > 0 && !chat.loading && messages.length > 0 && (
-                  <p role="note" data-chat-archived className="flex items-center gap-3 text-center text-xs text-fg-muted before:h-px before:min-w-4 before:flex-1 before:bg-border-strong after:h-px after:min-w-4 after:flex-1 after:bg-border-strong">
+                  <p role="note" data-chat-archived className="flex items-center gap-3 text-center text-xs text-fg-muted before:h-px before:min-w-4 before:flex-1 before:bg-fg/20 after:h-px after:min-w-4 after:flex-1 after:bg-fg/20">
                     {t.plural('chat.archived', chat.archived, { count: formatCount(chat.archived) })}
                   </p>
                 )}
