@@ -1058,6 +1058,16 @@ fn files_with(root: PathBuf, word: &str) -> Vec<PathBuf> {
     found
 }
 
+/// The running program. It ends with the test, however the test ends.
+struct Program(Child);
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// The real program, with its real log.
 #[tokio::test]
 async fn nothing_he_or_she_says_is_left_in_the_app() {
@@ -1071,7 +1081,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     env.insert("UI_PORT", port.to_string());
     env.insert("UI_HOST", "127.0.0.1".into());
     env.insert("RUST_BACKTRACE", "1".into());
-    let mut app = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
+    let app = Command::new(env!("CARGO_BIN_EXE_noevia-server"))
         .env_clear()
         .envs(&env)
         .stdin(Stdio::null())
@@ -1079,13 +1089,14 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         .stderr(log("err"))
         .spawn()
         .unwrap();
+    let mut app = Program(app);
     let at = SocketAddr::from(([127, 0, 0, 1], port));
     for _ in 0..200 {
         if TcpStream::connect(at).await.is_ok() {
             break;
         }
         assert!(
-            app.try_wait().unwrap().is_none(),
+            app.0.try_wait().unwrap().is_none(),
             "{}",
             std::fs::read_to_string(logs.path().join("err")).unwrap()
         );
@@ -1156,8 +1167,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         assert!(!said.text.contains(MARKER), "{path}");
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
-    app.kill().unwrap();
-    app.wait().unwrap();
+    drop(app);
 
     let err = std::fs::read_to_string(logs.path().join("err")).unwrap();
     let out = std::fs::read_to_string(logs.path().join("out")).unwrap();
