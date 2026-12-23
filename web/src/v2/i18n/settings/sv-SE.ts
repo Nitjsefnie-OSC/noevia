@@ -385,6 +385,8 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.chatgptOAuth": "Var och en kan ansluta sitt eget ChatGPT-konto. De chattarna går till OpenAI; dagbokstext och projektbilder gör det aldrig.",
   "settings.switch.nativeClientAuth": "Appar på dina enheter kan logga in med en kort kod som du godkänner här. En sådan enhet kan använda dina chattar, projekt och Dagboken precis som du. Stänger du av det loggas enheterna ut för gott.",
   "settings.fixedOn": "På. Bestämt när den här servern installerades.",
+  "settings.goesAway": "Inte klart än: när du lämnar sidan försvinner reglaget tills det är klart.",
+  "settings.unfinished.goesAway": "När du lämnar sidan försvinner reglaget.",
   "settings.switch.agentMissions": "Agenter visar vad som byggdes, lagades eller ångrades, och du ångrar med ett tryck.",
   "settings.switch.deepResearch": "Projekt får en Research-sida som sparar en rapport med källorna.",
   "settings.switch.browserExecutor": "Projekt får en Webbläsare-sida där en agent arbetar på webbplatserna du anger och frågar före något viktigt.",

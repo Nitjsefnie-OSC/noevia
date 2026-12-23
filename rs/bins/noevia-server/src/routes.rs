@@ -1254,6 +1254,10 @@ mod tests {
             ("GET", "/api/admin/service-tokens"),
             ("POST", "/api/admin/service-tokens"),
             (
+                "PATCH",
+                "/api/admin/service-tokens/0123456789abcdef0123456789abcdef",
+            ),
+            (
                 "DELETE",
                 "/api/admin/service-tokens/0123456789abcdef0123456789abcdef",
             ),

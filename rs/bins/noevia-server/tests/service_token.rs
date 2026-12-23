@@ -473,7 +473,7 @@ async fn issuing_checks_label_scopes_days_the_limit_and_duplicates() {
 #[tokio::test]
 async fn only_an_administrators_browser_session_manages_tokens() {
     assert!(server_auth::identity::BROWSER_ONLY.contains(&"/api/admin"));
-    for m in ["GET", "POST", "DELETE"] {
+    for m in ["GET", "POST", "PATCH", "DELETE"] {
         assert!(server_auth::identity::browser_only_path(
             "/api/admin/service-tokens",
             m
@@ -508,6 +508,7 @@ async fn only_an_administrators_browser_session_manages_tokens() {
     for (method, target, b) in [
         ("POST", "/api/admin/service-tokens", body.as_str()),
         ("GET", "/api/admin/service-tokens", ""),
+        ("PATCH", del.as_str(), r#"{"days":"never"}"#),
         ("DELETE", del.as_str(), ""),
     ] {
         // A member's session: not an administrator.
@@ -534,7 +535,23 @@ async fn only_an_administrators_browser_session_manages_tokens() {
     no_csrf.retain(|h| !h.starts_with("X-CSRF-Token"));
     let r = send(addr, "POST", "/api/admin/service-tokens", &no_csrf, &body).await;
     assert_eq!(r.status, 403);
+    let r = send(addr, "PATCH", &del, &no_csrf, r#"{"days":"never"}"#).await;
+    assert_eq!((r.status, r.body.contains("CSRF")), (403, true));
+    // Nor one from another site.
+    let mut foreign = cookie(addr, COOKIE_ADMIN);
+    foreign.retain(|h| !h.starts_with("Origin"));
+    foreign.push("Origin: https://elsewhere.example".into());
+    let r = send(addr, "PATCH", &del, &foreign, r#"{"days":"never"}"#).await;
+    assert_eq!(r.status, 403);
     assert_eq!(held(), 1, "nothing was made or removed");
+    let ends: i64 = db
+        .query_row(
+            "SELECT expires_at FROM device_grants WHERE id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(ends < now() + 91 * DAY, "and nothing lost its end");
     // The administrator's session still manages them.
     assert_eq!(
         send(
@@ -561,6 +578,10 @@ async fn everything_outside_the_scopes_is_the_same_403_whatever_the_token() {
     let denied: &[(&str, &str)] = &[
         ("POST", "/api/admin/service-tokens"),
         ("GET", "/api/admin/service-tokens"),
+        (
+            "PATCH",
+            "/api/admin/service-tokens/0123456789abcdef0123456789abcdef",
+        ),
         (
             "DELETE",
             "/api/admin/service-tokens/0123456789abcdef0123456789abcdef",
@@ -1277,6 +1298,72 @@ async fn get_service_tokens_lists_scopes_and_owner_class_without_leaking_secrets
     );
     assert_eq!(t_own["ownerClass"], json!(true));
     assert!(t_own.get("token").is_none());
+}
+
+/// A key in use keeps working when it stops ending, and one without an end is refused the moment it is revoked.
+#[tokio::test]
+async fn a_token_in_use_loses_its_end_and_is_still_revoked_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let (addr, _stop) = start(d.path(), false).await;
+    let v = issue(addr, "garden", &["brain_read"]).await;
+    let (token, id) = (token_of(&v), v["id"].as_str().unwrap().to_string());
+    let page = "/api/brain/pages/Garden";
+    let target = format!("/api/admin/service-tokens/{id}");
+    let admin = cookie(addr, COOKIE_ADMIN);
+    assert!(passed(&status(addr, "GET", page, &token, "").await));
+
+    let r = send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (200, json!({"id": id, "expiresAt": null, "never": true}))
+    );
+    assert!(!r.body.contains("nvs_"));
+    let list = send(addr, "GET", "/api/admin/service-tokens", &admin, "").await;
+    assert_eq!(list.json()["tokens"][0]["never"], json!(true));
+    assert_eq!(list.json()["tokens"][0]["scopes"], json!(["brain_read"]));
+    assert!(
+        passed(&status(addr, "GET", page, &token, "").await),
+        "the same token still works"
+    );
+
+    let r = send(addr, "PATCH", &target, &admin, r#"{"days":2}"#).await;
+    assert!((r.json()["expiresAt"].as_i64().unwrap() - now() - 2 * DAY).abs() < 60_000);
+    assert!(passed(&status(addr, "GET", page, &token, "").await));
+    assert_eq!(
+        send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#)
+            .await
+            .status,
+        200
+    );
+
+    assert_eq!(send(addr, "DELETE", &target, &admin, "").await.status, 200);
+    assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
+    assert_eq!(
+        send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#)
+            .await
+            .status,
+        404
+    );
+    assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
+
+    // One that has ended: the switch does not wake it.
+    let v = issue(addr, "ended", &["brain_read"]).await;
+    let (token, id) = (token_of(&v), v["id"].as_str().unwrap().to_string());
+    for sql in [
+        "UPDATE device_grants SET expires_at=?1 WHERE id=?2",
+        "UPDATE device_tokens SET expires_at=?1 WHERE grant_id=?2",
+    ] {
+        db.execute(sql, (now() - 1000, &id)).unwrap();
+    }
+    let target = format!("/api/admin/service-tokens/{id}");
+    assert_eq!(
+        send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#)
+            .await
+            .status,
+        409
+    );
+    assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
 }
 
 #[tokio::test]

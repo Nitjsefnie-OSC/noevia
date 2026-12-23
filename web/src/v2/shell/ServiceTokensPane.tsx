@@ -7,36 +7,36 @@ import {
   createServiceToken,
   listServiceTokens,
   revokeServiceToken,
+  setServiceTokenExpiry,
   type CreatedServiceToken,
   type ServiceToken,
   type ServiceTokenScope,
+  type TokenDays,
 } from '../data/service-tokens-api';
 import { useSession } from '../data/session';
 import { plainError } from '../lib/errors';
 import { prefersReducedMotion } from '../lib/motion';
 import {
-  SERVICE_TOKEN_DAY_MS,
   SERVICE_TOKEN_DEFAULT_DAYS,
   SERVICE_TOKEN_LABEL_MAX,
   SERVICE_TOKEN_MAX,
   SERVICE_TOKEN_MAX_DAYS,
-  SERVICE_TOKEN_MIN_DAYS,
   hasOwnerScope,
   isNeverExpiring,
   isOwnerToken,
   orderedScopes,
   ownerScopeSatisfied,
-  parseDays,
   validateCreateToken,
   type ServiceTokenValidationError,
 } from '../lib/service-tokens-model';
 import { Confirm, SecretRow } from './DevicesPane';
 import { DiaryTaintStatus } from './DiaryTaintStatus';
+import { KeyExpirySwitch, NewKeyExpiry } from './KeyExpiry';
 import { Section } from './settings-ui';
 import '../i18n/common';
 import '../i18n/account';
 import { t as tNow, useT, type V2Key } from '../i18n';
-import { formatDateTime, formatDay } from '../i18n/format';
+import { formatDateTime } from '../i18n/format';
 
 // Admin-only Settings > Service tokens pane. Guarded twice: SettingsPage omits the page for
 // non-admins, and this component renders nothing (and sends no /api/admin/service-tokens request)
@@ -63,13 +63,14 @@ const VALIDATION_KEYS: Record<ServiceTokenValidationError, V2Key> = {
   days: 'account.serviceTokens.errDays',
 };
 
-export function ServiceTokensPane({ onChanged }: { onChanged?: () => void } = {}) {
+/** `refresh`: a new number has the list read again, for when a key was changed somewhere else on the page. */
+export function ServiceTokensPane({ onChanged, refresh = 0 }: { onChanged?: () => void; refresh?: number } = {}) {
   const { user } = useSession();
   if (user.role !== 'admin') return null;
-  return <ServiceTokens onChanged={onChanged} />;
+  return <ServiceTokens onChanged={onChanged} refresh={refresh} />;
 }
 
-function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
+function ServiceTokens({ onChanged, refresh }: { onChanged?: () => void; refresh: number }) {
   const { user } = useSession();
   const t = useT();
   const [lockedTokenIds, setLockedTokenIds] = useState<Set<string>>(() => new Set());
@@ -84,7 +85,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
   const [label, setLabel] = useState('');
   const [selectedScopes, setSelectedScopes] = useState<Set<ServiceTokenScope>>(() => new Set());
   const [daysText, setDaysText] = useState(String(SERVICE_TOKEN_DEFAULT_DAYS));
-  const [neverExpires, setNeverExpires] = useState(false);
+  const [neverExpires, setNeverExpires] = useState(true);
   const [formError, setFormError] = useState('');
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [created, setCreated] = useState<CreatedServiceToken | null>(null);
@@ -111,11 +112,10 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
     return () => {
       asked.current += 1;
     };
-  }, [load]);
+  }, [load, refresh]);
 
   const scopeList = orderedScopes(selectedScopes);
   const ownerRuleBroken = hasOwnerScope(scopeList) && !ownerScopeSatisfied(scopeList);
-  const parsedDays = parseDays(daysText);
   const atLimit = (tokens?.length ?? 0) >= SERVICE_TOKEN_MAX;
   const showLimitNotice = atLimit && !created;
 
@@ -151,7 +151,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
       existingLabels: (tokens ?? []).map((x) => x.label),
     });
     if (!check.ok) {
-      setFormError(t(VALIDATION_KEYS[check.code]));
+      setFormError(t(VALIDATION_KEYS[check.code], { max: String(SERVICE_TOKEN_MAX_DAYS) }));
       return;
     }
     busyNow.current = true;
@@ -166,7 +166,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
       setLabel('');
       setSelectedScopes(new Set());
       setDaysText(String(SERVICE_TOKEN_DEFAULT_DAYS));
-      setNeverExpires(false);
+      setNeverExpires(true);
       setStatus({ ok: true, text: t('account.serviceTokens.createdStatus', { label: made.label }) });
       try {
         const list = await listServiceTokens();
@@ -179,6 +179,24 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
       }
     } catch (err) {
       setFormError(plainError(err, t('account.serviceTokens.createFailed')));
+    } finally {
+      busyNow.current = false;
+      setBusy(false);
+    }
+  };
+
+  const saveExpiry = async (tok: ServiceToken, days: TokenDays) => {
+    if (busyNow.current) throw new Error('busy');
+    busyNow.current = true;
+    setBusy(true);
+    try {
+      const end = await setServiceTokenExpiry(tok.id, days);
+      asked.current += 1; // a list asked for before this change must not put the old end back
+      setLoading(false);
+      setTokens((list) => list?.map((x) => (x.id === tok.id ? { ...x, ...end } : x)) ?? list);
+      setCreated((made) => (made?.id === tok.id ? { ...made, ...end } : made));
+      onChanged?.();
+      return end;
     } finally {
       busyNow.current = false;
       setBusy(false);
@@ -212,8 +230,6 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
     }
   };
 
-  const expiryPreview = parsedDays !== null ? formatDay(Date.now() + parsedDays * SERVICE_TOKEN_DAY_MS) : '';
-
   return (
     <div data-service-tokens-pane="" className="flex flex-col gap-6">
       {user.diaryEnabled && (
@@ -239,7 +255,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                 </Badge>
               )}
               {isNeverExpiring(created) && (
-                <Badge variant="warning" data-never-expires-badge="">
+                <Badge data-never-expires-badge="">
                   {t('account.serviceTokens.neverExpiresBadge')}
                 </Badge>
               )}
@@ -257,11 +273,7 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
               </Badge>
             ))}
           </div>
-          {isNeverExpiring(created) ? (
-            <p className="text-xs text-fg-subtle">
-              {t('account.serviceTokens.neverExpiresBadge')}
-            </p>
-          ) : created.expiresAt !== null && created.expiresAt > 0 ? (
+          {created.expiresAt !== null && created.expiresAt > 0 ? (
             <p className="text-xs text-fg-subtle">
               {t('account.serviceTokens.expiresAt', { when: formatDateTime(created.expiresAt) })}
             </p>
@@ -298,11 +310,6 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                     {isOwnerToken(tok) && (
                       <Badge variant="warning" data-owner-priority-badge="">
                         {t('account.serviceTokens.ownerBadge')}
-                      </Badge>
-                    )}
-                    {isNeverExpiring(tok) && (
-                      <Badge variant="warning" data-never-expires-badge="">
-                        {t('account.serviceTokens.neverExpiresBadge')}
                       </Badge>
                     )}
                     {lockedTokenIds.has(tok.id) && (
@@ -350,6 +357,9 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
                     <dd>{tok.lastUsedAt > 0 ? formatDateTime(tok.lastUsedAt) : '—'}</dd>
                   </div>
                 </dl>
+                <div className="border-t border-border pt-1">
+                  <KeyExpirySwitch token={tok} disabled={busy} onSave={(days) => saveExpiry(tok, days)} />
+                </div>
               </li>
             ))}
           </ul>
@@ -433,55 +443,15 @@ function ServiceTokens({ onChanged }: { onChanged?: () => void }) {
             )}
           </fieldset>
 
-          <div className="flex flex-col gap-2">
-            <label htmlFor="service-token-days" className="text-xs font-medium text-fg-muted">
-              {t('account.serviceTokens.expiryLabel')}
-            </label>
-            <div className="flex flex-wrap items-center gap-3">
-              <Input
-                id="service-token-days"
-                name="days"
-                type="number"
-                min={SERVICE_TOKEN_MIN_DAYS}
-                max={SERVICE_TOKEN_MAX_DAYS}
-                step={1}
-                value={daysText}
-                disabled={busy || atLimit || neverExpires}
-                className="w-28"
-                onChange={(e) => {
-                  setDaysText(e.target.value);
-                  setFormError('');
-                }}
-              />
-              {!neverExpires && (
-                <span className="text-xs text-fg-subtle">
-                  {expiryPreview
-                    ? t('account.serviceTokens.expiryPreview', { when: expiryPreview, max: String(SERVICE_TOKEN_MAX_DAYS) })
-                    : t('account.serviceTokens.expiryHint', { max: String(SERVICE_TOKEN_MAX_DAYS) })}
-                </span>
-              )}
-            </div>
-            <label className="flex min-h-touch cursor-pointer items-center gap-2 text-sm text-fg">
-              <input
-                type="checkbox"
-                name="neverExpires"
-                data-service-token-never=""
-                checked={neverExpires}
-                disabled={busy || atLimit}
-                onChange={(e) => {
-                  setNeverExpires(e.target.checked);
-                  setFormError('');
-                }}
-                className="size-4 shrink-0 accent-brand"
-              />
-              <span>{t('account.serviceTokens.neverExpiresOption')}</span>
-            </label>
-            {neverExpires && (
-              <p role="note" data-service-token-never-warning="" className="text-xs text-warning">
-                {t('account.serviceTokens.neverExpiresWarning')}
-              </p>
-            )}
-          </div>
+          <NewKeyExpiry
+            id="service-token"
+            never={neverExpires}
+            days={daysText}
+            max={SERVICE_TOKEN_MAX_DAYS}
+            disabled={busy || atLimit}
+            onNever={(never) => { setNeverExpires(never); setFormError(''); }}
+            onDays={(days) => { setDaysText(days); setFormError(''); }}
+          />
 
           {showLimitNotice && (
             <p role="status" data-service-token-limit-notice="" className="text-xs text-fg-muted">

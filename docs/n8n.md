@@ -93,6 +93,8 @@ What a scope does and does not cover:
   `"never"` for a non-expiring administrator token (revocation still takes effect immediately).
 - **List.** `GET /api/admin/service-tokens`: `id`, `label`, `scopes`, `createdAt`, `lastUsedAt`, `expiresAt`
   (`null` for non-expiring tokens), `never`.
+- **Change when it ends.** `PATCH /api/admin/service-tokens/<id>` with `{"days":"never"}` or a number of days from
+  now. The token stays the same. One that has ended is not revived (`409`). In Settings: **Never expires** in its row.
 - **Revoke.** `DELETE /api/admin/service-tokens/<id>`; the next call is `401`.
 - **Rotate day-based tokens before expiry.** Make a new token, replace it in the n8n credential, and revoke the old one. Non-expiring tokens (`"days": "never"`) stay active until revoked.
 - It works whether or not the **nativeClientAuth** switch is on. Its calls count against the account that made it.
