@@ -35,6 +35,7 @@ const stopStub = (child) => new Promise((r) => { child.once('exit', r); child.ki
 
 async function open(browser, size, scheme, hash, locale) {
   const ctx = await browser.newContext({ ...SIZES[size], colorScheme: scheme, ...(locale ? { locale } : {}) });
+  await ctx.addInitScript((v) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(v)); } catch { /* no storage */ } }, scheme);
   const p = await ctx.newPage();
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
@@ -61,8 +62,24 @@ const cut = (p) => p.evaluate(() => [...document.querySelectorAll('[data-engine-
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'index.html'))) { console.log(`FAIL: ${DIST} has no index.html: run npm run build first`); process.exit(1); }
   let server; let browser;
+  // QA_BEFORE=1 only takes the pictures, for a build from before this change (QA_DIST).
+  const before = process.env.QA_BEFORE === '1';
   try {
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : { channel: 'chrome' });
+    if (before) {
+      for (const [env, hash, name] of [[{ QA_ENGINE_SLOTS: '1' }, '#/engine/live', 'live'], [{ QA_QUEUE: 'cold' }, '#/chat', 'load']]) {
+        server = await startStub(env);
+        for (const size of ['desktop', 'phone']) {
+          const { ctx, p } = await open(browser, size, 'dark', hash);
+          if (name === 'load') { await p.locator('textarea').first().fill('What should I cook tonight?'); await p.keyboard.press('Enter'); await p.waitForTimeout(3000); } else await p.locator('[data-engine-now]').scrollIntoViewIfNeeded();
+          await p.waitForTimeout(400);
+          await shot(p, `before-${name}-${size}`);
+          await ctx.close();
+        }
+        await stopStub(server); server = null;
+      }
+      return;
+    }
     for (const mode of ['1', 'new', 'part']) {
       server = await startStub({ QA_ENGINE_SLOTS: mode, ...(mode === '1' ? {} : { QA_ENGINE_ACTIVITY: 'idle' }) });
       const views = mode === '1' ? [['desktop', 'light'], ['desktop', 'dark'], ['wide', 'light'], ['phone', 'light'], ['phone', 'dark'], ['low', 'light'], ['tablet', 'light'], ['phone', 'light', 'de-DE']] : [['phone', 'light'], ['desktop', 'dark']];
@@ -87,7 +104,7 @@ const cut = (p) => p.evaluate(() => [...document.querySelectorAll('[data-engine-
           const panel = p.locator('[data-drawer-slots]');
           const there = await panel.waitFor({ state: 'visible', timeout: 8000 }).then(() => true, () => false);
           check(there, `${at}: the engine panel shows them too`);
-          if (there) { await panel.scrollIntoViewIfNeeded(); await p.waitForTimeout(500); check((await cut(p)).length === 0, `${at}: panel, nothing is cut off`); await shot(p, `panel-${at.replace(/ /g, '-')}`); }
+          if (there) { await panel.scrollIntoViewIfNeeded(); await p.waitForTimeout(500); check((await cut(p)).length === 0, `${at}: panel, nothing is cut off`); check(await p.locator('[data-metric="context"]').count() === 0, `${at}: no second context figure beside them`); await shot(p, `panel-${at.replace(/ /g, '-')}`); }
         }
         check(errors.length === 0, `${at}: no page errors ${errors.join(' | ')}`);
         await ctx.close();

@@ -263,17 +263,17 @@ test('each slot says how full it is and how many drafted tokens it kept; what th
     slot(2, { working: null, contextUsed: null, draftReplies: null }),
   ]), async (d) => {
     assert.match(row(d, 0).textContent, /^Slot 1Busy/);
-    assert.equal(row(d, 0).querySelector('[data-slot-context]').textContent, '131.1K of 262.1K');
+    assert.equal(row(d, 0).querySelector('[data-slot-context]').textContent, '131.1k of 262.1k');
     assert.equal(row(d, 0).querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '50');
     assert.equal(row(d, 0).querySelector('[data-slot-drafts]').textContent, '60% · last 20 replies');
     assert.match(row(d, 1).textContent, /^Slot 2Idle/);
-    assert.equal(row(d, 1).querySelector('[data-slot-context]').textContent, '0 of 262.1K');
+    assert.equal(row(d, 1).querySelector('[data-slot-context]').textContent, '0 of 262.1k');
     assert.equal(row(d, 1).querySelector('[data-slot-drafts]').textContent, '33% · last reply');
     assert.match(row(d, 2).textContent, /^Slot 3Not measured/);
     assert.equal(row(d, 2).querySelector('[data-slot-context]').textContent, 'Not measured');
     assert.equal(row(d, 2).querySelector('[data-slot-drafts]').textContent, 'Not measured');
     assert.ok(!row(d, 2).querySelector('[role="progressbar"]'), 'no bar without a figure');
-    assert.equal(d.q('[data-slots-shared]').textContent, 'The slots share one context of 262.1K tokens.');
+    assert.equal(d.q('[data-slots-shared]').textContent, 'The slots share one context of 262.1k tokens.');
     assert.ok(d.q('[data-slots-growing]'), 'a reply being written is not counted yet, and that is said');
   });
 });
