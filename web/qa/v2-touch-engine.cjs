@@ -83,7 +83,7 @@ function judge(list, where) {
       for (const page of ['thread', ...PAGES]) {
         if (page !== 'thread') { await p.goto(`${BASE}/#/${page}`); await p.waitForTimeout(700); }
         const e = await p.evaluate(() => {
-          const top = document.querySelector('.top[data-mobile]'); const b = top?.querySelector('[data-engine-entry] button'); if (!b) return null;
+          const top = [...document.querySelectorAll('.top[data-mobile]')].find((e) => e.getClientRects().length); const b = top?.querySelector('[data-engine-entry] button'); if (!b) return null;
           const r = b.getBoundingClientRect(); return { right: Math.round(r.right), y: Math.round(r.top + r.height / 2), text: b.textContent.trim(), last: top.lastElementChild.hasAttribute('data-engine-entry'), wide: document.documentElement.scrollWidth > innerWidth };
         });
         check(!!e, `${tag} ${page}: Engine is in the bar`); if (!e) continue;

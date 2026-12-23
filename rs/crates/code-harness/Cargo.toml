@@ -23,9 +23,9 @@ code-actions = { path = "../code-actions", features = ["host"] }
 js-json = { path = "../js-json" }
 sha2 = "=0.10.9"
 stream-guard = { path = "../stream-guard" }
-rustix = { version = "=1.1.5", features = ["fs", "process"] }
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
 server-projects = { path = "../server-projects" }
-url = "=2.5.8"
+url = "=2.5.9"
 
 [dev-dependencies]
 tempfile = "3"

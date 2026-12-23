@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Search, Settings, SlidersHorizontal, SquarePen, Trash2, Waves,
@@ -23,7 +23,6 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { useActiveTasks } from '../data/active-tasks';
-import { useEngineStats } from '../data/engine-status';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
@@ -77,7 +76,7 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
 
 type Nav = (s: Surface, sub?: string) => void;
 
-function RailRow({
+export function RailRow({
   icon: Icon, label, active, collapsed, onClick, trailing, danger, disabled, primary,
 }: { icon: LucideIcon; label: string; active?: boolean; collapsed: boolean; onClick?: () => void; trailing?: ReactNode; danger?: boolean; disabled?: boolean; primary?: boolean }) {
   const row = (
@@ -212,7 +211,7 @@ let savedDesktopSidebarScrollTop: number | null = null;
 /**
  * Windowed container for large sidebar chat histories (#4201). Mounts only the
  * visible rows plus a small overscan inside the nearest scroll container
- * (.side-scroll on desktop, .more-scroll in the mobile drawer), keeping DOM
+ * (.side-scroll on desktop, .phone-menu-scroll in the phone's menu), keeping DOM
  * row counts bounded while preserving keyboard nav, scroll-to-active, and
  * scroll position across navigation.
  */
@@ -249,7 +248,7 @@ function VirtualChatRows({
   const measureGeometry = useCallback((scroller: HTMLElement) => {
     const box = boxRef.current;
     if (!box) return { scrollTop: scroller.scrollTop, listTop: 0, viewportHeight: scroller.clientHeight || 600, rowHeight: rowHeightRef.current };
-    const isMobileSheet = scroller.classList.contains('more-scroll');
+    const isMobileSheet = scroller.classList.contains('phone-menu-scroll');
     const firstItem = box.querySelector<HTMLElement>('[role="listitem"]');
     const measuredH = firstItem ? Math.round(firstItem.getBoundingClientRect().height) : 0;
     if (measuredH >= 16) {
@@ -772,14 +771,17 @@ export interface AgentNav {
 }
 
 /** Chat's list: projects, then chats, in the order Settings > Layout saved. Collapsed, only the Projects icon is drawn. */
-function ChatList({ surface, collapsed, rail, nav, sheet }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; nav: Nav; sheet?: boolean }) {
+function ChatList({ surface, collapsed, rail, nav, sheet, extra }: { surface: Surface | null; collapsed: boolean; rail: RailEntry[]; nav: Nav; sheet?: boolean; extra?: ReactNode }) {
   const t = useT();
   if (collapsed) return <RailRow icon={FolderKanban} label={surfaceLabel(t, 'projects')} collapsed active={surface === 'projects'} onClick={() => nav('projects')} />;
+  const sections = visibleRailSections(rail);
+  // The phone's further pages stand before the chats: that list can be very long.
   return (
     <>
-      {visibleRailSections(rail).map((id) => id === 'projects'
+      {sections.map((id) => id === 'projects'
         ? <ProjectsList key={id} nav={nav} active={surface === 'projects'} sheet={sheet} />
-        : <RecentsList key={id} onOpen={(chatId) => nav('chat', chatId)} sheet={sheet} />)}
+        : <Fragment key={id}>{extra}<RecentsList onOpen={(chatId) => nav('chat', chatId)} sheet={sheet} /></Fragment>)}
+      {!sections.includes('recents') && extra}
     </>
   );
 }
@@ -1012,26 +1014,12 @@ function ChannelsList({
 /** Novie's Place, and her computer, in the Agents menu: drawn only while there is one (AppShell). */
 export interface RailPlace { name: string; open: boolean; go: () => void }
 
-/** Agents' list: Everything (RailPrimary, above), Tasks, Novie's Place while it answers, #Channels, Sessions, and Stop all agents. */
-function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place, computer }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace; computer?: RailPlace }) {
+/** The global Stop: in the menu, outside the Agents page's own layout, so it is always one step away in Agents. On a phone it is the menu's foot, in view without scrolling. */
+export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
   const t = useT();
-  const parts = useHashParts();
-  const onAgents = surface === 'agents';
-  const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
-  const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
-  const agentsAvailable = useAgentsAvailable();
-  const { on: nativeWorkflows } = useFeature('nativeWorkflows');
-  const recent = useRecentRuns();
   const stop = useAgentStop();
-  const { needsYou } = useActiveTasks();
-  const [showAllSessions, setShowAllSessions] = useState(false);
-
-  const visibleSessions = recent ? (showAllSessions ? recent : recent.slice(0, RECENT_RUNS)) : [];
-  const hasMoreSessions = Boolean(recent && recent.length > RECENT_RUNS);
-
-  const stopSection = stop.shown && (
-    // The global Stop sits in the rail, outside the Agents page's own layout, so it is always one step away in Agents.
-    <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className={cn('flex flex-col gap-0.5', sheet ? 'border-b border-border pb-3' : 'border-t border-border pt-3')}>
+  return stop.shown && (
+    <section aria-label={t('rail.agent.controls')} data-agent-stop={stop.paused ? 'paused' : 'running'} className="flex flex-col gap-0.5 border-t border-border pt-3">
       {stop.paused
         ? <RailRow icon={Play} label={t('rail.agent.resume')} collapsed={collapsed} disabled={stop.busy} onClick={stop.resume}
             trailing={<span className="text-xs text-warning">{t('rail.agent.pausedBadge')}</span>} />
@@ -1040,10 +1028,26 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
       {stop.dialog}
     </section>
   );
+}
+
+/** Agents' list: Everything (RailPrimary above), then Tasks, Workflows, Novie's Place, her computer, #Channels, Sessions, and on a computer Stop all agents. */
+function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place, computer, extra }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
+  const t = useT();
+  const parts = useHashParts();
+  const onAgents = surface === 'agents';
+  const openRun = onAgents && parts[0] === 'tasks' && parts[1] ? parts[1] : null;
+  const activeChannel = onAgents && parts[0] === 'channels' && parts[1] ? parts[1].toLowerCase() : null;
+  const agentsAvailable = useAgentsAvailable();
+  const { on: nativeWorkflows } = useFeature('nativeWorkflows');
+  const recent = useRecentRuns();
+  const { needsYou } = useActiveTasks();
+  const [showAllSessions, setShowAllSessions] = useState(false);
+
+  const visibleSessions = recent ? (showAllSessions ? recent : recent.slice(0, RECENT_RUNS)) : [];
+  const hasMoreSessions = Boolean(recent && recent.length > RECENT_RUNS);
+
   return (
     <>
-      {sheet && stopSection}
-      {/* Top items in Agents mode: Everything (RailPrimary above), Tasks (#/agents/tasks), Workflows (when enabled for admins), Make (#/make). */}
       <RailRow icon={ListChecks} label={t('rail.agent.tasks')} collapsed={collapsed} active={onAgents && parts[0] === 'tasks' && !openRun}
         onClick={() => nav('agents', 'tasks')}
         trailing={needsYou > 0 ? <span aria-label={t('rail.waiting', { count: needsYou })} className="badge">{needsYou}</span> : null} />
@@ -1052,6 +1056,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
           onClick={() => nav('agents', 'workflows')} />
       )}
       {place && <RailRow icon={Waves} label={place.name} collapsed={collapsed} active={place.open} onClick={place.go} />}
+      {extra}
       {computer && <RailRow icon={Monitor} label={computer.name} collapsed={collapsed} active={computer.open} onClick={computer.go} />}
       {!collapsed && agentsAvailable && (
         <ChannelsList
@@ -1083,7 +1088,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
           )}
         </section>
       )}
-      {!sheet && stopSection}
+      {!sheet && <AgentStopSection collapsed={collapsed} />}
     </>
   );
 }
@@ -1125,39 +1130,38 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
 }
 
 /** The mode's own list: the only part of the rail that differs between Chat, Agents and Diary. */
-export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place, computer }: {
+export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate, sheet, place, computer, extra }: {
   mode: RailMode; surface: Surface | null; collapsed: boolean; rail: RailEntry[]; agentNav: AgentNav; onNavigate?: () => void; place?: RailPlace; computer?: RailPlace;
-  /** Drawn in the phone's More sheet: Stop all comes first (seen without scrolling) and pages that are already tiles are left out. */
+  /** Drawn in the phone's menu, which has its own place for Stop all agents. */
   sheet?: boolean;
+  /** The phone's further pages (Assistants, Make, Novie's Place), as rows of this list. */
+  extra?: ReactNode;
 }) {
   const nav: Nav = (s, sub) => { go(s, sub); onNavigate?.(); };
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} />
+      {mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
-        : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} />}
+        : <ChatList surface={surface} collapsed={collapsed} rail={rail} nav={nav} sheet={sheet} extra={extra} />}
     </div>
   );
 }
 
 /**
- * The one profile button: avatar and name. Its menu holds Settings and Sign out. In the sidebar the engine's light is not drawn here: beside a
- * person it reads as "online", and the light on Settings in the slim menu has it. The phone's More sheet keeps it.
+ * The one profile button of the computer's sidebar: avatar and name. Its menu holds Settings and Sign out. The engine's light is not drawn here: beside a
+ * person it reads as "online", and the light on Settings in the slim menu has it. A phone has the account in its Settings tab.
  */
-export function ProfileButton({ collapsed, onSettings, sidebar }: { collapsed: boolean; onSettings: () => void; sidebar?: boolean }) {
+export function ProfileButton({ onSettings }: { onSettings: () => void }) {
   const { user, signOut } = useSession();
-  const stats = useEngineStats();
   const t = useT();
   const name = user.displayName || user.username;
-  const status = !stats ? '' : stats.up === false ? 'err' : 'ok';
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button type="button" data-profile-button="" aria-label={t('rail.account', { name })} className="profile">
           <span aria-hidden className="avatar">{name.slice(0, 1).toUpperCase()}</span>
-          {!collapsed && <span className="who ell">{name}</span>}
-          {sidebar && !collapsed && <ChevronDown className="i s" strokeWidth={1.6} aria-hidden />}
-          {!sidebar && !collapsed && status && <span aria-label={status === 'err' ? t('rail.engineDown') : t('rail.engineIdle')} className={cn('dot ml-auto', status)} />}
+          <span className="who ell">{name}</span>
+          <ChevronDown className="i s" strokeWidth={1.6} aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top">
@@ -1171,10 +1175,10 @@ export function ProfileButton({ collapsed, onSettings, sidebar }: { collapsed: b
 }
 
 /** The search field, the rail's first row: it is the ⌘K palette's door, the same in every mode. */
-export function RailSearch() {
+export function RailSearch({ onOpen }: { onOpen?: () => void } = {}) {
   const t = useT();
   return (
-    <button type="button" data-rail-search="" className="rail-search" aria-label={t('rail.searchChats')} title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={openPalette}>
+    <button type="button" data-rail-search="" className="rail-search" aria-label={t('rail.searchChats')} title={t('rail.searchChatsShortcut', { keys: '⌘K' })} onClick={() => { onOpen?.(); openPalette(); }}>
       <Search className="i s" strokeWidth={1.6} aria-hidden />
       <span className="ell">{t('rail.search')}</span>
       <kbd aria-hidden>⌘K</kbd>
@@ -1204,7 +1208,7 @@ export function Rail({
         <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} computer={computer} />
       </div>
       <div className="side-foot">
-        <ProfileButton collapsed={false} onSettings={onSettings} sidebar />
+        <ProfileButton onSettings={onSettings} />
       </div>
     </nav>
   );

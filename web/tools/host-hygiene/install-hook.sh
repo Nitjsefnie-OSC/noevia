@@ -85,7 +85,7 @@ install_one pre-push '_hh="$(dirname "$0")/host-hygiene/scan.py"
 [ -f "$_hh" ] || { echo "host-hygiene: scanner missing; run: sh tools/host-hygiene/install-hook.sh" >&2; exit 1; }
 _hh_in=$(mktemp) || exit 1
 cat > "$_hh_in"
-python3 "$_hh" --push "$1" < "$_hh_in" || { rm -f "$_hh_in"; exit 1; }
+python3 "$_hh" --push "$1" --push-url "$2" < "$_hh_in" || { rm -f "$_hh_in"; exit 1; }
 exec < "$_hh_in"
 rm -f "$_hh_in"'
 

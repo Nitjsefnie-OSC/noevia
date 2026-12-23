@@ -95,10 +95,9 @@ test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), an
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
   assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  // Mobile bottom bar (L38 PR 4): Agents, Chat, Diary and More, the same in every mode; Projects sits under More with the other surfaces.
+  // Mobile bottom bar: Agents, Chat, Diary and Settings, the same in every mode; every other page is in a tab's menu or in Settings.
   assert.match(shell, /const PHONE_TABS = \[/);
-  assert.match(shell, /data-phone-tab="more"/);
-  assert.match(shell, /More/);
+  assert.match(shell, /data-phone-tab="settings"/);
 });
 
 test('Diary carries no model chip or agent chrome', () => {
@@ -232,7 +231,7 @@ test('the rail offers no Daily brief or Spaces entry, one desktop Settings contr
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.doesNotMatch(rail, /brief/i);
   assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
-  assert.match(rail, /<ProfileButton collapsed=\{false\} onSettings=\{onSettings\} sidebar \/>/, 'one account button; Settings is in the slim menu');
+  assert.match(rail, /<ProfileButton onSettings=\{onSettings\} \/>/, 'one account button; Settings is in the slim menu');
   assert.doesNotMatch(rail, /TOP_ACTIONS|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedule list (L38-020)');
   // Diary's own list (Journal, Files) is the one place the rail links into Diary, and only while you are in Diary.
   assert.doesNotMatch(rail.replace(/function DiaryList[\s\S]*?\n}\n/, '').replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);

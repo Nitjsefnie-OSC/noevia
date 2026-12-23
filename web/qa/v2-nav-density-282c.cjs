@@ -70,23 +70,20 @@ async function runViewport(browser, opts) {
   await signIn(p);
 
   if (isMobile) {
-    // 1. No history sheet on a phone (L47): the chats and the one profile button are in More (checked below).
+    // 1. No history sheet on a phone: the chats are in the Chat menu, the account in Settings.
     check((await p.locator('button[aria-label="Chats"]').count()) === 0, `${tag}: no history button (no sidebar)`);
     const dlg = p.locator('[role="dialog"]');
 
-    // 2. More sheet: "More" heading + Workspace / System groups
-    const moreBtn = p.locator('nav[aria-label="Main"] button', { hasText: 'More' });
-    await moreBtn.tap();
+    // 2. The Chat menu: its heading, Projects, and nothing of Settings
+    await p.locator('main [data-menu-button]').tap();
     await dlg.waitFor({ state: 'visible', timeout: 5000 });
-    await p.waitForTimeout(250);
-    const moreTitle = await dlg.locator('h2').first().innerText();
+    await p.waitForTimeout(600);
+    const menuTitle = await dlg.locator('h2').first().innerText();
     const dlgText = await dlg.innerText();
-    const hasAccount = (await dlg.locator('.more-foot button[aria-label^="Account:"]').count()) > 0;
-    const hasGear = (await dlg.locator('button[aria-label="Settings"]').count()) > 0;
-    check(moreTitle.trim() === 'More' && dlgText.includes('Projects') && dlgText.includes('Models') && hasAccount && !hasGear, `${tag}: More sheet shows its heading, the page tiles and the one profile button (no second Settings control)`);
-    await shot(p, `${tag}-more-sheet`);
+    check(menuTitle.trim() === 'Chat' && dlgText.includes('Projects') && dlgText.includes('New chat') && (await dlg.locator('[data-profile-button], button[aria-label="Settings"]').count()) === 0, `${tag}: the Chat menu shows its heading, New chat and Projects, and no Settings control`);
+    await shot(p, `${tag}-chat-menu`);
     await p.keyboard.press('Escape');
-    await p.waitForTimeout(250);
+    await p.waitForTimeout(600);
   } else {
     // Desktop rail (L38 PR 3): no Settings row and no gear; the profile button at the foot is the one way in
     const nav = p.locator('nav[aria-label="Main"]');

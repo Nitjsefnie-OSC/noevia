@@ -1,9 +1,9 @@
 'use strict';
 // #282 slice C: mobile nav, Settings discoverability, reply density, and ModelPicker project default label.
 // One test per item that fails on origin/main and passes after:
-// 1. A phone has no history sheet: the chats are in More (L47);
-// 2. The profile button (the one Settings control) is pinned to the More sheet footer;
-// 3. More sheet has visible heading "More" and the pages (Projects, Assistants, Models) as tiles;
+// 1. A phone has no history sheet: the chats are in the Chat menu;
+// 2. Settings is a tab, with the account, the models and the running apps first;
+// 3. The menu has a visible heading, and Projects and Assistants as rows;
 // 4. Desktop rail has one Settings control, a row above AccountRow that calls openSettings (no second gear);
 // 5. Assistant reply action row hides inline stats/sender on max-md behind a tap-accessible Info button (md:hidden) that opens a popover;
 // 6. User turn "Edit and re-run" keeps visible label at @md container width and hides it below @md, keeping aria-label and title;
@@ -45,31 +45,28 @@ async function mountMobileShell(d) {
   await d.settle(200);
 }
 
-test('1. a phone has no history button or side sheet: the chats are in More (L47)', async () => {
+test('1. a phone has no history button or side sheet: the chats are in the Chat menu', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     await mountMobileShell(d);
     assert.equal(d.q('button[aria-label="Chats"]'), null);
-    await d.click([...d.qa('nav[aria-label="Main"] button')].find((b) => b.textContent.trim() === 'More'));
-    await d.waitFor(() => /Live chat/.test(d.q('[role="dialog"]').textContent), { what: 'the chats in More' });
+    await d.click(d.q('main [data-menu-button]'));
+    await d.waitFor(() => /Live chat/.test(d.q('[role="dialog"]').textContent), { what: 'the chats in the menu' });
   });
 });
 
-test('2. More pins the one profile button (its menu holds Settings); there is no gear beside it', async () => {
+test('2. Settings is one tap: its tab, with the account first', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/workspace' ? WS : undefined) }, async (d) => {
     await mountMobileShell(d);
-    await d.click([...d.qa('nav[aria-label="Main"] button')].find((b) => b.textContent.trim() === 'More'));
-    const dlg = d.q('[role="dialog"]');
-    assert.ok(dlg, 'More opens');
-    const accountBtn = dlg.querySelector('.more-foot button[aria-label^="Account:"]');
-    assert.ok(accountBtn, 'the profile button is pinned in the sheet footer');
-    assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'and there is no second Settings control beside it');
-    await d.act(async () => { accountBtn.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
-    await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
-    await d.waitFor(() => d.q('input[type="search"][aria-label="Search settings"]'), { what: 'Settings dialog' });
+    await d.click(d.q('[data-phone-tab="settings"]'));
+    await d.waitFor(() => d.q('input[type="search"][aria-label="Search settings"]'), { what: 'the Settings tab' });
+    const first = d.q('[data-phone-settings-links] button');
+    assert.match(first.getAttribute('aria-label'), /^Account:/);
+    await d.click(first);
+    await d.waitFor(() => /^#\/settings\/./.test(d.w.location.hash), { what: 'the account page' });
   });
 });
 
-test('3. More sheet has visible heading "More" and the pages as tiles', async () => {
+test('3. the menu has a visible heading, and Projects and Assistants as rows', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return WS;
     if (rel === '/api/spaces') return { spaces: [] };
@@ -81,22 +78,13 @@ test('3. More sheet has visible heading "More" and the pages as tiles', async ()
   };
   await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
     await mountMobileShell(d);
-    const moreBtn = [...d.qa('nav[aria-label="Main"] button')].find((b) => b.textContent.trim() === 'More');
-    assert.ok(moreBtn, 'More button in bottom bar');
-    await d.click(moreBtn);
+    await d.click(d.q('main [data-menu-button]'));
     const dlg = d.q('[role="dialog"]');
-    assert.ok(dlg, 'More drawer opens');
-    const heading = dlg.querySelector('h2');
-    assert.ok(heading && heading.textContent.trim() === 'More', 'More drawer has visible "More" heading');
-    assert.equal(heading.className.split(/\s+/).includes('sr-only'), false, 'More heading is visible');
-
-    const tiles = [...dlg.querySelectorAll('.more-tile')].map((n) => n.textContent.trim());
-    for (const name of ['Projects', 'Assistants', 'Models']) assert.ok(tiles.includes(name), `${name} is a tile: ${tiles.join('|')}`);
-    assert.equal(tiles.includes('Spaces'), false, `Spaces is not offered: ${tiles.join('|')}`);
-    // L48 (live use): the sheet says it has settings, so there is a Settings tile as well as the profile menu.
-    assert.ok(tiles.includes('Settings'), `a Settings tile: ${tiles.join('|')}`);
-    assert.equal(dlg.querySelectorAll('[data-profile-button]').length, 1, 'one profile button');
-    assert.equal(dlg.querySelector('button[aria-label="Settings"]'), null, 'no second Settings control beside the name');
+    assert.equal(dlg.querySelector('h2').textContent.trim(), 'Chat');
+    await d.waitFor(() => d.byText('[data-phone-menu] .nav-i', 'Assistants'), { what: 'Assistants' });
+    assert.ok(d.byText('[data-phone-menu] .side-link', 'Projects'), 'Projects');
+    assert.equal(d.byText('[data-phone-menu] button', 'Spaces'), undefined, 'Spaces is not offered');
+    assert.equal(dlg.querySelector('[data-profile-button]'), null, 'the account is in Settings');
   });
 });
 

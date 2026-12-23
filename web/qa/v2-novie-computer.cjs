@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Browser check and screenshots of "Novie's computer" (#/workspace/novie-computer), on the stub server's drawn screen.
-// - reached by hand: Agents menu on a computer, More on a phone; nowhere to be found when the server doesn't offer it
+// - reached by hand: the Agents menu, on a computer and on a phone; nowhere to be found when the server doesn't offer it
 // - the picture has colour and moves, keeps its shape, fits, and nothing scrolls sideways, at five sizes in light and dark
 // - a tap says "You're only watching"; keys, clicks and the wheel send nothing beyond "next picture"
 // - "Zoom in" can be scrolled; every reason for no picture has its words, and the page comes back by itself
@@ -79,11 +79,13 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       await page.goto(`${on.base}/`);
       await signIn(page);
       if (size.phone) {
-        await page.locator('[data-mobile-more], button:has-text("More")').first().click();
-        const tile = page.locator('[data-more-workspace="novie-computer"]');
+        await page.goto(`${on.base}/#/agents`);
+        await page.locator('[data-menu-button]').first().click();
+        const tile = page.locator('[data-phone-menu="agents"]').getByRole('button', { name: "Novie's computer" });
         await tile.waitFor();
+        await page.waitForTimeout(700);
         const box = await tile.boundingBox();
-        check(box.height >= 44 && box.width >= 44, `${at}: her computer is a tile under More, big enough`, box);
+        check(box.height >= 44 && box.width >= 44, `${at}: her computer is a row of the Agents menu, big enough`, box);
         await shot('menu');
         await tile.click();
       } else {

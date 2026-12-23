@@ -6,7 +6,7 @@
 // - Zero pageerror / console errors across all 5 viewports (1280x720, 1440x900, 390x844, 568x320, 820x1180).
 // - Zero horizontal overflow across all 5 viewports.
 // - Header tabs never overlap centered mode switch on desktop/tablet (en-GB, de-DE, fr-FR, es-ES, nl-NL).
-// - Phone More sheet tile >= 44x44px tap target and contains Novie's Place.
+// - The phone's Agents menu has Novie's Place, a target of at least 44x44px (in Settings where there is no Agents tab).
 // - Direct /app/novies-place/ response carries sandbox CSP header.
 // - A one-part page has no "Show more"; a long one shows it, lands on the new part, keeps its place, ends, and a new page starts over.
 // - Covered text is not in the page or in any request until the owner taps, and is covered again on a new page.
@@ -310,18 +310,19 @@ async function checkHead(page) {
             }
 
             if (vp.isMobile) {
-              const moreBtn = page.locator('[data-more-trigger], button[aria-label="More"], button:has-text("More")').first();
-              if (await moreBtn.count()) {
-                await moreBtn.click();
-                await page.waitForTimeout(350);
-                const tile = page.locator('[data-more-workspace="novies-place"]');
+              const menuBtn = page.locator('main [data-menu-button]').first();
+              if (await menuBtn.count()) {
+                await menuBtn.click();
+                await page.waitForTimeout(700);
+                let tile = page.locator('[data-phone-menu]').getByRole('button', { name: "Novie's Place" });
+                if (!(await tile.count())) { await page.keyboard.press('Escape'); await page.waitForTimeout(600); await page.locator('[data-phone-tab="settings"]').click(); tile = page.locator('[data-phone-link="novies-place"]'); await tile.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {}); }
                 const exists = (await tile.count()) > 0;
-                check(exists, `${vp.name}/${scheme} phone More sheet includes Novie's Place tile`);
+                check(exists, `${vp.name}/${scheme} the phone has Novie's Place in a menu or in Settings`);
                 if (exists) {
                   const box = await tile.boundingBox();
-                  check(box && box.height >= 44 && box.width >= 44, `${vp.name}/${scheme} phone More tile >= 44x44px`, box);
+                  check(box && box.height >= 44 && box.width >= 44, `${vp.name}/${scheme} its row is at least 44x44px`, box);
                 }
-                await page.screenshot({ path: path.join(OUT, `${vp.name}-${scheme}-more-sheet.png`), fullPage: false });
+                await page.screenshot({ path: path.join(OUT, `${vp.name}-${scheme}-phone-menu.png`), fullPage: false });
                 await page.keyboard.press('Escape');
                 await page.waitForTimeout(200);
               }
