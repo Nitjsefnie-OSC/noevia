@@ -63,7 +63,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
       ) : (
         <>
           <div className="flex min-h-touch items-center">
-            {path && <Button variant="ghost" size="icon" className="-ml-1 phone:-ml-1.5" aria-label={t('account.storage.folderUp')} disabled={busy} onClick={() => open(parentFolder(path))}><ArrowUp aria-hidden strokeWidth={1.75} /></Button>}
+            {path && <Button variant="ghost" size="icon" className="-ml-1" aria-label={t('account.storage.folderUp')} disabled={busy} onClick={() => open(parentFolder(path))}><ArrowUp aria-hidden strokeWidth={1.75} /></Button>}
             <p ref={heading} tabIndex={-1} data-storage-open={path} className="min-w-0 flex-1 rounded-md px-2 py-1 text-sm font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <span className="block truncate">{here}</span>
               {path.includes('/') && <span className="block truncate text-xs font-normal text-fg-subtle">{path}</span>}
