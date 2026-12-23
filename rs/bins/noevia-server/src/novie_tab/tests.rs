@@ -69,14 +69,8 @@ fn off_by_default_and_complete_or_not_at_all() {
         (KEY_FILE_ENV, missing.clone()),
         (KEY_FILE_ENV, dir.path().display().to_string()),
         (KEY_FILE_ENV, link.display().to_string()),
-        (
-            KEY_FILE_ENV,
-            file(dir.path(), "group", RIGHT_KEY, 0o440),
-        ),
-        (
-            KEY_FILE_ENV,
-            file(dir.path(), "all", RIGHT_KEY, 0o404),
-        ),
+        (KEY_FILE_ENV, file(dir.path(), "group", RIGHT_KEY, 0o440)),
+        (KEY_FILE_ENV, file(dir.path(), "all", RIGHT_KEY, 0o404)),
         (
             KEY_FILE_ENV,
             file(dir.path(), "other", "-----BEGIN SECRET", 0o400),
