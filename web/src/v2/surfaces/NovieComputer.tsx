@@ -118,10 +118,11 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
         )}
       </header>
       <div ref={room} className="her-screen-room" style={shape}>
-        <div className="her-screen-frame" data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} data-own-swipe={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
+        <div className="her-screen-frame" data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
           // The picture takes every key, Tab too. This is the way out for somebody without a mouse.
           onKeyDownCapture={(e) => { if (mine && e.shiftKey && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); main.current?.focus(); } }}>
-          <div className="her-screen-scroll" tabIndex={near && live && !mine ? 0 : undefined} role={mine ? 'application' : 'img'} aria-label={t('shell.novieComputer.picture')}>
+          {/* The finger belongs to her screen here, never to the phone's menu. While watching, the canvas inside takes no touches, so this says it for it. */}
+          <div className="her-screen-scroll" data-own-swipe="" tabIndex={near && live && !mine ? 0 : undefined} role={mine ? 'application' : 'img'} aria-label={t('shell.novieComputer.picture')}>
             <div ref={picture} className="her-screen-picture" data-seen={live ? '' : undefined} />
           </div>
           {!live && (
