@@ -31,6 +31,7 @@
 .second-menu[data-open] > .side > :nth-child(3) { transition-delay: calc(var(--dur-instant) * 2.5) }
 .second-menu[data-open] > .side > :nth-child(4) { transition-delay: calc(var(--dur-instant) * 3) }
 [data-shell="desktop"] [data-menu-open] > main { margin-inline-start: var(--rail-w) }
+@media print { [data-shell="desktop"] [data-menu-open] > main { margin-inline-start: 0 } }
 
 /* The head of an app open inside the shell (Hermes, Novie's Place): its name, and the way to give it a whole tab. */
 .app-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3); min-height: 44px; padding: 0 var(--sp-2) 0 var(--sp-4); border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 600 }

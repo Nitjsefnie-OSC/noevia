@@ -82,7 +82,7 @@ test('pressing the entry you are on slides its second menu away and back; each e
   });
 });
 
-test('a click on the page puts the second menu away; one on a control, or in the writing box, does not', async () => {
+test('a click on the empty page puts the second menu away; one on a control, on words or in the writing box does not', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat', handler: handlerWith(CHATS) }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => d.q('main textarea') && isOut(d), { what: 'a new chat' });
@@ -90,9 +90,9 @@ test('a click on the page puts the second menu away; one on a control, or in the
     await d.click(d.q('main [data-control="model"] button'));
     assert.equal(isOut(d), true, 'still out while you work');
     await d.click(d.q('main h1'));
+    assert.equal(isOut(d), true, 'words are there to be selected');
+    await d.click(d.q('main'));
     assert.equal(isOut(d), false);
-    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'shell', 'AppShell.tsx'), 'utf8');
-    assert.match(src, /\.composer, \.msg-a, \.msg-u'\)\) return;/, 'words in a message can be double clicked');
   });
 });
 
@@ -176,5 +176,6 @@ test('every desktop-only rule is scoped to the desktop frame, so a phone cannot 
   assert.match(tokens, /--rail-w: 260px/);
   assert.match(read('prototype.css'), /\[data-shell="desktop"\] \.dock \{ padding-bottom: var\(--sp-6\) \}/, '24px above the bottom edge');
   assert.match(tokens, /--slim-w: 66px/);
+  assert.match(read('shell/slim-menu.css'), /@media print \{ \[data-shell="desktop"\] \[data-menu-open\] > main \{ margin-inline-start: 0 \} \}/, 'paper has no menu to make room for');
   assert.match(tokens, /:root\[data-density="compact"\] \[data-shell="desktop"\] \.side \{ --row-h: 28px/, 'compact rows stay compact');
 });

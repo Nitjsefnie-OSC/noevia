@@ -207,7 +207,7 @@ test('Reset UI to default sits in Appearance and Layout behind an AlertDialog co
   assert.match(reset, /settings\.reset\.body/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
   const fn = shell.slice(shell.indexOf('const resetUi'), shell.indexOf('};', shell.indexOf('const resetUi')));
-  for (const call of ['setTheme(DEFAULT_THEME)', 'setAppearance(DEFAULT_APPEARANCE)', 'setLayout(DEFAULT_LAYOUT)', 'setMenus({})', 'clearUiPrefs(safeLocal)']) {
+  for (const call of ['setTheme(DEFAULT_THEME)', 'setAppearance(DEFAULT_APPEARANCE)', 'setLayout(DEFAULT_LAYOUT)', 'setMenus({})', 'setRailCollapsed(false)', 'clearUiPrefs(safeLocal)']) {
     assert.ok(fn.includes(call), `resetUi calls ${call}`);
   }
 });
