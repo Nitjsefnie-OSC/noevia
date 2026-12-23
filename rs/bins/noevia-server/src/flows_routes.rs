@@ -147,7 +147,8 @@ struct HookRequest {
     input: HashMap<String, String>,
 }
 
-fn hook_id(path: &str) -> Option<&str> {
+/// The workflow a webhook address names.
+pub(crate) fn hook_id(path: &str) -> Option<&str> {
     path.strip_prefix("/api/flows/hooks/")
         .filter(|id| id_shaped(id))
 }

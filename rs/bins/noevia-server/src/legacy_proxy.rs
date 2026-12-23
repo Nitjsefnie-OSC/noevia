@@ -164,6 +164,7 @@ pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/api/diary/files", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary file list (R9-1)"),
     ("/api/diary/on-this-day", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary lookup (R9-1)"),
     ("/api/diary/storage-status", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary storage status (R9-1)"),
+    ("/api/flows/hooks", "Rust flows_routes::hook: a workflow's own secret first; a whole-account lock refuses the call there, and with per-token locks every outside call of the run is refused"),
     ("/app/novies-place", "Rust novies_place_routes::serve is strictly read-only local static HTML with zero egress, zero writes, and owner-session-only auth"),
 ];
 

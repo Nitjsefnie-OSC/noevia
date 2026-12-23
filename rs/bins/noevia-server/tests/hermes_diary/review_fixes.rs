@@ -145,7 +145,52 @@ async fn what_works_without_a_sign_in_still_does_after_a_read_and_nothing_else_o
         ("GET", "/about/../api/providers"),
     ] {
         let r = send(b.public_addr, method, path, &[], "").await;
-        assert!(r.status == 403 && locked(&r), "{path}: {} {}", r.status, r.body);
+        assert!(
+            r.status == 403 && locked(&r),
+            "{path}: {} {}",
+            r.status,
+            r.body
+        );
+    }
+}
+
+/// A workflow's webhook has no sign-in, only its own secret. `flows/tests.rs` checks what the run may do; this one that
+/// the call gets there at all, through the app's front door.
+#[tokio::test]
+async fn a_webhook_still_starts_its_workflow_after_a_read_and_only_with_its_secret() {
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let env = [("NOEVIA_FEATURE_NATIVE_WORKFLOWS", "1".to_owned())];
+    let b = boot_inner(d.path(), Some("token"), None, true, None, &env).await;
+    let grant = unlock_persistent(&b).await;
+    let r = persistent_read(&b, &grant, PERSISTENT_SID, SVC_A_LOCAL).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    let store = &b.app.flows.as_ref().unwrap().store;
+    let steps = r#"{"name":"T","steps":[{"id":"say","name":"Say","kind":"transform","op":"text","input":"hi"}]}"#;
+    let id = store
+        .create(OWNER_A, &serde_json::from_str(steps).unwrap(), None, 1)
+        .unwrap();
+    let digest = server_auth::js::digest("nwh_synthetic");
+    assert!(store.set_hook(OWNER_A, &id, Some(&digest), 1).unwrap());
+    let path = format!("/api/flows/hooks/{id}");
+    let with = |secret: &str| vec![format!("Authorization: Bearer {secret}")];
+
+    let r = send(b.public_addr, "POST", &path, &with("nwh_synthetic"), "").await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    let r = send(b.public_addr, "POST", &path, &with("nwh_wrong"), "").await;
+    assert_eq!(r.status, 404, "{}", r.body);
+    assert_eq!(store.runs(OWNER_A, Some(&id), 5).unwrap().len(), 1);
+    // Nothing beside it opened: another method, no workflow's id, the list of workflows.
+    for (method, path) in [
+        ("GET", path.as_str()),
+        ("POST", "/api/flows/hooks/../runs"),
+        ("POST", "/api/flows/hooks/"),
+        ("POST", "/api/flows"),
+        ("GET", "/api/flows"),
+    ] {
+        let r = send(b.public_addr, method, path, &with("nwh_synthetic"), "").await;
+        assert_eq!(r.status, 403, "{method} {path}: {}", r.body);
     }
 }
 
