@@ -2,7 +2,7 @@
 // L38 PR 3 "One sidebar skeleton + profile footer" (audit §F row 3). Playwright against the built app and the synthetic stub server.
 // Checks, with Hermes and n8n answering: the rail has the same parts in the same order in Chat, Agents and Diary (only the list and the one
 // primary action change); no More fold and no Models / Hermes / Scheduled / Assistants / Settings rows; one profile button opens Settings and
-// Settings from Agents keeps the Agents rail; ⌘K opens a visible, focused search box in every mode; the one Engine entry is the top-right pill.
+// Settings from Agents keeps the Agents rail; ⌘K opens a visible, focused search box in every mode; the engine opens from the Settings window or by its shortcut.
 // On a phone (mobile UA, 390 wide): the same palette opens from the More sheet, which holds the same single profile button.
 // Screenshots at 1440 and 390 when QA_SHOTS is set.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-one-rail-l38.cjs
@@ -75,10 +75,10 @@ async function desktop(browser, base) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   check(same(seen.chat.kids, ['side-head', 'side-top', 'side-scroll', 'side-foot']), `Chat: the rail is head, top, list, foot (${seen.chat.kids.join(' > ')})`);
   check(same(seen.chat.kids, seen.agents.kids) && same(seen.chat.kids, seen.diary.kids), 'the same four parts in the same order in Chat, Agents and Diary');
-  check(same(seen.chat.head, seen.agents.head) && same(seen.chat.head, seen.diary.head), `the head is identical in every mode (${seen.chat.head.join(', ')})`);
+  check(same(seen.agents.head, seen.diary.head) && seen.agents.head.length === 1 && /Collapse/.test(seen.agents.head[0]), `Agents and Diary: the first row is the name and the collapse button (${seen.agents.head.join(', ')})`);
   check(same(seen.chat.foot, seen.agents.foot) && same(seen.chat.foot, seen.diary.foot), `the foot is identical in every mode (${seen.chat.foot.join(', ')})`);
-  check(seen.chat.foot.length === 2 && /^Account/.test(seen.chat.foot[0]) && seen.chat.foot[1] === 'Settings', 'the foot is the account, then Settings');
-  check(/Search/.test(seen.chat.head[0]) && /Collapse/.test(seen.chat.head[1] || ''), `the first row is Search, with the collapse button beside it (${seen.chat.head.join(', ')})`);
+  check(seen.chat.foot.length === 1 && /^Account/.test(seen.chat.foot[0]), `the foot is the account (${seen.chat.foot.join(', ')})`);
+  check(/Search/.test(seen.chat.head[0]) && /Collapse/.test(seen.chat.head[1] || ''), `Chat: the first row is Search, with the collapse button beside it (${seen.chat.head.join(', ')})`);
   check(/New chat/i.test(seen.chat.top[0] || '') && /Everything/i.test(seen.agents.top[0] || ''), `one primary action, named for the mode (${seen.chat.top[0]} / ${seen.agents.top[0]})`);
   for (const mode of ['chat', 'agents', 'diary']) {
     const bad = seen[mode].all.filter((l) => OLD_ROWS.test(l));
@@ -86,15 +86,14 @@ async function desktop(browser, base) {
   }
   check((await p.locator('[data-rail-more], .more-fold').count()) === 0, 'no More fold element anywhere');
 
-  // One Engine entry: the top-right pill. It is drawn in every mode and opens Engine.
+  // The engine's light is on Settings in every mode; its drawer opens by the shortcut (and from the Settings window: v2-desktop-shell).
   for (const hash of ['#/chat', '#/agents', '#/diary']) {
     await goTo(p, base, hash);
-    check((await p.locator('[data-engine-entry] button').count()) === 1, `${hash}: one Engine entry, the pill`);
+    check((await p.locator('.slim-menu [data-engine-light]').count()) === 1 && (await p.locator('[data-engine-entry]').count()) === 0, `${hash}: one engine light, on Settings`);
   }
-  // PR #4002 (ff3c5bad9): the top-right Engine pill opens the right-hand Engine drawer sheet.
-  await p.locator('[data-engine-entry] button').click();
+  await p.keyboard.press('Control+Shift+E');
   await p.locator('[data-engine-drawer]').waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
-  check(await p.locator('[data-engine-drawer]').isVisible(), 'the pill opens the Engine drawer');
+  check(await p.locator('[data-engine-drawer]').isVisible(), 'the shortcut opens the Engine drawer');
   await p.locator('[data-engine-drawer-close]').click();
   await p.locator('[data-engine-drawer]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
 
@@ -116,11 +115,11 @@ async function desktop(browser, base) {
     check((await p.locator('input[data-palette-input]').count()) === 0, `${hash}: Escape closes it`);
   }
   // The Search button in the rail opens the same box.
-  await goTo(p, base, '#/agents');
+  await goTo(p, base, '#/chat');
   await p.locator('[data-rail-search]').click();
   const field = p.locator('input[data-palette-input]');
   await field.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
-  check(await field.isVisible(), 'the rail Search button opens the palette in Agents');
+  check(await field.isVisible(), 'the Search row opens the palette');
   await field.fill('appearance');
   await p.waitForTimeout(500);
   const hits = await p.locator('[data-palette-item]').allInnerTexts();
@@ -136,8 +135,7 @@ async function desktop(browser, base) {
 
   // One profile button opens Settings; Settings from Agents keeps the Agents rail.
   await goTo(p, base, '#/agents');
-  const settingsOpeners = await rail(p).locator('.side-foot button', { hasText: /^Settings$/ }).count();
-  check(settingsOpeners === 1, 'one Settings button, beside the account');
+  check(await p.locator('.slim-menu [data-mode="settings"]').count() === 1 && await rail(p).locator('button', { hasText: /^Settings$/ }).count() === 0, 'one Settings entry, in the slim menu');
   await p.locator('[data-profile-button]').click();
   await p.waitForTimeout(300);
   await shot(p, 'profile-menu-1440');
@@ -147,7 +145,7 @@ async function desktop(browser, base) {
   await p.waitForTimeout(700);
   const after = await parts(p);
   check(after.mode === 'agents', `Settings from Agents keeps the Agents rail (rail mode: ${after.mode})`);
-  check((await p.locator('.mode-switch [aria-current]').getAttribute('data-mode')) === 'agent', 'and the top switch still says Agents');
+  check((await p.locator('.slim-menu [aria-current]').getAttribute('data-mode')) === 'settings', 'and the slim menu marks Settings');
   await shot(p, 'settings-from-agents-1440');
   check(errors.length === 0, `no page errors (${errors.join(' | ') || 'none'})`);
   await ctx.close();

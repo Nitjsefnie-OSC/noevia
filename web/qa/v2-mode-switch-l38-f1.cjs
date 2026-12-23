@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // L38 PR 2 "Fix mode return + add Diary to the switch" (and L38-063). Playwright against the built app and the synthetic stub server.
-// Checks: the switch is Agents | Chat | Diary and sits in the same place (centred, same width) at 820 / 1280 / 1700; Chat -> Models -> Agents -> Chat ends on a chat page;
-// from Diary, Chat leaves Diary; the switch shows the current mode on Engine and Settings; there is one switch (no second Chat | Agent segment in the chat);
+// Checks: the computer's slim menu holds Agents, Chat, Diary, Make and Settings and sits in the same place at 820 / 1280 / 1700; Chat -> Models -> Agents -> Chat ends on a chat page;
+// from Diary, Chat leaves Diary; Settings is marked while it is open; there is one menu (no second Chat | Agent segment in the chat);
 // with Agents off for the account, a link to #/agents opens one plain panel. Screenshots at 1440 and 390 (mobile UA) when QA_SHOTS is set.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-mode-switch-l38-f1.cjs
 'use strict';
@@ -35,9 +35,9 @@ async function startStub(port, env) {
   throw new Error('stub server did not start');
 }
 
-const segments = (p) => p.locator('.mode-switch [data-mode]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
-const pressed = (p) => p.locator('.mode-switch [data-mode][aria-current]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
-const box = (p) => p.locator('.mode-switch').boundingBox();
+const segments = (p) => p.locator('.slim-menu [data-mode]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
+const pressed = (p) => p.locator('.slim-menu [data-mode][aria-current]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
+const box = (p) => p.locator('.slim-menu').boundingBox();
 const hashOf = (p) => p.evaluate(() => window.location.hash);
 const nav = async (p, hash) => { await p.evaluate((h) => { window.location.hash = h; }, hash); await p.waitForTimeout(350); };
 
@@ -57,51 +57,52 @@ async function widthsAndFlow(browser, base) {
     const { ctx, p } = await signedInPage(browser, base, { viewport: { width, height: 900 }, colorScheme: 'light' });
     for (const hash of ['#/chat', '#/agents', '#/engine']) {
       await p.goto(`${base}/ui-v2.html${hash}`);
-      await p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
+      await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 15000 });
       await p.waitForTimeout(400);
       const b = await box(p);
       found.push({ width, hash, left: b.x, width_: b.width, centre: b.x + b.width / 2 });
-      check(Math.abs(b.x + b.width / 2 - width / 2) <= 1, `${width} ${hash}: the switch is centred in the window (centre ${(b.x + b.width / 2).toFixed(1)} of ${width / 2})`);
+      check(b.x === 0 && b.y === 0 && b.height === 900, `${width} ${hash}: the menu is at the left edge, the whole height`);
     }
     await p.goto(`${base}/ui-v2.html#/chat`);
-    await p.locator('.mode-switch').waitFor({ state: 'visible' });
+    await p.locator('.slim-menu').waitFor({ state: 'visible' });
     await shot(p, `fix-f1-switch-${width}`);
     await ctx.close();
   }
-  check(new Set(found.map((f) => f.width_.toFixed(1))).size === 1, `the switch is the same width at every size and on every page (${[...new Set(found.map((f) => f.width_.toFixed(1)))].join(', ')} px)`);
+  check(new Set(found.map((f) => f.width_.toFixed(1))).size === 1, `the menu is the same width at every size and on every page (${[...new Set(found.map((f) => f.width_.toFixed(1)))].join(', ')} px)`);
 
   // ── Flow at 1440 ──
   const { ctx, p } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   await p.goto(`${base}/ui-v2.html#/chat`);
-  await p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
-  // PR #4002 (ff3c5bad9) added Make as the fourth desktop mode segment.
-  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'diary', 'make']), 'the switch is Agents | Chat | Diary | Make');
-  check(await p.locator('.mode-switch').count() === 1, 'one switch on the page');
+  await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 15000 });
+  check(JSON.stringify(await segments(p)) === JSON.stringify(['agent', 'classic', 'diary', 'make', 'settings']), 'the menu is Agents, Chat, Diary, Make, Settings');
+  check(await p.locator('.slim-menu').count() === 1, 'one menu on the page');
   check(await p.locator('[role="tablist"][aria-label="Chat or Agent"]').count() === 0, 'no second Chat | Agent segment under the composer');
   await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 }).catch(() => undefined);
   await shot(p, 'fix-f1-switch-chat-1440');
   await nav(p, '#/engine');
-  check((await pressed(p)).join() === 'classic', 'Models opened from Chat shows Chat as the current mode');
-  check(await p.locator('.mode-switch[aria-label]').evaluate((e) => e.tagName === 'NAV') && await p.locator('.mode-switch [aria-pressed]').count() === 0, 'the switch is a nav with no toggle buttons');
-  check(await p.locator('.mode-switch [data-mode="classic"]').getAttribute('aria-current') === 'true', 'on Engine (no mode of its own) Chat is aria-current="true", not "page"');
+  check((await pressed(p)).join() === 'settings', 'Models is a Settings page: Settings is the current entry');
+  check(await p.locator('.slim-menu[aria-label]').evaluate((e) => e.tagName === 'NAV') && await p.locator('.slim-menu [aria-pressed]').count() === 0, 'the menu is a nav with no toggle buttons');
   await shot(p, 'fix-f1-switch-engine-1440');
   // Settings S3 (62e3c0fcf) opens #/engine as a desktop Settings modal; close it before clicking the header switch.
   if (await p.locator('[data-settings-modal]').count()) {
     await p.keyboard.press('Escape');
     await p.locator('[data-settings-modal]').waitFor({ state: 'detached', timeout: 5000 });
   }
-  await p.locator('.mode-switch [data-mode="agent"]').click();
+  await p.locator('.slim-menu [data-mode="agent"]').click();
   await p.waitForTimeout(500);
   check((await hashOf(p)).startsWith('#/agents'), `Agents opens (${await hashOf(p)})`);
-  await p.locator('.mode-switch [data-mode="classic"]').click();
+  await p.locator('.slim-menu [data-mode="classic"]').click();
   await p.waitForTimeout(500);
   check((await hashOf(p)).startsWith('#/chat'), `Chat -> Models -> Agents -> Chat ends on a chat page (${await hashOf(p)})`);
   await nav(p, '#/settings/layout');
-  check((await pressed(p)).join() === 'classic', 'Settings shows the mode you were in');
+  check((await pressed(p)).join() === 'settings', 'Settings is marked while it is open');
+  await p.keyboard.press('Escape');
+  await p.waitForTimeout(500);
+  check((await pressed(p)).join() === 'classic', 'and closing it shows the place you were in');
   await nav(p, '#/diary');
   check((await pressed(p)).join() === 'diary', 'Diary shows Diary as the current mode');
   await shot(p, 'fix-f1-switch-diary-1440');
-  await p.locator('.mode-switch [data-mode="classic"]').click();
+  await p.locator('.slim-menu [data-mode="classic"]').click();
   await p.waitForTimeout(500);
   check(!(await hashOf(p)).startsWith('#/diary') && (await hashOf(p)).startsWith('#/chat'), `from Diary, Chat leaves Diary (${await hashOf(p)})`);
   await ctx.close();
@@ -113,7 +114,7 @@ async function widthsAndFlow(browser, base) {
   await phone.p.locator('nav[data-phone-tabs]').waitFor({ state: 'visible', timeout: 15000 });
   await phone.p.waitForTimeout(500);
   // L38 PR 4: below the desktop breakpoint the bottom bar is the one mode control; the top switch is not drawn.
-  check(await phone.p.locator('.mode-switch').count() === 0, '390: no top mode switch (the bottom bar is the one mode control)');
+  check(await phone.p.locator('.slim-menu').count() === 0, '390: no slim menu (the bottom bar is the one mode control)');
   const barNames = (await phone.p.locator('nav[data-phone-tabs] button').allInnerTexts()).map((x) => x.trim().split('\n')[0]);
   // The same order in every mode; a mode the account does not have (Agents off, Diary off) has no tab.
   check(['Agents', 'Chat', 'Diary', 'More'].filter((n) => barNames.includes(n)).join() === barNames.join() && barNames.includes('Chat') && barNames.at(-1) === 'More', `390: the bar reads ${barNames.join(', ')} (Agents, Chat, Diary, More in that order)`);
@@ -131,7 +132,7 @@ async function workspaces(browser, base) {
     // Sample the switch's width from the first paint on: it must never change (no 2 -> 3 segment grow).
     await p.addInitScript(() => {
       window.__w = new Set();
-      const tick = () => { const e = document.querySelector('.mode-switch'); if (e) window.__w.add(Math.round(e.getBoundingClientRect().width)); requestAnimationFrame(tick); };
+      const tick = () => { const e = document.querySelector('.slim-menu'); if (e) window.__w.add(Math.round(e.getBoundingClientRect().width)); requestAnimationFrame(tick); };
       requestAnimationFrame(tick);
     });
     await p.goto(`${base}/ui-v2.html#/chat`);
@@ -139,7 +140,7 @@ async function workspaces(browser, base) {
       // Phone layout (L38 PR 4): no top switch and no workspace row; the apps are rows in More.
       await p.locator('nav[data-phone-tabs]').waitFor({ state: 'visible', timeout: 15000 });
       await p.waitForTimeout(900);
-      check(await p.locator('.mode-switch').count() === 0 && await p.locator('.mode-header').count() === 0, `${width}: no top switch and no header row`);
+      check(await p.locator('.slim-menu, .mode-header').count() === 0, `${width}: no slim menu and no header row`);
       check(await p.locator('[data-workspace]').count() === 0, `${width}: the workspace row is not at the top`);
       await p.locator('button[data-phone-tab="more"]').click();
       await p.locator('[data-more-workspaces]').waitFor({ state: 'visible', timeout: 15000 });
@@ -148,38 +149,17 @@ async function workspaces(browser, base) {
       await ctx.close();
       continue;
     }
-    await p.locator('.mode-switch [data-mode]').first().waitFor({ state: 'visible', timeout: 15000 });
-    await p.locator('[data-workspace]').nth(2).waitFor({ state: 'visible', timeout: 15000 });
+    await p.locator('.slim-menu [data-mode="agent"]').waitFor({ state: 'visible', timeout: 15000 });
     await p.waitForTimeout(900);
-    const ys = await p.locator('[data-workspace]').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().y)));
-    check(ys.length === 3 && Math.max(...ys) - Math.min(...ys) <= 1, `${width}: Noevia, Hermes and n8n share one row (y ${ys.join(', ')})`);
-    const header = await p.locator('.mode-header').boundingBox();
-    check(header.height <= 100, `${width}: the header is at most two rows (${header.height.toFixed(0)} px)`);
+    check(await p.locator('[data-workspace], .mode-header').count() === 0, `${width}: no row of apps at the top`);
     const widths = await p.evaluate(() => [...window.__w]);
-    // PR #4002 (ff3c5bad9): 4 segments x 5.5rem = 352px (was 3 x 5.5rem = 264px).
-    check(widths.length === 1 && widths[0] === 352, `${width}: the switch is one width from the first paint (${widths.join(', ')} px)`);
-    const b = await box(p);
-    check(Math.abs(b.x + b.width / 2 - width / 2) <= 1 && b.x >= 0 && b.x + b.width <= width, `${width}: the switch is centred and on screen (x ${b.x.toFixed(1)})`);
-    // Not clipped, squeezed or hidden under the switch: each tab is on screen, at least 44 px wide, and does not overlap the switch.
+    check(widths.length === 1 && widths[0] === 66, `${width}: the menu is one width from the first paint (${widths.join(', ')} px)`);
+    // Each entry is on screen, big enough to hit, and none lies over another.
     const bad = await p.evaluate(() => {
-      const sw = document.querySelector('.mode-switch').getBoundingClientRect();
-      return [...document.querySelectorAll('[data-workspace]')].filter((e) => {
-        const r = e.getBoundingClientRect();
-        const overlap = r.left < sw.right && r.right > sw.left && r.top < sw.bottom && r.bottom > sw.top;
-        return r.left < 0 || r.right > window.innerWidth + 0.5 || r.width < 43.5 || r.height < 43.5 || overlap;
-      }).length;
+      const all = [...document.querySelectorAll('.slim-menu [data-mode]')].map((e) => e.getBoundingClientRect());
+      return all.filter((r, i) => r.left < 0 || r.right > 66.5 || r.bottom > innerHeight + 0.5 || r.width < 43.5 || r.height < 43.5 || (i > 0 && r.top < all[i - 1].bottom - 0.5)).length;
     });
-    check(bad === 0, `${width}: no workspace tab is clipped, squeezed or under the switch`);
-    // The label never outgrows its tab (Hermes used to narrow to about 53 px at 577-589 px): only where the name is shown.
-    if (width >= 577) {
-      const tight = await p.evaluate(() => [...document.querySelectorAll('[data-workspace]')].filter((e) => {
-        const n = e.querySelector('.workspace-name') || e;
-        if (n !== e && n.offsetWidth <= 1) return false; // home is its mark alone here: the name is for screen readers
-        const r = document.createRange(); r.selectNodeContents(n);
-        return r.getBoundingClientRect().width > e.getBoundingClientRect().width - 1;
-      }).length);
-      check(tight === 0, `${width}: every workspace label fits its tab`);
-    }
+    check(bad === 0, `${width}: no entry is clipped, squeezed or under another`);
     if (width === 390 || width === 1440) await shot(p, `fix-f1-ws-${width}`);
     await ctx.close();
   }
@@ -199,7 +179,7 @@ async function offState(browser, base) {
     await shot(p, `fix-f1-agents-off-${name}`);
     await p.goto(`${base}/ui-v2.html#/chat`);
     await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 });
-    check(!(await segments(p)).includes('agent'), `${name}: from Chat the switch offers no Agents segment`);
+    check(!(await segments(p)).includes('agent'), `${name}: from Chat the menu offers no Agents entry`);
     await ctx.close();
   }
 }

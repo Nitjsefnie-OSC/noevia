@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// The desktop frame from the approved mockup, measured in a real browser against the built app and the synthetic stub: one 48px strip with the modes in the exact
-// middle, a 260px sidebar whose first row is Search and collapse, and the page head, messages and writing box on one centred 720px column, the box 24px above the
-// bottom edge. Also: hit areas, a long history with Archived chats always in view, keyboard focus never behind it, right-to-left, a phone without any of it.
+// The desktop frame from the approved mockup, measured in a real browser against the built app and the synthetic stub: one slim 66px menu that is
+// always there, a 260px second menu that slides out beside it and pushes the page aside, and the page head, messages and writing box on one centred 720px column, the
+// box 24px above the bottom edge. Also: the second menu opens, closes, remembers, and can be turned round half way; hit areas, a long history with Archived chats always in view, keyboard focus never behind it, right-to-left, a phone without any of it.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-desktop-shell.cjs
 'use strict';
 const path = require('node:path');
@@ -48,19 +48,23 @@ async function frame(browser, width, height, opts = {}) {
   const tag = `${width}${opts.name || ''}`;
   const { ctx, p, errors } = await open(browser, { viewport: { width, height }, ...opts.ctx }, '#/chat/c0', opts);
   await p.locator('.msg-a').first().waitFor({ state: 'visible', timeout: 15000 });
-  const strip = await rect(p, '.mode-header'); const sw = await rect(p, '.mode-switch'); const side = await rect(p, '.side'); const main = await rect(p, 'main');
-  check(strip.w === width && near(strip.h, 48), `${tag}: one 48px strip across the window (${strip.w}x${strip.h})`);
-  check(near(sw.x + sw.w / 2, width / 2), `${tag}: the modes are in the exact middle (${sw.x + sw.w / 2} of ${width / 2})`);
-  const engine = await rect(p, '[data-engine-entry]');
-  check(engine.y < 48 && (opts.rtl ? engine.x < width / 4 : engine.r > width * 0.75), `${tag}: Engine is at the end of the strip`);
-  if (width >= 1024 && !opts.collapsed) check(near(side.w, 260), `${tag}: the sidebar is 260px (${side.w})`);
+  const slim = await rect(p, '.slim-menu'); const side = await rect(p, '.side'); const main = await rect(p, 'main');
+  const out = width >= 1024 && !opts.collapsed;
+  check(near(slim.w, 66) && near(slim.h, height) && near(opts.rtl ? slim.r : slim.x, opts.rtl ? width : 0), `${tag}: the slim menu is 66px, the whole height, at the start (${slim.w}x${slim.h} at ${slim.x})`);
+  const taken = opts.rtl ? width - main.r : main.x;
+  check(near(taken, out ? 326 : 66), `${tag}: the page starts beside the ${out ? 'second' : 'slim'} menu (${taken})`);
+  if (out) check(near(side.w, 260) && near(opts.rtl ? side.r : side.x, opts.rtl ? width - 66 : 66), `${tag}: the second menu is 260px, right beside it (${side.w} at ${side.x})`);
+  else check(await p.locator('.second-menu').evaluate((e) => e.inert && getComputedStyle(e).visibility === 'hidden'), `${tag}: the second menu is away, and out of the tab order`);
+  check(await p.locator('.mode-header, .mode-switch, [data-workspace-bar]').count() === 0, `${tag}: no strip across the top`);
+  check(await p.locator('.slim-menu [data-engine-light]').count() === 1, `${tag}: the engine's light sits on Settings`);
+  const cut = await p.evaluate(() => [...document.querySelectorAll('.slim-item > span:not(.sr-only, .slim-badge, .slim-dot)')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
+  check(cut.length === 0, `${tag}: every word in the slim menu fits (${cut.join(', ') || 'all'})`);
   const box = await rect(p, '.composer'); const ans = await rect(p, '.msg-a'); const title = await rect(p, '.top .title'); const by = await rect(p, '.thread');
   check(near(box.x, ans.x) && near(box.w, ans.w) && near(opts.rtl ? title.r : title.x, opts.rtl ? ans.r : ans.x), `${tag}: name, messages and writing box share one column (${title.x.toFixed(0)}/${ans.x}/${box.x}, ${ans.w} wide)`);
   check(ans.w <= 720.5 && (main.w < 784 || near(ans.w, 720)), `${tag}: the column is 720px where it fits (${ans.w})`);
   check(near(box.x + box.w / 2, main.x + main.w / 2, 2) && by !== null, `${tag}: and centred in the page`);
   check(near(height - box.b, 24), `${tag}: the writing box is 24px above the bottom edge (${height - box.b})`);
-  check(await p.locator('[data-brand-home]').count() === 1, `${tag}: one home link`);
-  const small = await p.evaluate((min) => [...document.querySelectorAll('.mode-header :is(a, button), .side :is(button, a), .top button, .dock button')].filter((e) => {
+  const small = await p.evaluate((min) => [...document.querySelectorAll('.slim-menu a, .second-menu[data-open] :is(button, a), .top button, .dock button')].filter((e) => {
     if (e.matches('[data-row-menu]') || getComputedStyle(e).visibility === 'hidden') return false; // grows to full size under the pointer: checked below
     const host = e.closest('[data-chat-row]') || e; const b = host.getBoundingClientRect(); return b.width > 0 && (e.getBoundingClientRect().width < min - 0.5 || b.height < min - 0.5);
   }).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 30)} ${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`), opts.touch ? 44 : 36);
@@ -104,14 +108,77 @@ async function history(browser) {
   await row.locator('[data-row-menu]').click();
   check(await p.locator('[role="menuitem"]').count() >= 5, 'and opens');
   await p.keyboard.press('Escape');
-  // Settings, collapse, and the page behind stays put.
-  await p.locator('[aria-label="Collapse sidebar"]').click();
-  await p.waitForTimeout(400);
-  check(near((await rect(p, '.side')).w, 56), 'the sidebar collapses to its icons');
-  await p.locator('[data-rail-settings]').click();
-  await p.locator('[data-settings-modal]').waitFor({ state: 'visible', timeout: 8000 });
-  check(true, 'Settings opens from the foot of the collapsed sidebar');
   await ctx.close();
+}
+
+/** The second menu: every way in and out, what it remembers, and its motion. */
+async function menu(browser) {
+  const { ctx, p, errors } = await open(browser, { viewport: { width: 1440, height: 900 } }, '#/chat/c0');
+  const entry = (m) => p.locator(`.slim-menu [data-mode="${m}"]`);
+  const chat = entry('classic');
+  const isOut = async () => (await chat.getAttribute('aria-expanded')) === 'true' && await p.locator('.second-menu[data-open]').count() === 1;
+  const settle = () => p.waitForTimeout(650);
+  const pageX = async () => (await rect(p, 'main')).x;
+  check(await isOut(), 'menu: starts out');
+  await chat.click(); await settle();
+  check(!(await isOut()) && near(await pageX(), 66), 'menu: a click on the current entry puts it away');
+  await chat.click(); await settle();
+  check(await isOut() && near(await pageX(), 326), 'menu: and brings it back');
+  await p.locator('.side-head button[aria-label="Collapse sidebar"]').click(); await settle();
+  check(!(await isOut()) && await chat.evaluate((e) => e === document.activeElement), 'menu: its own button puts it away and the focus goes to the entry');
+  await p.keyboard.press('Enter'); await settle();
+  check(await isOut(), 'menu: Enter on the entry brings it back');
+  await p.mouse.click((await rect(p, 'main')).r - 30, 300); await settle();
+  check(!(await isOut()), 'menu: a click on the empty page puts it away');
+  await chat.click(); await settle();
+  await p.locator('textarea').click(); await settle();
+  check(await isOut(), 'menu: a click in the writing box does not');
+  await p.locator('.msg-a p').first().dblclick(); await settle();
+  check(await isOut(), 'menu: selecting text does not');
+  // What it remembers: per entry, and across a reload.
+  await p.evaluate(() => window.getSelection().removeAllRanges());
+  await chat.click(); await settle();
+  await entry('agent').click(); await settle();
+  check((await entry('agent').getAttribute('aria-expanded')) === 'true', 'menu: Agents has its own, still out');
+  await chat.click(); await settle();
+  check(!(await isOut()), 'menu: back in Chat it is away, as it was left');
+  await p.reload(); await p.locator('.slim-menu').waitFor({ state: 'visible' }); await settle();
+  check(!(await isOut()), 'menu: and after a reload');
+  await entry('make').click(); await settle();
+  check(await p.locator('.second-menu').count() === 0 && near(await pageX(), 66), 'menu: Make has none');
+  // Turned round half way the page glides back from where it is: no step between two frames is a jump.
+  await chat.click(); await p.locator('.composer').waitFor({ state: 'visible' }); await settle();
+  const jump = await p.evaluate(async () => {
+    const link = document.querySelector('.slim-menu [data-mode="classic"]');
+    const mid = () => { const r = document.querySelector('.composer').getBoundingClientRect(); return r.x + r.width / 2; };
+    const seen = []; let on = true;
+    const tick = () => { seen.push(mid()); if (on) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+    link.click(); await new Promise((r) => setTimeout(r, 150));
+    link.click(); await new Promise((r) => setTimeout(r, 700));
+    on = false;
+    return Math.max(...seen.slice(1).map((v, i) => Math.abs(v - seen[i])));
+  });
+  check(jump < 90, `menu: turned round half way, the page glides back (largest step ${jump.toFixed(0)}px of 130)`);
+  // Settings, and the engine from there and by its shortcut.
+  await entry('settings').click();
+  await p.locator('[data-settings-modal]').waitFor({ state: 'visible', timeout: 8000 });
+  check(true, 'menu: Settings opens from its foot');
+  const drawer = p.locator('[data-engine-drawer]');
+  await p.locator('[data-settings-engine]').click();
+  await drawer.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+  check(await drawer.isVisible() && await p.locator('[data-settings-modal]').count() === 0, 'menu: Engine opens from the Settings window, which closes');
+  await p.locator('[data-engine-drawer-close]').click(); await settle();
+  await p.keyboard.press('Control+Shift+E');
+  await drawer.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+  check(await drawer.isVisible(), 'menu: and by its shortcut');
+  check(errors.length === 0, `menu: no page errors (${errors.join(' | ') || 'none'})`);
+  await ctx.close();
+  const still = await open(browser, { viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' }, '#/chat/c0');
+  await still.p.locator('.slim-menu [data-mode="classic"]').click();
+  await still.p.waitForTimeout(60);
+  check(near((await rect(still.p, 'main')).x, 66) && await still.p.evaluate(() => document.querySelector('main').getAnimations().length === 0), 'menu: with reduced motion nothing glides');
+  await still.ctx.close();
 }
 
 async function empty(browser) {
@@ -145,7 +212,7 @@ async function inspector(browser) {
 
 async function phone(browser) {
   const { ctx, p } = await open(browser, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }, '#/chat/c0');
-  check(await p.locator('.mode-header, .side, .msg-by').count() === 0, 'phone: no strip, no sidebar, no sender row');
+  check(await p.locator('.slim-menu, .second-menu, .side, .msg-by').count() === 0, 'phone: neither menu, no sender row');
   check(near((await rect(p, '.top')).h, 48) && await p.locator('.top [data-engine-entry]').count() === 1, 'phone: its own 48px bar with the engine in it');
   await ctx.close();
 }
@@ -162,6 +229,7 @@ async function phone(browser) {
     await frame(browser, 1280, 800, { name: '-rtl', rtl: true });
     for (const [w, h] of [[768, 1024], [820, 1180]]) await frame(browser, w, h, { name: '-touch', touch: true, ctx: { hasTouch: true, isMobile: true } });
     await history(browser);
+    await menu(browser);
     await empty(browser);
     await inspector(browser);
     await phone(browser);

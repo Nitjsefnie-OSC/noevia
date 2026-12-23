@@ -15,6 +15,8 @@ const PORT = Number(process.env.QA_PORT || 4749);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 
+/** A phone opens the engine by the light in its bar; a computer by the shortcut (its button is in the Settings window). */
+const openEngine = async (p) => { const light = p.locator('[data-engine-entry] button'); if (await light.count()) await light.first().click(); else await p.keyboard.press('Control+Shift+E'); };
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 
@@ -46,7 +48,7 @@ const CASES = [
   ['workflow templates', '#/agents/workflows', async (p) => p.locator('[data-flows-starters-open]').click(), 'dialog', undefined, withWorkflows],
   ['settings modal', '#/settings', async () => {}, 'dialog', [[820, 1180], ...DESKTOPS]],
   ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [[900, 320], [820, 1180]]],
-  ['engine sheet', '#/chat', async (p) => p.locator('[data-engine-entry] button').first().click(), 'sheet', DESKTOPS],
+  ['engine sheet', '#/chat', async (p) => openEngine(p), 'sheet', DESKTOPS],
   ['more drawer', '#/chat', more(), 'drawer'],
   ['tools drawer', '#/chat', button('Tools'), 'drawer'],
   ['engine drawer', '#/chat', async (p) => { await more()(p); await p.locator('[data-more-engine]').click(); }, 'drawer'],
