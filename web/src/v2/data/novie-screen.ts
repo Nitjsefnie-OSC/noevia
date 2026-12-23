@@ -7,7 +7,8 @@ export const SCREEN_PATH = '/api/novie-screen/live';
 
 /** Why there is no picture: her computer is silent, it did not accept Noevia, three views are open already, or this device lost Noevia itself. */
 export type NoPicture = 'silent' | 'refused' | 'busy' | 'lost';
-export type ScreenState = { at: 'connecting' } | { at: 'live'; width: number; height: number } | { at: 'off'; why: NoPicture; since: number };
+/** `still`: the last picture is still shown, though it no longer moves. */
+export type ScreenState = { at: 'connecting'; still?: boolean } | { at: 'live'; width: number; height: number } | { at: 'off'; why: NoPicture; since: number; still?: boolean };
 
 /** The reason in a close code (screen-view's `Why::code`). `null`: the hour is over or the session changed, so ask again at once. */
 export function reasonOf(code: number): NoPicture | null {
@@ -22,6 +23,38 @@ export const waitBefore = (n: number): number => [1, 2, 4, 8, 15][n] * 1000 || 3
 
 /** The server hears from her computer every ten to twenty seconds even when nothing moves. Silence longer than this means the line is dead. */
 const SILENCE_MS = 35_000;
+/** A phone that comes back from another app can hang while it opens the line. The first try is given up after this; the server itself needs ten seconds at most. */
+const OPEN_MS = 12_000;
+/** How long the last picture stays while there is no new one, counted from the last word of its view. A sleeping phone's timers stand still, so the clock decides. */
+const STILL_MS = 60_000;
+/** A new view counts as live once there is something to see on it; until then the last picture covers it. Looked at this often. Half of it is enough; after a
+ *  second anything is; and after eight seconds her screen really is black. */
+const LOOK_MS = 200;
+const ANYTHING_AFTER = 5;
+const BLACK_AFTER = 40;
+
+/** How much of it is drawn, 0 to 1. A new view starts all black. Where that can't be told, all of it. */
+function drawn(canvas: HTMLCanvasElement | null): number {
+  const small = document.createElement('canvas');
+  small.width = 16;
+  small.height = 10;
+  const pen = canvas && small.getContext?.('2d', { willReadFrequently: true });
+  if (!pen) return 1;
+  pen.drawImage(canvas, 0, 0, 16, 10);
+  const dots = pen.getImageData(0, 0, 16, 10).data;
+  let lit = 0;
+  for (let i = 0; i < dots.length; i += 4) if (dots[i] || dots[i + 1] || dots[i + 2]) lit += 1;
+  return lit / (dots.length / 4);
+}
+/** The picture alone, on a canvas the viewer knows nothing of. */
+function copyOf(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  copy.getContext?.('2d')?.drawImage(canvas, 0, 0);
+  copy.dataset.still = '';
+  return copy;
+}
 
 type Viewer = Pick<RFB, 'viewOnly' | 'scaleViewport' | 'clipViewport' | 'dragViewport' | 'focusOnClick' | 'background' | 'disconnect' | 'focus'>;
 export interface ScreenTools {
@@ -59,9 +92,39 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   let end: (() => void) | null = null;
   let tries = 0;
   let since = 0;
+  let barred = 0; // she let nobody in: not before this time again, whatever the page does. Too many tries in a row would lock the whole server out.
   let timer: number | undefined;
 
-  const leave = () => { turn += 1; window.clearTimeout(timer); end?.(); end = null; shown = null; };
+  let heardAt = 0;
+  let canvas: HTMLCanvasElement | null = null; // of the view that is live
+  let still: HTMLCanvasElement | null = null; // the last picture of the one before
+  let stillAt = 0;
+  let old: number | undefined;
+  let now: ScreenState = { at: 'connecting' };
+
+  const say = (state: ScreenState) => { now = state; tell(state.at === 'live' ? state : { ...state, still: !!still }); };
+  const dropStill = () => { window.clearTimeout(old); still?.remove(); still = null; };
+  const leave = () => {
+    turn += 1;
+    window.clearTimeout(timer);
+    end?.();
+    end = null;
+    shown = null;
+    if (still && Date.now() - stillAt >= STILL_MS) { dropStill(); if (now.at !== 'live') say(now); }
+    if (!canvas) return;
+    // The viewer takes its canvas off the page. A copy stays until the next picture is there; without it every break is a blank. A view that ended before
+    // anything was drawn leaves the older copy where it is.
+    if (drawn(canvas) > 0 && Date.now() - heardAt < STILL_MS) {
+      dropStill();
+      stillAt = heardAt;
+      still = copyOf(canvas);
+      target.append(still);
+    }
+    canvas = null;
+    if (!still) return;
+    window.clearTimeout(old);
+    old = window.setTimeout(() => { dropStill(); if (now.at !== 'live') say(now); }, Math.max(0, stillAt + STILL_MS - Date.now()));
+  };
   const fit = (viewer: Viewer) => {
     const near = !!grip?.near;
     viewer.viewOnly = !grip;
@@ -72,9 +135,10 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   };
   const failed = (why: NoPicture | null) => {
     leave();
-    if (why === null && tries === 0) { tries = 1; tell({ at: 'connecting' }); void connect(); return; }
+    if (why === null && tries === 0) { tries = 1; say({ at: 'connecting' }); void connect(); return; }
     since ||= Date.now();
-    tell({ at: 'off', why: why ?? 'lost', since });
+    if (why === 'refused') { dropStill(); barred = Date.now() + waitBefore(tries); }
+    say({ at: 'off', why: why ?? 'lost', since });
     timer = window.setTimeout(connect, waitBefore(tries));
     tries += 1;
   };
@@ -100,35 +164,67 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     let quiet: number | undefined;
     let shut = false; // the viewer cleans up after itself when the line closes, and complains when asked again
     end = () => { window.clearTimeout(quiet); if (!shut) viewer.disconnect(); };
-    const heard = () => { window.clearTimeout(quiet); quiet = window.setTimeout(() => { if (mine === turn) failed('lost'); }, SILENCE_MS); };
     let messages = 0;
+    const patience = () => (messages < 2 && tries === 0 ? OPEN_MS : SILENCE_MS);
+    const heard = () => { heardAt = Date.now(); window.clearTimeout(quiet); quiet = window.setTimeout(() => { if (mine === turn) failed('lost'); }, patience()); };
     heard();
     line.addEventListener('message', () => {
       if (mine !== turn) return;
-      heard();
       messages += 1;
+      heard();
       // The first message only says how big the screen is; with the second one there is a picture.
       if (messages !== 2) return;
       tries = 0;
       since = 0;
-      const canvas = target.querySelector('canvas');
-      tell({ at: 'live', width: canvas?.width || 16, height: canvas?.height || 10 });
+      barred = 0;
+      canvas = [...target.querySelectorAll<HTMLCanvasElement>('canvas:not([data-still])')].at(-1) ?? null;
+      const show = (looks: number) => {
+        if (mine !== turn) return;
+        const lit = drawn(canvas);
+        if (lit < 0.5 && looks < BLACK_AFTER && !(lit > 0 && looks >= ANYTHING_AFTER)) { timer = window.setTimeout(show, LOOK_MS, looks + 1); return; }
+        dropStill();
+        say({ at: 'live', width: canvas?.width || 16, height: canvas?.height || 10 });
+      };
+      show(0);
     });
     line.addEventListener('close', (e) => { shut = true; if (mine === turn) failed(reasonOf(e.code)); });
   };
-  const seen = () => { if (document.visibilityState === 'hidden') { if (!grip) leave(); } else if (!end) void connect(); };
-  const online = () => { if (!end) void connect(); };
+  // Going away and coming back is no failure: it starts again without the waits of an earlier one, and says that it is connecting, not that it is live.
+  const again = () => {
+    leave();
+    if (barred) { timer = window.setTimeout(connect, Math.max(0, barred - Date.now())); return; }
+    tries = 0;
+    since = 0;
+    say({ at: 'connecting' });
+    void connect();
+  };
+  // A phone can wake the page without saying that it had been hidden. Then the line is dead, and its timers stood still too.
+  const awake = () => { if (document.visibilityState !== 'hidden' && end && Date.now() - heardAt > SILENCE_MS) again(); };
+  // While he has her computer, a look elsewhere (a password, a code) doesn't end the view.
+  const seen = () => {
+    if (document.visibilityState !== 'hidden') { if (end) awake(); else again(); return; }
+    if (grip) return;
+    const open = !!end;
+    leave();
+    if (open) say({ at: 'connecting' });
+  };
+  const online = () => { if (end) awake(); else again(); };
 
-  tell({ at: 'connecting' });
+  say({ at: 'connecting' });
   void connect();
   document.addEventListener('visibilitychange', seen);
   window.addEventListener('online', online);
+  window.addEventListener('pageshow', awake);
+  window.addEventListener('focus', awake);
   return {
     stop: () => {
       over = true;
       leave();
+      dropStill();
       document.removeEventListener('visibilitychange', seen);
       window.removeEventListener('online', online);
+      window.removeEventListener('pageshow', awake);
+      window.removeEventListener('focus', awake);
     },
     grip: (next) => { grip = next; if (shown) fit(shown); },
     focus: () => shown?.focus(),

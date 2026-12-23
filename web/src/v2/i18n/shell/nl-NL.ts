@@ -273,6 +273,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.mine": "Jij hebt hem. Na 5 minuten zonder aanraking gaat hij terug naar Novie.",
   "shell.novieComputer.backSoon": "Gaat over {seconds} s terug naar Novie. Raak het beeld aan om hem te houden.",
   "shell.novieComputer.leavePicture": "Shift + Esc verlaat het beeld",
+  "shell.novieComputer.notSent": "Nu geen livebeeld. Niets van wat je typt, wordt verzonden.",
   "shell.novieComputer.typeHere": "Typen op de computer van Novie",
   "shell.novieComputer.endIdle": "5 minuten zonder aanraking: Novie heeft hem weer.",
   "shell.novieComputer.endLongest": "Het uur is om: Novie heeft hem weer. Neem opnieuw over als je hem nodig hebt.",

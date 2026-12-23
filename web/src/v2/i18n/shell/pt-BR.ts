@@ -273,6 +273,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.mine": "Está com você. Volta para a Novie após 5 minutos sem toque.",
   "shell.novieComputer.backSoon": "Volta para a Novie em {seconds} s. Toque na imagem para continuar.",
   "shell.novieComputer.leavePicture": "Shift + Esc sai da imagem",
+  "shell.novieComputer.notSent": "Sem imagem ao vivo no momento. Nada do que você digitar será enviado.",
   "shell.novieComputer.typeHere": "Digitar no computador da Novie",
   "shell.novieComputer.endIdle": "5 minutos sem toque: está com a Novie de novo.",
   "shell.novieComputer.endLongest": "A hora acabou: está com a Novie de novo. Assuma outra vez se precisar.",

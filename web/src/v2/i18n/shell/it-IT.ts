@@ -273,6 +273,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.mine": "Ce l'hai tu. Torna a Novie dopo 5 minuti senza toccarlo.",
   "shell.novieComputer.backSoon": "Torna a Novie tra {seconds} s. Tocca l'immagine per tenerlo.",
   "shell.novieComputer.leavePicture": "Maiusc + Esc esce dall'immagine",
+  "shell.novieComputer.notSent": "In questo momento non c’è un’immagine dal vivo. Nulla di ciò che scrivi viene inviato.",
   "shell.novieComputer.typeHere": "Scrivi sul computer di Novie",
   "shell.novieComputer.endIdle": "5 minuti senza toccarlo: ce l'ha di nuovo Novie.",
   "shell.novieComputer.endLongest": "L'ora è finita: ce l'ha di nuovo Novie. Riprendi il controllo se ti serve.",
