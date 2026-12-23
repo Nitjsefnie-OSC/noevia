@@ -386,6 +386,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.nativeClientAuth": "Apper på enhetene dine kan logge inn med en kort kode du godkjenner her. En slik enhet kan bruke chattene, prosjektene og Dagboken din slik du selv kan. Slår du det av, logges enhetene ut for godt.",
   "settings.fixedOn": "På. Bestemt da denne serveren ble installert.",
   "settings.goesAway": "Ikke ferdig ennå: Når du forlater siden, er bryteren borte til det er klart.",
+  "settings.unfinished.goesAway": "Når du forlater siden, er bryteren borte.",
   "settings.switch.agentMissions": "Agenter viser hva som ble bygget, reparert eller angret, og du angrer med ett trykk.",
   "settings.switch.deepResearch": "Prosjekter får en Research-side som lagrer en rapport med kildene.",
   "settings.switch.browserExecutor": "Prosjekter får en Nettleser-side der en agent jobber på nettstedene du nevner, og spør før noe viktig.",

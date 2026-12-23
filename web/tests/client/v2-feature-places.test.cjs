@@ -210,9 +210,13 @@ test('"Show unfinished features" is on Layout only while it is on, and sends not
       const sw = () => d.q(`button[role="switch"][aria-label="${label}"]`);
       assert.equal(Boolean(sw()), on);
       if (!on) return;
+      assert.doesNotMatch(sw().closest('[data-setting-row]').textContent, /this switch is gone/, 'not said while it is on');
       await d.click(sw());
       assert.equal(d.w.localStorage.getItem('noevia.v2.showUnfinished'), 'false');
       assert.equal(sw().getAttribute('aria-checked'), 'false', 'it can be switched on again until the page is left');
+      const said = () => sw().closest('[data-setting-row]').textContent;
+      assert.match(said(), /Once you leave this page, this switch is gone\./, 'he is told while he can still change his mind');
+      assert.doesNotMatch(said(), /Not finished yet|until it is/, 'nothing brings this one back, so nothing says so');
       assert.deepEqual(writes(d), []);
     });
   }

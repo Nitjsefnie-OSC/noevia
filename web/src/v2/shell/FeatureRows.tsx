@@ -81,10 +81,10 @@ export function UnfinishedRow() {
   return (
     <div data-unfinished-row="">
       <SettingCard>
-        <SettingRow label={t('settings.unfinished.title')} hint={on ? t('settings.unfinished.hint') : `${t('settings.unfinished.hint')} ${t('settings.goesAway')}`}>
+        <SettingRow label={t('settings.unfinished.title')} hint={on ? t('settings.unfinished.hint') : `${t('settings.unfinished.hint')} ${t('settings.unfinished.goesAway')}`}>
           <span className="flex flex-col items-end gap-1">
             <Switch aria-label={t('settings.unfinished.title')} checked={on} onCheckedChange={setOn} />
-            {!on && <span role="status" className="sr-only">{t('settings.goesAway')}</span>}
+            {!on && <span role="status" className="sr-only">{t('settings.unfinished.goesAway')}</span>}
           </span>
         </SettingRow>
       </SettingCard>

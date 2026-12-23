@@ -386,6 +386,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.nativeClientAuth": "Apps op je apparaten kunnen inloggen met een korte code die je hier goedkeurt. Zo'n apparaat kan je chats, projecten en het Dagboek gebruiken zoals jijzelf. Uitzetten logt die apparaten voorgoed uit.",
   "settings.fixedOn": "Aan. Vastgelegd bij de installatie van deze server.",
   "settings.goesAway": "Nog niet af: als je deze pagina verlaat, is deze schakelaar weg tot het klaar is.",
+  "settings.unfinished.goesAway": "Als je deze pagina verlaat, is deze schakelaar weg.",
   "settings.switch.agentMissions": "Agenten laat zien wat er is gebouwd, hersteld of teruggedraaid, en met één tik maak je het ongedaan.",
   "settings.switch.deepResearch": "Projecten krijgen een Onderzoek-pagina die een rapport met bronnen bewaart.",
   "settings.switch.browserExecutor": "Projecten krijgen een Browser-pagina, waar een agent werkt op de websites die je noemt en eerst vraagt bij iets belangrijks.",

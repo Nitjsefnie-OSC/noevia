@@ -386,6 +386,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.nativeClientAuth": "Apps auf deinen Geräten können sich mit einem kurzen Code anmelden, den du hier bestätigst. So ein Gerät kann deine Chats, Projekte und das Tagebuch nutzen wie du selbst. Ausschalten meldet diese Geräte endgültig ab.",
   "settings.fixedOn": "Ein. Bei der Installation dieses Servers festgelegt.",
   "settings.goesAway": "Noch nicht fertig: Wenn du diese Seite verlässt, verschwindet der Schalter, bis es so weit ist.",
+  "settings.unfinished.goesAway": "Wenn du diese Seite verlässt, ist dieser Schalter weg.",
   "settings.switch.agentMissions": "Agenten zeigt, was gebaut, repariert oder zurückgenommen wurde. Ein Tippen macht es rückgängig.",
   "settings.switch.deepResearch": "Projekte bekommen eine Recherche-Seite, die einen Bericht mit Quellen speichert.",
   "settings.switch.browserExecutor": "Projekte bekommen eine Browser-Seite. Dort arbeitet ein Agent auf den Webseiten, die du nennst, und fragt vor allem Wichtigen.",
