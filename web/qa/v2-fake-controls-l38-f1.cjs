@@ -78,16 +78,19 @@ async function runViewport(browser, opts) {
   check(posts.length === 1 && body.text === 'Tidy the synthetic notes' && body.approval === 'ask' && !('projectId' in body) && !('project' in body), `${tag} a task starts with no project and the approval mode is sent (${JSON.stringify(Object.keys(body))})`);
   await shot(p, `fix-f1-agents-started-${tag}`);
 
-  // ── Chat home: real starters only; the + menu has no inert entries ──
+  // ── Chat home: real starters only; the Tools sheet (it replaced the + menu) has no inert entries ──
   await p.goto(`${BASE}/ui-v2.html#/chat`);
   await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 });
   await p.waitForTimeout(400);
   check(!/Sample|Preview/i.test(await p.locator('body').innerText()), `${tag} Chat home: no Sample or Preview badge`);
-  await tap(p.locator('.composer button[aria-label="Add"]').first());
-  const items = p.locator('[role="menuitem"]');
+  await tap(p.locator('.composer button[data-control="tools"]').first());
+  const sheet = p.locator('[data-tools-sheet]');
+  await sheet.waitFor({ state: 'visible', timeout: 5000 });
+  const items = sheet.locator('button, [role="switch"], [role="radio"]');
   await items.first().waitFor({ state: 'visible', timeout: 5000 });
-  const disabled = await items.evaluateAll((els) => els.filter((e) => e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('data-disabled')).length);
-  check(disabled === 0, `${tag} Chat home: the + menu has no disabled entries`);
+  await p.waitForTimeout(600);
+  const disabled = await items.evaluateAll((els) => els.filter((e) => e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('data-disabled')).length);
+  check(await items.count() > 0 && disabled === 0, `${tag} Chat home: the Tools sheet has no disabled entries (${disabled} of ${await items.count()})`);
   await shot(p, `fix-f1-chat-plus-${tag}`);
   await p.keyboard.press('Escape');
 

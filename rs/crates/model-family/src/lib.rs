@@ -52,13 +52,13 @@ pub const TABLE: &[Family] = &[
         label: "GPT-OSS",
         matches: gpt_oss,
         sampling: Some(Sampling {
-        values: &[("temperature", 1.0), ("top_p", 1.0), ("top_k", 0.0)],
-        quirks: &[
-            ("harmony", Quirk::Bool(true)),
-            ("reasoningEffort", Quirk::Str("low")),
-            ("qualityBudget", Quirk::Num(512.0)),
-        ],
-        note: None,
+            values: &[("temperature", 1.0), ("top_p", 1.0), ("top_k", 0.0)],
+            quirks: &[
+                ("harmony", Quirk::Bool(true)),
+                ("reasoningEffort", Quirk::Str("low")),
+                ("qualityBudget", Quirk::Num(512.0)),
+            ],
+            note: None,
         }),
         thinking: None,
     },
@@ -67,9 +67,9 @@ pub const TABLE: &[Family] = &[
         label: "DeepSeek R1 distill",
         matches: deepseek_r1,
         sampling: Some(Sampling {
-        values: &[("temperature", 0.6), ("top_p", 0.95)],
-        quirks: &[],
-        note: None,
+            values: &[("temperature", 0.6), ("top_p", 0.95)],
+            quirks: &[],
+            note: None,
         }),
         thinking: None,
     },
@@ -78,14 +78,14 @@ pub const TABLE: &[Family] = &[
         label: "Qwen3.5",
         matches: qwen35,
         sampling: Some(Sampling {
-        values: &[
-            ("temperature", 1.0),
-            ("top_p", 0.95),
-            ("top_k", 20.0),
-            ("min_p", 0.0),
-        ],
-        quirks: &[],
-        note: Some(("thinking-mode values", "thinking-mode")),
+            values: &[
+                ("temperature", 1.0),
+                ("top_p", 0.95),
+                ("top_k", 20.0),
+                ("min_p", 0.0),
+            ],
+            quirks: &[],
+            note: Some(("thinking-mode values", "thinking-mode")),
         }),
         thinking: None,
     },
@@ -94,14 +94,14 @@ pub const TABLE: &[Family] = &[
         label: "Qwen3",
         matches: qwen3,
         sampling: Some(Sampling {
-        values: &[
-            ("temperature", 0.6),
-            ("top_p", 0.95),
-            ("top_k", 20.0),
-            ("min_p", 0.0),
-        ],
-        quirks: &[],
-        note: Some(("thinking-mode values", "thinking-mode")),
+            values: &[
+                ("temperature", 0.6),
+                ("top_p", 0.95),
+                ("top_k", 20.0),
+                ("min_p", 0.0),
+            ],
+            quirks: &[],
+            note: Some(("thinking-mode values", "thinking-mode")),
         }),
         thinking: None,
     },
@@ -110,9 +110,9 @@ pub const TABLE: &[Family] = &[
         label: "Llama 3",
         matches: llama3,
         sampling: Some(Sampling {
-        values: &[("temperature", 0.6), ("top_p", 0.9)],
-        quirks: &[],
-        note: None,
+            values: &[("temperature", 0.6), ("top_p", 0.9)],
+            quirks: &[],
+            note: None,
         }),
         thinking: None,
     },
@@ -121,9 +121,9 @@ pub const TABLE: &[Family] = &[
         label: "Gemma 4",
         matches: gemma4,
         sampling: Some(Sampling {
-        values: &[("temperature", 1.0), ("top_p", 0.95), ("top_k", 64.0)],
-        quirks: &[],
-        note: None,
+            values: &[("temperature", 1.0), ("top_p", 0.95), ("top_k", 64.0)],
+            quirks: &[],
+            note: None,
         }),
         thinking: None,
     },
@@ -132,14 +132,14 @@ pub const TABLE: &[Family] = &[
         label: "Gemma 3",
         matches: gemma3,
         sampling: Some(Sampling {
-        values: &[
-            ("temperature", 1.0),
-            ("top_p", 0.95),
-            ("top_k", 64.0),
-            ("min_p", 0.0),
-        ],
-        quirks: &[],
-        note: None,
+            values: &[
+                ("temperature", 1.0),
+                ("top_p", 0.95),
+                ("top_k", 64.0),
+                ("min_p", 0.0),
+            ],
+            quirks: &[],
+            note: None,
         }),
         thinking: None,
     },
@@ -148,9 +148,9 @@ pub const TABLE: &[Family] = &[
         label: "Devstral / Mistral",
         matches: devstral,
         sampling: Some(Sampling {
-        values: &[("temperature", 0.2)],
-        quirks: &[],
-        note: None,
+            values: &[("temperature", 0.2)],
+            quirks: &[],
+            note: None,
         }),
         thinking: None,
     },
@@ -159,9 +159,9 @@ pub const TABLE: &[Family] = &[
         label: "Phi-4",
         matches: phi4,
         sampling: Some(Sampling {
-        values: &[("temperature", 0.8), ("top_p", 0.95), ("top_k", 50.0)],
-        quirks: &[],
-        note: None,
+            values: &[("temperature", 0.8), ("top_p", 0.95), ("top_k", 50.0)],
+            quirks: &[],
+            note: None,
         }),
         thinking: None,
     },
@@ -365,7 +365,6 @@ fn join(parts: &[&[Tok]]) -> Vec<Tok> {
     parts.iter().flat_map(|p| p.iter().copied()).collect()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,7 +378,12 @@ mod tests {
             ("GPT_OSS2", Some("gpt-oss"), None, true),
             ("chatgpt-oss", None, None, false),
             ("gpt-ossian", None, None, false),
-            ("deepseek-r1-distill-qwen-7b", Some("deepseek-r1"), None, false),
+            (
+                "deepseek-r1-distill-qwen-7b",
+                Some("deepseek-r1"),
+                None,
+                false,
+            ),
             ("Qwen3.5-9B", Some("qwen3.5"), Some(TemplateSwitch), false),
             ("org/Qwen3-8B", Some("qwen3"), Some(TemplateSwitch), false),
             ("Qwen4-35B-A3B-Q8_0", None, Some(TemplateSwitch), false),
@@ -391,7 +395,12 @@ mod tests {
             ("gemma-4-E4B-it", Some("gemma-4"), None, false),
             ("gemma3n", Some("gemma-3"), None, false),
             ("devstral-small", Some("devstral"), None, false),
-            ("Mistral-5-Large", Some("devstral"), Some(EffortParam), false),
+            (
+                "Mistral-5-Large",
+                Some("devstral"),
+                Some(EffortParam),
+                false,
+            ),
             ("org/NemoChonk-12B", None, Some(EffortParam), false),
             ("xnemochonk", None, None, false),
             ("Phi-4-mini", Some("phi-4"), None, false),

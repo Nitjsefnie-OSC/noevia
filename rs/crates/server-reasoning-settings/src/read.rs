@@ -408,7 +408,8 @@ fn native_thinking(
 ) -> Result<bool, Thrown> {
     let Some(p) = provider else { return Ok(false) };
     let local = if local_engine(p, defaults) {
-        thinking_control(&to_js_string(model).map_err(|_| Thrown)?) == Some(Thinking::TemplateSwitch)
+        thinking_control(&to_js_string(model).map_err(|_| Thrown)?)
+            == Some(Thinking::TemplateSwitch)
     } else {
         false
     };
@@ -539,10 +540,20 @@ mod tests {
             ("id", JValue::from("cloud")),
             ("baseUrl", JValue::from("http://qa-cloud:1")),
         ]);
-        for (model, want) in [("NemoChonk-12B", "real"), ("mistral-5", "real"), ("qa-model", "hint")] {
+        for (model, want) in [
+            ("NemoChonk-12B", "real"),
+            ("mistral-5", "real"),
+            ("qa-model", "hint"),
+        ] {
             let model = JValue::from(model);
-            assert_eq!(mode_for(Some(&local), &model, "high", &defaults).ok(), Some(want));
-            assert_eq!(mode_for(Some(&other), &model, "high", &defaults).ok(), Some("hint"));
+            assert_eq!(
+                mode_for(Some(&local), &model, "high", &defaults).ok(),
+                Some(want)
+            );
+            assert_eq!(
+                mode_for(Some(&other), &model, "high", &defaults).ok(),
+                Some("hint")
+            );
         }
     }
 
