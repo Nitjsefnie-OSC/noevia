@@ -335,3 +335,45 @@ async fn others_still_load_in_the_hold() {
     assert_eq!(holder.send().await.unwrap().status(), 200);
     assert_eq!(router.status(CODE), St::Loaded);
 }
+
+/// A query that the gate and the engine could read differently never loads another model over the owner's,
+/// for a named client or any other, in the hold or without one.
+#[tokio::test]
+async fn an_ambiguous_query_loads_nothing() {
+    for query in [
+        "autoload=false&autoload=true",
+        "autoload=false&autoload=true&autoload=false",
+        "autoload=false&%61utoload=1",
+        "autoload=",
+        "autoload",
+        "autoload=false",
+    ] {
+        for (name, path) in [
+            (BEAT, "/v1/chat/completions"),
+            ("web", "/v1/chat/completions"),
+            (BEAT, "/v1/embeddings"),
+            (BEAT, "/tokenize"),
+            ("web", "/props"),
+        ] {
+            let (router, gate, _) = setup_with(&[BEAT], true).await;
+            assert_eq!(turn(&gate, 1).send().await.unwrap().status(), 200);
+            let request = if path == "/props" {
+                client().get(gate.url(&format!("{path}?model={OTHER}&{query}")))
+            } else {
+                client()
+                    .post(gate.url(&format!("{path}?{query}")))
+                    .header("content-type", "application/json")
+                    .body(
+                        json!({"model": OTHER, "content": "a", "input": "a", "messages": []})
+                            .to_string(),
+                    )
+            };
+            let request = request
+                .header("x-noevia-client", name)
+                .header("x-noevia-max-wait-ms", "200");
+            let _ = request.send().await.unwrap().bytes().await;
+            assert_eq!(router.status(OTHER), St::Unloaded, "{name} {path}?{query}");
+            assert_eq!(router.status(CODE), St::Loaded, "{name} {path}?{query}");
+        }
+    }
+}

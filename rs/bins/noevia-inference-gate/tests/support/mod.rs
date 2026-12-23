@@ -558,7 +558,7 @@ async fn route(
         .map(|q| {
             let mut out = BTreeMap::new();
             for (k, v) in form_urlencoded_pairs(q) {
-                out.entry(k).or_insert(v);
+                out.insert(k, v);
             }
             out
         })
@@ -732,7 +732,7 @@ async fn route(
             };
             let autoload = matches!(
                 query.get("autoload").map(String::as_str),
-                None | Some("true" | "1")
+                None | Some("" | "true" | "1")
             );
             if autoload {
                 if let Err(e) = ensure_loaded(&state, &changed, &model).await {
@@ -864,7 +864,7 @@ async fn route(
                     return error(400, "model is not found");
                 };
                 let autoload = query.get("autoload").map(String::as_str);
-                if !matches!(autoload, None | Some("true" | "1")) {
+                if !matches!(autoload, None | Some("" | "true" | "1")) {
                     let s = state.lock().unwrap();
                     if !s.models.get(&model).is_some_and(|m| running(m.status)) {
                         return error(400, "model is not loaded");
@@ -888,7 +888,7 @@ async fn route(
             };
             let autoload = matches!(
                 query.get("autoload").map(String::as_str),
-                None | Some("true" | "1")
+                None | Some("" | "true" | "1")
             );
             if !autoload {
                 let s = state.lock().unwrap();
@@ -1095,18 +1095,36 @@ fn model_of(body: &[u8]) -> String {
         .unwrap_or_default()
 }
 
+/// The query as the engine reads it: an exact repeat of a pair is dropped, escapes are decoded in keys
+/// and values, and (see the caller) the last value of a key counts.
 fn form_urlencoded_pairs(query: &str) -> Vec<(String, String)> {
-    query
-        .split('&')
-        .filter(|p| !p.is_empty())
+    let mut seen: Vec<&str> = Vec::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        if !seen.contains(&pair) {
+            seen.push(pair);
+        }
+    }
+    seen.into_iter()
         .map(|pair| {
-            let mut it = pair.splitn(2, '=');
-            (
-                it.next().unwrap_or_default().to_owned(),
-                it.next().unwrap_or_default().to_owned(),
-            )
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (decoded(k), decoded(v))
         })
         .collect()
+}
+
+fn decoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(if b[i] == b'+' { b' ' } else { b[i] }));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---- the gate in front of it ----

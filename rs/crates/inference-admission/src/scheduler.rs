@@ -162,7 +162,7 @@ impl Refusal {
             Self::GateBusy => "The inference gate is busy. Try again shortly.",
             Self::AdminRequired => "Unloading a model that is in use needs an admin.",
             Self::ModelNotFound => "The local model engine has no model of that name.",
-            Self::InvalidQuery => "The request query is too long or has too many parameters.",
+            Self::InvalidQuery => "The request query is too long, has too many parameters, or gives one parameter two different values.",
             Self::MaintenanceHeld => "Model settings are being changed or measured. Try again shortly.",
             Self::HoldUnknown => "The maintenance hold has ended. Take a new one before changing models.",
             Self::InvalidHold => "The maintenance hold header is not valid.",

@@ -195,9 +195,10 @@ fn props_and_metrics_with_model_require_autoload_false() {
             "model=route-code",
             "model=route-code&autoload=true",
             "model=route-code&autoload=1",
-            // The router reads the first value of a repeated key, so does the gate.
-            "model=route-code&autoload=1&autoload=false",
-            "autoload=true&model=route-code&model=route-smart",
+            // Empty is the router default, which loads.
+            "model=route-code&autoload=",
+            "model=route-code&autoload",
+            "model=route-code&autoload=1&autoload=1",
             "model=route%2Dcode&autoload=%74rue",
         ] {
             assert_eq!(
@@ -473,4 +474,54 @@ fn explicit_stream_stop_is_refused_with_403() {
             Class::Invalid(Refusal::PathNotAllowed)
         );
     }
+}
+
+/// The router keeps the last value of a repeated key, others the first: the gate takes neither.
+#[test]
+fn a_key_with_two_values_is_refused() {
+    let chat = br#"{"model":"route-code"}"#;
+    for query in [
+        "autoload=false&autoload=true",
+        "autoload=true&autoload=false",
+        "autoload=false&autoload=true&autoload=false",
+        "autoload=false&%61utoload=1",
+        "autoload=false&autoload=",
+        "autoload=false&autoload",
+    ] {
+        for path in [
+            "/v1/chat/completions",
+            "/v1/embeddings",
+            "/tokenize",
+            "/models/load",
+        ] {
+            assert_eq!(
+                classify("POST", path, Some(query), Some(chat)),
+                Class::Invalid(Refusal::InvalidQuery),
+                "{path}?{query}"
+            );
+        }
+        let read = format!("model=route-code&{query}");
+        assert_eq!(
+            classify("GET", "/props", Some(&read), None),
+            Class::Invalid(Refusal::InvalidQuery),
+            "{query}"
+        );
+    }
+    for query in ["reload=&reload=1", "reload=1&reload="] {
+        assert_eq!(
+            classify("GET", "/models", Some(query), None),
+            Class::Invalid(Refusal::InvalidQuery),
+            "{query}"
+        );
+    }
+    // The same value twice says one thing.
+    assert_eq!(
+        classify(
+            "GET",
+            "/props",
+            Some("model=a&autoload=false&autoload=%66alse"),
+            None
+        ),
+        Class::Passthrough
+    );
 }
