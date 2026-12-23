@@ -1313,7 +1313,7 @@ export const NL_NL: Catalogue = {
   'chat.paused.stoppedApplied.other': "{count} wijzigingen zijn opgeslagen voordat dit antwoord stopte.",
   'chat.paused.declined': "Er is niets gewijzigd: je hebt {tools} geweigerd.",
   'chat.paused.declinedNone': "Er is niets gewijzigd.",
-  'chat.paused.unanswered': "Er is niets gewijzigd: {tools} wachtte op je antwoord en de tijd is verstreken.",
+  'chat.paused.unanswered': "Er is niets gewijzigd: de tijd was om voordat je antwoordde. Niet uitgevoerd: {tools}.",
   'chat.paused.declinedApplied.one': "{count} wijziging is opgeslagen. Je hebt {tools} geweigerd, dus verder is er niets gewijzigd.",
   'chat.paused.declinedApplied.other': "{count} wijzigingen zijn opgeslagen. Je hebt {tools} geweigerd, dus verder is er niets gewijzigd.",
   'chat.approval.allowOnce': "Eenmalig toestaan",

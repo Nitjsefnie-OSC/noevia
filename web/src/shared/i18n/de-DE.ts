@@ -1313,7 +1313,7 @@ export const DE_DE: Catalogue = {
   'chat.paused.stoppedApplied.other': "{count} Änderungen wurden gespeichert, bevor diese Antwort endete.",
   'chat.paused.declined': "Es wurde nichts geändert: Du hast {tools} abgelehnt.",
   'chat.paused.declinedNone': "Es wurde nichts geändert.",
-  'chat.paused.unanswered': "Es wurde nichts geändert: {tools} brauchte deine Antwort, und die Zeit ist abgelaufen.",
+  'chat.paused.unanswered': "Es wurde nichts geändert: Die Zeit ist abgelaufen, bevor du geantwortet hast. Nicht ausgeführt: {tools}.",
   'chat.paused.declinedApplied.one': "{count} Änderung wurde gespeichert. Du hast {tools} abgelehnt, sonst wurde nichts geändert.",
   'chat.paused.declinedApplied.other': "{count} Änderungen wurden gespeichert. Du hast {tools} abgelehnt, sonst wurde nichts geändert.",
   'chat.approval.allowOnce': "Einmal erlauben",

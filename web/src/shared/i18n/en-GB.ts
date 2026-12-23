@@ -1325,7 +1325,7 @@ export const EN_GB = {
   'chat.paused.stoppedApplied.other': "{count} changes were saved before this reply ended.",
   'chat.paused.declined': "No change was made: you declined {tools}.",
   'chat.paused.declinedNone': "No change was made.",
-  'chat.paused.unanswered': "No change was made: {tools} needed your answer, and time ran out.",
+  'chat.paused.unanswered': "No change was made: time ran out before you answered. Not run: {tools}.",
   'chat.paused.declinedApplied.one': "{count} change was saved. You declined {tools}, so nothing else was changed.",
   'chat.paused.declinedApplied.other': "{count} changes were saved. You declined {tools}, so nothing else was changed.",
   'chat.approval.allowOnce': "Allow once",

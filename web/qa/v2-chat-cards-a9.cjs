@@ -66,7 +66,7 @@ async function run(browser, viewport, theme) {
   };
   const qa = (body) => fetch(`${BASE}/api/qa-detach`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-  for (const [how, words] of [['Decline', 'No change was made: you declined Add to a project file.'], ['nobody', 'No change was made: Add to a project file needed your answer, and time ran out.'], ['Approve', 'Oat milk is on the list.']]) {
+  for (const [how, words] of [['Decline', 'No change was made: you declined Add to a project file.'], ['nobody', 'No change was made: time ran out before you answered. Not run: Add to a project file.'], ['Approve', 'Oat milk is on the list.']]) {
     await send(`keptcard ${how}: put oat milk on the shopping list`);
     await p.locator('[data-approval="open"]').first().waitFor({ timeout: 15000 });
     await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash));
