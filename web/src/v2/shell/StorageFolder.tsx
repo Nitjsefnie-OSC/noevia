@@ -62,20 +62,15 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
         </label>
       ) : (
         <>
-          <div className="flex min-h-touch items-center gap-2">
-            {path && <Button variant="ghost" size="icon" aria-label={t('account.storage.folderUp')} disabled={busy} onClick={() => open(parentFolder(path))}><ArrowUp aria-hidden strokeWidth={1.75} /></Button>}
+          <div className="flex min-h-touch items-center">
+            {path && <Button variant="ghost" size="icon" className="-ml-1 phone:-ml-1.5" aria-label={t('account.storage.folderUp')} disabled={busy} onClick={() => open(parentFolder(path))}><ArrowUp aria-hidden strokeWidth={1.75} /></Button>}
             <p ref={heading} tabIndex={-1} data-storage-open={path} className="min-w-0 flex-1 rounded-md px-2 py-1 text-sm font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <span className="block truncate">{here}</span>
               {path.includes('/') && <span className="block truncate text-xs font-normal text-fg-subtle">{path}</span>}
             </p>
           </div>
           {!folders && !listProblem && <p role="status" className="text-xs text-fg-subtle">{t('account.storage.folderLoading')}</p>}
-          {listProblem && (
-            <div role="alert" className="flex flex-col gap-2">
-              <p className="text-xs text-danger">{listProblem}</p>
-              <Button size="sm" variant="outline" className="self-start" onClick={() => setAttempt((n) => n + 1)}>{t('common.tryAgain')}</Button>
-            </div>
-          )}
+          {listProblem && <p role="alert" className="text-xs text-danger">{listProblem}</p>}
           {folders?.length === 0 && <p role="status" className="text-xs text-fg-subtle">{t('account.storage.folderEmpty')}</p>}
           {!!folders?.length && (
             <ul aria-label={t('account.storage.folderList', { name: here })} className="flex max-h-72 flex-col overflow-y-auto">
@@ -100,6 +95,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
         {typing
           ? <Button variant="brand" disabled={busy || tidy(typed) === current || (canList && !tidy(typed))} onClick={() => void save(tidy(typed))}>{busy ? t('account.devices.working') : t('common.save')}</Button>
           : moved && path && folders && <Button variant="brand" className="max-w-full shrink" disabled={busy || path === current} onClick={() => void save(path)}><span className="truncate">{busy ? t('account.devices.working') : path === current ? t('account.storage.folderInUse') : t('account.storage.folderUse', { name: here })}</span></Button>}
+        {!typing && listProblem && <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>{t('common.tryAgain')}</Button>}
         <Button variant="outline" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>
       </div>
       {problem && <p role="alert" className="text-xs text-danger">{problem}</p>}

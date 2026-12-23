@@ -179,7 +179,7 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
           {kind === 's3' && <Field label={t('account.storage.region')}><Input placeholder="us-east-1" value={value.region ?? ''} onChange={(e) => patch({ region: e.target.value.trim().toLowerCase() })} /></Field>}
           {askFolder && <Field label={kind === 's3' ? t('account.storage.bucketFolder') : t('account.storage.folder')}><Input value={value.corpusRoot} onChange={(e) => patch({ corpusRoot: e.target.value })} /></Field>}
           <Field label={kind === 's3' ? t('account.storage.accessKey') : t('account.devices.username')}><Input autoComplete="off" value={value.username} onChange={(e) => patch({ username: e.target.value })} /></Field>
-          <Field label={kind === 's3' ? t('account.storage.secretKey') : t('account.devices.appPassword')} hint={keeps ? t('account.storage.keepSaved') : kind === loadedKind && loaded?.secretConfigured ? t('account.conn.stNeedSecret') : t('account.storage.sentOnce')}>
+          <Field label={kind === 's3' ? t('account.storage.secretKey') : t('account.devices.appPassword')} hint={keeps ? t('account.storage.keepSaved') : kind === loadedKind && loaded?.secretConfigured ? (problem ? undefined : t('account.conn.stNeedSecret')) : t('account.storage.sentOnce')}>
             <Input type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} />
           </Field>
           {kind === loadedKind && value.secretNeedsReauth && <p className="text-xs text-warning">{t('account.storage.stopped')}</p>}
