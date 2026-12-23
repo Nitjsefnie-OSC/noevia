@@ -18,13 +18,13 @@ js-json = { path = "../js-json" }
 server-auth = { path = "../server-auth" }
 server-store = { path = "../server-store" }
 secret-envelope = { path = "../secret-envelope" }
-url = "=2.5.8"
+url = "=2.5.9"
 base64 = "=0.22.1"
 zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
-rustix = { version = "=1.1.5", features = ["fs", "process", "param"] }
-tokio = { version = "=1.53.2", default-features = false, features = ["io-util", "net", "time", "rt"] }
-rustls = { version = "=0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
-webpki-roots = "=1.0.9"
+rustix = { version = "=1.1.6", features = ["fs", "process", "param"] }
+tokio = { version = "=1.53.3", default-features = false, features = ["io-util", "net", "time", "rt"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+webpki-roots = "=1.0.10"
 hyper = { version = "=1.11.1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["http1", "tokio"] }
 http-body = "=1.1.0"
@@ -35,10 +35,10 @@ brotli-decompressor = { version = "=5.0.3", default-features = false, features =
 flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
-rustix = { version = "=1.1.5", features = ["net"] }
+rustix = { version = "=1.1.6", features = ["net"] }
 sha2 = "=0.10.9"
 tempfile = "3"
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 
 [lints.rust]
 unsafe_code = "forbid"
