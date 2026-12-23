@@ -25,9 +25,33 @@ export const waitBefore = (n: number): number => [1, 2, 4, 8, 15][n] * 1000 || 3
 const SILENCE_MS = 35_000;
 /** A phone that comes back from another app can hang while it opens the line. The first try is given up after this; the server itself needs ten seconds at most. */
 const OPEN_MS = 12_000;
-/** How long the last picture stays while there is no new one, and how long it covers the new one while that is still being drawn. */
+/** How long the last picture stays while there is no new one. */
 const STILL_MS = 60_000;
-const DRAWN_MS = 600;
+/** The last picture covers the new one until that is drawn: looked at this often, and this many times at most (her screen may really be black). */
+const LOOK_MS = 200;
+const LOOKS = 40;
+
+/** Is anything drawn on it yet? A new view starts all black. Where that can't be told, yes. */
+function drawn(canvas: HTMLCanvasElement | null): boolean {
+  const small = document.createElement('canvas');
+  small.width = 16;
+  small.height = 10;
+  const pen = canvas && small.getContext?.('2d', { willReadFrequently: true });
+  if (!pen) return true;
+  pen.drawImage(canvas, 0, 0, 16, 10);
+  const dots = pen.getImageData(0, 0, 16, 10).data;
+  // The corner drawn last: the picture arrives from the top.
+  return [dots.length - 4, dots.length - 3, dots.length - 2].some((i) => dots[i] > 0);
+}
+/** The picture alone, on a canvas the viewer knows nothing of. */
+function copyOf(canvas: HTMLCanvasElement): HTMLCanvasElement {
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  copy.getContext?.('2d')?.drawImage(canvas, 0, 0);
+  copy.dataset.still = '';
+  return copy;
+}
 
 type Viewer = Pick<RFB, 'viewOnly' | 'scaleViewport' | 'focusOnClick' | 'background' | 'disconnect'>;
 export interface ScreenTools {
@@ -62,13 +86,15 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     end?.();
     end = null;
     if (!canvas) return;
-    // The viewer takes its canvas off the page; the picture on it stays, and is put back until the next one is there. Without it every break is a blank.
-    dropStill();
-    still = canvas;
+    // The viewer takes its canvas off the page. A copy stays until the next picture is there; without it every break is a blank. A view that ended before
+    // anything was drawn leaves the older copy where it is.
+    if (!still || drawn(canvas)) {
+      dropStill();
+      still = copyOf(canvas);
+      target.append(still);
+    }
     canvas = null;
-    still.removeAttribute('style');
-    still.dataset.still = '';
-    target.prepend(still);
+    window.clearTimeout(old);
     old = window.setTimeout(() => { dropStill(); if (now.at !== 'live') say(now); }, STILL_MS);
   };
   const failed = (why: NoPicture | null) => {
@@ -109,9 +135,10 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
       if (messages !== 2) return;
       tries = 0;
       since = 0;
-      canvas = target.querySelector<HTMLCanvasElement>('canvas:not([data-still])');
+      canvas = [...target.querySelectorAll<HTMLCanvasElement>('canvas:not([data-still])')].at(-1) ?? null;
       window.clearTimeout(old);
-      old = window.setTimeout(dropStill, DRAWN_MS);
+      const swap = (looks: number) => { if (looks <= 0 || drawn(canvas)) dropStill(); else old = window.setTimeout(swap, LOOK_MS, looks - 1); };
+      if (still) old = window.setTimeout(swap, LOOK_MS, LOOKS);
       say({ at: 'live', width: canvas?.width || 16, height: canvas?.height || 10 });
     });
     line.addEventListener('close', (e) => { shut = true; if (mine === turn) failed(reasonOf(e.code)); });

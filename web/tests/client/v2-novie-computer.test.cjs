@@ -152,6 +152,35 @@ test('a phone that goes away and comes back keeps the last picture and says that
   });
 });
 
+test('the last picture covers the new view until something is drawn on it', async () => {
+  await withDom(server, {}, async (d) => {
+    const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
+    const { views, tools } = madeUp(d);
+    let light = 200;
+    d.w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(640).fill(light) }) });
+    const box = d.w.document.createElement('div');
+    const stills = () => box.querySelectorAll('canvas[data-still]').length;
+    const stop = watchScreen(box, () => {}, tools);
+    await until(d, views, 1);
+    views[0].line.say(2);
+    views[0].line.shut(1006);
+    assert.equal(stills(), 1);
+    await until(d, views, 2);
+    light = 0;
+    views[1].line.say(2);
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(stills(), 1, 'the new view is still black');
+    views[1].line.shut(1006);
+    assert.equal(stills(), 1, 'a view that never drew anything leaves the older picture');
+    await until(d, views, 3);
+    views[2].line.say(2);
+    light = 200;
+    await d.waitFor(() => stills() === 0, { what: 'the old picture gives way', timeout: 3000 });
+    stop();
+    assert.equal(box.children.length, 0);
+  });
+});
+
 test('a page woken without a word starts again when its line is dead, and a line that never answers is given up', async (tc) => {
   await withDom(server, {}, async (d) => {
     const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');

@@ -91,6 +91,7 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       } else {
         await page.goto(`${on.base}/#/agents`);
         const row = page.getByRole('button', { name: "Novie's computer" });
+        await row.waitFor({ timeout: 4000 }).catch(() => {});
         if (!(await row.isVisible().catch(() => false))) await page.locator('.slim-item', { hasText: 'Agents' }).first().click();
         await row.waitFor();
         await page.waitForTimeout(700);
@@ -156,7 +157,14 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       for (const [code, words] of [['4001', "Her computer isn't answering"], ['4002', "Her computer didn't let Noevia in"], ['4004', 'Already open in three places']]) {
         await say(on.base, code);
         await page.locator('.her-screen-off b', { hasText: words }).waitFor({ timeout: 20000 });
-        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await shot('silent'); }
+        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await page.waitForTimeout(400); await shot('silent');
+          // What is really on the glass, not what the page thinks: the pale last picture around the words has many colours, an empty frame has one.
+          const clip = await page.locator('.her-screen-frame').boundingBox();
+          const png = (await page.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } })).toString('base64');
+          const glass = await ctx.newPage();
+          const tones = await glass.evaluate(async (b64) => { const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode(); const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); const d = g.getImageData(0, Math.floor(img.height * 0.08), img.width, Math.floor(img.height * 0.15)).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4) seen.add(`${d[i] >> 2},${d[i + 1] >> 2},${d[i + 2] >> 2}`); return seen.size; }, png);
+          await glass.close();
+          check(tones > 8, `${at}: the last picture can be seen under the words`, tones); }
         // A break keeps the last picture under the words; somebody who isn't let in sees nothing of it.
         const kept = await page.evaluate(() => { const c = document.querySelector('.her-screen-picture canvas[data-still]'); if (!c) return 0; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4004) seen.add(`${d[i]},${d[i + 1]},${d[i + 2]}`); return seen.size; });
         check(code === '4001' ? kept > 12 : kept === 0, `${at}: ${code}: ${code === '4001' ? 'the last picture stays' : 'no old picture'}`, kept);

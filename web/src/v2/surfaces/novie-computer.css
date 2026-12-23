@@ -9,8 +9,8 @@
 .her-screen-picture { width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity var(--dur-md) var(--ease-out) }
 .her-screen-picture[data-seen] { position: relative; opacity: 1 }
 /* The last picture, until a new one is there. A short break is not shown at all; a longer one makes it paler, and a lost line says so over it. */
-.her-screen-picture canvas[data-still] { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100% }
-.her-screen-picture[data-old="connecting"] { opacity: .5; transition-delay: 1.5s }
+.her-screen-picture canvas[data-still] { position: absolute; inset: 0; width: 100%; height: 100% }
+.her-screen-picture[data-old="connecting"] { opacity: .5; transition-delay: calc(var(--dur-menu) * 3) }
 .her-screen-picture[data-old="off"] { opacity: .3 }
 /* Nearer: the frame takes the whole room and the picture its own size, moved about by scrolling. */
 .her-screen-frame[data-near] { width: 100%; height: 100%; aspect-ratio: auto }
