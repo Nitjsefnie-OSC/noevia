@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Novie's computer: **Take over** and **Give back** (off unless `NOEVIA_NOVIE_SCREEN_HAND_PORT` is set). The person who may watch can use her desktop by touch, mouse and keyboard. A small program on her computer (`rs/bins/novie-hand`) checks the passkey itself and takes it back after 5 minutes without a touch, when the connection breaks, or after an hour; the web server holds no password for it. Closed while the account's Diary lock is on. Nothing typed is stored or logged.
+
 Novie's computer (off unless `NOEVIA_NOVIE_SCREEN=1`): one account, named in the settings, can watch the screen of the computer Novie works on, live, from the Agents menu or More on a phone. Watching only. The web server is the only viewer that computer sees and writes only its own fixed messages, over TLS to one pinned certificate; nothing a page sends is passed on. For every other account the address and the menu entry don't exist. Nothing of the picture is stored or logged. Setup: [novie-screen.md](novie-screen.md).
 
 Diary text stays out of notes, titles and other chats. A chat that ever used the Diary is no longer named after its reply: it takes its name from your own first message. Its title is left out of the project's notes page, the shared project context a Code task gets (title and last line), and the related-chat suggestions, and notes an older version wrote about it are not shown to a model. This also holds when the Diary call itself is no longer in the chat's history. A chat in no list any more is not shown from the notes either.

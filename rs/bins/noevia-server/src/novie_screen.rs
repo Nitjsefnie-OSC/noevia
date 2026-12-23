@@ -1,4 +1,5 @@
-//! Watching the screen of Novie's computer from the app (`GET /api/novie-screen/live`, a WebSocket). Watch only.
+//! Watching the screen of Novie's computer from the app (`GET /api/novie-screen/live`, a WebSocket). Watch only;
+//! taking over is `novie_hand.rs`, a line of its own behind the same door ([`knock`], [`may_watch`]).
 //!
 //! The page talks to this server and this server to the computer: VNC inside TLS with one pinned certificate, over
 //! the home network. How nothing the page sends can reach the computer is the `screen-view` crate's own story; this
@@ -13,7 +14,7 @@
 //! - The password is read from its file for each sign-in and wiped right after. Log lines carry a fixed word and the
 //!   seconds, never an address, a name or anything of the picture.
 
-use crate::{egress, identity, reply, workspace_proxy, App};
+use crate::{egress, identity, novie_hand, reply, workspace_proxy, App};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Request, Response, StatusCode};
 use screen_view::pin::Pin;
@@ -39,6 +40,9 @@ pub const PASSWORD_FILE_ENV: &str = "NOEVIA_NOVIE_SCREEN_PASSWORD_FILE";
 /// How often an open view asks whether its person may still watch (milliseconds, default 60000). Tests shorten it.
 pub const RECHECK_ENV: &str = "NOEVIA_NOVIE_SCREEN_RECHECK_MS";
 
+/// The port of the hand on that computer (`novie_hand.rs`). Empty: watching only.
+pub const HAND_PORT_ENV: &str = "NOEVIA_NOVIE_SCREEN_HAND_PORT";
+
 pub const PATH: &str = "/api/novie-screen/live";
 /// The flag in `GET /api/features` that shows the page, for that one account.
 pub const FLAG: &str = "workspaceNovieComputer";
@@ -57,6 +61,14 @@ pub struct Settings {
     password_file: PathBuf,
     recheck: Duration,
     viewers: Arc<Semaphore>,
+    pub(crate) hand: Option<Hand>,
+}
+
+/// Where the hand listens. Its certificate is the screen's.
+#[derive(Clone)]
+pub(crate) struct Hand {
+    pub(crate) at: SocketAddr,
+    pub(crate) callers: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -95,7 +107,22 @@ impl Settings {
                 _ => return Err(format!("{RECHECK_ENV}: want 10 to 60000 milliseconds")),
             },
         };
+        let hand = match value(HAND_PORT_ENV).as_str() {
+            "" => None,
+            v => match v.parse::<u16>() {
+                Ok(port) if port != 0 && port != target.port() => Some(Hand {
+                    at: SocketAddr::new(target.ip(), port),
+                    callers: Arc::new(Semaphore::new(VIEWERS)),
+                }),
+                _ => {
+                    return Err(format!(
+                        "{HAND_PORT_ENV}: want a port, not the screen's own"
+                    ))
+                }
+            },
+        };
         Ok(Some(Settings {
+            hand,
             account,
             target,
             pin,
@@ -108,6 +135,33 @@ impl Settings {
     /// Whether this is the one account.
     pub fn is_for(&self, account: &str) -> bool {
         self.account == account
+    }
+
+    /// Whether the computer can also be taken over.
+    pub fn has_hand(&self) -> bool {
+        self.hand.is_some()
+    }
+
+    /// A line to this port of the computer, which has shown the one certificate.
+    pub(crate) async fn reach(&self, at: SocketAddr) -> Result<Inside, Why> {
+        let tcp = timeout(CONNECT, egress::tcp_connect_checked(at)).await;
+        let tcp = tcp.ok().and_then(Result::ok).ok_or(Why::Unreachable)?;
+        let _ = tcp.set_nodelay(true);
+        let tls = timeout(CONNECT, screen_view::pinned(tcp, at.ip(), self.pin)).await;
+        tls.unwrap_or(Err(Why::Unreachable))
+    }
+
+    /// Ends when this person may no longer be here, or after the longest time.
+    pub(crate) async fn until_over(&self, app: &Arc<App>, creds: &Creds) {
+        let watching = async {
+            loop {
+                tokio::time::sleep(self.recheck).await;
+                if !may_watch(app, creds).await {
+                    return;
+                }
+            }
+        };
+        let _ = timeout(LONGEST, watching).await;
     }
 }
 
@@ -144,18 +198,30 @@ fn password(path: &Path) -> Result<Password, &'static str> {
     Password::new(raw.trim_ascii_end()).ok_or("must hold the eight characters of the password")
 }
 
-/// The part that needs only the request: is this somebody asking to watch? `None` for everything else.
-pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
-    app.config.novie_screen.as_ref()?;
-    let asks =
-        req.uri().path() == PATH && workspace_proxy::is_ws_handshake(req.method(), req.headers());
-    asks.then(|| {
-        Creds::from_headers(
+/// Which of the two lines somebody asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks {
+    /// To watch: this file.
+    Watch,
+    /// To take over: `novie_hand.rs`.
+    Hand,
+}
+
+/// The part that needs only the request: is this somebody asking for her computer? `None` for everything else.
+pub fn knock(app: &App, req: &Request<Body>) -> Option<(Asks, Creds)> {
+    let settings = app.config.novie_screen.as_ref()?;
+    let asks = match req.uri().path() {
+        PATH => Asks::Watch,
+        novie_hand::PATH if settings.has_hand() => Asks::Hand,
+        _ => return None,
+    };
+    workspace_proxy::is_ws_handshake(req.method(), req.headers()).then(|| {
+        let headers = req.headers().iter();
+        let creds = Creds::from_headers(
             req.method().as_str(),
-            req.headers()
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_bytes())),
-        )
+            headers.map(|(k, v)| (k.as_str(), v.as_bytes())),
+        );
+        (asks, creds)
     })
 }
 
@@ -173,8 +239,8 @@ pub async fn may_watch(app: &Arc<App>, creds: &Creds) -> bool {
             && matches!(who.credential, Credential::Session { .. }))
 }
 
-/// Opens the view. The caller has asked [`knock`] and [`may_watch`].
-pub fn serve(app: &Arc<App>, creds: Creds, mut req: Request<Body>) -> Response<Body> {
+/// Opens the line. The caller has asked [`knock`] and [`may_watch`].
+pub fn serve(app: &Arc<App>, asks: Asks, creds: Creds, mut req: Request<Body>) -> Response<Body> {
     let key = req.headers().get(header::SEC_WEBSOCKET_KEY);
     let accept = key.map(|k| screen_view::accept_key(k.as_bytes()));
     let Some(Ok(accept)) = accept.map(HeaderValue::try_from) else {
@@ -186,13 +252,17 @@ pub fn serve(app: &Arc<App>, creds: Creds, mut req: Request<Body>) -> Response<B
         let Ok(page) = page.await else { return };
         let page = screen_view::page_socket(hyper_util::rt::TokioIo::new(page)).await;
         let since = Instant::now();
-        eprintln!("[novie-screen] opened");
-        let why = watch(&app, &creds, page).await;
-        eprintln!(
-            "[novie-screen] closed reason={} seconds={}",
-            why.word(),
-            since.elapsed().as_secs()
-        );
+        let name = match asks {
+            Asks::Watch => "novie-screen",
+            Asks::Hand => "novie-hand",
+        };
+        eprintln!("[{name}] opened");
+        let word = match asks {
+            Asks::Watch => watch(&app, &creds, page).await.word(),
+            Asks::Hand => novie_hand::carry(&app, &creds, page).await,
+        };
+        let seconds = since.elapsed().as_secs();
+        eprintln!("[{name}] closed reason={word} seconds={seconds}");
     });
     let mut out = Response::new(Body::empty());
     *out.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
@@ -204,7 +274,7 @@ pub fn serve(app: &Arc<App>, creds: Creds, mut req: Request<Body>) -> Response<B
     out
 }
 
-type Page = screen_view::PageSocket<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
+pub(crate) type Page = screen_view::PageSocket<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
 
 async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
     let Some(settings) = app.config.novie_screen.as_ref() else {
@@ -226,21 +296,13 @@ async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
         }
     };
     let until_over = async {
-        let watching = async {
-            loop {
-                tokio::time::sleep(settings.recheck).await;
-                if !may_watch(app, creds).await {
-                    return;
-                }
-            }
-        };
-        let _ = timeout(LONGEST, watching).await;
+        settings.until_over(app, creds).await;
         Why::Ended
     };
     screen_view::show(screen, page, Pace::default(), until_over).await
 }
 
-type Inside = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
+pub(crate) type Inside = tokio_rustls::client::TlsStream<tokio::net::TcpStream>;
 
 async fn sign_in(settings: &Settings) -> Result<screen_view::Screen<Inside>, Why> {
     let tcp = timeout(CONNECT, egress::tcp_connect_checked(settings.target))
@@ -288,6 +350,11 @@ mod tests {
         let s = read(&good).unwrap().unwrap();
         assert!(s.is_for("account-1") && !s.is_for("account-2") && !s.is_for(""));
         assert_eq!(format!("{s:?}"), "novie_screen::Settings(..)");
+        assert!(!s.has_hand());
+        let mut env = good.clone();
+        env.insert(HAND_PORT_ENV, "5902".into());
+        let hand = read(&env).unwrap().unwrap().hand.unwrap();
+        assert_eq!(hand.at.to_string(), "127.0.0.1:5902");
 
         for off in ["", "0", " "] {
             let mut env = good.clone();
@@ -331,6 +398,10 @@ mod tests {
             ),
             (RECHECK_ENV, "60001".into()),
             (RECHECK_ENV, "soon".into()),
+            (HAND_PORT_ENV, "0".into()),
+            (HAND_PORT_ENV, "5901".into()), // the screen itself
+            (HAND_PORT_ENV, "127.0.0.1:5902".into()),
+            (HAND_PORT_ENV, "70000".into()),
         ];
         for (name, value) in bad {
             let mut env = good.clone();

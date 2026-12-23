@@ -170,7 +170,10 @@ code-engine-relay = { path = "../../crates/code-engine-relay" }
 # Track R11: the Code engine facts the front can answer for itself (code_facts.rs).
 engine-facts = { path = "../../crates/engine-facts" }
 # Watching Novie's screen (novie_screen.rs, NOEVIA_NOVIE_SCREEN): the VNC and TLS side, watch-only by construction.
+passkey = { path = "../../crates/passkey" }
+screen-hand = { path = "../../crates/screen-hand" }
 screen-view = { path = "../../crates/screen-view" }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 # area-ct: the framing reasoner of the native turn (chat_framing_native.rs).
 framing-reasoner = { path = "../../crates/framing-reasoner" }

@@ -124,6 +124,15 @@ fn password_file(dir: &Path) -> String {
 
 /// The app; `screen` is the computer it watches, or nothing when the switch is off.
 async fn front(data: &Path, screen: Option<SocketAddr>, pin: &str) -> SocketAddr {
+    front_env(data, screen, pin, None).await
+}
+
+async fn front_env(
+    data: &Path,
+    screen: Option<SocketAddr>,
+    pin: &str,
+    hand: Option<u16>,
+) -> SocketAddr {
     let mut env: HashMap<&str, String> = HashMap::from([
         ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
         ("UI_PORT", "1".into()),
@@ -143,6 +152,9 @@ async fn front(data: &Path, screen: Option<SocketAddr>, pin: &str) -> SocketAddr
             ("NOEVIA_NOVIE_SCREEN_PASSWORD_FILE", password_file(data)),
             ("NOEVIA_NOVIE_SCREEN_RECHECK_MS", "100".into()),
         ]);
+        if let Some(port) = hand {
+            env.insert("NOEVIA_NOVIE_SCREEN_HAND_PORT", port.to_string());
+        }
     }
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -271,16 +283,7 @@ async fn he_sees_the_picture_and_nothing_he_sends_reaches_the_computer() {
 async fn the_diary_lock_does_not_close_his_view_and_opens_nothing_for_others() {
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
-    let now = noevia_server::identity::now_ms();
-    let lock = serde_json::json!({"version": 3, "taint": {
-        "tainted": true, "firstTaintedAtMs": now - 60_000, "lastReadAtMs": now - 60_000,
-        "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null
-    }});
-    for account in [A, C] {
-        let dir = data.path().join("users").join(account);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("hermes-diary-tainted.json"), lock.to_string()).unwrap();
-    }
+    lock_diary(data.path(), &[A, C]);
     let her = computer().await;
     let front = front(data.path(), Some(her.at), &pin()).await;
     let him = [("cookie", ADMIN), OURS, SITE];
@@ -427,4 +430,368 @@ async fn the_page_is_told_why_there_is_no_picture() {
     let mut page = watch(stranger).await;
     assert_eq!(read(&mut page, usize::MAX).await, (vec![], Some(4002)));
     assert!(her.heard.lock().unwrap().is_empty());
+}
+
+// ---- Taking over (novie_hand.rs), against a made-up hand. The real one and its rules: crates/screen-hand, bins/novie-hand.
+
+use noevia_server::novie_hand::PATH as HAND;
+use screen_hand::wire::{FromHand, Offer, Over, Reader, ToHand, Wire};
+
+/// A made-up hand: lets everybody in who sends an answer, and writes down what it hears.
+struct MadeUpHand {
+    port: u16,
+    calls: Arc<Mutex<usize>>,
+    heard: Arc<Mutex<Vec<ToHand>>>,
+    /// Lines closed on it.
+    lost: Arc<Mutex<usize>>,
+    /// What it says without being asked.
+    say: tokio::sync::broadcast::Sender<FromHand>,
+}
+
+impl MadeUpHand {
+    fn heard(&self) -> Vec<ToHand> {
+        self.heard.lock().unwrap().clone()
+    }
+
+    async fn hears(&self, n: usize) -> Vec<ToHand> {
+        for _ in 0..300 {
+            if self.heard().len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.heard()
+    }
+}
+
+async fn made_up_hand(key: &'static [u8]) -> MadeUpHand {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(CERT)],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key)),
+        )
+        .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let hand = MadeUpHand {
+        port,
+        calls: Arc::default(),
+        heard: Arc::default(),
+        lost: Arc::default(),
+        say: tokio::sync::broadcast::channel(8).0,
+    };
+    let (calls, heard, lost) = (
+        Arc::clone(&hand.calls),
+        Arc::clone(&hand.heard),
+        Arc::clone(&hand.lost),
+    );
+    let say = hand.say.clone();
+    tokio::spawn(async move {
+        while let Ok((io, _)) = listener.accept().await {
+            *calls.lock().unwrap() += 1;
+            let (tls, heard, lost, mut say) = (
+                tls.clone(),
+                Arc::clone(&heard),
+                Arc::clone(&lost),
+                say.subscribe(),
+            );
+            tokio::spawn(async move {
+                let Ok(mut io) = tls.accept(io).await else {
+                    return;
+                };
+                let offer = FromHand::Offer(Offer {
+                    challenge: [251; 32],
+                    rp_id: "app.example.test".into(),
+                    passkeys: vec!["AAAA".into()],
+                });
+                let _ = io.write_all(&offer.bytes()).await;
+                let _ = io.flush().await;
+                let (mut reader, mut piece) = (Reader::<ToHand>::default(), [0u8; 1024]);
+                loop {
+                    let out = tokio::select! {
+                        n = io.read(&mut piece) => {
+                            let Some(n) = n.ok().filter(|n| *n > 0) else { break };
+                            reader.feed(&piece[..n]);
+                            let mut out = Vec::new();
+                            while let Some(m) = reader.next_message().unwrap() {
+                                match &m {
+                                    ToHand::Answer(_) => out.push(FromHand::Yours { idle: 300 }),
+                                    ToHand::GiveBack => out.push(FromHand::Over(Over::GaveBack)),
+                                    _ => {}
+                                }
+                                heard.lock().unwrap().push(m);
+                            }
+                            out
+                        }
+                        said = say.recv() => said.into_iter().collect(),
+                    };
+                    for m in out {
+                        let _ = io.write_all(&m.bytes()).await;
+                        let _ = io.flush().await;
+                    }
+                }
+                *lost.lock().unwrap() += 1;
+            });
+        }
+    });
+    hand
+}
+
+/// The app with a screen nobody asks for and this hand.
+async fn front_with_hand(data: &Path, port: u16) -> SocketAddr {
+    let screen = SocketAddr::from(([127, 0, 0, 1], 1));
+    front_env(data, Some(screen), &pin(), Some(port)).await
+}
+
+async fn reach(front: SocketAddr) -> Page {
+    let (status, head, io) = ws_open(front, HAND, &[("cookie", ADMIN), OURS, SITE]).await;
+    assert_eq!(status, 101, "{head}");
+    WebSocketStream::from_raw_socket(io, Role::Client, None).await
+}
+
+/// The next thing the page is told; `None` when the line is closed.
+async fn told(page: &mut Page) -> Option<serde_json::Value> {
+    let next = async {
+        loop {
+            match page.next().await {
+                Some(Ok(Message::Text(t))) => return serde_json::from_str(&t).ok(),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                other => {
+                    assert!(!matches!(other, Some(Ok(Message::Binary(_)))), "raw bytes");
+                    return None;
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(8), next)
+        .await
+        .expect("the page hears nothing")
+}
+
+async fn send(page: &mut Page, m: &ToHand) {
+    page.send(Message::binary(m.bytes())).await.unwrap();
+}
+
+async fn taken_over(front: SocketAddr) -> Page {
+    let mut page = reach(front).await;
+    assert!(told(&mut page).await.unwrap()["offer"].is_object());
+    send(&mut page, &ToHand::Answer("{}".into())).await;
+    assert_eq!(
+        told(&mut page).await,
+        Some(serde_json::json!({"yours": 300}))
+    );
+    page
+}
+
+fn typed(s: &str) -> ToHand {
+    ToHand::Text(zeroize::Zeroizing::new(s.to_owned()))
+}
+
+/// Turns the Diary lock of these accounts on.
+fn lock_diary(data: &Path, accounts: &[&str]) {
+    let now = noevia_server::identity::now_ms();
+    let lock = serde_json::json!({"version": 3, "taint": {
+        "tainted": true, "firstTaintedAtMs": now - 60_000, "lastReadAtMs": now - 60_000,
+        "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null
+    }});
+    for account in accounts {
+        let dir = data.join("users").join(account);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hermes-diary-tainted.json"), lock.to_string()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn he_takes_over_and_what_he_does_arrives_and_is_kept_nowhere() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let hand = made_up_hand(KEY).await;
+    let front = front_with_hand(data.path(), hand.port).await;
+    let mut page = reach(front).await;
+    assert_eq!(
+        told(&mut page).await,
+        Some(serde_json::json!({"offer": {
+            "challenge": "-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s",
+            "rpId": "app.example.test", "passkeys": ["AAAA"],
+        }}))
+    );
+    let acts = [
+        ToHand::Answer(r#"{"id":"AAAA"}"#.into()),
+        ToHand::Pointer {
+            x: 7,
+            y: 9,
+            buttons: 1,
+        },
+        ToHand::Key {
+            sym: 65,
+            down: true,
+        },
+        typed("MARKER-TYPED"),
+        ToHand::StillHere,
+    ];
+    for m in &acts {
+        send(&mut page, m).await;
+    }
+    assert_eq!(hand.hears(5).await, acts);
+    assert_eq!(told(&mut page).await.unwrap()["yours"], 300);
+    hand.say.send(FromHand::Soon(30)).unwrap();
+    assert_eq!(told(&mut page).await, Some(serde_json::json!({"soon": 30})));
+    send(&mut page, &ToHand::GiveBack).await;
+    assert_eq!(
+        told(&mut page).await,
+        Some(serde_json::json!({"over": "gave-back"}))
+    );
+    assert_eq!(told(&mut page).await, None);
+    nothing_kept(data.path());
+}
+
+/// No marker in any file of the app.
+fn nothing_kept(data: &Path) {
+    let mut files = vec![data.to_path_buf()];
+    while let Some(p) = files.pop() {
+        if p.is_dir() {
+            files.extend(std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()));
+        } else if !p.ends_with("screen-password") {
+            let bytes = std::fs::read(&p).unwrap();
+            let found = bytes.windows(6).any(|w| w == b"MARKER");
+            assert!(!found, "{}", p.display());
+        }
+    }
+}
+
+#[tokio::test]
+async fn with_the_diary_lock_on_he_cannot_take_over() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    lock_diary(data.path(), &[A]);
+    let hand = made_up_hand(KEY).await;
+    let front = front_with_hand(data.path(), hand.port).await;
+    let him = [("cookie", ADMIN), OURS, SITE];
+    let (status, head, _) = ws_open(front, HAND, &him).await;
+    assert_eq!(status, 403, "{head}");
+    assert_eq!(*hand.calls.lock().unwrap(), 0, "the computer was called");
+}
+
+#[tokio::test]
+async fn a_lock_that_comes_on_in_the_middle_ends_it_before_the_next_key() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let hand = made_up_hand(KEY).await;
+    let front = front_with_hand(data.path(), hand.port).await;
+    let mut page = taken_over(front).await;
+    send(&mut page, &typed("before")).await;
+    assert_eq!(hand.hears(2).await.len(), 2);
+    lock_diary(data.path(), &[A]);
+    send(&mut page, &typed("MARKER-AFTER")).await;
+    assert_eq!(
+        told(&mut page).await,
+        Some(serde_json::json!({"over": "diary"}))
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(hand.heard().len(), 2, "something came through");
+    assert_eq!(*hand.lost.lock().unwrap(), 1, "the line is still open");
+    nothing_kept(data.path());
+}
+
+#[tokio::test]
+async fn for_everybody_else_there_is_nothing_to_take_over() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let hand = made_up_hand(KEY).await;
+    let with = front_with_hand(data.path(), hand.port).await;
+    let watch_only = front(
+        data.path(),
+        Some(SocketAddr::from(([127, 0, 0, 1], 1))),
+        &pin(),
+    )
+    .await;
+    let off = front(data.path(), None, "").await;
+    let him = ("cookie", ADMIN);
+    let callers: Vec<(&str, SocketAddr, Headers)> = vec![
+        ("signed out", with, vec![OURS, SITE]),
+        ("a member", with, vec![("cookie", MEMBER), OURS, SITE]),
+        (
+            "another admin",
+            with,
+            vec![("cookie", OTHER_ADMIN), OURS, SITE],
+        ),
+        (
+            "a page elsewhere",
+            with,
+            vec![him, ("origin", "https://evil.test")],
+        ),
+        ("a page that doesn't say", with, vec![him, SITE]),
+        ("him, watching only", watch_only, vec![him, OURS, SITE]),
+        ("him, switched off", off, vec![him, OURS, SITE]),
+    ];
+    for (who, front, headers) in callers {
+        let (status, head, _) = ws_open(front, HAND, &headers).await;
+        assert!(status >= 400, "{who}: {head}");
+        let (_, nowhere, _) = ws_open(front, "/api/novie-scream/hand", &headers).await;
+        assert_eq!(same(&head), same(&nowhere), "{who}");
+    }
+    assert_eq!(*hand.calls.lock().unwrap(), 0, "the computer was called");
+}
+
+#[tokio::test]
+async fn signing_out_leaving_or_nonsense_gives_it_back() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let hand = made_up_hand(KEY).await;
+    let front = front_with_hand(data.path(), hand.port).await;
+    let gone = async |n: usize| {
+        for _ in 0..300 {
+            if *hand.lost.lock().unwrap() == n {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the hand still has a line, end {n}");
+    };
+    drop(taken_over(front).await);
+    gone(1).await;
+    let nonsense = [
+        Message::binary(vec![9u8, 0, 0]),
+        Message::binary([ToHand::StillHere.bytes(), ToHand::StillHere.bytes()].concat()),
+        Message::binary(Vec::new()),
+        Message::text("{}"),
+    ];
+    for (i, m) in nonsense.into_iter().enumerate() {
+        let mut page = taken_over(front).await;
+        page.send(m).await.unwrap();
+        assert_eq!(told(&mut page).await.unwrap()["over"], "bad", "{i}");
+        gone(i + 2).await;
+    }
+    let mut page = taken_over(front).await;
+    let db = Connection::open(data.path().join("cowork.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("DELETE FROM sessions WHERE user_id=?1", [A])
+        .unwrap();
+    assert_eq!(told(&mut page).await.unwrap()["over"], "ended");
+    gone(6).await;
+}
+
+#[tokio::test]
+async fn he_is_told_when_there_is_no_hand_or_not_hers() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let nobody = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let front = front_with_hand(data.path(), nobody).await;
+    let mut page = reach(front).await;
+    assert_eq!(told(&mut page).await.unwrap()["over"], "unreachable");
+    // Another computer: the certificate the settings name is not the one it shows.
+    let hand = made_up_hand(KEY).await;
+    let screen = SocketAddr::from(([127, 0, 0, 1], 1));
+    let front = front_env(data.path(), Some(screen), &"ab".repeat(32), Some(hand.port)).await;
+    let mut page = reach(front).await;
+    assert_eq!(told(&mut page).await.unwrap()["over"], "not-her");
+    assert!(hand.heard().is_empty());
 }
