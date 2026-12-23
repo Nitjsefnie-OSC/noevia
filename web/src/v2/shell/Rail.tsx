@@ -1010,9 +1010,9 @@ function ChannelsList({
 }
 
 /** Novie's Place in the Agents menu: drawn only while it answers (AppShell). */
-export interface RailPlace { open: boolean; go: () => void }
+export interface RailPlace { name: string; open: boolean; go: () => void }
 
-/** Agents' list: exact 3 top items (Everything in RailPrimary above, then Tasks and Make here), #Channels, Sessions, and Stop all agents. */
+/** Agents' list: Everything (RailPrimary, above), Tasks, Novie's Place while it answers, #Channels, Sessions, and Stop all agents. */
 function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, place }: { surface: Surface | null; collapsed: boolean; agentNav: AgentNav; nav: Nav; onNavigate?: () => void; sheet?: boolean; place?: RailPlace }) {
   const t = useT();
   const parts = useHashParts();
@@ -1051,8 +1051,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
         <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={(onAgents && parts[0] === 'workflows') || surface === 'workflows'}
           onClick={() => nav('agents', 'workflows')} />
       )}
-      {/* Product name, the same in every language. */}
-      {place && <RailRow icon={Waves} label="Novie's Place" collapsed={collapsed} active={place.open} onClick={place.go} />}
+      {place && <RailRow icon={Waves} label={place.name} collapsed={collapsed} active={place.open} onClick={place.go} />}
       {!collapsed && agentsAvailable && (
         <ChannelsList
           activeChannel={activeChannel}

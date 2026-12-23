@@ -369,7 +369,7 @@ export function AppShell() {
                 onClose={closeMenu}
                 onSettings={() => openSettingsPage()}
                 agentNav={{ recent: layout.agentRecent }}
-                place={visibleWorkspaces(health).some((w) => w.id === 'novies-place') ? { open: activeApp === 'novies-place', go: () => pickWorkspace('novies-place') } : undefined}
+                place={visibleWorkspaces(health).some((w) => w.id === 'novies-place') ? { name: WORKSPACES.find((w) => w.id === 'novies-place')!.name, open: activeApp === 'novies-place', go: () => pickWorkspace('novies-place') } : undefined}
               />
             </div>
           )}

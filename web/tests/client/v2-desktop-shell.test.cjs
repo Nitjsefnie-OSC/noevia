@@ -51,14 +51,14 @@ test('the slim menu: Agents, Chat, Diary, Make, then Settings; no strip, no seco
     await d.waitFor(() => entry(d, 'agent'), { what: 'the menu' });
     assert.equal(d.q('[data-shell]').getAttribute('data-shell'), 'desktop');
     assert.deepEqual(d.qa('[data-slim-menu] a').map((a) => a.getAttribute('data-mode')), ['agent', 'classic', 'diary', 'make', 'settings']);
-    assert.equal(d.q('.mode-header, .mode-switch, header.top [data-engine-entry]'), null);
+    assert.equal(d.qa('.mode-header, .mode-switch, header.top [data-engine-entry]').length, 0);
     assert.equal(entry(d, 'classic').getAttribute('aria-expanded'), 'true');
     assert.equal(entry(d, 'classic').getAttribute('aria-controls'), second(d).id);
     assert.equal(entry(d, 'agent').hasAttribute('aria-expanded'), false, 'only the entry you are on has a menu to open');
     await d.click(entry(d, 'make'));
     await d.waitFor(() => d.w.location.hash === '#/make', { what: 'Make' });
-    assert.equal(second(d), null, 'everything Make offers is on its page');
-    assert.equal(entry(d, 'make').getAttribute('aria-current'), 'page');
+    await d.waitFor(() => entry(d, 'make').getAttribute('aria-current') === 'page', { what: 'Make to be current' });
+    assert.equal(!second(d), true, 'everything Make offers is on its page');
   });
 });
 
@@ -101,7 +101,7 @@ test('the button in the second menu puts it away and hands the focus to its entr
     close.focus();
     await d.click(close);
     assert.equal(isOut(d), false);
-    assert.equal(d.w.document.activeElement, entry(d, 'classic'));
+    assert.equal(d.w.document.activeElement === entry(d, 'classic'), true, `the focus is on ${d.w.document.activeElement?.outerHTML.slice(0, 80)}`);
   });
 });
 
@@ -144,7 +144,7 @@ test('a page that opens with its own large heading does not get its name twice; 
   await withDom(server, { role: 'admin', hash: '#/make', handler: handlerWith(CHATS) }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => d.q('main h1'), { what: 'the Make page', timeout: 5000 });
-    assert.equal(d.q('header.top'), null);
+    assert.equal(d.qa('header.top').length, 0);
     assert.match(d.w.document.title, /^Make/, 'the tab still names the page');
     d.w.location.hash = '#/chat';
     const head = await d.waitFor(() => d.q('header.top'), { what: 'the chat head' });
@@ -161,8 +161,8 @@ test('a phone keeps its own frame: no slim menu, Engine in the page bar as "Mode
     await d.click(d.q('[data-phone-tab="more"]'));
     const sheet = await d.waitFor(() => d.q('[data-more-sheet]'), { what: 'More' });
     assert.deepEqual([...sheet.querySelectorAll('.side-label > :first-child')].map((n) => n.textContent.trim()), ['Projects', 'All']);
-    assert.equal(sheet.querySelector('.side-archive'), null);
-    assert.equal(d.q('[data-slim-menu], #v2-second-menu'), null);
+    assert.equal(sheet.querySelectorAll('.side-archive').length, 0);
+    assert.equal(d.qa('[data-slim-menu], #v2-second-menu').length, 0);
   });
 });
 

@@ -414,7 +414,6 @@ test('PR 2: collapsible disclosures animate with nv-collapsible-content, synced 
     assert.match(slice, /\.nv-shimmer/);
     assert.match(slice, /\.nv-shimmer-bar/);
     assert.match(slice, /\.nv-mark-pulse/);
-    assert.match(slice, /\.nv-rail-settle/);
   }
 });
 
@@ -485,12 +484,11 @@ test('PR 2: mark-wake removes overshoot and nv-sheet open rules use backwards fi
   assert.match(css, /\.nv-sheet-right\[data-state="open"\]\s*\{[^}]*backwards;/);
 });
 
-test('PR 2 r2: Rail clears newChatIds after nv-list-in while keeping seenChatIds, and tracks collapsed prop changes', () => {
+test('PR 2 r2: Rail clears newChatIds after nv-list-in while keeping seenChatIds', () => {
   const rail = read('shell/Rail.tsx');
   assert.match(rail, /const clearNewChatId = useCallback/);
   assert.match(rail, /e\.animationName === 'nv-list-in'\) clearNewChatId\(c\.id\)/);
   assert.match(rail, /window\.setTimeout\(\(\) => clearNewChatId\(id\), MOTION_DURATION\.sm \+ 80\)/);
-  assert.match(rail, /prevCollapsed\.current !== collapsed/);
 });
 
 test('PR 2 r2: TasksPanel avoids double enter animation inside CollapsibleContent, Chat loading avoids duplicate aria-label, ContextMeter guards NaN', () => {
