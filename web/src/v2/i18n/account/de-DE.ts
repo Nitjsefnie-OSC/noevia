@@ -418,6 +418,7 @@ export const DE_DE_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedTimeout": "Gespeichert, aber der Speicher hat zu lange nicht geantwortet und konnte daher nicht geprüft werden.",
   "account.conn.savedUnverified": "Gespeichert, aber Noevia konnte nicht prüfen, ob es funktioniert. Versuche „Verbindung testen“.",
   "account.conn.savedUnlisted": "Gespeichert, aber Noevia konnte nicht prüfen, ob es funktioniert. Öffne „Ordner ändern“ und sieh nach, ob der Ordner da ist.",
+  "account.conn.savedUntested": "Gespeichert, aber Noevia konnte nicht prüfen, ob es funktioniert. Öffne „Verbindung ändern“, dann „Verbindung testen“.",
   "account.conn.storageRejected": "Der Speicher hat diesen Benutzernamen und dieses Passwort nicht akzeptiert. Prüfe sie und versuche es noch einmal.",
   "account.conn.storageSaveFailed": "Der Speicher konnte nicht gespeichert werden. Prüfe die Angaben und versuche es noch einmal.",
   "account.conn.storageTestFailed": "Der Test hat nicht geklappt. Prüfe die Angaben und versuche es noch einmal.",

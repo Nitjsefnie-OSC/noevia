@@ -418,6 +418,7 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedTimeout": "Enregistré, mais le stockage a mis trop de temps à répondre et n’a donc pas pu être vérifié.",
   "account.conn.savedUnverified": "Enregistré, mais Noevia n’a pas pu vérifier que cela fonctionne. Essayez « Tester la connexion ».",
   "account.conn.savedUnlisted": "Enregistré, mais Noevia n’a pas pu vérifier que cela fonctionne. Ouvrez « Changer de dossier » pour voir si le dossier est là.",
+  "account.conn.savedUntested": "Enregistré, mais Noevia n’a pas pu vérifier que cela fonctionne. Ouvrez « Modifier la connexion », puis « Tester la connexion ».",
   "account.conn.storageRejected": "Le stockage n’a pas accepté cet identifiant et ce mot de passe. Vérifiez-les et réessayez.",
   "account.conn.storageSaveFailed": "Le stockage n’a pas pu être enregistré. Vérifiez les informations et réessayez.",
   "account.conn.storageTestFailed": "Le test a échoué. Vérifiez les informations et réessayez.",

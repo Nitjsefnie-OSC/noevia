@@ -361,6 +361,31 @@ test('after "refused" neither switching apps nor the network makes it ask sooner
   });
 });
 
+test('a line that falls silent is believed for 35 seconds while watching, and for 22 while he has her computer', async () => {
+  await withDom(server, {}, async (d) => {
+    const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
+    const { views, tools } = madeUp(d);
+    const slow = d.w.setTimeout;
+    const waits = [];
+    d.w.setTimeout = global.window.setTimeout = (f, ms, ...a) => { if (ms > 13_000 && ms < 40_000) waits.push({ f, ms }); return slow.call(d.w, f, ms, ...a); };
+    const told = [];
+    const watching = watchScreen(d.w.document.createElement('div'), (s) => told.push(s.at), tools);
+    const about = (n) => assert.ok(Math.abs(waits.at(-1).ms - n) < 1000, `${waits.at(-1).ms} is about ${n}`);
+    try {
+      await until(d, views, 1);
+      views[0].line.say(2);
+      about(35_000);
+      watching.grip({ touch() {}, near: false, fingers: true });
+      about(22_000);
+      views[0].line.say(1);
+      about(22_000);
+      waits.at(-1).f();
+      assert.equal(told.at(-1), 'off', 'then it is no longer live, and nothing he types goes out');
+      watching.grip(null);
+    } finally { watching.stop(); d.w.setTimeout = slow; }
+  });
+});
+
 test('nothing reads or writes a clipboard while watching, and the picture takes no events', () => {
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', f), 'utf8').replace(/^\s*(\/\/|\/\*|\*).*$/gm, '');
   const code = read('data/novie-screen.ts');

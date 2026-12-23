@@ -68,7 +68,7 @@ test('one question for a pause in typing, none for one character or an over-long
     await d.waitFor(() => waiting.bean, { what: 'the first question' });
     assert.deepEqual(box.asked(), ['bean'], 'only the text the person paused on');
     assert.match(d.text(), /Searching…/);
-    assert.doesNotMatch(d.text(), /No chats match/, 'nothing is ruled out while the files are still read');
+    assert.doesNotMatch(d.text(), /Nothing matches/, 'nothing is ruled out while the files are still read');
     await box.type('beans and');
     await d.waitFor(() => waiting['beans and'], { what: 'the second question' });
     await d.act(async () => { waiting.bean([hit('lists/week 1.txt', 'old answer')]); });
@@ -80,12 +80,13 @@ test('one question for a pause in typing, none for one character or an over-long
   });
 });
 
-test('a server without this search is asked once and leaves the names; a failure shows nothing', async () => {
+test('a server without this search is asked once and leaves the names; a failure says so', async () => {
   let status = 500;
   await withDom(server, { handler: handler(() => json({ error: 'no' }, status)) }, async (d) => {
     const box = await open(d);
     await box.type('beans');
-    await d.waitFor(() => /No chats match “beans”/.test(d.text()), { what: 'the no-match line' });
+    await d.waitFor(() => /Nothing matches “beans”/.test(d.text()), { what: 'the no-match line' });
+    assert.match(d.text(), /The text in your files could not be searched just now\./, 'a failure is not the same as nothing found');
     status = 404;
     await box.type('dinner');
     await d.waitFor(() => box.asked().length === 2, { what: 'the next question' });
@@ -93,8 +94,21 @@ test('a server without this search is asked once and leaves the names; a failure
     assert.deepEqual(rows(d), [['dinner-plan.md', 'Kitchen', null]]);
     await box.type('beans again'); await d.settle(500);
     assert.deepEqual(box.asked(), ['beans', 'dinner'], 'not asked again after the 404');
-    assert.match(d.text(), /No chats match “beans again”/);
+    assert.match(d.text(), /Nothing matches “beans again”/);
+    assert.doesNotMatch(d.text(), /could not be searched/, 'a server without it has not failed');
   });
+});
+
+test('a list that is cut says that there may be more, also when only this page cut it', async () => {
+  for (const [n, says] of [[20, false], [21, true]]) {
+    const files = Array.from({ length: n }, (_, i) => hit(`week ${i}.txt`, 'beans and rice'));
+    await withDom(server, { handler: handler(() => json({ files, truncated: false })) }, async (d) => {
+      const box = await open(d);
+      await box.type('beans');
+      await d.waitFor(() => rows(d).length === 20, { what: 'the files' });
+      assert.equal(/There may be more matches/.test(d.text()), says, `${n} files`);
+    });
+  }
 });
 
 async function project(d, hash) {
@@ -131,7 +145,9 @@ test('every language has the new lines', () => {
   const dir = path.join(__dirname, '..', '..', 'src/v2/i18n/shell');
   const seen = new Set();
   for (const l of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const m = /"rail\.filesTruncated": "([^"]+)"/.exec(fs.readFileSync(path.join(dir, `${l}.ts`), 'utf8'));
+    const words = fs.readFileSync(path.join(dir, `${l}.ts`), 'utf8');
+    assert.match(words, /"rail\.filesFailed": "[^"]+"/, l);
+    const m = /"rail\.filesTruncated": "([^"]+)"/.exec(words);
     assert.ok(m, l); seen.add(m[1]);
   }
   assert.equal(seen.size, 9, 'each in its own words');
