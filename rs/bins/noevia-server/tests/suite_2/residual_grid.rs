@@ -248,7 +248,13 @@ async fn call(
     }
 }
 
-/// The one intended difference from the Node oracle (noevia#3480, noevia-rs#935). A member's
+/// The intended differences from the Node oracle, each on exactly the cases named here.
+///
+/// Fields the front added after the Node answers were recorded: `kind` on the engine row of
+/// `GET /api/providers` (#3503) and `maxEffort` in `GET /api/reasoning-settings` (#4202), for a
+/// signed-in member or admin.
+///
+/// Fields the front leaves out (noevia#3480, noevia-rs#935): a member's
 /// `GET /api/providers` leaves `baseUrl` and `apiKeyMasked` out of the engine row (`default`) and
 /// of shared rows, on purpose: non-admins must not see internal endpoints or the operator's key.
 /// The Node oracle still returns them, so this one case expects the oracle body with exactly those
@@ -257,6 +263,19 @@ async fn call(
 /// before.
 fn intended_difference(id: &str, expected: &Value) -> Value {
     let mut body = expected.clone();
+    if matches!(
+        id,
+        "GET /api/reasoning-settings member" | "GET /api/reasoning-settings admin"
+    ) {
+        body["json"]["maxEffort"] = json!("high");
+    }
+    if matches!(id, "GET /api/providers member" | "GET /api/providers admin") {
+        for row in body["json"]["providers"].as_array_mut().unwrap() {
+            if row["id"] == "default" {
+                row["kind"] = json!("openai-compatible");
+            }
+        }
+    }
     if id != "GET /api/providers member" {
         return body;
     }
