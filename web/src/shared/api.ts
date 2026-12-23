@@ -208,6 +208,9 @@ export async function saveStorage(body: StorageConnection & { secret?: string })
   return res.json() as Promise<StorageSaveResult>;
 }
 export const testStorage = (body: Partial<StorageConnection> & { secret?: string; useSavedSecret?: boolean }) => postJson<{ ok: true }>('/api/integrations/storage/test', body);
+/** #2768: the WebDAV address of the account's own space, as the storage server's own list names it, asked with the typed login (or the
+ *  saved password, under Test's rule). Nothing is saved. `storageSpaceNotOffered`: this server names none. */
+export const findStorageSpace = (body: Partial<StorageConnection> & { secret?: string; useSavedSecret?: boolean }) => postJson<{ webDavUrl: string }>('/api/integrations/storage/space', body);
 /** #1427: a Nextcloud sign-in failure keeps the server's `code` (nextcloudUnreachable, nextcloudNotFound,
  *  nextcloudThrottled, nextcloudHttpsRequired, nextcloudFlowExpired, storageLoginRejected) plus
  *  `reason` and `retryAfter`, so the screen can say what actually happened. */
