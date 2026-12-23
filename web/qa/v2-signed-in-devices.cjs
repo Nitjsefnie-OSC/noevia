@@ -93,10 +93,12 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
   let port = PORT;
   const phone = { width: 390, height: 844 }; const desk = { width: 1440, height: 900 };
   try {
-    for (const size of [phone, desk]) for (const scheme of ['light', 'dark']) await run(browser, port++, { mode: '1', scheme, ...size });
-    await run(browser, port++, { mode: '1', scheme: 'light', locale: 'fr-FR', ...phone });
-    await run(browser, port++, { mode: '1', scheme: 'light', locale: 'es-ES', ...phone });
-    for (const mode of ['some', 'fail']) await run(browser, port++, { mode, scheme: 'light', ...phone });
+    const jobs = [];
+    for (const size of [phone, desk]) for (const scheme of ['light', 'dark']) jobs.push({ mode: '1', scheme, ...size });
+    for (const locale of ['fr-FR', 'es-ES']) jobs.push({ mode: '1', scheme: 'light', locale, ...phone });
+    for (const mode of ['some', 'fail']) jobs.push({ mode, scheme: 'light', ...phone });
+    // Each has its own server and page, so three run side by side.
+    await Promise.all([0, 1, 2].map(async () => { for (let job = jobs.shift(); job; job = jobs.shift()) await run(browser, port++, job); }));
   } catch (e) { check(false, `script error: ${e && e.stack ? e.stack : e}`); }
   await browser.close();
   console.log(failed ? `${failed} check(s) failed` : 'QA passed');
