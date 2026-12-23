@@ -15,7 +15,7 @@ import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { useT } from '../i18n';
-import { formatClock, formatDay } from '../i18n/format';
+import { formatClock, formatDay, formatLongDay } from '../i18n/format';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-chat.css';
@@ -163,9 +163,9 @@ function Doing({ state }: { state: NovieState }) {
 const dayBefore = (lines: Line[], i: number): string | null => {
   const line = lines[i]!;
   if (line.kind !== 'said') return null;
-  const day = formatDay(new Date(line.at));
-  for (let j = i - 1; j >= 0; j -= 1) { const l = lines[j]!; if (l.kind === 'said') return formatDay(new Date(l.at)) === day ? null : day; }
-  return day;
+  const at = new Date(line.at), day = formatDay(at), words = formatLongDay(at, at.getFullYear() !== new Date().getFullYear());
+  for (let j = i - 1; j >= 0; j -= 1) { const l = lines[j]!; if (l.kind === 'said') return formatDay(new Date(l.at)) === day ? null : words; }
+  return words;
 };
 
 function Said({ line, day }: { line: Line; day: string | null }) {

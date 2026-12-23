@@ -233,6 +233,28 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
                 password.display().to_string(),
             ),
         ]);
+        // So is her tab (novie_tab.rs).
+        let secret = |name: &str, text: &str| {
+            let file = data_dir.join(name);
+            std::fs::write(&file, text).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o400);
+            std::fs::set_permissions(&file, mode).unwrap();
+            file.display().to_string()
+        };
+        let host = format!("novie-door ssh-ed25519 {}", "MadeUp".repeat(11));
+        env.extend([
+            ("NOEVIA_NOVIE_TAB".into(), "1".into()),
+            ("NOEVIA_NOVIE_TAB_ACCOUNT".into(), OWNER_A.into()),
+            ("NOEVIA_NOVIE_TAB_DOOR".into(), "novie@127.0.0.1:9".into()),
+            (
+                "NOEVIA_NOVIE_TAB_KEY_FILE".into(),
+                secret("door-key", "-----BEGIN OPENSSH PRIVATE KEY-----"),
+            ),
+            (
+                "NOEVIA_NOVIE_TAB_HOST_KEY_FILE".into(),
+                secret("door-host", &host),
+            ),
+        ]);
     }
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = noevia_server::App::new(config);
@@ -634,8 +656,9 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     let f = send(addr, "GET", "/api/features", &[("Cookie", COOKIE_OWNER)]).await;
     assert_eq!(f.status, 200, "GET /api/features body: {}", f.body);
     assert_eq!(f.json()["flags"]["workspaceNoviesPlace"], json!(true));
-    // Her computer's screen is for one account. Nobody else finds as much as the word in the answer.
+    // Her computer's screen and her tab are for one account. Nobody else finds as much as the word in the answer.
     assert_eq!(f.json()["flags"]["workspaceNovieComputer"], json!(true));
+    assert_eq!(f.json()["flags"]["novieTab"], json!(true));
     let bearer = format!("Bearer {DEVICE_TOKEN}");
     for (name, value) in [
         ("Cookie", COOKIE_OTHER_ADMIN),
@@ -645,7 +668,8 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
         let f = send(addr, "GET", "/api/features", &[(name, value)]).await;
         // This front has no answer for a device here; the others get the ordinary list.
         assert!(f.status == 200 || name == "Authorization", "{}", f.body);
-        assert!(!f.body.to_lowercase().contains("noviecomputer"), "{value}");
+        let said = f.body.to_lowercase();
+        assert!(!said.contains("noviecomputer") && !said.contains("novietab"), "{value}");
     }
 
     // Direct WHATWG mismatch without forbidden characters returns 400 from novies_place_routes

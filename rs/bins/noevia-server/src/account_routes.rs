@@ -184,8 +184,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                         .is_some_and(|s| s.is_for(&identity.user.id));
                 viewer_talks_to_novie = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
-                    && (app.config.novie_tab.as_ref())
-                        .is_some_and(|s| s.is_for(&identity.user.id));
+                    && (app.config.novie_tab.as_ref()).is_some_and(|s| s.is_for(&identity.user.id));
                 viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"

@@ -530,17 +530,42 @@ async fn a_plain_chat_from_the_first_touch_to_the_history() {
     let args = std::fs::read_to_string(door.dir.path().join("args")).unwrap();
     let different: BTreeSet<&str> = args.lines().collect();
     assert_eq!(different.len(), 1, "{different:?}");
-    assert!(args.contains("ClearAllForwardings=yes") && args.contains("StrictHostKeyChecking=yes"));
+    // The real `ssh`, where there is one, reads them as they are meant.
+    let args = different.first().unwrap();
+    let Ok(said) = Command::new("ssh").arg("-G").args(args.split(' ')).output() else {
+        eprintln!("no ssh on this machine: its reading of the arguments is not checked");
+        return;
+    };
+    let why = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.status.success(), "{why}");
+    let said = String::from_utf8(said.stdout).unwrap();
+    for line in [
+        "user novie",
+        "hostname 127.0.0.1",
+        "port 2222",
+        "batchmode yes",
+        "stricthostkeychecking true",
+        "hostkeyalias novie-door",
+        "clearallforwardings yes",
+        "forwardagent no",
+        "forwardx11 no",
+        "identitiesonly yes",
+        "requesttty false",
+    ] {
+        assert!(said.lines().any(|l| l == line), "{line}\n{said}");
+    }
 }
 
 #[tokio::test]
 async fn for_everybody_else_the_address_does_not_exist() {
+    // What `GET /api/features` tells whom is checked in tests/novies_place.rs.
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
     // The other administrator has the Diary too: that is a role, not a person.
     Connection::open(data.path().join("cowork.db"))
         .unwrap()
-        .execute("INSERT INTO user_features(user_id,diary_enabled,updated_at) SELECT id,1,1 FROM users",
+        .execute(
+            "INSERT INTO user_features(user_id,diary_enabled,updated_at) SELECT id,1,1 FROM users",
             [],
         )
         .unwrap();
@@ -634,19 +659,11 @@ async fn for_everybody_else_the_address_does_not_exist() {
             assert!(here.status >= 400, "{who} {path}: {}", here.status);
             assert_eq!(here.same(), nowhere.same(), "{who} {method} {path}");
         }
-        let features = call(*at, "GET", "/api/features", headers, "").await;
-        assert!(
-            !features.text.to_lowercase().contains("novietab"),
-            "{who}: {}",
-            features.text
-        );
     }
     assert!(door.heard().is_empty(), "the door was asked");
     assert!(!door.dir.path().join("args").exists());
 
     let he = Him::new(on);
-    let features = call(on, "GET", "/api/features", &he.headers(), "").await;
-    assert_eq!(features.json()["flags"]["novieTab"], json!(true));
     assert_eq!(he.get("/status").await.status, 200);
     // Losing the role ends it at once.
     Connection::open(data.path().join("cowork.db"))

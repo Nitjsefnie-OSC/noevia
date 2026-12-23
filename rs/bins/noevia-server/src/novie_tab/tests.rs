@@ -139,36 +139,6 @@ fn ssh_gets_no_command_no_forwarding_and_one_host_key() {
     assert_eq!(args.join(" "), want);
     // Nothing of a message is ever an argument, where other processes could read it.
     assert_eq!(args.last().map(String::as_str), Some("127.0.0.1"));
-
-    // The real `ssh`, where there is one, understands all of it and means the same.
-    let Ok(said) = std::process::Command::new("ssh")
-        .arg("-G")
-        .args(&args)
-        .output()
-    else {
-        eprintln!("no ssh on this machine: its reading of the arguments is not checked");
-        return;
-    };
-    assert!(
-        said.status.success(),
-        "{}",
-        String::from_utf8_lossy(&said.stderr)
-    );
-    let said = String::from_utf8(said.stdout).unwrap();
-    for line in [
-        "user novie",
-        "hostname 127.0.0.1",
-        "batchmode yes",
-        "stricthostkeychecking true",
-        "hostkeyalias novie-door",
-        "clearallforwardings yes",
-        "forwardagent no",
-        "forwardx11 no",
-        "identitiesonly yes",
-        "requesttty false",
-    ] {
-        assert!(said.lines().any(|l| l == line), "{line}\n{said}");
-    }
 }
 
 fn lines(id: &str, text: &str) -> Lines<&'static [u8]> {
