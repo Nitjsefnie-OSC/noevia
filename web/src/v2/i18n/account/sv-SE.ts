@@ -417,6 +417,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Sparat, men den adressen skickar vidare någon annanstans, så den kunde inte kontrolleras. Se till att du använde adressen du öppnar den med.",
   "account.conn.savedTimeout": "Sparat, men lagringen tog för lång tid på sig att svara, så den kunde inte kontrolleras.",
   "account.conn.savedUnverified": "Sparat, men Noevia kunde inte kontrollera att det fungerar. Prova ”Testa anslutningen”.",
+  "account.conn.savedUnlisted": "Sparat, men Noevia kunde inte kontrollera att det fungerar. Öppna ”Ändra mapp” och se om mappen finns där.",
   "account.conn.storageRejected": "Lagringen godtog inte det användarnamnet och lösenordet. Kontrollera dem och försök igen.",
   "account.conn.storageSaveFailed": "Lagringen kunde inte sparas. Kontrollera uppgifterna och försök igen.",
   "account.conn.storageTestFailed": "Testet fungerade inte. Kontrollera uppgifterna och försök igen.",
@@ -784,4 +785,5 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Skriv mappen i stället",
   "account.storage.folderPick": "Välj från listan i stället",
   "account.storage.folderSaved": "Sparat. Dagboken använder nu {name}.",
+  "account.storage.folderNotThere": "”{name}” finns inte i din lagring. Kontrollera stavningen eller tryck på Spara igen för att använda den ändå.",
 };
