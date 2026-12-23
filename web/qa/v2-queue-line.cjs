@@ -90,7 +90,8 @@ async function walk(browser, size, scheme) {
   // The slim desktop menu has room for the number only; the words are its name and hint. A phone's pill still writes them out.
   const named = await pill(p).first().getAttribute('aria-label').catch(() => '') || '';
   const shown = (await pill(p).first().innerText().catch(() => '')).trim();
-  check(/AI busy: \d+ waiting/.test(named) && (shown === named || shown === (/\d+/.exec(named) || [''])[0]), `${at}: the pill says how many wait (${shown} / ${named})`);
+  const n = (/^The AI is busy: (\d+) waiting/.exec(named) || [])[1];
+  check(n !== undefined && (shown === n || shown === `AI busy: ${n} waiting`), `${at}: the pill says how many wait (${shown} / ${named})`);
   check(await line(p).getAttribute('data-queue') === 'queued', `${at}: marked as queued`);
   await shot(p, `queue-${size}-${scheme}-queued`);
   check(await waitText(p, /Waiting in line — #1, about 18 s/), `${at}: the place moves to 1`);
