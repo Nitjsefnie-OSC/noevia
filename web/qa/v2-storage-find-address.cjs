@@ -54,6 +54,9 @@ async function run(browser, [w, h, touch], scheme) {
     check(asked.length === 1 && asked[0].secret === 'qa-made-up' && asked[0].useSavedSecret === false, `${at}: one question, with the typed login`);
     check(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${at}: nothing scrolls sideways`);
     await shot('3-found');
+    const elsewhere = p.locator('[data-storage-elsewhere]');
+    check(await elsewhere.isVisible(), `${at}: says that the new address is another place`);
+    await elsewhere.scrollIntoViewIfNeeded(); await shot('3b-elsewhere'); await find.scrollIntoViewIfNeeded();
     for (const [status, json, words, name] of [
       [404, { error: 'raw', code: 'storageSpaceNotOffered' }, /does not say what your address is/, '4-none'],
       [400, { error: 'raw', code: 'storageLoginRejected' }, /did not accept that username and password/, '5-refused'],

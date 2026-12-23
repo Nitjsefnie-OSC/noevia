@@ -494,6 +494,7 @@ test('Storage: Find my address asks only when pressed, fills the address and not
     await d.click(button(d, 'Change connection'));
     await d.setValue(d.q('input[type="password"]'), 'made-up-77');
     await d.settle();
+    assert.equal(d.q('[data-storage-elsewhere]'), null);
     assert.equal(spaces(d).length, 0, 'nothing is looked up before the press');
     await d.click(button(d, 'Find my address'));
     await d.settle();
@@ -505,6 +506,8 @@ test('Storage: Find my address asks only when pressed, fills the address and not
     assert.equal(d.q('input[type="password"]').value, 'made-up-77', 'the typed password stays for Save');
     assert.match(d.text(), /Address filled in\. Press Save to keep it\./);
     assert.equal(puts(d).length, 0, 'nothing is saved');
+    assert.ok(d.q('[data-storage-elsewhere]'), 'a new address is another place: said before Save');
+    assert.doesNotMatch(d.text(), /Enter it again/, 'the password is typed already');
     assert.ok(!stored(d).includes('made-up-77'));
     await d.click(button(d, 'Find my address'));
     await d.settle();
