@@ -28,6 +28,9 @@ NOEVIA_RUST_USAGE_WRITES ^1$ both
 NOEVIA_RUST_PROJECT_WRITE ^1$ core
 NOEVIA_RUST_READ_FILE ^1$ front
 NOEVIA_RUST_INAPP_READS ^1$ front
+# noevia#2853/#2854/#2907: the in-app project tools' and read_project_file's cuts never halve a character, and the search's
+# no-match answer is clipped (front and Core read it together; strict ^1$, off by default).
+NOEVIA_INAPP_CLIP_SAFE ^1$ both
 NOEVIA_RUST_MODEL_WRITES ^(rust|node)$ both
 NOEVIA_RUST_MODEL_MANAGER ^(rust|node)$ both
 NOEVIA_RUST_ENGINE_FACTS ^(shadow|rust)$ front

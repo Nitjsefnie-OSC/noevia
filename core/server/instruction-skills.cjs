@@ -209,7 +209,9 @@ function read(project, file, current = project, offset = 0, cap = 8000) {
   const suffix = '\nSkill is not loaded in full. Continue with offset ';
   const available = cap - prefix.length - heading.length - suffix.length - String(file.content.length).length - 1;
   if (available < 1) return 'ERROR: Skill metadata exceeds the tool output limit.';
-  const end = Math.min(file.content.length, offset + available);
+  // #2907: with NOEVIA_INAPP_CLIP_SAFE=1 the part never ends on a halved pair; the offset it names
+  // is where it ended, so the next part starts with the pair (read-cut.cjs).
+  const end = require('./read-cut.cjs').pairSafeEnd(file.content, offset, Math.min(file.content.length, offset + available));
   const full = offset === 0 && end === file.content.length;
   return `${full ? 'Loaded instruction skill ' : prefix}${heading}${file.content.slice(offset, end)}${end < file.content.length ? suffix + end + '.' : ''}`;
 }
