@@ -331,10 +331,7 @@ fn end_other_sessions(acct: &Account, authn: &Identity, now: i64) -> Result<Outc
     Ok(match ended {
         Some(n) => Reply::json(
             200,
-            &JValue::obj([
-                ("ok", JValue::from(true)),
-                ("ended", JValue::Num(n as f64)),
-            ]),
+            &JValue::obj([("ok", JValue::from(true)), ("ended", JValue::Num(n as f64))]),
         ),
         None => Reply::unauthorized(),
     }

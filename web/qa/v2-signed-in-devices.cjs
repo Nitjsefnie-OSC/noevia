@@ -17,7 +17,7 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
 async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB' }) {
   const base = `http://127.0.0.1:${port}`;
   const label = `${mode}-${width}-${scheme}${locale === 'en-GB' ? '' : `-${locale}`}`;
-  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_DEVICES: mode }, stdio: 'ignore' });
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_DEVICES: mode, QA_APPEARANCE: scheme }, stdio: 'ignore' });
   let ctx;
   try {
     for (let i = 0; ; i++) {
@@ -48,12 +48,13 @@ async function run(browser, port, { mode, width, height, scheme, locale = 'en-GB
       const small = await p.evaluate(() => [...document.querySelectorAll('[data-device-row] button, [data-sign-out-others]')].filter((b) => { const r = b.getBoundingClientRect(); return r.width < 44 || r.height < 44; }).length);
       check(small === 0, `${label}: every button is at least 44 px (${small} smaller)`);
     }
+    await list.first().evaluate((e) => e.closest('section').scrollIntoView({ block: 'start' })); await settle();
     await shot('list');
     const details = list.first().locator('[aria-expanded]');
     await details.click();
     check((await list.first().locator('[data-device-raw]').innerText()).startsWith('Mozilla/5.0 (Macintosh;'), `${label}: Details shows the browser's own text`);
     check(await fits(), `${label}: the long text wraps`);
-    await details.scrollIntoViewIfNeeded(); await settle();
+    await settle();
     await shot('details');
     await details.click();
 
