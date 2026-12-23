@@ -8,6 +8,10 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+Engine card: for each slot of a loaded model, how much context is in use and how many of the drafted tokens the engine kept over its last 20 replies (administrators; Engine page and engine panel). The figures come from the engine's own log, which the model manager reads (`GET /api/v1/engine-slots`, numbers only); the engine is asked nothing, so a sleeping model stays asleep. It needs the new model manager; with an older one the slots are left out. While a reply is being written its own length is not counted yet.
+
+A chat whose model has to be loaded first now says so, with the usual time once earlier loads were measured, and then that the model is reading the message. Before, the last place in line stayed on screen for the whole load.
+
 Keys without an end date: a new app access key or Hermes phone app key never expires unless you choose a number of days, and an existing key has a “Never expires” switch in its row (`PATCH /api/admin/service-tokens/<id>`). The key, its name and its rights stay the same. A revoked or ended key cannot be switched back on, and each change is in the audit log. No database change.
 
 Novie's computer (off unless `NOEVIA_NOVIE_SCREEN=1`): one account, named in the settings, can watch the screen of the computer Novie works on, live, from the Agents menu or More on a phone. Watching only. The web server is the only viewer that computer sees and writes only its own fixed messages, over TLS to one pinned certificate; nothing a page sends is passed on. For every other account the address and the menu entry don't exist. Nothing of the picture is stored or logged. Setup: [novie-screen.md](novie-screen.md).

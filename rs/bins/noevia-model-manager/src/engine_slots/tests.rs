@@ -50,7 +50,10 @@ fn a_fresh_engine_has_empty_slots_and_no_drafts() {
 fn a_reply_is_followed_from_its_prompt_to_its_end() {
     let mut lines = vec![
         (1, "processing task, is_child = 0"),
-        (1, "new prompt, n_ctx_slot = 262144, n_keep = 0, task.n_tokens = 9000"),
+        (
+            1,
+            "new prompt, n_ctx_slot = 262144, n_keep = 0, task.n_tokens = 9000",
+        ),
         (1, "cached n_tokens = 90, memory_seq_rm [90, end)"),
     ];
     let used = |lines: &[(u32, &str)]| {
@@ -60,13 +63,26 @@ fn a_reply_is_followed_from_its_prompt_to_its_end() {
     assert_eq!(used(&lines), (json!(true), json!(90)));
     lines.push((1, "prompt processing, n_tokens =   2048, progress = 0.06, t =   4.11 s / 497.98 tokens per second"));
     assert_eq!(used(&lines), (json!(true), json!(2048)));
-    lines.push((1, "init sampler, took 0.03 ms, tokens: text = 8999, total = 9000"));
+    lines.push((
+        1,
+        "init sampler, took 0.03 ms, tokens: text = 8999, total = 9000",
+    ));
     assert_eq!(used(&lines), (json!(true), json!(9000)));
-    lines.push((1, "draft acceptance = 0.66667 (  136 accepted /   204 generated), mean len =  2.92"));
+    lines.push((
+        1,
+        "draft acceptance = 0.66667 (  136 accepted /   204 generated), mean len =  2.92",
+    ));
     lines.push((1, "stop processing: n_tokens = 9412, truncated = 0"));
     assert_eq!(used(&lines), (json!(false), json!(9412)));
     let s = slot(&log(&lines), 1);
-    assert_eq!((&s["draftAccepted"], &s["draftGenerated"], &s["draftReplies"]), (&json!(136), &json!(204), &json!(1)));
+    assert_eq!(
+        (
+            &s["draftAccepted"],
+            &s["draftGenerated"],
+            &s["draftReplies"]
+        ),
+        (&json!(136), &json!(204), &json!(1))
+    );
     // The other slot is untouched by all of it.
     assert_eq!(slot(&log(&lines), 0), slot(START, 0));
     // The engine moves an idle conversation out of its slot when another starts.
@@ -76,23 +92,51 @@ fn a_reply_is_followed_from_its_prompt_to_its_end() {
 
 #[test]
 fn acceptance_covers_the_last_twenty_replies_that_drafted() {
-    let old = (0, "draft acceptance = 0.00000 (    0 accepted /   900 generated), mean len =  0.00");
-    let new = (0, "draft acceptance = 0.50000 (    5 accepted /    10 generated), mean len =  1.00");
-    let none = (0, "draft acceptance = 0.00000 (    0 accepted /     0 generated), mean len =  0.00");
+    let old = (
+        0,
+        "draft acceptance = 0.00000 (    0 accepted /   900 generated), mean len =  0.00",
+    );
+    let new = (
+        0,
+        "draft acceptance = 0.50000 (    5 accepted /    10 generated), mean len =  1.00",
+    );
+    let none = (
+        0,
+        "draft acceptance = 0.00000 (    0 accepted /     0 generated), mean len =  0.00",
+    );
     let mut lines = vec![old];
     lines.extend([new; 19]);
     lines.push(none);
     let s = slot(&log(&lines), 0);
-    assert_eq!((&s["draftAccepted"], &s["draftGenerated"], &s["draftReplies"]), (&json!(95), &json!(1090), &json!(20)));
+    assert_eq!(
+        (
+            &s["draftAccepted"],
+            &s["draftGenerated"],
+            &s["draftReplies"]
+        ),
+        (&json!(95), &json!(1090), &json!(20))
+    );
     lines.push(new);
     let s = slot(&log(&lines), 0);
-    assert_eq!((&s["draftAccepted"], &s["draftGenerated"], &s["draftReplies"]), (&json!(100), &json!(200), &json!(20)));
+    assert_eq!(
+        (
+            &s["draftAccepted"],
+            &s["draftGenerated"],
+            &s["draftReplies"]
+        ),
+        (&json!(100), &json!(200), &json!(20))
+    );
 }
 
 #[test]
 fn sleeping_and_a_new_process_empty_the_slots() {
-    let full = log(&[(0, "stop processing: n_tokens = 500, truncated = 0"),
-        (0, "draft acceptance = 0.50000 (    5 accepted /    10 generated), mean len =  1.00")]);
+    let full = log(&[
+        (0, "stop processing: n_tokens = 500, truncated = 0"),
+        (
+            0,
+            "draft acceptance = 0.50000 (    5 accepted /    10 generated), mean len =  1.00",
+        ),
+    ]);
     let asleep = format!("{full}2026-10-18T10:09:00Z [40001] 9.00.000.000 I srv  handle_sleep: server is entering sleeping state\n");
     assert_eq!(slot(&asleep, 0)["contextUsed"], 0);
     assert_eq!(slot(&asleep, 0)["draftReplies"], 1);
@@ -100,7 +144,10 @@ fn sleeping_and_a_new_process_empty_the_slots() {
     assert_eq!(slot(&format!("{full}{START}"), 0), slot(START, 0));
     // Another port: both are there, the newer one first.
     let two = reading(&format!("{full}{}", START.replace("40001", "40002"))).view();
-    assert_eq!((&two[0]["port"], &two[1]["port"]), (&json!(40002), &json!(40001)));
+    assert_eq!(
+        (&two[0]["port"], &two[1]["port"]),
+        (&json!(40002), &json!(40001))
+    );
 }
 
 /// The start has scrolled out of the log: what is missing is null, never zero.
@@ -109,8 +156,11 @@ fn what_the_log_does_not_say_is_null() {
     let text = says(1, 1, "processing task, is_child = 0");
     let engine = &reading(&text).view()[0];
     assert!(engine["sharedContext"].is_null());
-    assert_eq!(engine["slots"], json!([{"id": 1, "working": true, "contextUsed": null, "contextSize": null,
-        "draftAccepted": null, "draftGenerated": null, "draftReplies": 0}]));
+    assert_eq!(
+        engine["slots"],
+        json!([{"id": 1, "working": true, "contextUsed": null, "contextSize": null,
+        "draftAccepted": null, "draftGenerated": null, "draftReplies": 0}])
+    );
 }
 
 /// Text that people wrote can be in a log. It is never mistaken for a slot's line, and never kept.
@@ -136,7 +186,9 @@ fn only_the_engines_own_slot_lines_count() {
 
 #[test]
 fn processes_are_bounded_and_the_oldest_goes() {
-    let text: String = (0..40).map(|n| START.replace("40001", &format!("{}", 41000 + n))).collect();
+    let text: String = (0..40)
+        .map(|n| START.replace("40001", &format!("{}", 41000 + n)))
+        .collect();
     let engines = reading(&text).view();
     assert_eq!(engines.len(), MAX_PROCESSES);
     assert_eq!(engines[0]["port"], 41039);
@@ -161,7 +213,9 @@ impl DockerApi for Docker {
                 "/containers/json?all=true&limit=1025&size=false" => b"[]".to_vec(),
                 "/containers/qa-engine/json" => {
                     let id = self.id.lock().unwrap().clone();
-                    json!({"Id": id, "Config": {"Tty": true}}).to_string().into_bytes()
+                    json!({"Id": id, "Config": {"Tty": true}})
+                        .to_string()
+                        .into_bytes()
                 }
                 p => {
                     if *self.down.lock().unwrap() {
@@ -170,10 +224,16 @@ impl DockerApi for Docker {
                     let lines: usize = p.rsplit_once("tail=").unwrap().1.parse().unwrap();
                     let log = self.log.lock().unwrap().clone();
                     let all: Vec<&str> = log.lines().collect();
-                    all[all.len().saturating_sub(lines)..].join("\n").into_bytes()
+                    all[all.len().saturating_sub(lines)..]
+                        .join("\n")
+                        .into_bytes()
                 }
             };
-            Ok(Raw { status: 200, reason: "OK".into(), body })
+            Ok(Raw {
+                status: 200,
+                reason: "OK".into(),
+                body,
+            })
         })
     }
 }
@@ -221,15 +281,28 @@ async fn the_log_is_read_whole_once_and_then_only_its_end() {
     assert_eq!(slots.get().await.unwrap(), first);
     assert_eq!(docker.tails(), ["20000"]);
     // One reply is counted once, however often the same lines come back.
-    docker.write(&says(1, 0, "draft acceptance = 0.50000 (    5 accepted /    10 generated), mean len =  1.00"));
+    docker.write(&says(
+        1,
+        0,
+        "draft acceptance = 0.50000 (    5 accepted /    10 generated), mean len =  1.00",
+    ));
     docker.write(&says(2, 0, "stop processing: n_tokens = 77, truncated = 0"));
     for _ in 0..3 {
         let slot = again(&slots).await.unwrap()["engines"][0]["slots"][0].clone();
-        assert_eq!((&slot["contextUsed"], &slot["draftReplies"]), (&json!(77), &json!(1)));
+        assert_eq!(
+            (&slot["contextUsed"], &slot["draftReplies"]),
+            (&json!(77), &json!(1))
+        );
     }
     assert_eq!(docker.tails(), ["20000", "800", "800", "800"]);
     // The containers are looked up once a minute, not on every read.
-    let listed = docker.seen.lock().unwrap().iter().filter(|p| p.contains("/containers/json")).count();
+    let listed = docker
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| p.contains("/containers/json"))
+        .count();
     assert_eq!(listed, 1);
 }
 
@@ -241,7 +314,10 @@ async fn a_gap_or_a_new_container_starts_over() {
     let idle = "2026-10-18T10:02:00Z [40001] 2.0 I srv  update_slots: all slots are idle\n";
     docker.write(&idle.repeat(SHORT_LINES + 5));
     let slot = again(&slots).await.unwrap()["engines"][0]["slots"][0].clone();
-    assert_eq!(slot["contextUsed"], 77, "the line the short read missed is found");
+    assert_eq!(
+        slot["contextUsed"], 77,
+        "the line the short read missed is found"
+    );
     assert_eq!(docker.tails(), ["20000", "800", "20000"]);
     *docker.id.lock().unwrap() = "qa2".into();
     *docker.log.lock().unwrap() = START.replace("40001", "40009");
@@ -289,7 +365,12 @@ async fn the_route_is_behind_the_token_and_answers_get_only() {
     assert_eq!(ask("GET", "qa-token").await, 503);
     #[cfg(feature = "native-routing")]
     assert!(matches!(
-        crate::routing::classify(&axum::http::Method::GET, "/api/v1/engine-slots", false, false),
+        crate::routing::classify(
+            &axum::http::Method::GET,
+            "/api/v1/engine-slots",
+            false,
+            false
+        ),
         crate::routing::Route::Match { .. }
     ));
 }

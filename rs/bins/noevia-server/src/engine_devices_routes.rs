@@ -122,25 +122,25 @@ fn slots(answer: &JValue, process: Process) -> Option<(Vec<Value>, bool)> {
     let count = process.slots.unwrap_or(MAX_SLOTS).min(MAX_SLOTS);
     let known = (0..count).filter(|id| process.slots.is_some() || row(*id).is_some());
     let missing = JValue::Undefined;
-    let shared = process.shared_context.is_some()
-        || engine.get("sharedContext").as_bool() == Some(true);
+    let shared =
+        process.shared_context.is_some() || engine.get("sharedContext").as_bool() == Some(true);
     let slots = known
-            .map(|id| {
-                let raw = row(id).unwrap_or(&missing);
-                let mut out = Map::new();
-                out.insert("id".into(), id.into());
-                out.insert("working".into(), json!(raw.get("working").as_bool()));
-                for field in SLOT {
-                    out.insert(field.into(), number(raw.get(field)));
-                }
-                if let (Some(shared), Some(Value::Null)) =
-                    (process.shared_context, out.get("contextSize"))
-                {
-                    out.insert("contextSize".into(), shared.into());
-                }
-                Value::Object(out)
-            })
-            .collect();
+        .map(|id| {
+            let raw = row(id).unwrap_or(&missing);
+            let mut out = Map::new();
+            out.insert("id".into(), id.into());
+            out.insert("working".into(), json!(raw.get("working").as_bool()));
+            for field in SLOT {
+                out.insert(field.into(), number(raw.get(field)));
+            }
+            if let (Some(shared), Some(Value::Null)) =
+                (process.shared_context, out.get("contextSize"))
+            {
+                out.insert("contextSize".into(), shared.into());
+            }
+            Value::Object(out)
+        })
+        .collect();
     Some((slots, shared))
 }
 

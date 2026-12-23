@@ -369,8 +369,16 @@ async fn an_administrator_sees_how_full_each_slot_is() {
     rig.engine.set(|r| match r.path.as_str() {
         "/models" => {
             let args = |port: &str| {
-                json!(["llama-server", "--port", port, "--ctx-size", "262144", "--parallel", "2",
-                    "--kv-unified"])
+                json!([
+                    "llama-server",
+                    "--port",
+                    port,
+                    "--ctx-size",
+                    "262144",
+                    "--parallel",
+                    "2",
+                    "--kv-unified"
+                ])
             };
             reply(
                 "200 OK",
