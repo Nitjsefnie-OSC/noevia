@@ -417,6 +417,7 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Salvo, mas esse endereço leva para outro lugar, então não pôde ser verificado. Confira se usou o endereço com o qual você o abre.",
   "account.conn.savedTimeout": "Salvo, mas o armazenamento demorou demais para responder, então não pôde ser verificado.",
   "account.conn.savedUnverified": "Salvo, mas o Noevia não conseguiu verificar se funciona. Tente “Testar conexão”.",
+  "account.conn.savedUnlisted": "Salvo, mas o Noevia não conseguiu verificar se funciona. Abra “Alterar pasta” para ver se a pasta está lá.",
   "account.conn.storageRejected": "O armazenamento não aceitou esse nome de usuário e senha. Confira e tente de novo.",
   "account.conn.storageSaveFailed": "Não foi possível salvar o armazenamento. Confira os dados e tente de novo.",
   "account.conn.storageTestFailed": "O teste não funcionou. Confira os dados e tente de novo.",
@@ -784,4 +785,5 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Digitar a pasta",
   "account.storage.folderPick": "Escolher da lista",
   "account.storage.folderSaved": "Salvo. O diário agora usa {name}.",
+  "account.storage.folderNotThere": "“{name}” não está no seu armazenamento. Confira a grafia ou pressione Salvar de novo para usá-la mesmo assim.",
 };
