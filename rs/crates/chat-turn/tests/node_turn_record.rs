@@ -271,13 +271,21 @@ fn every_whole_turn_record_replays() {
         assert_bytes(
             name,
             "record.assistantEntry",
-            &js(record.assistant_entry().as_ref().map(common::without_notes).as_ref()),
+            &js(record
+                .assistant_entry()
+                .as_ref()
+                .map(common::without_notes)
+                .as_ref()),
             &want("assistantEntry"),
         );
         assert_bytes(
             name,
             "record.partialEntry",
-            &js(record.partial_entry().as_ref().map(common::without_notes).as_ref()),
+            &js(record
+                .partial_entry()
+                .as_ref()
+                .map(common::without_notes)
+                .as_ref()),
             &want("partialEntry"),
         );
         let keep = kept(&record).as_ref().map(common::without_notes);
