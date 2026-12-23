@@ -49,6 +49,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.tabs.sections": "Projektbereiche",
   "projects.cards.instrSaveFailed": "Die Anweisungen konnten nicht gespeichert werden. Dein Text ist noch da, versuche es also noch einmal.",
   "projects.cards.instructions": "Anweisungen",
+  "projects.cards.instrNone": "Noch keine",
   "projects.cards.instrHint": "Sag dem Assistenten, wie er in diesem Projekt arbeiten soll. Jeder Chat hier befolgt sie.",
   "projects.cards.instrPlaceholder": "Zum Beispiel: Antworte kurz und zeige immer die Befehle, die ich ausführen soll.",
   "projects.cards.instrAria": "Projektanweisungen",

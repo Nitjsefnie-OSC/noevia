@@ -49,6 +49,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.tabs.sections": "Sections du projet",
   "projects.cards.instrSaveFailed": "Les instructions n’ont pas pu être enregistrées. Votre texte est toujours là, réessayez.",
   "projects.cards.instructions": "Instructions",
+  "projects.cards.instrNone": "Aucune pour l’instant",
   "projects.cards.instrHint": "Dites à l’assistant comment travailler dans ce projet. Chaque discussion ici les suit.",
   "projects.cards.instrPlaceholder": "Par exemple : Réponds brièvement et montre toujours les commandes que je dois exécuter.",
   "projects.cards.instrAria": "Instructions du projet",

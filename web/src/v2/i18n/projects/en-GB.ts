@@ -48,6 +48,7 @@ export const EN_GB_PROJECTS = {
   "projects.tabs.sections": "Project sections",
   "projects.cards.instrSaveFailed": "Could not save the instructions. Your text is still here, so try again.",
   "projects.cards.instructions": "Instructions",
+  "projects.cards.instrNone": "None yet",
   "projects.cards.instrHint": "Tell the assistant how to work in this project. Every chat here follows them.",
   "projects.cards.instrPlaceholder": "For example: Answer briefly, and always show the commands I should run.",
   "projects.cards.instrAria": "Project instructions",
