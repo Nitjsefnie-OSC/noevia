@@ -15,8 +15,9 @@ const css = fs.readFileSync(path.join(root, 'src/v2/tokens.css'), 'utf8');
 const start = palette.indexOf("<button key={item.key}");
 const block = palette.slice(start, palette.indexOf('</button>', start));
 
-test('a file result is found by the palette and still opens the project on click', () => {
-  assert.match(palette, /fileHits\(projects, q\)\.map\(\(f\): Item => \(\{ key: `file:\$\{f\.projectId\}:\$\{f\.file\}`[^\n]*run: \(\) => go\('projects', f\.projectId\)/);
+test('a file result is found by the palette and opens that file in its project on click', () => {
+  assert.match(palette, /const byName = fileHits\(projects, q\)\.map/);
+  assert.match(palette, /run: \(\) => goPath\('projects', f\.projectId, 'file', f\.name\)/);
   assert.ok(start > -1 && block.length > 100, 'found the result row markup');
   assert.match(block, /onClick=\{\(\) => choose\(item\)\}/);
 });
@@ -38,7 +39,7 @@ test('the result row never uses a fixed-height class that would clip a long file
 });
 
 test('the title tooltip carries both the file and the project', () => {
-  assert.match(palette, /title: t\('rail\.fileInProject', \{ file: f\.file, project: f\.projectName \}\)/);
+  assert.match(palette, /title: t\('rail\.fileInProject', \{ file: f\.name, project: f\.projectName \}\)/);
   assert.match(block, /title=\{item\.title\}/);
 });
 

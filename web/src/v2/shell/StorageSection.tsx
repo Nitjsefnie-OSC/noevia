@@ -58,6 +58,8 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
   }, [attempt]);
 
   const patch = (next: Partial<StorageConnection>) => setValue((v) => (v ? { ...v, ...next } : v));
+  // A refused name or password is no longer the one in the box once it is typed over.
+  const retyped = () => setFound((f) => (f?.ok ? f : null));
   const switchKind = (kind: StorageConnection['kind']) => {
     if (kind === 'nextcloud' && !server && value) setServer(nextcloudSignInAddress(value.baseUrl));
     setProblem(''); setMessage(''); setFound(null); patch({ kind });
@@ -205,9 +207,9 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
           {kind === 's3' && <Field label={t('account.storage.bucket')}><Input value={value.bucket ?? ''} onChange={(e) => patch({ bucket: e.target.value })} /></Field>}
           {kind === 's3' && <Field label={t('account.storage.region')}><Input placeholder="us-east-1" value={value.region ?? ''} onChange={(e) => patch({ region: e.target.value.trim().toLowerCase() })} /></Field>}
           {askFolder && <Field label={kind === 's3' ? t('account.storage.bucketFolder') : t('account.storage.folder')}><Input value={value.corpusRoot} onChange={(e) => patch({ corpusRoot: e.target.value })} /></Field>}
-          <Field label={kind === 's3' ? t('account.storage.accessKey') : t('account.devices.username')}><Input autoComplete="off" value={value.username} onChange={(e) => patch({ username: e.target.value })} /></Field>
+          <Field label={kind === 's3' ? t('account.storage.accessKey') : t('account.devices.username')}><Input autoComplete="off" value={value.username} onChange={(e) => { retyped(); patch({ username: e.target.value }); }} /></Field>
           <Field label={kind === 's3' ? t('account.storage.secretKey') : t('account.devices.appPassword')} hint={keeps ? t('account.storage.keepSaved') : kind === loadedKind && loaded?.secretConfigured && !secret ? (problem ? undefined : t('account.conn.stNeedSecret')) : t('account.storage.sentOnce')}>
-            <Input type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} />
+            <Input type="password" autoComplete="new-password" value={secret} onChange={(e) => { retyped(); setSecret(e.target.value); }} />
           </Field>
           {kind === loadedKind && value.secretNeedsReauth && <p className="text-xs text-warning">{t('account.storage.stopped')}</p>}
         </>
@@ -259,7 +261,7 @@ export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS, onChanged }: { poll
       )}
       {canPick && editing === 'folder' && (
         <StorageFolder storage={storage} onCancel={closeFolder}
-          onSaved={(saved) => { setStorage(saved); setSavedText(savedNote(saved, t('account.storage.folderSaved', { name: saved.corpusRoot || t('account.storage.folderTop') }))); closeFolder(); onChanged?.(); }} />
+          onSaved={(saved) => { setStorage(saved); setSavedText(savedNote(saved, t('account.storage.folderSaved', { name: saved.corpusRoot || t('account.storage.folderTop') }), true)); closeFolder(); onChanged?.(); }} />
       )}
       {savedText && <p role="status" className="text-xs text-fg-muted">{savedText}</p>}
       {storage && diaryOn && editing !== 'connection' && <Button variant="secondary" className="self-start" onClick={() => show('connection')}>{storage.secretNeedsReauth ? t('account.storage.signInAgain') : remote ? t('account.storage.changeConnection') : t('account.storage.change')}</Button>}

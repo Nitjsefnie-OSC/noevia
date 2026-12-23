@@ -417,6 +417,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Opgeslagen, maar dat adres stuurt mensen ergens anders heen, dus het kon niet worden gecontroleerd. Zorg dat je het adres gebruikt waarmee je het opent.",
   "account.conn.savedTimeout": "Opgeslagen, maar de opslag deed er te lang over om te antwoorden, dus hij kon niet worden gecontroleerd.",
   "account.conn.savedUnverified": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Probeer “Verbinding testen”.",
+  "account.conn.savedUnlisted": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Open “Map wijzigen” om te zien of de map er is.",
   "account.conn.storageRejected": "De opslag accepteerde die gebruikersnaam en dat wachtwoord niet. Controleer ze en probeer het opnieuw.",
   "account.conn.storageSaveFailed": "De opslag kon niet worden opgeslagen. Controleer de gegevens en probeer het opnieuw.",
   "account.conn.storageTestFailed": "De test is mislukt. Controleer de gegevens en probeer het opnieuw.",
@@ -784,4 +785,5 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Typ de map liever zelf",
   "account.storage.folderPick": "Liever uit de lijst kiezen",
   "account.storage.folderSaved": "Opgeslagen. Het dagboek gebruikt nu {name}.",
+  "account.storage.folderNotThere": "“{name}” staat niet in je opslag. Controleer de spelling of druk nog eens op Opslaan om de map toch te gebruiken.",
 };

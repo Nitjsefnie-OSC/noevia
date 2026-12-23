@@ -417,6 +417,7 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Enregistré, mais cette adresse redirige ailleurs et n’a donc pas pu être vérifiée. Assurez-vous d’utiliser l’adresse avec laquelle vous l’ouvrez.",
   "account.conn.savedTimeout": "Enregistré, mais le stockage a mis trop de temps à répondre et n’a donc pas pu être vérifié.",
   "account.conn.savedUnverified": "Enregistré, mais Noevia n’a pas pu vérifier que cela fonctionne. Essayez « Tester la connexion ».",
+  "account.conn.savedUnlisted": "Enregistré, mais Noevia n’a pas pu vérifier que cela fonctionne. Ouvrez « Changer de dossier » pour voir si le dossier est là.",
   "account.conn.storageRejected": "Le stockage n’a pas accepté cet identifiant et ce mot de passe. Vérifiez-les et réessayez.",
   "account.conn.storageSaveFailed": "Le stockage n’a pas pu être enregistré. Vérifiez les informations et réessayez.",
   "account.conn.storageTestFailed": "Le test a échoué. Vérifiez les informations et réessayez.",
@@ -784,4 +785,5 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Saisir plutôt le dossier",
   "account.storage.folderPick": "Choisir plutôt dans la liste",
   "account.storage.folderSaved": "Enregistré. Le journal utilise maintenant {name}.",
+  "account.storage.folderNotThere": "« {name} » n’existe pas dans votre stockage. Vérifiez l’orthographe ou appuyez encore sur Enregistrer pour l’utiliser quand même.",
 };
