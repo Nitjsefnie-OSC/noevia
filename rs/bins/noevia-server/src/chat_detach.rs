@@ -1051,21 +1051,23 @@ mod tests {
     async fn a_stopped_turn_is_drained_until_its_reply_is_saved() {
         let d = kept_turn("qa-user-s7", "qa-chat-s7");
         let (res, _feed, dropped) = scripted();
-        let res = drain(res, Arc::clone(&d), not_done());
+        // The drain's own task is watched: other tests' drains count in `DRAINS` too.
+        let (tx, mut client) = mpsc::channel(CLIENT_FRAMES);
+        DRAINS.fetch_add(1, Ordering::SeqCst);
+        let draining = tokio::spawn(run(res.into_body(), tx, Arc::clone(&d), not_done()));
         assert!(stop("qa-user-s7", "qa-chat-s7", None).stopped);
-        let rest = tokio::time::timeout(Duration::from_secs(5), res.into_body().collect()).await;
-        assert!(rest.unwrap().unwrap().to_bytes().is_empty());
+        let end = tokio::time::timeout(Duration::from_secs(5), client.recv()).await;
+        assert!(end.unwrap().is_none(), "the client's stream goes on");
         assert!(dropped.load(Ordering::SeqCst));
         settle().await;
-        assert!(active_drains() >= 1);
-        let waiting = tokio::time::timeout(Duration::from_millis(200), idle()).await;
         assert!(
-            waiting.is_err(),
-            "idle while a stopped reply is being saved"
+            !draining.is_finished(),
+            "the shutdown would not wait for the save"
         );
         d.saved(true);
-        tokio::time::timeout(Duration::from_secs(10), idle())
+        tokio::time::timeout(Duration::from_secs(5), draining)
             .await
+            .unwrap()
             .unwrap();
     }
 
