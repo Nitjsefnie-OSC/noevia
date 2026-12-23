@@ -293,6 +293,8 @@ services:
       # NOEVIA_NOVIE_SCREEN_TARGET: "<private address>:<port>"
       # NOEVIA_NOVIE_SCREEN_CERT_SHA256: "<fingerprint of its certificate>"
       # NOEVIA_NOVIE_SCREEN_PASSWORD_FILE: /run/novie-screen/password
+      # Taking it over for a while, too (needs bins/novie-hand on that computer; without this, watching only):
+      # NOEVIA_NOVIE_SCREEN_HAND_PORT: "5902"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}

@@ -68,6 +68,19 @@ fn must(ok: bool) -> Result<(), Why> {
     }
 }
 
+/// TLS to the one computer with this certificate, or nothing.
+pub async fn pinned<S>(io: S, address: IpAddr, pin: Pin) -> Result<TlsStream<S>, Why>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let config = pin::client(pin).map_err(|_| Why::Refused)?;
+    let connecting = TlsConnector::from(config).connect(address.into(), io);
+    connecting.await.map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => Why::Refused,
+        _ => Why::Unreachable,
+    })
+}
+
 /// Signs in over a fresh connection. The caller puts a time limit around it.
 pub async fn sign_in<S>(
     mut tcp: S,
@@ -99,14 +112,7 @@ where
     tcp.write_u32(X509_VNC).await.map_err(gone)?;
     must(tcp.read_u8().await.map_err(gone)? == 1)?;
 
-    let config = pin::client(pin).map_err(|_| Why::Refused)?;
-    let mut tls = TlsConnector::from(config)
-        .connect(address.into(), tcp)
-        .await
-        .map_err(|e| match e.kind() {
-            io::ErrorKind::InvalidData => Why::Refused,
-            _ => Why::Unreachable,
-        })?;
+    let mut tls = pinned(tcp, address, pin).await?;
 
     // Only now, inside TLS with the right computer, does anything made from the password leave.
     let mut challenge = [0u8; 16];
