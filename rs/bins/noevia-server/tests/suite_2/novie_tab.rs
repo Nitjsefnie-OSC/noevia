@@ -898,7 +898,11 @@ async fn a_false_door_gets_no_touch_it_could_use() {
     let short = URL_SAFE_NO_PAD.encode([7u8; 31]);
     let long = URL_SAFE_NO_PAD.encode([7u8; 33]);
     for (route, body) in &asks {
-        let other = if *route == "/unlock" { "once" } else { "unlock" };
+        let other = if *route == "/unlock" {
+            "once"
+        } else {
+            "unlock"
+        };
         for falsely in [
             json!({"for": other}),
             json!({"for": "sign-in"}),
@@ -908,16 +912,28 @@ async fn a_false_door_gets_no_touch_it_could_use() {
         ] {
             door.set(json!({"falsely": falsely}));
             let said = him.post(route, body.clone()).await;
-            assert_eq!(code(&said), (503, "door_failed".into()), "{route} {falsely}");
+            assert_eq!(
+                code(&said),
+                (503, "door_failed".into()),
+                "{route} {falsely}"
+            );
             assert!(!said.text.contains("options"), "{}", said.text);
         }
         // More fields than the five are left behind.
         door.set(json!({"falsely": {"options": {"extensions": {"appid": "https://elsewhere.invalid"}, "hints": ["x"],
             "allowCredentials": [{"type": "public-key", "id": "k", "transports": ["usb"]}]}}}));
         let said = him.post(route, body.clone()).await.json();
-        let keys = |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
-        let five = ["allowCredentials", "challenge", "rpId", "timeout", "userVerification"];
-        let want = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| n.to_string()).collect() };
+        let keys =
+            |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+        let five = [
+            "allowCredentials",
+            "challenge",
+            "rpId",
+            "timeout",
+            "userVerification",
+        ];
+        let want =
+            |names: &[&str]| -> BTreeSet<String> { names.iter().map(|n| n.to_string()).collect() };
         assert_eq!(keys(&said["options"]), want(&five));
         let key = &said["options"]["allowCredentials"][0];
         assert_eq!(keys(key), want(&["id", "type"]));
@@ -949,11 +965,19 @@ async fn a_false_door_gets_no_touch_it_could_use() {
         said.json()
     };
     let answer = |begun: &Value, signed: Value| json!({"challengeToken": begun["challengeToken"], "response": signed});
-    let has_session = |said: &Said| said.cookies().iter().any(|c| c.starts_with("cowork_session="));
+    let has_session = |said: &Said| {
+        said.cookies()
+            .iter()
+            .any(|c| c.starts_with("cowork_session="))
+    };
 
     // His own sign-in works with it, so the refusals below are not refusals of the passkey.
     let begun = begin().await;
-    let own = sign_in("verify", answer(&begun, door.touch_at_the_app(&begun["options"]))).await;
+    let own = sign_in(
+        "verify",
+        answer(&begun, door.touch_at_the_app(&begun["options"])),
+    )
+    .await;
     assert!(own.status == 200 && has_session(&own), "{}", own.text);
 
     // A thief begins a sign-in as him and has the false door ask for that very challenge.
@@ -967,7 +991,11 @@ async fn a_false_door_gets_no_touch_it_could_use() {
         let touched = door.touch_at_the_app(&asked["options"]);
         let stolen = sign_in("verify", answer(&begun, touched)).await;
         assert_eq!(stolen.status, 401, "{route}: {}", stolen.text);
-        assert!(stolen.cookies().is_empty(), "{route}: {:?}", stolen.cookies());
+        assert!(
+            stolen.cookies().is_empty(),
+            "{route}: {:?}",
+            stolen.cookies()
+        );
     }
 }
 
