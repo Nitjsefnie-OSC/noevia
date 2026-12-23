@@ -420,7 +420,12 @@ mod tests {
             r.feed(&m);
             assert_eq!(r.next_message(), Err(Bad), "{m:?}");
         }
-        for m in [vec![4, 0, 1, 9], vec![1, 0, 3, 1, 2, 3], long(1, 20), vec![0]] {
+        for m in [
+            vec![4, 0, 1, 9],
+            vec![1, 0, 3, 1, 2, 3],
+            long(1, 20),
+            vec![0],
+        ] {
             let mut r = Reader::<FromHand>::default();
             r.feed(&m);
             assert_eq!(r.next_message(), Err(Bad), "{m:?}");
