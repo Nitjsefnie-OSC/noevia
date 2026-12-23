@@ -218,6 +218,9 @@ pub struct GateConfig {
     /// Opt-in fail-closed `X-Noevia-No-Persist: 1` emission upstream
     /// (`INFERENCE_GATE_EMIT_NO_PERSIST`, default `false`).
     pub emit_no_persist: bool,
+    /// Clients (`X-Noevia-Client`) whose background requests do not wait for the owner hold
+    /// (`GATE_OWNER_HOLD_EXEMPT_CLIENTS`, default none).
+    pub hold_exempt_clients: Vec<String>,
     /// Opt-in peer EOF/RST watcher poll interval in milliseconds (`INFERENCE_GATE_EOF_WATCH_MS`,
     /// default `0` = disabled; enabled range `50..=500`).
     pub eof_watch_ms: u64,
@@ -289,6 +292,7 @@ impl GateConfig {
             lane_slot_map: prefill_policy::LaneSlotMap::default_map(),
             log_cache_stats: false,
             emit_no_persist: false,
+            hold_exempt_clients: Vec::new(),
             eof_watch_ms: 0,
             policy: QueuePolicy::default(),
             log_sink: None,
@@ -649,8 +653,8 @@ impl Gate {
             }
         }
         if inner.sched.owner_hold_active(now) {
-            for entry in inner.waiter_log.values_mut() {
-                if !entry.by_hold && entry.class != Priority::User {
+            for (waiter, entry) in &mut inner.waiter_log {
+                if !entry.by_hold && inner.sched.waits_for_owner_hold(now, *waiter) {
                     entry.owner_hold = true;
                 }
             }
@@ -2179,8 +2183,8 @@ impl Drop for QueuedBytes {
 /// named was not free: such a request is not tracked by it).
 fn claimed_meta(meta: &ArrivalMeta, ticket: &inference_admission::Ticket) -> ArrivalMeta {
     ArrivalMeta {
-        class: meta.class,
         ticket: ticket.claimed.clone(),
+        ..meta.clone()
     }
 }
 
@@ -2269,8 +2273,7 @@ pub(crate) async fn admit_request(
                             client: client.to_owned(),
                             by_hold: by_hold.is_some(),
                             owner_hold: by_hold.is_none()
-                                && meta.class != Priority::User
-                                && inner.sched.owner_hold_active(now),
+                                && inner.sched.waits_for_owner_hold(now, *waiter),
                         },
                     );
                 }
@@ -2504,16 +2507,18 @@ pub(crate) fn max_wait_from_headers(gate: &Gate, headers: &HeaderMap) -> Result<
     Ok(parsed.min(gate.cfg.admission.max_wait_ms))
 }
 
+pub(crate) fn valid_client_label(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 24
+        && v.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
 /// A short client label for logs (`[a-z0-9-]`, at most 24 characters), or `relay`, paired with
 /// whether it came from a valid single `X-Noevia-Client` header or the default fallback.
 /// Repeated headers are ambiguous and fall back to `("relay", ClientSource::Default)`.
 pub(crate) fn client_label_with_source(headers: &HeaderMap) -> (String, ClientSource) {
-    match crate::queue::single(headers, "x-noevia-client").filter(|v| {
-        !v.is_empty()
-            && v.len() <= 24
-            && v.bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
-    }) {
+    match crate::queue::single(headers, "x-noevia-client").filter(|v| valid_client_label(v)) {
         Some(label) => (label.to_owned(), ClientSource::Header),
         None => ("relay".to_owned(), ClientSource::Default),
     }
@@ -2856,6 +2861,7 @@ fn gate_start_fields(cfg: &GateConfig) -> Vec<(&'static str, serde_json::Value)>
     start_fields.push(("log_cache_stats", cfg.log_cache_stats.into()));
     start_fields.push(("emit_no_persist", cfg.emit_no_persist.into()));
     start_fields.push(("eof_watch_ms", cfg.eof_watch_ms.into()));
+    start_fields.push(("hold_exempt_clients", cfg.hold_exempt_clients.len().into()));
     start_fields
 }
 
@@ -2877,6 +2883,7 @@ mod slot_lease_tests {
             ("log_cache_stats", serde_json::json!(false)),
             ("emit_no_persist", serde_json::json!(false)),
             ("eof_watch_ms", serde_json::json!(0)),
+            ("hold_exempt_clients", serde_json::json!(0)),
         ] {
             assert_eq!(
                 fields_off.get(k),
@@ -2889,6 +2896,7 @@ mod slot_lease_tests {
         cfg.log_cache_stats = true;
         cfg.policy.reserve_user_slot = true;
         cfg.eof_watch_ms = 100;
+        cfg.hold_exempt_clients = vec!["novie-heartbeat".to_owned()];
         let fields_on: std::collections::HashMap<&str, serde_json::Value> =
             gate_start_fields(&cfg).into_iter().collect();
         for (k, want) in [
@@ -2898,6 +2906,7 @@ mod slot_lease_tests {
             ("log_cache_stats", serde_json::json!(true)),
             ("emit_no_persist", serde_json::json!(true)),
             ("eof_watch_ms", serde_json::json!(100)),
+            ("hold_exempt_clients", serde_json::json!(1)),
         ] {
             assert_eq!(
                 fields_on.get(k),

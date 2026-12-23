@@ -162,7 +162,7 @@ impl Refusal {
             Self::GateBusy => "The inference gate is busy. Try again shortly.",
             Self::AdminRequired => "Unloading a model that is in use needs an admin.",
             Self::ModelNotFound => "The local model engine has no model of that name.",
-            Self::InvalidQuery => "The request query is too long or has too many parameters.",
+            Self::InvalidQuery => "The request query is too long, has too many parameters, or gives one parameter two different values.",
             Self::MaintenanceHeld => "Model settings are being changed or measured. Try again shortly.",
             Self::HoldUnknown => "The maintenance hold has ended. Take a new one before changing models.",
             Self::InvalidHold => "The maintenance hold header is not valid.",
@@ -297,6 +297,8 @@ struct Waiter {
     deadline: u64,
     class: Priority,
     ticket: Option<String>,
+    /// See [`ArrivalMeta::hold_exempt`].
+    hold_exempt: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -516,6 +518,9 @@ pub struct Scheduler {
     listing_ticket: u64,
     /// The read number current when the running unload was asked for.
     switch_epoch: u64,
+    /// The read number current when the last preset reload ended: an older listing says what was loaded
+    /// before it.
+    reload_epoch: u64,
     touched_at: BTreeMap<String, u64>,
     /// The maintenance hold, if one is held.
     hold: Option<Hold>,
@@ -565,6 +570,7 @@ impl Scheduler {
             epoch: 0,
             listing_ticket: 0,
             switch_epoch: 0,
+            reload_epoch: 0,
             touched_at: BTreeMap::new(),
             hold: None,
             actions: Vec::new(),
@@ -762,6 +768,40 @@ impl Scheduler {
             || self.user_active()
             || self.user_waiting() > 0
             || self.owner_hold.as_ref().is_some_and(|h| now < h.until)
+    }
+
+    /// Whether the owner hold (`hold`: it is active) stops a request that is not a person's.
+    fn hold_stops(&self, hold: bool, hold_exempt: bool, model: &str) -> bool {
+        hold && !(hold_exempt && self.exemption_counts(model))
+    }
+
+    /// An exempt request goes on only on a model that is loaded and awake in the last listing (one asked for
+    /// after the last preset reload), while no person waits, whatever its class, and while the owner's
+    /// activity is known.
+    fn exemption_counts(&self, model: &str) -> bool {
+        self.strictly_loaded_holder() == Some(model)
+            && self.listing_ticket > self.reload_epoch
+            && self.user_waiting() == 0
+            && !self.owner_activity_unknown()
+    }
+
+    fn held_back(&self, waiter: &Waiter, hold: bool) -> bool {
+        waiter.class != Priority::User && self.hold_stops(hold, waiter.hold_exempt, &waiter.model)
+    }
+
+    /// Whether the owner hold would stop a background request for the loaded model now: the rule for
+    /// arriving requests, for a client that asks first. It is about the hold only: `false` is no promise of
+    /// a slot, and a request under a lease is always stopped by the hold.
+    pub fn owner_hold_stops(&self, now: u64, hold_exempt: bool) -> bool {
+        let model = self.holder.as_deref().unwrap_or_default();
+        self.hold_stops(self.owner_hold_active(now), hold_exempt, model)
+    }
+
+    /// Whether `waiter` waits for the owner hold at `now`.
+    pub fn waits_for_owner_hold(&self, now: u64, waiter: WaiterKey) -> bool {
+        self.waiters
+            .get(&waiter)
+            .is_some_and(|w| self.held_back(w, self.owner_hold_active(now)))
     }
 
     /// Whether a person is using the models now or just did: the owner hold, and, with the hold
@@ -1244,6 +1284,7 @@ impl Scheduler {
         let yields = meta.class == Priority::Background && self.user_waiting() > 0;
         // During a sticky owner-session hold (or unknown owner activity, fail-closed), agent and
         // background requests and leases WAIT in the queue so they never evict the owner's cache.
+        // An exempt request queues too; the next poll grants it if it has a slot.
         let held_for_owner =
             !by_hold && meta.class != Priority::User && self.owner_hold_active(now);
         if !yields && !held_for_owner && self.may_admit_now(now, model, meta.class) {
@@ -1271,6 +1312,7 @@ impl Scheduler {
                 deadline: now.saturating_add(wait),
                 class: meta.class,
                 ticket,
+                hold_exempt: meta.hold_exempt && kind == WaitKind::Request,
             },
         );
         match self.queue.iter().position(|g| g.model == model) {
@@ -1441,7 +1483,7 @@ impl Scheduler {
         if !by_hold
             && meta.class != Priority::User
             && !self.exempt(&id)
-            && self.owner_hold_active(now)
+            && self.hold_stops(self.owner_hold_active(now), meta.hold_exempt, &id)
         {
             return self.refuse(Refusal::EngineBusy);
         }
@@ -1511,6 +1553,7 @@ impl Scheduler {
                 deadline: now.saturating_add(max_wait_ms.clamp(1, self.cfg.max_wait_ms)),
                 class: Priority::User,
                 ticket,
+                hold_exempt: false,
             },
         );
         self.followers.push((key, may_wake));
@@ -2246,6 +2289,7 @@ impl Scheduler {
     pub fn end_maintenance(&mut self) {
         if self.in_maintenance() {
             self.switch = Switch::Idle;
+            self.reload_epoch = self.epoch;
         }
     }
 
@@ -2514,11 +2558,13 @@ impl Scheduler {
     fn next_eligible_group(&self, now: u64) -> Option<usize> {
         let hold = self.owner_hold_active(now);
         self.group_order(now).into_iter().find(|&index| {
-            !hold
-                || self
-                    .queue
-                    .get(index)
-                    .is_some_and(|g| self.has_user_waiter(g))
+            self.queue.get(index).is_some_and(|g| {
+                g.waiters.iter().any(|k| {
+                    self.waiters
+                        .get(k)
+                        .is_some_and(|w| !self.held_back(w, hold))
+                })
+            })
         })
     }
 
@@ -2530,11 +2576,9 @@ impl Scheduler {
             return None;
         }
         let key = self.group_waiters(group, now).into_iter().find(|k| {
-            !hold
-                || self
-                    .waiters
-                    .get(k)
-                    .is_some_and(|w| w.class == Priority::User)
+            self.waiters
+                .get(k)
+                .is_some_and(|w| !self.held_back(w, hold))
         })?;
         let waiter = self.waiters.get(&key)?;
         (matches!(waiter.kind, WaitKind::Lease) && self.leases.len() >= self.cfg.max_leases)
@@ -2582,7 +2626,7 @@ impl Scheduler {
             let Some(waiter) = self.waiters.get(&key) else {
                 continue;
             };
-            if hold && waiter.class != Priority::User {
+            if self.held_back(waiter, hold) {
                 continue;
             }
             let slot_cap = self.effective_slots_for(&group.model, waiter.class);
@@ -3015,10 +3059,12 @@ mod arrive_lease_check_tests {
         let u_meta = ArrivalMeta {
             class: Priority::User,
             ticket: None,
+            ..Default::default()
         };
         let a_meta = ArrivalMeta {
             class: Priority::Agent,
             ticket: None,
+            ..Default::default()
         };
         let Arrival::Admitted(Admission::Request(req_key)) = s.arrive_meta(
             100,

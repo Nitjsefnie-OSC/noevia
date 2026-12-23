@@ -54,6 +54,12 @@ function percentile(arr, p) {
   return s[idx];
 }
 
+/** The values added between two stats answers. The proxy keeps only its latest 200, so a full list never gets longer. */
+function newest(list, before, after) {
+  const added = (after.classify_ok || 0) - (before.classify_ok || 0);
+  return added > 0 ? (list || []).slice(-added) : [];
+}
+
 if (require.main === module) {
   let opts;
   try {
@@ -110,8 +116,6 @@ if (require.main === module) {
       }
 
       const st0 = await stats();
-      const baseLatLen = (st0.latencies_ms || []).length;
-      const baseS1Len = (st0.s1_ms || []).length;
 
       // 1. Live-web question (keeps web tools)
       const cidWeb = await mkChat(s, "web"); created.push(cidWeb);
@@ -183,8 +187,8 @@ if (require.main === module) {
       }
 
       const stEnd = await stats();
-      const newLats = (stEnd.latencies_ms || []).slice(baseLatLen);
-      const newS1 = (stEnd.s1_ms || []).slice(baseS1Len);
+      const newLats = newest(stEnd.latencies_ms, st0, stEnd);
+      const newS1 = newest(stEnd.s1_ms, st0, stEnd);
       const p50Proxy = percentile(newLats, 50);
       const p95Proxy = percentile(newLats, 95);
       const p50S1 = percentile(newS1, 50);
@@ -212,4 +216,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, percentile };
+module.exports = { parseArgs, percentile, newest };
