@@ -87,7 +87,10 @@ async function walk(browser, size, scheme) {
   await send(p, 'hello');
   check(await waitText(p, /Waiting in line — #2, about 40 s/), `${at}: place 2 with the wait is said`);
   await pill(p).first().waitFor({ state: 'visible', timeout: 8000 }).catch(() => undefined);
-  check(/AI busy: \d+ waiting/.test(await pill(p).first().innerText().catch(() => '')), `${at}: the pill says how many wait`);
+  // The slim desktop menu has room for the number only; the words are its name and hint. A phone's pill still writes them out.
+  const named = await pill(p).first().getAttribute('aria-label').catch(() => '') || '';
+  const shown = (await pill(p).first().innerText().catch(() => '')).trim();
+  check(/AI busy: \d+ waiting/.test(named) && (shown === named || shown === (/\d+/.exec(named) || [''])[0]), `${at}: the pill says how many wait (${shown} / ${named})`);
   check(await line(p).getAttribute('data-queue') === 'queued', `${at}: marked as queued`);
   await shot(p, `queue-${size}-${scheme}-queued`);
   check(await waitText(p, /Waiting in line — #1, about 18 s/), `${at}: the place moves to 1`);

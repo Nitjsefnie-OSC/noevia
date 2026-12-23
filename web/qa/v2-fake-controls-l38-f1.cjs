@@ -49,7 +49,7 @@ async function runViewport(browser, opts) {
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   const posts = [];
-  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/runs$/.test(r.url())) posts.push(r.postData()); });
+  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/feed\/reply$/.test(r.url())) posts.push(r.postData()); });
   const notFound = [];
   p.on('response', (r) => { if (r.status() === 404 && /\/api\/agents\//.test(r.url())) notFound.push(r.url()); });
 
@@ -64,15 +64,18 @@ async function runViewport(browser, opts) {
   check((await p.locator('textarea').count()) === 1, `${tag} Agents: one task composer, not two`);
   check((await p.getByRole('button', { name: /Choose project|Project/ }).count()) === 0, `${tag} Agents: no project picker`);
   check((await p.getByRole('tab', { name: /Remote browser|Browser/i }).count()) === 0, `${tag} Agents: no Remote browser tab while the server does not offer one`);
-  check((await p.locator('[data-draft-approval]').first().textContent() || '').trim().length > 0, `${tag} Agents: the approval mode is shown`);
+  await tap(p.locator('button[data-bare-plus]'));
+  check((await p.locator('[data-bare-menu] [data-draft-approval]').first().textContent() || '').trim().length > 0, `${tag} Agents: the approval mode is shown in the + menu`);
+  await p.keyboard.press('Escape');
+  await p.locator('[data-bare-menu]').waitFor({ state: 'hidden', timeout: 5000 });
   await shot(p, `fix-f1-agents-${tag}`);
 
   // ── A task starts with no project ──
   await box.fill('Tidy the synthetic notes');
   await tap(p.locator('[data-draft-send]'));
-  await p.locator('[data-draft-open-task]').waitFor({ state: 'visible', timeout: 10000 });
+  await p.locator('[data-draft-open-task]').first().waitFor({ state: 'visible', timeout: 10000 });
   const body = JSON.parse(posts[0] || '{}');
-  check(body.kind === 'task' && body.prompt === 'Tidy the synthetic notes' && body.approval === 'ask' && !('projectId' in body) && !('project' in body), `${tag} a task starts with no project and the approval mode is sent (${JSON.stringify(Object.keys(body))})`);
+  check(posts.length === 1 && body.text === 'Tidy the synthetic notes' && body.approval === 'ask' && !('projectId' in body) && !('project' in body), `${tag} a task starts with no project and the approval mode is sent (${JSON.stringify(Object.keys(body))})`);
   await shot(p, `fix-f1-agents-started-${tag}`);
 
   // ── Chat home: real starters only; the + menu has no inert entries ──
