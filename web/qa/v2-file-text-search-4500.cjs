@@ -61,7 +61,7 @@ async function run(browser, [width, height, touch], colorScheme, offered) {
   try {
     await p.goto(BASE + '/');
     await signIn(p);
-    if (width === 390) { await p.locator('button[data-phone-tab="more"]').tap(); await p.locator('[role="dialog"]').getByRole('button', { name: 'Search chats' }).tap(); } else await p.keyboard.press('Control+k');
+    if (width === 390) { await p.locator('main [data-menu-button]').tap(); await p.locator('[role="dialog"]').getByRole('button', { name: 'Search chats' }).tap(); } else await p.keyboard.press('Control+k');
     const input = p.locator('[data-palette-input]');
     await input.waitFor({ timeout: 5000 });
     await input.pressSequentially('tomato', { delay: 25 });
