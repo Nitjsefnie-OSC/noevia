@@ -115,13 +115,17 @@ async fn through_every_helper(b: &Booted, ctx: EgressContext) -> Vec<(&'static s
     .await
 }
 
+/// Refused by the front door's Diary lock, not by something behind it.
+fn locked(r: &Reply) -> bool {
+    r.body.contains("diary_tainted_external_refused")
+}
+
 /// The live fault of 2026-12-23: after the first read the container turned "unhealthy", because its health check asks
 /// without a sign-in and an unknown caller is refused while any token is locked.
 #[tokio::test]
 async fn what_works_without_a_sign_in_still_does_after_a_read_and_nothing_else_opened() {
     let d = tempfile::tempdir().unwrap();
     let b = after_a_read(d.path()).await;
-    let locked = |r: &Reply| r.body.contains("diary_tainted_external_refused");
     for path in ["/api/setup/status", "/about", "/privacy"] {
         let r = send(b.public_addr, "GET", path, &[], "").await;
         assert_eq!(r.status, 200, "{path}: {}", r.body);
@@ -181,7 +185,7 @@ async fn a_webhook_still_starts_its_workflow_after_a_read_and_only_with_its_secr
     let r = send(b.public_addr, "POST", &path, &with("nwh_wrong"), "").await;
     assert_eq!(r.status, 404, "{}", r.body);
     assert_eq!(store.runs(OWNER_A, Some(&id), 5).unwrap().len(), 1);
-    // Nothing beside it opened: another method, no workflow's id, the list of workflows.
+    // Nothing beside it opened, and the front door itself says so: another method, no workflow's id, the list of workflows.
     for (method, path) in [
         ("GET", path.as_str()),
         ("POST", "/api/flows/hooks/../runs"),
@@ -190,7 +194,12 @@ async fn a_webhook_still_starts_its_workflow_after_a_read_and_only_with_its_secr
         ("GET", "/api/flows"),
     ] {
         let r = send(b.public_addr, method, path, &with("nwh_synthetic"), "").await;
-        assert_eq!(r.status, 403, "{method} {path}: {}", r.body);
+        assert!(
+            r.status == 403 && locked(&r),
+            "{method} {path}: {} {}",
+            r.status,
+            r.body
+        );
     }
 }
 
