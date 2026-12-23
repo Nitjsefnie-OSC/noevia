@@ -281,7 +281,7 @@ export class NovieTab {
 
   /** What a broken or refused answer means for his message. */
   private async after({ code, retryAfter }: Refused, mine: { id: string; text: string }, accepted: boolean): Promise<void> {
-    this.set({ live: null, card: null });
+    this.set({ live: null, card: null, ...(code === 'away' ? { mood: 'away' as const } : {}) });
     if (accepted || code === 'already_sent') { this.kept = null; await this.sync(); return; } // she has it: her answer is found again
     if (code === 'lost' || code === 'update') { await this.sync(mine); return; } // nobody knows
     this.giveBack(mine, code, retryAfter);

@@ -22,7 +22,7 @@
 .nt-over { margin-top: calc(var(--sp-3) * -1) }
 .nt-her > .nt-over { margin-top: 0 }
 .nt-doing { display: flex; align-items: center; gap: var(--sp-2); min-height: 24px; color: var(--text-muted); font-size: 14px }
-.nt-doing i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); animation: nt-breathe 1.6s var(--ease-in-out) infinite alternate }
+.nt-doing i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); animation: nt-breathe calc(var(--dur-lg) * 5) var(--ease-in-out) infinite alternate }
 @keyframes nt-breathe { from { opacity: .25 } to { opacity: 1 } }
 
 .nt-middle { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); width: 100%; max-width: 440px; min-height: 100%; margin-inline: auto; padding: var(--sp-6) var(--sp-5); text-align: center }
@@ -53,7 +53,14 @@
   .nt-hello { font-size: 26px }
   .nt-box { padding: 0 var(--sp-2) var(--sp-2) }
 }
+/* One row: there is nothing beside the words but Send. */
+.nt-box .composer { display: flex; align-items: flex-end; gap: var(--sp-2); padding: var(--sp-2) }
+.nt-box .composer > textarea { flex: 1; width: auto; min-width: 0; min-height: 44px; padding-block: 10px }
+.nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
 @media (pointer: coarse) { .nt-more { min-height: 44px } }
 /* A phone on its side: the words need the height. */
-@media (max-height: 480px) { .nt-head { min-height: 32px } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) } .nt-middle > svg { display: none } }
+@media (max-height: 480px) { .nt-head { min-height: 32px } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) } .nt-middle > svg { display: none }
+  /* Her question needs it too: one row of answers, and the message box waits. */
+  .nt[data-asks] .nt-box { display: none }
+  .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; padding-block: var(--sp-2) } }
 @media (prefers-reduced-motion: reduce) { .nt-doing i { animation: none; opacity: 1 } }

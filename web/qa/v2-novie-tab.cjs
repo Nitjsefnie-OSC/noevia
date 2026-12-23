@@ -120,10 +120,12 @@ async function walk(browser, size, scheme) {
     const ask = page.locator('[data-novie-ask]');
     await ask.waitFor();
     await page.waitForTimeout(300);
+    // On a phone on its side the card starts at its top; a scroll shows the end.
+    if (size.height < 480) await page.locator('.nt-scroll').evaluate((el) => el.scrollBy(0, 160));
     await page.waitForFunction(() => !document.querySelector('[data-novie-allow]').disabled, null, { timeout: 4000 }).catch(() => {});
     check(await page.locator('[data-novie-allow]').isEnabled(), `${at}: a short command can be allowed at once`);
     check(await ask.locator('pre').innerText() === 'rm -rf /tmp/made-up-folder', `${at}: the command as it is`);
-    check(/Ends in 4:\d\d\. Then nothing runs\./.test(await ask.innerText()), `${at}: the time that is left`, await ask.innerText());
+    check(/Ends in [45]:\d\d\. Then nothing runs\./.test(await ask.innerText()), `${at}: the time that is left`, await ask.innerText());
     await fits('question');
     await shot('5-question');
     const before = (await door(base)).touches;

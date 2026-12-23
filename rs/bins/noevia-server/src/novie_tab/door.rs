@@ -440,10 +440,9 @@ fn new_uuid() -> String {
     use rand_core::RngCore;
     let mut b = [0u8; 16];
     rand_core::OsRng.fill_bytes(&mut b);
-    if let [_, _, _, _, _, _, six, _, eight, ..] = &mut b {
-        *six = (*six & 0x0f) | 0x40;
-        *eight = (*eight & 0x3f) | 0x80;
-    }
+    let [_, _, _, _, _, _, six, _, eight, ..] = &mut b;
+    *six = (*six & 0x0f) | 0x40;
+    *eight = (*eight & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     let part = |from: usize, to: usize| hex.get(from..to).unwrap_or_default();
     [

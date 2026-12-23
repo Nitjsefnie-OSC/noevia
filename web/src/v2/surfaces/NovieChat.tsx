@@ -38,11 +38,11 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepUntil', { time: formatClock(new Date(state.wakes)) })
     : t('novie.here');
-  const dot = at === 'open' && state.mood !== 'away' ? (state.live ? 'running' : state.mood === 'asleep' ? 'idle' : 'connected') : 'idle';
+  const dot = at === 'open' && state.mood !== 'away' ? (state.mood === 'asleep' ? 'idle' : state.live ? 'running' : 'connected') : 'idle';
   const how = <><span aria-hidden className="contents"><StatusDot state={dot} /></span>{line}</>;
   return (
     <SurfaceLayout bare ownHeading title={isMobile ? <span className="nt-bar"><NoeviaMark className="size-5" /><span><b>Novie</b><small>{how}</small></span></span> : 'Novie'}>
-      <section className="nt" data-novie-tab={at} aria-label="Novie">
+      <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} aria-label="Novie">
         {isMobile ? <h1 className="sr-only">Novie</h1> : <header className="nt-head"><NoeviaMark className="size-5" /><h1>Novie</h1><p>{how}</p></header>}
         <p role="status" className="sr-only">{line}</p>
         {at === 'checking' ? null
@@ -229,7 +229,7 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
       <span ref={end} data-novie-end="" aria-hidden className="nt-end" />
       <div ref={foot} className="nt-foot">
         {may && !seen && (
-          <button type="button" className="nt-more" data-novie-more="" onClick={toEnd}><ArrowDown aria-hidden className="size-4" /> {t('novie.ask.goesOn', { count })}</button>
+          <button type="button" className="nt-more" data-novie-more="" onClick={toEnd}><ArrowDown aria-hidden className="size-4" /> {t.plural('novie.ask.goesOn', count)}</button>
         )}
         <div className="nt-acts">
           {may && !locked && <ApproveButton data-novie-allow="" disabled={!seen || over || state.cardBusy} title={seen ? undefined : t('novie.ask.readFirst')} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}

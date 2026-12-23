@@ -211,8 +211,7 @@ struct Said {
 
 impl Said {
     fn json(&self) -> Value {
-        serde_json::from_str(&self.text)
-            .unwrap_or_else(|_| panic!("{} {}", self.status, self.text))
+        serde_json::from_str(&self.text).unwrap_or_else(|_| panic!("{} {}", self.status, self.text))
     }
     fn cookies(&self) -> Vec<&str> {
         self.headers
@@ -273,7 +272,7 @@ async fn call(
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_owned()))
                 .collect(),
-            text: String::from_utf8(bytes.to_vec()).unwrap(),
+            text: String::from_utf8_lossy(&bytes).into_owned(),
         }
     };
     tokio::time::timeout(Duration::from_secs(20), all)
@@ -465,11 +464,7 @@ async fn a_plain_chat_from_the_first_touch_to_the_history() {
         let parts: Vec<&str> = cookie.split("; ").collect();
         assert!(parts[0].starts_with("noevia_novie_pass="), "{cookie}");
         assert_eq!(parts[1], format!("Path={path}"));
-        let age: u32 = parts[2]
-            .strip_prefix("Max-Age=")
-            .unwrap()
-            .parse()
-            .unwrap();
+        let age: u32 = parts[2].strip_prefix("Max-Age=").unwrap().parse().unwrap();
         assert!((43_100..=43_200).contains(&age), "{age}");
         assert_eq!(parts[3..], ["HttpOnly", "Secure", "SameSite=Strict"]);
     }
@@ -518,7 +513,8 @@ async fn a_plain_chat_from_the_first_touch_to_the_history() {
 
     // What the door heard has exactly the fields of the format, request by request.
     let file: Value = serde_json::from_str(EXAMPLES).unwrap();
-    let shape = |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let shape =
+        |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
     let allowed: Vec<BTreeSet<String>> = file["exchanges"]
         .as_array()
         .unwrap()
@@ -544,7 +540,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
     // The other administrator has the Diary too: that is a role, not a person.
     Connection::open(data.path().join("cowork.db"))
         .unwrap()
-        .execute("UPDATE users SET diary_enabled=1", [])
+        .execute("INSERT INTO user_features(user_id,diary_enabled,updated_at) SELECT id,1,1 FROM users",
+            [],
+        )
         .unwrap();
     let door = Door::open();
     let on = front(data.path(), Some(&door)).await;
@@ -557,16 +555,51 @@ async fn for_everybody_else_the_address_does_not_exist() {
     let him = ("cookie", ADMIN);
     let everybody: Vec<(&str, SocketAddr, Headers, bool)> = vec![
         ("signed out", on, vec![us, site, token], true),
-        ("a member", on, vec![("cookie", MEMBER), us, site, token], true),
-        ("another admin", on, vec![("cookie", OTHER_ADMIN), us, site, token], true),
-        ("his phone's token", on, vec![("authorization", "Bearer nva_qa-device"), us, site], true),
-        ("from another site", on, vec![him, us, token, ("sec-fetch-site", "cross-site")], true),
-        ("a sister site", on, vec![him, us, token, ("sec-fetch-site", "same-site")], true),
+        (
+            "a member",
+            on,
+            vec![("cookie", MEMBER), us, site, token],
+            true,
+        ),
+        (
+            "another admin",
+            on,
+            vec![("cookie", OTHER_ADMIN), us, site, token],
+            true,
+        ),
+        (
+            "his phone's token",
+            on,
+            vec![("authorization", "Bearer nva_qa-device"), us, site],
+            true,
+        ),
+        (
+            "from another site",
+            on,
+            vec![him, us, token, ("sec-fetch-site", "cross-site")],
+            true,
+        ),
+        (
+            "a sister site",
+            on,
+            vec![him, us, token, ("sec-fetch-site", "same-site")],
+            true,
+        ),
         ("him, switched off", off, vec![him, us, site, token], true),
         // A write needs what every other write needs.
-        ("a page elsewhere", on, vec![him, token, ("origin", "https://evil.test")], false),
+        (
+            "a page elsewhere",
+            on,
+            vec![him, token, ("origin", "https://evil.test")],
+            false,
+        ),
         ("without the token", on, vec![him, us, site], false),
-        ("with a wrong token", on, vec![him, us, site, ("x-csrf-token", "guess")], false),
+        (
+            "with a wrong token",
+            on,
+            vec![him, us, site, ("x-csrf-token", "guess")],
+            false,
+        ),
         ("a page that doesn't say", on, vec![him, token], false),
     ];
     let body = json!({"step": "begin"}).to_string();
@@ -582,8 +615,22 @@ async fn for_everybody_else_the_address_does_not_exist() {
             if method == "GET" && !reads {
                 continue;
             }
-            let here = call(*at, method, &format!("/api/novie-tab{path}"), headers, &body).await;
-            let nowhere = call(*at, method, &format!("/api/novie-tap{path}"), headers, &body).await;
+            let here = call(
+                *at,
+                method,
+                &format!("/api/novie-tab{path}"),
+                headers,
+                &body,
+            )
+            .await;
+            let nowhere = call(
+                *at,
+                method,
+                &format!("/api/novie-tap{path}"),
+                headers,
+                &body,
+            )
+            .await;
             assert!(here.status >= 400, "{who} {path}: {}", here.status);
             assert_eq!(here.same(), nowhere.same(), "{who} {method} {path}");
         }
@@ -723,7 +770,13 @@ async fn ids_the_door_did_not_give_out_get_nothing() {
             (409, "approval_over".into())
         );
     }
-    assert_eq!(door.test(json!({"test": "state"}))["history"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        door.test(json!({"test": "state"}))["history"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -828,7 +881,10 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
 
     let locked = Him::new(him.at);
     assert_eq!(
-        locked.post("/approval", question(&card, "deny")).await.json(),
+        locked
+            .post("/approval", question(&card, "deny"))
+            .await
+            .json(),
         json!({"choice": "deny"})
     );
     assert_eq!(
@@ -840,10 +896,7 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
         locked.post("/stop", run.clone()).await.json(),
         json!({"stopping": true})
     );
-    assert_eq!(
-        until(&mut slow, "reply").await["result"],
-        json!("stopped")
-    );
+    assert_eq!(until(&mut slow, "reply").await["result"], json!("stopped"));
     assert_eq!(
         code(&locked.post("/stop", run).await),
         (409, "not_found".into())
@@ -902,15 +955,9 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
     assert_eq!(reply["result"], "failed");
 
     door.set(json!({"fail": "too_many"}));
-    assert_eq!(
-        code(&him.get("/status").await),
-        (429, "too_many".into())
-    );
+    assert_eq!(code(&him.get("/status").await), (429, "too_many".into()));
     door.set(json!({"fail": "something_new"}));
-    assert_eq!(
-        code(&him.get("/status").await),
-        (503, "door_failed".into())
-    );
+    assert_eq!(code(&him.get("/status").await), (503, "door_failed".into()));
     door.set(json!({"fail": null, "version": 2}));
     assert_eq!(code(&him.get("/status").await), (503, "update".into()));
     drop(door);
@@ -939,7 +986,9 @@ async fn signing_out_locks_the_door_and_a_new_session_starts_locked() {
     let out = call(him.at, "POST", "/api/auth/logout", &him.headers(), "{}").await;
     assert_eq!(out.status, 200, "{}", out.text);
     let cookies = out.cookies();
-    let gone = cookies.iter().filter(|c| c.starts_with("noevia_novie_pass=;"));
+    let gone = cookies
+        .iter()
+        .filter(|c| c.starts_with("noevia_novie_pass=;"));
     assert_eq!(gone.count(), 2, "{cookies:?}");
     for _ in 0..50 {
         if door.test(json!({"test": "state"}))["passes"] == json!(0) {
@@ -967,7 +1016,10 @@ async fn the_diary_lock_does_not_close_his_chat_and_opens_nothing_for_others() {
     let out = call(him.at, "GET", "/api/novie-tap/status", &him.headers(), "").await;
     assert_eq!(out.status, 403, "{}", out.text);
     assert_eq!(him.get("/status").await.json()["unlocked"], json!(true));
-    assert_eq!(names(&him.say("Hello").await), ["accepted", "text", "reply", "end"]);
+    assert_eq!(
+        names(&him.say("Hello").await),
+        ["accepted", "text", "reply", "end"]
+    );
     let other = [("cookie", OTHER_ADMIN), ("origin", OURS)];
     let other = call(him.at, "GET", "/api/novie-tab/status", &other, "").await;
     assert_eq!(other.status, 403);
@@ -1027,19 +1079,31 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     let pass = him.cookie.rsplit('.').next().unwrap().to_owned();
     let mut told = Vec::new();
     let word = format!("My {MARKER} lemon #extra");
-    for text in [word.as_str(), &format!("{MARKER} #cut"), &format!("{MARKER} #fail #away")] {
+    for text in [
+        word.as_str(),
+        &format!("{MARKER} #cut"),
+        &format!("{MARKER} #fail #away"),
+    ] {
         let said = him
             .post("/send", json!({"message_id": uuid(), "text": text}))
             .await;
         told.push(("send", said));
     }
-    let (card, _rest) = him.say_until(&format!("{MARKER} #command"), "approval").await;
+    let (card, _rest) = him
+        .say_until(&format!("{MARKER} #command"), "approval")
+        .await;
     told.push(("deny", him.post("/approval", question(&card, "deny")).await));
     // Refused, with the word in it: the answer must not quote it.
     for (route, body) in [
-        ("/send", format!("{{\"message_id\":\"{UUID}\",\"text\":\"{MARKER}\",\"{MARKER}\":1}}")),
+        (
+            "/send",
+            format!("{{\"message_id\":\"{UUID}\",\"text\":\"{MARKER}\",\"{MARKER}\":1}}"),
+        ),
         ("/send", format!("{{\"text\":\"{MARKER}")),
-        ("/send", format!("{{\"message_id\":\"{MARKER}\",\"text\":\"{MARKER}\"}}")),
+        (
+            "/send",
+            format!("{{\"message_id\":\"{MARKER}\",\"text\":\"{MARKER}\"}}"),
+        ),
         ("/stop", format!("{{\"run\":\"{MARKER}\"}}")),
         ("/unlock", format!("{{\"step\":\"{MARKER}\"}}")),
     ] {
@@ -1055,11 +1119,22 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     told.push(("lock", him.post("/unlock", json!({"step": "lock"})).await));
     for (what, said) in &told {
         let store = said.headers.iter().find(|(k, _)| k == "cache-control");
-        assert!(store.is_some_and(|(_, v)| v.starts_with("no-store")), "{what} {store:?}");
-        assert!(!said.text.contains(&pass) && !said.text.contains(DOORS_MARKER), "{what}");
+        assert!(
+            store.is_some_and(|(_, v)| v.starts_with("no-store")),
+            "{what} {store:?}"
+        );
+        assert!(
+            !said.text.contains(&pass) && !said.text.contains(DOORS_MARKER),
+            "{what}"
+        );
     }
     // The other places a word could turn up for him.
-    for path in ["/api/workspace", "/api/freechats", "/api/export/conversations", "/api/features"] {
+    for path in [
+        "/api/workspace",
+        "/api/freechats",
+        "/api/export/conversations",
+        "/api/features",
+    ] {
         let said = call(at, "GET", path, &him.headers(), "").await;
         assert!(!said.text.contains(MARKER), "{path}");
     }
@@ -1069,9 +1144,23 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
 
     let err = std::fs::read_to_string(logs.path().join("err")).unwrap();
     let out = std::fs::read_to_string(logs.path().join("out")).unwrap();
-    for secret in [MARKER, DOORS_MARKER, pass.as_str(), "Bertha", "made-up-folder", "rm -rf"] {
-        assert!(!err.contains(secret) && !out.contains(secret), "{secret} is in the log");
-        assert_eq!(files_with(data.path().to_path_buf(), secret), Vec::<PathBuf>::new(), "{secret}");
+    for secret in [
+        MARKER,
+        DOORS_MARKER,
+        pass.as_str(),
+        "Bertha",
+        "made-up-folder",
+        "rm -rf",
+    ] {
+        assert!(
+            !err.contains(secret) && !out.contains(secret),
+            "{secret} is in the log"
+        );
+        assert_eq!(
+            files_with(data.path().to_path_buf(), secret),
+            Vec::<PathBuf>::new(),
+            "{secret}"
+        );
     }
     // The log does say what happened: the kind, one word, and how long.
     let ours: Vec<&str> = err.lines().filter(|l| l.contains("novie-tab")).collect();
@@ -1079,9 +1168,20 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     for line in &ours {
         let words: Vec<&str> = line.split(' ').collect();
         assert_eq!(words.len(), 4, "{line}");
-        assert!(words[0] == "[novie-tab]" && words[3].starts_with("ms="), "{line}");
+        assert!(
+            words[0] == "[novie-tab]" && words[3].starts_with("ms="),
+            "{line}"
+        );
     }
-    for want in ["send ok", "send lost", "send away", "history ok", "unlock ok", "approval ok", "stop not_found"] {
+    for want in [
+        "send ok",
+        "send lost",
+        "send away",
+        "history ok",
+        "unlock ok",
+        "approval ok",
+        "stop not_found",
+    ] {
         assert!(ours.iter().any(|l| l.contains(want)), "{want}: {ours:?}");
     }
 }

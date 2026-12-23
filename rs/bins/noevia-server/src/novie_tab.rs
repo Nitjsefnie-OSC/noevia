@@ -184,7 +184,9 @@ fn start_of(path: &Path, forbidden: u32) -> Result<zeroize::Zeroizing<Vec<u8>>, 
         .map_err(|_| UNREADABLE)?;
     let meta = file.metadata().map_err(|_| UNREADABLE)?;
     if !meta.is_file() || meta.permissions().mode() & forbidden != 0 {
-        return Err("must be a plain file that others can't open (the key 0400, the host key 0444)");
+        return Err(
+            "must be a plain file that others can't open (the key 0400, the host key 0444)",
+        );
     }
     let mut start = zeroize::Zeroizing::new(Vec::with_capacity(1024));
     file.take(1024)
@@ -417,7 +419,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
 
 /// The kind of request, one word for how it went, how long it took. The types leave no room for more.
 fn note(what: &'static str, how: &'static str, since: Instant) {
-    eprintln!("[novie-tab] {what} {how} ms={}", since.elapsed().as_millis());
+    eprintln!(
+        "[novie-tab] {what} {how} ms={}",
+        since.elapsed().as_millis()
+    );
 }
 
 fn refuse(why: &Refusal) -> Response<Body> {

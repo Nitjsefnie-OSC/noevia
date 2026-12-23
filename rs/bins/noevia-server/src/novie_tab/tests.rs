@@ -315,7 +315,11 @@ async fn only_whole_lines_of_this_answer_in_order() {
         ("breaks off", text.clone(), "lost"),
         ("breaks off in a line", format!("{text}{{\"v\":1"), "lost"),
         ("nothing at all", String::new(), "lost"),
-        ("a newer format", text.replace("\"v\":1", "\"v\":2"), "update"),
+        (
+            "a newer format",
+            text.replace("\"v\":1", "\"v\":2"),
+            "update",
+        ),
         ("somebody else's", text.replace("me", "you"), "door_failed"),
         (
             "a line is missing",

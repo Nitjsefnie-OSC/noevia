@@ -1,0 +1,84 @@
+# The Agents tab as a chat with Novie
+
+For one account, the Agents tab is a plain chat with Novie. Off by default. With the switch off the
+tab is the same as before, and for every other account the addresses below answer like ones that
+don't exist and `GET /api/features` doesn't mention them.
+
+## How it goes
+
+Browser → Noevia's web server → `ssh` → her door → Novie, over the home network.
+
+- The app holds **no key of hers**. Its SSH key can only say one request to a small program on her
+  side, the door. The door decides what is allowed, checks the passkey itself, and answers in a fixed
+  list of events. Format and examples: `rs/contracts/novie-door/examples.v1.json`.
+- `ssh` gets fixed arguments: no command, no forwarding, no agent, no settings of the machine, one
+  pinned host key. A message is never an argument; it goes in on stdin.
+- One account, named in the settings, as an administrator, in a browser session, with the same origin
+  and CSRF checks as everywhere else.
+- Unlocking takes a passkey touch and lasts 12 hours in that browser. The unlock is an `HttpOnly`,
+  `Secure`, `SameSite=Strict` cookie for `/api/novie-tab` and the sign-out only, tied to the session
+  it was made in. Signing out gives it back to the door.
+- "Allow once" takes a touch of its own, made for that one question. "Deny" and Stop take none and
+  also work when the 12 hours are over.
+
+## Routes (`rs/bins/noevia-server/src/novie_tab.rs`)
+
+| Route under `/api/novie-tab` | Does |
+|---|---|
+| `GET /status`, `GET /history?limit=&before=` | How she is and what runs; what was said |
+| `POST /unlock` | `begin`, `answer`, `lock` |
+| `POST /send` | His message; the answer is an event stream like the ordinary chat's |
+| `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
+
+A field that is not in the format is refused before the door is asked. Refusals carry a code and
+nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
+or never came up, `update` that the door speaks a newer version.
+
+## When the browser leaves
+
+The answer is read to its end by a task of its own, whether or not a page still listens. A page that
+comes back asks `status`, shows a waiting question again, and fetches `history` once nothing runs any
+more. The app keeps no copy of an answer to hand out. If the app itself restarts, she goes on too; the
+door reads her answer to the end.
+
+A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
+again can never say it twice.
+
+## What is kept
+
+Nothing of what is said: no database, chat list, title, search index, notification or export. Every
+answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
+milliseconds. In the browser the chat lives in the page's memory; the one thing stored is that the
+note about the passkey was read.
+
+The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel
+if you use one.
+
+## Turning it on
+
+| Setting of `web` | Value |
+|---|---|
+| `NOEVIA_NOVIE_TAB` | `1`. Unset, empty or `0` is off |
+| `NOEVIA_NOVIE_TAB_ACCOUNT` | The account's id |
+| `NOEVIA_NOVIE_TAB_DOOR` | `<user>@<private address>:<port>`; a name or a public address is refused |
+| `NOEVIA_NOVIE_TAB_KEY_FILE` | The private key in the container, for example `/run/novie-door/key` |
+| `NOEVIA_NOVIE_TAB_HOST_KEY_FILE` | A file with one line: `novie-door ssh-ed25519 <host key>` |
+
+The key belongs to the app's user (`10001`) with mode `0400`; the host key file must not be writable
+by others. Mount both read-only:
+
+```yaml
+    volumes:
+      - <folder on the server>:/run/novie-door:ro
+```
+
+On her side the key's line in `authorized_keys` starts with `restrict,command="<the door>"` and
+`from="<the server>"`. With the switch on and a setting missing or malformed, the web server doesn't
+start and names the setting. To turn it off, set `NOEVIA_NOVIE_TAB=0` and recreate `web`; removing the
+line in `authorized_keys` cuts it at once.
+
+## Tests
+
+`rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
+tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
+browser check (`web/qa/v2-novie-tab.cjs`). It connects to nothing.
