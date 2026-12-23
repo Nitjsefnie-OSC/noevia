@@ -52,8 +52,27 @@ const PANES = [
   ['Memory', '/src/v2/shell/MemoryPane.tsx', 'MemoryPane', /could not be loaded/],
   ['Your data', '/src/v2/shell/DataPane.tsx', 'DataPane', /could not be loaded/],
   ['Members', '/src/v2/shell/AdminPanes.tsx', 'MembersPane', /could not be loaded/],
-  ['Features', '/src/v2/shell/AdminPanes.tsx', 'FeaturesPane', /could not be loaded/],
 ];
+
+/** The server's switches as Settings shows them on the page Response style (they used to be a page of their own). */
+async function mountSwitches(d) {
+  const { useServerSwitches } = await d.ssr('/src/v2/data/server-switches.ts');
+  const { FeatureRows, FeatureRowsFailed } = await d.ssr('/src/v2/shell/FeatureRows.tsx');
+  const h = d.React.createElement;
+  const Host = () => { const from = useServerSwitches(true); return h('div', null, h(FeatureRows, { place: 'Assistant', from }), h(FeatureRowsFailed, { from })); };
+  await d.mount(h(Host));
+  await d.settle();
+}
+
+test('Switches: a failed read shows a plain sentence, never the server\'s words', async () => {
+  for (const j of JUNK) {
+    await withDom(server, { role: 'admin', handler: paneWorld(j, null) }, async (d) => {
+      await mountSwitches(d);
+      assert.match(d.text(), /could not be loaded/, j);
+      assert.doesNotMatch(d.text(), LEAK, j);
+    });
+  }
+});
 
 async function mount(d, file, name) {
   const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
@@ -103,7 +122,7 @@ test('Memory: a failed save never shows the server\'s junk', async () => {
 test('Features: a failed change never shows the server\'s junk', async () => {
   for (const j of JUNK) {
     await withDom(server, { role: 'admin', handler: paneWorld(null, j) }, async (d) => {
-      await mount(d, '/src/v2/shell/AdminPanes.tsx', 'FeaturesPane');
+      await mountSwitches(d);
       await d.click(d.q('button[role="switch"][aria-label="Previews"]'));
       await d.settle();
       assert.match(d.text(), /could not be changed/, j);

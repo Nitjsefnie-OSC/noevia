@@ -203,13 +203,12 @@ test('Everything feed replaces duplicate Needs you/Running lists so right TasksP
   });
 });
 
-test('bare composer (+ | Message Noevia | disabled mic | send) starts a real task and appends user + routed reply', async () => {
+test('bare composer (+ | Message Noevia | send; no microphone until speaking works) starts a real task and appends user + routed reply', async () => {
   const { handler, calls } = makeServer({ feed: [], runs: [], codeTasks: [] });
   await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
     await mountAgents(d, { isMobile: false, inspectorOpen: true });
     const composer = await d.waitFor(() => d.q('[data-bare-composer]'), { what: 'bare composer' });
-    const mic = composer.querySelector('[data-bare-mic]');
-    assert.ok(mic && mic.disabled, 'mic button stays honestly disabled until voice ships');
+    assert.equal(composer.querySelector('[data-bare-mic]'), null, 'no greyed microphone: it comes back when speaking works');
     assert.ok(composer.querySelector('[data-bare-plus]'), '+ options button present');
     const box = composer.querySelector('textarea#agent-home-draft');
     assert.equal(box.getAttribute('placeholder'), 'Message Noevia');

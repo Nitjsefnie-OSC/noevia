@@ -33,7 +33,8 @@ export const FEATURE_HOMES: Readonly<Record<string, FeatureHome>> = {
   deepResearch: { place: 'Agent', ready: true },
   browserExecutor: { place: 'Agent', ready: false },
   offsiteBackup: { place: 'Backups', ready: true },
-  codeHarness: { place: 'Code', ready: true },
+  // Not on the Code page: that page is only there while this is on, so it could never be switched on again.
+  codeHarness: { place: 'Agent', ready: true },
   plannerReview: { place: 'Code', ready: false },
   constrainedPlanDecoding: { place: 'Code', ready: false },
   codePipeline: { place: 'Code', ready: false },

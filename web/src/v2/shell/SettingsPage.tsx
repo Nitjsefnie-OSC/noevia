@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, ArrowDown, ArrowUp, Bot, Brain, Check, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
-  MessageSquare, Monitor, Moon, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, Sun, ToggleRight, User, Users,
-  Workflow, Wrench, type LucideIcon,
+  MessageSquare, Monitor, Moon, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, Sun, User, Users,
+  Workflow, type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Switch } from '../components/ui/switch';
@@ -37,10 +37,8 @@ const HermesAppPagePane = lazyNamed(() => import('./AccountsAiPane'), 'HermesApp
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
 const ArchivedSection = lazyNamed(() => import('./DataPane'), 'ArchivedSection');
-const AdvancedPane = lazyNamed(() => import('./SettingsPanes'), 'AdvancedPane');
 const PrivacyPane = lazyNamed(() => import('./SettingsPanes'), 'PrivacyPane');
 const ConstitutionPane = lazyNamed(() => import('./ConstitutionPane'), 'ConstitutionPane');
-const FeaturesPane = lazyNamed(() => import('./AdminPanes'), 'FeaturesPane');
 const MembersPane = lazyNamed(() => import('./AdminPanes'), 'MembersPane');
 const BackupsPane = lazyNamed(() => import('./BackupsPane'), 'BackupsPane');
 const DevicesPane = lazyNamed(() => import('./DevicesPane'), 'DevicesPane');
@@ -49,7 +47,6 @@ const AssistantPane = lazyNamed(() => import('./AssistantPane'), 'AssistantPane'
 const DataPane = lazyNamed(() => import('./DataPane'), 'DataPane');
 const MemoryPane = lazyNamed(() => import('./MemoryPane'), 'MemoryPane');
 const GeneralPane = lazyNamed(() => import('./MorePanes'), 'GeneralPane');
-const ChatPane = lazyNamed(() => import('./MorePanes'), 'ChatPane');
 const KeybindingsPane = lazyNamed(() => import('./MorePanes'), 'KeybindingsPane');
 const AboutPane = lazyNamed(() => import('./MorePanes'), 'AboutPane');
 const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'EnvironmentsPane');
@@ -59,12 +56,18 @@ import { saveAccountTheme } from '../lib/appearance-import';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useFeature } from '../data/features';
+import { switchName, useServerSwitches } from '../data/server-switches';
+import { isFeaturePlace, switchesFor } from '../lib/feature-places';
+import { useUnfinishedSetting } from '../lib/unfinished';
+import { FeatureRows, FeatureRowsFailed, UnfinishedRow } from './FeatureRows';
 import {
   DEFAULT_SETTINGS_GROUP,
   PERSONAL_GROUPS,
   SETTINGS_ADMIN_ONLY,
   SETTINGS_CONSOLIDATED_GROUPS,
   SETTINGS_GROUPS,
+  adminKeywords,
+  SETTINGS_KEYWORDS,
   resolveSettingsPage,
   resolveSettingsRoute,
   searchConsolidatedSettings,
@@ -101,10 +104,10 @@ const GROUP_META: Record<SettingsGroupId, { title: V2Key; subtitle: V2Key; Icon:
 };
 /** The desktop sidebar's icons. */
 const PAGE_ICONS: Record<SettingsPageName, LucideIcon> = {
-  General: SlidersHorizontal, Appearance: Palette, Layout: LayoutDashboard, Mods: Puzzle, Chat: MessageSquare, Keybindings: Keyboard, Account: User,
+  General: SlidersHorizontal, Appearance: Palette, Layout: LayoutDashboard, Mods: Puzzle, Keybindings: Keyboard, Account: User,
   Assistant: PenLine, Memory: Brain, Privacy: Shield, Constitution: ScrollText, 'Your data': Database, Providers: Sparkles, Engine: Cpu, Agent: Bot, Integrations: Plug,
-  Environments: Server, Devices: Smartphone, 'Web address': Globe, Members: Users, 'Service tokens': KeyRound, Features: ToggleRight,
-  Backups: HardDriveDownload, Advanced: Wrench, Archive, About: Info,
+  Environments: Server, Devices: Smartphone, 'Web address': Globe, Members: Users, 'Service tokens': KeyRound,
+  Backups: HardDriveDownload, Archive, About: Info,
 };
 const COLOR_KEYS = { bg: 'settings.color.bg', surface: 'settings.color.surface', text: 'settings.color.text', accent: 'settings.color.accent' } as const satisfies Record<(typeof CUSTOM_KEYS)[number], V2Key>;
 /** The contrast checks (theme.ts names them in English) by the key that says them in the interface language. */
@@ -504,8 +507,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const activeMods = modsState ?? fallbackMods;
   const slug = useSubroute();
   const fragment = useHashFragment();
-  // Members, Service tokens, Features, Backups, Web address, Advanced and Agent are for administrators only.
+  // Members, Service tokens, Backups, Web address and Agent are for administrators only.
   const isAdmin = useSession().user.role === 'admin';
+  // The server's switches, read once here and shown on the pages they belong to.
+  const switches = useServerSwitches(isAdmin);
+  const [unfinishedOn] = useUnfinishedSetting();
   const canSeePage = (c: string) => isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c);
 
   // A phone lists six groups; wider screens list every page in a sidebar and show one at a time.
@@ -608,9 +614,14 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   // Always-visible top search: finds any setting by group, sub-section, or keyword ("sign in", "login", "claude", "gemini", "chatgpt", "codex", "account", etc.).
   const [query, setQuery] = useState('');
-  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel);
+  // An administrator also finds every switch on screen by its name, and the pages that are gone by theirs.
+  const switchWords = (page: string) => (isFeaturePlace(page) ? switchesFor(page, switches.list) : []).flatMap((f) => [switchName(f), f.label, t('settingsPage.features')]);
+  const keywords = isAdmin
+    ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
+    : SETTINGS_KEYWORDS;
+  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
-  const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel);
+  const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
   const searching = Boolean(query.trim());
   const values = useSettingsValues(themeState, !isMobile || onList, view.page);
   const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
@@ -622,7 +633,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     setQuery(next);
     if (isMobile || !next.trim()) return;
     // The page on screen stays while it still matches; otherwise the best match opens.
-    const found = searchSettingsPages(sidebarPages, next, pageLabel);
+    const found = searchSettingsPages(sidebarPages, next, pageLabel, keywords);
     const best = bestPage(found, next);
     if (best && !found.some((m) => m.page === view.page)) openPage(best);
   };
@@ -746,7 +757,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const renderSectionPane = (cat: string) => {
     if (!canSeePage(cat)) return null;
     if (cat === 'Appearance') return <AppearancePane themeState={themeState} />;
-    if (cat === 'Layout') return <LayoutPane layoutState={layoutState} />;
+    if (cat === 'Layout') return <><LayoutPane layoutState={layoutState} /><UnfinishedRow /></>;
     if (cat === 'Mods') return <ModsPane modsState={activeMods} />;
     return (
       <Later>
@@ -785,12 +796,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const pane = noMatch && !phoneDetail ? noMatchNote : !isMobile ? (
     <section data-settings-section={settingsSlug(view.page)} className="flex flex-col gap-5">
       {renderSectionPane(view.page)}
-      {canSeePage(view.page) && isFeaturePlace(view.page) && <FeatureRows key={view.page} place={view.page} />}
+      {isFeaturePlace(view.page) && <><FeatureRows key={view.page} place={view.page} from={switches} /><FeatureRowsFailed from={switches} /></>}
       {view.page === 'Environments' && <WorkspacesJumpSection />}
       {view.page === 'Devices' && <Later><HermesAppPagePane /></Later>}
     </section>
   ) : activeGroup === 'accounts-ai' ? (
-    <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} /><div className="mt-5 flex flex-col gap-5"><FeatureRows place="Engine" /><FeatureRows place="Providers" /></div></Later>
+    <Later><AccountsAiPane targetSection={targetSection} targetNonce={targetNonce} switches={switches} /></Later>
   ) : (
     <div className="flex flex-col gap-8">
       {visibleSections.map((s) => (
@@ -801,9 +812,10 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
         >
           {/* A page named like its group already has that heading above it. */}
           {settingsPageLabel(t, s.page) !== groupLabel(activeGroup) && <h2 className="text-base font-medium text-fg">{settingsPageLabel(t, s.page)}</h2>}
-          <div className="flex flex-col gap-5">{renderSectionPane(s.page)}{isFeaturePlace(s.page) && <FeatureRows place={s.page} />}</div>
+          <div className="flex flex-col gap-5">{renderSectionPane(s.page)}{isFeaturePlace(s.page) && <FeatureRows place={s.page} from={switches} />}</div>
         </section>
       ))}
+      {visibleSections.some((s) => isFeaturePlace(s.page)) && <FeatureRowsFailed from={switches} />}
       {activeGroup === 'agents-automation' && <WorkspacesJumpSection />}
     </div>
   );

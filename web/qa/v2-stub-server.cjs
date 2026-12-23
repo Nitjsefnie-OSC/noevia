@@ -481,7 +481,8 @@ const state = {
     { id: 'u-qa-sam', username: 'qa-sam', displayName: 'QA Sam', role: 'member', disabled: false },
     { id: 'u-qa-off', username: 'qa-off', displayName: 'QA Switched Off', role: 'member', disabled: true },
   ],
-  features: [
+  // QA_ALL_FEATURES=on|off: the server's whole catalogue, every switch on or off, instead of the four below.
+  features: process.env.QA_ALL_FEATURES ? require('../../rs/contracts/features/catalog.json').features.map((f) => ({ id: f.id, name: f.id, label: f.label, description: f.description, enabled: process.env.QA_ALL_FEATURES === 'on', source: 'default', locked: false, env: f.env, experimental: f.experimental })) : [
     { id: 'previews', name: 'previews', label: 'Previews', description: 'Show previews of files in chat.', enabled: true, source: 'admin', locked: false, env: 'QA_PREVIEWS' },
     { id: 'deepResearch', name: 'deepResearch', label: 'Deep research', description: 'Let the assistant research a question for a long time.', enabled: false, source: 'default', locked: false, env: 'QA_DEEP_RESEARCH', pendingRestart: false },
     { id: 'kiwix', name: 'kiwix', label: 'Offline encyclopedia', description: 'Search an offline encyclopedia.', enabled: false, source: 'env', locked: true, env: 'QA_KIWIX' },

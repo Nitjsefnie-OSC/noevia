@@ -7,6 +7,7 @@ import type { Provider } from '../../shared/types';
 import { Button } from '../components/ui/button';
 import { listServiceTokens, type ServiceToken } from '../data/service-tokens-api';
 import { useFeature } from '../data/features';
+import type { ServerSwitches } from '../data/server-switches';
 import { useSession } from '../data/session';
 import { useT } from '../i18n';
 import '../i18n/account';
@@ -22,6 +23,7 @@ import { cn } from '../lib/utils';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
+import { FeatureRows, FeatureRowsFailed } from './FeatureRows';
 import { Later, lazyNamed } from './lazy';
 import { PlanUsageCard, usePlanUsage } from './PlanUsage';
 import { ProvidersSection } from './ProvidersSection';
@@ -398,9 +400,12 @@ function HermesAppOnPage() {
 export function AccountsAiPane({
   targetSection,
   targetNonce = 0,
+  switches,
 }: {
   targetSection?: string | null;
   targetNonce?: number;
+  /** The server's switches, read once by Settings; those of the engine and of the providers sit inside their own section here. */
+  switches?: ServerSwitches;
 }) {
   const t = useT();
   const { user } = useSession();
@@ -512,6 +517,7 @@ export function AccountsAiPane({
   return (
     <div data-accounts-ai-pane="" className="flex flex-col gap-6">
       <SignInsSection checkedAt={checkedAt} onRecheck={recheck} />
+      {switches && <FeatureRows place="Providers" from={switches} />}
 
       {/* Collapsible sub-sections with live one-line status summaries */}
       <div className="flex flex-col gap-2.5">
@@ -524,6 +530,7 @@ export function AccountsAiPane({
         >
           <LocalEngineCard view={machinesView} failed={machinesFailed} />
           <Later><EnginePane /></Later>
+          {switches && <><FeatureRows place="Engine" from={switches} /><FeatureRowsFailed from={switches} /></>}
         </CollapsibleSection>
 
         <CollapsibleSection

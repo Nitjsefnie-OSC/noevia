@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Check } from 'lucide-react';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Switch } from '../components/ui/switch';
 import { Badge } from '../components/ui/badge';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -10,9 +9,6 @@ import {
 } from '../components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { createInvitation, createRecovery, deleteUser, fetchUsers, setUserDisabled, type AuthUser } from '../../shared/api';
-import { FEATURES_CHANGED, fetchFeatureSettings, saveFeature, type FeatureInfo } from '../../shared/features/api';
-import { t as classicT } from '../../shared/i18n';
-import type { MessageKey } from '../../shared/i18n';
 import { useSession } from '../data/session';
 import { plainError } from '../lib/errors';
 import { Choice, Row, Section } from './SettingsPanes';
@@ -21,7 +17,7 @@ import '../i18n/account';
 import { t as tNow, useT } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 
-// G13 Members and G14 Features: administrator-only Settings panes. Each pane is guarded twice: the Settings dialog
+// G13 Members: an administrator-only Settings pane (the server's switches of G14 are in FeatureRows.tsx). It is guarded twice: the Settings dialog
 // does not list it for anyone else, and the pane itself renders nothing (and sends no /api/admin/* request) unless
 // the signed-in account is an administrator. The server is the real gate; this only decides what is worth asking for.
 // Requests are classic's own (src/api.ts and components/features/api.ts); nothing here is a new route.

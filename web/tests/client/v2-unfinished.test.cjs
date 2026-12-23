@@ -38,16 +38,14 @@ test('the hook is one small context hook that defaults to OFF, fed by one provid
   assert.match(read('shell', 'SignedIn.tsx'), /<UnfinishedProvider>[\s\S]*<AppShell \/>/);
 });
 
-test('Settings has an Advanced group with the toggle, for administrators only', () => {
+test('Settings has no Advanced or Features page; the toggle is on Layout, for administrators only (v2-feature-places.test.cjs renders it)', () => {
   const dialog = read('shell', 'SettingsPage.tsx');
   const pages = read('lib', 'settings-search.ts');
-  assert.match(pages, /'Engine', 'Environments', 'Members', 'Features', 'Backups', 'Web address', 'Advanced'[^\]]*\] as const/);
-  assert.match(pages, /export const SETTINGS_ADMIN_ONLY = \['Members', 'Service tokens', 'Features', 'Backups', 'Web address', 'Advanced', 'Agent'\] as const/);
+  assert.match(pages, /'Engine', 'Environments', 'Members', 'Backups', 'Web address', 'Service tokens'[^\]]*\] as const/);
+  assert.match(pages, /export const SETTINGS_ADMIN_ONLY = \['Members', 'Service tokens', 'Backups', 'Web address', 'Agent'\] as const/);
   assert.match(dialog, /const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;/);
   assert.match(dialog, /isAdmin \|\| !\(ADMIN_ONLY as readonly string\[\]\)\.includes\(c\)/);
-  assert.match(dialog, /cat === 'Advanced' \? <AdvancedPane \/>/);
-  const panes = read('shell', 'SettingsPanes.tsx');
-  assert.match(panes, /export function AdvancedPane[\s\S]*Show unfinished features[\s\S]*<Switch aria-label="Show unfinished features in this browser" checked=\{on\} onCheckedChange=\{setOn\}/);
+  assert.match(dialog, /<LayoutPane layoutState=\{layoutState\} \/><UnfinishedRow \/>/);
 });
 
 // ── SSR helper: real v2 components, rendered with the providers a screen needs ──────────────
