@@ -53,12 +53,14 @@ const shot = async (p, name) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: 
 
 /** One finger: down at the first point, through the rest `ms` apart, and up. `hold` waits before letting go, `during` runs before the finger lifts. */
 async function finger(cdp, points, { ms = 16, hold = 0, during } = {}) {
-  const send = (type, pt) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pt ? [{ x: pt[0], y: pt[1], id: 1 }] : [] });
+  // The time on each touch is the one meant, so a busy machine does not turn a flick into a crawl.
+  let at = Date.now() / 1000;
+  const send = (type, pt, after = 0) => { at += after / 1000; return cdp.send('Input.dispatchTouchEvent', { type, timestamp: at, touchPoints: pt ? [{ x: pt[0], y: pt[1], id: 1 }] : [] }); };
   await send('touchStart', points[0]);
-  for (const pt of points.slice(1)) { await new Promise((r) => setTimeout(r, ms)); await send('touchMove', pt); }
+  for (const pt of points.slice(1)) { await new Promise((r) => setTimeout(r, ms)); await send('touchMove', pt, ms); }
   if (during) await during();
   if (hold) await new Promise((r) => setTimeout(r, hold));
-  await send('touchEnd');
+  await send('touchEnd', null, hold + 4);
 }
 const line = (x0, y0, x1, y1, n) => Array.from({ length: n + 1 }, (_, i) => [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n]);
 const state = (p) => p.evaluate(() => {
@@ -256,7 +258,8 @@ async function settingsTab(browser) {
   check(await p.locator('[data-settings-search]').first().inputValue() === 'backup', 'turning the phone keeps what was typed in Settings');
   await p.setViewportSize({ width: 390, height: 844 }); await p.waitForTimeout(500);
   await p.locator('[data-phone-tab="classic"]').tap(); await p.waitForTimeout(600);
-  check(await p.locator('textarea[aria-label="Message"]').inputValue() === 'Half a thought' && await p.title() === title, 'back in Chat: the same chat, the draft and the page title');
+  const again = { draft: await p.locator('textarea[aria-label="Message"]').inputValue(), title: await p.title(), hash: await p.evaluate(() => location.hash) };
+  check(again.draft === 'Half a thought' && again.title === title && again.hash === '#/chat/c0', `back in Chat: the same chat, the draft and the page title (${JSON.stringify(again)}, was ${title})`);
   await ctx.close();
 }
 
@@ -305,7 +308,7 @@ async function looks(browser) {
   const pc = await open(browser, '#/chat/c0', { w: 1280, h: 800, isMobile: false, hasTouch: false, deviceScaleFactor: 1, script: () => localStorage.setItem('noevia-layout-mode', 'mobile') });
   await button(pc.p).click(); s = await settled(pc.p);
   check(s.open && s.w > 200, 'a computer with the phone layout: a click opens the menu');
-  await shot(pc.p, 'forced-1280-menu'); await pc.p.mouse.click(1000, 300); s = await settled(pc.p); check(!s.open, 'and a click on the page closes it'); await pc.ctx.close();
+  await shot(pc.p, 'forced-1280-menu'); await pc.p.mouse.click(800, 300); s = await settled(pc.p); check(!s.open, 'and a click on the page closes it'); await pc.ctx.close();
 }
 
 (async () => {
