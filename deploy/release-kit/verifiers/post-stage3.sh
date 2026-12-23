@@ -253,11 +253,18 @@ docker run --rm --network none --pull never --entrypoint sh "cowork-web:$V" -c '
 # 5. Readiness + fail-closed signed-out probes
 curl -s --max-time 5 "http://127.0.0.1:${WEB_PORT}/api/ready" | jq -e --arg v "$V" '.ready==true and .version==$v' >/dev/null && ok ready_version || fail ready_version
 [ "$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/api/health")" = 401 ] && ok health_requires_auth_401 || fail health_not_401
-[ "$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/api/projects")" = 401 ] && ok projects_401 || fail projects_not_401
+# While any account's Diary key is locked, the app refuses signed-out callers with this fixed 403 instead of 401 (still a
+# refusal). It counts only when a lock file is there (counted, never read) and the answer is exactly this text.
+LOCKS="$(find "$A/state/web/users" -mindepth 2 -maxdepth 2 -type f -name hermes-diary-tainted.json 2>/dev/null | wc -l)"
+LOCK_REFUSAL='{"code":"diary_tainted_external_refused","error":"diary_tainted_external_refused"}403'
+refused() { [[ "$1" == *401 ]] || { [ "$LOCKS" -ge 1 ] && [ "$1" = "$LOCK_REFUSAL" ]; }; } # $1 = body, then the code
+[ "$LOCKS" = 0 ] || ok "diary_locks=$LOCKS (signed-out refusals may be the fixed 403)"
+c="$(curl -s --max-time 5 -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/api/projects")"
+refused "$c" && ok "projects_refused ${c: -3}" || fail projects_not_401
 O="$(awk -F= '$1=="PUBLIC_ORIGIN"{print $2}' "$A/config/.env")"
 for mp in POST:/api/admin/secrets/rotate PUT:/api/models/idle-unload PUT:/api/models/preset GET:/api/model-manager/settings PUT:/api/routing-default GET:/api/reasoning-settings GET:/api/models/reranker PUT:/api/models/reranker DELETE:/api/models/reranker PUT:/api/auto-roles GET:/api/models/calibration POST:/api/models/reranker GET:/api/models/qa-no-such-model GET:/api/specialists GET:/api/spaces POST:/api/specialists POST:/api/spaces GET:/api/specialists/qa-none/events POST:/api/models/prune-missing POST:/api/chat POST:/api/tool-approvals/ap-qa-none POST:/api/diary/local-exchange POST:/api/models/autotune; do
-  c="$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' -X "${mp%%:*}" -H "Origin: $O" -H 'content-type: application/json' --data-binary '{}' "http://127.0.0.1:${WEB_PORT}${mp#*:}")"
-  [ "$c" = 401 ] && ok "signed_out_401 $mp" || fail "signed_out $mp=$c"
+  c="$(curl -s --max-time 5 -w '%{http_code}' -X "${mp%%:*}" -H "Origin: $O" -H 'content-type: application/json' --data-binary '{}' "http://127.0.0.1:${WEB_PORT}${mp#*:}")"
+  refused "$c" && ok "signed_out_refused $mp ${c: -3}" || fail "signed_out $mp=${c: -3}"
 done
 
 # 6. Web logs + egress control handshake & Stage-3 10001:1006 key shape (hash unchanged)
