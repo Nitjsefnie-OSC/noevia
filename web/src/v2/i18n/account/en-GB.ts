@@ -417,6 +417,7 @@ export const EN_GB_ACCOUNT = {
   "account.conn.savedTimeout": "Saved, but the storage took too long to answer, so it could not be checked.",
   "account.conn.savedUnverified": "Saved, but Noevia could not check that it works. Try Test connection.",
   "account.conn.savedUnlisted": "Saved, but Noevia could not check that it works. Open “Change folder” to see whether the folder is there.",
+  "account.conn.savedUntested": "Saved, but Noevia could not check that it works. Open “Change connection”, then “Test connection”.",
   "account.conn.storageRejected": "The storage did not accept that username and password. Check them and try again.",
   "account.conn.storageSaveFailed": "The storage could not be saved. Check the details and try again.",
   "account.conn.storageTestFailed": "The test did not work. Check the details and try again.",

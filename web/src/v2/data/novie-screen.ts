@@ -23,6 +23,8 @@ export const waitBefore = (n: number): number => [1, 2, 4, 8, 15][n] * 1000 || 3
 
 /** The server hears from her computer every ten to twenty seconds even when nothing moves. Silence longer than this means the line is dead. */
 const SILENCE_MS = 35_000;
+/** The same while he has her computer: what he types goes out as long as the line counts as alive, so it is believed no longer than it must be. */
+const HELD_SILENCE_MS = 22_000;
 /** A phone that comes back from another app can hang while it opens the line. The first try is given up after this; the server itself needs ten seconds at most. */
 const OPEN_MS = 12_000;
 /** How long the last picture stays while there is no new one, counted from the last word of its view. A sleeping phone's timers stand still, so the clock decides. */
@@ -96,6 +98,8 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   let timer: number | undefined;
 
   let heardAt = 0;
+  let rearm: (() => void) | null = null;
+  const silence = () => (grip ? HELD_SILENCE_MS : SILENCE_MS);
   let canvas: HTMLCanvasElement | null = null; // of the view that is live
   let still: HTMLCanvasElement | null = null; // the last picture of the one before
   let stillAt = 0;
@@ -109,6 +113,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     window.clearTimeout(timer);
     end?.();
     end = null;
+    rearm = null;
     shown = null;
     if (still && Date.now() - stillAt >= STILL_MS) { dropStill(); if (now.at !== 'live') say(now); }
     if (!canvas) return;
@@ -165,8 +170,10 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     let shut = false; // the viewer cleans up after itself when the line closes, and complains when asked again
     end = () => { window.clearTimeout(quiet); if (!shut) viewer.disconnect(); };
     let messages = 0;
-    const patience = () => (messages < 2 && tries === 0 ? OPEN_MS : SILENCE_MS);
-    const heard = () => { heardAt = Date.now(); window.clearTimeout(quiet); quiet = window.setTimeout(() => { if (mine === turn) failed('lost'); }, patience()); };
+    const patience = () => (messages < 2 && tries === 0 ? OPEN_MS : silence());
+    const wait = () => { window.clearTimeout(quiet); quiet = window.setTimeout(() => { if (mine === turn) failed('lost'); }, Math.max(0, heardAt + patience() - Date.now())); };
+    const heard = () => { heardAt = Date.now(); wait(); };
+    rearm = wait;
     heard();
     line.addEventListener('message', () => {
       if (mine !== turn) return;
@@ -199,7 +206,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     void connect();
   };
   // A phone can wake the page without saying that it had been hidden. Then the line is dead, and its timers stood still too.
-  const awake = () => { if (document.visibilityState !== 'hidden' && end && Date.now() - heardAt > SILENCE_MS) again(); };
+  const awake = () => { if (document.visibilityState !== 'hidden' && end && Date.now() - heardAt > silence()) again(); };
   // While he has her computer, a look elsewhere (a password, a code) doesn't end the view.
   const seen = () => {
     if (document.visibilityState !== 'hidden') { if (end) awake(); else again(); return; }
@@ -226,7 +233,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
       window.removeEventListener('pageshow', awake);
       window.removeEventListener('focus', awake);
     },
-    grip: (next) => { grip = next; if (shown) fit(shown); },
+    grip: (next) => { grip = next; if (shown) fit(shown); rearm?.(); },
     focus: () => shown?.focus(),
   };
 }

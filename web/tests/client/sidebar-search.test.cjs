@@ -141,6 +141,7 @@ test('#2953 files found by text follow the name matches, once each, in listed pr
   const many = Array.from({ length: 30 }, (_, i) => ({ projectId: 'p1', name: `qa-${i}.md`, excerpt: 'qa' }));
   const merged = mergeProjectFileHits(byName, many, projects);
   assert.equal(merged.length, FILE_RESULTS_MAX);
+  assert.equal(mergeProjectFileHits(byName, many, projects, FILE_RESULTS_MAX + 1).length, FILE_RESULTS_MAX + 1, 'one more, for whoever has to say that the list is cut');
   assert.deepEqual(merged.slice(0, 2).map((f) => f.id), ['p1/qa-plan.md', 'p3/qa-notes.md'], 'the name matches keep their places');
 });
 
@@ -155,9 +156,9 @@ test('#2953 a server without the search is asked once and then leaves the names 
   assert.deepEqual(await session.search('qa & more?'), { files: [{ projectId: 'p1', name: 'qa.md', excerpt: 'qa & more' }], truncated: true });
   assert.deepEqual(asked, ['/api/workspace/search?q=qa%20%26%20more%3F']);
   // Not a 200, a 200 that is not JSON, a 200 of another shape: no match, no error, and the server is asked again next time.
-  for (const answer of [reply(500, { error: 'Internal error' }), reply(502, undefined), reply(400, { error: 'Search for at most 200 characters.' }), reply(204, undefined), reply(200, undefined), reply(200, { chats: [] })]) {
+  for (const answer of [reply(500, { error: 'Internal error' }), reply(502, undefined), reply(400, { error: 'Search for at most 200 characters.' }), reply(204, undefined), reply(200, undefined), { ...reply(200, { chats: [] }), shape: true }]) {
     answers.push(answer);
-    assert.deepEqual(await session.search('qa'), none);
+    assert.deepEqual(await session.search('qa'), answer.shape ? none : { ...none, failed: true });
     assert.equal(session.offered(), true);
   }
   assert.equal(asked.length, 7);

@@ -418,6 +418,7 @@ export const SV_SE_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedTimeout": "Sparat, men lagringen tog för lång tid på sig att svara, så den kunde inte kontrolleras.",
   "account.conn.savedUnverified": "Sparat, men Noevia kunde inte kontrollera att det fungerar. Prova ”Testa anslutningen”.",
   "account.conn.savedUnlisted": "Sparat, men Noevia kunde inte kontrollera att det fungerar. Öppna ”Ändra mapp” och se om mappen finns där.",
+  "account.conn.savedUntested": "Sparat, men Noevia kunde inte kontrollera att det fungerar. Öppna ”Ändra anslutning” och sedan ”Testa anslutningen”.",
   "account.conn.storageRejected": "Lagringen godtog inte det användarnamnet och lösenordet. Kontrollera dem och försök igen.",
   "account.conn.storageSaveFailed": "Lagringen kunde inte sparas. Kontrollera uppgifterna och försök igen.",
   "account.conn.storageTestFailed": "Testet fungerade inte. Kontrollera uppgifterna och försök igen.",

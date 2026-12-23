@@ -319,6 +319,7 @@ test('without a live picture nothing he types, taps or pastes goes out, not late
       await d.act(() => { box().dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })); });
       await d.click(paste());
       await d.act(quiet);
+      assert.match(box().value, /^_+$/, `${name}: and it does not stay in the hidden field either`);
       assert.equal(line.sent.length, quietFrom, `${name}: nothing goes out`);
       await d.waitFor(() => p.views.length === 2, { what: 'the next view', timeout: 4000 });
       p.views[1].line.send(Uint8Array.of(4, 1, 0, 0, 0, 0, 0, 65));
