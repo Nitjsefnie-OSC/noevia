@@ -116,6 +116,76 @@ test('leaving the page ends the view, and an older line can no longer speak', as
   });
 });
 
+test('a phone that goes away and comes back keeps the last picture and says that it connects, never a blank "live"', async () => {
+  await withDom(server, {}, async (d) => {
+    const { NovieComputer } = await d.ssr('/src/v2/surfaces/NovieComputer.tsx');
+    const { views, tools } = madeUp(d);
+    let seen = 'visible';
+    Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, get: () => seen });
+    const turn = (to) => d.act(() => { seen = to; d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); });
+    const stills = () => d.qa('canvas[data-still]').length;
+    await d.mount(d.React.createElement(NovieComputer, { tools }));
+    assert.match(d.q('.her-screen-off').textContent, /Connecting to her computer/, 'the empty frame says what it waits for');
+    await until(d, views, 1);
+    await d.act(() => views[0].line.say(2));
+    assert.equal(d.q('[role=status]').textContent, "Live. You're watching.");
+    for (let round = 1; round <= 3; round += 1) {
+      await turn('hidden');
+      assert.equal(d.q('[role=status]').textContent, 'Connecting to her computer…', 'nothing is live while nobody looks');
+      assert.equal(stills(), 1, 'the last picture stays, and only that one');
+      assert.ok(d.q('.her-screen-picture').hasAttribute('data-seen'));
+      await turn('visible');
+      await until(d, views, round + 1);
+      assert.equal(stills(), 1);
+      await d.act(() => views[round].line.say(2));
+      assert.equal(d.q('[role=status]').textContent, "Live. You're watching.");
+      await d.waitFor(() => stills() === 0, { what: 'the old picture is gone once the new one is drawn', timeout: 3000 });
+    }
+    // A break keeps it too; a computer that lets nobody in shows nothing old.
+    await d.act(() => views[3].line.shut(1006));
+    assert.equal(stills(), 1);
+    assert.equal(d.q('.her-screen-off b').textContent, 'The connection was lost');
+    await until(d, views, 5);
+    await d.act(() => views[4].line.shut(4002));
+    assert.equal(stills(), 0);
+    assert.ok(!d.q('.her-screen-picture').hasAttribute('data-seen'));
+  });
+});
+
+test('a page woken without a word starts again when its line is dead, and a line that never answers is given up', async (tc) => {
+  await withDom(server, {}, async (d) => {
+    const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
+    const { views, tools } = madeUp(d);
+    const told = [];
+    const clock = Date.now;
+    let later = 0;
+    Date.now = () => clock() + later;
+    const slow = d.w.setTimeout;
+    const waits = [];
+    d.w.setTimeout = global.window.setTimeout = (f, ms, ...a) => { if (ms === 12_000) waits.push(f); return slow.call(d.w, f, ms, ...a); };
+    tc.after(() => { Date.now = clock; });
+    const box = d.w.document.createElement('div');
+    const stop = watchScreen(box, (s) => told.push(s.at), tools);
+    try {
+      await until(d, views, 1);
+      assert.ok(waits.length, 'the first answer is waited for 12 seconds, not 35');
+      waits.at(-1)();
+      assert.equal(told.at(-1), 'off', 'then it says so and tries again');
+      await until(d, views, 2);
+      views[1].line.say(2);
+      assert.equal(told.at(-1), 'live');
+      d.w.dispatchEvent(new d.w.Event('focus'));
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(views.length, 2, 'a line that spoke just now is left alone');
+      later = 40_000;
+      d.w.dispatchEvent(new d.w.Event('pageshow'));
+      await until(d, views, 3);
+      assert.equal(told.at(-1), 'connecting');
+    } finally { stop(); Date.now = clock; d.w.setTimeout = slow; }
+    assert.equal(box.querySelectorAll('canvas').length, 0, 'nothing of it stays when the page is left');
+  });
+});
+
 test('a hidden tab watches nothing', async () => {
   await withDom(server, {}, async (d) => {
     const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');

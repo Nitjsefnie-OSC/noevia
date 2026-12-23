@@ -46,6 +46,7 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
   }, [tip]);
 
   const live = state.at === 'live';
+  const still = !live && !!state.still;
   const line = live ? t('shell.novieComputer.live')
     : state.at === 'off' ? t('shell.novieComputer.since', { time: formatTime(state.since) })
       : t('shell.novieComputer.connecting');
@@ -69,10 +70,11 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
         <div className="her-screen-frame" data-near={near && live ? '' : undefined} onClick={() => { if (live) setTip(Date.now()); }}>
           {/* The finger belongs to her screen here, never to the phone's menu. The canvas inside takes no touches, so this says it for it. */}
           <div className="her-screen-scroll" data-own-swipe="" tabIndex={near && live ? 0 : undefined} role="img" aria-label={t('shell.novieComputer.picture')}>
-            <div ref={picture} className="her-screen-picture" data-seen={live ? '' : undefined} />
+            <div ref={picture} className="her-screen-picture" data-seen={live || still ? '' : undefined} data-old={still ? state.at : undefined} />
           </div>
           {!live && (
-            <div className="her-screen-off">
+            <div className="her-screen-off" data-over={still ? '' : undefined}>
+              {state.at === 'connecting' && !still && <span>{t('shell.novieComputer.connecting')}</span>}
               {state.at === 'off' && <><b>{t(OFF_TITLE[state.why])}</b><span>{t('shell.novieComputer.retrying')}</span></>}
             </div>
           )}

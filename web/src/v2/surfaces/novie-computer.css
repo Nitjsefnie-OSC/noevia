@@ -7,12 +7,17 @@
 .her-screen-frame { position: relative; margin-inline: auto; width: min(100cqw, 100cqh * var(--screen-w) / var(--screen-h)); aspect-ratio: var(--screen-w) / var(--screen-h); overflow: hidden; border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--border) }
 .her-screen-scroll { width: 100%; height: 100%; overflow: hidden }
 .her-screen-picture { width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity var(--dur-md) var(--ease-out) }
-.her-screen-picture[data-seen] { opacity: 1 }
+.her-screen-picture[data-seen] { position: relative; opacity: 1 }
+/* The last picture, until a new one is there. A short break is not shown at all; a longer one makes it paler, and a lost line says so over it. */
+.her-screen-picture canvas[data-still] { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100% }
+.her-screen-picture[data-old="connecting"] { opacity: .5; transition-delay: 1.5s }
+.her-screen-picture[data-old="off"] { opacity: .3 }
 /* Nearer: the frame takes the whole room and the picture its own size, moved about by scrolling. */
 .her-screen-frame[data-near] { width: 100%; height: 100%; aspect-ratio: auto }
 .her-screen-frame[data-near] .her-screen-scroll { overflow: auto; overscroll-behavior: contain }
 .her-screen-frame[data-near] .her-screen-picture { width: calc(var(--screen-w) * 1px); height: calc(var(--screen-h) * 1px) }
 .her-screen-off { position: absolute; inset: 0; display: grid; place-content: center; gap: var(--sp-1); padding: var(--sp-5); text-align: center }
+.her-screen-off[data-over]:not(:empty) { inset: auto; top: 50%; left: 50%; width: max-content; max-width: 90%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); transform: translate(-50%, -50%) }
 .her-screen-off span { color: var(--text-muted); font-size: 13px }
 .her-screen-tip { position: absolute; inset-inline: 0; bottom: var(--sp-3); width: fit-content; margin-inline: auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transform: translateY(var(--sp-2)); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); pointer-events: none }
 .her-screen-tip[data-shown] { opacity: 1; transform: none }
