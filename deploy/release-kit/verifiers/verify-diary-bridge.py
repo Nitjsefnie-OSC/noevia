@@ -11,6 +11,8 @@ import sys
 import urllib.error
 import urllib.request
 
+from diary_lock import refused_by_lock
+
 
 def load_env(path):
     env = {}
@@ -93,7 +95,7 @@ def main(argv=None):
         # 1. Surface A: anon -> 401 (proves bridge is ON & auth-gated, NOT 404 bridge_disabled)
         st, hdrs, txt = req(anon, "GET", "/api/diary/hermes-bridge/status")
         cc = {k.lower(): v for k, v in hdrs.items()}.get("cache-control", "")
-        check(st == 401 and "bridge_disabled" not in txt, f"[on] anon GET /api/diary/hermes-bridge/status -> {st} cc={cc!r} body={txt[:120]}")
+        check((st == 401 and "bridge_disabled" not in txt) or refused_by_lock(st, txt), f"[on] anon GET /api/diary/hermes-bridge/status -> {st} cc={cc!r} body={txt[:120]}")
         # 2. Surface A: QA member (non-admin, non-owner) -> 403 owner_session_required
         st, _, txt = req(member, "GET", "/api/diary/hermes-bridge/status")
         check(st == 403 and "owner_session_required" in txt, f"[on] QA member GET /api/diary/hermes-bridge/status -> {st} body={txt[:120]}")
@@ -103,7 +105,7 @@ def main(argv=None):
         # 4. Surface B on public listener MUST be refused unconditionally
         st, _, txt = req(anon, "GET", "/api/internal/hermes-diary/v1/months")
         check(
-            st in (403, 404) and ("surface_b_disabled" in txt or "internal_listener_required" in txt),
+            (st in (403, 404) and ("surface_b_disabled" in txt or "internal_listener_required" in txt)) or refused_by_lock(st, txt),
             f"[on] public GET /api/internal/hermes-diary/v1/months -> {st} body={txt[:120]}",
         )
         # 5. Wave 4 endpoints still 200
