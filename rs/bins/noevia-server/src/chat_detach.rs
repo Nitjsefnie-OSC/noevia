@@ -30,6 +30,13 @@
 //! Stop ends the preparation ([`unless_stopped`], also one that arrives before the turn is registered), and
 //! [`RUNNING_PATH`] says whether the turn is still there. A client without the header is served as before.
 //!
+//! noevia#4497: a Stop of a turn the front keeps is answered once the reply is saved, or after [`STOP_SAVE_WAIT`].
+//! Beside `stopped`, the answer then says what became of the reply: `"save":"saved"` with the transcript's new
+//! `revision`, `"none"` (there was nothing to keep), `"failed"` (it is not in the transcript), or `"pending"` (the
+//! limit was hit and the save goes on). No `save` at all means that the front does not know: no such turn here, one
+//! it did not keep, or one that ended without a save. Only the request waits: the turn itself, its lease and its
+//! client's stream end at once, as before. The shutdown waits for that save too ([`idle`]).
+//!
 //! Follow-ups (not here): only the newest detached turn of a chat can be stopped; a reloaded page has no stream
 //! to reattach to and reads the partial.
 
@@ -64,6 +71,9 @@ const TURN_ID_MAX: usize = 64;
 /// Stops that arrived before their turn was registered: how many are remembered, and for how long.
 const EARLY_STOPS: usize = 256;
 const EARLY_STOP_TTL: Duration = Duration::from_secs(120);
+/// How long a Stop waits for the stopped reply's save. Longer than a save waits for the account's transcript lock
+/// (3 s, server-projects lock.rs), shorter than the shutdown's drain and the web client's limit for a steer (5 s).
+const STOP_SAVE_WAIT: Duration = Duration::from_secs(4);
 /// Frames held for a client that is still there but slow (the wire's own queue is behind this one).
 const CLIENT_FRAMES: usize = 16;
 /// A Stop request's body: `{"chatId": "...", "turn": "..."}`.
@@ -84,6 +94,17 @@ enum State {
     Stopped,
 }
 
+/// What became of a kept turn's reply when the turn ended (chat_native.rs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Save {
+    /// It is in the transcript, which now has this revision.
+    Saved { revision: String },
+    /// There was nothing to keep, or the chat is deleted.
+    Nothing,
+    /// It is not in the transcript (the store refused it, or the transcript does not end with the turn's message).
+    Failed,
+}
+
 /// One detached turn: its chat (the request's `chatId`), its state, and what its drain saw.
 pub struct Detach {
     key: (String, String),
@@ -95,12 +116,27 @@ pub struct Detach {
     gone: watch::Sender<bool>,
     /// chat_wire.rs `completed`: the turn's `done` (or failure) has gone out.
     completed: OnceLock<Arc<AtomicBool>>,
+    /// The front ran the turn as one it keeps, whatever its state became since ([`Detach::keep`]).
+    was_kept: AtomicBool,
+    /// What the store did with the reply ([`Detach::note_save`]), until the turn's end is through with it.
+    noted: Mutex<Option<Save>>,
+    /// What became of the reply, once the turn's end is through with it ([`Detach::saved`]). Dropped unset with the
+    /// turn when it ended without one, so nobody waits for a turn that is gone.
+    save: watch::Sender<Option<Save>>,
+}
+
+/// A chat's newest detached turn, as the registry knows it: comparing its name must not need the turn itself, since
+/// dropping the last [`Arc`] of a turn takes the registry's lock.
+struct Newest {
+    turn: u64,
+    id: Option<String>,
+    detach: Weak<Detach>,
 }
 
 /// The newest detached turn per (user, chat), while it lives (the turn and its drain hold it).
 #[derive(Default)]
 struct Turns {
-    newest: HashMap<(String, String), (u64, Weak<Detach>)>,
+    newest: HashMap<(String, String), Newest>,
     /// Named Stops that found no turn (yet), oldest first: the turn registered under that name starts stopped.
     early_stops: VecDeque<((String, String), String, Instant)>,
 }
@@ -171,7 +207,7 @@ impl Detach {
         let d = Arc::new(Self {
             key: key.clone(),
             turn,
-            id,
+            id: id.clone(),
             state: watch::Sender::new(if stopped_already {
                 State::Stopped
             } else {
@@ -179,9 +215,13 @@ impl Detach {
             }),
             gone: watch::Sender::new(false),
             completed: OnceLock::new(),
+            was_kept: AtomicBool::new(false),
+            noted: Mutex::new(None),
+            save: watch::Sender::new(None),
         });
         if let Some(turns) = turns.as_mut() {
-            turns.newest.insert(key, (turn, Arc::downgrade(&d)));
+            let detach = Arc::downgrade(&d);
+            turns.newest.insert(key, Newest { turn, id, detach });
         }
         Some(d)
     }
@@ -197,6 +237,9 @@ impl Detach {
             state: watch::Sender::new(State::Held),
             gone: watch::Sender::new(false),
             completed: OnceLock::new(),
+            was_kept: AtomicBool::new(false),
+            noted: Mutex::new(None),
+            save: watch::Sender::new(None),
         })
     }
 
@@ -212,19 +255,49 @@ impl Detach {
 
     /// The front runs the turn and keeps its reply: true when this settled it (the client is told once).
     pub fn keep(&self) -> bool {
-        self.settle(State::Kept)
+        // The mark is made with the state's lock held, so a Stop right behind it finds it.
+        self.state.send_if_modified(|s| {
+            let pending = *s == State::Pending;
+            if pending {
+                *s = State::Kept;
+                self.was_kept.store(true, Ordering::SeqCst);
+            }
+            pending
+        })
+    }
+
+    /// What the store did with this turn's reply, told as it happens; [`Detach::saved`] publishes it.
+    pub fn note_save(&self, save: Save) {
+        if let Ok(mut noted) = self.noted.lock() {
+            *noted = Some(save);
+        }
+    }
+
+    /// The turn's end is through with the reply (`finished`: it ran to its end): the Stops waiting for that are
+    /// answered. Nothing noted means that there was nothing to keep.
+    pub fn saved(&self, finished: bool) {
+        let noted = self.noted.lock().ok().and_then(|mut n| n.take());
+        let save = match noted {
+            Some(save) => save,
+            None if finished => Save::Nothing,
+            None => Save::Failed,
+        };
+        self.save.send_replace(Some(save));
+    }
+
+    /// What becomes of the reply of a turn the front kept; `None` for any other turn (there is no save to wait for).
+    fn awaited_save(&self) -> Option<watch::Receiver<Option<Save>>> {
+        self.was_kept
+            .load(Ordering::SeqCst)
+            .then(|| self.save.subscribe())
     }
 
     /// Core keeps the turn: its client leaving ends it. True when this settled it.
     pub fn disown(&self) -> bool {
-        self.settle(State::Disowned)
-    }
-
-    fn settle(&self, to: State) -> bool {
         self.state.send_if_modified(|s| {
             let pending = *s == State::Pending;
             if pending {
-                *s = to;
+                *s = State::Disowned;
             }
             pending
         })
@@ -272,7 +345,7 @@ impl Drop for Detach {
             if turns
                 .newest
                 .get(&self.key)
-                .is_some_and(|(t, _)| *t == self.turn)
+                .is_some_and(|n| n.turn == self.turn)
             {
                 turns.newest.remove(&self.key);
             }
@@ -285,17 +358,27 @@ fn newest(turns: &Turns, key: &(String, String), id: Option<&str>) -> Option<Arc
     turns
         .newest
         .get(key)
-        .and_then(|(_, d)| d.upgrade())
-        .filter(|d| id.is_none() || d.id.as_deref() == id)
+        .filter(|n| id.is_none() || n.id.as_deref() == id)
+        .and_then(|n| n.detach.upgrade())
 }
 
-/// Stops the newest detached turn of `user`'s `chat`: whether that stopped a running turn. With `id`, only that
-/// turn; when it is not here (yet), the Stop is remembered for it.
-fn stop(user: &str, chat: &str, id: Option<&str>) -> bool {
+/// A Stop's answer: whether it stopped a running turn, and, for a turn the front kept, what to wait for.
+struct Stopping {
+    stopped: bool,
+    save: Option<watch::Receiver<Option<Save>>>,
+}
+
+/// Stops the newest detached turn of `user`'s `chat`. With `id`, only that turn; when it is not here (yet), the Stop
+/// is remembered for it. A second Stop, and one after the turn's `done`, stop nothing but wait for the same save.
+fn stop(user: &str, chat: &str, id: Option<&str>) -> Stopping {
+    const NOTHING: Stopping = Stopping {
+        stopped: false,
+        save: None,
+    };
     let key = (user.to_string(), chat.to_string());
     let found = {
         let Ok(mut turns) = TURNS.lock() else {
-            return false;
+            return NOTHING;
         };
         let found = newest(&turns, &key, id);
         if let (None, Some(id)) = (&found, id) {
@@ -311,8 +394,35 @@ fn stop(user: &str, chat: &str, id: Option<&str>) -> bool {
         }
         found
     };
-    // Outside the lock: dropping the last `Arc` of a turn takes it.
-    found.is_some_and(|d| d.stop())
+    // Outside the lock: dropping the last `Arc` of a turn takes it. The turn is not held while its save is waited for
+    // either: a turn that ends without one takes its sender with it, and the wait ends.
+    found.map_or(NOTHING, |d| Stopping {
+        stopped: d.stop(),
+        save: d.awaited_save(),
+    })
+}
+
+/// What a Stop answers: `stopped`, and what became of the reply of a kept turn, waited for `limit` at most (module docs).
+async fn stop_answer(stopping: Stopping, limit: Duration) -> serde_json::Value {
+    let stopped = stopping.stopped;
+    let unknown = serde_json::json!({ "stopped": stopped });
+    let Some(mut save) = stopping.save else {
+        return unknown;
+    };
+    let settled = tokio::time::timeout(limit, save.wait_for(Option::is_some)).await;
+    let word = match settled {
+        Err(_) => "pending",
+        // The turn ended without a word about its reply: nothing is claimed.
+        Ok(Err(_)) => return unknown,
+        Ok(Ok(save)) => match &*save {
+            Some(Save::Saved { revision }) => {
+                return serde_json::json!({ "stopped": stopped, "save": "saved", "revision": revision })
+            }
+            Some(Save::Nothing) => "none",
+            Some(Save::Failed) | None => "failed",
+        },
+    };
+    serde_json::json!({ "stopped": stopped, "save": word })
 }
 
 /// Whether that detached turn is still there (being prepared or run), and not stopped.
@@ -485,6 +595,15 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
     }
     // Dropping the answer ends the turn as a client leaving did (chat_native.rs), and gives the lease back.
     drop(body);
+    drop(client);
+    // noevia#4497: a stopped turn saves its reply only now, with no stream left for the shutdown to see, so this
+    // drain counts until that is done. The turn is let go first: one that ends without a save ends the wait.
+    let save = d.stopped().then(|| d.awaited_save()).flatten();
+    drop(state);
+    drop(d);
+    if let Some(mut save) = save {
+        let _ = save.wait_for(Option::is_some).await;
+    }
 }
 
 /// Resolves once the client has gone (never while there is none to watch: the loop has already seen it go).
@@ -525,7 +644,8 @@ pub fn not_kept(res: Response<Body>) -> Response<Body> {
 }
 
 /// `POST /api/chat/stop` (lib.rs routes only POST here): the request gate (as for the turn: signed in, CSRF), then
-/// `{"chatId", "turn"?}`; answers `{"stopped": true}` when that stopped a detached turn of the person's in that chat.
+/// `{"chatId", "turn"?}`; answers `{"stopped": true}` when that stopped a detached turn of the person's in that chat,
+/// with what became of its reply (`save`, `revision`; module docs), which it waits for [`STOP_SAVE_WAIT`] at most.
 /// [`RUNNING_PATH`] goes the same way and answers `{"running": bool}`, changing nothing.
 pub async fn serve(app: &Arc<App>, req: Request<Body>, path: &'static str) -> Response<Body> {
     let (parts, body) = req.into_parts();
@@ -559,7 +679,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: &'static str) -> Re
     let answer = if path == RUNNING_PATH {
         serde_json::json!({ "running": running(user, &chat, turn.as_deref()) })
     } else {
-        serde_json::json!({ "stopped": stop(user, &chat, turn.as_deref()) })
+        stop_answer(stop(user, &chat, turn.as_deref()), STOP_SAVE_WAIT).await
     };
     reply::json(StatusCode::OK, &answer, true)
 }
@@ -602,16 +722,16 @@ mod tests {
     fn stop_reaches_only_the_newest_turn_of_that_persons_chat() {
         let old = Detach::start("qa-user-stop", br#"{"chatId":"qa-chat-stop"}"#).unwrap();
         let new = Detach::start("qa-user-stop", br#"{"chatId":"qa-chat-stop"}"#).unwrap();
-        assert!(!stop("qa-other-user", "qa-chat-stop", None));
-        assert!(stop("qa-user-stop", "qa-chat-stop", None));
+        assert!(!stop("qa-other-user", "qa-chat-stop", None).stopped);
+        assert!(stop("qa-user-stop", "qa-chat-stop", None).stopped);
         assert_eq!(*new.state.borrow(), State::Stopped);
         assert_eq!(*old.state.borrow(), State::Pending);
         // Stopped already: nothing more is stopped.
-        assert!(!stop("qa-user-stop", "qa-chat-stop", None));
+        assert!(!stop("qa-user-stop", "qa-chat-stop", None).stopped);
         drop(old);
         assert_eq!(*new.state.borrow(), State::Stopped);
         drop(new);
-        assert!(!stop("qa-user-stop", "qa-chat-stop", None));
+        assert!(!stop("qa-user-stop", "qa-chat-stop", None).stopped);
     }
 
     #[test]
@@ -702,7 +822,7 @@ mod tests {
         assert!(dropped.load(Ordering::SeqCst));
         drop(d);
         assert!(
-            !stop("qa-user-a", "qa-chat-a", None),
+            !stop("qa-user-a", "qa-chat-a", None).stopped,
             "an ended turn stays registered"
         );
     }
@@ -736,7 +856,7 @@ mod tests {
         drop(res);
         settle().await;
         assert!(!dropped.load(Ordering::SeqCst));
-        assert!(stop("qa-user-b", "qa-chat-b", None));
+        assert!(stop("qa-user-b", "qa-chat-b", None).stopped);
         settle().await;
         assert!(dropped.load(Ordering::SeqCst));
     }
@@ -750,7 +870,7 @@ mod tests {
         let (res, feed, dropped) = scripted();
         let res = drain(res, Arc::clone(&d), Arc::clone(&completed));
         completed.store(true, Ordering::SeqCst);
-        assert!(!stop("qa-user-done", "qa-chat-done", None));
+        assert!(!stop("qa-user-done", "qa-chat-done", None).stopped);
         settle().await;
         assert!(!dropped.load(Ordering::SeqCst));
         drop(res);
@@ -796,6 +916,158 @@ mod tests {
         drop(feed);
         tokio::time::timeout(std::time::Duration::from_secs(10), idle())
             .await
+            .unwrap();
+    }
+
+    /// noevia#4497, the tests below: a kept turn whose end saves the reply when the test says so.
+    fn kept_turn(user: &str, chat: &str) -> Arc<Detach> {
+        let body = format!(r#"{{"chatId":"{chat}"}}"#);
+        let d = Detach::start(user, body.as_bytes()).unwrap();
+        assert!(d.keep());
+        d
+    }
+
+    fn saved(revision: &str) -> Save {
+        Save::Saved {
+            revision: revision.into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_is_answered_with_the_save_it_waited_for() {
+        let d = kept_turn("qa-user-s1", "qa-chat-s1");
+        // A second Stop, from another tab, waits for the same save and says that it stopped nothing.
+        let first = stop("qa-user-s1", "qa-chat-s1", None);
+        let second = stop("qa-user-s1", "qa-chat-s1", None);
+        let began = tokio::time::Instant::now();
+        let (one, two, ()) = tokio::join!(
+            stop_answer(first, STOP_SAVE_WAIT),
+            stop_answer(second, STOP_SAVE_WAIT),
+            async {
+                tokio::time::sleep(Duration::from_millis(3500)).await;
+                d.note_save(saved("rev-1"));
+                d.saved(true);
+            }
+        );
+        assert_eq!(began.elapsed(), Duration::from_millis(3500));
+        let want = |stopped| serde_json::json!({ "stopped": stopped, "save": "saved", "revision": "rev-1" });
+        assert_eq!(one, want(true));
+        assert_eq!(two, want(false));
+        // One that comes after the save is answered at once.
+        let late = stop_answer(stop("qa-user-s1", "qa-chat-s1", None), STOP_SAVE_WAIT).await;
+        assert_eq!(late, want(false));
+        assert_eq!(began.elapsed(), Duration::from_millis(3500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_does_not_wait_longer_than_its_limit() {
+        let d = kept_turn("qa-user-s2", "qa-chat-s2");
+        let began = tokio::time::Instant::now();
+        let answer = stop_answer(stop("qa-user-s2", "qa-chat-s2", None), STOP_SAVE_WAIT).await;
+        assert_eq!(
+            answer,
+            serde_json::json!({ "stopped": true, "save": "pending" })
+        );
+        assert_eq!(began.elapsed(), STOP_SAVE_WAIT);
+        drop(d);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_says_when_the_reply_was_not_saved() {
+        for (noted, finished, want) in [
+            (Some(Save::Failed), true, "failed"),
+            // The turn's end broke off before it said anything.
+            (None, false, "failed"),
+            (None, true, "none"),
+            (Some(Save::Nothing), true, "none"),
+        ] {
+            let d = kept_turn("qa-user-s3", "qa-chat-s3");
+            let stopping = stop("qa-user-s3", "qa-chat-s3", None);
+            if let Some(save) = noted {
+                d.note_save(save);
+            }
+            d.saved(finished);
+            let answer = stop_answer(stopping, STOP_SAVE_WAIT).await;
+            assert_eq!(answer, serde_json::json!({ "stopped": true, "save": want }));
+        }
+    }
+
+    /// A turn that ends without a word about its reply does not keep the Stop waiting, and nothing is claimed.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_does_not_wait_for_a_turn_that_is_gone() {
+        let d = kept_turn("qa-user-s4", "qa-chat-s4");
+        let stopping = stop("qa-user-s4", "qa-chat-s4", None);
+        let began = tokio::time::Instant::now();
+        let (answer, ()) = tokio::join!(stop_answer(stopping, STOP_SAVE_WAIT), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(d);
+        });
+        assert_eq!(answer, serde_json::json!({ "stopped": true }));
+        assert_eq!(began.elapsed(), Duration::from_millis(100));
+    }
+
+    /// There is no save of the front's to wait for: a turn still prepared, one core keeps, another person's chat.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_of_a_turn_that_is_not_kept_is_answered_at_once() {
+        let began = tokio::time::Instant::now();
+        let ask = |user: &'static str| stop_answer(stop(user, "qa-chat-s5", None), STOP_SAVE_WAIT);
+        let pending = Detach::start("qa-user-s5", br#"{"chatId":"qa-chat-s5"}"#).unwrap();
+        assert_eq!(
+            ask("qa-user-s5").await,
+            serde_json::json!({ "stopped": true })
+        );
+        // Stopped before it was kept: it is not kept any more.
+        assert!(!pending.keep());
+        let core = Detach::start("qa-user-s5", br#"{"chatId":"qa-chat-s5"}"#).unwrap();
+        assert!(core.disown());
+        assert_eq!(
+            ask("qa-user-s5").await,
+            serde_json::json!({ "stopped": true })
+        );
+        let _mine = kept_turn("qa-user-s5", "qa-chat-s5");
+        assert_eq!(
+            ask("qa-user-s5-other").await,
+            serde_json::json!({ "stopped": false })
+        );
+        assert_eq!(began.elapsed(), Duration::ZERO);
+    }
+
+    /// The reply finished as Stop was pressed: nothing is stopped, and the answer waits for the finished reply's save.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_after_done_waits_for_the_finished_reply() {
+        let d = kept_turn("qa-user-s6", "qa-chat-s6");
+        let _ = d.completed.set(Arc::new(AtomicBool::new(true)));
+        let stopping = stop("qa-user-s6", "qa-chat-s6", None);
+        d.note_save(saved("rev-6"));
+        d.saved(true);
+        assert_eq!(
+            stop_answer(stopping, STOP_SAVE_WAIT).await,
+            serde_json::json!({ "stopped": false, "save": "saved", "revision": "rev-6" })
+        );
+    }
+
+    /// The client's stream and the lease go at once; the drain counts for the shutdown until the reply is saved.
+    #[tokio::test]
+    async fn a_stopped_turn_is_drained_until_its_reply_is_saved() {
+        let d = kept_turn("qa-user-s7", "qa-chat-s7");
+        let (res, _feed, dropped) = scripted();
+        // The drain's own task is watched: other tests' drains count in `DRAINS` too.
+        let (tx, mut client) = mpsc::channel(CLIENT_FRAMES);
+        DRAINS.fetch_add(1, Ordering::SeqCst);
+        let draining = tokio::spawn(run(res.into_body(), tx, Arc::clone(&d), not_done()));
+        assert!(stop("qa-user-s7", "qa-chat-s7", None).stopped);
+        let end = tokio::time::timeout(Duration::from_secs(5), client.recv()).await;
+        assert!(end.unwrap().is_none(), "the client's stream goes on");
+        assert!(dropped.load(Ordering::SeqCst));
+        settle().await;
+        assert!(
+            !draining.is_finished(),
+            "the shutdown would not wait for the save"
+        );
+        d.saved(true);
+        tokio::time::timeout(Duration::from_secs(5), draining)
+            .await
+            .unwrap()
             .unwrap();
     }
 

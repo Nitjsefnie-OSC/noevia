@@ -20,6 +20,34 @@ for py in \
 done
 echo "PASS: py_compile"
 
+# 1b. The Diary lock's fixed 403 counts as a refusal only with a lock present and only with exactly that text.
+python3 - "$DIR" <<'PY'
+import contextlib, io, os, sys
+sys.path.insert(0, sys.argv[1])
+from diary_lock import refused_by_lock as r
+T = '{"code":"diary_tainted_external_refused","error":"diary_tainted_external_refused"}'
+def ask(lock, st, txt):
+    os.environ["NOEVIA_DIARY_LOCKED"] = lock
+    with contextlib.redirect_stdout(io.StringIO()):
+        return r(st, txt)
+assert ask("1", 403, T) is True
+for bad in [("0", 403, T), ("", 403, T), ("1", 200, T), ("1", 500, T), ("1", 403, "{}"), ("1", 403, ""), ("1", 403, '{"error":"forbidden"}'), ("1", 403, T[:-1] + ',"data":1}'), ("1", 403, "[" + T + "]")]:
+    assert ask(*bad) is False, bad
+PY
+post_refused() { # LOCKS answer: the function exactly as post-stage3.sh has it
+  LOCKS="$1" bash -c "$(grep -E "^(LOCK_REFUSAL=|refused\(\))" "$DIR/post-stage3.sh")"$'\n''refused "$1"' _ "$2"
+}
+LR='{"code":"diary_tainted_external_refused","error":"diary_tainted_external_refused"}'
+post_refused 0 '{"error":"unauthorized"}401'
+post_refused 1 "${LR}403"
+if post_refused 0 "${LR}403"; then echo "FAIL: counted as refused"; exit 1; fi
+if post_refused 1 "${LR}200"; then echo "FAIL: counted as refused"; exit 1; fi
+if post_refused 1 '{"error":"forbidden"}403'; then echo "FAIL: counted as refused"; exit 1; fi
+if post_refused 1 "x${LR}403"; then echo "FAIL: counted as refused"; exit 1; fi
+if post_refused 1 '[]200'; then echo "FAIL: counted as refused"; exit 1; fi
+if post_refused 1 ''; then echo "FAIL: counted as refused"; exit 1; fi
+echo "PASS: Diary lock refusal is recognised, nothing else"
+
 for js in \
   "$DIR/live-member.cjs" \
   "$DIR/verify-code-mode-e2e.cjs" \

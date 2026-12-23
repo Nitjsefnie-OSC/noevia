@@ -44,7 +44,7 @@ pub fn open(acct: &Account, req: &Request, now: i64) -> Result<Option<Outcome>, 
         let ok = acct
             .writer
             .read(|r| acct.auth.origin_valid(r, &req.creds))?;
-        if !ok {
+        if !ok || !server_auth::identity::open_fetch_site_valid(&req.creds) {
             return Ok(Some(Reply::error(403, "origin not allowed").into()));
         }
     }

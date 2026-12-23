@@ -40,6 +40,7 @@
 //! and is now `400 no such provider`; a provider save could not lose a concurrent writer's rows
 //! because Node rewrote its whole cached list, which the locked read-modify-write here cannot.
 
+use crate::ai_machines_routes::{public_machine_id, IdKey};
 use crate::provider_deployment::{deployment_from, load_keys, nonce, Deployment};
 use crate::provider_files::{self, CHATGPT_ID, CHATGPT_KIND};
 use crate::provider_key::{self as provider_key, KeyFile};
@@ -565,7 +566,7 @@ fn engine_machine_id(state: &serde_json::Value) -> String {
 /// The stored machine id a request names, or none when it names no machine. A request may name a
 /// machine by its stored id or by the opaque id members see for an id that reads as an address
 /// (`ai_machines_routes::public_machine_id`); the stored id is what the row keeps.
-fn resolve_machine_id(state: &serde_json::Value, candidate: &str) -> Option<String> {
+fn resolve_machine_id(state: &serde_json::Value, candidate: &str, key: &IdKey) -> Option<String> {
     let engine = engine_machine_id(state);
     let mut known: Vec<String> = vec!["web".to_owned(), engine];
     known.extend(
@@ -580,7 +581,7 @@ fn resolve_machine_id(state: &serde_json::Value, candidate: &str) -> Option<Stri
     }
     known
         .into_iter()
-        .find(|k| crate::ai_machines_routes::public_machine_id(k) == candidate)
+        .find(|k| public_machine_id(k, key) == candidate)
 }
 
 fn effective_driver(raw: &JValue, is_default: bool) -> &'static str {
@@ -621,6 +622,7 @@ fn list_row(
     admin: bool,
     ai_providers: bool,
     engine_host_id: &str,
+    id_key: &IdKey,
 ) -> JValue {
     let raw = &row.raw;
     let is_default = has_string_id(raw, &dep.id);
@@ -692,7 +694,7 @@ fn list_row(
             "machineId",
             // The id `/api/ai/machines` lists: never one that reads as an address.
             match effective_machine_id(raw, drv, engine_host_id) {
-                JValue::Str(m) => JValue::Str(crate::ai_machines_routes::public_machine_id(&m)),
+                JValue::Str(m) => JValue::Str(public_machine_id(&m, id_key)),
                 other => other,
             },
         );
@@ -1170,6 +1172,7 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
     let rows = tokio::task::spawn_blocking(move || {
         let dep = deployment();
         let keys = load_keys(&data_dir);
+        let id_key = IdKey::of(keys.as_ref());
         let engine_host_id = if ai_providers {
             engine_machine_id(&read_machines_state(&app_clone))
         } else {
@@ -1187,6 +1190,7 @@ async fn list(app: &Arc<App>, data_dir: PathBuf, who: Who) -> Response<Body> {
                     admin,
                     ai_providers,
                     &engine_host_id,
+                    &id_key,
                 );
                 if pickable && pickable_listed(&r, &dep.id, browser, connection) {
                     marked_chat_source(listed)
@@ -1339,9 +1343,10 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
             JValue::Str(v) => {
                 let m = js_trim(v).to_owned();
                 let app_clone = Arc::clone(app);
+                let d = data_dir.clone();
                 let stored = tokio::task::spawn_blocking(move || {
                     let state = read_machines_state(&app_clone);
-                    resolve_machine_id(&state, &m)
+                    resolve_machine_id(&state, &m, &IdKey::of(load_keys(&d).as_ref()))
                 })
                 .await
                 .ok()
@@ -1637,7 +1642,7 @@ fn edit_rows(
             JValue::Undefined => None,
             JValue::Null => Some(None),
             JValue::Str(v) => {
-                let Some(stored) = resolve_machine_id(mstate, js_trim(v)) else {
+                let Some(stored) = resolve_machine_id(mstate, js_trim(v), &IdKey::of(keys)) else {
                     return refuse(400, "unknown machineId");
                 };
                 Some(Some(stored))
@@ -1809,12 +1814,17 @@ async fn edit(
                     Err(e) => Err(e),
                 }
             };
-            (result, deployment(), engine_host_id)
+            (
+                result,
+                deployment(),
+                engine_host_id,
+                IdKey::of(keys.as_ref()),
+            )
         })
         .await
     };
     match spawned(work).await {
-        Some(Ok((Ok(Edited::Done(row)), dep, engine_host_id))) => {
+        Some(Ok((Ok(Edited::Done(row)), dep, engine_host_id, id_key))) => {
             if ai_providers {
                 let owner = (!from_shared_file).then_some(user_for_inv.as_str());
                 app.provider_status.invalidate(owner, &id_for_inv);
@@ -1828,11 +1838,12 @@ async fn edit(
                     admin,
                     ai_providers,
                     &engine_host_id,
+                    &id_key,
                 ),
             )
         }
-        Some(Ok((Ok(Edited::Refused(status, message)), _, _))) => error(status, &message),
-        Some(Ok((Err(e), _, _))) => store_failed(&e),
+        Some(Ok((Ok(Edited::Refused(status, message)), ..))) => error(status, &message),
+        Some(Ok((Err(e), ..))) => store_failed(&e),
         _ => failed(),
     }
 }
@@ -1892,10 +1903,32 @@ fn remove_and_fall_back(data_dir: &Path, user: &str, id: &str, shared: bool) -> 
         Ok(removed) => removed,
         Err(e) => return Removal::NotRemoved((&e).into()),
     };
+    forget_model_prefs(data_dir, user, id, shared);
     match provider_files::clear_project_fallbacks(data_dir, user, id) {
         Ok(_) if removed => Removal::Done,
         Ok(_) => Removal::NoSuchRow,
         Err(e) => Removal::ProjectsNotUpdated((&e).into()),
+    }
+}
+
+/// The model choices kept for a removed row go with it. A choice being written meanwhile checks the row
+/// inside the same lock, so it cannot come back. The row is already gone: a failure is only logged.
+fn forget_model_prefs(data_dir: &Path, user: &str, id: &str, shared: bool) {
+    use server_projects::provider_model_prefs::{update_shared, update_user, Prefs};
+    let forget = |prefs: &mut Prefs| {
+        let before = prefs.len();
+        prefs.retain(|(provider, _)| provider != id);
+        ((), prefs.len() != before)
+    };
+    let switch = server_store::RustProjects::owned();
+    let done = if shared {
+        update_shared(data_dir, switch, forget)
+    } else {
+        store::user_dir(data_dir, user).and_then(|dir| update_user(&dir, switch, forget))
+    };
+    if let Err(e) = done {
+        let kind = StoreErrorKind::from(&e);
+        eprintln!("noevia-server: a removed provider's model choices were kept ({kind:?})");
     }
 }
 

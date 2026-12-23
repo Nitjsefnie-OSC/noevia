@@ -252,6 +252,9 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_NOVIE_PLACE=1` + `NOEVIA_WORKSPACE_NOVIE_PLACE_DIR`: read-only static
     /// workspace directory for `/app/novies-place/` (novies_place_routes.rs). Default off.
     pub workspace_novies_place: Option<PathBuf>,
+    /// `NOEVIA_NOVIE_SCREEN=1` and its four settings: one account watches the screen of Novie's computer
+    /// (novie_screen.rs). Default off.
+    pub novie_screen: Option<crate::novie_screen::Settings>,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -1399,6 +1402,7 @@ impl Config {
             get(crate::novies_place_routes::ENABLE_ENV).as_deref(),
             get(crate::novies_place_routes::DIR_ENV).as_deref(),
         )?;
+        let novie_screen = crate::novie_screen::Settings::read(&get)?;
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1472,6 +1476,7 @@ impl Config {
             workspace_ws_recheck,
             workspace_hermes_body_idle,
             workspace_novies_place,
+            novie_screen,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,

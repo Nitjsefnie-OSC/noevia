@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect, type MouseEvent } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
-import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, MoreHorizontal, Search, Settings, Users, Waves, Workflow, X } from 'lucide-react';
+import { Bot, Cpu, ExternalLink, FolderKanban, LayoutGrid, ListChecks, Monitor, MoreHorizontal, Search, Settings, Users, Waves, Workflow, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Button } from '../components/ui/button';
 import { useIsMobile, useIsTablet } from '../lib/use-mobile';
@@ -9,7 +9,7 @@ import { usePref } from '../lib/persist';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { ToastViewport } from '../components/ui/toast';
-import { ProfileButton, Rail, RailList, RailPrimary, SURFACE_META } from './Rail';
+import { ProfileButton, Rail, RailList, RailPrimary, SURFACE_META, type RailPlace } from './Rail';
 import { CommandPalette, openPalette } from './CommandPalette';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
@@ -45,6 +45,7 @@ const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface'
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
+const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
@@ -191,7 +192,7 @@ export function AppShell() {
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
-  // Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill on every page.
+  // Right-side Engine drawer (bottom sheet on phone), opened from the Settings window or by ⌘⇧E on a computer, from the light in the page's bar on a phone.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
   const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
   const setEngineDrawerOpen = useCallback((next: boolean) => {
@@ -227,7 +228,7 @@ export function AppShell() {
     return () => window.removeEventListener('hashchange', run);
   }, [isMobile, menus, setMenus]);
 
-  // The Noevia | Hermes | Novie's Place strip at the very top (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
+  // The apps beside Noevia: Hermes and Novie's Place (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
   const lastNoevia = useRef('#/chat');
   const pickWorkspace = useCallback((id: WorkspaceId) => {
     if (id === 'noevia') { if (activeApp) window.location.hash = lastNoevia.current; return; }
@@ -240,7 +241,12 @@ export function AppShell() {
     setEntryNotice(t('shell.workspaces.unavailable', { name: WORKSPACES.find((w) => w.id === activeApp)?.name ?? '' }));
     window.location.replace('#/chat');
   }, [activeApp, healthSettled, health, t]);
-  // Alt + 1/2/3 opens the first, second or third tab, for the ones that are showing. The same handler is given to the app frame, because a key pressed
+  /** An app as a row of the Agents menu, while there is one. */
+  const railPlace = (id: WorkspaceId): RailPlace | undefined => {
+    const app = visibleWorkspaces(health).find((w) => w.id === id);
+    return app && { name: app.name, open: activeApp === id, go: () => { leaveMenu(); pickWorkspace(id); } };
+  };
+  // Alt + 1/2/3/4 opens the first, second, third or fourth tab, for the ones that are showing. The same handler is given to the app frame, because a key pressed
   // inside the app never reaches this window. Where Option types a character (a Mac), a text field keeps its own keys.
   const onWorkspaceKey = useCallback((e: KeyboardEvent) => {
     const id = workspaceForKey(e, health);
@@ -375,7 +381,8 @@ export function AppShell() {
                 onClose={closeMenu}
                 onSettings={() => openSettingsPage()}
                 agentNav={{ recent: layout.agentRecent }}
-                place={visibleWorkspaces(health).some((w) => w.id === 'novies-place') ? { name: WORKSPACES.find((w) => w.id === 'novies-place')!.name, open: activeApp === 'novies-place', go: () => { leaveMenu(); pickWorkspace('novies-place'); } } : undefined}
+                place={railPlace('novies-place')}
+                computer={railPlace('novie-computer')}
               />
             </div>
           )}
@@ -389,7 +396,9 @@ export function AppShell() {
             {/* The Agents page lists a task that needs you itself; the banner would only say it twice. */}
             {!onAgentsHome && <Later fallback={null}><ActiveTasksBanner /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
-            {activeApp
+            {activeApp === 'novie-computer'
+              ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
+              : activeApp
               ? (healthSettled && health[activeApp] ? <>{!isMobile && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
@@ -421,7 +430,7 @@ export function AppShell() {
                     <span className="size-1.5 rounded-full bg-brand" aria-hidden />
                     {t('shell.pro.badge')}
                   </button>
-                  {/* Engine has one entry, the pill at the top right (it is also the status light), so this bar does not repeat it. */}
+                  {/* Engine has one entry, the light at the top right of the page, so this bar does not repeat it. */}
                   {surfaceVisible('agents', facts) && (
                     <button
                       type="button"
@@ -501,7 +510,7 @@ export function AppShell() {
                         ) : (
                           <button key={w.id} type="button" data-more-workspace={w.id} aria-current={(activeApp ?? 'noevia') === w.id ? 'page' : undefined} className="more-row more-tile"
                             onClick={() => { pickWorkspace(w.id); setMoreOpen(false); }}>
-                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : w.id === 'novies-place' ? <Waves className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} <span>{w.name}</span>
+                            {w.id === 'hermes' ? <Bot className="i" strokeWidth={1.75} /> : w.id === 'novies-place' ? <Waves className="i" strokeWidth={1.75} /> : w.id === 'novie-computer' ? <Monitor className="i" strokeWidth={1.75} /> : <Workflow className="i" strokeWidth={1.75} />} <span>{w.name}</span>
                           </button>
                         )))}
                       </div>
@@ -529,7 +538,7 @@ export function AppShell() {
                   </button>
                   </div>
                   {/* The header's "Open in a new tab" link is not drawn on a phone, so an open app keeps it here, under the app tiles. */}
-                  {activeApp && (
+                  {activeApp && activeApp !== 'novie-computer' && (
                     <div className="more-group more-newtab">
                       <a data-more-new-tab="" href={WORKSPACES.find((w) => w.id === activeApp)?.path} target="_blank" rel="noopener" className="more-row" onClick={() => setMoreOpen(false)}>
                         <ExternalLink className="i" strokeWidth={1.75} /> {t('shell.workspaces.newTab')}
