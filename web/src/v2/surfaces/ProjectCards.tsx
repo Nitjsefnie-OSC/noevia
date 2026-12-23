@@ -90,7 +90,7 @@ function Instructions({ project }: { project: Project }) {
     window.addEventListener('noevia:viewport', reveal);
     return () => window.removeEventListener('noevia:viewport', reveal);
   }, [phone, open, dirty]);
-  const first = draft.trim().slice(0, 160);
+  const first = draft.trim().slice(0, 160).replace(/\s+/g, ' ');
   const status = dirty ? t('projects.cards.unsaved') : justSaved ? t('projects.cards.saved') : '';
   return (
     <Card data-project-instructions="">
@@ -98,7 +98,7 @@ function Instructions({ project }: { project: Project }) {
         <button ref={row} type="button" aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => setOpen((v) => !v)} className="-mx-4 -mt-4 -mb-2 flex items-center gap-3 rounded-lg px-4 pt-4 pb-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span data-slot="card-title" className="text-sm font-medium text-fg">{t('projects.cards.instructions')}</span>
-            {!open && first && <span data-instructions-preview="" className="line-clamp-2 whitespace-pre-line break-words text-sm text-fg-muted">{first}</span>}
+            {!open && first && <span data-instructions-preview="" className="line-clamp-2 break-words text-sm text-fg-muted">{first}</span>}
             {!open && dirty && <span className="text-xs text-fg-subtle">{t('projects.cards.unsaved')}</span>}
           </span>
           {!open && !first && <span className="text-sm text-fg-subtle">{t('projects.cards.instrNone')}</span>}
@@ -119,7 +119,7 @@ function Instructions({ project }: { project: Project }) {
             className={BOX}
           />
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-          <div ref={actions} className={cn('flex items-center justify-between gap-2', phone && 'scroll-mb-4 flex-wrap', phone && !status && 'sr-only')}>
+          <div ref={actions} className={cn('flex items-center justify-between gap-2', phone && 'scroll-mb-4 flex-wrap', phone && status === '' && 'sr-only')}>
             <span role="status" className={cn('text-xs text-fg-subtle', phone && 'w-full')}>{status}</span>
             {(!phone || dirty) && (
               <span className={cn('flex gap-2', phone && 'w-full flex-wrap justify-end')}>
