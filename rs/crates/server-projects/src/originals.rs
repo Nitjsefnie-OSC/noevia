@@ -84,16 +84,21 @@ pub fn project(ctx: Ctx<'_>, id: &str) -> Result<(PathBuf, Option<JValue>), Repl
 
 /// Why a stored file could not be served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReadError {
+pub enum ReadError {
     /// ENOENT (a missing directory or file), or a symlink where a component should be.
     Missing,
-    /// Anything else: a symlink or non-regular file, permissions, an I/O error.
+    /// Anything else: a non-regular file, one over the limit, permissions, an I/O error.
     Other,
 }
 
 /// Reads `<dir>/<parts...>` opening each component with `O_NOFOLLOW`, so nothing below `dir`
 /// can lead out of it; only a regular file is read.
 pub(crate) fn read_below(dir: &Path, parts: &[&str]) -> Result<Vec<u8>, ReadError> {
+    read_below_at_most(dir, parts, u64::MAX)
+}
+
+/// [`read_below`] for a file of at most `limit` bytes; a larger one is [`ReadError::Other`].
+pub fn read_below_at_most(dir: &Path, parts: &[&str], limit: u64) -> Result<Vec<u8>, ReadError> {
     use rustix::fs::{open, openat, Mode, OFlags};
     let map = |e: rustix::io::Errno| {
         // A missing file, or a symlink or non-directory in its place: the original is not there
@@ -120,13 +125,19 @@ pub(crate) fn read_below(dir: &Path, parts: &[&str]) -> Result<Vec<u8>, ReadErro
         Mode::empty(),
     )
     .map_err(map)?;
-    let mut file = std::fs::File::from(file);
+    let file = std::fs::File::from(file);
     let meta = file.metadata().map_err(|_| ReadError::Other)?;
-    if !meta.is_file() {
+    if !meta.is_file() || meta.len() > limit {
         return Err(ReadError::Other);
     }
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.read_to_end(&mut bytes).map_err(|_| ReadError::Other)?;
+    // Bounded again while reading: the file may grow after its size was taken.
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| ReadError::Other)?;
+    if bytes.len() as u64 > limit {
+        return Err(ReadError::Other);
+    }
     Ok(bytes)
 }
 
