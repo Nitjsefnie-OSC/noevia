@@ -31,6 +31,8 @@ const SPECS = {
   chart: { v: 1, nodes: [{ type: 'chart', title: 'Speed', kind: 'bar', xLabel: 'Quant', yLabel: 'tok/s', unit: 'tok/s', points: [{ label: 'Q8', value: 31 }, { label: 'Q4', value: 52 }] }] },
   keyvalue: { v: 1, nodes: [{ type: 'keyvalue', title: 'Worker', rows: [{ key: 'Name', value: 'qa-worker' }, { key: 'State', value: 'unhealthy' }] }] },
   progress: { v: 1, nodes: [{ type: 'progress', title: 'Release', steps: [{ label: 'Build', state: 'done' }, { label: 'Deploy', state: 'active' }, { label: 'Smoke test', state: 'pending' }] }] },
+  checklist: { v: 1, nodes: [{ type: 'checklist', id: 'pack', title: 'Pack', items: [{ id: '1', label: 'Tent', checked: true }, { id: '2', label: 'Stove' }] }] },
+  diagram: { v: 1, nodes: [{ type: 'diagram', title: 'Request flow', nodes: [{ id: 'u', label: 'Browser' }, { id: 'w', label: 'Web server' }, { id: 'm', label: 'Model' }], edges: [{ from: 'u', to: 'w' }, { from: 'w', to: 'm', label: 'question' }, { from: 'm', to: 'u' }] }] },
   bad: { v: 1, nodes: [{ type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true }] },
 };
 const FALLBACK = { choices: 'Which layout first?\n1. f16 on card 2\n2. Spill to RAM\n3. Compaction', confirm: 'Shall I restart the worker? (yes/no)\nContainer: qa-worker', form: 'Run settings\n- Run name', table: 'Card    VRAM\nB50 #1  16 GB', chart: 'Q8: 31 tok/s\nQ4: 52 tok/s', keyvalue: 'Name: qa-worker', progress: '[done] Build', multi: '1. Speed\n2. Memory\n3. Accuracy', bad: 'Plain **text** for a refused card' };

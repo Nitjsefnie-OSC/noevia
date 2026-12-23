@@ -1,0 +1,27 @@
+{
+  "description": "Two boxes share an id, so an arrow could mean either.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "title": "From order to door",
+      "summary": "Two checks run side by side.",
+      "nodes": [
+        {
+          "id": "order",
+          "label": "Order"
+        },
+        {
+          "id": "order",
+          "label": "Order"
+        }
+      ],
+      "edges": []
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "duplicate_id",
+    "path": "spec.root.nodes"
+  }
+}

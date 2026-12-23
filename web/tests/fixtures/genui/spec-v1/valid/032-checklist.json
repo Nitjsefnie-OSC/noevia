@@ -1,0 +1,30 @@
+{
+  "description": "A checklist with a title, one row ticked, one given as not ticked and one that says nothing.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "checklist",
+      "id": "pack",
+      "title": "Pack for the weekend",
+      "items": [
+        {
+          "id": "1",
+          "label": "Tent",
+          "checked": true
+        },
+        {
+          "id": "2",
+          "label": "Two sleeping bags"
+        },
+        {
+          "id": "3",
+          "label": "Stove and gas",
+          "checked": false
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

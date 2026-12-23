@@ -1,0 +1,66 @@
+{
+  "description": "A diagram with labels on some arrows, a summary and an arrow that goes back to the start.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "title": "From order to door",
+      "summary": "Two checks run side by side.",
+      "nodes": [
+        {
+          "id": "order",
+          "label": "Order"
+        },
+        {
+          "id": "payment",
+          "label": "Payment"
+        },
+        {
+          "id": "stock",
+          "label": "Stock"
+        },
+        {
+          "id": "parcel",
+          "label": "Parcel"
+        },
+        {
+          "id": "refund",
+          "label": "Refund"
+        }
+      ],
+      "edges": [
+        {
+          "from": "order",
+          "to": "payment"
+        },
+        {
+          "from": "order",
+          "to": "stock"
+        },
+        {
+          "from": "payment",
+          "to": "parcel",
+          "label": "paid"
+        },
+        {
+          "from": "stock",
+          "to": "parcel",
+          "label": "in stock"
+        },
+        {
+          "from": "payment",
+          "to": "refund",
+          "label": "failed"
+        },
+        {
+          "from": "refund",
+          "to": "order",
+          "label": "try again"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

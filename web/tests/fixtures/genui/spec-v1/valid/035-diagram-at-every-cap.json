@@ -1,0 +1,257 @@
+{
+  "description": "A diagram with 20 boxes, 40 arrows, a box label of 80 characters and an arrow label of 30, one arrow from a box to itself.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "nodes": [
+        {
+          "id": "n0",
+          "label": "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        {
+          "id": "n1",
+          "label": "Step 1"
+        },
+        {
+          "id": "n2",
+          "label": "Step 2"
+        },
+        {
+          "id": "n3",
+          "label": "Step 3"
+        },
+        {
+          "id": "n4",
+          "label": "Step 4"
+        },
+        {
+          "id": "n5",
+          "label": "Step 5"
+        },
+        {
+          "id": "n6",
+          "label": "Step 6"
+        },
+        {
+          "id": "n7",
+          "label": "Step 7"
+        },
+        {
+          "id": "n8",
+          "label": "Step 8"
+        },
+        {
+          "id": "n9",
+          "label": "Step 9"
+        },
+        {
+          "id": "n10",
+          "label": "Step 10"
+        },
+        {
+          "id": "n11",
+          "label": "Step 11"
+        },
+        {
+          "id": "n12",
+          "label": "Step 12"
+        },
+        {
+          "id": "n13",
+          "label": "Step 13"
+        },
+        {
+          "id": "n14",
+          "label": "Step 14"
+        },
+        {
+          "id": "n15",
+          "label": "Step 15"
+        },
+        {
+          "id": "n16",
+          "label": "Step 16"
+        },
+        {
+          "id": "n17",
+          "label": "Step 17"
+        },
+        {
+          "id": "n18",
+          "label": "Step 18"
+        },
+        {
+          "id": "n19",
+          "label": "Step 19"
+        }
+      ],
+      "edges": [
+        {
+          "from": "n0",
+          "to": "n1",
+          "label": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+        },
+        {
+          "from": "n1",
+          "to": "n8"
+        },
+        {
+          "from": "n2",
+          "to": "n15"
+        },
+        {
+          "from": "n3",
+          "to": "n2"
+        },
+        {
+          "from": "n4",
+          "to": "n9"
+        },
+        {
+          "from": "n5",
+          "to": "n16"
+        },
+        {
+          "from": "n6",
+          "to": "n3"
+        },
+        {
+          "from": "n7",
+          "to": "n10"
+        },
+        {
+          "from": "n8",
+          "to": "n17"
+        },
+        {
+          "from": "n9",
+          "to": "n4"
+        },
+        {
+          "from": "n10",
+          "to": "n11"
+        },
+        {
+          "from": "n11",
+          "to": "n18"
+        },
+        {
+          "from": "n12",
+          "to": "n5"
+        },
+        {
+          "from": "n13",
+          "to": "n12"
+        },
+        {
+          "from": "n14",
+          "to": "n19"
+        },
+        {
+          "from": "n15",
+          "to": "n6"
+        },
+        {
+          "from": "n16",
+          "to": "n13"
+        },
+        {
+          "from": "n17",
+          "to": "n0"
+        },
+        {
+          "from": "n18",
+          "to": "n7"
+        },
+        {
+          "from": "n19",
+          "to": "n14"
+        },
+        {
+          "from": "n0",
+          "to": "n1"
+        },
+        {
+          "from": "n1",
+          "to": "n8"
+        },
+        {
+          "from": "n2",
+          "to": "n15"
+        },
+        {
+          "from": "n3",
+          "to": "n2"
+        },
+        {
+          "from": "n4",
+          "to": "n9"
+        },
+        {
+          "from": "n5",
+          "to": "n16"
+        },
+        {
+          "from": "n6",
+          "to": "n3"
+        },
+        {
+          "from": "n7",
+          "to": "n10"
+        },
+        {
+          "from": "n8",
+          "to": "n17"
+        },
+        {
+          "from": "n9",
+          "to": "n4"
+        },
+        {
+          "from": "n10",
+          "to": "n11"
+        },
+        {
+          "from": "n11",
+          "to": "n18"
+        },
+        {
+          "from": "n12",
+          "to": "n5"
+        },
+        {
+          "from": "n13",
+          "to": "n12"
+        },
+        {
+          "from": "n14",
+          "to": "n19"
+        },
+        {
+          "from": "n15",
+          "to": "n6"
+        },
+        {
+          "from": "n16",
+          "to": "n13"
+        },
+        {
+          "from": "n17",
+          "to": "n0"
+        },
+        {
+          "from": "n18",
+          "to": "n7"
+        },
+        {
+          "from": "n3",
+          "to": "n3"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}
