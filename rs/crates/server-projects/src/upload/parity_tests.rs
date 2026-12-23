@@ -909,7 +909,6 @@ fn an_upload_waits_a_bounded_time_for_the_project_lock_and_then_says_429() {
         project_root: "root",
         progress: &progress,
         lock_wait: std::time::Duration::from_millis(100),
-        diary: &|| crate::diary_folder::Diary::Unknown,
     };
     for body in [organized("a.md", b"x", ""), legacy_body("b.md", b"x", "")] {
         let started = std::time::Instant::now();
