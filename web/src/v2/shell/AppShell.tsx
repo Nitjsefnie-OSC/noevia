@@ -326,11 +326,12 @@ export function AppShell() {
     if (menuRef.current?.contains(document.activeElement)) document.querySelector<HTMLElement>('[data-slim-menu] [aria-expanded]')?.focus();
     showMenu(false);
   };
-  // A click on the page itself puts the second menu away. Not one on something that does its own job, nor the end of selecting text.
+  // A click on the page itself puts the second menu away. Not one on something that does its own job, nor on a message: its words are there to be selected, and
+  // the first click of a double click would already move them away.
   const onPageClick = (e: MouseEvent<HTMLElement>) => {
     const target = e.target as Element;
     if (!menuOpen || isMobile || e.defaultPrevented || !e.currentTarget.contains(target) || !!window.getSelection()?.toString()) return;
-    if (target.closest('a, button, input, textarea, select, label, summary, form, iframe, [contenteditable], [role="button"], [role="separator"], [role="grid"], [tabindex="0"], .composer')) return;
+    if (target.closest('a, button, input, textarea, select, label, summary, form, iframe, [contenteditable], [role="button"], [role="separator"], [role="grid"], [tabindex="0"], .composer, .msg-a, .msg-u')) return;
     closeMenu();
   };
   // Small screens open the inspector as a sheet on demand, so it never starts open there.

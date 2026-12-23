@@ -91,6 +91,8 @@ test('a click on the page puts the second menu away; one on a control, or in the
     assert.equal(isOut(d), true, 'still out while you work');
     await d.click(d.q('main h1'));
     assert.equal(isOut(d), false);
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', 'shell', 'AppShell.tsx'), 'utf8');
+    assert.match(src, /\.composer, \.msg-a, \.msg-u'\)\) return;/, 'words in a message can be double clicked');
   });
 });
 
