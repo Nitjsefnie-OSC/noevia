@@ -85,7 +85,7 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
           const sw = p.locator('[data-testid="settings-rich"]');
           await sw.waitFor({ state: 'visible', timeout: 15000 });
           check((await sw.getAttribute('aria-checked')) === String(rich), `${at}: the switch says so`);
-          await p.locator('.preset-grid').evaluate((el) => el.scrollIntoView({ block: phone ? 'start' : 'center' }));
+          await p.locator('.preset-grid').evaluate((el, block) => el.scrollIntoView({ block }), phone ? 'start' : 'center');
           await p.waitForTimeout(400);
           await shot(p, `settings-${at}`);
           const hit = await sw.evaluate((el) => { const r = el.closest('[data-setting-row]').getBoundingClientRect(); return Math.round(r.height); });

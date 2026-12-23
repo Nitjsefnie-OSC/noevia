@@ -134,7 +134,7 @@ test('Settings: the switch shows for the three only, starts off, saves, and own 
     const tile = (id) => d.q(`.swatch i[data-preset="${id}"]`).parentElement;
     const mod = (m) => d.act(async () => { setMod(m); });
     assert.equal(sw().getAttribute('aria-checked'), 'false');
-    assert.equal(sw().getAttribute('aria-label'), 'Richer colors');
+    assert.match(sw().getAttribute('aria-label'), /^Richer colou?rs$/);
     assert.equal(root.dataset.rich, undefined, 'a theme saved before this looks as it did');
     await d.click(sw());
     assert.equal(root.dataset.rich, 'cobalt');

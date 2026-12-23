@@ -440,6 +440,7 @@
   --send-glow: color-mix(in oklab, #578aff 12%, transparent);
 }
 [data-theme="light"][data-preset][data-rich="cobalt"] {
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
   --bg: #f4f7ff;
   --surface: #e6edfc;
   --elevated: #fbfcff;
@@ -463,6 +464,7 @@
   --send-glow: color-mix(in oklab, #54c794 8%, transparent);
 }
 [data-theme="light"][data-preset][data-rich="pine"] {
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
   --bg: #f4f8f2;
   --surface: #e4eee6;
   --elevated: #fbfdfa;
@@ -486,6 +488,7 @@
   --glass-base: #1f1713;
 }
 [data-theme="light"][data-preset][data-rich="terracotta"] {
+  --warn-soft: color-mix(in oklab, var(--warning) 9%, #ffffff);
   --bg: #fff7ef;
   --surface: #f4e6da;
   --elevated: #fffcf8;
@@ -497,13 +500,11 @@
 }
 :root[data-theme="dark"][data-oled][data-rich] { --bg: #000000; }
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
-[data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: color-mix(in oklab, var(--warning) 9%, #ffffff); }
+[data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
 /* The glow behind Send: inside the message box, 160px at most, still. It goes out while Stop is there, so Stop always looks the same. */
 :root[data-rich]:not([data-ambient="off"]) .composer:has([data-control="send"]):not(:has(.stop)) {
   background-image: radial-gradient(circle 160px at right 30px bottom 28px, var(--send-glow, transparent) 0%, color-mix(in oklab, var(--send-glow, transparent) 58%, transparent) 40%, color-mix(in oklab, var(--send-glow, transparent) 20%, transparent) 72%, transparent 100%);
 }
-@media (prefers-reduced-transparency: reduce) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
-@media (forced-colors: active) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
 
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
 :root[data-custom] {
@@ -2015,6 +2016,9 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   @media (prefers-reduced-transparency: reduce) { :root:root:not([data-custom], [data-glass="solid"]) .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; } }
 }
 @media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
+/* The glow behind Send (richer colors, above) goes with it. */
+@media (prefers-reduced-transparency: reduce) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
+@media (forced-colors: active) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
 /* A bottom sheet has no bottom edge. */
 .nv-drawer.nv-glass { border-bottom: 0; }
 /* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
