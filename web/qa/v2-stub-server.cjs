@@ -73,7 +73,19 @@ function zipStored(name, content) {
 
 // #231: QA_MANY_SESSIONS=1 answers 307 synthetic sessions, one flagged `current: true` and placed mid-list; QA_MANY_SESSIONS=noflag
 // answers the same 307 with no `current` flag (an older server). Unset: the two-session default.
+// QA_DEVICES=1: six devices with real browser texts, which signing out really removes. QA_DEVICES=some keeps one of the others, QA_DEVICES=fail refuses with 500.
+const DEVICES = process.env.QA_DEVICES || '';
+const chromeText = 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0';
+let qaDevices = !DEVICES ? null : [
+  ['d1', 4 * 60000, `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${chromeText} Safari/537.36`],
+  ['d2', 0, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15'],
+  ['d3', 50 * 60000, 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1'],
+  ['d4', 26 * 3600000, 'Noevia/1.0 (Macintosh; Mac OS X 26.1)'],
+  ['d5', 50 * 3600000, `Mozilla/5.0 (Linux; Android 16; SM-S931B) ${chromeText.replace('Chrome', 'SamsungBrowser/29.0 Chrome')} Mobile Safari/537.36`],
+  ['d6', 75 * 3600000, 'synthetic-sync/2.4'],
+].map(([id, ago, userAgent]) => ({ id, ago, userAgent, ...(id === 'd2' ? { current: true } : {}) }));
 function qaSessions(now) {
+  if (qaDevices) return qaDevices.map(({ ago, ...d }) => ({ ...d, createdAt: now - ago - 86400000, lastSeenAt: now - ago, expiresAt: now + 1e9 }));
   const mode = process.env.QA_MANY_SESSIONS || '';
   if (mode !== '1' && mode !== 'noflag') return [{ id: 's1', createdAt: now, lastSeenAt: now, expiresAt: now + 1e9, current: true }, { id: 's2', createdAt: now, lastSeenAt: now - 3600000, expiresAt: now + 1e9, userAgent: 'QA other browser' }];
   return Array.from({ length: 307 }, (_, i) => ({ id: `qa-s${i + 1}`, createdAt: now - (i + 1) * 90000, lastSeenAt: now - (i + 1) * 60000, expiresAt: now + 1e9, userAgent: `QA automated browser ${i + 1}`,
@@ -1408,6 +1420,13 @@ http.createServer(async (req, res) => {
   if (p === '/api/admin/quota-hub') return quotaHub(json);
   if (cliRoute(req, res, p, url, b, USER.username, json)) return;
   if (p === '/api/profile' && req.method === 'GET') return json({ user: USER, passkeys: state.passkeys, sessions: qaSessions(now) });
+  { const m = /^\/api\/auth\/sessions\/([^/]+)$/.exec(p); if (m && req.method === 'DELETE' && qaDevices) {
+    if (DEVICES === 'fail') return json({ error: 'Internal error' }, 500);
+    const before = qaDevices.length;
+    qaDevices = qaDevices.filter((d) => (m[1] === 'others' ? d.current || (DEVICES === 'some' && d.id === 'd3') : d.id !== m[1]));
+    if (m[1] === 'others') return json({ ok: true, ended: before - qaDevices.length });
+    return json({ ok: true }, qaDevices.length < before ? 200 : 404);
+  } }
   { const m = /^\/api\/auth\/passkeys\/([^/]+)$/.exec(p); if (m && req.method === 'PATCH') {
     const id = decodeURIComponent(m[1]);
     const pk = state.passkeys.find((x) => x.id === id);
