@@ -1,4 +1,4 @@
-// Settings > General, Chat, Keybindings, About and Archive. General and Chat hold the account's own preferences (the same record the Account page used to
+// Settings > General, Keybindings, About and Archive. General holds the account's own preferences (the same record the Account page used to
 // carry), each row with its reset icon and a Restore defaults button; Keybindings lists the shortcuts Noevia really has; About shows the build and the
 // open-source notices; Archive lists archived chats and puts one back. Nothing here is a new server route.
 import { useEffect, useState } from 'react';
@@ -74,6 +74,7 @@ export function KeybindingsPane() {
       [t('settings.keys.searchChats'), `${mod}+K`],
       [t('settings.keys.newChat'), `${mod}+${shift}+O`],
       [t('settings.keys.openSettings'), `${mod}+,`],
+      [t('shell.nav.engine'), `${mod}+${shift}+E`],
       [t('settings.keys.showShortcuts'), `${mod}+/ · ?`],
       [t('settings.keys.switchWorkspace'), `${alt}+1–3`],
     ] },

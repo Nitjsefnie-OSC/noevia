@@ -72,5 +72,6 @@ test('A7: Cmd+/ and ? open Settings > Keybindings with global shortcuts listed; 
     ta2.focus();
     await d.act(async () => { ta2.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true })); });
     await d.waitFor(() => d.q('[data-keybindings-pane]'), { what: 'Keybindings pane opened by Ctrl+/', timeout: 3000 });
+    assert.match(d.q('[data-keybindings-pane]').textContent, /Models\s*Ctrl\+Shift\+E/, 'the shortcut of the Models panel is listed');
   });
 });
