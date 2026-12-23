@@ -38,6 +38,8 @@ async function open(browser, base, opts) {
   const ctx = await browser.newContext({ timezoneId: 'UTC', locale: 'en-GB', ...opts });
   const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
   if (login.status() !== 200) throw new Error(`login ${login.status()}`);
+  // With nothing saved the app opens dark whatever the system says, so the theme is chosen here.
+  await ctx.addInitScript((theme) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(theme)); } catch { /* about:blank */ } }, opts.colorScheme || 'dark');
   const p = await ctx.newPage();
   p.on('pageerror', (e) => check(false, `page error: ${e.message}`));
   // The iPhone's top and bottom strips, where this Chromium can pretend to have them.
@@ -129,6 +131,17 @@ async function warning(browser, base) {
   await ctx.close();
 }
 
+/** The other sizes the UI gates name: a phone on its side, a tablet and a small computer window. */
+async function otherSizes(browser, base) {
+  for (const [name, opts] of [['568x320', { ...IPHONE, viewport: { width: 568, height: 320 } }], ['820x1180', { viewport: { width: 820, height: 1180 }, hasTouch: true }], ['1280x720', { viewport: { width: 1280, height: 720 } }]]) {
+    const { ctx, p } = await open(browser, base, { ...opts, colorScheme: 'dark' });
+    await goTo(p, base, '#/diary', '.diary-head');
+    check(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${name}: nothing sideways`);
+    await shot(p, `size-${name}`);
+    await ctx.close();
+  }
+}
+
 (async () => {
   if (!fs.existsSync(path.join(DIST, 'ui-v2.html'))) { console.error(`no build at ${DIST}: run npm run build first`); process.exit(1); }
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
@@ -136,7 +149,7 @@ async function warning(browser, base) {
     const server = await startStub(port, env);
     try { for (const fn of fns) await fn(`http://127.0.0.1:${port}`).catch((e) => { failed++; console.log(`FAIL: ${e.stack || e.message}`); }); } finally { server.kill(); }
   };
-  await run(31881, { QA_DIARY_OTD: 'cards' }, [(b) => phone(browser, b, 'dark'), (b) => phone(browser, b, 'light'), (b) => computer(browser, b, 'dark'), (b) => computer(browser, b, 'light')]);
+  await run(31881, { QA_DIARY_OTD: 'cards' }, [(b) => phone(browser, b, 'dark'), (b) => phone(browser, b, 'light'), (b) => computer(browser, b, 'dark'), (b) => computer(browser, b, 'light'), ...(ONLY ? [] : [(b) => otherSizes(browser, b)])]);
   if (!ONLY) await run(31882, { QA_STORAGE: 'legacy' }, [(b) => onThisServer(browser, b)]);
   if (!ONLY) await run(31883, { QA_STORAGE: 'backup-failed' }, [(b) => warning(browser, b)]);
   await browser.close();
