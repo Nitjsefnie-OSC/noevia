@@ -34,6 +34,8 @@ const C: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const OTHER_ADMIN: &str = "cowork_session=other-admin-token; cowork_csrf=csrf";
 const MARKER: &str = "MARKERword";
 const DOORS_MARKER: &str = "MARKER-not-for-the-app";
+/// The app's old shared token: it acts as the oldest administrator, who is him.
+const SHARED: &str = "Bearer qa-shared-token-0123456789";
 const UUID: &str = "e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c04";
 
 struct Door {
@@ -158,6 +160,8 @@ fn accounts(dir: &Path) {
         [C],
     )
     .unwrap();
+    db.execute("UPDATE users SET created_at=0 WHERE id=?1", [A])
+        .unwrap();
     for (token, user) in [("other-admin-token", C), ("second-session", A)] {
         db.execute(
             "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
@@ -184,6 +188,8 @@ fn environment(data: &Path, door: Option<&Door>) -> HashMap<&'static str, String
         ("UI_DATA_DIR", data.display().to_string()),
         ("NOEVIA_WEB_DIST", data.join("dist").display().to_string()),
         ("PUBLIC_ORIGIN", OURS.into()),
+        ("LEGACY_AUTH_COMPAT", "true".into()),
+        ("UI_AUTH_TOKEN", SHARED.replace("Bearer ", "")),
         ("NOEVIA_HERMES_DIARY_BRIDGE", "1".into()),
         ("NOEVIA_HERMES_DIARY_ALLOW_LOOPBACK", "1".into()),
         ("NOEVIA_HERMES_DIARY_ALLOWED_IPS", "127.0.0.1".into()),
@@ -600,6 +606,12 @@ async fn for_everybody_else_the_address_does_not_exist() {
             true,
         ),
         (
+            "the old shared token",
+            on,
+            vec![("authorization", SHARED), us, site],
+            true,
+        ),
+        (
             "his phone's token",
             on,
             vec![("authorization", "Bearer nva_qa-device"), us, site],
@@ -850,6 +862,7 @@ async fn a_touch_opens_one_thing_once() {
     deny["choice"] = json!("deny");
     let mut begin = question(&card, "deny");
     begin["step"] = json!("begin");
+    let asked_before = door.heard().len();
     for body in [question(&card, "once"), without, deny, begin] {
         assert_eq!(
             code(&him.post("/approval", body).await),
@@ -861,6 +874,8 @@ async fn a_touch_opens_one_thing_once() {
         code(&fresh.post("/approval", good.clone()).await),
         (423, "locked".into())
     );
+    // None of them got as far as the door.
+    assert_eq!(door.heard().len(), asked_before);
     // Its own touch, made for this question: she goes on.
     assert_eq!(
         him.post("/approval", good.clone()).await.json(),
