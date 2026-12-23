@@ -68,6 +68,11 @@ struct Rig {
 async fn rig(on: bool) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     seed(dir.path());
+    rig_in(dir, on, &[]).await
+}
+
+/// A [`rig`] on a data dir that is already there, with more settings.
+async fn rig_in(dir: tempfile::TempDir, on: bool, extra: &[(&'static str, String)]) -> Rig {
     let (llama, loader) = (upstream().await, upstream().await);
     llama.set(engine);
     loader.set(manager);
@@ -80,6 +85,7 @@ async fn rig(on: bool) -> Rig {
     if on {
         env.push(("NOEVIA_FEATURE_ENGINE_VIEW", "1".to_owned()));
     }
+    env.extend(extra.iter().cloned());
     let front = front_env(dir.path(), true, &env).await;
     Rig {
         _dir: dir,
@@ -152,6 +158,34 @@ async fn members_get_less_and_never_the_hosts_own_name() {
     assert!(!body.to_string().contains("qa-real-host"), "{body}");
     assert_eq!(body["activity"][0]["machineId"], "engine");
     assert_eq!(rig.engine.count("/slots"), 0);
+}
+
+/// An added machine that is the engine goes by its registry id for administrators, whose machine settings list it so,
+/// and by the id of `/api/ai/machines` for members: never one that reads as an address.
+#[tokio::test]
+async fn members_see_an_added_engine_machine_by_its_shown_id() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path())
+        .execute(
+            "INSERT OR REPLACE INTO settings(key, value) VALUES('inference:machines', ?1)",
+            [r#"{"version":1,"machines":[{"id":"192.0.2.26","name":"Spare","address":"http://192.0.2.26"}],"assignments":{}}"#],
+        )
+        .unwrap();
+    let extra = [
+        ("NOEVIA_ENGINE_ADDRESS", "http://192.0.2.26".to_owned()),
+        ("NOEVIA_FEATURE_AI_PROVIDERS", "1".to_owned()),
+    ];
+    let rig = rig_in(dir, true, &extra).await;
+    let admin = get(rig.front.addr, ROUTE, ADMIN).await.1;
+    assert_eq!(admin["machines"][0]["machineId"], "192.0.2.26", "{admin}");
+    let (st, machines) = get(rig.front.addr, "/api/ai/machines", MEMBER).await;
+    assert_eq!(st, 200, "{machines}");
+    let listed = machines["machines"].as_array().unwrap();
+    let shown = &listed.iter().find(|m| m["name"] == "Spare").unwrap()["id"];
+    let body = get(rig.front.addr, ROUTE, MEMBER).await.1;
+    assert_eq!(&body["machines"][0]["machineId"], shown, "{body}");
+    assert_eq!(&body["activity"][0]["machineId"], shown, "{body}");
+    assert!(!body.to_string().contains("192.0.2.26"), "{body}");
 }
 
 /// Two models that each take most of the deadline are read side by side, one that takes longer

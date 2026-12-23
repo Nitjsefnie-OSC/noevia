@@ -127,7 +127,8 @@ fn device(raw: &JValue, admin: bool) -> Option<Value> {
 }
 
 /// The engine machine's id and label, as the inference machine settings show them. Members get
-/// the configured label only, never the host's own name.
+/// the configured label only, never the host's own name, and an added machine by the id
+/// `/api/ai/machines` shows them.
 async fn machine(app: &Arc<App>, admin: bool) -> (String, String) {
     let state = crate::machine_service::read(app)
         .await
@@ -150,7 +151,25 @@ async fn machine(app: &Arc<App>, admin: bool) -> (String, String) {
     let name = reported
         .or_else(|| engine_label(&state, &host))
         .unwrap_or_else(|| "engine".into());
-    (merged.unwrap_or_else(|| "engine".into()), name)
+    let id = match merged {
+        Some(id) if !admin => shown_id(app, id).await,
+        Some(id) => id,
+        None => "engine".into(),
+    };
+    (id, name)
+}
+
+/// `id` as members see it; the built-in name if that cannot be worked out.
+async fn shown_id(app: &Arc<App>, id: String) -> String {
+    use crate::ai_machines_routes::{public_machine_id, IdKey};
+    let dir = app.config.data_dir.clone();
+    let shown = tokio::task::spawn_blocking(move || {
+        let keys = dir
+            .as_deref()
+            .and_then(crate::provider_deployment::load_keys);
+        public_machine_id(&id, &IdKey::of(keys.as_ref()))
+    });
+    shown.await.unwrap_or_else(|_| "engine".into())
 }
 
 fn view(snapshot: &Snapshot, id: &str, name: &str, admin: bool) -> Value {
