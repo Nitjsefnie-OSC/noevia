@@ -628,7 +628,7 @@ fn a_manual_default_model_is_the_front_s_last_loaded_one() {
     let in_app = |name: &str| held.contains(&name);
     let known = |name: &str| boxes.iter().any(|b| b.offers(name));
     let carry = |name: &str| is_public_tool_name(Some(name), &boxes);
-    let check = |last_loaded: Option<&str>| {
+    let check_on = |project: &JValue, last_loaded: Option<&str>| {
         compare(&ShadowTurn {
             body: input.get("body"),
             frame: t.get("prepared"),
@@ -656,12 +656,29 @@ fn a_manual_default_model_is_the_front_s_last_loaded_one() {
             }),
         })
     };
+    let check = |last_loaded: Option<&str>| check_on(project, last_loaded);
     assert_eq!(check(input.get("lastLoaded").as_str()), Verdict::Match);
     match check(Some("qa-other-model")) {
         Verdict::Diff(d) => assert_eq!(d.field, "model"),
         other => panic!("{other:?}"),
     }
     assert_eq!(check(None), Verdict::Skip("manual-default"));
+
+    // noevia#4501: the model a project on Auto kept from before is not its model.
+    let with = |routing: &str| {
+        let JValue::Obj(mut p) = project.clone() else {
+            panic!("a project is an object")
+        };
+        js_json::wtf16::set(&mut p, "routing", JValue::from(routing));
+        js_json::wtf16::set(&mut p, "model", JValue::from("qa-old-model"));
+        JValue::Obj(p)
+    };
+    let loaded = input.get("lastLoaded").as_str();
+    assert_eq!(check_on(&with("auto"), loaded), Verdict::Match);
+    match check_on(&with("manual"), loaded) {
+        Verdict::Diff(d) => assert_eq!(d.field, "model"),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// P7f: the frame's per-tool facts for core's tool list are the native ones; one that is not is
