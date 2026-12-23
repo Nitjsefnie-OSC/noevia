@@ -385,6 +385,8 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.switch.chatgptOAuth": "Cada pessoa pode conectar a própria conta do ChatGPT. Esses chats vão para a OpenAI; o texto do Diário e as imagens de projetos, nunca.",
   "settings.switch.nativeClientAuth": "Apps nos seus dispositivos podem entrar com um código curto que você aprova aqui. Um dispositivo assim pode usar os seus chats, projetos e o Diário como você. Desativar desconecta esses dispositivos de vez.",
   "settings.fixedOn": "Ativado. Definido na instalação deste servidor.",
+  "settings.goesAway": "Ainda não está pronto: ao sair desta página, este botão some até que esteja.",
+  "settings.unfinished.goesAway": "Ao sair desta página, este botão some.",
   "settings.switch.agentMissions": "Agentes mostra o que foi feito, consertado ou desfeito, e você desfaz com um toque.",
   "settings.switch.deepResearch": "Os projetos ganham uma página Pesquisa que salva um relatório com as fontes.",
   "settings.switch.browserExecutor": "Os projetos ganham uma página Navegador, onde um agente trabalha nos sites que você indicar e pergunta antes de algo importante.",
