@@ -17,7 +17,8 @@ test('Settings path strings use consolidated groups and consistent › separator
   const { EN_GB_AUTH } = await server.ssrLoadModule('/src/v2/i18n/auth/en-GB.ts');
   const { EN_GB_DIARY } = await server.ssrLoadModule('/src/v2/i18n/diary/en-GB.ts');
 
-  assert.match(EN_GB_AGENTS['agents.off.admin'], /Settings › System › Features/);
+  // Agents is no switch in Settings (it never was on the page "Features" this text pointed to), so the text sends nobody there.
+  assert.doesNotMatch(EN_GB_AGENTS['agents.off.admin'], /›|Features/);
   assert.doesNotMatch(EN_GB_AUTH['auth.invite.afterNote'], /under Security/i);
   assert.match(EN_GB_AUTH['auth.invite.afterNote'], /Settings › Accounts & AI/);
   assert.match(EN_GB_DIARY['diary.sh.makeOne'], /Settings › System › Devices/);
