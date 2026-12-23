@@ -68,6 +68,8 @@ export interface Hand {
   /** Presses and releases one key. */
   tap: (sym: number) => void;
   text: (s: string) => void;
+  /** Whether he sees her screen as it is now. While he doesn't, nothing he does goes out, and nothing is kept for later. */
+  sees: (live: boolean) => void;
   giveBack: () => void;
   /** Leaves without a word, from the page going away. Her computer notices the line is gone. */
   stop: () => void;
@@ -84,6 +86,9 @@ export function takeOver(tell: (state: HandState) => void, tools: HandTools = TO
   let state: HandState = { at: 'asking' };
   let over = false;
   let spoken = false;
+  let seeing = true;
+  const down = new Map<number, Uint8Array<ArrayBuffer>>(); // the keys held at the moment, each with the message that lets go of it
+  let pressed: Uint8Array<ArrayBuffer> | null = null; // where the pointer is held
   let beat: number | undefined;
   let count: number | undefined;
   const say = (next: HandState) => { state = next; tell(next); };
@@ -100,7 +105,7 @@ export function takeOver(tell: (state: HandState) => void, tools: HandTools = TO
   const patience = window.setTimeout(() => end('unable'), FIRST_WORD_MS);
   const send = (m: Uint8Array<ArrayBuffer>) => { if (!over && line.readyState === 1) line.send(m); };
   const kept = () => { if (state.at === 'mine' && state.backIn !== null) { window.clearInterval(count); say({ at: 'mine', backIn: null }); } };
-  const act = (m: Uint8Array<ArrayBuffer>) => { if (state.at !== 'mine') return; send(m); kept(); };
+  const act = (m: Uint8Array<ArrayBuffer>) => { if (state.at !== 'mine' || !seeing) return; send(m); kept(); };
 
   const ask = async (offer: Offer) => {
     let answer: unknown;
@@ -146,7 +151,21 @@ export function takeOver(tell: (state: HandState) => void, tools: HandTools = TO
 
   tell(state);
   return {
-    touch: (m) => { const ours = wire.touch(m); if (ours) act(ours); },
+    touch: (m) => {
+      const ours = wire.touch(m);
+      if (!ours || !seeing) return;
+      if (ours[0] === 3) { const sym = new DataView(ours.buffer).getUint32(3); if (ours[7]) down.set(sym, wire.key(sym, false)); else down.delete(sym); }
+      if (ours[0] === 2) { pressed = ours[7] ? ours.slice() : null; if (pressed) pressed[7] = 0; }
+      act(ours);
+    },
+    sees: (live) => {
+      if (live === seeing) return;
+      // What he still held would stay held on her computer: the viewer that would let go of it is gone.
+      if (!live && state.at === 'mine') { for (const up of down.values()) send(up); if (pressed) send(pressed); }
+      down.clear();
+      pressed = null;
+      seeing = live;
+    },
     tap: (sym) => { act(wire.key(sym, true)); act(wire.key(sym, false)); },
     text: (s) => { const all = [...s]; for (let i = 0; i < all.length; i += PIECE) act(wire.text(all.slice(i, i + PIECE).join(''))); },
     giveBack: () => {

@@ -51,7 +51,7 @@ export function savedNote(saved: StorageSaveResult, ok: string, folder = false):
   if (saved.warningCode === 'storageUnverified') {
     if (saved.reason === 'redirect') return t('account.conn.savedRedirect');
     if (saved.reason === 'timeout') return t('account.conn.savedTimeout');
-    return t(saved.kind === 'nextcloud' || (folder && saved.kind !== 's3') ? 'account.conn.savedUnlisted' : 'account.conn.savedUnverified');
+    return t(folder && saved.kind === 's3' ? 'account.conn.savedUntested' : saved.kind === 'nextcloud' || folder ? 'account.conn.savedUnlisted' : 'account.conn.savedUnverified');
   }
   return ok;
 }

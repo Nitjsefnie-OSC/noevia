@@ -418,6 +418,7 @@ export const NB_NO_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedTimeout": "Lagret, men lagringen brukte for lang tid på å svare, så den kunne ikke sjekkes.",
   "account.conn.savedUnverified": "Lagret, men Noevia kunne ikke sjekke at det fungerer. Prøv «Test tilkoblingen».",
   "account.conn.savedUnlisted": "Lagret, men Noevia kunne ikke sjekke at det fungerer. Åpne «Endre mappe» for å se om mappen er der.",
+  "account.conn.savedUntested": "Lagret, men Noevia kunne ikke sjekke at det fungerer. Åpne «Endre tilkobling», så «Test tilkoblingen».",
   "account.conn.storageRejected": "Lagringen godtok ikke det brukernavnet og passordet. Sjekk dem og prøv igjen.",
   "account.conn.storageSaveFailed": "Lagringen kunne ikke lagres. Sjekk opplysningene og prøv igjen.",
   "account.conn.storageTestFailed": "Testen fungerte ikke. Sjekk opplysningene og prøv igjen.",

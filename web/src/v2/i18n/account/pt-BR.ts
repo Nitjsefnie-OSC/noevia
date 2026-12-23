@@ -418,6 +418,7 @@ export const PT_BR_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedTimeout": "Salvo, mas o armazenamento demorou demais para responder, então não pôde ser verificado.",
   "account.conn.savedUnverified": "Salvo, mas o Noevia não conseguiu verificar se funciona. Tente “Testar conexão”.",
   "account.conn.savedUnlisted": "Salvo, mas o Noevia não conseguiu verificar se funciona. Abra “Alterar pasta” para ver se a pasta está lá.",
+  "account.conn.savedUntested": "Salvo, mas o Noevia não conseguiu verificar se funciona. Abra “Alterar conexão” e depois “Testar conexão”.",
   "account.conn.storageRejected": "O armazenamento não aceitou esse nome de usuário e senha. Confira e tente de novo.",
   "account.conn.storageSaveFailed": "Não foi possível salvar o armazenamento. Confira os dados e tente de novo.",
   "account.conn.storageTestFailed": "O teste não funcionou. Confira os dados e tente de novo.",

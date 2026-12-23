@@ -87,7 +87,7 @@ test('typing in the ⌘K palette also lists places, Settings pages and project f
     assert.equal(d.w.location.hash, '#/projects/p1/file/dinner-plan.md', 'a file opens in its project');
     await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'zzzz');
-    await d.waitFor(() => /No chats match “zzzz”/.test(d.text()), { what: 'the no-match line, once the files were asked too' });
+    await d.waitFor(() => /Nothing matches “zzzz”/.test(d.text()), { what: 'the no-match line, once the files were asked too' });
     assert.doesNotMatch(d.text(), /but see above/);
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0);
   });
