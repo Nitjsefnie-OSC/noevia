@@ -139,3 +139,27 @@ test('#4044: Stop during route_pending after detach kept:true clears kept wait i
     assert.deepEqual(order, ['stop', 'abort']);
   });
 });
+
+test('"Keep local" and "Send to cloud" are sent as the bare word: a locked account may only say a plain no', async () => {
+  for (const [label, decision] of [['Keep local', 'local'], ['Send to cloud', 'cloud']]) {
+    const { order, handler } = world();
+    const answers = [];
+    const answering = (rel, method, body) => {
+      if (rel !== '/api/tool-approvals/rp-3' || method !== 'POST') return handler(rel, method, body);
+      answers.push(body);
+      return { ok: true };
+    };
+    await withDom(server, { hash: '#/chat', handler: answering }, async (d) => {
+      installStreamStub(d, order, [
+        { events: [{ type: 'route_pending', id: 'rp-3', flag: 'secret' }], hold: true },
+      ]);
+      await mountNewChat(d);
+      await d.setValue(d.q('textarea[aria-label="Message"]'), 'List synthetic fruit names');
+      await d.click(d.q('button[aria-label="Send"]'));
+      await d.settle(300);
+      await d.click(d.byText('button', label));
+      await d.settle(150);
+      assert.deepEqual(answers, [{ decision }]);
+    });
+  }
+});

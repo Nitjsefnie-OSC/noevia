@@ -541,7 +541,8 @@ export function decideToolApproval(
 /** #778: answer a routing question (Send to cloud / Keep local). Same route and owner check as
  *  the write approvals; the server refuses a write answer here and a routing answer there. */
 export function decideRoute(id: string, decision: 'cloud' | 'local', remember: boolean): Promise<{ ok: true }> {
-  return postJson(`/api/tool-approvals/${encodeURIComponent(id)}`, { decision, remember });
+  // A locked account's "Keep local" goes through only as the bare word, so `remember` is sent only when it is meant.
+  return postJson(`/api/tool-approvals/${encodeURIComponent(id)}`, remember ? { decision, remember } : { decision });
 }
 
 export interface RoutingModeSettings {
