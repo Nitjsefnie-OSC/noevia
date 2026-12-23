@@ -160,7 +160,7 @@ fn a_document_deferred_by_the_ocr_budget_stays_open_without_a_job_and_the_next_s
                 project_root: "root",
                 progress: &progress,
                 lock_wait: Duration::from_secs(5),
-                diary: &|| crate::diary_folder::Diary::Unknown,
+                diary: &|| Some(crate::diary_folder::Diary::Unknown),
             },
             pages,
         )
@@ -295,7 +295,7 @@ fn a_sync_waits_a_bounded_time_for_the_project_lock_and_then_says_429() {
         project_root: "root",
         progress: &progress,
         lock_wait: Duration::from_millis(100),
-        diary: &|| crate::diary_folder::Diary::Unknown,
+        diary: &|| Some(crate::diary_folder::Diary::Unknown),
     });
     assert_eq!(reply.status, 429);
     assert!(started.elapsed() < Duration::from_secs(5));

@@ -27,6 +27,12 @@ pub async fn run(app: &Arc<App>) {
             let Ok(dir) = server_projects::store::user_dir(&data_dir, &id) else {
                 continue;
             };
+            // Copies of Diary entries that a refresh of an earlier version put into projects (#4557): before
+            // the migration, whose backup would keep them.
+            match crate::project_routes::diary_folder(&a, &id) {
+                Some(diary) => drop_diary_copies(&a, &id, &diary),
+                None => eprintln!("[sources] where the Diary of {id} is could not be read; its projects were not looked through"),
+            }
             if let Err(error) =
                 server_projects::source_startup::migrate(&dir, a.config.rust_projects)
             {
@@ -34,8 +40,6 @@ pub async fn run(app: &Arc<App>) {
                     "[sources] could not move source text out of projects.json for {id}: {error:?}"
                 );
             }
-            // Copies of Diary entries that a refresh of an earlier version put into projects (#4557).
-            drop_diary_copies(&a, &id, &crate::project_routes::diary_folder(&a, &id));
         }
         Ok(())
     })
@@ -63,6 +67,6 @@ pub(crate) fn drop_diary_copies(
     match server_projects::diary_folder::drop_copies(ctx, diary) {
         Ok(0) => {}
         Ok(n) => println!("[sources] {n} copies from the Diary folder taken out of projects"),
-        Err(e) => eprintln!("[sources] copies from the Diary folder could not be taken out: {e:?}"),
+        Err(e) => eprintln!("[sources] copies from the Diary folder could not be taken out: {e}"),
     }
 }

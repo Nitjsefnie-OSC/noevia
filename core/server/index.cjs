@@ -715,7 +715,7 @@ const researchBridge = require('./rust-research-bridge.cjs').createResearchBridg
   retrieve: async (projectId, question, userId) => {
     const project = getProject(projectId);
     if (!project || !rag.ragAvailable()) return [];
-    return (await rag.searchProject(project.id, question, userId)).slice(0, 5).map((h) => ({ file: h.file, text: h.body }));
+    return require('./listed-hits.cjs').listedHits(project, await rag.searchProject(project.id, question, userId)).slice(0, 5).map((h) => ({ file: h.file, text: h.body }));
   },
 });
 
@@ -1574,7 +1574,7 @@ if (require.main === module) {
       } } : {}),
       readProjectFile: (project, args) => executeToolCall(project, 'read_project_file', JSON.stringify(args), null),
       ragAvailable: () => rag.ragAvailable(),
-      search: (projectId, query, userId) => rag.searchProject(projectId, query, userId),
+      search: async (projectId, query, userId) => require('./listed-hits.cjs').listedHits(getProject(projectId), await rag.searchProject(projectId, query, userId)),
       // One write path, the same one a browser upload takes: the file lands in
       // the project's storage folder and is re-indexed identically, rather
       // than a second kind of file that only the model can make.

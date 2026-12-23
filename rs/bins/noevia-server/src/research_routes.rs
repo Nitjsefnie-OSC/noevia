@@ -969,11 +969,11 @@ async fn native_retrieve(
 ) -> native_retrieval::Outcome {
     use native_retrieval::{Inputs, Outcome, RESEARCH_HITS};
     // core `retrieve`: `getProject(projectId)` as the user; a project that is gone has no hits.
-    match account.project(project).await {
-        Ok(Some(_)) => {}
+    let listed = match account.project(project).await {
+        Ok(Some(p)) => p,
         Ok(None) => return Outcome::Hits(Vec::new()),
         Err(_) => return Outcome::Defer("project unreadable"),
-    }
+    };
     let app = Arc::clone(&account.app);
     let rerank_env =
         tokio::task::spawn_blocking(move || crate::reranker_routes::effective_env(&app).ok())
@@ -982,7 +982,8 @@ async fn native_retrieve(
             .flatten();
     let app = &account.app;
     let held = || app.config.maint.maintenance_held();
-    app.config
+    let found = app
+        .config
         .retrieval
         .retrieve(Inputs {
             data_dir: &account.data_dir,
@@ -997,7 +998,29 @@ async fn native_retrieve(
             limit: RESEARCH_HITS,
             until: None,
         })
-        .await
+        .await;
+    match found {
+        Outcome::Hits(hits) => Outcome::Hits(listed_hits(&listed, hits)),
+        defer => defer,
+    }
+}
+
+/// Only what is in a file the project lists now (noevia#4557): the index follows the list a moment later, and an
+/// entry whose removal was lost would otherwise answer for a file that is gone. Core: listed-hits.cjs.
+fn listed_hits(
+    project: &JValue,
+    hits: Vec<project_retrieval::hits::Hit>,
+) -> Vec<project_retrieval::hits::Hit> {
+    let JValue::Arr(files) = project.get("files") else {
+        return Vec::new();
+    };
+    hits.into_iter()
+        .filter(|h| {
+            files
+                .iter()
+                .any(|f| f.get("name").as_str() == Some(h.file.as_str()))
+        })
+        .collect()
 }
 
 /// [`native_retrieve`] within the bridge's deadline and the job's cancel: `None` when either ends it.
@@ -2057,6 +2080,24 @@ async fn scope_user_lane<F: std::future::Future>(fut: F) -> F::Output {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hit_of_a_file_the_project_no_longer_lists_is_dropped() {
+        let hit = |file: &str| project_retrieval::hits::Hit {
+            file: file.into(),
+            body: "made up".into(),
+            score: 1.0,
+        };
+        let names = |project: &str| -> Vec<String> {
+            let p = js_json::parse(project).unwrap();
+            listed_hits(&p, vec![hit("b.md"), hit("Notes/Diary/a.md"), hit("a.md")])
+                .into_iter()
+                .map(|h| h.file)
+                .collect()
+        };
+        assert_eq!(names(r#"{"files":[{"name":"a.md"},{"name":"b.md"}]}"#), ["b.md", "a.md"]);
+        assert!(names("{}").is_empty() && names(r#"{"files":[]}"#).is_empty());
+    }
 
     #[test]
     fn the_path_shapes_as_core_matched_them() {
