@@ -141,7 +141,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <SquarePen className="i" strokeWidth={1.75} />
         </button>
       )}
-      {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer it is in the strip above (AppShell). */}
+      {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer its light is on Settings in the slim menu. */}
       {isMobile && <QuickToggles />}
     </header>
   );

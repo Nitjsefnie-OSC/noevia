@@ -191,7 +191,7 @@ export function AppShell() {
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
-  // Right-side Engine drawer (bottom sheet on phone), opened from the single top-right Engine pill on every page.
+  // Right-side Engine drawer (bottom sheet on phone), opened from the Settings window or by ⌘⇧E on a computer, from the light in the page's bar on a phone.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
   const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
   const setEngineDrawerOpen = useCallback((next: boolean) => {
@@ -227,7 +227,7 @@ export function AppShell() {
     return () => window.removeEventListener('hashchange', run);
   }, [isMobile, menus, setMenus]);
 
-  // The Noevia | Hermes | Novie's Place strip at the very top (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
+  // The apps beside Noevia: Hermes and Novie's Place (n8n remains fallback when Novie's Place is off). An app opens inside the shell at `#/workspace/<app>`; Noevia means "back to the page I left".
   const lastNoevia = useRef('#/chat');
   const pickWorkspace = useCallback((id: WorkspaceId) => {
     if (id === 'noevia') { if (activeApp) window.location.hash = lastNoevia.current; return; }
@@ -421,7 +421,7 @@ export function AppShell() {
                     <span className="size-1.5 rounded-full bg-brand" aria-hidden />
                     {t('shell.pro.badge')}
                   </button>
-                  {/* Engine has one entry, the pill at the top right (it is also the status light), so this bar does not repeat it. */}
+                  {/* Engine has one entry, the light at the top right of the page, so this bar does not repeat it. */}
                   {surfaceVisible('agents', facts) && (
                     <button
                       type="button"
