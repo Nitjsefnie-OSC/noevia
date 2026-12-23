@@ -177,12 +177,19 @@ fn accounts(dir: &Path) {
     .unwrap();
     db.execute(
         "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
-        (hex("other-admin-token"), C, hex("csrf"), now, now + 86_400_000),
+        (
+            hex("other-admin-token"),
+            C,
+            hex("csrf"),
+            now,
+            now + 86_400_000,
+        ),
     )
     .unwrap();
 }
 
 type Page = WebSocketStream<TcpStream>;
+type Headers<'a> = Vec<(&'a str, &'a str)>;
 
 async fn watch(front: SocketAddr) -> Page {
     let (status, head, io) = ws_open(front, PATH, &[("cookie", ADMIN), OURS, SITE]).await;
@@ -242,7 +249,10 @@ async fn he_sees_the_picture_and_nothing_he_sends_reaches_the_computer() {
         .collect();
     let heard = her.heard.lock().unwrap().clone();
     // The last request may or may not have left before the page was closed.
-    assert!(heard == ours || heard == ours[..ours.len() - 10], "{heard:?}");
+    assert!(
+        heard == ours || heard == ours[..ours.len() - 10],
+        "{heard:?}"
+    );
 
     // Nothing of it is on the app's disk.
     let mut files = vec![data.path().to_path_buf()];
@@ -316,16 +326,32 @@ async fn for_everybody_else_the_address_does_not_exist() {
     let elsewhere = ("origin", "https://evil.test");
     let by_host = ("origin", "http://front.test"); // the same as `Host`, but not an address of the app
     let cross = ("sec-fetch-site", "cross-site");
-    let callers: Vec<(&str, SocketAddr, Vec<(&str, &str)>)> = vec![
+    let callers: Vec<(&str, SocketAddr, Headers)> = vec![
         ("signed out", on, vec![OURS, SITE]),
         ("a member", on, vec![("cookie", MEMBER), OURS, SITE]),
-        ("another admin", on, vec![("cookie", OTHER_ADMIN), OURS, SITE]),
+        (
+            "another admin",
+            on,
+            vec![("cookie", OTHER_ADMIN), OURS, SITE],
+        ),
         ("his phone's token", on, vec![device, OURS, SITE]),
         ("a page elsewhere", on, vec![("cookie", ADMIN), elsewhere]),
-        ("a page that only looks like ours", on, vec![("cookie", ADMIN), by_host, SITE]),
+        (
+            "a page that only looks like ours",
+            on,
+            vec![("cookie", ADMIN), by_host, SITE],
+        ),
         ("a page that doesn't say", on, vec![("cookie", ADMIN), SITE]),
-        ("from another site", on, vec![("cookie", ADMIN), OURS, cross]),
-        ("him, switched off", off, vec![("cookie", ADMIN), OURS, SITE]),
+        (
+            "from another site",
+            on,
+            vec![("cookie", ADMIN), OURS, cross],
+        ),
+        (
+            "him, switched off",
+            off,
+            vec![("cookie", ADMIN), OURS, SITE],
+        ),
     ];
     for (who, front, headers) in callers {
         let (status, head, _) = ws_open(front, PATH, &headers).await;

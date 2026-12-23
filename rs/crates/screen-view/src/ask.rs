@@ -77,10 +77,7 @@ mod tests {
         let e = Ask::Encodings.bytes(9, 9);
         assert_eq!(e.len(), 4 + 9 * 4);
         assert_eq!(e.get(..8), Some(&[2, 0, 0, 9, 0, 0, 0, 1][..]));
-        assert_eq!(
-            Ask::Whole.bytes(1280, 800),
-            [3, 0, 0, 0, 0, 0, 5, 0, 3, 32]
-        );
+        assert_eq!(Ask::Whole.bytes(1280, 800), [3, 0, 0, 0, 0, 0, 5, 0, 3, 32]);
         assert_eq!(
             Ask::Changes.bytes(1280, 800),
             [3, 1, 0, 0, 0, 0, 5, 0, 3, 32]

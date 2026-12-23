@@ -27,9 +27,11 @@ function madeUp(d) {
       canvas.width = 1280; canvas.height = 800;
       target.append(canvas);
       this.canvas = canvas;
+      line.addEventListener('close', () => this.clear()); // as noVNC does
       views.push(this);
     }
-    disconnect() { this.gone = true; this.canvas.remove(); }
+    clear() { this.gone = true; this.canvas.remove(); }
+    disconnect() { assert.ok(!this.gone, 'cleared twice'); this.clear(); }
   }
   return { views, tools: { load: async () => Viewer, open: () => new Line() } };
 }

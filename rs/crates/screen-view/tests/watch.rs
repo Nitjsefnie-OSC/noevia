@@ -143,15 +143,64 @@ async fn it_signs_in_over_tls_with_the_pinned_certificate_even_an_expired_one() 
 async fn it_refuses_everything_that_is_not_exactly_that_computer() {
     let ok = Computer::default;
     let refused = [
-        ("plain VNC only", Computer { kinds: vec![2], ..ok() }),
-        ("no password at all", Computer { kinds: vec![1], ..ok() }),
-        ("fed up with us", Computer { kinds: vec![], ..ok() }),
-        ("TLS without a certificate", Computer { subtypes: vec![258, 260], ..ok() }),
-        ("an old version", Computer { version: b"RFB 003.003\n", ..ok() }),
+        (
+            "plain VNC only",
+            Computer {
+                kinds: vec![2],
+                ..ok()
+            },
+        ),
+        (
+            "no password at all",
+            Computer {
+                kinds: vec![1],
+                ..ok()
+            },
+        ),
+        (
+            "fed up with us",
+            Computer {
+                kinds: vec![],
+                ..ok()
+            },
+        ),
+        (
+            "TLS without a certificate",
+            Computer {
+                subtypes: vec![258, 260],
+                ..ok()
+            },
+        ),
+        (
+            "an old version",
+            Computer {
+                version: b"RFB 003.003\n",
+                ..ok()
+            },
+        ),
         ("wrong password", Computer { verdict: 1, ..ok() }),
-        ("a name without end", Computer { name: u32::MAX, ..ok() }),
-        ("the right certificate, another key", Computer { key: OTHER_KEY, ..ok() }),
-        ("the same under TLS 1.2", Computer { key: OTHER_KEY, tls13: false, ..ok() }),
+        (
+            "a name without end",
+            Computer {
+                name: u32::MAX,
+                ..ok()
+            },
+        ),
+        (
+            "the right certificate, another key",
+            Computer {
+                key: OTHER_KEY,
+                ..ok()
+            },
+        ),
+        (
+            "the same under TLS 1.2",
+            Computer {
+                key: OTHER_KEY,
+                tls13: false,
+                ..ok()
+            },
+        ),
     ];
     for (what, computer) in refused {
         let got = try_in(computer, Pin::of(CERT)).await;
@@ -226,7 +275,9 @@ async fn whatever_the_page_sends_the_computer_only_ever_gets_our_own_five_messag
         vec![4, 1, 0, 0, 0, 0, 0, b'M'], // a key
         vec![5, 1, 0, 10, 0, 10],        // a click
         clipboard,
-        vec![0, 0, 0, 0, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77],
+        vec![
+            0, 0, 0, 0, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77, 77,
+        ],
         vec![2, 0, 0, 1, 77, 77, 77, 77], // its own encodings
         vec![3, 0, 77, 77, 77, 77, 77, 77, 77, 77], // "ready" with numbers of its own
     ];
@@ -236,7 +287,9 @@ async fn whatever_the_page_sends_the_computer_only_ever_gets_our_own_five_messag
         }
         tokio::time::sleep(Duration::from_millis(6)).await;
     }
-    page.send(Message::binary(vec![251u8, 0, 0, 0])).await.unwrap(); // resize: not a message we know
+    page.send(Message::binary(vec![251u8, 0, 0, 0]))
+        .await
+        .unwrap(); // resize: not a message we know
     let (_, code) = rest_of(&mut page).await;
     assert_eq!(code, Some(1008));
     assert_eq!(view.await.unwrap(), Why::BadPage);

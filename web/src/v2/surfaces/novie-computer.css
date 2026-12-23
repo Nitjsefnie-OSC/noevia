@@ -4,7 +4,7 @@
 .her-screen-head h1 { font-size: 17px; font-weight: 600 }
 .her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 13px }
 .her-screen-room { flex: 1; min-height: 0; container-type: size }
-.her-screen-frame { position: relative; width: min(100cqw, 100cqh * var(--screen-w) / var(--screen-h)); aspect-ratio: var(--screen-w) / var(--screen-h); overflow: hidden; border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--border) }
+.her-screen-frame { position: relative; margin-inline: auto; width: min(100cqw, 100cqh * var(--screen-w) / var(--screen-h)); aspect-ratio: var(--screen-w) / var(--screen-h); overflow: hidden; border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--border) }
 .her-screen-scroll { width: 100%; height: 100%; overflow: hidden }
 .her-screen-picture { width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity var(--dur-md) var(--ease-out) }
 .her-screen-picture[data-seen] { opacity: 1 }

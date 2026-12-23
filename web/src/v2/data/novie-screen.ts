@@ -66,7 +66,8 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     viewer.scaleViewport = true;
     viewer.background = 'transparent';
     let quiet: number | undefined;
-    end = () => { window.clearTimeout(quiet); viewer.disconnect(); };
+    let shut = false; // the viewer cleans up after itself when the line closes, and complains when asked again
+    end = () => { window.clearTimeout(quiet); if (!shut) viewer.disconnect(); };
     const heard = () => { window.clearTimeout(quiet); quiet = window.setTimeout(() => { if (mine === turn) failed('lost'); }, SILENCE_MS); };
     let messages = 0;
     heard();
@@ -81,7 +82,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
       const canvas = target.querySelector('canvas');
       tell({ at: 'live', width: canvas?.width || 16, height: canvas?.height || 10 });
     });
-    line.addEventListener('close', (e) => { if (mine === turn) failed(reasonOf(e.code)); });
+    line.addEventListener('close', (e) => { shut = true; if (mine === turn) failed(reasonOf(e.code)); });
   };
   const seen = () => { if (document.visibilityState === 'hidden') leave(); else void connect(); };
   const online = () => { if (!end) void connect(); };

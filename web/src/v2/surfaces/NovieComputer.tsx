@@ -19,6 +19,8 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
   const [state, setState] = useState<ScreenState>({ at: 'connecting' });
   const [size, setSize] = useState({ width: 16, height: 10 });
   const [near, setNear] = useState(false);
+  const [small, setSmall] = useState(true);
+  const room = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState(0);
 
   useEffect(() => {
@@ -28,6 +30,14 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
       if (next.at === 'live') setSize({ width: next.width, height: next.height });
     }, tools);
   }, [tools]);
+  // Nearer makes sense only while the picture is drawn smaller than it is.
+  useEffect(() => {
+    const el = room.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const look = new ResizeObserver(() => setSmall(Math.min(el.clientWidth / size.width, el.clientHeight / size.height) < 0.95));
+    look.observe(el);
+    return () => look.disconnect();
+  }, [size]);
   useEffect(() => {
     if (!tip) return undefined;
     const timer = window.setTimeout(() => setTip(0), TIP_MS);
@@ -47,13 +57,13 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
           <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>
           <p role="status" className="her-screen-line"><span aria-hidden className="contents"><StatusDot state={live ? 'connected' : state.at === 'off' ? 'waiting' : 'idle'} /></span>{line}</p>
         </div>
-        {live && (
+        {live && (small || near) && (
           <Button variant="secondary" size="sm" className="her-screen-zoom" aria-pressed={near} onClick={() => setNear(!near)}>
             {near ? <ZoomOut /> : <ZoomIn />} {t(near ? 'shell.novieComputer.showAll' : 'shell.novieComputer.zoomIn')}
           </Button>
         )}
       </header>
-      <div className="her-screen-room" style={shape}>
+      <div ref={room} className="her-screen-room" style={shape}>
         <div className="her-screen-frame" data-near={near && live ? '' : undefined} onClick={() => { if (live) setTip(Date.now()); }}>
           <div className="her-screen-scroll" tabIndex={near && live ? 0 : undefined} role="img" aria-label={t('shell.novieComputer.picture')}>
             <div ref={picture} className="her-screen-picture" data-seen={live ? '' : undefined} />
@@ -63,7 +73,7 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
               {state.at === 'off' && <><b>{t(OFF_TITLE[state.why])}</b><span>{t('shell.novieComputer.retrying')}</span></>}
             </div>
           )}
-          <span className="her-screen-tip" aria-live="polite" data-shown={tip ? '' : undefined}>{tip ? t('shell.novieComputer.onlyWatching') : ''}</span>
+          <span className="her-screen-tip" aria-live="polite" data-shown={tip && live ? '' : undefined}>{tip && live ? t('shell.novieComputer.onlyWatching') : ''}</span>
         </div>
       </div>
     </section>

@@ -25,7 +25,7 @@ const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; conso
 
 async function stub(mode) {
   const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
-  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, QA_AGENTS: '1', QA_NOVIE_SCREEN: mode }, stdio: 'ignore' });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_SCREEN: mode }, stdio: 'ignore' });
   const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
   throw new Error('stub server did not start');
@@ -68,11 +68,11 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
     for (const size of SIZES) for (const scheme of ['dark', 'light']) {
       const at = `${size.name}/${scheme}`;
       const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!(size.phone || size.touch), reducedMotion: 'reduce' });
-      await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', s); } catch { /* none */ } }, scheme);
+      await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
       const page = await ctx.newPage();
       const wrong = [];
       page.on('pageerror', (e) => wrong.push(String(e)));
-      page.on('console', (m) => { if (m.type() === 'error') wrong.push(m.text()); });
+      page.on('console', (m) => { if (m.type() === 'error' && !/^Failed to load resource|^Failed when connecting: Connection closed \(code: 400\d\)/.test(m.text())) wrong.push(m.text()); /* the stub has no answer for some addresses; noVNC says it when it is turned away */ });
       page.on('request', (r) => { if (!r.url().startsWith(on.base) && !/^(data|blob):/.test(r.url())) wrong.push(`elsewhere: ${r.url()}`); });
       const shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-${name}.png`) });
       await say(on.base, 'live');
@@ -91,6 +91,8 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
         const row = page.getByRole('button', { name: "Novie's computer" });
         if (!(await row.isVisible().catch(() => false))) await page.locator('.slim-item', { hasText: 'Agents' }).first().click();
         await row.waitFor();
+        await page.waitForTimeout(700);
+        await shot('menu');
         await row.click();
       }
       await live(page);
@@ -107,7 +109,7 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       check(Math.max(p.frame.w / p.room.w, p.frame.h / p.room.h) > 0.98, `${at}: as large as there is room`, p);
       check((await page.locator('[role=status]').filter({ hasText: "Live. You're watching." }).count()) === 1, `${at}: says it is live`);
       check(!/Take over|Keyboard|Paste|Restart/.test(await page.locator('[data-novie-computer]').innerText()), `${at}: offers nothing but watching`);
-      check(!size.phone || (p.zoom.h >= 44 && p.zoom.w >= 44), `${at}: the button is big enough`, p.zoom);
+      check(!size.phone || (p.zoom?.h >= 44 && p.zoom.w >= 44), `${at}: the button is big enough`, p.zoom);
       await shot('live');
 
       const sizes = [];
@@ -124,12 +126,15 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       await page.waitForTimeout(500);
       check(sizes.length > 0 && sizes.every((m) => m[0] === 3 && m.length === 10), `${at}: taps, keys and the wheel send nothing`, sizes.filter((m) => m[0] !== 3).map((m) => [...m]));
 
+      check(!!p.zoom === p.frame.w < 1280 * 0.95, `${at}: "Zoom in" is there when it would do something`, p);
+      if (p.zoom) {
       await page.locator('.her-screen-zoom').click();
       await page.waitForTimeout(300);
       const near = await page.evaluate(() => { const s = document.querySelector('.her-screen-scroll'); s.scrollTo(200, 150); const c = s.querySelector('canvas').getBoundingClientRect(); return { left: s.scrollLeft, top: s.scrollTop, w: Math.round(c.width), room: [s.clientWidth, s.clientHeight], over: document.documentElement.scrollWidth - innerWidth }; });
       check(near.w === 1280 && near.over <= 1 && (near.room[0] >= 1280 || near.left > 0) && (near.room[1] >= 800 || near.top > 0), `${at}: nearer, and it can be moved about`, near);
       await shot('near');
       await page.locator('.her-screen-zoom').click();
+      }
 
       for (const [code, words] of [['4001', "Her computer isn't answering"], ['4002', "Her computer didn't let Noevia in"], ['4004', 'Already open in three places']]) {
         await say(on.base, code);

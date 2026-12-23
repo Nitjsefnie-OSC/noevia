@@ -32,8 +32,8 @@ impl Pin {
             return None;
         }
         let mut out = [0u8; 32];
-        for (slot, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
-            *slot = pair.iter().fold(0, |acc, d| acc << 4 | d);
+        for (slot, [hi, lo]) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+            *slot = hi << 4 | lo;
         }
         Some(Pin(out))
     }

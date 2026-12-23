@@ -41,7 +41,7 @@ impl Password {
         }
         let cipher = des::Des::new(GenericArray::from_slice(&*key));
         let mut out = challenge;
-        for block in out.chunks_exact_mut(8) {
+        for block in out.as_chunks_mut::<8>().0 {
             cipher.encrypt_block(GenericArray::from_mut_slice(block));
         }
         out

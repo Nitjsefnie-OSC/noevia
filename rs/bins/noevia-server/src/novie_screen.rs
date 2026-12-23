@@ -18,7 +18,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderValue, Request, Response, StatusCode};
 use screen_view::pin::Pin;
 use screen_view::{Pace, Password, Why};
-use server_auth::{Creds, Credential, Role};
+use server_auth::{Credential, Creds, Role};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -147,8 +147,8 @@ fn password(path: &Path) -> Result<Password, &'static str> {
 /// The part that needs only the request: is this somebody asking to watch? `None` for everything else.
 pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
     app.config.novie_screen.as_ref()?;
-    let asks = req.uri().path() == PATH
-        && workspace_proxy::is_ws_handshake(req.method(), req.headers());
+    let asks =
+        req.uri().path() == PATH && workspace_proxy::is_ws_handshake(req.method(), req.headers());
     asks.then(|| {
         Creds::from_headers(
             req.method().as_str(),
@@ -279,7 +279,10 @@ mod tests {
             (ACCOUNT_ENV, "account-1".into()),
             (TARGET_ENV, "127.0.0.1:5901".into()),
             (CERT_ENV, "ab".repeat(32)),
-            (PASSWORD_FILE_ENV, file(dir.path(), "ok", "abcdEF12\n", 0o400)),
+            (
+                PASSWORD_FILE_ENV,
+                file(dir.path(), "ok", "abcdEF12\n", 0o400),
+            ),
         ]);
         let read = |env: &HashMap<&str, String>| Settings::read(|k| env.get(k).cloned());
         let s = read(&good).unwrap().unwrap();
@@ -308,12 +311,24 @@ mod tests {
             (CERT_ENV, "ab".repeat(31)),
             (PASSWORD_FILE_ENV, String::new()),
             (PASSWORD_FILE_ENV, "relative".into()),
-            (PASSWORD_FILE_ENV, dir.path().join("missing").display().to_string()),
+            (
+                PASSWORD_FILE_ENV,
+                dir.path().join("missing").display().to_string(),
+            ),
             (PASSWORD_FILE_ENV, dir.path().display().to_string()),
             (PASSWORD_FILE_ENV, link.display().to_string()),
-            (PASSWORD_FILE_ENV, file(dir.path(), "open", "SECRET12", 0o440)),
-            (PASSWORD_FILE_ENV, file(dir.path(), "short", "SECRET1", 0o400)),
-            (PASSWORD_FILE_ENV, file(dir.path(), "long", "SECRET123", 0o400)),
+            (
+                PASSWORD_FILE_ENV,
+                file(dir.path(), "open", "SECRET12", 0o440),
+            ),
+            (
+                PASSWORD_FILE_ENV,
+                file(dir.path(), "short", "SECRET1", 0o400),
+            ),
+            (
+                PASSWORD_FILE_ENV,
+                file(dir.path(), "long", "SECRET123", 0o400),
+            ),
             (RECHECK_ENV, "60001".into()),
             (RECHECK_ENV, "soon".into()),
         ];
@@ -321,7 +336,10 @@ mod tests {
             let mut env = good.clone();
             env.insert(name, value.clone());
             let why = read(&env).unwrap_err();
-            assert!(why.starts_with(&format!("{name}:")), "{name}={value}: {why}");
+            assert!(
+                why.starts_with(&format!("{name}:")),
+                "{name}={value}: {why}"
+            );
             assert!(!why.contains("SECRET"), "{why}");
         }
     }
