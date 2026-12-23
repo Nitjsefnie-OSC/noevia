@@ -729,7 +729,8 @@ test('HermesAppCard makes keys that never expire unless a number of days is chos
     await d.settle();
     assert.deepEqual(posted[0], { label: 'hermes-app', scopes: ['workspace:hermes'], days: 'never' });
     assert.ok(d.q('[data-hermes-app-once] [data-never-expires-badge]'), 'once card says Never expires');
-    assert.ok(d.q('[data-hermes-app-token="hermes-app"]').textContent.includes('Never expires'));
+    assert.equal(d.q('[data-hermes-app-token="hermes-app"] [role="switch"]').getAttribute('aria-checked'), 'true');
+    assert.ok(!/Expires \w/.test(d.q('[data-hermes-app-token="hermes-app"]').textContent), 'no end is shown for it');
 
     // A number of days instead: up to 30, and no key while the number is not one.
     await d.click(d.q('#hermes-app-never'));

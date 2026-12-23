@@ -103,8 +103,9 @@ function HermesAppCardBody({
                 <span className="min-w-0 flex-1">
                   <span className="block break-all text-sm font-medium text-fg">{tok.label}</span>
                   <span className="block text-xs text-fg-subtle">
+                    {/* Without an end the switch below says so: no need to say it twice. */}
                     {isNeverExpiring(tok)
-                      ? t('account.serviceTokens.neverExpiresBadge')
+                      ? `${t('account.serviceTokens.createdLabel')} ${tok.createdAt > 0 ? formatDateTime(tok.createdAt) : '—'}`
                       : tok.expiresAt !== null && tok.expiresAt > 0
                         ? t('account.serviceTokens.expiresAt', { when: formatDateTime(tok.expiresAt) })
                         : '—'}

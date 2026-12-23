@@ -754,13 +754,7 @@ mod tests {
         )
     }
 
-    fn patch(
-        f: &Fx,
-        who: &Identity,
-        id: &str,
-        body: &str,
-        now: i64,
-    ) -> (u16, serde_json::Value) {
+    fn patch(f: &Fx, who: &Identity, id: &str, body: &str, now: i64) -> (u16, serde_json::Value) {
         let r = req("PATCH", &format!("{PATH}/{id}"), body);
         reply_of(handle(&f.acct, &r, who, now))
     }
@@ -800,19 +794,26 @@ mod tests {
     }
 
     fn expiry_audits(f: &Fx) -> Vec<serde_json::Value> {
-        f.db.prepare("SELECT detail FROM audit_events WHERE action='service_token.expiry' ORDER BY id")
-            .unwrap()
-            .query_map([], |r| r.get::<_, String>(0))
-            .unwrap()
-            .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
-            .collect()
+        f.db.prepare(
+            "SELECT detail FROM audit_events WHERE action='service_token.expiry' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
+        .collect()
     }
 
     #[test]
     fn a_live_token_stops_ending_and_ends_again_with_nothing_else_changed() {
         let f = fx();
         let admin = session_id(ADMIN_ID, Role::Admin);
-        let (id, secret) = mint(&f, &admin, r#"{"label":"n8n","scopes":["chat"],"days":5}"#, T0);
+        let (id, secret) = mint(
+            &f,
+            &admin,
+            r#"{"label":"n8n","scopes":["chat"],"days":5}"#,
+            T0,
+        );
         let before = rows_of(&f, &id);
 
         // A label or scope sent along changes nothing.
@@ -824,7 +825,10 @@ mod tests {
             T0 + DAY_MS,
         );
         assert_eq!(st, 200, "{v}");
-        assert_eq!(v, serde_json::json!({"id": id, "expiresAt": null, "never": true}));
+        assert_eq!(
+            v,
+            serde_json::json!({"id": id, "expiresAt": null, "never": true})
+        );
         let never = service::NEVER_EXPIRES_AT;
         assert_eq!(ends(&f, &id), (never, never));
         let old_end = (T0 + 5 * DAY_MS).to_string();
@@ -835,7 +839,10 @@ mod tests {
         assert_eq!(rows_of(&f, &id), expected, "only the two ends moved");
 
         // Asking again changes and records nothing.
-        assert_eq!(patch(&f, &admin, &id, r#"{"days":"never"}"#, T0 + DAY_MS).0, 200);
+        assert_eq!(
+            patch(&f, &admin, &id, r#"{"days":"never"}"#, T0 + DAY_MS).0,
+            200
+        );
         assert_eq!(expiry_audits(&f).len(), 1);
 
         // Back to a number of days, counted from now and never more than the limit.
@@ -880,7 +887,12 @@ mod tests {
         let other = session_id("admin-2", Role::Admin);
         let member = session_id(MEMBER_ID, Role::Member);
         let never = r#"{"days":"never"}"#;
-        let (id, _) = mint(&f, &admin, r#"{"label":"a","scopes":["chat"],"days":1}"#, T0);
+        let (id, _) = mint(
+            &f,
+            &admin,
+            r#"{"label":"a","scopes":["chat"],"days":1}"#,
+            T0,
+        );
         let before = rows_of(&f, &id);
 
         // Another administrator and a member.
@@ -919,7 +931,12 @@ mod tests {
         }
         assert_eq!(rows_of(&f, &id), before);
         // A grant whose access token alone has ended is over too.
-        let (half, _) = mint(&f, &admin, r#"{"label":"half","scopes":["chat"],"days":9}"#, T0);
+        let (half, _) = mint(
+            &f,
+            &admin,
+            r#"{"label":"half","scopes":["chat"],"days":9}"#,
+            T0,
+        );
         f.db.execute(
             "UPDATE device_tokens SET expires_at=?1 WHERE grant_id=?2",
             (T0 + 1, &half),
@@ -930,7 +947,12 @@ mod tests {
         assert_eq!(rows_of(&f, &half), half_rows);
 
         // Revoked: gone, and the switch does not bring it back.
-        let (gone, _) = mint(&f, &admin, r#"{"label":"gone","scopes":["chat"],"days":"never"}"#, T0);
+        let (gone, _) = mint(
+            &f,
+            &admin,
+            r#"{"label":"gone","scopes":["chat"],"days":"never"}"#,
+            T0,
+        );
         let del = req("DELETE", &format!("{PATH}/{gone}"), "");
         assert_eq!(reply_of(handle(&f.acct, &del, &admin, T0)).0, 200);
         assert!(rows_of(&f, &gone).is_empty());
@@ -956,18 +978,35 @@ mod tests {
     fn the_version_before_reads_a_changed_token_as_one_of_its_own() {
         let f = fx();
         let admin = session_id(ADMIN_ID, Role::Admin);
-        let (made, _) = mint(&f, &admin, r#"{"label":"made","scopes":["chat"],"days":"never"}"#, T0);
-        let (changed, _) = mint(&f, &admin, r#"{"label":"changed","scopes":["chat"],"days":3}"#, T0);
-        assert_eq!(patch(&f, &admin, &changed, r#"{"days":"never"}"#, T0).0, 200);
-        assert_eq!(ends(&f, &made), (8_640_000_000_000_000, 8_640_000_000_000_000));
+        let (made, _) = mint(
+            &f,
+            &admin,
+            r#"{"label":"made","scopes":["chat"],"days":"never"}"#,
+            T0,
+        );
+        let (changed, _) = mint(
+            &f,
+            &admin,
+            r#"{"label":"changed","scopes":["chat"],"days":3}"#,
+            T0,
+        );
+        assert_eq!(
+            patch(&f, &admin, &changed, r#"{"days":"never"}"#, T0).0,
+            200
+        );
+        assert_eq!(
+            ends(&f, &made),
+            (8_640_000_000_000_000, 8_640_000_000_000_000)
+        );
         assert_eq!(ends(&f, &changed), ends(&f, &made));
 
         const REAL: &str = "(substr(device_grants.client_name,1,8)='service:' AND NOT EXISTS (SELECT 1 FROM device_tokens rt WHERE rt.grant_id=device_grants.id AND rt.kind='refresh'))";
         let far = T0 + 200 * 365 * DAY_MS;
-        let swept = f
-            .db
-            .execute(
-                &format!("DELETE FROM device_grants WHERE user_id=?1 AND {REAL} AND expires_at<=?2"),
+        let swept =
+            f.db.execute(
+                &format!(
+                    "DELETE FROM device_grants WHERE user_id=?1 AND {REAL} AND expires_at<=?2"
+                ),
                 (ADMIN_ID, far),
             )
             .unwrap();
@@ -1070,9 +1109,8 @@ mod tests {
             assert_eq!(*st, 409, "{body}");
             assert_eq!(body["error"], "at most 6 service tokens: revoke one first");
         }
-        let held: i64 = f
-            .db
-            .query_row(
+        let held: i64 =
+            f.db.query_row(
                 &format!(
                     "SELECT count(*) FROM device_grants WHERE user_id=?1 AND {}",
                     server_auth::service::REAL_GRANT_SQL

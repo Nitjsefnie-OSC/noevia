@@ -83,6 +83,7 @@ async function signIn(page, user) {
 
 async function openAt(browser, size, scheme, hash, user) {
   const ctx = await browser.newContext({ ...SIZES[size], colorScheme: scheme });
+  await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
   const page = await ctx.newPage();
   const seen = { errors: [], svcReqs: [] };
   page.on('pageerror', (e) => seen.errors.push(e.message));

@@ -63,6 +63,7 @@ async function run(browser, base, name, opts) {
   await tokenRoutes(ctx, posted);
   const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
   if (login.status() !== 200) throw new Error(`login ${login.status()}`);
+  await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, opts.colorScheme || 'light');
   const p = await ctx.newPage();
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
@@ -149,7 +150,7 @@ async function run(browser, base, name, opts) {
   await shot('4c-never');
 
   if (opts.isMobile) {
-    const small = await section.evaluate((el) => [...el.querySelectorAll('button')].map((b) => [b.textContent.trim(), Math.round(b.getBoundingClientRect().height)]).filter(([, h]) => h < 44));
+    const small = await section.evaluate((el) => [...el.querySelectorAll('button')].map((b) => (b.closest('label') || b)).map((b) => [b.textContent.trim(), Math.round(b.getBoundingClientRect().height)]).filter(([, h]) => h < 44));
     check(small.length === 0, `${name}: every button is touch-sized ${JSON.stringify(small)}`);
   }
 
@@ -174,6 +175,7 @@ async function run(browser, base, name, opts) {
     await run(browser, base, '1440', { viewport: { width: 1440, height: 900 } });
     await run(browser, base, '568', { viewport: { width: 568, height: 320 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
     await run(browser, base, '390', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    await run(browser, base, '390-dark', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark' });
     await run(browser, base, '820', { viewport: { width: 820, height: 1180 }, hasTouch: true });
   } finally {
     await browser?.close();

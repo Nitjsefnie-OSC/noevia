@@ -545,7 +545,11 @@ async fn only_an_administrators_browser_session_manages_tokens() {
     assert_eq!(r.status, 403);
     assert_eq!(held(), 1, "nothing was made or removed");
     let ends: i64 = db
-        .query_row("SELECT expires_at FROM device_grants WHERE id=?1", [&id], |r| r.get(0))
+        .query_row(
+            "SELECT expires_at FROM device_grants WHERE id=?1",
+            [&id],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(ends < now() + 91 * DAY, "and nothing lost its end");
     // The administrator's session still manages them.
@@ -1318,16 +1322,29 @@ async fn a_token_in_use_loses_its_end_and_is_still_revoked_at_once() {
     let list = send(addr, "GET", "/api/admin/service-tokens", &admin, "").await;
     assert_eq!(list.json()["tokens"][0]["never"], json!(true));
     assert_eq!(list.json()["tokens"][0]["scopes"], json!(["brain_read"]));
-    assert!(passed(&status(addr, "GET", page, &token, "").await), "the same token still works");
+    assert!(
+        passed(&status(addr, "GET", page, &token, "").await),
+        "the same token still works"
+    );
 
     let r = send(addr, "PATCH", &target, &admin, r#"{"days":2}"#).await;
     assert!((r.json()["expiresAt"].as_i64().unwrap() - now() - 2 * DAY).abs() < 60_000);
     assert!(passed(&status(addr, "GET", page, &token, "").await));
-    assert_eq!(send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#).await.status, 200);
+    assert_eq!(
+        send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#)
+            .await
+            .status,
+        200
+    );
 
     assert_eq!(send(addr, "DELETE", &target, &admin, "").await.status, 200);
     assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
-    assert_eq!(send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#).await.status, 404);
+    assert_eq!(
+        send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#)
+            .await
+            .status,
+        404
+    );
     assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
 
     // One that has ended: the switch does not wake it.
@@ -1340,7 +1357,12 @@ async fn a_token_in_use_loses_its_end_and_is_still_revoked_at_once() {
         db.execute(sql, (now() - 1000, &id)).unwrap();
     }
     let target = format!("/api/admin/service-tokens/{id}");
-    assert_eq!(send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#).await.status, 409);
+    assert_eq!(
+        send(addr, "PATCH", &target, &admin, r#"{"days":"never"}"#)
+            .await
+            .status,
+        409
+    );
     assert_eq!(status(addr, "GET", page, &token, "").await.status, 401);
 }
 
