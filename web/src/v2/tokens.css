@@ -943,6 +943,8 @@
 /* ===== Prototype port: shell (ui-redesign/2026-12-12/prototype/index.html, AREA: base, shell + sidebar, header toggle, mobile) =====
    Class names and values are the prototype's own. Rail = .side, rail rows = .nav-i / .recent, topbar = .top, tab bar = .tabbar. */
 :root { --z-raise: 1; --row-gap: var(--sp-3); --gutter: var(--sp-7); --page-top: var(--sp-8); --page-bottom: var(--sp-12); --section: var(--sp-7); --label: var(--sp-2); --card-pad: var(--sp-4); --icon-gap: var(--sp-2); --fs-t: 14.5px; --fs-meta: 12.5px; --fs-h1m: 28px; --fs-h1: 34px; --fs-tps: 34px; --fs-brand: 15.5px; --fs-label: 12.5px; --fs-row: 13.5px; --fs-tab: 11.5px }
+/* Both menus of the computer lie over the page: while it glides back under them, its head and writing box must not cover the one that is leaving. */
+.slim-menu, .second-menu { z-index: var(--z-raise) }
 body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret-color: var(--accent); }
 .i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .i.s { width: 16px; height: 16px }

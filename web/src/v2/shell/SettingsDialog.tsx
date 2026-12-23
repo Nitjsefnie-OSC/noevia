@@ -75,7 +75,7 @@ export function SettingsDialog({ onClose, onEscape, onBack, group, children }: {
           {shell && !shell.isMobile && shell.setEngineDrawerOpen && (
             <Button variant="ghost" size="sm" data-settings-engine="" className="ml-auto mr-10 min-h-9 pointer-coarse:min-h-touch" onClick={() => { onClose(); window.setTimeout(() => shell.setEngineDrawerOpen?.(true), 0); }}>
               <Cpu aria-hidden strokeWidth={1.75} /> {t('chat.engine.name')}
-              <span aria-hidden className={cn('size-2 rounded-full', !stats ? 'bg-fg-subtle' : stats.up === false ? 'bg-danger' : 'bg-success')} />
+              <span aria-hidden className={cn('dot', stats && (stats.up === false ? 'err' : 'ok'))} />
             </Button>
           )}
         </div>
