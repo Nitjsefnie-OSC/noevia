@@ -7,6 +7,7 @@ import { StatusDot } from '../components/StatusDot';
 import { watchScreen, type NoPicture, type ScreenState, type ScreenTools } from '../data/novie-screen';
 import { useT } from '../i18n';
 import { formatTime } from '../i18n/format';
+import { MenuButton } from '../shell/MenuButton';
 import '../i18n/shell';
 import './novie-computer.css';
 
@@ -53,7 +54,8 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
   return (
     <section className="her-screen" data-novie-computer={state.at} aria-labelledby="her-screen-title">
       <header className="her-screen-head">
-        <div className="min-w-0">
+        <MenuButton />
+        <div className="min-w-0 flex-1">
           <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>
           <p role="status" className="her-screen-line"><span aria-hidden className="contents"><StatusDot state={live ? 'connected' : state.at === 'off' ? 'waiting' : 'idle'} /></span>{line}</p>
         </div>
@@ -65,7 +67,8 @@ export function NovieComputer({ tools }: { tools?: ScreenTools }) {
       </header>
       <div ref={room} className="her-screen-room" style={shape}>
         <div className="her-screen-frame" data-near={near && live ? '' : undefined} onClick={() => { if (live) setTip(Date.now()); }}>
-          <div className="her-screen-scroll" tabIndex={near && live ? 0 : undefined} role="img" aria-label={t('shell.novieComputer.picture')}>
+          {/* The finger belongs to her screen here, never to the phone's menu. The canvas inside takes no touches, so this says it for it. */}
+          <div className="her-screen-scroll" data-own-swipe="" tabIndex={near && live ? 0 : undefined} role="img" aria-label={t('shell.novieComputer.picture')}>
             <div ref={picture} className="her-screen-picture" data-seen={live ? '' : undefined} />
           </div>
           {!live && (

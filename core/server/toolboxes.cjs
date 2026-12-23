@@ -443,7 +443,9 @@ function createToolboxes({
       const text = f.content;
       const offset = args.offset ?? 0;
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > text.length) return fail(`ERROR: Invalid offset for "${f.name}": use a whole number of characters from 0 to ${text.length}.`);
-      const end = Math.min(text.length, offset + TOOL_RESULT_CAP);
+      // #2907: with NOEVIA_INAPP_CLIP_SAFE=1 the cut never ends on a halved pair, and the offset it
+      // names is where it ended (read-cut.cjs).
+      const end = require('./read-cut.cjs').pairSafeEnd(text, offset, Math.min(text.length, offset + TOOL_RESULT_CAP));
       return `${warning ? warning + "\n" : ""}File "${f.name}" (${text.length} chars${offset ? `, from offset ${offset}` : ''}):\n\n${text.slice(offset, end)}${end < text.length ? '\n…[truncated]\nContinue with offset ' + end : ''}`;
     }
     // Not a built-in and no route: if the name came from a discovered MCP box, the injected

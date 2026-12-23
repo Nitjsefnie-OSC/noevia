@@ -360,7 +360,7 @@ async function runOff(p, opts) {
     const row = right?.parentElement;
     return { row: row?.className || '', left: row?.children[0]?.className || '', right: right?.className || '' };
   });
-  check(rowClasses.row === 'flex items-center gap-0.5 @lg:gap-1.5', `${tag}: composer bottom row classes unchanged`);
+  check(rowClasses.row === 'comp-row', `${tag}: composer bottom row classes unchanged`);
   check(rowClasses.right === 'flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5', `${tag}: composer right cluster classes unchanged`);
   check(rowClasses.left === 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5', `${tag}: composer left cluster classes unchanged`);
   await shot(p, `${tag.replace(' ', '-')}`);

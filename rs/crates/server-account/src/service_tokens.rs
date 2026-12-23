@@ -945,6 +945,17 @@ mod tests {
         let half_rows = rows_of(&f, &half);
         assert_eq!(patch(&f, &admin, &half, never, T0 + 2).0, 409);
         assert_eq!(rows_of(&f, &half), half_rows);
+        // And the other way round: the grant's own end counts, from its exact millisecond on.
+        f.db.execute(
+            "UPDATE device_tokens SET expires_at=?1 WHERE grant_id=?2",
+            (T0 + 90 * DAY_MS, &half),
+        )
+        .unwrap();
+        let half_rows = rows_of(&f, &half);
+        for at in [T0 + 9 * DAY_MS, T0 + 20 * DAY_MS] {
+            assert_eq!(patch(&f, &admin, &half, never, at).0, 409);
+        }
+        assert_eq!(rows_of(&f, &half), half_rows);
 
         // Revoked: gone, and the switch does not bring it back.
         let (gone, _) = mint(

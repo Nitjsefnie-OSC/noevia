@@ -23,7 +23,6 @@ export function AgentsOff() {
         {!isAdmin && <p className="text-sm text-fg-muted">{t('agents.off.body')}</p>}
         {isAdmin && <p className="text-sm text-fg-muted" data-agents-off-admin="">{t('agents.off.admin')}</p>}
         <div className="mt-2 flex flex-wrap justify-center gap-2">
-          {isAdmin && <Button variant="outline" onClick={() => go('settings', 'features')}>{t('agents.off.features')}</Button>}
           <Button onClick={() => go('chat')}>{t('agents.off.chat')}</Button>
         </div>
       </div>

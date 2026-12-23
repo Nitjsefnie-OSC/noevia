@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, Check } from 'lucide-react';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Switch } from '../components/ui/switch';
 import { Badge } from '../components/ui/badge';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -10,18 +9,15 @@ import {
 } from '../components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { createInvitation, createRecovery, deleteUser, fetchUsers, setUserDisabled, type AuthUser } from '../../shared/api';
-import { FEATURES_CHANGED, fetchFeatureSettings, saveFeature, type FeatureInfo } from '../../shared/features/api';
-import { t as classicT } from '../../shared/i18n';
-import type { MessageKey } from '../../shared/i18n';
 import { useSession } from '../data/session';
 import { plainError } from '../lib/errors';
-import { Choice, Row, Section } from './SettingsPanes';
+import { Choice, Section } from './SettingsPanes';
 import '../i18n/common';
 import '../i18n/account';
 import { t as tNow, useT } from '../i18n';
 import { formatDateTime } from '../i18n/format';
 
-// G13 Members and G14 Features: administrator-only Settings panes. Each pane is guarded twice: the Settings dialog
+// G13 Members: an administrator-only Settings pane (the server's switches of G14 are in FeatureRows.tsx). It is guarded twice: the Settings dialog
 // does not list it for anyone else, and the pane itself renders nothing (and sends no /api/admin/* request) unless
 // the signed-in account is an administrator. The server is the real gate; this only decides what is worth asking for.
 // Requests are classic's own (src/api.ts and components/features/api.ts); nothing here is a new route.
@@ -264,84 +260,6 @@ function Members({ selfId }: { selfId: string }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </>
-  );
-}
-
-/** The catalogue's wording for a server id, or the server's English when this build has none. */
-const worded = (key: string, fallback: string): string => { const text = classicT(key as MessageKey); return text === key ? fallback : text; };
-
-export function FeaturesPane() {
-  const { user } = useSession();
-  if (user.role !== 'admin') return null;
-  return <Features />;
-}
-
-function Features() {
-  const t = useT();
-  const [features, setFeatures] = useState<FeatureInfo[] | null>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState('');
-  const asked = useRef(0);
-
-  const load = useCallback(() => {
-    const mine = ++asked.current;
-    fetchFeatureSettings()
-      .then((f) => { if (mine === asked.current) { setFeatures(f); setError(''); } })
-      .catch(() => { if (mine === asked.current) setError(tNow('account.admin.featuresFailed')); });
-  }, []);
-  useEffect(() => { load(); return () => { asked.current += 1; }; }, [load]);
-
-  const toggle = async (f: FeatureInfo) => {
-    if (busy) return;
-    setBusy(f.name);
-    setError('');
-    try {
-      const saved = await saveFeature(f.name, !f.enabled);
-      setFeatures((list) => list?.map((x) => (x.name === saved.name ? saved : x)) ?? null);
-      window.dispatchEvent(new Event(FEATURES_CHANGED));
-    } catch (e) {
-      setError(plainError(e, t('account.admin.featureChangeFailed', { name: worded(`features.item.${f.id ?? f.name}.label`, f.label) })));
-    } finally { setBusy(''); }
-  };
-
-  const list = (experimental: boolean) => (features ?? []).filter((f) => !!f.experimental === experimental).map((f) => {
-    const id = f.id ?? f.name;
-    const label = worded(`features.item.${id}.label`, f.label);
-    const unavailableKey = f.unavailableId === 'decisionSetup' ? 'features.unavailable.decisionSetupModels' : `features.unavailable.${f.unavailableId}`;
-    const unavailable = f.unavailable ? (f.unavailableId ? worded(unavailableKey, f.unavailable) : f.unavailable) : '';
-    const status = busy === f.name ? t('common.saving') : unavailable || (f.locked ? t('account.admin.locked') : '');
-    return (
-      <Row key={f.name} label={label} hint={[worded(`features.item.${id}.description`, f.description), status].filter(Boolean).join(' ')}>
-        <span className="flex flex-col items-end gap-1">
-          <Switch aria-label={label} checked={f.enabled} disabled={f.locked || !!busy || (!!f.unavailable && !f.enabled)} onCheckedChange={() => void toggle(f)} />
-          {f.pendingRestart && <span role="status" className="text-xs text-warning">{t('account.admin.restart')}</span>}
-        </span>
-      </Row>
-    );
-  });
-  const regular = list(false);
-  const experiments = list(true);
-
-  return (
-    <>
-      <Section title={t('account.admin.featuresTitle')} hint={t('account.admin.featuresHint')}>
-        {!features && !error && <p role="status" className="text-xs text-fg-subtle">{t('account.admin.loadingFeatures')}</p>}
-        {features && regular.length === 0 && <p className="text-xs text-fg-subtle">{t('account.admin.noFeatures')}</p>}
-        {regular}
-      </Section>
-      {experiments.length > 0 && (
-        <Section title={t('account.admin.experiments')} hint={t('account.admin.experimentsHint')}>
-          {experiments}
-        </Section>
-      )}
-      {error && (
-        <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-xs text-danger">{error}</p>
-          {!features && <Button size="sm" variant="secondary" onClick={load}>{t('common.tryAgain')}</Button>}
-        </div>
-      )}
-      <p className="text-xs text-fg-subtle">{t('account.admin.featuresFooter')}</p>
     </>
   );
 }

@@ -1559,6 +1559,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         || (top_raw_path.starts_with("/api/diary/")
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
                 == Some(routes::Native::Diary))
+        || (req.method() == Method::POST
+            && app.flows.is_some()
+            && flows_routes::hook_id(top_raw_path).is_some())
         || (app.config.workspace_novies_place.is_some()
             && matches!(
                 top_raw_path,

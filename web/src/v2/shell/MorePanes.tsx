@@ -1,4 +1,4 @@
-// Settings > General, Chat, Keybindings, About and Archive. General and Chat hold the account's own preferences (the same record the Account page used to
+// Settings > General, Keybindings, About and Archive. General holds the account's own preferences (the same record the Account page used to
 // carry), each row with its reset icon and a Restore defaults button; Keybindings lists the shortcuts Noevia really has; About shows the build and the
 // open-source notices; Archive lists archived chats and puts one back. Nothing here is a new server route.
 import { useEffect, useState } from 'react';
@@ -10,6 +10,7 @@ import { Switch } from '../components/ui/switch';
 import { shortAge, useOptionalWorkspace } from '../data/workspace';
 import { useT } from '../i18n';
 import '../i18n/common';
+import '../i18n/chat';
 import '../i18n/settings';
 import '../i18n/shell';
 import { NOTICES, T3_MIT_TEXT, T3_NOTICE } from '../lib/licenses';
@@ -40,38 +41,17 @@ function Restore({ onRestore }: { onRestore: () => void }) {
   );
 }
 
-export function GeneralPane({ onOpenPage }: { onOpenPage: (page: string) => void }) {
+/** Language, notifications, the send key and motion: what is this person's own and has no page of its own. */
+export function GeneralPane({ appearance, setAppearance }: { appearance: Appearance; setAppearance: (a: Appearance) => void }) {
   const t = useT();
   const { act, line } = useAct();
   return (
     <div data-general-pane="" className="flex flex-col gap-6">
-      <p className="text-sm text-fg-muted">{t('settings.general.hint')}</p>
-      <Restore onRestore={() => void act(() => savePreferences({ locale: 'system', notifications: { replyFinished: true, approvalNeeded: true } }), t('settings.restored'))} />
+      <Restore onRestore={() => { setAppearance({ ...appearance, reduceMotion: false }); void act(() => savePreferences({ locale: 'system', notifications: { replyFinished: true, approvalNeeded: true }, sendKey: 'enter' }), t('settings.restored')); }} />
       {line && <p role="status" className="text-sm text-fg-muted">{line}</p>}
       <LanguageSection act={act} />
       <PreferencesSection act={act} part="notify" />
-      <Section title={t('settings.general.sidebarTitle')}>
-        <Row label={t('settings.general.sidebarRow')} hint={t('settings.general.sidebarHint')}>
-          <Button size="sm" variant="outline" onClick={() => onOpenPage('Layout')}>{t('settings.general.openLayout')}</Button>
-        </Row>
-      </Section>
-    </div>
-  );
-}
-
-export function ChatPane({ appearance, setAppearance, onOpenPage }: { appearance: Appearance; setAppearance: (a: Appearance) => void; onOpenPage: (page: string) => void }) {
-  const t = useT();
-  const { act, line } = useAct();
-  return (
-    <div data-chat-pane="" className="flex flex-col gap-6">
-      <Restore onRestore={() => { setAppearance({ ...appearance, reduceMotion: false }); void act(() => savePreferences({ sendKey: 'enter' }), t('settings.restored')); }} />
-      {line && <p role="status" className="text-sm text-fg-muted">{line}</p>}
       <PreferencesSection act={act} part="send" />
-      <Section title={t('settings.chat.styleTitle')}>
-        <Row label={t('settings.chat.styleRow')} hint={t('settings.chat.styleHint')}>
-          <Button size="sm" variant="outline" onClick={() => onOpenPage('Assistant')}>{t('settings.chat.openStyle')}</Button>
-        </Row>
-      </Section>
       <Section title={t('settings.chat.a11yTitle')}>
         <Row label={t('settings.motion.title')} hint={t('settings.motion.hint')} isDefault={!appearance.reduceMotion} onReset={() => setAppearance({ ...appearance, reduceMotion: false })}>
           <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => setAppearance({ ...appearance, reduceMotion: v })} />
@@ -95,6 +75,7 @@ export function KeybindingsPane() {
       [t('settings.keys.searchChats'), `${mod}+K`],
       [t('settings.keys.newChat'), `${mod}+${shift}+O`],
       [t('settings.keys.openSettings'), `${mod}+,`],
+      [t('chat.engine.name'), `${mod}+${shift}+E`],
       [t('settings.keys.showShortcuts'), `${mod}+/ · ?`],
       [t('settings.keys.switchWorkspace'), `${alt}+1–3`],
     ] },

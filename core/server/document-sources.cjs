@@ -176,6 +176,11 @@ function readPages(workspace, projectId, file, start = 1, end = start, offset = 
   const selected = out.pageTexts.filter(p => p.number >= start && p.number <= end);
   if (selected.length !== end - start + 1) throw Object.assign(new Error('Requested pages were not extracted because of a processing limit.'), { status: 422 });
   const text = selected.map(p => `[Page ${p.number}; ${p.status}${p.reason ? ': ' + p.reason : ''}]\n${p.text || '(no native text)'}`).join('\n\n');
+  // #2907: with NOEVIA_INAPP_CLIP_SAFE=1 the piece never ends on a halved pair and nextOffset is
+  // where it ended (read-cut.cjs); unset, today's cut.
+  const from = Math.min(offset, text.length), to = Math.min(offset + cap, text.length);
+  const cut = require('./read-cut.cjs').pairSafeEnd(text, from, to);
+  if (cut < to) return { text: text.slice(from, cut), nextOffset: cut, notice: notice(file), startPage: start, endPage: end };
   return { text: text.slice(offset, offset + cap), nextOffset: offset + cap < text.length ? offset + cap : null, notice: notice(file), startPage: start, endPage: end };
 }
 function readOriginal(workspace, projectId, file) {

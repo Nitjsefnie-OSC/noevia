@@ -19,6 +19,8 @@
 //   event; the reply streams on after the page goes away and the server appends it after the turn's user message (the reply so far, marked interrupted, on
 //   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
 //   saves. POST /api/qa-detach {mode} switches it while running ({holdNextSaveMs} holds the next history save that long, web#340); GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
+//   noevia#4497: a Stop of a kept turn is answered once that save is done, for 4 s at most (`save`: saved, or pending). {stopSaveMs} holds the save that
+//   long; {stopAnswer: 'old'} answers at once and without `save`, as servers before #4497 did.
 //   A message containing 'longreply' streams a long reply slowly.
 //   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, questions, other, confirm,
 //   form, table, chart, progress, keyvalue, six; diagram, bigflow and checklist too; explainer is experimental; bad is refused by the client) streams one `ui` event
@@ -481,7 +483,8 @@ const state = {
     { id: 'u-qa-sam', username: 'qa-sam', displayName: 'QA Sam', role: 'member', disabled: false },
     { id: 'u-qa-off', username: 'qa-off', displayName: 'QA Switched Off', role: 'member', disabled: true },
   ],
-  features: [
+  // QA_ALL_FEATURES=on|off: the server's whole catalogue, every switch on or off, instead of the four below.
+  features: process.env.QA_ALL_FEATURES ? require('../../rs/contracts/features/catalog.json').features.map((f) => ({ id: f.id, name: f.id, label: f.label, description: f.description, enabled: process.env.QA_ALL_FEATURES === 'on', source: 'default', locked: false, env: f.env, experimental: f.experimental })) : [
     { id: 'previews', name: 'previews', label: 'Previews', description: 'Show previews of files in chat.', enabled: true, source: 'admin', locked: false, env: 'QA_PREVIEWS' },
     { id: 'deepResearch', name: 'deepResearch', label: 'Deep research', description: 'Let the assistant research a question for a long time.', enabled: false, source: 'default', locked: false, env: 'QA_DEEP_RESEARCH', pendingRestart: false },
     { id: 'kiwix', name: 'kiwix', label: 'Offline encyclopedia', description: 'Search an offline encyclopedia.', enabled: false, source: 'env', locked: true, env: 'QA_KIWIX' },
@@ -662,7 +665,7 @@ state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: pl
 const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
 let tooLongSaves = 0;
 // web#301: see QA_DETACH in the header.
-const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0 };
+const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0, stopSaveMs: 0, stopAnswer: 'new' };
 const LONG_REPLY = 'A long synthetic reply about tide pools. The water is cold all year, so the animals that live there are hardy. Anemones close up when the tide goes out, crabs hide under rocks, and limpets clamp down to keep from drying out. When the tide returns, everything opens up again and the pool is busy once more. That is the end of this long synthetic reply.';
 let tooLongMoves = 0;
 if (TOO_LONG_CHAT) {
@@ -883,7 +886,14 @@ function streamReplyNow(res, text, opts = {}) {
     if (ok) { state.history[chatId] = [...hist, entry]; state.revision[chatId] = `r${Date.now()}`; }
   };
   const so = () => words.slice(0, i).join(' ');
-  if (kept) detach.running.set(opts.detach.chatId, { stop() { clearInterval(timer); detach.running.delete(opts.detach.chatId); appendKept({ role: 'assistant', content: so(), interrupted: true, model: opts.model || 'Synthetic-27B' }); if (!res.writableEnded) res.end(); } });
+  if (kept) detach.running.set(opts.detach.chatId, { async stop() {
+    clearInterval(timer);
+    detach.running.delete(opts.detach.chatId);
+    const entry = { role: 'assistant', content: so(), interrupted: true, model: opts.model || 'Synthetic-27B' };
+    if (!res.writableEnded) res.end();
+    if (detach.stopSaveMs) await new Promise((r) => setTimeout(r, detach.stopSaveMs));
+    appendKept(entry);
+  } });
   const timer = setInterval(() => {
     if (res.destroyed && !kept) { clearInterval(timer); return; }
     if (i < words.length) { send({ type: 'delta', text: (i ? ' ' : '') + words[i] }); i += 1; return; }
@@ -1646,7 +1656,11 @@ http.createServer(async (req, res) => {
     const turn = detach.running.get(cid);
     const held = steerQueueState.heldStreams.get(cid);
     detach.stops.push({ at: Date.now(), chatId: b.chatId ?? null, csrf: req.headers['x-csrf-token'] || null, running: !!(turn || held) });
-    if (turn) { turn.stop(); return json({ stopped: true }); }
+    if (turn) {
+      const save = turn.stop().then(() => 'saved');
+      if (detach.stopAnswer === 'old') return json({ stopped: true });
+      return json({ stopped: true, save: await Promise.race([save, new Promise((r) => setTimeout(() => r('pending'), 4000))]) });
+    }
     if (held) {
       steerQueueState.heldStreams.delete(cid);
       if (!held.res.writableEnded) held.res.end();
@@ -1657,6 +1671,8 @@ http.createServer(async (req, res) => {
   if (p === '/api/qa-detach') {
     if (req.method === 'POST' && ['kept', 'notkept', 'off'].includes(b.mode)) detach.mode = b.mode;
     if (req.method === 'POST' && Number.isFinite(b.holdNextSaveMs)) detach.holdNextSaveMs = b.holdNextSaveMs;
+    if (req.method === 'POST' && Number.isFinite(b.stopSaveMs)) detach.stopSaveMs = b.stopSaveMs;
+    if (req.method === 'POST' && ['old', 'new'].includes(b.stopAnswer)) detach.stopAnswer = b.stopAnswer;
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
   if (p === '/api/chat') {
@@ -2429,7 +2445,16 @@ http.createServer(async (req, res) => {
   if (p === '/api/connectors/gdrive/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.drive.tools = state.drive.tools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json(state.drive); }
   if (p === '/api/connectors/gdrive/backup-copy' && req.method === 'PUT') { if (USER.role !== 'admin') return json({ error: 'Administrator access is required.' }, 403); state.drive.backup = { ...state.drive.backup, copyEnabled: !!b.enabled }; return json(state.drive); }
   if (p === '/api/connectors/nextcloud/policy' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.ncTools = state.ncTools.map((t) => (b.tools.includes(t.name) ? { ...t, mode: b.mode } : t)); return json({ id: 'nextcloud', state: 'connected', account: 'qa', baseUrl: 'https://cloud.qa.invalid/remote.php/dav', boxes: [], tools: state.ncTools }); }
-  if (p === '/api/integrations/storage' && req.method === 'PUT') { if (failWrite) return json({ error: 'boom' }, 500); state.storage = { kind: b.kind || 'local', baseUrl: b.baseUrl || '', username: b.username || '', corpusRoot: b.corpusRoot || '', secretConfigured: !!b.secret || state.storage.secretConfigured }; return json(state.storage); }
+  if (p === '/api/integrations/storage' && req.method === 'PUT') {
+    if (failWrite) return json({ error: 'boom' }, 500);
+    // The server's rule: without a password the saved one is kept only for the same kind, address and username (S3: bucket and region too).
+    const same = (k) => String(b[k] || '').replace(/\/+$/, '') === String(state.storage[k] || '').replace(/\/+$/, '');
+    if (b.kind !== 'local' && !b.secret) {
+      if (!b.baseUrl || !b.username || !state.storage.secretConfigured) return json({ error: 'server URL, username, and app password are required' }, 400);
+      if (!['kind', 'baseUrl', 'username', ...(b.kind === 's3' ? ['bucket', 'region'] : [])].every(same)) return json({ error: 'Enter the password again.', code: 'storageSecretRequired' }, 400);
+    }
+    state.storage = { kind: b.kind || 'local', baseUrl: b.baseUrl || '', username: b.username || '', corpusRoot: b.corpusRoot || '', bucket: b.bucket || '', region: b.region || '', secretConfigured: b.kind !== 'local' }; return json(state.storage);
+  }
   if (p === '/api/integrations/storage/test' && req.method === 'POST') return failWrite ? json({ error: 'boom' }, 500) : json({ ok: true });
   if (p === '/api/integrations/storage/nextcloud/start' && req.method === 'POST') { if (failWrite) return json({ error: 'boom', code: 'nextcloudUnreachable', reason: 'timeout' }, 400); state.ncPolls = 0; return json({ flowId: 'qa-flow-1', loginUrl: 'https://cloud.qa.invalid/index.php/login/v2/flow/qa', expiresAt: Date.now() + 600000 }); }
   if (p === '/api/integrations/storage/nextcloud/poll' && req.method === 'POST') {
@@ -2442,8 +2467,9 @@ http.createServer(async (req, res) => {
     if (failWrite) return json({ error: 'Storage is not connected.' }, 503);
     const sub = m[1] ? decodeURIComponent(m[1]).replace(/^\/+|\/+$/g, '') : '';
     const tree = {
-      '': [{ name: 'QA', path: 'QA', isDir: true, size: null, ext: '' }, { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' }, { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' }],
+      '': [{ name: 'QA', path: 'QA', isDir: true, size: null, ext: '' }, { name: 'Notes', path: 'Notes', isDir: true, size: null, ext: '' }, { name: 'Noevia', path: 'Noevia', isDir: true, size: null, ext: '' }, { name: 'readme.md', path: 'readme.md', isDir: false, size: 120, ext: '.md' }],
       'QA': [{ name: 'Docs', path: 'QA/Docs', isDir: true, size: null, ext: '' }],
+      'Noevia': [{ name: 'Diary', path: 'Noevia/Diary', isDir: true, size: null, ext: '' }, { name: 'Journal 2027', path: 'Noevia/Journal 2027', isDir: true, size: null, ext: '' }, { name: 'list.txt', path: 'Noevia/list.txt', isDir: false, size: 40, ext: '.txt' }],
       'Notes': [{ name: 'Work', path: 'Notes/Work', isDir: true, size: null, ext: '' }],
     };
     return json({ entries: tree[sub] || [] });

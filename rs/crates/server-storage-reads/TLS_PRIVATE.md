@@ -8,8 +8,8 @@ held privately outside the repository.
 ## Production boundary
 
 `ProductionTls` has a private config field and only a fixed public-root constructor.
-It uses cached rustls 0.23.45/ring, safe protocol versions, immutable webpki-roots
-1.0.9, no client auth, disabled resumption and early data, HTTP/1.1 ALPN.
+It uses cached rustls 0.23.46/ring, safe protocol versions, immutable webpki-roots
+1.0.10, no client auth, disabled resumption and early data, HTTP/1.1 ALPN.
 The Linux-required child completes existing limits/dumpability setup, current-thread
 runtime, and this config before READY and request input. No trust flags, arbitrary
 public config constructor, environment trust lookup, certificate file input, or

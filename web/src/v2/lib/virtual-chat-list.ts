@@ -3,7 +3,7 @@
  * All chats list (#4201). Keeps DOM node counts bounded regardless of total
  * chat history size while preserving keyboard navigation, scroll-to-active,
  * and scroll position on navigation across desktop (.side-scroll) and phone
- * (.more-scroll) containers.
+ * (.phone-menu-scroll) containers.
  */
 
 export const VIRTUAL_CHAT_THRESHOLD = 40;
@@ -134,7 +134,7 @@ export function nextVirtualFocusIndex(args: {
 
 export function findScrollParent(el: HTMLElement | null): HTMLElement | null {
   if (!el) return null;
-  const known = el.closest<HTMLElement>('.side-scroll, .more-scroll');
+  const known = el.closest<HTMLElement>('.side-scroll, .phone-menu-scroll');
   if (known) return known;
   let cur = el.parentElement;
   while (cur) {

@@ -1,5 +1,5 @@
 'use strict';
-// G13 Members and G14 Features: administrator-only Settings panes. jsdom through Vite SSR with a fetch stub that
+// G13 Members: an administrator-only Settings pane (G14, the server's switches: v2-feature-places.test.cjs). jsdom through Vite SSR with a fetch stub that
 // records every request (not a real browser: no layout, no real clipboard, no real focus handling).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -57,18 +57,18 @@ test('an administrator sees the people, with their roles and who is switched off
   });
 });
 
-test('a member gets no Members or Features pane and sends zero /api/admin requests', async () => {
+test('a member gets no Members pane and sends zero /api/admin requests', async () => {
   const { handler } = world();
   await withDom(server, { role: 'member', handler }, async (d) => {
     const m = await d.ssr('/src/v2/shell/AdminPanes.tsx');
-    await d.mount(d.React.createElement('div', null, d.React.createElement(m.MembersPane), d.React.createElement(m.FeaturesPane)));
+    await d.mount(d.React.createElement('div', null, d.React.createElement(m.MembersPane)));
     await d.settle();
     assert.equal(d.text().trim(), '');
     assert.deepEqual(adminRequests(d.requests), []);
   });
 });
 
-test('the Settings dialog lists Members and Features for an administrator only, and a member never reaches them', async () => {
+test('the Settings dialog lists Members for an administrator only, and a member never reaches them', async () => {
   const { handler } = world();
   for (const [role, shows] of [['admin', true], ['member', false]]) {
     await withDom(server, { hash: '#/settings/members', role, handler }, async (d) => {
@@ -84,7 +84,6 @@ test('the Settings dialog lists Members and Features for an administrator only, 
       await d.settle();
       assert.equal(Boolean(d.q('[data-settings-section="members"]')), shows);
       assert.equal(Boolean(d.q('[data-settings-page-btn="members"]')), shows);
-      assert.equal(Boolean(d.q('[data-settings-page-btn="features"]')), shows, 'the group of the open page lists it');
       if (shows) assert.match(d.text(), /People with access/);
       else assert.doesNotMatch(d.text(), /People with access/);
       assert.equal(adminRequests(d.requests).length > 0, shows);
@@ -232,56 +231,6 @@ test('a failed read or a failed delete says it in plain words, never a route or 
     assert.match(d.text(), /could not be removed/i);
     assert.doesNotMatch(d.text(), /Delete failed|403/);
     assert.match(d.text(), /Ana Reyes/, 'still listed');
-  });
-});
-
-test('an administrator sees the server feature switches, apart from experiments, and a switch saves through the admin route', async () => {
-  const { st, handler } = world();
-  await withDom(server, { role: 'admin', handler }, async (d) => {
-    await pane(d, 'FeaturesPane');
-    await d.settle();
-    const t = d.text();
-    assert.match(t, /Server features/); assert.match(t, /Experiments/);
-    assert.match(t, /Previews/); assert.match(t, /Deep research/); assert.match(t, /Tool router test/);
-    assert.match(t, /cannot be changed here/, 'the locked one says so');
-    assert.doesNotMatch(t, /PREVIEWS|KIWIX/, 'no setting names');
-    const sw = d.q('button[role="switch"][aria-label="Deep research"]');
-    assert.equal(sw.getAttribute('aria-checked'), 'false');
-    assert.equal(d.q('button[role="switch"][aria-label="Offline encyclopedia"]').disabled, true);
-    await d.click(sw);
-    await d.settle();
-    const put = d.requests.find((r) => r.method === 'PUT');
-    assert.equal(put.url, '/api/admin/features/deepResearch');
-    assert.deepEqual(put.body, { enabled: true });
-    assert.equal(st.features.find((f) => f.name === 'deepResearch').enabled, true);
-    assert.equal(d.q('button[role="switch"][aria-label="Deep research"]').getAttribute('aria-checked'), 'true');
-    assert.match(t, /whole server/);
-  });
-});
-
-test('a failed feature read keeps the page usable with a plain message and Try again', async () => {
-  const { st, handler } = world({ failFeatures: true });
-  await withDom(server, { role: 'admin', handler }, async (d) => {
-    await pane(d, 'FeaturesPane');
-    await d.settle();
-    assert.match(d.text(), /could not load features|feature list could not be loaded/i);
-    assert.doesNotMatch(d.text(), /\/api\/|500/);
-    st.failFeatures = false;
-    await d.click(d.byText('button', 'Try again'));
-    await d.settle();
-    assert.match(d.text(), /Deep research/);
-  });
-});
-
-test('v2\'s own unfinished-features switch is labelled as this browser only and is separate from the server switches', async () => {
-  const { handler } = world();
-  await withDom(server, { role: 'admin', handler }, async (d) => {
-    const { AdvancedPane } = await d.ssr('/src/v2/shell/SettingsPanes.tsx');
-    await d.mount(d.React.createElement(AdvancedPane));
-    await d.settle();
-    assert.match(d.text(), /this browser only/i);
-    assert.ok(d.q('button[role="switch"][aria-label="Show unfinished features in this browser"]'));
-    assert.deepEqual(adminRequests(d.requests), [], 'it sends nothing to the server');
   });
 });
 

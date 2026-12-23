@@ -47,7 +47,7 @@ function DaysField({ id, days, max, disabled, autoFocus, invalid, onDays }: {
         <span id={`${id}-hint`} className="text-xs text-fg-subtle">
           {parsed !== null
             ? t('account.serviceTokens.expiryPreview', { when: formatDay(Date.now() + parsed * SERVICE_TOKEN_DAY_MS), max: String(max) })
-            : t('account.serviceTokens.expiryHint', { max: String(max) })}
+            : invalid ? null : t('account.serviceTokens.expiryHint', { max: String(max) })}
         </span>
       </div>
     </div>
