@@ -84,7 +84,7 @@ const ONCE = [
       pending = ONCE;
       await p.goto(`${BASE}/ui-v2.html#/chat/qa-c2`); await look('chat, asked every time', CHAT, 'chat-once');
       await p.goto(`${BASE}/ui-v2.html#/agents`); await look('agents', { now: '[data-approval="open"]', before: '[data-feed-card="approval"], .needs-row-approval' }, 'agents');
-      await p.goto(`${BASE}/ui-v2.html#/projects/proj-qa1/code`); await look('code task', { now: '[data-approval="open"]', before: '[role="group"][aria-label="The task is asking permission"]' }, 'code');
+      await p.goto(`${BASE}/ui-v2.html#/code/proj-qa1/qa-t1`); await look('code task', { now: '[data-approval="open"]', before: '[role="group"][aria-label="The task is asking permission"]' }, 'code');
       await ctx.close();
     }
   } catch (e) { failed++; console.log(`FAIL: ${e && e.message}`); } finally { await browser.close(); server.kill(); }
