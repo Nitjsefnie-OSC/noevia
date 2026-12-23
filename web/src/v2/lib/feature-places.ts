@@ -4,7 +4,7 @@
 // - `ready`: it works end to end. An ordinary row on that page.
 // - not ready: shown only while it is ON, so whoever switched it on can switch it off; it comes back for good when it is finished
 //   (who finishes what: the goal document).
-// A switch the server's own set-up fixes is not shown: nobody can change it here.
+// A switch the server's own set-up fixes has no switch here: nobody can change it. The ones about privacy and sign-in are still said while they are on (`fixedFor`).
 
 export type FeaturePlace = 'Assistant' | 'Layout' | 'Engine' | 'Privacy' | 'Memory' | 'Providers' | 'Devices' | 'Agent' | 'Code' | 'Backups';
 const PLACES: readonly string[] = ['Assistant', 'Layout', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Code', 'Backups'] satisfies FeaturePlace[];
@@ -58,4 +58,11 @@ export function switchesFor<T extends SwitchState>(place: FeaturePlace, all: rea
     if (f.enabled || kept.has(f.name)) return true;
     return home.ready && !f.unavailable;
   });
+}
+
+/** What concerns a person's data or sign-in is said even when nobody can change it here. */
+const SAID_WHEN_FIXED: readonly string[] = ['diaryMcpWrite', 'chatgptOAuth', 'nativeClientAuth', 'routingModes', 'provenancePolicy', 'offsiteBackup'];
+/** The switches of one page that the server's set-up holds on, for a line of text without a switch. */
+export function fixedFor<T extends SwitchState>(place: FeaturePlace, all: readonly T[]): T[] {
+  return all.filter((f) => f.locked && f.enabled && SAID_WHEN_FIXED.includes(f.name) && featureHome(f.name).place === place);
 }
