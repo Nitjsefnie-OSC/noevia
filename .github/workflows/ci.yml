@@ -80,6 +80,13 @@ jobs:
           for needle in 'routes.toml' 'one owner' 'proxy is deleted' 'no interposer'; do
             grep -qi -- "$needle" "$adr" || { echo "::error::$adr must mention '$needle' (2026-10-10 amendment, milestone list)"; exit 1; }
           done
+      # The client tests run laid out as in the release image, where this one skips itself; here it sees the whole repo (#4546, #4548).
+      - name: Client tests read only what the web image holds
+        run: |
+          node --test --test-reporter=tap web/tests/client/test-inputs-in-image.test.cjs | tee "$RUNNER_TEMP/inputs.tap"
+          for n in '# fail 0' '# skipped 0'; do
+            grep -qx "$n" "$RUNNER_TEMP/inputs.tap" || { echo "::error::a client test reads a file the web image lacks, or the check skipped itself (wanted '$n')"; exit 1; }
+          done
       - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
         id: filter
         with:

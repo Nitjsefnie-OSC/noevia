@@ -1,13 +1,15 @@
 'use strict';
 // The release image runs these client tests with only web/ and core/ laid out under /app. A test that reads another part of the repo passes here and
 // fails there, half an hour into a release build (#4546). So: every path in tests/client that climbs out of web/ needs a COPY of exactly that file, or of
-// a folder above it, to the same place in the test stage of build/web.Dockerfile. Skipped inside the image, where that Dockerfile isn't.
+// a folder above it, to the same place in the test stage of build/web.Dockerfile. Skipped inside the image and CI's copy of it, which hold no repo;
+// CI runs it in the checkout (job "changes"). In a checkout a moved Dockerfile fails here instead of switching the check off.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const DOCKERFILE = path.join(__dirname, '../../../build/web.Dockerfile');
+const CHECKOUT = fs.existsSync(path.join(__dirname, '../../../release/versions.lock'));
 /** Read only if it is there, so the image does not need it: file name, path, why. */
 const OPTIONAL = [['search-limits-2399.test.cjs', 'noevia-core/server/routes/chat-lists.cjs', 'an old checkout beside this one; compared only if it exists']];
 
@@ -35,7 +37,7 @@ test('the check finds what it is for', () => {
   assert.deepEqual(missing(['rs/one.json', 'rs/dir/deep.json', 'rs/dir2/x', 'rs/moved.json', 'docs/a', ''], copied(docker)), ['rs/dir2/x', 'rs/moved.json', 'docs/a', '']);
 });
 
-test('every file the client tests read outside web/ and core/ is in the image too', { skip: !fs.existsSync(DOCKERFILE) && 'inside the image' }, () => {
+test('every file the client tests read outside web/ and core/ is in the image too', { skip: !CHECKOUT && 'inside the image' }, () => {
   const copies = copied(fs.readFileSync(DOCKERFILE, 'utf8'));
   const bad = [];
   for (const file of fs.readdirSync(__dirname, { recursive: true }).map(String).filter((f) => /\.(cjs|mjs|js)$/.test(f) && f !== path.basename(__filename))) {
