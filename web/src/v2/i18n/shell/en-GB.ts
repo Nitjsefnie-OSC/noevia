@@ -114,6 +114,8 @@ export const EN_GB_SHELL = {
   "rail.matchesWord": "matches “{word}”",
   "rail.filesInProjects": "Files in your projects",
   "rail.fileInProject": "{file} in {project}",
+  "rail.searching": "Searching…",
+  "rail.filesTruncated": "There may be more matches. Type more to narrow the search.",
   "rail.recent": "Recent",
   "rail.recentChats": "Recent chats",
   "rail.loadingChats": "Loading chats…",

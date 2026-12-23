@@ -95,6 +95,8 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.matchesWord": "komt overeen met ‘{word}’",
   "rail.filesInProjects": "Bestanden in je projecten",
   "rail.fileInProject": "{file} in {project}",
+  "rail.searching": "Zoeken…",
+  "rail.filesTruncated": "Er zijn mogelijk meer resultaten. Typ meer om de zoekopdracht te verfijnen.",
   "rail.recent": "Recent",
   "rail.recentChats": "Recente chats",
   "rail.loadingChats": "Chats laden…",

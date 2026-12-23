@@ -95,6 +95,8 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "rail.matchesWord": "passt zu „{word}“",
   "rail.filesInProjects": "Dateien in deinen Projekten",
   "rail.fileInProject": "{file} in {project}",
+  "rail.searching": "Suche läuft …",
+  "rail.filesTruncated": "Es kann weitere Treffer geben. Gib mehr ein, um die Suche einzugrenzen.",
   "rail.recent": "Zuletzt",
   "rail.recentChats": "Letzte Chats",
   "rail.loadingChats": "Chats werden geladen …",
