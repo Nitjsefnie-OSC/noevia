@@ -136,6 +136,9 @@ export function KeyExpirySwitch({ token, disabled, onSave }: {
   };
 
   const label = t('account.serviceTokens.neverExpiresOption');
+  const message = note && (
+    <p role={note.ok ? 'status' : 'alert'} data-key-expiry-note="" className={note.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{note.text}</p>
+  );
   return (
     <div ref={box} data-key-expiry={token.label} aria-busy={saving !== null || undefined} className="flex flex-col">
       <SwitchLine
@@ -155,13 +158,14 @@ export function KeyExpirySwitch({ token, disabled, onSave }: {
       {asking && (
         <form noValidate data-key-expiry-days="" className="flex flex-col gap-3 pb-1 pt-1" onKeyDown={onKeyDown} onSubmit={(e) => { e.preventDefault(); submit(); }}>
           <DaysField id={`${id}-days`} days={days} max={max} autoFocus invalid={note?.ok === false} onDays={(d) => { setDays(d); setNote(null); }} />
+          {message}
           <span className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" className="max-md:min-h-touch" disabled={disabled && saving === null}>{t('common.save')}</Button>
             <Button type="button" size="sm" variant="ghost" className="max-md:min-h-touch" onClick={cancel}>{t('common.cancel')}</Button>
           </span>
         </form>
       )}
-      {note && <p role={note.ok ? 'status' : 'alert'} data-key-expiry-note="" className={note.ok ? 'text-xs text-fg-muted' : 'text-xs text-danger'}>{note.text}</p>}
+      {!asking && message}
     </div>
   );
 }
