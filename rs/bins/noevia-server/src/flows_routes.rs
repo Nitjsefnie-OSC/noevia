@@ -147,7 +147,8 @@ struct HookRequest {
     input: HashMap<String, String>,
 }
 
-fn hook_id(path: &str) -> Option<&str> {
+/// The workflow a webhook address names.
+pub(crate) fn hook_id(path: &str) -> Option<&str> {
     path.strip_prefix("/api/flows/hooks/")
         .filter(|id| id_shaped(id))
 }
@@ -387,8 +388,8 @@ pub(crate) async fn hook(
     let user = match checked {
         Ok(Ok(user)) => {
             crate::egress::set_current_tenant(&user);
-            // With per-token locks it starts, as a timetable does: the run has no caller, so each of
-            // its outside calls is refused while a token is locked and its local steps go on.
+            // With per-token locks it starts, as a timetable does, and its local steps go on. The run counts
+            // as nobody's (flows.rs `start`): while any account has a lock, its outside calls are refused.
             if app.hermes_diary_bridge.scope_mode() == TaintScopeMode::Account {
                 if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
                     return refused;
@@ -477,7 +478,13 @@ fn start_from_hook(
     }
     eprintln!("{}", hook_audit(user, id, source));
     let zone = workflow.schedule.as_ref().map(|s| s.timezone.clone());
-    started(svc.start(user, workflow, "webhook", &request.input, zone.as_deref()))
+    started(svc.start(
+        user,
+        workflow,
+        crate::flows::BY_WEBHOOK,
+        &request.input,
+        zone.as_deref(),
+    ))
 }
 
 fn too_many() -> Response<Body> {
