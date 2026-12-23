@@ -27,21 +27,24 @@ const SILENCE_MS = 35_000;
 const OPEN_MS = 12_000;
 /** How long the last picture stays while there is no new one. */
 const STILL_MS = 60_000;
-/** The last picture covers the new one until that is drawn: looked at this often, and this many times at most (her screen may really be black). */
+/** A new view counts as live once there is something to see on it; until then the last picture covers it. Looked at this often. Half of it is enough; after a
+ *  second anything is; and after eight seconds her screen really is black. */
 const LOOK_MS = 200;
-const LOOKS = 40;
+const ANYTHING_AFTER = 5;
+const BLACK_AFTER = 40;
 
-/** Is anything drawn on it yet? A new view starts all black. Where that can't be told, yes. */
-function drawn(canvas: HTMLCanvasElement | null): boolean {
+/** How much of it is drawn, 0 to 1. A new view starts all black. Where that can't be told, all of it. */
+function drawn(canvas: HTMLCanvasElement | null): number {
   const small = document.createElement('canvas');
   small.width = 16;
   small.height = 10;
   const pen = canvas && small.getContext?.('2d', { willReadFrequently: true });
-  if (!pen) return true;
+  if (!pen) return 1;
   pen.drawImage(canvas, 0, 0, 16, 10);
   const dots = pen.getImageData(0, 0, 16, 10).data;
-  // The corner drawn last: the picture arrives from the top.
-  return [dots.length - 4, dots.length - 3, dots.length - 2].some((i) => dots[i] > 0);
+  let lit = 0;
+  for (let i = 0; i < dots.length; i += 4) if (dots[i] || dots[i + 1] || dots[i + 2]) lit += 1;
+  return lit / (dots.length / 4);
 }
 /** The picture alone, on a canvas the viewer knows nothing of. */
 function copyOf(canvas: HTMLCanvasElement): HTMLCanvasElement {
@@ -88,7 +91,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     if (!canvas) return;
     // The viewer takes its canvas off the page. A copy stays until the next picture is there; without it every break is a blank. A view that ended before
     // anything was drawn leaves the older copy where it is.
-    if (!still || drawn(canvas)) {
+    if (!still || drawn(canvas) > 0) {
       dropStill();
       still = copyOf(canvas);
       target.append(still);
@@ -136,10 +139,14 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
       tries = 0;
       since = 0;
       canvas = [...target.querySelectorAll<HTMLCanvasElement>('canvas:not([data-still])')].at(-1) ?? null;
-      window.clearTimeout(old);
-      const swap = (looks: number) => { if (looks <= 0 || drawn(canvas)) dropStill(); else old = window.setTimeout(swap, LOOK_MS, looks - 1); };
-      if (still) old = window.setTimeout(swap, LOOK_MS, LOOKS);
-      say({ at: 'live', width: canvas?.width || 16, height: canvas?.height || 10 });
+      const show = (looks: number) => {
+        if (mine !== turn) return;
+        const lit = drawn(canvas);
+        if (lit < 0.5 && looks < BLACK_AFTER && !(lit > 0 && looks >= ANYTHING_AFTER)) { timer = window.setTimeout(show, LOOK_MS, looks + 1); return; }
+        dropStill();
+        say({ at: 'live', width: canvas?.width || 16, height: canvas?.height || 10 });
+      };
+      show(0);
     });
     line.addEventListener('close', (e) => { shut = true; if (mine === turn) failed(reasonOf(e.code)); });
   };
