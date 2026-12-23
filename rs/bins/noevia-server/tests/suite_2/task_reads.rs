@@ -649,3 +649,304 @@ async fn a_members_path_variants_never_read_another_project_or_act() {
         .await;
     assert_eq!((s, v["status"].as_str()), (200, Some("interrupted")), "{v}");
 }
+
+/// `git` in `cwd`, with nothing of the machine's own settings.
+fn git(cwd: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=QA", "-c", "user.email=qa@example.test"])
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+const OUTSIDE: &str = "qa-text-outside-the-change";
+
+impl Front {
+    /// A repository where the task changed one line of `app.txt`, beside a file it never touched, a commit made
+    /// after the task and a file that is not committed; and the task's workspace record with `status`.
+    fn changed(&self, id: &str, status: &str) {
+        let repo = self.data.join(format!("repo-{id}"));
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("app.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(repo.join("private.txt"), OUTSIDE).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "base"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("app.txt"), "one\n2\nthree\n").unwrap();
+        git(&repo, &["commit", "-qam", "task"]);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("later.txt"), OUTSIDE).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "later"]);
+        std::fs::write(repo.join("loose.txt"), OUTSIDE).unwrap();
+        let dir = self.data.join("users").join(&self.user).join("code-workspaces");
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = json!({"taskId": id, "repo": repo, "branch": "task/qa", "status": status, "baseSha": base, "headSha": head});
+        std::fs::write(dir.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    /// Another administrator with a browser session of their own: the cookie line and the account.
+    fn another_account(&self) -> String {
+        let c = Connection::open(server_store::db_path(&self.data)).unwrap();
+        let now = noevia_server::identity::now_ms();
+        c.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES('other-1','other','other','Synthetic','admin','x','other-1',1,1)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO sessions VALUES(?1,'other-1',?2,?3,?3,?4,'ua','127.0.0.1')",
+            (
+                server_auth::js::digest("qa-other-token"),
+                server_auth::js::digest("csrf"),
+                now,
+                now + 86_400_000,
+            ),
+        )
+        .unwrap();
+        let name = self.jar.split('=').next().unwrap();
+        format!("{name}=qa-other-token")
+    }
+    /// The Diary lock of this account, on.
+    fn lock_diary(&self) {
+        let now = noevia_server::identity::now_ms();
+        let lock = json!({"version": 3, "taint": {"tainted": true, "firstTaintedAtMs": now - 60_000,
+            "lastReadAtMs": now - 60_000, "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null}});
+        std::fs::write(
+            self.data
+                .join("users")
+                .join(&self.user)
+                .join("hermes-diary-tainted.json"),
+            lock.to_string(),
+        )
+        .unwrap();
+    }
+}
+
+fn ids(v: &Value) -> Vec<&str> {
+    v["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap())
+        .collect()
+}
+
+/// The Code tab's list: finished tasks of every project of the account, never the internal project, never a
+/// Browser task, never a damaged journal. A member reads the same rows; a device token and a signed-out caller none.
+#[tokio::test]
+async fn the_code_list_has_finished_tasks_of_all_own_projects_and_nothing_else() {
+    let f = front(false).await;
+    let browser = "55555555-5555-4555-8555-555555555555";
+    let broken = "66666666-6666-4666-8666-666666666666";
+    f.journal(browser, "browser", "p1", &["job.started", "job.completed"]);
+    let jobs = f.data.join("users").join(&f.user).join("jobs");
+    std::fs::write(jobs.join(format!("{broken}.jsonl")), "not json\n").unwrap();
+    let (s, admin) = f.call("GET", "/api/code/tasks").await;
+    assert_eq!(s, 200, "{admin}");
+    let mut seen = ids(&admin);
+    seen.sort_unstable();
+    assert_eq!(seen, [TASK, DONE], "{admin}");
+    assert_eq!(admin["total"], 2);
+    let done = admin["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == DONE)
+        .unwrap();
+    assert_eq!(done["projectId"], "p2");
+    assert_eq!(done["projectName"], "Beta");
+    assert_eq!(done["title"], "Synthetic task");
+    assert_eq!(done["status"], "completed");
+    f.set_role("member");
+    let (s, v) = f.call("GET", "/api/code/tasks").await;
+    assert_eq!((s, &v), (200, &admin), "a member: the same rows");
+    assert_eq!(f.call("GET", "/api/code/active").await.0, 403, "as before");
+    let bearer = format!("authorization: Bearer {}\r\n", f.device_token());
+    for role in ["admin", "member"] {
+        f.set_role(role);
+        assert_eq!(f.bare("GET", "/api/code/tasks", &bearer).await.0, 403);
+    }
+    assert_eq!(
+        call(f.addr, "GET", "/api/code/tasks", "x=y", "t").await.0,
+        401
+    );
+}
+
+/// More than the limit: the total says so, and what is shown is the newest. Every row a member gets is one
+/// their project's own read already gives.
+#[tokio::test]
+async fn the_code_list_is_limited_and_says_how_many_there_are() {
+    let f = front(false).await;
+    for n in 0..205 {
+        f.journal(
+            &format!("77777777-7777-4777-8777-{n:012}"),
+            "code",
+            "p1",
+            &["job.started", "job.completed"],
+        );
+    }
+    let (s, v) = f.call("GET", "/api/code/tasks").await;
+    assert_eq!(s, 200);
+    let (rows, total) = (ids(&v).len(), v["total"].as_u64().unwrap() as usize);
+    assert_eq!((rows, total), (200, 207));
+    let (_, p1) = f.call("GET", "/api/projects/p1/code").await;
+    let (_, p2) = f.call("GET", "/api/projects/p2/code").await;
+    let mut own = ids(&p1);
+    own.extend(ids(&p2));
+    assert_eq!(total, own.len());
+    assert!(ids(&v).iter().all(|id| own.contains(id)));
+}
+
+/// Only the lines the task changed: not a file beside them, not a later commit, not a loose file, no path of
+/// this machine. And nothing for a member, a device token or a signed-out caller.
+#[tokio::test]
+async fn a_tasks_changes_are_only_its_own_and_only_an_administrators() {
+    let f = front(false).await;
+    f.changed(DONE, "released");
+    let path = format!("/api/projects/p2/code/{DONE}/changes");
+    let (s, v) = f.call("GET", &path).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["available"], true, "{v}");
+    assert_eq!(v["truncated"], false);
+    let files = v["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{v}");
+    assert_eq!(files[0]["path"], "app.txt");
+    assert_eq!(files[0]["truncated"], false);
+    let patch = files[0]["patch"].as_str().unwrap();
+    assert!(patch.contains("\n-two\n+2\n"), "{patch}");
+    let whole = v.to_string();
+    for hidden in [OUTSIDE, "private.txt", "later.txt", "loose.txt", "repo-"] {
+        assert!(!whole.contains(hidden), "{hidden}: {v}");
+    }
+    // Under another project, in a project that is not there, and a task that is not there.
+    for (p, words) in [
+        (
+            format!("/api/projects/p1/code/{DONE}/changes"),
+            "Task not found",
+        ),
+        (
+            format!("/api/projects/nope/code/{DONE}/changes"),
+            "project not found",
+        ),
+        (
+            "/api/projects/p2/code/44444444-4444-4444-8444-444444444444/changes".to_owned(),
+            "Task not found",
+        ),
+    ] {
+        let (s, v) = f.call("GET", &p).await;
+        assert_eq!((s, v["error"].as_str()), (404, Some(words)), "{p}");
+    }
+    let bearer = format!("authorization: Bearer {}\r\n", f.device_token());
+    assert_eq!(f.bare("GET", &path, &bearer).await.0, 403);
+    assert_eq!(call(f.addr, "GET", &path, "x=y", "t").await.0, 401);
+    f.set_role("member");
+    let (s, v) = f.call("GET", &path).await;
+    assert_eq!(
+        (s, v["error"].as_str()),
+        (403, Some("Administrator required"))
+    );
+    assert_eq!(f.bare("GET", &path, &bearer).await.0, 403);
+}
+
+/// The project the app keeps for itself is no more readable here than in the list.
+#[tokio::test]
+async fn the_internal_projects_task_shows_no_changes() {
+    let f = front(false).await;
+    f.changed(OTHER, "released");
+    let (s, v) = f
+        .call(
+            "GET",
+            &format!("/api/projects/cowork-diary-extras/code/{OTHER}/changes"),
+        )
+        .await;
+    assert_eq!((s, v["error"].as_str()), (404, Some("project not found")));
+}
+
+/// A task whose change cannot be shown says why with a code, not with a failure.
+#[tokio::test]
+async fn a_task_without_a_readable_change_says_so() {
+    let f = front(false).await;
+    let path = format!("/api/projects/p2/code/{DONE}/changes");
+    let (s, v) = f.call("GET", &path).await;
+    assert_eq!(
+        (s, &v),
+        (200, &json!({"available": false, "code": "no_workspace"}))
+    );
+    f.changed(DONE, "failed");
+    let (s, v) = f.call("GET", &path).await;
+    assert_eq!(
+        (s, &v),
+        (200, &json!({"available": false, "code": "not_released"}))
+    );
+}
+
+/// Another administrator of the same server: neither the list nor a task's changes cross accounts, also not
+/// when both have a project with the same id.
+#[tokio::test]
+async fn another_account_sees_none_of_it() {
+    let f = front(false).await;
+    f.changed(DONE, "released");
+    let jar = f.another_account();
+    let home = f.data.join("users").join("other-1");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::copy(
+        f.data
+            .join("users")
+            .join(&f.user)
+            .join("projects.json"),
+        home.join("projects.json"),
+    )
+    .unwrap();
+    let (s, v) = call(f.addr, "GET", "/api/code/tasks", &jar, "csrf").await;
+    assert_eq!((s, &v), (200, &json!({"tasks": [], "total": 0})));
+    let path = format!("/api/projects/p2/code/{DONE}/changes");
+    let (s, v) = call(f.addr, "GET", &path, &jar, "csrf").await;
+    assert_eq!((s, v["error"].as_str()), (404, Some("Task not found")));
+    // The owner still reads both.
+    assert_eq!(f.call("GET", "/api/code/tasks").await.1["total"], 2);
+    assert_eq!(f.call("GET", &path).await.0, 200);
+}
+
+/// With the Diary locked the two reads answer as the older ones do (nothing leaves the server), the start stays
+/// refused, and the locked account's rows hold nothing but what they held before.
+#[tokio::test]
+async fn a_locked_diary_changes_neither_read_and_still_stops_a_start() {
+    let f = front(false).await;
+    f.changed(DONE, "released");
+    let path = format!("/api/projects/p2/code/{DONE}/changes");
+    let list = f.call("GET", "/api/code/tasks").await;
+    let changes = f.call("GET", &path).await;
+    f.lock_diary();
+    let (s, v) = f.call("POST", "/api/projects/p1/code").await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (403, Some("diary_tainted_external_refused"))
+    );
+    assert_eq!(f.call("GET", "/api/code/tasks").await, list);
+    assert_eq!(f.call("GET", &path).await, changes);
+    let bearer = format!("authorization: Bearer {}\r\n", f.device_token());
+    for p in ["/api/code/tasks", path.as_str()] {
+        assert_eq!(f.bare("GET", p, &bearer).await.0, 403, "{p}");
+    }
+}
+
+/// Reads only: every other method is no Code read and changes nothing.
+#[tokio::test]
+async fn the_new_reads_answer_no_other_method() {
+    let f = front(false).await;
+    f.changed(DONE, "released");
+    let path = format!("/api/projects/p2/code/{DONE}/changes");
+    for p in ["/api/code/tasks", path.as_str()] {
+        for m in ["POST", "PUT", "PATCH", "DELETE"] {
+            let (s, v) = f.call(m, p).await;
+            assert!(s >= 400, "{m} {p}: {s} {v}");
+            assert!(v.get("tasks").is_none() && v.get("files").is_none());
+        }
+    }
+}
