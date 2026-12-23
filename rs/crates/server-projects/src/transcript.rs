@@ -1696,7 +1696,11 @@ mod tests {
         let save = |entries: &[JValue]| {
             let saved = write(root.path(), USER, "c1", entries, &Base::Any, None).unwrap();
             assert!(matches!(saved, Saved::Saved { .. }));
-            archived(&dir, "c1").iter().map(lead).map(str::to_owned).collect::<Vec<_>>()
+            archived(&dir, "c1")
+                .iter()
+                .map(lead)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
         };
         assert_eq!(save(&shown), ["00", "01"]);
         assert_eq!(save(&shown), ["00", "01"]);

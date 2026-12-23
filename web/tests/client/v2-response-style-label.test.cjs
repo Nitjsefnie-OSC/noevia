@@ -12,7 +12,6 @@ const ts = require('typescript');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
-const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
 
 function loadTs(file) {
   const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;

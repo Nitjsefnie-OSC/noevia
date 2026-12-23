@@ -8,6 +8,8 @@ prior to this cleanup can still contain the earlier text.
 
 ## Unreleased
 
+A reply keeps its note (such as “Thinking reached its budget, …”) and the time to its first word after a reload and in a second tab: both are saved with it, by the page and by the server (#4498). A chat so long that the server moved its oldest messages to its archive says so above its first message, “214 older messages archived”; `GET /api/chats/<id>/history` answers the number as `archived`, never their text, and a page that still shows them no longer archives them twice (#4499). The first load is smaller: the old client’s 1,083 unused texts are gone in every language (#4496).
+
 Keys without an end date: a new app access key or Hermes phone app key never expires unless you choose a number of days, and an existing key has a “Never expires” switch in its row (`PATCH /api/admin/service-tokens/<id>`). The key, its name and its rights stay the same. A revoked or ended key cannot be switched back on, and each change is in the audit log. No database change.
 
 Novie's computer (off unless `NOEVIA_NOVIE_SCREEN=1`): one account, named in the settings, can watch the screen of the computer Novie works on, live, from the Agents menu or More on a phone. Watching only. The web server is the only viewer that computer sees and writes only its own fixed messages, over TLS to one pinned certificate; nothing a page sends is passed on. For every other account the address and the menu entry don't exist. Nothing of the picture is stored or logged. Setup: [novie-screen.md](novie-screen.md).

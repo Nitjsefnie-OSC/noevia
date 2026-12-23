@@ -2158,8 +2158,7 @@ fn settle(v: &mut JValue, user: &str, window: (f64, f64)) {
                     }
                 }
                 pairs.retain(|(k, x)| {
-                    k != "warning"
-                        && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
+                    k != "warning" && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
                 });
             }
             for (k, x) in pairs.iter_mut() {

@@ -54,7 +54,7 @@ const facts = (p) => p.evaluate(() => {
       const tag = `${colorScheme}-${width}`;
       await fetch(`${BASE}/api/auth/logout`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
       const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: touch, isMobile: touch && width < 700, colorScheme, locale: 'en-GB' });
-      await ctx.addInitScript((c) => { try { const k = 'noevia-v2-theme'; if (!localStorage.getItem(k)) localStorage.setItem(k, c); } catch { /* fine */ } }, colorScheme);
+      await ctx.addInitScript((c) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(c)); } catch { /* fine */ } }, colorScheme);
       const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${tag}: page error ${e.message}`));
       await signIn(p);
       let answer = { history: HISTORY, revision: 'r1', archived: 214 };

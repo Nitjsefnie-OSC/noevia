@@ -4,8 +4,6 @@
 // the references to them use), and the count reads "4 customised" (en-US: "customized").
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { catalogue, English } = require('./i18n-catalogue.cjs');
 
 test('#1503 every Settings section and group name in English uses "and", not "&"', () => {
