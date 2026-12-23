@@ -2741,6 +2741,7 @@ dependencies = [
  "hyper-util",
  "inference-admission",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "subtle",

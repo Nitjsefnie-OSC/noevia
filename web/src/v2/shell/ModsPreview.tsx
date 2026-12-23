@@ -2,6 +2,7 @@ import { Check, Sparkles, X } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { modTokenKeys, type InstalledMod, type ThemeModTokens } from './mods';
+import { contrast } from './theme';
 import '../i18n/settings';
 import { useT, type V2Key } from '../i18n';
 
@@ -57,7 +58,7 @@ export function buildModFromPreset(preset: CuratedModPreset, name: string): Inst
   };
 }
 
-function Swatches({ theme }: { theme: ThemeModTokens }) {
+export function Swatches({ theme }: { theme: ThemeModTokens }) {
   const colors = [theme.bg, theme.surface, theme.text, theme.accent].filter((c): c is string => Boolean(c));
   if (colors.length === 0) return null;
   return (
@@ -72,7 +73,7 @@ function Swatches({ theme }: { theme: ThemeModTokens }) {
 }
 
 /** Compact UI preview showing how the selected declarative theme tokens affect surfaces, text, radius, and accent. */
-function ModMiniPreview({ theme }: { theme: ThemeModTokens }) {
+export function ModMiniPreview({ theme }: { theme: ThemeModTokens }) {
   const t = useT();
   const rx = theme.radius === 'sharp' ? 0 : theme.radius === 'soft' ? 10 : 5;
   return (
@@ -88,7 +89,7 @@ function ModMiniPreview({ theme }: { theme: ThemeModTokens }) {
         {t('settings.mods.previewSampleTitle')}
       </text>
       <rect x="206" y="8" width="62" height="20" rx={rx} fill={theme.accent} className={!theme.accent ? 'fill-brand' : undefined} />
-      <text x="237" y="21" textAnchor="middle" fontSize={10} fill={theme.accent ? hex('ffffff') : undefined} className={!theme.accent ? 'fill-brand-fg' : undefined}>
+      <text x="237" y="21" textAnchor="middle" fontSize={10} fill={theme.accent ? (contrast(hex('111111'), theme.accent) >= contrast(hex('ffffff'), theme.accent) ? hex('111111') : hex('ffffff')) : undefined} className={!theme.accent ? 'fill-brand-fg' : undefined}>
         {t('settings.mods.previewSampleAction')}
       </text>
       <rect x="12" y="34" width="256" height="32" rx={rx} fill={theme.surface} className={!theme.surface ? 'fill-surface' : undefined} />

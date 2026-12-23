@@ -1012,7 +1012,7 @@ function ChannelsList({
 }
 
 /** Novie's Place in the Agents menu: drawn only while it answers (AppShell). */
-export interface RailPlace { open: boolean; go: () => void }
+export interface RailPlace { name: string; open: boolean; go: () => void }
 
 /** The global Stop: in the menu, outside the Agents page's own layout, so it is always one step away in Agents. On a phone it is the menu's foot, in view without scrolling. */
 export function AgentStopSection({ collapsed }: { collapsed: boolean }) {
@@ -1055,8 +1055,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
         <RailRow icon={Workflow} label={t('rail.agent.workflows')} collapsed={collapsed} active={(onAgents && parts[0] === 'workflows') || surface === 'workflows'}
           onClick={() => nav('agents', 'workflows')} />
       )}
-      {/* Product name, the same in every language. */}
-      {place && <RailRow icon={Waves} label="Novie's Place" collapsed={collapsed} active={place.open} onClick={place.go} />}
+      {place && <RailRow icon={Waves} label={place.name} collapsed={collapsed} active={place.open} onClick={place.go} />}
       {extra}
       {!collapsed && agentsAvailable && (
         <ChannelsList

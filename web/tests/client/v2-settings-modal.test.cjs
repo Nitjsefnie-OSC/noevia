@@ -120,20 +120,25 @@ test('closing hands focus back to what opened Settings', async () => {
   });
 });
 
-test('a phone opens the same Settings over the chat, which stays mounted with its draft; Close goes back to it', async () => {
+test('on a phone Settings is a tab: a page of its own, and the chat behind it keeps its draft, its history and its name', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     phone(d);
     await shell(d);
     await d.setValue(composer(d), 'half a message');
-    await go(d, '#/settings');
-    await d.waitFor(() => page(d) && modal(d), { what: 'Settings over the chat' });
-    // Compared as yes or no: a failed comparison with an element prints the whole page and runs the test process out of memory.
-    assert.equal(modal(d).contains(page(d)), true, 'the page is inside it');
-    assert.equal(composer(d)?.value, 'half a message', 'the chat and its draft are still under it');
-    await d.click(d.q('[data-settings-modal] [data-slot="dialog-close"]'));
-    await d.waitFor(() => !modal(d), { what: 'Settings closed' });
-    assert.equal(d.w.location.hash.startsWith('#/chat'), true);
+    const box = composer(d);
+    const name = d.w.document.title;
+    const asked = () => d.requests.filter((r) => /\/history/.test(r.url)).length;
+    const before = asked();
+    await d.click(d.q('[data-phone-tab="settings"]'));
+    await d.waitFor(() => page(d), { what: 'Settings' });
+    assert.equal(modal(d), null, 'not a dialog');
+    assert.match(d.w.document.title, /^Settings/);
+    assert.equal(composer(d) === box, true, 'the chat was not drawn anew');
+    await d.click(d.q('[data-phone-tab="classic"]'));
+    await d.waitFor(() => !page(d), { what: 'back in Chat' });
     assert.equal(composer(d)?.value, 'half a message');
+    assert.equal(d.w.document.title, name);
+    assert.equal(asked(), before, 'nothing was fetched again');
   });
 });
 

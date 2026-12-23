@@ -251,6 +251,11 @@ async function settingsTab(browser) {
   const { ctx, p } = await open(browser, '#/chat/c0');
   await p.locator('textarea[aria-label="Message"]').fill('Half a thought');
   const title = await p.title();
+  const place = () => p.evaluate(() => [...document.querySelectorAll('main [data-slot="scroll-area-viewport"]')].find((e) => e.scrollHeight > e.clientHeight + 40)?.scrollTop);
+  await p.evaluate(() => { [...document.querySelectorAll('main [data-slot="scroll-area-viewport"]')].find((e) => e.scrollHeight > e.clientHeight + 40).scrollTop = 300; }); await p.waitForTimeout(200);
+  const read = await place();
+  await p.locator('[data-phone-tab="settings"]').tap(); await p.locator('[data-settings-group-btn]').first().waitFor(); await p.locator('[data-phone-tab="classic"]').tap(); await p.waitForTimeout(500);
+  check(near(await place(), read, 3), `back from Settings the chat is where it was read (${read}, now ${await place()})`);
   await p.locator('[data-phone-tab="settings"]').tap(); await p.locator('[data-settings-group-btn]').first().waitFor();
   check(await p.locator('[data-settings-group-btn]').count() === 6, 'Settings lists its six groups');
   await p.locator('[data-settings-search]').fill('backup');

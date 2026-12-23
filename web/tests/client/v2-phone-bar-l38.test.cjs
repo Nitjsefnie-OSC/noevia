@@ -74,8 +74,12 @@ test('the lit tab is the mode you are in: Agents, Chat, Diary and Settings light
     assert.deepEqual(lit(d), ['diary']);
     await goTo(d, '#/settings');
     assert.deepEqual(lit(d), ['settings']);
-    await goTo(d, '#/make');
+    await goTo(d, '#/engine');
     assert.deepEqual(lit(d), ['diary'], 'a page of no tab after Settings: still the one you came from');
+    await goTo(d, '#/make');
+    assert.deepEqual(lit(d), ['agent'], 'Make is in the Agents menu');
+    await goTo(d, '#/assistants');
+    assert.notDeepEqual(lit(d), ['agent'], 'and Assistants in the Chat menu');
   });
 });
 
@@ -244,6 +248,7 @@ test('source: the bottom bar has one definition, with no per-mode or per-preset 
   assert.match(src, /const PHONE_TABS = \[/);
   assert.doesNotMatch(src, /data-agent-tab|data-simple-tab="tasks"|MoreAgentStop|data-more-agent-stop/, 'no agent-mode tab branch, no simple-preset tab branch');
   assert.doesNotMatch(src, /moreOpen|data-more-|MoreHorizontal/, 'no More sheet');
-  assert.match(src, /\{!isMobile && <div className="mode-container print:hidden">/, 'the header row (switch and workspace row) is drawn only above the phone breakpoint');
+  assert.match(src, /\{!isMobile && <SlimMenu /, 'the slim menu is drawn only above the phone breakpoint');
+  assert.match(src, /\{!isMobile && hasMenu && \(/, 'and so is the second menu');
   assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'AgentStop.tsx'), 'utf8'), /MoreAgentStop/);
 });

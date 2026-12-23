@@ -291,7 +291,7 @@ function ReplyCard({ m, last, live, chat }: { m: Message; last: boolean; live: b
   // #342: a card this page does not draw (the switch is off) is unavailable here, not broken.
   const fallback = ui.fallback || (m.content ? undefined : t(drawable && !chat.genUi ? 'chat.ui.unavailable' : 'chat.ui.failed'));
   if (drawable && chat.genUi) {
-    return <GenUi uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
+    return <GenUi key={ui.uiId} uiId={ui.uiId} spec={ui.spec} fallback={fallback} untrusted={ui.untrusted}
       answer={m.uiAnswered} answerPending={m.uiAnswerPending} closed={m.uiClosed || (!last && !m.uiAnswered)} waiting={live} held={openApproval(m)}
       onAnswer={(answer, line) => chat.answerUi(m.id, answer, line)} />;
   }

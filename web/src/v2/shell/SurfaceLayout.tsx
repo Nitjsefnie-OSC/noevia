@@ -9,6 +9,7 @@ import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../compon
 import { QuickToggles } from '../components/QuickToggles';
 import { PreviewNote } from '../components/PreviewNote';
 import { MenuButton } from './MenuButton';
+import { HeldHash } from './routes';
 import { useShell } from './shell-context';
 import '../i18n/common';
 import '../i18n/shell';
@@ -93,13 +94,17 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
   const t = useT();
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
   const bar = usePhoneBar(isMobile);
-  const lead = useContext(PageLead);
+  // Null for the page you see; the address it is held at for one kept under Settings.
+  const under = useContext(HeldHash) !== null;
+  const pageLead = useContext(PageLead);
+  const lead = under ? null : pageLead;
   const desktopInspector = inspector && !isMobile && !isTablet && inspectorOpen;
-  // The tab and history entry name the page; a page whose title is not plain text falls back to the base title.
+  // The tab and history entry name the page; a page whose title is not plain text falls back to the base title. A page kept under Settings waits until it is back.
   useEffect(() => {
+    if (under) return;
     const base = 'noevia · v2 preview';
     document.title = typeof title === 'string' && title ? `${title} · ${base}` : base;
-  }, [title]);
+  }, [title, under]);
 
   // Opening or closing the panel moves the page into another layout, which draws the head again: the button that was pressed keeps the focus.
   const panelButton = useRef<HTMLButtonElement>(null);

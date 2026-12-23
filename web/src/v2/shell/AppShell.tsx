@@ -179,6 +179,7 @@ export function AppShell() {
   const settingsTab = useRef(isMobile);
   if (!overlaid) settingsTab.current = isMobile;
   const settingsDialog = overlaid && !settingsTab.current;
+  const settingsIsPage = overlaid && !settingsDialog;
   const onSettings = overlaid;
   const onSettingsList = useSubroute() === '';
   const under = parseHash(beneath).surface;
@@ -207,6 +208,8 @@ export function AppShell() {
   }, []);
   const activeTasks = useActiveTasks();
   const phoneMenuOn = isMobile && !onSettings;
+  // Make and Assistants belong to no mode, but on a phone each sits in one tab's menu: that tab is where you are.
+  const phoneRail: RailMode = navSurface === 'make' && canOpenAgent ? 'agents' : navSurface === 'assistants' || navSurface === 'make' ? 'chat' : railMode;
   const phoneMenu = usePhoneMenu(phoneMenuOn);
   const showPhoneMenu = phoneMenu.show;
   const [menuAsked, setMenuAsked] = useState(false);
@@ -258,7 +261,7 @@ export function AppShell() {
     window.location.replace('#/chat');
   }, [activeApp, healthSettled, health, t]);
   const visibleApps = visibleWorkspaces(health).filter((w) => w.id !== 'noevia');
-  const place = visibleApps.some((w) => w.id === 'novies-place') ? { open: activeApp === 'novies-place', go: () => pickWorkspace('novies-place') } : undefined;
+  const place = visibleApps.some((w) => w.id === 'novies-place') ? { name: WORKSPACES.find((w) => w.id === 'novies-place')!.name, open: activeApp === 'novies-place', go: () => pickWorkspace('novies-place') } : undefined;
   // Alt + 1/2/3 opens the first, second or third tab, for the ones that are showing. The same handler is given to the app frame, because a key pressed
   // inside the app never reaches this window. Where Option types a character (a Mac), a text field keeps its own keys.
   const onWorkspaceKey = useCallback((e: KeyboardEvent) => {
@@ -345,24 +348,18 @@ export function AppShell() {
     if (menuRef.current?.contains(document.activeElement)) document.querySelector<HTMLElement>('[data-slim-menu] [aria-expanded]')?.focus();
     showMenu(false);
   };
-  // A click on the page itself puts the second menu away. Not one on something that does its own job, nor the end of selecting text.
+  // A click on the page itself puts the second menu away. Not one on something that does its own job, nor on a message: its words are there to be selected, and
+  // the first click of a double click would already move them away.
   const onPageClick = (e: MouseEvent<HTMLElement>) => {
     const target = e.target as Element;
     if (!menuOpen || isMobile || e.defaultPrevented || !e.currentTarget.contains(target) || !!window.getSelection()?.toString()) return;
-    if (target.closest('a, button, input, textarea, select, label, summary, form, iframe, [contenteditable], [role="button"], [role="separator"], [role="grid"], [tabindex="0"], .composer')) return;
+    if (target.closest('a, button, input, textarea, select, label, summary, form, iframe, [contenteditable], [role="button"], [role="separator"], [role="grid"], [tabindex="0"], .composer, .msg-a, .msg-u')) return;
     closeMenu();
   };
   // What the phone's old More sheet held beside the pages: the account, the models with the engine's light, and the apps that answer. Novie's Place is in the Agents menu.
   const settingsLinks = (
     <PhoneSettingsLinks apps={visibleApps.filter((w) => w.id !== 'novies-place' || !canOpenAgent)} onAccount={() => openSettingsPage('Account')} onEngine={() => setEngineDrawerOpen(true)} onApp={pickWorkspace} />
   );
-  // The page under Settings keeps its name for when it is back (its own title is set only when it changes).
-  const settingsIsPage = overlaid && !settingsDialog;
-  useLayoutEffect(() => {
-    if (!settingsIsPage) return undefined;
-    const before = document.title;
-    return () => { document.title = before; };
-  }, [settingsIsPage]);
   // Small screens open the inspector as a sheet on demand, so it never starts open there.
   const [smallInspector, setSmallInspector] = useState(false);
   const small = isMobile || isTablet;
@@ -390,7 +387,7 @@ export function AppShell() {
           {phoneMenuOn && (
             <PhoneMenu
               panel={phoneMenu.panel}
-              mode={railMode}
+              mode={phoneRail}
               surface={navSurface}
               open={phoneMenuOpen}
               mounted={phoneMenu.mounted}
@@ -419,6 +416,7 @@ export function AppShell() {
               />
             </div>
           )}
+          <PageLead.Provider value={isMobile && settingsIsPage && onSettingsList ? settingsLinks : null}>
           <main ref={pageRef} onClick={onPageClick} inert={isMobile && phoneMenuOpen} className="flex min-h-0 min-w-0 flex-1 flex-col">
             {notice && (
               <div role="status" className="nv-toast flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-sm text-fg-muted">
@@ -434,10 +432,10 @@ export function AppShell() {
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (
-                    <div key={pageSurface} data-route-surface={pageSurface} hidden={overlaid && !settingsDialog} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
+                    <div key={pageSurface} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
                   )}
                   {surface === 'settings' && (
-                    <Later fallback={overlaid ? null : undefined}><PageLead.Provider value={isMobile && !settingsDialog && onSettingsList ? settingsLinks : null}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></PageLead.Provider></Later>
+                    <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
                   )}
                 </>
               ) : null}
@@ -477,6 +475,7 @@ export function AppShell() {
               </div>
             )}
           </main>
+          </PageLead.Provider>
           {engineDrawerMounted && (
             <Later fallback={null}>
               <EngineDrawer open={engineDrawerOpen} onOpenChange={setEngineDrawerOpen} />
@@ -488,7 +487,7 @@ export function AppShell() {
             <nav data-phone-tabs="" aria-label={t('shell.nav.main')} className="tabbar h-tabbar" inert={phoneMenu.open}>
               {PHONE_TABS.filter((m) => surfaceVisible(m.surface, facts)).map((m) => {
                 const Icon = SURFACE_META[m.surface].icon;
-                const lit = !onSettings && railMode === m.rail;
+                const lit = !onSettings && phoneRail === m.rail;
                 return (
                   <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
                     <Icon className="i" strokeWidth={1.6} />
@@ -498,10 +497,9 @@ export function AppShell() {
                 );
               })}
               <button type="button" data-phone-tab="settings" onClick={() => openSettingsPage()} aria-current={onSettings ? 'page' : undefined} className={cn('tab', onSettings && 'cur')}>
-                <Settings className="i" strokeWidth={1.6} />
-                <span>{t('common.settings')}</span>
                 {/* The engine's light, as on the computer's Settings entry. */}
-                <span className="tab-light" data-state={engineState} data-engine-light="" aria-hidden="true" />
+                <span className="tab-lit-icon"><Settings className="i" strokeWidth={1.6} /><span className="tab-light" data-state={engineState} data-engine-light="" aria-hidden="true" /></span>
+                <span>{t('common.settings')}</span>
                 {engineState !== 'unknown' && <span className="sr-only">{t(engineState === 'down' ? 'rail.engineDown' : 'rail.engineIdle')}</span>}
               </button>
             </nav>

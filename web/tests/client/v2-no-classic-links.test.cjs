@@ -51,6 +51,8 @@ test('Classic only names the in-app mode, never the retired screen', () => {
     // Settings > Layout names the locked Agent rail rows by their own labels, so it repeats that entry's name.
     if (rel.startsWith('i18n/settings/')) text = text.replace(/"settings[.]agentRail[.]locked": "[^"]+"/, '');
     if (rel === 'shell/ModeSwitch.tsx' || rel === 'shell/mode-intent.ts') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
+    // The slim menu's tables are keyed by the same mode names.
+    if (rel === 'shell/SlimMenu.tsx') text = text.replace(/\bclassic: /g, '');
     return /["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/.test(text);
   }).map((f) => f.rel);
   assert.deepEqual(hits, []);

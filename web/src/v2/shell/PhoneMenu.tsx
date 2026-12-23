@@ -10,7 +10,7 @@ import { surfaceLabel } from '../i18n/labels';
 import { openPalette } from './CommandPalette';
 import type { RailEntry } from './layout-model';
 import { AGENTS_MAKE_LABEL, MODE_LABEL } from './ModeSwitch';
-import { AgentStopSection, RailList, RailPrimary, RailRow, RailSearch, type AgentNav } from './Rail';
+import { AgentStopSection, RailList, RailPrimary, RailRow, RailSearch, type AgentNav, type RailPlace } from './Rail';
 import type { RailMode } from './rail-mode';
 import { go, type Surface } from './routes';
 import '../i18n/common';
@@ -25,7 +25,7 @@ export interface PhonePlaces {
   /** Whether there is an Agents tab: without one, Make sits in Chat's menu and Novie's Place in Settings. */
   agents: boolean;
   /** Novie's Place, while it answers. */
-  place?: { open: boolean; go: () => void };
+  place?: RailPlace;
 }
 
 /**
@@ -39,13 +39,12 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
   onHome: () => boolean; onClose: () => void;
 }) {
   const t = useT();
-  const title = mode === 'diary' ? surfaceLabel(t, 'diary') : t(MODE_LABEL[mode === 'agents' ? 'agent' : 'classic']);
+  const title = mode === 'diary' ? surfaceLabel(t, 'diary') : t(mode === 'agents' ? MODE_LABEL.agent : MODE_LABEL.classic);
   const to = (s: Surface) => { go(s); onClose(); };
   const make = <RailRow icon={LayoutGrid} label={t(AGENTS_MAKE_LABEL)} collapsed={false} active={surface === 'make'} onClick={() => to('make')} />;
   const extra: ReactNode = mode === 'agents' ? (
     <>
-      {/* Product name, the same in every language. */}
-      {places.place && <RailRow icon={Waves} label="Novie's Place" collapsed={false} active={places.place.open} onClick={() => { places.place?.go(); onClose(); }} />}
+      {places.place && <RailRow icon={Waves} label={places.place.name} collapsed={false} active={places.place.open} onClick={() => { places.place?.go(); onClose(); }} />}
       {make}
     </>
   ) : mode === 'chat' ? (

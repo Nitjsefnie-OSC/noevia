@@ -95,9 +95,9 @@ test('L38-006/010 + L43: the single top switch is Agents | Chat | Diary | Make, 
     assert.deepEqual(modes(d), ['agent', 'classic', 'diary', 'make']);
     assert.deepEqual(d.qa('[data-slim-menu] a > span:first-of-type').map((b) => b.textContent.trim()), ['Agents', 'Chat', 'Diary', 'Make', 'Settings']);
     assert.equal(d.qa('[data-slim-menu]').length, 1, 'one menu');
-    assert.equal(d.q('.mode-switch, .mode-header'), null, 'and no strip across the top');
-    assert.equal(d.q('[data-simple-bar]'), null, 'no duplicate second mode bar');
-    assert.equal(d.q('[role="tablist"][aria-label="Chat or Agent"]'), null, 'no second Chat | Agent segment in the chat');
+    assert.equal(d.qa('.mode-switch, .mode-header').length, 0, 'and no strip across the top');
+    assert.equal(d.qa('[data-simple-bar]').length, 0, 'no duplicate second mode bar');
+    assert.equal(d.qa('[role="tablist"][aria-label="Chat or Agent"]').length, 0, 'no second Chat | Agent segment in the chat');
   });
 });
 
@@ -135,24 +135,25 @@ test('L38-004: from Diary, Chat leaves Diary; and Diary comes back to the Diary 
   });
 });
 
-test('L38-048: Engine and Settings keep the mode you came from and show it', async () => {
+test('L38-048: Engine and Settings are marked as Settings, over the menu of the mode you came from', async () => {
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d);
     await d.waitFor(() => modes(d).length === 4, { what: 'the switch' });
     await go(d, '#/engine');
-    assert.deepEqual(pressed(d), ['classic'], 'Models opened from Chat is in Chat');
-    assert.equal(d.q('[data-mode="classic"]').getAttribute('aria-current'), 'true', 'Engine belongs to no mode: Chat is the mode you came from, not the current page');
+    assert.deepEqual(pressed(d), ['settings'], 'Models opens in Settings on a computer');
+    assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'chat');
     await go(d, '#/settings/layout');
     assert.deepEqual(pressed(d), ['settings'], 'Settings is its own entry now');
     assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'chat', 'over the Chat menu it was opened from');
     await go(d, '#/agents');
     await go(d, '#/engine');
-    assert.deepEqual(pressed(d), ['agent'], 'Machines opened from Agents is in Agents');
+    assert.deepEqual(pressed(d), ['settings']);
+    assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'agents', 'opened from Agents it keeps the Agents menu');
     await go(d, '#/settings/layout');
     assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'agents');
     await go(d, '#/diary');
     await go(d, '#/engine');
-    assert.deepEqual(pressed(d), ['diary']);
+    assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'diary');
   });
 });
 
@@ -185,7 +186,7 @@ test('the slim menu is navigation: links with aria-current; until the Agents che
   await withDom(server, { hash: '#/chat', handler }, async (d) => {
     await mountShell(d, 'admin', { available: true, settled: true });
     await d.waitFor(() => modes(d)[0] === 'agent', { what: 'Agents' });
-    assert.equal(d.q('[data-slim-menu] [data-waiting]'), null);
+    assert.equal(d.qa('[data-slim-menu] [data-waiting]').length, 0);
   });
 });
 
@@ -210,18 +211,18 @@ test('L38-063: Agents is off for the account: no Agents segment, and a link open
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/agents/')).length, 0, 'nothing asks the server for agents data');
     await go(d, '#/chat');
     assert.deepEqual(modes(d), ['classic', 'diary', 'make'], 'from Chat there is no Agents segment');
-    assert.equal(d.q('[data-agents-off]'), null);
+    assert.equal(d.qa('[data-agents-off]').length, 0);
   });
   await withDom(server, { hash: '#/agents', role: 'member', handler: offHandler }, async (d) => {
     await mountShell(d, 'member');
     const panel = await d.waitFor(() => d.q('[data-agents-off]'), { what: 'the panel for a member' });
     assert.match(panel.textContent, /Agents isn't switched on for this account/);
-    assert.equal(d.q('[data-agents-off-admin]'), null, 'a member is not told about administrator settings');
+    assert.equal(d.qa('[data-agents-off-admin]').length, 0, 'a member is not told about administrator settings');
     assert.match(panel.textContent, /Ask an administrator/);
-    // The mode never stays Agents for an account that cannot open it: on Engine the switch shows Chat, and offers no Agents segment.
+    // The mode never stays Agents for an account that cannot open it: Engine lies over the Chat menu, and there is no Agents entry.
     await go(d, '#/engine');
     assert.deepEqual(modes(d), ['classic', 'diary', 'make']);
-    assert.deepEqual(pressed(d), ['classic']);
+    assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'chat');
     await go(d, '#/settings/layout');
     assert.equal(d.q('nav[data-rail-mode]').getAttribute('data-rail-mode'), 'chat');
   });
@@ -236,7 +237,7 @@ test('a server error from the Agents check is not "Agents isn\'t switched on": i
   await withDom(server, { hash: '#/agents', role: 'admin', handler: flaky }, async (d) => {
     await mountShell(d, 'admin');
     const panel = await d.waitFor(() => d.q('[data-agents-unreachable]'), { what: 'the could-not-reach panel' });
-    assert.equal(d.q('[data-agents-off]'), null, 'not the off panel');
+    assert.equal(d.qa('[data-agents-off]').length, 0, 'not the off panel');
     assert.match(panel.textContent, /Couldn't reach Agents/);
     const retry = panel.querySelector('button');
     assert.match(retry.textContent, /Try again/);
@@ -245,8 +246,8 @@ test('a server error from the Agents check is not "Agents isn\'t switched on": i
     await d.click(retry);
     await d.settle(250);
     assert.ok(d.requests.filter((r) => r.url.startsWith('/api/agents/summary')).length > before, 'Retry asks again');
-    assert.equal(d.q('[data-agents-unreachable]'), null);
-    assert.equal(d.q('[data-agents-off]'), null);
+    assert.equal(d.qa('[data-agents-unreachable]').length, 0);
+    assert.equal(d.qa('[data-agents-off]').length, 0);
     assert.ok(modes(d).includes('agent'));
   });
 });
@@ -273,7 +274,7 @@ test('L38-063: Agents is on for the account: the page opens, the segment shows, 
     await mountShell(d, 'admin');
     await d.waitFor(() => modes(d).includes('agent'), { what: 'the Agents segment' });
     await d.settle(200);
-    assert.equal(d.q('[data-agents-off]'), null);
+    assert.equal(d.qa('[data-agents-off]').length, 0);
     assert.ok(d.requests.some((r) => r.url.startsWith('/api/agents/summary')), 'the page reads the agents data');
   });
 });
