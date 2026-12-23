@@ -4,6 +4,8 @@
 // opening a page changes nothing, and the old addresses and the search lead to the new places. jsdom through Vite SSR, made-up answers.
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
 const { openProject } = require('./v2-project-world.cjs');
 const { codeServer } = require('./v2-code-fixtures.cjs');
@@ -110,6 +112,31 @@ test('off: a finished switch is there to switch on, an unfinished one is not; on
     assert.deepEqual(drawn(d), ['generativeUi', 'steerQueue']);
     assert.doesNotMatch(d.text(), /NOEVIA_FEATURE/);
   });
+});
+
+test('what the set-up holds on about your data or sign-in is said without a switch; off, or about something else, it is not', async () => {
+  const { fixedFor } = await lib();
+  const on = answer(true).map((f) => ({ ...f, locked: true }));
+  const said = [...new Set(on.map((f) => f.name))].filter((name) => ['Assistant', 'Engine', 'Privacy', 'Memory', 'Providers', 'Devices', 'Agent', 'Code', 'Backups'].some((p) => fixedFor(p, on).some((f) => f.name === name)));
+  assert.deepEqual(said.sort(), ['chatgptOAuth', 'diaryMcpWrite', 'nativeClientAuth', 'offsiteBackup', 'provenancePolicy', 'routingModes']);
+  assert.deepEqual(fixedFor('Privacy', on.map((f) => ({ ...f, enabled: false }))), []);
+  assert.deepEqual(fixedFor('Privacy', on.map((f) => ({ ...f, locked: false }))), [], 'one that can be changed has its switch');
+  const st = world(answer(false, { diaryMcpWrite: { locked: true, enabled: true } }));
+  await withDom(server, { role: 'admin', hash: '#/settings/privacy', handler: st.handler }, async (d) => {
+    await settings(d);
+    const row = await d.waitFor(() => d.q('[data-feature-fixed="diaryMcpWrite"]')?.closest('[data-setting-row]'), { what: 'the line about the Diary' });
+    assert.match(row.textContent, /only after you approve it.*On\. Set when this server was installed\./);
+    assert.equal(row.querySelectorAll('[role="switch"]').length, 0);
+  });
+});
+
+test('device sign-in says what such a device can reach, in every language', () => {
+  const dir = path.join(__dirname, '..', '..', 'src', 'v2', 'i18n', 'settings');
+  const diary = { 'en-GB': 'Diary', 'de-DE': 'Tagebuch', 'es-ES': 'Diario', 'fr-FR': 'Journal', 'it-IT': 'Diario', 'nb-NO': 'Dagboken', 'nl-NL': 'Dagboek', 'pt-BR': 'Diário', 'sv-SE': 'Dagboken' };
+  for (const [locale, word] of Object.entries(diary)) {
+    const line = fs.readFileSync(path.join(dir, `${locale}.ts`), 'utf8').split('\n').find((l) => l.includes('"settings.switch.nativeClientAuth"'));
+    assert.ok(line.includes(word), `${locale} names the Diary`);
+  }
 });
 
 test('switching saves through the same request as before, an unfinished one can be switched off and on again, and is gone after leaving the page', async () => {
