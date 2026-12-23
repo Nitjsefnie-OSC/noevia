@@ -1180,8 +1180,7 @@ fn upstream_headers(
             HeaderValue::from_static(HERMES_PREFIX),
         );
         if let Some(token) = app.config.workspace_hermes_token.as_ref() {
-            if let Ok(mut v) = HeaderValue::from_str(&format!("Bearer {}", token.as_str())) {
-                v.set_sensitive(true);
+            if let Some(v) = crate::bearer::bearer(token.as_str()) {
                 out.insert(header::AUTHORIZATION, v);
             }
         }
