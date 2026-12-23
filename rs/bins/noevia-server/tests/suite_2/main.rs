@@ -19,6 +19,7 @@ mod model_state_reads;
 mod mods_describe;
 mod node_presence_eager;
 mod novie_screen;
+mod novie_tab;
 mod project_store;
 mod provider_models;
 mod residual_grid;

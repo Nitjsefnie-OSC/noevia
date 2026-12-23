@@ -1056,6 +1056,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "bins/noevia-server/src/novie_tab/door.rs",
+            (
+                &["Command::new"][..],
+                "The one account's chat with Novie: `ssh` with fixed arguments to one configured private address (no name, no DNS), a pinned host key, no command, no forwarding (novie_tab/tests.rs); her chats use local models only",
+            ),
+        ),
+        (
             "bins/noevia-server/src/hermes_diary_bridge.rs",
             (
                 &["UdpSocket"][..],

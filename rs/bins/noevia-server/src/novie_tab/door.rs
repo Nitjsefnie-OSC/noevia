@@ -1,0 +1,648 @@
+//! The line to Novie's door: one `ssh` per request, one JSON line out, JSON lines back
+//! (`rs/contracts/novie-door/examples.v1.json` holds the format's own examples).
+//!
+//! What comes back is read into the few events below and written anew for the page ([`Event::for_page`]). A field or
+//! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
+//! a `Debug` output: nothing here that can hold them implements `Debug`.
+
+use super::Settings;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdout, Command};
+use tokio::time::timeout;
+
+/// The door says something at least every 15 s; after this long without a word the line counts as broken.
+pub const SILENCE: Duration = Duration::from_secs(45);
+/// A short request is over by then or not at all.
+const SHORT: Duration = Duration::from_secs(30);
+/// The longest line: 512 KiB of her text with every byte escaped.
+const LONGEST_LINE: usize = 4 * 1024 * 1024;
+/// The most one short answer may hold (a page of history ends at 4 MiB of text by itself).
+const LONGEST_ANSWER: usize = 32 * 1024 * 1024;
+/// The name the pinned host key is filed under, so it does not depend on the address.
+pub const HOST_ALIAS: &str = "novie-door";
+
+/// An id the door gave out, or one a page sends back. Opaque; only its shape is looked at.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Id(String);
+
+impl TryFrom<String> for Id {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = (1..=64).contains(&v.len()) && v.bytes().all(is_plain);
+        good.then_some(Id(v)).ok_or("not an id")
+    }
+}
+
+impl From<Id> for String {
+    fn from(v: Id) -> String {
+        v.0
+    }
+}
+
+fn is_plain(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+/// The unlock of one browser. It goes into that browser's cookie and into a request, and nowhere else: it has
+/// neither `Debug` nor `Serialize`.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Pass(String);
+
+impl TryFrom<String> for Pass {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = (16..=128).contains(&v.len()) && v.bytes().all(is_plain);
+        good.then_some(Pass(v)).ok_or("not a pass")
+    }
+}
+
+impl Pass {
+    pub fn secret(&self) -> &str {
+        &self.0
+    }
+}
+
+/// `2026-12-24T14:00:00Z` and nothing longer.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Time(String);
+
+impl TryFrom<String> for Time {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = v.len() <= 32 && chrono::DateTime::parse_from_rfc3339(&v).is_ok();
+        good.then_some(Time(v)).ok_or("not a time")
+    }
+}
+
+impl From<Time> for String {
+    fn from(v: Time) -> String {
+        v.0
+    }
+}
+
+impl Time {
+    pub fn seconds_from(&self, now_ms: i64) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(&self.0)
+            .map(|t| t.timestamp() - now_ms.div_euclid(1000))
+            .unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Unlock,
+    Once,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    Once,
+    Deny,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolState {
+    Started,
+    Completed,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Once,
+    Deny,
+    Expired,
+    Stopped,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ending {
+    Completed,
+    Stopped,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Who {
+    Him,
+    Novie,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mood {
+    Awake,
+    Answering,
+    Asleep,
+    Away,
+}
+
+/// What the browser's passkey window is asked, field by field.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    challenge: String,
+    rp_id: String,
+    allow_credentials: Vec<Key>,
+    user_verification: String,
+    timeout: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Key {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+}
+
+/// The question on the approval card.
+#[derive(Serialize, Deserialize)]
+pub struct Card {
+    run: Id,
+    request: Id,
+    generation: u64,
+    command: String,
+    reason: String,
+    choices: Vec<Choice>,
+    expires: Time,
+}
+
+/// Why the door says no. Codes only; the page has the words.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Code {
+    BadRequest,
+    TooLarge,
+    Locked,
+    TouchRefused,
+    ChallengeOver,
+    NotFound,
+    ApprovalOver,
+    AlreadySent,
+    TooMany,
+    Away,
+    /// Also every code this version does not know.
+    #[serde(other)]
+    DoorFailed,
+}
+
+impl Code {
+    pub fn word(self) -> &'static str {
+        match self {
+            Code::BadRequest => "bad_request",
+            Code::TooLarge => "too_large",
+            Code::Locked => "locked",
+            Code::TouchRefused => "touch_refused",
+            Code::ChallengeOver => "challenge_over",
+            Code::NotFound => "not_found",
+            Code::ApprovalOver => "approval_over",
+            Code::AlreadySent => "already_sent",
+            Code::TooMany => "too_many",
+            Code::Away => "away",
+            Code::DoorFailed => "door_failed",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Challenge {
+        challenge_id: Id,
+        #[serde(rename = "for")]
+        purpose: Purpose,
+        options: Options,
+        expires: Time,
+    },
+    Unlocked {
+        pass: Pass,
+        until: Time,
+    },
+    Locked,
+    Accepted {
+        run: Id,
+    },
+    Asleep {
+        until: Time,
+    },
+    Text {
+        add: String,
+    },
+    Aside {
+        text: String,
+    },
+    Tool {
+        name: String,
+        state: ToolState,
+    },
+    Approval(Card),
+    ApprovalOver {
+        request: Id,
+        result: Outcome,
+    },
+    Reply {
+        run: Id,
+        result: Ending,
+        text: String,
+        cut: bool,
+        pictures: u32,
+    },
+    Alive,
+    Stopping {
+        run: Id,
+    },
+    Answered {
+        request: Id,
+        choice: Choice,
+    },
+    Message {
+        message: Id,
+        at: Time,
+        who: Who,
+        text: String,
+        cut: bool,
+        pictures: u32,
+    },
+    Page {
+        older: Option<Id>,
+    },
+    State {
+        unlocked: bool,
+        until: Option<Time>,
+        novie: Option<Mood>,
+        wakes: Option<Time>,
+        #[serde(default)]
+        runs: Vec<Id>,
+        approval: Option<Card>,
+    },
+    Error {
+        code: Code,
+        #[serde(default)]
+        retry_after: Option<u64>,
+        #[serde(default)]
+        run: Option<Id>,
+    },
+    End,
+    /// Something newer than this app: skipped.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Event {
+    /// What the page is told, or nothing. This list is the whole of what can reach a browser from the door.
+    pub fn for_page(&self) -> Option<Value> {
+        Some(match self {
+            Event::Accepted { run } => json!({"event": "accepted", "run": run}),
+            Event::Asleep { until } => json!({"event": "asleep", "until": until}),
+            Event::Text { add } => json!({"event": "text", "add": add}),
+            Event::Aside { text } => json!({"event": "aside", "text": text}),
+            Event::Tool { name, state } => json!({"event": "tool", "name": name, "state": state}),
+            Event::Approval(card) => {
+                let mut v = json!(card);
+                v.as_object_mut()?.insert("event".into(), "approval".into());
+                v
+            }
+            Event::ApprovalOver { request, result } => {
+                json!({"event": "approval_over", "request": request, "result": result})
+            }
+            Event::Reply {
+                run,
+                result,
+                text,
+                cut,
+                pictures,
+            } => {
+                json!({"event": "reply", "run": run, "result": result, "text": text, "cut": cut, "pictures": pictures})
+            }
+            Event::Alive => json!({"event": "alive"}),
+            Event::End => json!({"event": "end"}),
+            Event::Error {
+                code,
+                retry_after,
+                run,
+            } => Refusal::Door {
+                code: *code,
+                retry_after: *retry_after,
+                run: run.clone(),
+            }
+            .for_page(),
+            Event::Challenge { .. }
+            | Event::Unlocked { .. }
+            | Event::Locked
+            | Event::Stopping { .. }
+            | Event::Answered { .. }
+            | Event::Message { .. }
+            | Event::Page { .. }
+            | Event::State { .. }
+            | Event::Unknown => return None,
+        })
+    }
+
+    pub fn is_last(&self) -> bool {
+        matches!(self, Event::End | Event::Error { .. })
+    }
+}
+
+/// Why there is no good answer.
+#[derive(Clone, PartialEq)]
+pub enum Refusal {
+    Door {
+        code: Code,
+        retry_after: Option<u64>,
+        run: Option<Id>,
+    },
+    /// The line didn't come up, broke off, or was silent for too long. What became of the request is not known.
+    Lost,
+    /// The door speaks a newer version of the format.
+    Update,
+    /// Something that is not the format.
+    Odd,
+}
+
+impl Refusal {
+    pub fn code(code: Code) -> Self {
+        Refusal::Door {
+            code,
+            retry_after: None,
+            run: None,
+        }
+    }
+
+    pub fn word(&self) -> &'static str {
+        match self {
+            Refusal::Door { code, .. } => code.word(),
+            Refusal::Lost => "lost",
+            Refusal::Update => "update",
+            Refusal::Odd => "door_failed",
+        }
+    }
+
+    pub fn for_page(&self) -> Value {
+        let (retry_after, run) = match self {
+            Refusal::Door {
+                retry_after, run, ..
+            } => (*retry_after, run.clone()),
+            _ => (None, None),
+        };
+        let mut v = json!({"event": "error", "code": self.word(), "retry_after": retry_after});
+        if let (Some(run), Some(o)) = (run, v.as_object_mut()) {
+            o.insert("run".into(), json!(run));
+        }
+        v
+    }
+}
+
+/// One of the six requests. `fields` is put together by this app, never taken over from a page.
+pub struct Ask {
+    pub id: String,
+    line: Vec<u8>,
+}
+
+impl Ask {
+    pub fn new(what: &'static str, fields: Value) -> Self {
+        Ask::with_id(new_uuid(), what, fields)
+    }
+
+    pub fn with_id(id: String, what: &'static str, fields: Value) -> Self {
+        let mut body = Map::new();
+        body.insert("v".into(), json!(1));
+        body.insert("id".into(), json!(id));
+        body.insert("do".into(), json!(what));
+        if let Value::Object(more) = fields {
+            body.extend(more);
+        }
+        let mut line = Value::Object(body).to_string().into_bytes();
+        line.push(b'\n');
+        Ask { id, line }
+    }
+
+    #[cfg(test)]
+    pub fn body(&self) -> Value {
+        serde_json::from_slice(&self.line).unwrap_or_default()
+    }
+}
+
+/// Random (version 4).
+fn new_uuid() -> String {
+    use rand_core::RngCore;
+    let mut b = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut b);
+    if let [_, _, _, _, _, _, six, _, eight, ..] = &mut b {
+        *six = (*six & 0x0f) | 0x40;
+        *eight = (*eight & 0x3f) | 0x80;
+    }
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let part = |from: usize, to: usize| hex.get(from..to).unwrap_or_default();
+    [
+        part(0, 8),
+        part(8, 12),
+        part(12, 16),
+        part(16, 20),
+        part(20, 32),
+    ]
+    .join("-")
+}
+
+/// `ssh` with everything it may do switched off but the one thing: say a line to the door and read the answer. No
+/// command, no forwarding, no agent, no settings of this machine; one key, and one host key that must match.
+pub fn ssh_arguments(s: &Settings) -> Vec<String> {
+    let mut args: Vec<String> = ["-F", "none", "-T", "-a", "-x"].map(String::from).into();
+    let known = format!("UserKnownHostsFile={}", s.host_key_file.display());
+    let alias = format!("HostKeyAlias={HOST_ALIAS}");
+    for option in [
+        "BatchMode=yes",
+        "IdentitiesOnly=yes",
+        "IdentityAgent=none",
+        "PreferredAuthentications=publickey",
+        "StrictHostKeyChecking=yes",
+        &alias,
+        &known,
+        "GlobalKnownHostsFile=/dev/null",
+        "HostKeyAlgorithms=ssh-ed25519",
+        "UpdateHostKeys=no",
+        "ClearAllForwardings=yes",
+        "PermitLocalCommand=no",
+        "ControlMaster=no",
+        "ControlPath=none",
+        "ConnectTimeout=5",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=2",
+        "LogLevel=QUIET",
+    ] {
+        args.extend(["-o".into(), option.into()]);
+    }
+    args.extend([
+        "-i".into(),
+        s.key_file.display().to_string(),
+        "-l".into(),
+        s.user.clone(),
+        "-p".into(),
+        s.at.port().to_string(),
+        "--".into(),
+        s.at.ip().to_string(),
+    ]);
+    args
+}
+
+/// An answer on its way. Dropping it ends the `ssh`; she goes on by herself.
+pub struct Answer {
+    _ssh: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+impl Answer {
+    pub async fn next(&mut self, wait: Duration) -> Result<Event, Refusal> {
+        self.lines.next(wait).await
+    }
+}
+
+/// Starts the line and says the request.
+pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
+    let mut ssh = Command::new("ssh")
+        .args(ssh_arguments(settings))
+        .env_clear()
+        .env("PATH", &settings.path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| Refusal::Lost)?;
+    let (Some(mut say), Some(hear)) = (ssh.stdin.take(), ssh.stdout.take()) else {
+        return Err(Refusal::Lost);
+    };
+    let Ask { id, line } = ask;
+    let said = timeout(SHORT, async {
+        say.write_all(&line).await?;
+        say.shutdown().await
+    });
+    // An `ssh` that is already gone shows as an answer that never begins.
+    let _ = said.await;
+    drop(say);
+    Ok(Answer {
+        _ssh: ssh,
+        lines: Lines::new(BufReader::new(hear), id),
+    })
+}
+
+/// A short request: everything it answered before its `end`, or why not.
+pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> {
+    let all = async {
+        let mut answer = open(settings, ask).await?;
+        let mut events = Vec::new();
+        loop {
+            match answer.next(SHORT).await? {
+                Event::End => return Ok(events),
+                Event::Error {
+                    code,
+                    retry_after,
+                    run,
+                } => {
+                    return Err(Refusal::Door {
+                        code,
+                        retry_after,
+                        run,
+                    })
+                }
+                event => events.push(event),
+            }
+            if answer.lines.read > LONGEST_ANSWER {
+                return Err(Refusal::Odd);
+            }
+        }
+    };
+    timeout(SHORT, all).await.unwrap_or(Err(Refusal::Lost))
+}
+
+#[derive(Deserialize)]
+struct Head {
+    v: u64,
+    id: Option<String>,
+    n: u64,
+}
+
+/// Reads the answer to one request: whole lines, for this request, in order, each an [`Event`].
+pub struct Lines<R> {
+    from: R,
+    id: String,
+    n: u64,
+    over: bool,
+    read: usize,
+    line: Vec<u8>,
+}
+
+impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
+    pub fn new(from: R, id: String) -> Self {
+        Lines {
+            from,
+            id,
+            n: 0,
+            over: false,
+            read: 0,
+            line: Vec::new(),
+        }
+    }
+
+    /// The next event this app knows. After the last one there is nothing more to ask for.
+    pub async fn next(&mut self, wait: Duration) -> Result<Event, Refusal> {
+        loop {
+            if self.over {
+                return Err(Refusal::Lost);
+            }
+            timeout(wait, self.whole_line())
+                .await
+                .unwrap_or(Err(Refusal::Lost))?;
+            let head: Head = serde_json::from_slice(&self.line).map_err(|_| Refusal::Odd)?;
+            if head.v != 1 {
+                return Err(Refusal::Update);
+            }
+            let event: Event = serde_json::from_slice(&self.line).map_err(|_| Refusal::Odd)?;
+            // The door leaves the id out only when it could not read ours.
+            let ours = head.id.as_deref() == Some(self.id.as_str())
+                || (head.id.is_none() && matches!(event, Event::Error { .. }));
+            if !ours || head.n != self.n {
+                return Err(Refusal::Odd);
+            }
+            self.n += 1;
+            self.over = event.is_last();
+            if !matches!(event, Event::Unknown) {
+                return Ok(event);
+            }
+        }
+    }
+
+    async fn whole_line(&mut self) -> Result<(), Refusal> {
+        self.line.clear();
+        loop {
+            let piece = self.from.fill_buf().await.map_err(|_| Refusal::Lost)?;
+            if piece.is_empty() {
+                return Err(Refusal::Lost);
+            }
+            let end = piece.iter().position(|b| *b == b'\n');
+            let taken = end.map_or(piece.len(), |i| i + 1);
+            self.line
+                .extend_from_slice(piece.get(..taken).unwrap_or_default());
+            self.from.consume(taken);
+            self.read += taken;
+            if self.line.len() > LONGEST_LINE {
+                return Err(Refusal::Odd);
+            }
+            if end.is_some() {
+                return Ok(());
+            }
+        }
+    }
+}

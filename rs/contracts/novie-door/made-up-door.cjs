@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+'use strict';
+// A made-up door for tests, and nothing else: it speaks the format of examples.v1.json with a made-up Novie behind it.
+//   made-up-door.cjs --serve <socket> [rpId] [origin]   the door, with its made-up passkey, until it is stopped
+//   made-up-door.cjs --ask <socket>                     what stands in for `ssh`: one line in, the answer out
+// Required as a module it gives `makeDoor` (web/qa/v2-stub-server.cjs). It is as strict as the real one about the shape of a request, and what
+// she says depends on a word with a # in his message. No real key, no real words, no connection to anything.
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+
+const MARKER = 'MARKER-not-for-the-app';
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const id = (kind) => `${kind}_${crypto.randomBytes(17).toString('base64url').slice(0, 22)}`;
+const stamp = (ms) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
+const sha = (x) => crypto.createHash('sha256').update(x).digest();
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
+class Problem extends Error { constructor(code, more = {}) { super(code); this.line = { event: 'error', code, retry_after: null, ...more }; } }
+
+const text = (most, least = 1) => (v) => typeof v === 'string' && v.length >= least && v.length <= most;
+const is = (...choices) => (v) => choices.includes(v);
+const whole = (low, high) => (v) => Number.isInteger(v) && v >= low && v <= high;
+const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+const fits = (body, must, may = {}) => Object.entries(must).every(([k, good]) => k in body && good(body[k]))
+  && Object.keys(body).every((k) => k in must || (k in may && may[k](body[k])));
+const anId = text(64), piece = text(4096, 0);
+const credential = (v) => plain(v)
+  && fits(v, { id: piece, rawId: piece, type: piece, response: plain }, { clientExtensionResults: plain, authenticatorAttachment: (x) => x === null || piece(x) })
+  && fits(v.response, { clientDataJSON: piece, authenticatorData: piece, signature: piece }, { userHandle: (x) => x === null || piece(x) });
+const which = { run: anId, request: anId, generation: whole(0, 2 ** 53) };
+const pass = { pass: text(128) };
+const SHAPES = {
+  unlock: [[{ step: is('begin') }], [{ step: is('answer'), challenge_id: anId, credential }], [{ step: is('lock'), ...pass }]],
+  send: [[{ message_id: (v) => typeof v === 'string' && UUID.test(v), text: (v) => typeof v === 'string' }, pass]],
+  stop: [[{ run: anId }]],
+  approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
+    [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
+  history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
+  status: [[{}, pass]],
+};
+
+/** A passkey that exists only while this door runs. */
+function makePasskey() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const name = crypto.randomBytes(16).toString('base64url');
+  return {
+    id: name, publicKey, privateKey: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+    touch(options, origin, { flags = 0x05 } = {}) {
+      const said = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: options.challenge, origin, crossOrigin: false }));
+      const data = Buffer.concat([sha(options.rpId), Buffer.from([flags, 0, 0, 0, 0])]);
+      const signature = crypto.sign('sha256', Buffer.concat([data, sha(said)]), privateKey);
+      return { id: name, rawId: name, type: 'public-key', clientExtensionResults: {}, authenticatorAttachment: 'platform',
+        response: { clientDataJSON: said.toString('base64url'), authenticatorData: data.toString('base64url'), signature: signature.toString('base64url'), userHandle: null } };
+    },
+  };
+}
+
+const COMMAND = 'rm -rf /tmp/made-up-folder';
+/** Looks finished at the top; what matters is at its end. */
+const LONG = `echo "tidy up"${'\n'.repeat(160)}rm -rf /tmp/made-up-folder/photos`;
+const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</script>\n\n![away](https://elsewhere.invalid/p.png?q=secret) and [a link](javascript:window.__bad=1)\n\n**Bold** and `code`.';
+
+function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
+  const key = makePasskey();
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], passes: new Map(), away: false, touches: 0, left: 0 };
+  const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
+  let refused = 0;
+
+  const until = (body) => { const at = door.passes.get(sha(body.pass || '').toString('hex')); return at > Date.now() ? at : null; };
+  const needPass = (body) => { if (!until(body)) throw new Problem('locked'); };
+  const challenge = (purpose, bound) => {
+    if (refused >= 10) throw new Problem('too_many', { retry_after: 600 });
+    const raw = sha(JSON.stringify(['made-up-door', 1, purpose, crypto.randomBytes(32).toString('hex'), bound]));
+    const name = id('c');
+    challenges.set(name, { raw, purpose, bound: JSON.stringify(bound), until: Date.now() + challengeMs });
+    return { event: 'challenge', challenge_id: name, for: purpose, options: { challenge: raw.toString('base64url'), rpId, allowCredentials: [{ type: 'public-key', id: key.id }], userVerification: 'required', timeout: challengeMs }, expires: stamp(Date.now() + challengeMs) };
+  };
+  const touched = (body, purpose, bound) => {
+    if (refused >= 10) throw new Problem('too_many', { retry_after: 600 });
+    const kept = challenges.get(body.challenge_id);
+    challenges.delete(body.challenge_id);
+    if (!kept || kept.until <= Date.now()) throw new Problem('challenge_over');
+    let good = false;
+    try {
+      const c = body.credential, said = Buffer.from(c.response.clientDataJSON, 'base64url'), client = JSON.parse(said);
+      const data = Buffer.from(c.response.authenticatorData, 'base64url');
+      good = kept.purpose === purpose && kept.bound === JSON.stringify(bound) && c.id === key.id && client.type === 'webauthn.get'
+        && client.challenge === kept.raw.toString('base64url') && origins.includes(client.origin) && data.subarray(0, 32).equals(sha(rpId)) && (data[32] & 5) === 5
+        && crypto.verify('sha256', Buffer.concat([data, sha(said)]), key.publicKey, Buffer.from(c.response.signature, 'base64url'));
+    } catch { good = false; }
+    if (!good) { refused += 1; throw new Problem('touch_refused'); }
+    door.touches += 1;
+  };
+  const card = (run) => { const a = run.approval; return a && { run: run.id, request: a.request, generation: a.generation, command: a.command, reason: a.reason, choices: a.choices, expires: stamp(a.until) }; };
+  const aRun = (name) => { const run = runs.get(name); if (!run) throw new Problem('not_found'); return run; };
+
+  /** Her side of one message. `say` reaches whoever still listens; she goes on without anybody. */
+  async function play(run, his) {
+    const say = (event, fields = {}) => run.tell({ event, ...fields });
+    const has = (word) => his.includes(`#${word}`);
+    const words = async (all, ms = stepMs) => { for (const w of all.match(/\S+\s*/g) || []) { if (run.stopped) return false; run.said += w; say('text', { add: w }); await wait(ms); } return true; };
+    const ask = async (command, reason, choices = ['once', 'deny']) => {
+      const a = run.approval = { request: id('a'), generation: 7, command, reason, choices, until: Date.now() + approvalMs };
+      const answer = new Promise((r) => { a.answer = r; });
+      const late = setTimeout(() => a.answer('expired'), approvalMs);
+      say('approval', card(run));
+      const result = await answer;
+      clearTimeout(late);
+      run.approval = null;
+      say('approval_over', { request: a.request, result });
+      return result;
+    };
+    say('accepted', { run: run.id });
+    if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); }
+    if (has('cut')) run.hangUp();
+    if (has('silent')) { run.listening = false; run.quiet = true; await wait(3600000); }
+    if (has('newer')) say('mood', { colour: 'green', text: MARKER });
+    if (has('extra')) { say('session_meta', { text: MARKER }); say('tool', { name: 'terminal', state: 'started', args: MARKER, preview: MARKER, output: MARKER }); say('text', { add: 'Hm. ', messages: [MARKER] }); }
+    if (has('tool')) { say('aside', { text: 'Let me look that up.' }); say('tool', { name: 'memory', state: 'started' }); await wait(stepMs * 10); say('tool', { name: 'memory', state: 'completed' }); }
+    let answer = 'All good here. Nothing on fire, nothing waiting on you. What\u2019s up with you?';
+    let result = 'completed';
+    if (/lemon/i.test(his)) answer = 'Bertha, of course.';
+    if (has('foreign')) answer = FOREIGN;
+    if (has('slow')) answer = Array.from({ length: 400 }, (_, i) => `word${i + 1}`).join(' ');
+    if (has('fail')) { answer = 'I was about to say'; result = 'failed'; }
+    if (has('command') || has('long') || has('unreadable')) {
+      await words('I want to clear out a folder. ');
+      const said = await ask(has('long') ? LONG : has('unreadable') ? '' : COMMAND, 'deletes a folder with everything in it', has('unreadable') ? ['deny'] : undefined);
+      answer = said === 'once' ? 'Done. The folder is gone.' : 'Fine, I left it alone.';
+    }
+    if (!(await words(answer)) || run.stopped) result = 'stopped';
+    const all = run.said.trim();
+    door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: all, cut: false, pictures: 0 });
+    runs.delete(run.id);
+    say('reply', { run: run.id, result, text: all, cut: false, pictures: 0, ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
+    run.end();
+  }
+
+  const answers = {
+    unlock(body) {
+      if (body.step === 'begin') return [challenge('unlock', [])];
+      if (body.step === 'lock') { door.passes.delete(sha(body.pass).toString('hex')); return [{ event: 'locked' }]; }
+      touched(body, 'unlock', []);
+      const secret = `p_${crypto.randomBytes(32).toString('base64url')}`, at = Date.now() + 12 * 3600000;
+      door.passes.set(sha(secret).toString('hex'), at);
+      return [{ event: 'unlocked', pass: secret, until: stamp(at) }];
+    },
+    stop(body) { const run = aRun(body.run); run.stopped = true; run.approval?.answer('stopped'); return [{ event: 'stopping', run: run.id }]; },
+    approval(body) {
+      if (body.choice === 'once') needPass(body);
+      const run = aRun(body.run), a = run.approval;
+      if (!a || a.request !== body.request || a.generation !== body.generation || a.until <= Date.now()) throw new Problem('approval_over');
+      if (!a.choices.includes(body.choice)) throw new Problem('bad_request');
+      const bound = [run.id, a.request, a.generation, body.choice, sha(a.command).toString('hex')];
+      if (body.step === 'begin') return [challenge('once', bound)];
+      if (body.choice === 'once') touched(body, 'once', bound);
+      a.answer(body.choice);
+      return [{ event: 'answered', request: a.request, choice: body.choice }];
+    },
+    history(body) {
+      needPass(body);
+      if (body.before && !pages.has(body.before)) throw new Problem('not_found');
+      const end = body.before ? pages.get(body.before) : door.history.length, start = Math.max(0, end - body.limit);
+      let older = null;
+      if (start > 0) { older = id('m'); pages.set(older, start); }
+      return [...door.history.slice(start, end).map((m) => ({ event: 'message', ...m })), { event: 'page', older }];
+    },
+    status(body) {
+      const at = until(body);
+      if (!at) return [{ event: 'state', unlocked: false }];
+      const open = [...runs.values()];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), approval: open.map(card).find(Boolean) ?? null }];
+    },
+  };
+
+  /** One request. `write(line)` gets each line of the answer; `done()` closes the line. */
+  door.handle = (line, write, done) => {
+    let n = 0, name = null;
+    const out = (body) => { write(`${JSON.stringify({ v: door.version ?? 1, id: name, n, ...body })}\n`); n += 1; };
+    const fail = (e) => { out(e instanceof Problem ? e.line : new Problem('door_failed').line); done(); };
+    try {
+      let body;
+      try { body = JSON.parse(line); } catch { throw new Problem('bad_request'); }
+      if (!plain(body) || typeof body.id !== 'string' || !UUID.test(body.id)) throw new Problem('bad_request');
+      name = body.id;
+      door.heard.push(body);
+      const { v, id: _, do: what, ...rest } = body;
+      if (v !== 1 || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (door.fail) throw new Problem(door.fail);
+      if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
+      needPass(rest);
+      if (Buffer.byteLength(rest.text) > 65536) throw new Problem('too_large');
+      if (!rest.text.trim() || rest.text.includes('\0')) throw new Problem('bad_request');
+      const before = messages.get(rest.message_id);
+      if (before) throw new Problem('already_sent', { run: before });
+      if (door.away || rest.text.includes('#away')) throw new Problem('away');
+      if (runs.size >= 5) throw new Problem('too_many', { retry_after: 10 });
+      const run = { id: id('r'), said: '', listening: true, tell(x) { if (run.listening) out(x); } };
+      const alive = setInterval(() => run.tell({ event: 'alive' }), aliveMs);
+      run.hangUp = () => { run.listening = false; clearInterval(alive); done(); };
+      run.end = () => { if (run.listening) out({ event: 'end' }); run.hangUp(); };
+      run.leave = () => { if (runs.has(run.id) && !run.quiet) door.left += 1; run.listening = false; clearInterval(alive); };
+      runs.set(run.id, run);
+      messages.set(rest.message_id, run.id);
+      door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: rest.text, cut: false, pictures: 0 });
+      void play(run, rest.text);
+      return run.leave;
+    } catch (e) { fail(e); }
+    return undefined;
+  };
+  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  return door;
+}
+
+/** What only a test may ask, on the same socket: `{"test": ...}`. */
+const forTests = (door, b) => {
+  if (b.test === 'heard') return { heard: door.heard, touches: door.touches };
+  if (b.test === 'touch') return door.key.touch(b.options, b.origin ?? door.origins[0], b);
+  if (b.test === 'set') { door.set(b); return { ok: true }; }
+  return { passes: door.passes.size, history: door.history, left: door.left };
+};
+
+if (require.main === module) {
+  const [how, at, rpId, origin] = process.argv.slice(2);
+  if (how === '--serve') {
+    const door = makeDoor({ aliveMs: 300, ...(rpId ? { rpId } : {}), ...(origin ? { origins: [origin] } : {}) });
+    fs.rmSync(at, { force: true });
+    net.createServer({ allowHalfOpen: true }, (s) => {
+      let got = '', leave;
+      s.on('error', () => leave?.());
+      s.on('close', () => leave?.());
+      s.setEncoding('utf8');
+      s.on('data', (d) => {
+        if (got === null) return;
+        got += d;
+        if (!got.includes('\n')) return;
+        const line = got.slice(0, got.indexOf('\n'));
+        got = null;
+        let b = null;
+        try { b = JSON.parse(line); } catch { /* the door says so */ }
+        if (b?.test) { s.end(`${JSON.stringify(forTests(door, b))}\n`); return; }
+        leave = door.handle(line, (x) => s.write(x), () => s.end());
+      });
+    }).listen(at, () => process.stdout.write('ready\n'));
+  } else if (how === '--ask') {
+    const s = net.connect(at);
+    s.on('error', () => process.exit(0));
+    process.stdin.pipe(s);
+    s.pipe(process.stdout);
+  } else { process.stderr.write('usage: made-up-door.cjs --serve|--ask <socket>\n'); process.exit(2); }
+}
+module.exports = { makeDoor, COMMAND, LONG, MARKER };
