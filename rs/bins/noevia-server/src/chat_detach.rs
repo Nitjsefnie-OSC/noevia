@@ -404,26 +404,25 @@ fn stop(user: &str, chat: &str, id: Option<&str>) -> Stopping {
 
 /// What a Stop answers: `stopped`, and what became of the reply of a kept turn, waited for `limit` at most (module docs).
 async fn stop_answer(stopping: Stopping, limit: Duration) -> serde_json::Value {
-    let mut answer = serde_json::json!({ "stopped": stopping.stopped });
+    let stopped = stopping.stopped;
+    let unknown = serde_json::json!({ "stopped": stopped });
     let Some(mut save) = stopping.save else {
-        return answer;
+        return unknown;
     };
     let settled = tokio::time::timeout(limit, save.wait_for(Option::is_some)).await;
-    let (word, revision) = match settled {
-        Err(_) => ("pending", None),
+    let word = match settled {
+        Err(_) => "pending",
         // The turn ended without a word about its reply: nothing is claimed.
-        Ok(Err(_)) => return answer,
+        Ok(Err(_)) => return unknown,
         Ok(Ok(save)) => match &*save {
-            Some(Save::Saved { revision }) => ("saved", Some(revision.clone())),
-            Some(Save::Nothing) => ("none", None),
-            Some(Save::Failed) | None => ("failed", None),
+            Some(Save::Saved { revision }) => {
+                return serde_json::json!({ "stopped": stopped, "save": "saved", "revision": revision })
+            }
+            Some(Save::Nothing) => "none",
+            Some(Save::Failed) | None => "failed",
         },
     };
-    answer["save"] = word.into();
-    if let Some(revision) = revision {
-        answer["revision"] = revision.into();
-    }
-    answer
+    serde_json::json!({ "stopped": stopped, "save": word })
 }
 
 /// Whether that detached turn is still there (being prepared or run), and not stopped.
@@ -951,8 +950,7 @@ mod tests {
             }
         );
         assert_eq!(began.elapsed(), Duration::from_millis(3500));
-        let want =
-            |stopped| serde_json::json!({ "stopped": stopped, "save": "saved", "revision": "rev-1" });
+        let want = |stopped| serde_json::json!({ "stopped": stopped, "save": "saved", "revision": "rev-1" });
         assert_eq!(one, want(true));
         assert_eq!(two, want(false));
         // One that comes after the save is answered at once.
@@ -1061,7 +1059,10 @@ mod tests {
         settle().await;
         assert!(active_drains() >= 1);
         let waiting = tokio::time::timeout(Duration::from_millis(200), idle()).await;
-        assert!(waiting.is_err(), "idle while a stopped reply is being saved");
+        assert!(
+            waiting.is_err(),
+            "idle while a stopped reply is being saved"
+        );
         d.saved(true);
         tokio::time::timeout(Duration::from_secs(10), idle())
             .await

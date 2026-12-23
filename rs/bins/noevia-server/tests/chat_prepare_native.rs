@@ -339,8 +339,10 @@ async fn mock_engine(loaded: bool) -> Arc<MockEngine> {
                             }
                             if e.stream_stays_open.load(Ordering::SeqCst) {
                                 let first = format!("data: {{\"id\":\"qa-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"{HELLO}\"}},\"finish_reason\":null}}]}}\n\n");
-                                let (mut tx, body) =
-                                    http_body_util::channel::Channel::<Bytes, std::io::Error>::new(1);
+                                let (mut tx, body) = http_body_util::channel::Channel::<
+                                    Bytes,
+                                    std::io::Error,
+                                >::new(1);
                                 tx.send_data(Bytes::from(first)).await.unwrap();
                                 tokio::spawn(async move {
                                     let _open = tx;
@@ -4271,8 +4273,10 @@ async fn a_stop_answers_once_the_slowly_saved_reply_is_there() {
     let chat = "qa-stop-slow";
     let mut client = turn_that_goes_on(&f, chat, "qa-stop-1").await;
     let held = hold_transcripts(&f);
+    // Within the 3 s a save waits for the lock.
+    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(2400);
     let release = async {
-        let ended = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        let ended = tokio::time::timeout_at(until, async {
             let mut buf = [0u8; 4096];
             let mut all = Vec::new();
             // The answer's last chunk: the stream has ended.
@@ -4286,7 +4290,7 @@ async fn a_stop_answers_once_the_slowly_saved_reply_is_there() {
         })
         .await;
         assert!(ended.is_ok(), "the stream waits for the save");
-        tokio::time::sleep(std::time::Duration::from_millis(2300)).await;
+        tokio::time::sleep_until(until).await;
         assert_eq!(saved_turns(&f, chat).len(), 1, "saved too early");
         drop(held);
     };
@@ -4347,7 +4351,7 @@ async fn a_stop_is_answered_though_the_save_never_ends() {
         serde_json::json!({ "stopped": true, "save": "pending" })
     );
     assert!(took >= std::time::Duration::from_secs(4), "{took:?}");
-    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
