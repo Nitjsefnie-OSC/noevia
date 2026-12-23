@@ -11,10 +11,21 @@ use crate::{
     MAX_PAGES, MAX_PAGE_BYTES, MAX_QUERY_CHARS, MAX_TITLE_CHARS, SAVED_BY_YOU, SEARCH_BYTE_BUDGET,
 };
 use serde::{Deserialize, Serialize};
+use server_projects::originals::{read_below_at_most, ReadError};
 use server_store::json::{remove_owned_page, write_owned_page_checked};
 use server_store::RustAuth;
 
 const INDEX: &str = "index.json";
+
+#[cfg(test)]
+type Probe = Box<dyn Fn()>;
+
+#[cfg(test)]
+thread_local! {
+    /// Run by this thread right before it reads a page's content.
+    pub(crate) static BEFORE_READ: std::cell::RefCell<Option<Probe>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,11 +155,15 @@ impl Store {
 
     fn read_content(&self, space: &str, page: &str) -> Result<String, Error> {
         // A row whose file is gone (a crash, an edit by hand) is a page that does not exist: it
-        // can still be deleted, which removes the row.
-        match std::fs::read_to_string(self.space_dir(space).join(file_name(page))) {
-            Ok(c) => Ok(c),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::NotFound),
-            Err(_) => Err(Error::Corrupt(file_name(page))),
+        // can still be deleted, which removes the row. The same for a link in the file's place; a file
+        // over the page limit was not written here and is not read.
+        #[cfg(test)]
+        BEFORE_READ.with_borrow(|probe| probe.iter().for_each(|p| p()));
+        let name = file_name(page);
+        match read_below_at_most(self.dir(), &["spaces", space, &name], MAX_PAGE_BYTES as u64) {
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| Error::Corrupt(name)),
+            Err(ReadError::Missing) => Err(Error::NotFound),
+            Err(ReadError::Other) => Err(Error::Corrupt(name)),
         }
     }
 
