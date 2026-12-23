@@ -307,6 +307,48 @@ async fn switch_on_an_account_finds_its_own_file_text_only() {
     let _ = stop.send(());
 }
 
+/// sbstndalton/noevia#4500: a linked folder can hold the Diary folder. Its text is never found,
+/// and without a storage connection to say where the Diary is, no linked file is.
+#[tokio::test]
+async fn diary_entries_of_a_linked_folder_are_never_found() {
+    let d = tempfile::tempdir().unwrap();
+    seed_database(d.path());
+    seed_files(d.path());
+    std::fs::write(
+        d.path().join("users").join(QA_A).join("projects.json"),
+        json!({"projects":[{"id":"qa-project-a","name":"QA project A","sourceFolders":["Notes"],"files":[
+            {"name":"Notes/plan.md","source":"Notes","content":"The heliotrope plan (synthetic)."},
+            {"name":"Notes/Diary/2031-01.md","source":"Notes","content":"Synthetic entry: heliotrope day."},
+            {"name":"qa-upload.md","content":"An uploaded heliotrope note (synthetic)."},
+        ]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let (addr, stop) = start(d.path(), &[SWITCH]).await;
+    let target = format!("{ROUTE}?q=heliotrope");
+    let names = |reply: &str| {
+        files(reply)
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect::<Vec<_>>()
+    };
+    let (status, reply) = call(addr, "GET", &target, COOKIE_A).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(names(&reply), ["qa-upload.md"]);
+    Connection::open(d.path().join("cowork.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO storage_connections(user_id,kind,corpus_root,updated_at) VALUES(?1,'webdav','Notes/Diary',1)",
+            [QA_A],
+        )
+        .unwrap();
+    let (status, reply) = call(addr, "GET", &target, COOKIE_A).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(names(&reply), ["Notes/plan.md", "qa-upload.md"]);
+    assert!(!reply.contains("entry") && !reply.contains("2031"));
+    let _ = stop.send(());
+}
+
 #[test]
 fn invalid_switch_value_refuses_startup_without_echoing_value() {
     let base: HashMap<&str, String> = HashMap::from([
