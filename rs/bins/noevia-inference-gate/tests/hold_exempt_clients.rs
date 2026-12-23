@@ -328,7 +328,10 @@ async fn others_still_load_in_the_hold() {
         .header("content-type", "application/json")
         .body(json!({"reason": "test"}).to_string());
     let hold = json_of(hold.send().await.unwrap()).await;
-    let holder = ask(&gate, OTHER).header("x-noevia-maintenance", hold["hold"].as_str().unwrap());
+    // the model goes away behind an old listing: the holder of the maintenance hold may load it again
+    router.configure(|c| c.listing_ms = 3_000);
+    router.set_status(CODE, St::Unloaded);
+    let holder = ask(&gate, CODE).header("x-noevia-maintenance", hold["hold"].as_str().unwrap());
     assert_eq!(holder.send().await.unwrap().status(), 200);
-    assert_eq!(router.status(OTHER), St::Loaded);
+    assert_eq!(router.status(CODE), St::Loaded);
 }
