@@ -2664,3 +2664,64 @@ fn signing_out_the_other_devices_is_one_transaction() {
     assert_eq!(call(&w, &mut here, "DELETE", OTHERS, "", T0 + 2).0, 200);
     assert!(!session_exists(&w, "a-d13") && !session_exists(&w, "b-d13"));
 }
+
+/// Two devices press the button at the same moment: one wins and stays, the other is signed out.
+/// They never end each other.
+#[test]
+fn two_devices_signing_out_the_others_at_once_leave_one_signed_in() {
+    let w = world(false);
+    let id = setup(&w, &mut Browser::new("198.51.100.7"));
+    let mine = format!("SELECT count(*) FROM sessions WHERE user_id='{id}'");
+    let request = |i: usize| Request {
+        method: "DELETE".into(),
+        path: OTHERS.into(),
+        creds: Creds {
+            cookie: Some(format!("cowork_session=race-{i}; cowork_csrf=csrf-{i}")),
+            authorization: None,
+            origin: Some(ORIGIN.into()),
+            csrf: Some(format!("csrf-{i}")),
+            sec_fetch_site: None,
+            method: "DELETE".into(),
+        },
+        user_agent: "synthetic-test".into(),
+        content_type: String::new(),
+        client_ip: "198.51.100.7".into(),
+        body: Body::default(),
+    };
+    for round in 0..60 {
+        w.node.execute("DELETE FROM sessions", []).unwrap();
+        for i in 0..2 {
+            w.node
+                .execute(
+                    "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic Browser','127.0.0.1')",
+                    (
+                        server_auth::js::digest(&format!("race-{i}")),
+                        &id,
+                        server_auth::js::digest(&format!("csrf-{i}")),
+                        T0,
+                        T0 + DAY_MS,
+                    ),
+                )
+                .unwrap();
+        }
+        let start = std::sync::Barrier::new(2);
+        let mut statuses: Vec<u16> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..2)
+                .map(|i| {
+                    let (acct, start, req) = (&w.acct, &start, request(i));
+                    s.spawn(move || {
+                        start.wait();
+                        match acct.handle(&req, T0 + 1) {
+                            Outcome::Reply(r) => r.status,
+                            Outcome::Pass => 0,
+                        }
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 401], "round {round}");
+        assert_eq!(count(&w, &mine), 1, "round {round}");
+    }
+}
