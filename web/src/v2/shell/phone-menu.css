@@ -55,6 +55,13 @@
 /* The top of the phone's Settings: account, models, apps. The rows are the ones Settings itself uses for its groups. */
 /* Its page has no button at the start of the bar: the name lines up with the page. */
 .phone-page .top[data-mobile] > .title:first-child { padding-inline-start: var(--sp-3) }
+/* The bar of an open app: the menu, its name, its own tab. */
+.phone-page .app-head { gap: var(--sp-1); min-height: var(--topbar-h); padding-inline-start: var(--sp-1); font-size: 16px }
+.phone-page .app-head > span { flex: 1; min-width: 0 }
+.phone-page [data-novies-place-caption] { padding: 0 var(--sp-1) var(--sp-2) }
+.phone-page [data-novies-place-caption] .icon-btn { width: var(--tap); height: var(--tap); border-radius: var(--radius-full) }
+.phone-page [data-novies-place-caption] > .order-3 { padding-inline: var(--sp-3) }
+@media (max-height: 480px) { .phone-page [data-novies-place-caption] { padding-block: 0 } }
 .phone-links { padding: var(--sp-4) var(--sp-4) 0 }
 .phone-links button { align-items: center }
 .phone-link-text { display: flex; flex: 1; flex-direction: column; min-width: 0 }

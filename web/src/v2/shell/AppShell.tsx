@@ -428,7 +428,7 @@ export function AppShell() {
             {!onAgentsHome && <Later fallback={null}><ActiveTasksBanner /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp
-              ? (healthSettled && health[activeApp] ? <><WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} /><WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
+              ? (healthSettled && health[activeApp] ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (

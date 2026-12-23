@@ -57,7 +57,7 @@ test('phone: the Noevia logo link (the head of each menu) is a real <a href="#/a
       assert.equal(d.q('nav[data-rail-mode]'), null, `${startHash}: desktop rail is absent on phone`);
       await d.click(await d.waitFor(() => d.q('main [data-menu-button]'), { what: 'the menu button' }));
       const link = await d.waitFor(() => {
-        const el = d.q('[data-phone-menu] a[data-workspace="noevia"][data-brand-home]');
+        const el = d.q('[data-phone-menu] a[data-brand-home]');
         return el && el.getAttribute('href') === '#/agents' ? el : null;
       }, { what: `phone Noevia logo link settling to #/agents from ${startHash}` });
       assert.equal(link.tagName, 'A');

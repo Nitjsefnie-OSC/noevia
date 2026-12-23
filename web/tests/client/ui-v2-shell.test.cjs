@@ -231,7 +231,7 @@ test('the rail offers no Daily brief or Spaces entry, one desktop Settings contr
   const rail = fs.readFileSync(path.join(V2, 'shell', 'Rail.tsx'), 'utf8');
   assert.doesNotMatch(rail, /brief/i);
   assert.doesNotMatch(rail, /(go|goPath|nav)\('spaces'/, 'nothing in the rail opens Spaces');
-  assert.match(rail, /<ProfileButton collapsed=\{false\} onSettings=\{onSettings\} sidebar \/>/, 'one account button; Settings is in the slim menu');
+  assert.match(rail, /<ProfileButton onSettings=\{onSettings\} \/>/, 'one account button; Settings is in the slim menu');
   assert.doesNotMatch(rail, /TOP_ACTIONS|rail\.scheduled/, 'no Scheduled row: it opened a page with no schedule list (L38-020)');
   // Diary's own list (Journal, Files) is the one place the rail links into Diary, and only while you are in Diary.
   assert.doesNotMatch(rail.replace(/function DiaryList[\s\S]*?\n}\n/, '').replace(/diary: \{ label: 'Diary'[^}]*\}/, ''), /nav\('diary'|go\('diary'|to: 'diary'/);

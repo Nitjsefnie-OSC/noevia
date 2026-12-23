@@ -223,7 +223,8 @@ async function nothingLost(browser) {
   await p.waitForFunction(() => location.hash === '#/make'); await settled(p);
   await openMenu(p); await p.locator('[data-phone-menu]').getByRole('button', { name: "Novie's Place" }).tap();
   await p.waitForFunction(() => location.hash === '#/workspace/novies-place'); await settled(p);
-  check(await p.locator('[data-workspace-new-tab]').count() === 1 && await button(p).count() === 1, 'an open app has the menu button and "Open in a new tab" in its bar');
+  await p.locator('[data-novies-place-caption]').waitFor({ timeout: 10000 }); await shot(p, 'novies-place');
+  check(await p.locator('[data-workspace-new-tab]').count() === 1 && await p.locator('main [data-menu-button]').count() === 1, 'an open app has the menu button and "Open in a new tab" in its bar');
   await p.locator('[data-phone-tab="classic"]').tap(); await p.waitForTimeout(600);
   await openMenu(p); r = await rows(p);
   for (const n of ['Search', 'New chat', 'Projects', 'Assistants', 'Archived chats']) check(r.some((x) => x.startsWith(n)), `Chat's menu has ${n}`);
@@ -242,7 +243,7 @@ async function nothingLost(browser) {
   await p.locator('[data-phone-link="account"]').tap(); await p.waitForTimeout(900);
   check(await p.getByRole('button', { name: /Sign out/ }).count() > 0, 'the account page has Sign out');
   await p.locator('[data-phone-tab="settings"]').tap(); await p.locator('[data-phone-link="hermes"]').tap();
-  await p.waitForFunction(() => location.hash === '#/workspace/hermes'); check(true, 'Hermes opens from Settings');
+  await p.waitForFunction(() => location.hash === '#/workspace/hermes'); await p.waitForTimeout(500); await shot(p, 'hermes'); check(true, 'Hermes opens from Settings');
   check(errors.length === 0, `nothing lost: no page errors (${errors.join(' | ') || 'none'})`);
   await ctx.close();
 }
@@ -272,7 +273,7 @@ async function looks(browser) {
   const langs = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
   const fits = (p) => p.evaluate(() => {
     const small = [...document.querySelectorAll('[data-phone-menu]:not([inert]) :is(button, a), nav[data-phone-tabs] button, [data-phone-link], main .top button')].filter((e) => e.getClientRects().length && !e.matches('.phone-menu-close') && (e.getBoundingClientRect().height < 43.5 && (e.parentElement.getBoundingClientRect().height < 43.5 || e.tagName !== 'A'))).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 20)} ${Math.round(e.getBoundingClientRect().height)}`);
-    const cut = [...document.querySelectorAll('nav[data-phone-tabs] button > span:not(.sr-only, .tbadge, .tab-light), [data-phone-menu] .nav-i > span:not(.badge)')].filter((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
+    const cut = [...document.querySelectorAll('nav[data-phone-tabs] button > span:not(.sr-only, .tbadge, .tab-lit-icon), [data-phone-menu] .nav-i > span:not(.badge)')].filter((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
     return { side: document.documentElement.scrollWidth - innerWidth, small, cut };
   });
   // Four pages at a time.

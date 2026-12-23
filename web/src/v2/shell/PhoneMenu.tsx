@@ -59,7 +59,7 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
     <div ref={panel} className="phone-menu" data-phone-menu={mode} tabIndex={-1} inert={!open} role={open ? 'dialog' : undefined} aria-modal={open || undefined} aria-label={t('shell.menu.name', { name: title })}>
       <div className="phone-menu-head">
         {/* The logo is a real link home (#3984), so a long press can open it in a new tab. */}
-        <a href={homeHref} className="icon-btn" data-brand-home="" data-workspace="noevia" aria-label={t('shell.nav.homeLink')}
+        <a href={homeHref} className="icon-btn" data-brand-home="" aria-label={t('shell.nav.homeLink')}
           onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; if (onHome()) e.preventDefault(); onClose(); }}>
           <NoeviaMark className="i" />
         </a>
