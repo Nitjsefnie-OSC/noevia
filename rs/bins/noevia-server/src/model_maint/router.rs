@@ -95,7 +95,7 @@ impl Router {
             .map_err(|e| format!("model router client: {e}"))?;
         let authorization = key
             .filter(|k| !k.is_empty() && *k != "local")
-            .and_then(|k| HeaderValue::from_str(&format!("Bearer {k}")).ok());
+            .and_then(crate::bearer::bearer);
         Ok(Router {
             client,
             base: base.to_owned(),
