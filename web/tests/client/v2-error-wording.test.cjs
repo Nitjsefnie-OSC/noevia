@@ -54,12 +54,12 @@ const PANES = [
   ['Members', '/src/v2/shell/AdminPanes.tsx', 'MembersPane', /could not be loaded/],
 ];
 
-/** The server's switches as Settings shows them on the page Response style (they used to be a page of their own). */
+/** The server's switches as Settings shows them on the page Layout (they used to be a page of their own). */
 async function mountSwitches(d) {
   const { useServerSwitches } = await d.ssr('/src/v2/data/server-switches.ts');
   const { FeatureRows, FeatureRowsFailed } = await d.ssr('/src/v2/shell/FeatureRows.tsx');
   const h = d.React.createElement;
-  const Host = () => { const from = useServerSwitches(true); return h('div', null, h(FeatureRows, { place: 'Assistant', from }), h(FeatureRowsFailed, { from })); };
+  const Host = () => { const from = useServerSwitches(true); return h('div', null, h(FeatureRows, { place: 'Layout', from }), h(FeatureRowsFailed, { from })); };
   await d.mount(h(Host));
   await d.settle();
 }
