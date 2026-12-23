@@ -20,7 +20,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderName, HeaderValue, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use server_projects::{
-    assets, chat_delete, chat_move, chats, context, context_window, file_search::Diary, free_chats,
+    assets, chat_delete, chat_move, chats, context, context_window, diary_folder::Diary, free_chats,
     history, lifecycle, originals, retention, workspace, Ctx, Reply,
 };
 use std::sync::Arc;
@@ -1257,9 +1257,9 @@ fn sweep_queued(app: &Arc<App>, authn: &server_auth::Identity, data_dir: &std::p
     }
 }
 
-/// Where the account's Diary is in its storage, for the file text search. No row, or one that cannot
-/// be read, is [`Diary::Unknown`]: files from linked folders are then left out. Reads no secret.
-fn diary_folder(app: &App, user: &str) -> Diary {
+/// Where the account's Diary is in its storage, for the file text search, a refresh of linked folders and
+/// the clean-up of copies. No row, or one that cannot be read, is [`Diary::Unknown`]. Reads no secret.
+pub(crate) fn diary_folder(app: &App, user: &str) -> Diary {
     app.identity
         .store_blocking()
         .and_then(|store| {

@@ -818,6 +818,7 @@ fn a_refresh_of_the_projects_own_folder_keeps_a_folder_imports_nested_files() {
         project_root: "root",
         progress: &progress,
         lock_wait: std::time::Duration::from_secs(5),
+        diary: &|| crate::diary_folder::Diary::Unknown,
     });
     assert_eq!(reply.status, 200);
     let mut after: Vec<String> = rig
@@ -908,6 +909,7 @@ fn an_upload_waits_a_bounded_time_for_the_project_lock_and_then_says_429() {
         project_root: "root",
         progress: &progress,
         lock_wait: std::time::Duration::from_millis(100),
+        diary: &|| crate::diary_folder::Diary::Unknown,
     };
     for body in [organized("a.md", b"x", ""), legacy_body("b.md", b"x", "")] {
         let started = std::time::Instant::now();

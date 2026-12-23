@@ -34,11 +34,31 @@ pub async fn run(app: &Arc<App>) {
                     "[sources] could not move source text out of projects.json for {id}: {error:?}"
                 );
             }
+            // Copies of Diary entries that a refresh of an earlier version put into projects (#4557).
+            drop_diary_copies(&a, &id, &crate::project_routes::diary_folder(&a, &id));
         }
         Ok(())
     })
     .await;
     if !matches!(result, Ok(Ok(()))) {
         eprintln!("[sources] startup migration skipped");
+    }
+}
+
+/// Takes copies of Diary entries out of the account's projects; the log gets the count, no name.
+pub(crate) fn drop_diary_copies(app: &App, user: &str, diary: &server_projects::diary_folder::Diary) {
+    let Some(data_dir) = app.config.data_dir.as_deref() else {
+        return;
+    };
+    let ctx = server_projects::Ctx {
+        data_dir,
+        user_id: user,
+        switch: app.config.rust_projects,
+        now_ms: crate::identity::now_ms(),
+    };
+    match server_projects::diary_folder::drop_copies(ctx, diary) {
+        Ok(0) => {}
+        Ok(n) => println!("[sources] {n} copies from the Diary folder taken out of projects"),
+        Err(e) => eprintln!("[sources] copies from the Diary folder could not be taken out: {e:?}"),
     }
 }
