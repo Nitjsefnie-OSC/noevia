@@ -3,7 +3,7 @@ import { Folder } from 'lucide-react';
 import type { CodeTask } from '../../shared/code/api';
 import { groupTasks, refreshCodeTasks, useCodeTasks } from '../data/code-tasks';
 import { shortAge } from '../data/workspace';
-import { rowTone, statusWord } from '../lib/code-tab-model';
+import { codePaused, rowTone, statusWord } from '../lib/code-tab-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
@@ -27,7 +27,7 @@ const SHOWN = 5;
 /** Code's menu: the tasks of all projects, under their project, newest first. */
 export function CodeList({ surface, onNavigate }: { surface: Surface | null; onNavigate?: () => void }) {
   const t = useT();
-  const { tasks, total, unfinishedOnly, loaded, failed } = useCodeTasks();
+  const { tasks, total, unfinishedOnly, loaded, failed, paused } = useCodeTasks();
   const [projectId = '', taskId = ''] = useHashParts();
   const [whole, setWhole] = useState<readonly string[]>([]);
   const here = surface === 'code';
@@ -35,7 +35,8 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
     <>
       {!loaded && <p className="code-list-note">{t('common.loading')}</p>}
       {failed && <p role="alert" className="code-list-note">{t(tasks.length > 0 ? 'projects.code.readFailed' : 'projects.code.listFailed')} <button type="button" onClick={() => void refreshCodeTasks()}>{t('common.tryAgain')}</button></p>}
-      {loaded && !failed && tasks.length === 0 && <p className="code-list-note">{t(unfinishedOnly ? 'projects.code.listNoneOpen' : 'projects.code.listEmpty')}</p>}
+      {paused && <p role="status" className="code-list-note">{codePaused()}</p>}
+      {loaded && !failed && !paused && tasks.length === 0 && <p className="code-list-note">{t(unfinishedOnly ? 'projects.code.listNoneOpen' : 'projects.code.listEmpty')}</p>}
       {groupTasks(tasks).map((group) => {
         const all = whole.includes(group.id);
         // The open task is never behind the button.

@@ -19,7 +19,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
-import { CodeBox } from './CodeBox';
+import { CodeBox, PausedNotice } from './CodeBox';
 import { CodeConversation } from './CodeTask';
 import './code.css';
 
@@ -85,7 +85,8 @@ function CodePage({ project, projects, code, canAct, taskId, task, onProject }: 
       <div ref={scroller} className="code-scroll">
         <div className="code-column" data-code-page={taskId ? 'task' : 'new'}>
           {!state && !missing && <p className="code-note">{t('common.loading')}</p>}
-          {missing && (
+          {missing === 'paused' && <PausedNotice />}
+          {missing && missing !== 'paused' && (
             <div role="alert" className="code-note"><p>{t(missing === 'gone' ? 'projects.code.notHere' : 'projects.code.listFailed')}</p>
               {missing === 'failed' && <Button variant="secondary" onClick={() => void code.load()}>{t('common.tryAgain')}</Button>}</div>
           )}

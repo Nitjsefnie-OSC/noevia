@@ -19,6 +19,15 @@ import { useT } from '../i18n';
 
 const SELECT = 'h-control w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
+/** Why no task starts, in plain words, and the way to the switch. */
+export function PausedNotice() {
+  const t = useT();
+  return (
+    <div role="status" data-code-paused="" className="code-paused"><p>{codePaused()}</p>
+      <Button size="sm" variant="secondary" className="phone:min-h-touch" onClick={() => openSettingsPage('Account')}>{t('projects.code.pausedOpen')}</Button></div>
+  );
+}
+
 /** The box at the bottom: what to do, in which project, by which assistant; the rest under Options. While a task of this project works the box holds Stop. A task
  *  that ended cannot be continued by the server, so from there the box starts a new one in the same project, and says so. */
 export function CodeBox({ project, projects, code, state, task, onProject, onStop }: {
@@ -70,10 +79,7 @@ export function CodeBox({ project, projects, code, state, task, onProject, onSto
 
   return (
     <div className="code-box-wrap">
-      {paused && (
-        <div role="status" data-code-paused="" className="code-paused"><p>{codePaused()}</p>
-          <Button size="sm" variant="secondary" className="phone:min-h-touch" onClick={() => openSettingsPage('Account')}>{t('projects.code.pausedOpen')}</Button></div>
-      )}
+      {paused && <PausedNotice />}
       {noRepositories && <p role="status" className="code-box-note">{t('projects.code.noRepos')} <span className="text-fg-subtle">{t('projects.code.technical')} <code>CODE_REPOS</code></span></p>}
       {noHarnesses && (
         <p id="code-no-harness-note" role="status" data-code-no-harness="" className="code-box-note">{t('projects.code.assistantColon')} {t('projects.code.noHarness')}.{' '}

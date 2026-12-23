@@ -10,8 +10,8 @@ export type Decision = 'approve' | 'approve_all' | 'deny';
 export interface CodeProject {
   /** Null until the project has answered once. */
   state: CodeState | null;
-  /** The project could not be read at all: not there, not this person's, or no answer. */
-  missing: 'gone' | 'failed' | null;
+  /** The project could not be read at all: not there, not this person's, no answer, or the Diary is locked. */
+  missing: 'gone' | 'failed' | 'paused' | null;
   error: string;
   /** What is being sent right now ('start', 'decide:<task>', 'cancel:<task>'), or empty. */
   busy: string;
@@ -47,6 +47,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
       if (here()) { setRead({ id: projectId, state, missing: null }); setReadError(''); }
     } catch (e) {
       if (!here()) return;
+      if (isPausedRefusal(e)) { setPaused(true); if (!now.current.state) setRead({ id: projectId, state: null, missing: 'paused' }); return; }
       const gone = [403, 404].includes((e as { status?: number }).status ?? 0);
       if (now.current.state) { if (canAct || !gone) setReadError(readFailed()); } else setRead({ id: projectId, state: null, missing: gone ? 'gone' : 'failed' });
     }

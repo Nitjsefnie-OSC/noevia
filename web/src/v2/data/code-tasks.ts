@@ -10,7 +10,7 @@ import { useVisibleInterval } from '../lib/poll';
 import { apiFetch } from '../../shared/api';
 import { fetchCode, fetchCodeTasks, isUnreadableTask, type CodeTaskRow } from '../../shared/code/api';
 import { CODE_TASK_ANSWERED, parseActiveTasks } from '../../shared/code/active-tasks';
-import { isActiveCode } from '../lib/code-tab-model';
+import { isActiveCode, isPausedRefusal } from '../lib/code-tab-model';
 import type { Project } from '../../shared/types';
 
 export interface CodeTasksState {
@@ -20,10 +20,12 @@ export interface CodeTasksState {
   unfinishedOnly: boolean;
   loaded: boolean;
   failed: boolean;
+  /** The Diary is locked for this account: the server then reads out no task at all. */
+  paused: boolean;
   /** The server let this account read at least one list. For a member that is the answer to "do I have Code". */
   readable: boolean;
 }
-const EMPTY: CodeTasksState = { tasks: [], total: 0, unfinishedOnly: false, loaded: false, failed: false, readable: false };
+const EMPTY: CodeTasksState = { tasks: [], total: 0, unfinishedOnly: false, loaded: false, failed: false, paused: false, readable: false };
 const MEMBER_PROJECTS = 12;
 
 let state = EMPTY;
@@ -59,15 +61,15 @@ async function load(admin: boolean, projects: readonly Project[]): Promise<void>
       try { next = { ...(await fetchCodeTasks()), unfinishedOnly: false, readable: true }; }
       catch (e) {
         // 404 and 405: not there. 403: not for this account, whose own projects may still answer. Anything else is a failure, and tried again.
-        if (![403, 404, 405].includes(status(e))) throw e;
+        if (isPausedRefusal(e) || ![403, 404, 405].includes(status(e))) throw e;
         if (status(e) !== 403) oldServer = true;
       }
     }
     next ??= await olderServer(admin, projects);
-    if (current()) set({ ...next, loaded: true, failed: false });
-  } catch {
+    if (current()) set({ ...next, loaded: true, failed: false, paused: false });
+  } catch (e) {
     // What was shown stays, and the list says that it may be old.
-    if (current()) set({ ...state, loaded: true, failed: true });
+    if (current()) set({ ...state, loaded: true, failed: !isPausedRefusal(e), paused: isPausedRefusal(e) });
   }
 }
 
@@ -82,10 +84,10 @@ export const useCodeTasks = (): CodeTasksState => useSyncExternalStore(subscribe
 export function useCodeAccess(): 'checking' | 'allowed' | 'off' {
   const feature = useFeature('codeHarness');
   const role = useContext(SessionContext)?.user.role;
-  const { loaded, readable } = useCodeTasks();
+  const { loaded, readable, paused } = useCodeTasks();
   if (!feature.known) return 'checking';
   if (!feature.on || !role) return 'off';
-  if (role === 'admin' || readable) return 'allowed';
+  if (role === 'admin' || readable || paused) return 'allowed';
   return loaded ? 'off' : 'checking';
 }
 

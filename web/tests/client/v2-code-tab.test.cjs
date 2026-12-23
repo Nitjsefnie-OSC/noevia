@@ -172,6 +172,16 @@ test('while the Diary is open to Novie, New task says that Code is paused and wh
   await openCode(server, { flags: { codeHarness: true }, routes: withDiary(true, c.routes) }, async (d) => {
     assert.match(d.q('[data-code-paused]').textContent, /paused while Novie can use your Diary/);
   });
+  // The whole account locked: the server reads out nothing about code either.
+  const locked = () => json({ error: 'diary_tainted_external_refused' }, 403);
+  await openCode(server, { flags: { codeHarness: true }, routes: withDiary(true, (rel) => (/\/code/.test(rel) ? locked() : undefined)) }, async (d) => {
+    assert.match(d.q('[data-code-paused]').textContent, /paused while Novie/);
+    assert.doesNotMatch(d.text(), /isn't available|diary_tainted/);
+  });
+  await shell({ hash: '#/code', tasks: locked, routes: (rel) => (/\/code\/active|projects\/p\d\/code/.test(rel) ? locked() : undefined) }, async (d) => {
+    assert.match(menu(d).textContent, /paused while Novie/);
+    assert.equal(menu(d).querySelector('[role="alert"]'), null);
+  });
   const refuse = codeServer({ fail: { start: { status: 403, error: 'diary_tainted_external_refused' } } });
   await openCode(server, { flags: { codeHarness: true }, routes: withDiary(false, refuse.routes) }, async (d) => {
     assert.equal(d.q('[data-code-paused]'), null, 'nothing to say while it is closed');
