@@ -501,7 +501,11 @@ mod tests {
             ("local", ""),
             ("", "Notes/Diary"),
         ] {
-            assert_eq!(Diary::of(kind, folder), Diary::Unknown, "{kind} {folder}");
+            assert_eq!(
+                found(&Diary::of(kind, folder)),
+                ["qa-one/upload.md"],
+                "{kind} {folder}"
+            );
         }
         assert_eq!(found(&Diary::Unknown), ["qa-one/upload.md"]);
         // One name, two spellings in bytes (composed and decomposed): both stay out.

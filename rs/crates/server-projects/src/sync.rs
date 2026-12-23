@@ -58,6 +58,7 @@ const TEXT_EXTENSIONS: [&str; 15] = [
     ".css",
 ];
 const DIARY_STAYS_OUT: &str = "Your Diary folder is never copied into a project.";
+const DIARY_EVERYWHERE: &str = "Your Diary has no folder of its own in this storage, so linked folders are not copied into projects. Give it one under Settings, Storage.";
 const DIARY_UNREADABLE: &str =
     "Where your Diary is could not be read, so nothing was refreshed. Try again shortly.";
 const BUSY_CODE: &str = "large-document-busy";
@@ -387,11 +388,18 @@ impl Run<'_> {
     }
 
     /// What is in the Diary folder is not copied; the answer says so once per place.
-    fn skip_diary(&mut self, folder: &str, at: &str) {
+    fn skip_diary(&mut self, diary: &Diary, folder: &str, at: &str) {
         self.skip(vec![
             ("folder", s(folder)),
             ("file", s(at)),
-            ("reason", s(DIARY_STAYS_OUT)),
+            (
+                "reason",
+                s(if diary.everywhere() {
+                    DIARY_EVERYWHERE
+                } else {
+                    DIARY_STAYS_OUT
+                }),
+            ),
             ("code", s("diary")),
             ("retained", JValue::Bool(false)),
         ]);
@@ -637,7 +645,7 @@ fn run_locked(env: &SyncEnv<'_>, engine: &Budgeted<'_>) -> Result<(Reply, Stats,
     };
     for folder in &folders {
         if diary.keeps_out_folder(&project, folder) {
-            run.skip_diary(folder, folder);
+            run.skip_diary(&diary, folder, folder);
             continue;
         }
         let previous_of = |files: &[JValue]| -> Vec<JValue> {
@@ -693,7 +701,7 @@ fn run_locked(env: &SyncEnv<'_>, engine: &Budgeted<'_>) -> Result<(Reply, Stats,
             folder_import::list_tree(&mut list, folder, &exclude, &mut on_err)
         };
         for path in kept_out.into_inner() {
-            run.skip_diary(folder, &path);
+            run.skip_diary(&diary, folder, &path);
         }
         // A listing that failed at the root halts through the same latch.
         run.halted = halted.into_inner();
@@ -1772,6 +1780,27 @@ mod tests {
     }
 
     #[test]
+    fn where_the_diary_has_no_folder_of_its_own_no_linked_folder_is_read() {
+        let mut rig = Rig::new(
+            r#"{"id":"proj-a","name":"A","chats":[],"instructionSkills":{},"projectFolder":"root/proj-a","sourceFolders":["docs","root/proj-a"]}"#,
+        );
+        rig.storage.put("docs/plan.md", b"plan");
+        rig.storage.put("root/proj-a/Text/up.md", b"upload");
+        rig.diary = Some(Diary::of("webdav", ""));
+        let (reply, body) = rig.sync();
+        assert_eq!(reply.status, 200);
+        assert_eq!(rig.names(), ["root/proj-a/Text/up.md"]);
+        assert!(!rig.storage.log().iter().any(|l| l.contains("docs")));
+        let skips = skipped(&body);
+        assert_eq!(skips[0].get("code").as_str(), Some("diary"));
+        assert_eq!(skips[0].get("reason").as_str(), Some(DIARY_EVERYWHERE));
+        // The way out: a folder of its own.
+        rig.diary = Some(Diary::of("webdav", "Diary"));
+        rig.sync();
+        assert_eq!(rig.names().len(), 2);
+    }
+
+    #[test]
     fn without_knowing_where_the_diary_is_nothing_is_refreshed() {
         let mut rig = Rig::new(PROJECT);
         rig.storage.put("docs/plan.md", b"plan");
@@ -1802,7 +1831,7 @@ mod tests {
                 asked.set(asked.get() + 1);
                 Some(Diary::of(
                     "webdav",
-                    if asked.get() == 1 { "" } else { "docs/Diary" },
+                    if asked.get() == 1 { "Elsewhere" } else { "docs/Diary" },
                 ))
             },
         });
