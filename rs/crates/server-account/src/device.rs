@@ -252,9 +252,10 @@ pub(crate) fn preflight(
         return refuse(Reply::error(405, "method not allowed"));
     }
     if public
-        && !acct
-            .writer
-            .read(|reader| acct.auth.origin_valid(reader, &req.creds))?
+        && (!server_auth::identity::open_fetch_site_valid(&req.creds)
+            || !acct
+                .writer
+                .read(|reader| acct.auth.origin_valid(reader, &req.creds))?)
     {
         return refuse(Reply::error(403, "origin not allowed"));
     }
@@ -310,9 +311,10 @@ pub fn open(
     if req.method != "POST" {
         return Ok(Some(Reply::error(405, "method not allowed").into()));
     }
-    if !acct
-        .writer
-        .read(|r| acct.auth.origin_valid(r, &req.creds))?
+    if !server_auth::identity::open_fetch_site_valid(&req.creds)
+        || !acct
+            .writer
+            .read(|r| acct.auth.origin_valid(r, &req.creds))?
     {
         return Ok(Some(Reply::error(403, "origin not allowed").into()));
     }

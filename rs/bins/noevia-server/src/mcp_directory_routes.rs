@@ -129,7 +129,7 @@ fn with_fields(base: JValue, extra: impl IntoIterator<Item = (&'static str, JVal
 // The preview token: the administrator, the form and the catalogue the preview showed, signed with
 // a key this process made, good for five minutes.
 
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let hashed;
     let key: &[u8] = if key.len() > 64 {
         hashed = Sha256::digest(key);
@@ -360,6 +360,13 @@ async fn row_of(ctx: &Ctx, id: &str) -> Result<Option<Row>, Fail> {
         .await?
 }
 
+async fn check_free(ctx: &Ctx, registry_name: &str) -> Result<(), Fail> {
+    let name = registry_name.to_owned();
+    ctx.mcp
+        .blocking(&ctx.app, move |me, a| me.check_free(a, &name))
+        .await?
+}
+
 async fn add_blocking(ctx: &Ctx, new: New) -> Result<Row, Fail> {
     let actor = ctx.actor.clone();
     ctx.mcp
@@ -583,6 +590,9 @@ async fn add_registry(ctx: &Ctx, body: &JValue) -> Response<Body> {
     let has_key = !pending.is_empty();
     let registry_name = item.get("id").as_str().unwrap_or("").to_owned();
     let title = item.get("name").as_str().unwrap_or("").to_owned();
+    if let Err(e) = check_free(ctx, &registry_name).await {
+        return failed(&e);
+    }
     let found = match ctx.mcp.discover_server(&url, &pending).await {
         Ok(f) => f,
         Err(why) if why == crate::mcp_egress::BUSY => return listing_failure(has_key, &why),
@@ -694,6 +704,12 @@ async fn custom(ctx: &Ctx, body: &JValue, preview: bool) -> Response<Body> {
     };
     let has_key = !pending.is_empty();
     let registry_name = format!("url:{url}");
+    // A preview may still look at a server that is already there.
+    if !preview {
+        if let Err(e) = check_free(ctx, &registry_name).await {
+            return failed(&e);
+        }
+    }
     let personal = body.get("keyMode").as_str() != Some("shared");
     let form = vec![
         title.clone(),

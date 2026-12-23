@@ -871,6 +871,26 @@ async fn model_choices_round_trip_and_persist() {
     assert_eq!(model("bad-model")["hidden"], false);
     assert_eq!(model("bad-model")["failed"], true);
 
+    // Removing a provider removes its choices, in the file they are in, and only its own.
+    let (st, _) = call(
+        f.addr,
+        "PUT",
+        "/api/providers/default/models/kept",
+        ADMIN,
+        r#"{"hidden":true}"#,
+    )
+    .await;
+    assert_eq!(st, 200);
+    let (st, _) = call(f.addr, "DELETE", "/api/providers/m1", MEMBER, "").await;
+    assert_eq!(st, 200);
+    assert!(prefs_file(&member_prefs).get("m1").is_none());
+    assert!(prefs_file(&shared_prefs).get("s1").is_some());
+    let (st, _) = call(f.addr, "DELETE", "/api/providers/s1", ADMIN, "").await;
+    assert_eq!(st, 200);
+    let left = prefs_file(&shared_prefs);
+    assert!(left.get("s1").is_none(), "{left}");
+    assert_eq!(left["default"]["kept"]["hidden"], true, "{left}");
+
     // With the flag off the route is 404 for every signed-in account.
     let off_dir = tempfile::tempdir().unwrap();
     seed(off_dir.path());
