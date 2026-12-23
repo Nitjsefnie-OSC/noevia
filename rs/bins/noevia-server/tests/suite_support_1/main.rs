@@ -27,6 +27,7 @@ mod autotune_cancel;
 mod autotune_native;
 mod autotune_read;
 mod autotune_settings;
+mod brain_mode;
 mod budget_calibration_fences;
 mod chat_move_public;
 mod code_harnesses;

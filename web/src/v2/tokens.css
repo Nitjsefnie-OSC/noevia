@@ -106,6 +106,8 @@
   --dur-base: var(--dur-sm);
   --dur-sheet: var(--dur-md);
   --dur-wake: var(--dur-md);
+  --dur-menu: 420ms;
+  --ease-menu: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
   --ease-exit: cubic-bezier(0.3, 0, 1, 1);
@@ -459,8 +461,8 @@
   --composer-max: 760px;
   --diary-max: 640px;
   --page-max: 1040px;
+  --slim-w: 66px;
   --rail-w: 260px;
-  --rail-collapsed: 56px;
   --inspector-w: 360px;
   --inspector-min: 320px;
   --inspector-max: 520px;
@@ -538,6 +540,7 @@
     --dur-base: 0ms;
     --dur-sheet: 0ms;
     --dur-wake: 0ms;
+    --dur-menu: 0ms;
   }
   *, *::before, *::after {
     animation-duration: 0ms !important;
@@ -565,8 +568,7 @@
   .nv-list-item,
   .nv-shimmer,
   .nv-shimmer-bar,
-  .nv-mark-pulse,
-  .nv-rail-settle :is(.side-head, .side-top, .side-scroll, .side-foot) {
+  .nv-mark-pulse {
     animation: none !important;
     transform: none !important;
   }
@@ -598,6 +600,7 @@
   --dur-base: 0ms;
   --dur-sheet: 0ms;
   --dur-wake: 0ms;
+  --dur-menu: 0ms;
 }
 :root[data-motion="reduce"] *, :root[data-motion="reduce"] *::before, :root[data-motion="reduce"] *::after {
   animation-duration: 0ms !important;
@@ -607,10 +610,6 @@
   transition-delay: 0ms !important;
 }
 :root[data-motion="reduce"] :is(.nv-press:active, .nv-msg-in, .nv-route-in, .nv-tab-in, .nv-dialog, .nv-popover, .nv-dropdown, .nv-select, .nv-tooltip, .nv-sheet-left, .nv-sheet-right, .nv-drawer, .nv-toast, .nv-overlay, .nv-caret, .nv-collapsible-content, .nv-list-item, .nv-shimmer, .nv-shimmer-bar, .nv-mark-pulse) {
-  animation: none !important;
-  transform: none !important;
-}
-:root[data-motion="reduce"] .nv-rail-settle :is(.side-head, .side-top, .side-scroll, .side-foot) {
   animation: none !important;
   transform: none !important;
 }
@@ -714,7 +713,6 @@
   --container-page: var(--page-max);
   --container-menu: calc(100vw - 1rem); /* popup menus never wider than the screen minus an 8px margin each side (#154) */
   --spacing-rail: var(--rail-w);
-  --spacing-rail-collapsed: var(--rail-collapsed);
   --spacing-topbar: var(--topbar-h);
   --spacing-tabbar: var(--tabbar-h);
   --spacing-row: var(--row-h);
@@ -882,7 +880,6 @@
 /* L31: a corner control that clears the notch in an installed app (12 px under the safe-area inset). */
 @utility top-safe-3 { top: calc(env(safe-area-inset-top, 0px) + 0.75rem); }
 @utility min-w-chart { min-width: 30rem; }
-@utility min-w-diagram { min-width: 31.25rem; }
 @utility accent-brand { accent-color: var(--accent); }
 @utility grid-cols-fact { grid-template-columns: minmax(0, 1fr) auto; }
 @utility grid-cols-now-anim { grid-template-columns: minmax(0, 1fr) minmax(0, 20rem); }
@@ -945,6 +942,8 @@
 /* ===== Prototype port: shell (ui-redesign/2026-12-12/prototype/index.html, AREA: base, shell + sidebar, header toggle, mobile) =====
    Class names and values are the prototype's own. Rail = .side, rail rows = .nav-i / .recent, topbar = .top, tab bar = .tabbar. */
 :root { --z-raise: 1; --row-gap: var(--sp-3); --gutter: var(--sp-7); --page-top: var(--sp-8); --page-bottom: var(--sp-12); --section: var(--sp-7); --label: var(--sp-2); --card-pad: var(--sp-4); --icon-gap: var(--sp-2); --fs-t: 14.5px; --fs-meta: 12.5px; --fs-h1m: 28px; --fs-h1: 34px; --fs-tps: 34px; --fs-brand: 15.5px; --fs-label: 12.5px; --fs-row: 13.5px; --fs-tab: 11.5px }
+/* Both menus of the computer lie over the page: while it glides back under them, its head and writing box must not cover the one that is leaving. */
+.slim-menu, .second-menu { z-index: var(--z-raise) }
 body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret-color: var(--accent); }
 .i { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .i.s { width: 16px; height: 16px }
@@ -959,22 +958,16 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (hover: hover) and (pointer: fine) { .icon-btn:hover { background: var(--hover); color: var(--text) } }
 
 .side { display: flex; flex-direction: column; flex: none; min-width: 0; height: 100%; background: var(--surface); border-right: 1px solid var(--border); overflow: hidden }
-.side-head { display: flex; align-items: center; gap: var(--sp-1); height: var(--topbar-h); padding: 0 var(--sp-2) 0 var(--sp-4); flex: none }
-.side.collapsed .side-head { justify-content: center; padding: 0 }
-.brand { display: flex; align-items: center; gap: var(--sp-2); font-weight: 600; font-size: var(--fs-brand); letter-spacing: -.01em; color: var(--text); text-decoration: none; border-radius: var(--radius-sm) }
-.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.side-head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-2); flex: none }
 .side-scroll { flex: 1; overflow: auto; padding: 0 var(--sp-2) var(--sp-3); overscroll-behavior: contain }
-.side.collapsed .side-scroll, .side.collapsed .side-foot { padding-left: var(--sp-2); padding-right: var(--sp-2) }
 .nav-i { display: flex; align-items: center; gap: var(--row-gap); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 14px; text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
 .nav-i > span:not(.badge):not(.avatar) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .nav-i .i { color: var(--text-subtle) }
 .nav-i[aria-current="page"] { background: var(--selected); color: var(--text) }
 .nav-i[aria-current="page"] .i { color: var(--text) }
 .nav-i.danger, .nav-i.danger .i { color: var(--danger) }
-.side.collapsed .nav-i { justify-content: center; padding: 0 }
 @media (hover: hover) and (pointer: fine) { .nav-i:hover { background: var(--hover); color: var(--text) } }
 .nav-i .badge { margin-left: auto; min-width: 18px; height: 18px; padding: 0 var(--sp-1); border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; display: grid; place-items: center }
-.side.collapsed .nav-i .badge, .side.collapsed .nav-i .dot { display: none }
 .side-label { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 var(--sp-2); margin-top: var(--sp-3); font-size: var(--fs-label); color: var(--text-subtle) }
 .side-link { gap: var(--sp-2); color: inherit }
 .recent { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); font-size: var(--fs-row); color: var(--text-muted); text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
@@ -988,20 +981,73 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 
 /* L38 PR 3: one rail skeleton in every mode. Search (the ⌘K palette's door), the mode's primary action, the mode's list, one profile button. Quiet: 32px rows,
    an 8px selected pill, no icon where the words are enough, section labels that stay put while the list scrolls. */
+.side-title { flex: 1; min-width: 0; padding-inline-start: var(--sp-3); font-size: 17px; font-weight: 600; letter-spacing: -.01em }
 .side-top { flex: none; display: flex; flex-direction: column; gap: var(--sp-1); padding: 0 var(--sp-2) var(--sp-2) }
-.side.collapsed .side-top { align-items: center }
 .rail-search { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: var(--row-h); padding: 0 var(--sp-2); border-radius: var(--radius-md); background: var(--field); color: var(--text-subtle); font-size: var(--fs-row); text-align: left; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease }
 .rail-search > span { flex: 1; min-width: 0 }
 .rail-search kbd { font: inherit; font-size: var(--fs-tab); padding: 0 var(--sp-1); border-radius: var(--radius-sm); box-shadow: inset 0 0 0 1px var(--border) }
-.side.collapsed .rail-search { width: var(--control-sm); justify-content: center; padding: 0 }
 @media (hover: hover) and (pointer: fine) { .rail-search:hover { background: var(--hover); color: var(--text) } }
 .nav-i.primary, .nav-i.primary .i { color: var(--text) }
 .nav-i.primary { font-weight: 500 }
 .side-scroll .side-label { position: sticky; top: 0; z-index: var(--z-raise); margin-top: 0; padding-top: var(--sp-3); padding-bottom: var(--sp-1); background: var(--surface) }
 .profile { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: calc(var(--row-h) + var(--sp-2)); padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text); font-size: var(--fs-row); text-align: left; transition: background-color var(--dur-fast) ease }
 .profile .who { flex: 1; min-width: 0 }
-.side.collapsed .profile { justify-content: center; padding: 0 }
 @media (hover: hover) and (pointer: fine) { .profile:hover { background: var(--hover) } }
+
+/* The computer and tablet frame ([data-shell="desktop"], AppShell), from the approved mockup: a quiet sidebar of 36px rows (44px for a finger), and the page
+   head, the messages and the writing box on one centred 720px column. Scoped to that attribute, so a phone, and a computer showing the phone layout, keep theirs. */
+[data-shell="desktop"] { --composer-max: var(--prose-max) }
+[data-shell="desktop"] .side { --row-h: 36px; --control-sm: 36px; --control-xs: 36px }
+:root[data-density="compact"] [data-shell="desktop"] .side { --row-h: 28px; --control-sm: 32px; --control-xs: 28px }
+@media (pointer: coarse) { :root [data-shell="desktop"] .side { --row-h: 44px; --control-sm: 44px; --control-xs: 44px } }
+[data-shell="desktop"] .side-top { padding: 0 var(--sp-3) }
+[data-shell="desktop"] .side-scroll { display: flex; flex-direction: column; padding: 0 var(--sp-3); scroll-padding-block: calc(var(--row-h) + var(--sp-2)) }
+[data-shell="desktop"] .rail-search { padding: 0 var(--sp-3); font-size: 14px }
+[data-shell="desktop"] .rail-search kbd { padding: 0; box-shadow: none; font-size: 12px }
+[data-shell="desktop"] .side :is(.nav-i, .recent) { padding-inline: var(--sp-3); font-size: 14px; text-align: start }
+[data-shell="desktop"] .side .recent > a { text-align: start }
+[data-shell="desktop"] .side .nav-i > .i, [data-shell="desktop"] .side .recent > .i, .side-archive > svg { width: 16px; height: 16px; color: var(--text-subtle) }
+[data-shell="desktop"] .side .nav-i:is(.primary, [aria-current="page"]) > .i, [data-shell="desktop"] .side .recent[aria-current="page"] > .i { color: var(--text) }
+[data-shell="desktop"] .side .nav-i.danger > .i { color: var(--danger) }
+[data-shell="desktop"] .side .recent { gap: var(--sp-3) }
+/* Rows of one list sit together; each group starts a step lower. */
+[data-shell="desktop"] [data-rail-list] { gap: 0 }
+[data-shell="desktop"] [data-rail-list] > section { margin-top: var(--sp-3) }
+[data-shell="desktop"] .side .side-label { min-height: var(--row-h); padding-block: 0; padding-inline: var(--sp-3) 0; font-size: 13px }
+[data-shell="desktop"] .side :is([data-chat-row], [role="group"]) ~ .side-label { margin-top: var(--sp-3) }
+[data-shell="desktop"] .side [role="group"] li .recent { padding-inline-start: 0 }
+[data-shell="desktop"] .side [role="group"] > button { min-height: var(--row-h); padding-inline: var(--sp-3) }
+[data-shell="desktop"] .side .side-link { min-height: var(--row-h) }
+[data-shell="desktop"] .side-label :is(button.size-6), [data-shell="desktop"] .side :is(ul) .size-6 { width: var(--control-xs); height: var(--row-h) }
+/* A chat's age sits at the end of its row; its menu takes that place on hover, on focus, and in the chat that is open. */
+[data-shell="desktop"] .side .recent:has([data-row-menu]) { gap: 0; padding-inline-end: 0 }
+[data-shell="desktop"] .side .recent:has([data-row-menu]) > a { gap: var(--sp-2) }
+[data-shell="desktop"] .side [data-row-menu] { width: var(--control-xs); height: var(--row-h); border-radius: var(--radius-md) }
+@media (hover: hover) {
+  [data-shell="desktop"] .side .recent:not(:hover, :focus-within, :has(a[aria-current="page"], [data-state="open"])) > [data-row-menu] { width: var(--sp-3) }
+}
+[data-shell="desktop"] .side .recent:has(a[aria-current="page"], [data-state="open"]) :is(.end) { display: none }
+[data-shell="desktop"] .side .recent:has(a[aria-current="page"]) > [data-row-menu] { opacity: 1; color: var(--text-muted) }
+/* The list fills the sidebar, so Archived chats is always at its foot, over a long history as under a short one. */
+[data-shell="desktop"] [data-rail-list], [data-shell="desktop"] [data-rail-section]:last-child { flex: 1 0 auto }
+[data-shell="desktop"] [data-rail-list="chat"] { padding-bottom: 0 }
+.side-archive { position: sticky; bottom: 0; z-index: var(--z-raise); flex: none; margin-top: auto; border-radius: 0; background: var(--surface) }
+@media (hover: hover) and (pointer: fine) { .side .side-archive:hover { background: var(--surface) } }
+[data-shell="desktop"] .side-foot { display: flex; align-items: center; gap: var(--sp-1); margin: 0 var(--sp-3); padding: var(--sp-2) 0 }
+[data-shell="desktop"] .profile { flex: 1 1 auto; width: auto; min-width: 0; min-height: var(--row-h); font-size: 14px }
+[data-shell="desktop"] .profile .who { flex: 0 1 auto }
+[data-shell="desktop"] .profile > .i { color: var(--text-subtle) }
+
+[data-shell="desktop"] .top { --head-col: var(--prose-max); height: calc(var(--topbar-h) + var(--sp-4)); padding: 0 max(var(--gutter), calc((100% - var(--head-col)) / 2)); border-bottom: 0 }
+[data-shell="desktop"] .top[data-head-width="page"] { --head-col: calc(var(--page-max) - var(--sp-6) * 2) }
+[data-shell="desktop"] .top .title { max-width: none; font-size: 15px; font-weight: 600 }
+[data-shell="desktop"] .top :is(.icon-btn, [data-slot="button"]) { min-width: 36px; min-height: 36px }
+/* What scrolls under the head fades out instead of being cut. */
+[data-shell="desktop"] .top::after { content: ""; position: absolute; z-index: var(--z-raise); inset: 100% 0 auto; height: var(--sp-4); background: linear-gradient(var(--bg), transparent); pointer-events: none }
+[data-shell="desktop"] [data-column="composer"] { max-width: calc(var(--prose-max) + var(--gutter) * 2); padding-inline: var(--gutter) }
+@media (pointer: coarse) { [data-shell="desktop"] .top :is(.icon-btn, [data-slot="button"]) { min-width: 44px; min-height: 44px } }
+/* A phone on its side is this wide too, with hardly any height: a shorter head. */
+@media (max-height: 30rem) { [data-shell="desktop"] .top { height: var(--topbar-h) } }
 
 /* ⌘K command palette (CommandPalette.tsx). */
 [data-slot="dialog-content"].palette { top: calc(var(--visible-viewport-top, 0px) + max(var(--visible-viewport-height, 100dvh) * 0.14, env(safe-area-inset-top, 0px) + 0.5rem)); translate: -50% 0; max-width: 36rem; max-height: min(calc(var(--visible-viewport-height, 100dvh) * 0.86 - 0.5rem), calc(var(--visible-viewport-height, 100dvh) - max(var(--visible-viewport-height, 100dvh) * 0.14, env(safe-area-inset-top, 0px) + 0.5rem) - env(safe-area-inset-bottom, 0px) - 0.5rem)); gap: 0; padding: 0; overflow: hidden }
@@ -1033,12 +1079,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
    actions on the right, and a hairline only once something has scrolled under it. */
 .top[data-mobile] { height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) var(--sp-1) 0; gap: 0; border-bottom-color: transparent; transition: border-color var(--dur-base) ease }
 .top[data-mobile][data-scrolled] { border-bottom-color: var(--border) }
-/* With the Agents | Chat switch above it, the switch row is the top of the phone screen: it takes the notch inset and the page bar below it
-   does not (one inset, not two), and the switch drops its own hairline so the two rows read as one header. */
-@media (max-width: 767px) {
-  .mode-container .mode-header { border-bottom: 0; padding-top: env(safe-area-inset-top, 0px) } /* beats mode-switch.css, which loads later */
-  .mode-container:has(.mode-header) ~ * .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
-}
 .top[data-mobile] .title { display: block; flex: 1 1 auto; max-width: none; min-width: 0; padding: 0 var(--sp-1); font-size: 16px; font-weight: 600; letter-spacing: -.01em; opacity: 0; transform: translateY(3px); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out) }
 .top[data-mobile][data-title-shown] .title { opacity: 1; transform: none }
 .top[data-mobile] .sp { display: none }
@@ -1876,15 +1916,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   to { translate: 250% 0; }
 }
 
-@keyframes nv-rail-settle-collapsed {
-  from { opacity: 0.72; }
-  to { opacity: 1; }
-}
-@keyframes nv-rail-settle-expanded {
-  from { opacity: 0.72; }
-  to { opacity: 1; }
-}
-
 .nv-overlay[data-state="open"] {
   animation: nv-fade-in var(--dur-sm) var(--ease-standard) both;
 }
@@ -2084,13 +2115,6 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 
 .nv-mark-pulse {
   animation: nv-shimmer 1.4s var(--ease-in-out) infinite;
-}
-
-.nv-rail-settle[data-rail-toggled="true"][data-rail-collapsed="true"] :is(.side-head, .side-top, .side-scroll, .side-foot) {
-  animation: nv-rail-settle-collapsed var(--dur-xs) var(--ease-standard) backwards;
-}
-.nv-rail-settle[data-rail-toggled="true"][data-rail-collapsed="false"] :is(.side-head, .side-top, .side-scroll, .side-foot) {
-  animation: nv-rail-settle-expanded var(--dur-xs) var(--ease-standard) backwards;
 }
 
 .nv-press {

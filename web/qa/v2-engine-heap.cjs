@@ -14,6 +14,8 @@ let PORT = Number(process.env.QA_PORT || 31897);
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 let BASE = `http://127.0.0.1:${PORT}`;
+/** A phone opens the engine by the light in its bar; a computer by the shortcut (its button is in the Settings window). */
+const openEngine = async (p) => { const light = p.locator('[data-engine-entry] button'); if (await light.count()) await light.first().click(); else await p.keyboard.press('Control+Shift+E'); };
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 const SIZES = { wide: { viewport: { width: 1600, height: 900 } }, desktop: { viewport: { width: 1280, height: 800 } }, phone: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } };
 
@@ -80,7 +82,7 @@ async function measure(browser, name, hash) {
   await p.goto(`${BASE}/${hash}`);
   await p.waitForTimeout(3000);
   if (!hash.startsWith('#/engine')) {
-    await p.locator('[data-engine-entry] button').first().click();
+    await openEngine(p);
   }
   if (BUSY) {
     const sel = hash.startsWith('#/engine') ? '[data-engine-animation] [data-silicon]' : '[data-engine-drawer] [data-silicon]';

@@ -1,0 +1,23 @@
+{
+  "description": "A row has no key for something to run.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "checklist",
+      "id": "pack",
+      "title": "Pack for the weekend",
+      "items": [
+        {
+          "id": "1",
+          "label": "a",
+          "action": "delete"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "unknown_key",
+    "path": "spec.root.items[0]"
+  }
+}

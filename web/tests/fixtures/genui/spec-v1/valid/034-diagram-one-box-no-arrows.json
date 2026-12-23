@@ -1,0 +1,19 @@
+{
+  "description": "A diagram may be a single box: the list of arrows may be empty.",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "diagram",
+      "nodes": [
+        {
+          "id": "alone",
+          "label": "Alone"
+        }
+      ],
+      "edges": []
+    }
+  },
+  "expect": {
+    "valid": true
+  }
+}

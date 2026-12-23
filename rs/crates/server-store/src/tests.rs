@@ -584,14 +584,25 @@ fn feature_capability_grants_only_canonical_catalog_keys_and_exact_epoch() {
         )
         .unwrap();
     assert_eq!(epoch, "1234567890abcdef1234567890abcdef");
-    let count: i64 = node
-        .query_row("SELECT count(*) FROM settings", [], |r| r.get(0))
+    // Exactly the catalogue's keys and the epoch: nothing missing, nothing extra.
+    let mut expected: Vec<&str> = server_features::Feature::ALL
+        .iter()
+        .map(|f| server_features::spec(*f).setting)
+        .chain([FEATURE_RUNTIME_INCARNATION_KEY])
+        .collect();
+    expected.sort_unstable();
+    let written: Vec<String> = node
+        .prepare("SELECT key FROM settings ORDER BY key")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
         .unwrap();
     // The newest switch is in the canonical list and was granted like the others.
     assert!(server_features::Feature::ALL
         .iter()
         .any(|f| server_features::spec(*f).setting == "feature:steerQueue"));
-    assert_eq!(count, 27);
+    assert_eq!(written, expected);
 }
 
 #[test]

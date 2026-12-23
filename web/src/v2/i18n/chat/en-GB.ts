@@ -89,6 +89,7 @@ export const EN_GB_CHAT = {
   "chat.links.graph": "Graph",
   "chat.links.graphAria": "One-hop graph of chats linked to and from this chat",
   "chat.engine.label": "Models",
+  "chat.engine.name": "Engine",
   "chat.notify.approvalTitle": "Approval needed",
   "chat.greeting.lateNight": "It's a late‑night jam session.",
   "chat.greeting.lateNightAlt": "Quiet hours, {name}. Good time to think.",

@@ -90,6 +90,7 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.links.graph": "Grafik",
   "chat.links.graphAria": "Direkte Verbindungsgrafik der mit diesem Chat verknüpften Chats",
   "chat.engine.label": "Modelle",
+  "chat.engine.name": "Engine",
   "chat.notify.approvalTitle": "Freigabe nötig",
   "chat.greeting.lateNight": "Zeit für eine Nachtschicht.",
   "chat.greeting.lateNightAlt": "Ruhige Stunden, {name}. Gut zum Nachdenken.",

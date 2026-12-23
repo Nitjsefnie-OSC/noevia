@@ -41,7 +41,7 @@ export function SpacesSurface() {
   else body = <SpacePages key={space.id} space={space} revision={spaces.list?.revision ?? 0} reloadSpaces={spaces.reload} />;
 
   return (
-    <SurfaceLayout title={t('spaces.title')}>
+    <SurfaceLayout title={t('spaces.title')} ownHeading>
       <Column width="page" className="flex min-w-0 flex-col gap-6 py-10">{body}</Column>
     </SurfaceLayout>
   );

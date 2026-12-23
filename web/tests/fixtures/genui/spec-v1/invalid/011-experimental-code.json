@@ -1,0 +1,18 @@
+{
+  "description": "Code is experimental: refused by the v1 validator (the web preview accepts it).",
+  "spec": {
+    "v": 1,
+    "root": {
+      "type": "code",
+      "text": "x = 1"
+    }
+  },
+  "expect": {
+    "valid": false,
+    "code": "experimental_component",
+    "path": "spec.root.type"
+  },
+  "preview": {
+    "valid": true
+  }
+}

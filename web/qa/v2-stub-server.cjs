@@ -21,7 +21,7 @@
 //   saves. POST /api/qa-detach {mode} switches it while running ({holdNextSaveMs} holds the next history save that long, web#340); GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
 //   A message containing 'longreply' streams a long reply slowly.
 //   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, questions, other, confirm,
-//   form, table, chart, progress, keyvalue, six; diagram and explainer are experimental; bad is refused by the client) streams one `ui` event
+//   form, table, chart, progress, keyvalue, six; diagram, bigflow and checklist too; explainer is experimental; bad is refused by the client) streams one `ui` event
 //   {type, uiId: "ui_…", v: 1, spec, fallback, index} with a fallback the stub writes; "/ui <kind> untrusted" adds `untrusted: true` after a public read;
 //   "/ui confirm-tool" also raises a write approval card and keeps the reply open until it is answered or stopped. A `uiAnswer` on /api/chat is
 //   checked as Backend B6 plans it (unknown card or option → 400 uiAnswerInvalid, a second answer → 409 uiAnswerUsed) and the next answer can be
@@ -746,6 +746,8 @@ const UI_FIXTURES = {
   keyvalue: { v: 1, nodes: [{ type: 'keyvalue', title: 'Worker', rows: [{ key: 'Name', value: 'qa-worker' }, { key: 'State', value: 'unhealthy' }, { key: 'Restarts', value: '2' }, { key: 'Home page', value: 'https://example.com/worker stays plain text' }] }] },
   progress: { v: 1, nodes: [{ type: 'progress', title: 'Release steps', steps: [{ label: 'Build web image', state: 'done' }, { label: 'Run tests', state: 'done' }, { label: 'Deploy to staging', state: 'active' }, { label: 'Switch traffic', state: 'pending' }, { label: 'Smoke test', state: 'failed' }] }] },
   diagram: { v: 1, nodes: [{ type: 'diagram', title: 'Request flow', nodes: [{ id: 'u', label: 'Browser' }, { id: 'w', label: 'Web server' }, { id: 'r', label: 'Router' }, { id: 'f', label: 'Fast model' }, { id: 's', label: 'Smart model' }, { id: 'o', label: 'Reply stream' }], edges: [{ from: 'u', to: 'w' }, { from: 'w', to: 'r' }, { from: 'r', to: 'f', label: 'simple' }, { from: 'r', to: 's', label: 'hard' }, { from: 'f', to: 'o' }, { from: 's', to: 'o' }] }] },
+  bigflow: { v: 1, nodes: [{ type: 'diagram', title: 'From an idea to the shelf', summary: 'Anything that fails a check goes back to the draft.', nodes: [{ id: 'idea', label: 'Idea' }, { id: 'draft', label: 'Draft' }, { id: 'text', label: 'Text check by the second reader' }, { id: 'pic', label: 'Pictures' }, { id: 'legal', label: 'Rights and permits' }, { id: 'print', label: 'Print' }, { id: 'web', label: 'Website' }, { id: 'shop', label: 'Shop shelf' }], edges: [{ from: 'idea', to: 'draft' }, { from: 'draft', to: 'text' }, { from: 'draft', to: 'pic' }, { from: 'draft', to: 'legal' }, { from: 'text', to: 'draft', label: 'needs changes' }, { from: 'text', to: 'print', label: 'good' }, { from: 'pic', to: 'print' }, { from: 'legal', to: 'web', label: 'cleared' }, { from: 'pic', to: 'web' }, { from: 'print', to: 'shop' }, { from: 'idea', to: 'shop', label: 'reprint' }] }] },
+  checklist: { v: 1, nodes: [{ type: 'checklist', id: 'pack', title: 'Pack for the weekend', items: [{ id: '1', label: 'Tent and poles', checked: true }, { id: '2', label: 'Two sleeping bags' }, { id: '3', label: 'Stove, gas and a lighter that works in the wind, because last time nobody had one' }, { id: '4', label: 'Map' }] }] },
   explainer: { v: 1, nodes: [{ type: 'explainer', heading: 'What is KV cache?', blocks: ['The KV cache stores the attention keys and values of every token already read, so the model does not recompute them.', 'It grows with context length, which is why long chats need more memory.'], tryIt: { type: 'choices', id: 'try', mode: 'multi', prompt: 'Try it: what would you like to see?', options: [{ id: 'sz', label: 'Size for 128K context' }, { id: 'sp', label: 'How spilling to RAM works' }] } }, { type: 'checklist', id: 'todo', title: 'Next steps', items: [{ id: '1', label: 'Measure f16 speed', checked: true }, { id: '2', label: 'Measure compaction' }] }] },
   bad: { v: 1, nodes: [{ type: 'form', id: 'x', fields: [{ id: 'a', kind: 'text', label: '<img src=x onerror=alert(1)>' }], injected: true }] },
 };
@@ -769,7 +771,8 @@ function genuiFallback(spec) {
     else if (n.type === 'progress') { if (n.title) out.push(n.title); for (const st of n.steps || []) out.push(`[${st.state}] ${st.label}`); }
     else if (n.type === 'keyvalue') { if (n.title) out.push(n.title); for (const r of n.rows || []) out.push(`${r.key}: ${r.value}`); }
     else if (n.type === 'explainer') { out.push(n.heading, ...(n.blocks || [])); }
-    else if (n.type === 'diagram' && n.title) out.push(n.title);
+    else if (n.type === 'checklist') { if (n.title) out.push(n.title); for (const it of n.items) out.push(`[${it.checked ? 'x' : ' '}] ${it.label}`); }
+    else if (n.type === 'diagram') { if (n.title) out.push(n.title); const name = (id) => n.nodes.find((v) => v.id === id).label; for (const e of n.edges) out.push(`${name(e.from)} → ${name(e.to)}${e.label ? ` (${e.label})` : ''}`); if (n.summary) out.push(n.summary); }
     out.push('');
   }
   return out.join('\n').trim().slice(0, 4000);
@@ -1283,6 +1286,20 @@ http.createServer(async (req, res) => {
   }
   const b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
   let dm;
+  // "Describe a change": the words in the request pick the answer (busy, model, nothing, broken, unreadable, slow, paper for a light look; anything else is a deep-sea look).
+  if (p === '/api/mods/describe' && req.method === 'POST') {
+    const said = String(b.text || ''); const no = (status, code) => json({ error: 'QA', code }, status);
+    if (/busy/.test(said)) return no(409, 'busy');
+    if (/model/.test(said)) return no(503, 'no_model');
+    if (/nothing/.test(said)) return no(422, 'nothing');
+    if (/broken/.test(said)) return no(502, 'no_answer');
+    const look = /paper/.test(said)
+      ? { name: 'Paper', version: '1.0.0', theme: { bg: '#faf7ef', surface: '#efe9db', text: '#23201a', accent: '#8a3b12' } }
+      : /unreadable/.test(said)
+      ? { name: 'Grey on grey', version: '1.0.0', theme: { bg: '#777777', surface: '#7a7a7a', text: '#808080', accent: '#757575' } }
+      : { name: 'Deep sea', version: '1.0.0', theme: { bg: '#04141f', surface: '#0b2230', text: '#e6f3f7', accent: '#38b2ac', radius: 'soft', fontUi: 'geometric' } };
+    return void setTimeout(() => { if (!res.destroyed) json({ mod: look }); }, /slow/.test(said) ? 5000 : 300);
+  }
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
   if (p === '/api/qa-novies-place' && req.method === 'POST') {
     if (typeof b.state === 'string') noviesPlace.state = b.state;

@@ -123,11 +123,11 @@ async function runViewport(browser, base, opts) {
   } else {
     await p.locator('[data-tasks-panel]').waitFor({ state: 'visible', timeout: 10000 });
     await p.locator('[data-rail-channel="ops"]').waitFor({ state: 'visible', timeout: 10000 });
-    // D3 rail: exact 3 top items (Everything, Tasks, Make), #Channels, and Sessions
+    // D3 rail: two top rows (Everything, Tasks; Make is in the slim menu), #Channels, and Sessions
     const topItems = await p.locator('nav[data-rail-mode="agents"] .side-top button, nav[data-rail-mode="agents"] [data-rail-list="agents"] > .nav-i').evaluateAll((els) =>
       els.map((e) => (e.textContent || '').trim().replace(/\d+$/, '').trim()).filter((t) => t && !/^Search chats/.test(t)),
     );
-    check(JSON.stringify(topItems) === JSON.stringify(['Everything', 'Tasks', 'Make']), `${tag}: exact 3 top rail items (${topItems.join(', ')})`);
+    check(JSON.stringify(topItems) === JSON.stringify(['Everything', 'Tasks']), `${tag}: two top rows in the Agents menu (${topItems.join(', ')})`);
     check(await p.locator('[data-rail-channel="ops"]').count() === 1 && await p.locator('[data-rail-channel="research"]').count() === 1, `${tag}: #Channels listed in Agents rail`);
     check(await p.locator('[data-agent-sessions]').count() === 1, `${tag}: Sessions section rendered in Agents rail`);
     // D3 polish #1: feed cards match bare composer column width

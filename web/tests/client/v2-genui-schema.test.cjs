@@ -17,10 +17,10 @@ const valid = {
   chart: { type: 'chart', kind: 'line', xLabel: 'x', yLabel: 'y', unit: 'ms', points: [{ label: 'a', value: 1 }] },
   progress: { type: 'progress', steps: [{ label: 'a', state: 'done' }] },
   keyvalue: { type: 'keyvalue', rows: [{ key: 'k', value: 'v' }] },
-};
-const experimental = {
   checklist: { type: 'checklist', id: 'l', items: [{ id: '1', label: 'x', checked: true }] },
   diagram: { type: 'diagram', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ from: 'a', to: 'b' }] },
+};
+const experimental = {
   code: { type: 'code', text: 'if (a < b) {}\tx' },
   diff: { type: 'diff', text: '-a\n+b' },
   explainer: { type: 'explainer', heading: 'H', blocks: ['b'], tryIt: { type: 'choices', id: 'try', mode: 'multi', options: opts } },
@@ -28,7 +28,7 @@ const experimental = {
 const one = (n, o) => validateSpec({ v: 1, root: n }, o);
 const fails = (r, code, p) => { assert.equal(r.ok, false, JSON.stringify(r)); assert.equal(r.code, code, r.reason); if (p) assert.equal(r.path, p); };
 
-test('the catalogue: seven v1 types and five experimental ones, and the tests cover exactly those', () => {
+test('the catalogue: nine v1 types and three experimental ones, and the tests cover exactly those', () => {
   assert.deepEqual([...V1_TYPES].sort(), Object.keys(valid).sort());
   assert.deepEqual([...EXPERIMENTAL_TYPES].sort(), Object.keys(experimental).sort());
 });
@@ -140,7 +140,7 @@ test('the optional plain-text fallback is checked like text, up to 4000 characte
 
 test('table rows must match the columns; edges must name real nodes; ids must be unique; numbers must be finite', () => {
   fails(one({ ...valid.table, rows: [['1', '2']] }), 'row_width');
-  fails(one({ ...experimental.diagram, edges: [{ from: 'a', to: 'zzz' }] }, { experimental: true }), 'unknown_reference');
+  fails(one({ ...valid.diagram, edges: [{ from: 'a', to: 'zzz' }] }), 'unknown_reference');
   fails(validateSpec({ v: 1, nodes: [valid.choices, valid.choices] }), 'duplicate_id', 'spec');
   fails(one({ ...valid.chart, points: [{ label: 'a', value: Infinity }] }), 'bad_number');
   fails(one({ ...valid.chart, points: [{ label: 'a', value: NaN }] }), 'bad_number');

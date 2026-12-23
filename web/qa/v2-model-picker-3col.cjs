@@ -133,7 +133,7 @@ const visibleInputMinFontPx = (p) => p.evaluate(() => {
 async function measureDesktopRects(p) {
   return p.evaluate(() => {
     const popEl = document.querySelector('[data-slot="popover-content"]');
-    const topBars = [...document.querySelectorAll('.mode-header, header.top, [data-top-nav]')]
+    const topBars = [...document.querySelectorAll('header.top, [data-top-nav]')]
       .map((el) => el.getBoundingClientRect())
       .filter((b) => b.height > 0 && b.width > 0 && b.top < 200);
     const navRect = topBars.length

@@ -2,7 +2,7 @@
 // L38 PR 4 "Phone bar fixed" (audit §F row 4). Playwright with a mobile user agent (390 wide, touch) against the built app and the synthetic stub server,
 // with Hermes and n8n answering. Checks: the bottom bar reads Agents, Chat, Diary, More in Agents, Chat, Diary, Settings and Engine; the lit tab is the
 // mode; Settings (opened from the More sheet's profile button) never changes the mode; there is exactly one mode control (no .mode-switch, no header row);
-// the workspace row (Noevia, Hermes, n8n) is in More and opens an app; More has no Stop all or other destructive row. At 1440 the desktop switch is still
+// the workspace row (Noevia, Hermes, n8n) is in More and opens an app; More has no Stop all or other destructive row. At 1440 the slim menu is
 // there and the bar is not. Screenshots at 390 and 1440 when QA_SHOTS is set.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-phone-bar-l38.cjs
 'use strict';
@@ -175,13 +175,12 @@ async function phone(browser, base) {
 async function desktop(browser, base) {
   const { ctx, p, errors } = await signedInPage(browser, base, { viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   await p.goto(`${base}/ui-v2.html#/agents`);
-  await p.locator('.mode-switch').waitFor({ state: 'visible', timeout: 15000 });
+  await p.locator('.slim-menu').waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(700);
   check(await p.locator('nav[data-phone-tabs]').count() === 0, '1440: no phone bar');
-  const modes = await p.locator('.mode-switch [data-mode]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
-  // PR #4002 (ff3c5bad9) added Make as the fourth desktop mode segment.
-  check(JSON.stringify(modes) === JSON.stringify(['agent', 'classic', 'diary', 'make']), `1440: the desktop switch is Agents, Chat, Diary, Make (${modes.join(', ')})`);
-  check(await p.locator('[data-workspace]').count() === 3, '1440: the workspace row is still at the top');
+  const modes = await p.locator('.slim-menu [data-mode]').evaluateAll((els) => els.map((e) => e.getAttribute('data-mode')));
+  check(JSON.stringify(modes) === JSON.stringify(['agent', 'classic', 'diary', 'make', 'settings']), `1440: the slim menu is Agents, Chat, Diary, Make, Settings (${modes.join(', ')})`);
+  check(await p.locator('[data-workspace]').count() === 0, '1440: no workspace row at the top');
   await shot(p, 'agents-1440');
   check(errors.length === 0, `1440: no page errors (${errors.join(' | ') || 'none'})`);
   await ctx.close();
