@@ -153,6 +153,9 @@ test('switching saves through the same request as before, an unfinished one can 
     assert.deepEqual(put.map((r) => [r.url, r.body]), [['/api/admin/features/chatFraming', { enabled: false }]]);
     assert.equal(told, 1, 'the rest of the page hears about it');
     assert.equal(sw().getAttribute('aria-checked'), 'false');
+    const said = (name) => d.q(`[data-feature-switch="${name}"]`).closest('[data-setting-row]').textContent;
+    assert.match(said('chatFraming'), /once you leave this page, this switch is gone/, 'he is told while he can still change his mind');
+    assert.doesNotMatch(said('steerQueue'), /this switch is gone/, 'a finished one that is off stays');
     await d.click(d.q('[data-settings-page-btn="memory"]'));
     await d.settle();
     await d.click(d.q('[data-settings-page-btn="assistant"]'));
@@ -224,6 +227,16 @@ test('old addresses open the page their content is on now, on both screen sizes,
       assert.deepEqual([wide.page, wide.canonical], [page, `#/settings/${slugOf(page)}`], `${slug} wide`);
       if (group) assert.deepEqual(resolveSettingsRoute(slug, admin), { groupId: group, sectionId: slugOf(page), redirected: true }, `${slug} phone`);
     }
+  }
+});
+
+test('an address a phone wrote for a page that has moved to another group follows it there', async () => {
+  const { resolveSettingsRoute } = await server.ssrLoadModule('/src/v2/lib/settings-search.ts');
+  for (const admin of [true, false]) {
+    assert.deepEqual(resolveSettingsRoute('system#features', admin), { groupId: 'chat-assistant', sectionId: 'assistant', redirected: true });
+    assert.deepEqual(resolveSettingsRoute('system', admin, 'advanced'), { groupId: 'appearance', sectionId: 'layout', redirected: true });
+    assert.deepEqual(resolveSettingsRoute('chat-assistant#chat', admin), { groupId: 'chat-assistant', sectionId: 'general', redirected: false }, 'still in its group');
+    assert.deepEqual(resolveSettingsRoute('system#nothing', admin), { groupId: 'system', sectionId: null, redirected: false });
   }
 });
 

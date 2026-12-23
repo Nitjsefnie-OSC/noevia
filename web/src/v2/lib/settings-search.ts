@@ -192,6 +192,9 @@ export function resolveSettingsRoute(slug: string, isAdmin: boolean, fragment = 
   if (GROUP_IDS.has(raw)) {
     const groupId = raw as SettingsGroupId;
     const explicit = frag ? sectionForGroup(groupId, frag, isAdmin) : null;
+    // A phone writes the group and the page (`system#features`): when that page has moved to another group, the address follows it there.
+    const moved = !explicit && Object.hasOwn(SETTINGS_MOVED, frag) ? SETTINGS_LEGACY_REDIRECTS[frag] : undefined;
+    if (moved && moved.group !== groupId) return { groupId: moved.group, sectionId: moved.section, redirected: true };
     return {
       groupId,
       // A bare group names no section: it must not overwrite a jump that is already on its way (search, or a link from a pane).

@@ -384,6 +384,7 @@ export const EN_GB_SETTINGS = {
   "settings.switch.chatgptOAuth": "Each person can connect their own ChatGPT account. Those chats go to OpenAI; Diary text and project images never do.",
   "settings.switch.nativeClientAuth": "Apps on your devices can sign in with a short code that you approve here. Such a device can use your chats, projects and the Diary as you can. Switching it off signs those devices out for good.",
   "settings.fixedOn": "On. Set when this server was installed.",
+  "settings.goesAway": "Not finished yet: once you leave this page, this switch is gone until it is.",
   "settings.switch.agentMissions": "Agents shows what was built, repaired or undone, with one tap to undo.",
   "settings.switch.deepResearch": "Projects get a Research page that saves a report with its sources.",
   "settings.switch.browserExecutor": "Projects get a Browser page, where an agent works on the websites you name and asks before anything important.",
