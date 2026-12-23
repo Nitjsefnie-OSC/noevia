@@ -801,10 +801,7 @@ impl role_engine::Deps for FrontRoles {
         }
         if !has_auth && local_auth_allows(&self.local_auth, req.method, &req.url) {
             if let Some((_, key)) = &self.local_auth {
-                if let Ok(mut value) =
-                    reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key.expose()))
-                {
-                    value.set_sensitive(true);
+                if let Some(value) = crate::bearer::bearer(key.expose()) {
                     b = b.header(reqwest::header::AUTHORIZATION, value);
                 }
             }

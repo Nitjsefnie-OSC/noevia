@@ -311,12 +311,7 @@ impl Gate {
         for (name, value) in self.lane_headers(lane, ticket) {
             req = req.header(name, value);
         }
-        if let Some(mut k) = self
-            .api_key
-            .as_deref()
-            .and_then(|k| HeaderValue::from_str(&format!("Bearer {k}")).ok())
-        {
-            k.set_sensitive(true);
+        if let Some(k) = self.api_key.as_deref().and_then(crate::bearer::bearer) {
             req = req.header(reqwest::header::AUTHORIZATION, k);
         }
         req.body(body).send().await

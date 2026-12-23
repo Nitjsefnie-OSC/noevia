@@ -7,8 +7,9 @@ use std::future::Future;
 
 use js_json::JValue;
 
-/// One request to the engine (chat.cjs `requestWithEffort`'s fetch): JSON body, as written.
-#[derive(Debug, Clone, PartialEq)]
+/// One request to the engine (chat.cjs `requestWithEffort`'s fetch): JSON body, as written. Debug
+/// prints header names and the body's length, never their contents.
+#[derive(Clone, PartialEq)]
 pub struct EngineRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -22,6 +23,26 @@ pub struct EngineRequest {
     /// streamed answer that outlasts it and keeps sending still completes. Not in chat.cjs (recorded
     /// difference, #2982); a transport that cannot bound the headers alone may ignore it.
     pub first_byte_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for EngineRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        // An address with user info, a query or a fragment may carry a key there.
+        let url = if self.url.contains(['@', '?', '#']) {
+            "<address not printed>"
+        } else {
+            self.url.as_str()
+        };
+        f.debug_struct("EngineRequest")
+            .field("url", &url)
+            .field("headers", &names)
+            .field("body_len", &self.body.len())
+            .field("stream", &self.stream)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("first_byte_ms", &self.first_byte_ms)
+            .finish()
+    }
 }
 
 /// An engine answer: its status, headers (lower-case names) and body.
@@ -418,5 +439,35 @@ pub trait Host: Sync {
         _checkpoint: &context_fit::CompactionCheckpoint,
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EngineRequest;
+
+    #[test]
+    fn debug_prints_no_header_value_body_or_address_secret() {
+        let mut request = EngineRequest {
+            url: "http://engine.example/v1/chat/completions".into(),
+            headers: vec![("Authorization".into(), "Bearer sk-qa-secret".into())],
+            body: r#"{"messages":"qa-private-text"}"#.into(),
+            stream: true,
+            timeout_ms: Some(8000),
+            first_byte_ms: None,
+        };
+        let shown = format!("{request:?}");
+        assert!(shown.contains("engine.example") && shown.contains("Authorization"));
+        for secret in ["sk-qa-secret", "Bearer", "qa-private-text"] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        for url in [
+            "http://user:qa-pass@engine.example/v1",
+            "http://engine.example/v1?key=qa-pass",
+            "http://engine.example/v1#qa-pass",
+        ] {
+            request.url = url.into();
+            assert!(!format!("{request:?}").contains("qa-pass"), "{url}");
+        }
     }
 }
