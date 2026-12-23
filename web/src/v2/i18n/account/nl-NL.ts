@@ -418,6 +418,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedTimeout": "Opgeslagen, maar de opslag deed er te lang over om te antwoorden, dus hij kon niet worden gecontroleerd.",
   "account.conn.savedUnverified": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Probeer “Verbinding testen”.",
   "account.conn.savedUnlisted": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Open “Map wijzigen” om te zien of de map er is.",
+  "account.conn.savedUntested": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Open “Verbinding wijzigen” en dan “Verbinding testen”.",
   "account.conn.storageRejected": "De opslag accepteerde die gebruikersnaam en dat wachtwoord niet. Controleer ze en probeer het opnieuw.",
   "account.conn.storageSaveFailed": "De opslag kon niet worden opgeslagen. Controleer de gegevens en probeer het opnieuw.",
   "account.conn.storageTestFailed": "De test is mislukt. Controleer de gegevens en probeer het opnieuw.",
