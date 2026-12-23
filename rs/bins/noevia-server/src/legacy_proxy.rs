@@ -152,6 +152,8 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
 /// `TAINTED_LOCAL_ONLY_ALLOWLIST` (R9). Admitted ONLY at `lib.rs::handle_request` when owned by
 /// Rust's `gateway::serve`, which performs a mandatory per-request model locality check and refuses
 /// any cloud/external model with `403 diary_tainted_external_refused`. Never forwarded to Node.
+///
+/// These match as prefixes. The answers and stops that must match exactly are in `plain_no.rs`, not here.
 pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/v1/chat/completions", "OpenAI-compatible gateway; Rust gateway::serve checks requested model and refuses external/cloud models"),
     ("/v1/completions", "OpenAI-compatible gateway; Rust gateway::serve checks requested model and refuses external/cloud models"),

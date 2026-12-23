@@ -1,6 +1,7 @@
 //! Grouped integration test binary for noevia-server to reduce link overhead.
 
 mod agents_feed;
+mod agents_plain_no;
 mod agents_schedules;
 mod agents_warmup;
 mod budget_watch;

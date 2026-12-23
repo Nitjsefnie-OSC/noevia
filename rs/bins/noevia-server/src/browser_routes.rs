@@ -200,7 +200,7 @@ pub async fn serve(
     data_dir: PathBuf,
     method: String,
     path: String,
-    body: Body,
+    mut body: Body,
 ) -> Response<Body> {
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
@@ -211,7 +211,13 @@ pub async fn serve(
     let cancel =
         method == "POST" && target.task.is_some() && target.action.as_deref() == Some("cancel");
     // R3-1: Refuse starting or driving external browser tasks while this tenant is Diary-tainted.
-    if !cancel
+    if method == "POST" && target.task.is_some() && target.action.as_deref() == Some("approve") {
+        let asked = crate::plain_no::Question::Task;
+        body = match crate::plain_no::admit(app, &user, asked, body).await {
+            Ok(admitted) => admitted.body,
+            Err(refused) => return *refused,
+        };
+    } else if !cancel
         && method == "POST"
         && crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user).await
     {

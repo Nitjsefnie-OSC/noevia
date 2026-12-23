@@ -139,6 +139,7 @@ fn seed(data: &Path) {
 
 struct Rig {
     _dir: tempfile::TempDir,
+    app: Arc<noevia_server::App>,
     data: PathBuf,
     addr: SocketAddr,
     core: Core,
@@ -174,12 +175,13 @@ async fn rig(switch: bool, facts: Value) -> Rig {
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     tokio::spawn(serve(
         listener,
-        app,
+        Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
     Rig {
         _dir: dir,
+        app,
         data,
         addr,
         core: c,
@@ -356,4 +358,60 @@ async fn set_beside_a_core_that_still_runs_browser_tasks_it_writes_nothing() {
     );
     assert_eq!(rig.forwarded(), Vec::<(String, String)>::new());
     assert_eq!(rig.journals(), 0);
+}
+
+/// Locked, only a plain "no" and the stop get as far as the task (`Task not found`); all else is today's 403.
+#[tokio::test]
+async fn a_locked_account_may_say_no_and_stop_and_nothing_else() {
+    let rig = rig(true, json!({"enabled": true, "owner": "front"})).await;
+    let approve = Rig::browser(&format!("/{UNKNOWN}/approve"));
+    let cancel = Rig::browser(&format!("/{UNKNOWN}/cancel"));
+    let no = r#"{"decision":"deny","approvalId":"qa-card"}"#;
+    let gone = (404, json!({"error": "Task not found"}));
+    let others = [
+        r#"{"decision":"approve","approvalId":"qa-card"}"#,
+        r#"{"decision":"approve_all","approvalId":"qa-card"}"#,
+        r#"{"decision":"deny"}"#,
+        r#"{"decision":"deny","approvalId":""}"#,
+        r#"{"decision":"deny","approvalId":["qa-card"]}"#,
+        r#"{"decision":["deny"],"approvalId":"qa-card"}"#,
+        r#"{"decision":"deny","approvalId":"qa-card","remember":true}"#,
+        r#"["deny","qa-card"]"#,
+        "{bad",
+        "",
+    ];
+    // Not locked: as ever.
+    for body in [no, others[0], others[5], others[6]] {
+        let got = rig.call(OWNER, "POST", &approve, Some(body)).await;
+        assert_eq!(got, gone, "{body}");
+    }
+    let got = rig.call(OWNER, "POST", &approve, Some("{bad")).await;
+    assert_eq!(got.0, 400);
+
+    let now = noevia_server::identity::now_ms();
+    rig.app
+        .hermes_diary_bridge
+        .test_set_tenant_taint_times_for_verification(&rig.data, OWNER, now, now + 86_400_000);
+    assert_eq!(rig.call(OWNER, "POST", &approve, Some(no)).await, gone);
+    assert_eq!(rig.call(OWNER, "POST", &cancel, None).await, gone);
+    let refused = |what: &str, got: (u16, Value)| {
+        assert_eq!(got.0, 403, "{what}: {}", got.1);
+        assert_eq!(got.1["code"], "diary_tainted_external_refused", "{what}");
+    };
+    for body in others {
+        refused(body, rig.call(OWNER, "POST", &approve, Some(body)).await);
+    }
+    for (method, path) in [
+        ("POST", Rig::browser("")),
+        ("POST", Rig::browser("/approve")),
+        ("POST", Rig::browser("/cancel")),
+        ("POST", Rig::browser(&format!("/{UNKNOWN}/act"))),
+        ("POST", Rig::browser(&format!("/{UNKNOWN}/finish"))),
+        ("POST", Rig::browser(&format!("/{UNKNOWN}/approve/"))),
+        ("PUT", approve.clone()),
+        ("GET", Rig::browser(&format!("/{UNKNOWN}"))),
+    ] {
+        refused(&path, rig.call(OWNER, method, &path, Some(no)).await);
+    }
+    assert_eq!(rig.forwarded(), Vec::<(String, String)>::new());
 }

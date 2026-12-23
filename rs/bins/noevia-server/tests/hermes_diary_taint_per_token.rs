@@ -2351,5 +2351,7 @@ async fn a_clock_stepping_back_never_shortens_the_account_wide_lock() {
 mod background_jobs;
 #[path = "hermes_diary/novie_switch.rs"]
 mod novie_switch;
+#[path = "hermes_diary/plain_no.rs"]
+mod plain_no;
 #[path = "hermes_diary/review_fixes.rs"]
 mod review_fixes;

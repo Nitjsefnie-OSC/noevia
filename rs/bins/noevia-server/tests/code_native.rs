@@ -1550,6 +1550,102 @@ async fn a_reviewed_direct_task_that_is_denied_is_not_accepted() {
     .await;
 }
 
+/// The account is locked while a card waits: only the plain "no" and the stop get through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_account_may_say_no_to_a_card_and_stop_its_task_and_nothing_else() {
+    within(async {
+        let r = rig(Opts {
+            review: true,
+            ..Opts::default()
+        })
+        .await;
+        let ask = json!({"repository": "qa-repo", "prompt": GREET, "capabilities": ["read_repository", "edit_file"]});
+        let (status, started) = r.start(ask.clone()).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        let card = r.card(&task, "review_change").await["id"].clone();
+        let answer = r.code(&format!("/{task}/approve"));
+        let now = noevia_server::identity::now_ms();
+        r.app
+            .hermes_diary_bridge
+            .test_set_tenant_taint_times_for_verification(&r.data, OWNER, now, now + 86_400_000);
+        let refused = |what: String, got: (u16, Value)| {
+            assert_eq!(got.0, 403, "{what}: {}", got.1);
+            assert_eq!(got.1["code"], "diary_tainted_external_refused", "{what}");
+        };
+        for body in [
+            json!({"decision": "approve", "approvalId": card}),
+            json!({"decision": "approve_all", "approvalId": card}),
+            json!({"decision": "deny"}),
+            json!({"decision": "deny", "approvalId": ""}),
+            json!({"decision": "deny", "approvalId": [card]}),
+            json!({"decision": ["deny"], "approvalId": card}),
+            json!({"decision": "deny", "approvalId": card, "remember": true}),
+            json!(["deny", card]),
+        ] {
+            let got = r.call(OWNER, "POST", &answer, Some(body.clone())).await;
+            refused(body.to_string(), got);
+        }
+        let no = json!({"decision": "deny", "approvalId": card});
+        for (method, path) in [
+            ("POST", r.code("")),
+            ("POST", r.code("/approve")),
+            ("POST", r.code("/cancel")),
+            ("POST", format!("{answer}/")),
+            ("PUT", answer.clone()),
+            ("GET", r.code(&format!("/{task}"))),
+        ] {
+            let got = r.call(OWNER, method, &path, Some(no.clone())).await;
+            refused(format!("{method} {path}"), got);
+        }
+        // Somebody else's "no", and one without the CSRF pair, change nothing.
+        let (status, _) = r.call(OTHER, "POST", &answer, Some(no.clone())).await;
+        assert_eq!(status, 404);
+        let (status, _) = r
+            .call_guarded(OWNER, "POST", &answer, Some(no.clone()), "")
+            .await;
+        assert_eq!(status, 403);
+        let decided = |task: &str| r.journal(task).iter().any(|j| j["type"] == "approval.decided");
+        assert!(!decided(&task), "the card still waits");
+
+        let got = r.call(OWNER, "POST", &answer, Some(no)).await;
+        assert_eq!(got, (200, json!({"ok": true})));
+        let deadline = Instant::now() + DEADLINE;
+        while !r.journal(&task).iter().any(|j| j["type"] == "job.completed") {
+            assert!(Instant::now() < deadline, "the denied task never ended");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let review = r.last(&task, "job.completed")["result"]["review"].clone();
+        assert_eq!(review["accepted"], false, "{review}");
+        r.quiet().await;
+
+        // The stop, while a card waits.
+        let r = rig(Opts {
+            review: true,
+            ..Opts::default()
+        })
+        .await;
+        let (status, started) = r.start(ask).await;
+        assert_eq!(status, 202, "{started}");
+        let task = started["taskId"].as_str().unwrap().to_string();
+        r.card(&task, "review_change").await;
+        r.app
+            .hermes_diary_bridge
+            .test_set_tenant_taint_times_for_verification(&r.data, OWNER, now, now + 86_400_000);
+        let (status, v) = r
+            .call(OWNER, "POST", &r.code(&format!("/{task}/cancel")), None)
+            .await;
+        assert_eq!(status, 200, "{v}");
+        let deadline = Instant::now() + DEADLINE;
+        while !r.journal(&task).iter().any(|j| j["type"] == "job.cancelled") {
+            assert!(Instant::now() < deadline, "the task was not stopped");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        r.quiet().await;
+    })
+    .await;
+}
+
 // ── 5. track R11: the engine facts are the front's (NOEVIA_RUST_ENGINE_FACTS retired) ────────
 
 impl Rig {

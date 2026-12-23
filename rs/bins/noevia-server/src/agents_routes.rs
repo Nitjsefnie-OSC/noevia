@@ -191,7 +191,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         // A path WHATWG parsing changes is refused before the gate, as the identity extractor does.
         return identity::Rejection::BadUrl.into_response();
     }
-    let (parts, body) = req.into_parts();
+    let (parts, mut body) = req.into_parts();
     let creds = identity::creds_of(&parts);
     let layer = Arc::clone(&app.identity);
     let gate_path = path.clone();
@@ -225,7 +225,13 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 | ["schedules", _, "resume"]
                 | ["briefing", "schedule"]
         );
-        if is_egress_mutation {
+        if matches!((&parts.method, rest_pre), (&Method::POST, ["approvals", _])) {
+            let asked = crate::plain_no::Question::Agent;
+            body = match crate::plain_no::admit(app, &user, asked, body).await {
+                Ok(admitted) => admitted.body,
+                Err(refused) => return *refused,
+            };
+        } else if is_egress_mutation {
             if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
                 return refused;
             }

@@ -1,7 +1,7 @@
 //! Native public approval decisions (#2282), answered from the front's own approval registry
 //! (approval_registry.rs, port contract 2026-11-04 S9): no Node bridge.
 use crate::approval_registry::DecideError;
-use crate::{identity, reply, App};
+use crate::{identity, plain_no, reply, App};
 use axum::{
     body::Body,
     http::{Method, Request, Response, StatusCode},
@@ -52,9 +52,12 @@ pub async fn serve(
         Ok(id) => id,
         Err(r) => return r.into_response(),
     };
-    if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &authn.user.id).await {
-        return refused;
-    }
+    let asked = plain_no::Question::Chat;
+    let plain_no::Admitted { body, locked } =
+        match plain_no::admit(app, &authn.user.id, asked, body).await {
+            Ok(admitted) => admitted,
+            Err(refused) => return *refused,
+        };
     let Some(id) = server_projects::js::decode_uri_component(raw.unwrap_or_default()) else {
         return error(StatusCode::BAD_REQUEST, "invalid approval id");
     };
@@ -86,6 +89,10 @@ pub async fn serve(
         Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     if let Err(e) = decision.validate(kind) {
+        // Locked: "local" is no answer to a write, nor "deny" to where to run.
+        if locked {
+            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        }
         return error(StatusCode::BAD_REQUEST, e);
     }
     let fresh = match gate(app, creds, path).await {

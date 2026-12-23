@@ -77,7 +77,15 @@ where
     F: Fn(Request<Incoming>) -> Fut + Send + Sync + Clone + 'static,
     Fut: std::future::Future<Output = Result<Response<UpBody>, std::io::Error>> + Send + 'static,
 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listen_at("127.0.0.1:0", f).await
+}
+
+async fn listen_at<F, Fut>(at: &str, f: F) -> SocketAddr
+where
+    F: Fn(Request<Incoming>) -> Fut + Send + Sync + Clone + 'static,
+    Fut: std::future::Future<Output = Result<Response<UpBody>, std::io::Error>> + Send + 'static,
+{
+    let listener = TcpListener::bind(at).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -197,6 +205,11 @@ async fn core_service(
                 ("notRun", JValue::Bool(true)),
             ]))
         }
+        "/internal/chat/tools/target" => ok(js::obj([
+            ("target", js::s("QA file")),
+            ("kind", js::s("drive")),
+        ])),
+        "/internal/chat/tools/grant" => ok(js::obj([("granted", JValue::Bool(false))])),
         "/internal/chat/native/busy" => ok(js::obj([("busy", JValue::Bool(false))])),
         "/internal/chat/native/title-auto-named" => {
             ok(js::obj([("autoNamed", JValue::Bool(true))]))
@@ -240,6 +253,7 @@ async fn provider_service(
 
 struct Front {
     _dir: tempfile::TempDir,
+    app: Arc<noevia_server::App>,
     data: PathBuf,
     addr: SocketAddr,
     jar: String,
@@ -275,7 +289,7 @@ async fn front(core: SocketAddr, providers: Option<&str>) -> Front {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
         listener,
-        app,
+        Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
@@ -303,6 +317,7 @@ async fn front(core: SocketAddr, providers: Option<&str>) -> Front {
         .unwrap();
     Front {
         _dir: dir,
+        app,
         data,
         addr,
         jar,
@@ -340,6 +355,71 @@ async fn chat(f: &Front, body: &str) -> (u16, String) {
     drop(send);
     conn.abort();
     (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// POST /api/chat as [`chat`]; when its card shows, the account is locked (if `lock`) and the card answered "no":
+/// that answer's status and the whole SSE body.
+async fn chat_told_no(f: &Front, body: &str, lock: bool) -> (Option<u16>, String) {
+    let post = |path: String, body: String| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "front.test")
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json")
+            .header("cookie", &f.jar)
+            .header("x-csrf-token", &f.csrf)
+            .body(Full::new(Bytes::from(body)))
+            .unwrap()
+    };
+    let connect = || async {
+        let stream = TcpStream::connect(f.addr).await.unwrap();
+        let io = hyper_util::rt::TokioIo::new(stream);
+        let (send, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+        tokio::spawn(conn);
+        send
+    };
+    let mut turn = connect().await;
+    let ask = post("/api/chat".into(), body.into());
+    let mut stream = turn.send_request(ask).await.unwrap().into_body();
+    let (mut out, mut told) = (String::new(), None);
+    let whole = async {
+        while let Some(Ok(frame)) = stream.frame().await {
+            if let Ok(data) = frame.into_data() {
+                out.push_str(&String::from_utf8_lossy(&data));
+            }
+            let card = out
+                .split("\n\n")
+                .filter_map(|e| wtf16::parse(e.strip_prefix("data: ")?).ok())
+                .find(|e| e.get("type").as_str() == Some("tool_pending"))
+                .and_then(|e| e.get("id").as_str().map(str::to_string));
+            let (None, Some(id)) = (told, card) else {
+                continue;
+            };
+            if lock {
+                let now = noevia_server::identity::now_ms();
+                f.app
+                    .hermes_diary_bridge
+                    .test_set_tenant_taint_times_for_verification(
+                        &f.data,
+                        &f.user,
+                        now,
+                        now + 86_400_000,
+                    );
+            }
+            let no = r#"{"decision":"deny"}"#.to_string();
+            let mut answer = connect().await;
+            let res = answer
+                .send_request(post(format!("/api/tool-approvals/{id}"), no))
+                .await
+                .unwrap();
+            told = Some(res.status().as_u16());
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), whole)
+        .await
+        .expect("the turn did not end within 30 s");
+    (told, out)
 }
 
 /// The recorded `plain` case's prepared frame as core's `plainProviderRow` would write it for `url`.
@@ -724,5 +804,50 @@ async fn provider_row_turns_stay_in_node_with_the_switch_off_and_run_here_with_i
             s.tool_exec.is_empty(),
             "unfenced Plan::Provider tool call reached core: {sse}"
         );
+    }
+
+    // A "no" while the account is locked (plain_no.rs): the chat goes on, and the address outside, which it
+    // had used until then, is not asked again. `ip6-localhost` is a name the lock counts as outside.
+    let s = Arc::clone(&seen);
+    let outside = listen_at("[::1]:0", move |r| provider_service(Arc::clone(&s), r)).await;
+    let base = format!("http://ip6-localhost:{}/v1", outside.port());
+    std::fs::write(
+        dir.join("providers.json"),
+        format!(
+            r#"{{"providers":[{}]}}"#,
+            provider_row("qa-provider", &base, &mine)
+        ),
+    )
+    .unwrap();
+    let write_round = wtf16::parse(
+        r#"[{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"qa-call","type":"function","function":{"name":"drive_trash_file","arguments":"{\"fileId\":\"qa\"}"}}]}}]},{"choices":[{"delta":{},"finish_reason":"tool_calls"}]},{"done":true}]"#,
+    )
+    .unwrap();
+    let JValue::Arr(write_round) = write_round else {
+        panic!("not a round")
+    };
+    for (lock, asked) in [(false, 2), (true, 1)] {
+        let url = format!("{base}/chat/completions");
+        let mut p = provider_frame(&prepared, "qa-provider", &url);
+        let mut turn = p.get("turn").clone();
+        js::set(&mut turn, "declineEndsReply", JValue::Bool(false));
+        js::set(&mut p, "turn", turn);
+        let mut chat = p.get("chat").clone();
+        js::set(&mut chat, "turnFence", js::s(token));
+        js::set(&mut p, "chat", chat);
+        {
+            let mut s = seen.lock().unwrap();
+            s.frame = Some(p);
+            s.provider.clear();
+            s.tool_exec.clear();
+            let last = s.answer.clone();
+            s.answers = vec![write_round.clone(), last];
+        }
+        let (told, sse) = chat_told_no(&f, &js::stringify(&body), lock).await;
+        assert_eq!(told, Some(200), "locked {lock}: {sse}");
+        let s = seen.lock().unwrap();
+        assert_eq!(s.provider.len(), asked, "locked {lock}: {sse}");
+        assert!(s.tool_exec.is_empty(), "locked {lock}: the tool ran: {sse}");
+        assert_eq!(sse.contains("Hello from "), !lock, "locked {lock}: {sse}");
     }
 }

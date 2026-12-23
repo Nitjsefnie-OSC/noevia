@@ -130,6 +130,14 @@ pub(crate) fn seed_database(dir: &Path) {
 }
 
 pub(crate) async fn start(dir: &Path, extra: &[(&str, &str)]) -> (std::net::SocketAddr, oneshot::Sender<()>) {
+    let (addr, stop, _) = start_app(dir, extra).await;
+    (addr, stop)
+}
+
+pub(crate) async fn start_app(
+    dir: &Path,
+    extra: &[(&str, &str)],
+) -> (std::net::SocketAddr, oneshot::Sender<()>, Arc<App>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<&str, String> = HashMap::from([
@@ -155,7 +163,7 @@ pub(crate) async fn start(dir: &Path, extra: &[(&str, &str)]) -> (std::net::Sock
             let _ = rx.await;
         },
     ));
-    (addr, stop)
+    (addr, stop, app)
 }
 
 const PATHS: &[(&str, &str)] = &[

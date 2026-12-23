@@ -1233,10 +1233,17 @@ pub async fn serve(
     authn: server_auth::Identity,
     data_dir: PathBuf,
     action: Action,
-    body: Body,
+    mut body: Body,
 ) -> Response<Body> {
     let admin = authn.user.role == server_auth::Role::Admin;
     let user = authn.user.id.as_str().to_owned();
+    if matches!(action, Action::Decide(_, _)) {
+        let asked = crate::plain_no::Question::Task;
+        body = match crate::plain_no::admit(app, &user, asked, body).await {
+            Ok(admitted) => admitted.body,
+            Err(refused) => return *refused,
+        };
+    }
     match task_routes::code_flag(app, &user, admin).await {
         None => return task_routes::unreachable(),
         Some(Facts::Off) => {
@@ -1256,7 +1263,7 @@ pub async fn serve(
             return reply::error(StatusCode::SERVICE_UNAVAILABLE, UNAVAILABLE, true)
         }
     }
-    if matches!(action, Action::Start(_) | Action::Decide(_, _)) {
+    if matches!(action, Action::Start(_)) {
         if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
             return refused;
         }
@@ -1305,9 +1312,12 @@ pub async fn serve(
             }
         }
         Action::Decide(_, task) => {
-            if let Some(refused) = crate::egress::refuse_if_tenant_tainted(app, &user).await {
-                return refused;
-            }
+            // Asked again: the lock may have come on since.
+            let asked = crate::plain_no::Question::Task;
+            let body = match crate::plain_no::admit(app, &user, asked, body).await {
+                Ok(admitted) => admitted.body,
+                Err(refused) => return *refused,
+            };
             let body = match read_json(body).await {
                 Ok(b) => b,
                 Err(r) => return *r,

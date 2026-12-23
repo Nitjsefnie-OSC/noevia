@@ -207,6 +207,7 @@ pub mod offsite_mirror;
 pub mod offsite_routes;
 pub mod offsite_settings;
 pub mod offsite_store;
+pub mod plain_no;
 pub mod plugin_directory_routes;
 pub mod preset_read_routes;
 pub mod project_catalogue;
@@ -1570,7 +1571,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | novies_place_routes::SNAPSHOT_PATH
                     | novies_place_routes::META_PATH
             ));
+    // A person's own plain "no" and the stops go on to their route, which reads the body (plain_no.rs).
     if !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
+        && !plain_no::let_in(&app, req.method(), top_raw_path)
         && egress::check_external_egress_allowed_async().await.is_err()
     {
         return hermes_diary_bridge::diary_tainted_refused_response();
