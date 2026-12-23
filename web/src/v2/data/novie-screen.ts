@@ -92,6 +92,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
   let end: (() => void) | null = null;
   let tries = 0;
   let since = 0;
+  let barred = 0; // she let nobody in: not before this time again, whatever the page does. Too many tries in a row would lock the whole server out.
   let timer: number | undefined;
 
   let heardAt = 0;
@@ -136,7 +137,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     leave();
     if (why === null && tries === 0) { tries = 1; say({ at: 'connecting' }); void connect(); return; }
     since ||= Date.now();
-    if (why === 'refused') dropStill();
+    if (why === 'refused') { dropStill(); barred = Date.now() + waitBefore(tries); }
     say({ at: 'off', why: why ?? 'lost', since });
     timer = window.setTimeout(connect, waitBefore(tries));
     tries += 1;
@@ -175,6 +176,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
       if (messages !== 2) return;
       tries = 0;
       since = 0;
+      barred = 0;
       canvas = [...target.querySelectorAll<HTMLCanvasElement>('canvas:not([data-still])')].at(-1) ?? null;
       const show = (looks: number) => {
         if (mine !== turn) return;
@@ -188,7 +190,14 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     line.addEventListener('close', (e) => { shut = true; if (mine === turn) failed(reasonOf(e.code)); });
   };
   // Going away and coming back is no failure: it starts again without the waits of an earlier one, and says that it is connecting, not that it is live.
-  const again = () => { leave(); tries = 0; since = 0; say({ at: 'connecting' }); void connect(); };
+  const again = () => {
+    leave();
+    if (barred) { timer = window.setTimeout(connect, Math.max(0, barred - Date.now())); return; }
+    tries = 0;
+    since = 0;
+    say({ at: 'connecting' });
+    void connect();
+  };
   // A phone can wake the page without saying that it had been hidden. Then the line is dead, and its timers stood still too.
   const awake = () => { if (document.visibilityState !== 'hidden' && end && Date.now() - heardAt > SILENCE_MS) again(); };
   // While he has her computer, a look elsewhere (a password, a code) doesn't end the view.
@@ -199,7 +208,7 @@ export function watchScreen(target: HTMLElement, tell: (state: ScreenState) => v
     leave();
     if (open) say({ at: 'connecting' });
   };
-  const online = () => again();
+  const online = () => { if (end) awake(); else again(); };
 
   say({ at: 'connecting' });
   void connect();

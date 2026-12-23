@@ -329,6 +329,38 @@ test('a phone that slept shows no picture older than a minute, however it wakes'
   }
 });
 
+test('after "refused" neither switching apps nor the network makes it ask sooner, and a working view is left alone', async () => {
+  await withDom(server, {}, async (d) => {
+    const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
+    const { views, tools } = madeUp(d);
+    let seen = 'visible';
+    Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, get: () => seen });
+    const turn = (to) => { seen = to; d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); };
+    const told = [];
+    const { stop } = watchScreen(d.w.document.createElement('div'), (s) => told.push(s), tools);
+    await until(d, views, 1);
+    views[0].line.shut(4002);
+    await until(d, views, 2);
+    views[1].line.shut(4002); // now two seconds, then four
+    const from = Date.now();
+    for (let i = 0; i < 6; i += 1) { turn('hidden'); turn('visible'); d.w.dispatchEvent(new d.w.Event('online')); await new Promise((r) => setTimeout(r, 200)); }
+    assert.equal(views.length, 2, 'not asked again before its time');
+    assert.equal(told.at(-1).why, 'refused', 'and the page still says why');
+    await until(d, views, 3);
+    assert.ok(Date.now() - from >= 1900);
+    views[2].line.say(2);
+    assert.equal(told.at(-1).at, 'live');
+    d.w.dispatchEvent(new d.w.Event('online'));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(views.length, 3, 'the network coming back does not end a view that works');
+    turn('hidden');
+    turn('visible');
+    await until(d, views, 4);
+    assert.equal(told.at(-1).at, 'connecting', 'let in once, it starts at once again');
+    stop();
+  });
+});
+
 test('nothing reads or writes a clipboard while watching, and the picture takes no events', () => {
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', f), 'utf8').replace(/^\s*(\/\/|\/\*|\*).*$/gm, '');
   const code = read('data/novie-screen.ts');
