@@ -552,16 +552,10 @@ async fn route(
 ) -> Response<BoxBody> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
-    let query: BTreeMap<String, String> = req
+    let mut query: BTreeMap<String, String> = req
         .uri()
         .query()
-        .map(|q| {
-            let mut out = BTreeMap::new();
-            for (k, v) in form_urlencoded_pairs(q) {
-                out.entry(k).or_insert(v);
-            }
-            out
-        })
+        .map(|q| form_urlencoded_pairs(q).into_iter().collect())
         .unwrap_or_default();
     let headers = req.headers().clone();
     let body = req
@@ -570,6 +564,18 @@ async fn route(
         .await
         .map(|b| b.to_bytes())
         .unwrap_or_default();
+    // As in the engine, the fields of a form come after those of the query.
+    let form = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| {
+            v.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        });
+    if form {
+        query.extend(form_urlencoded_pairs(&String::from_utf8_lossy(&body)));
+    }
     state
         .lock()
         .unwrap()
@@ -732,7 +738,7 @@ async fn route(
             };
             let autoload = matches!(
                 query.get("autoload").map(String::as_str),
-                None | Some("true" | "1")
+                None | Some("" | "true" | "1")
             );
             if autoload {
                 if let Err(e) = ensure_loaded(&state, &changed, &model).await {
@@ -863,6 +869,13 @@ async fn route(
                 let Some(model) = resolve(&state.lock().unwrap(), &name) else {
                     return error(400, "model is not found");
                 };
+                let autoload = query.get("autoload").map(String::as_str);
+                if !matches!(autoload, None | Some("" | "true" | "1")) {
+                    let s = state.lock().unwrap();
+                    if !s.models.get(&model).is_some_and(|m| running(m.status)) {
+                        return error(400, "model is not loaded");
+                    }
+                }
                 if let Err(e) = ensure_loaded(&state, &changed, &model).await {
                     return error(400, &e);
                 }
@@ -881,7 +894,7 @@ async fn route(
             };
             let autoload = matches!(
                 query.get("autoload").map(String::as_str),
-                None | Some("true" | "1")
+                None | Some("" | "true" | "1")
             );
             if !autoload {
                 let s = state.lock().unwrap();
@@ -1088,18 +1101,36 @@ fn model_of(body: &[u8]) -> String {
         .unwrap_or_default()
 }
 
+/// The query as the engine reads it: an exact repeat of a pair is dropped, escapes are decoded in keys
+/// and values, and (see the caller) the last value of a key counts.
 fn form_urlencoded_pairs(query: &str) -> Vec<(String, String)> {
-    query
-        .split('&')
-        .filter(|p| !p.is_empty())
+    let mut seen: Vec<&str> = Vec::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        if !seen.contains(&pair) {
+            seen.push(pair);
+        }
+    }
+    seen.into_iter()
         .map(|pair| {
-            let mut it = pair.splitn(2, '=');
-            (
-                it.next().unwrap_or_default().to_owned(),
-                it.next().unwrap_or_default().to_owned(),
-            )
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (decoded(k), decoded(v))
         })
         .collect()
+}
+
+fn decoded(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(if b[i] == b'+' { b' ' } else { b[i] }));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---- the gate in front of it ----

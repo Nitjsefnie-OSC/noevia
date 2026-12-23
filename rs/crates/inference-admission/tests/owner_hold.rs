@@ -52,6 +52,7 @@ fn meta(class: Priority) -> ArrivalMeta {
     ArrivalMeta {
         class,
         ticket: None,
+        ..Default::default()
     }
 }
 

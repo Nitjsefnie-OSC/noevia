@@ -60,6 +60,7 @@ fn arrive(s: &mut Scheduler, now: u64, class: Priority, ticket: &str) -> Arrival
         ArrivalMeta {
             class,
             ticket: (!ticket.is_empty()).then(|| ticket.to_owned()),
+            ..Default::default()
         },
     )
 }
@@ -314,6 +315,7 @@ fn reserve_on_respects_agent_lease_and_autoload_false() {
         ArrivalMeta {
             class: Priority::Agent,
             ticket: None,
+            ..Default::default()
         },
     ) {
         Arrival::Admitted(Admission::Lease(k)) => k,
@@ -344,6 +346,7 @@ fn reserve_on_respects_agent_lease_and_autoload_false() {
             &ArrivalMeta {
                 class: Priority::Background,
                 ticket: None,
+                ..Default::default()
             },
         ),
         Arrival::Refused(Refusal::EngineBusy)
@@ -357,6 +360,7 @@ fn reserve_on_respects_agent_lease_and_autoload_false() {
         &ArrivalMeta {
             class: Priority::User,
             ticket: None,
+            ..Default::default()
         },
     ));
 }

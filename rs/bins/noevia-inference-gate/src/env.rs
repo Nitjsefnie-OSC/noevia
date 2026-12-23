@@ -374,6 +374,24 @@ pub fn from_env_os_with_writer(
             .filter(|n| *n <= 3600)
             .ok_or("GATE_OWNER_HOLD_SECONDS must be a whole number from 0 to 3600")?,
     };
+    let mut hold_exempt_clients: Vec<String> = Vec::new();
+    for name in read("GATE_OWNER_HOLD_EXEMPT_CLIENTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        // `relay` is what the gate calls a client that gives no name.
+        if !crate::valid_client_label(name) || name == "relay" || hold_exempt_clients.len() >= 16 {
+            return Err(
+                "GATE_OWNER_HOLD_EXEMPT_CLIENTS must be at most 16 client names of 1 to 24 characters a-z, 0-9 or -, and not relay"
+                    .into(),
+            );
+        }
+        if !hold_exempt_clients.iter().any(|n| n == name) {
+            hold_exempt_clients.push(name.to_owned());
+        }
+    }
     let session_hold_ms = seconds("GATE_SESSION_HOLD_SECONDS", 120, 3600)? * 1000;
     // A detached generation counts for its slot while its hold lives; the lookup that ends the
     // hold runs every SESSION_CHECK_SECONDS, so a shorter hold could run out under a generation
@@ -652,6 +670,7 @@ pub fn from_env_os_with_writer(
         lane_slot_map,
         log_cache_stats,
         emit_no_persist,
+        hold_exempt_clients,
         eof_watch_ms,
         policy,
         ..GateConfig::defaults(listen, String::new())
@@ -1004,6 +1023,43 @@ mod tests {
             ],
         ] {
             assert!(from_env(env(&taken)).is_err());
+        }
+    }
+
+    #[test]
+    fn hold_exempt_clients_are_none_by_default_and_checked() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let set = |v| from_env(env(&[base, ("GATE_OWNER_HOLD_EXEMPT_CLIENTS", v)]));
+        assert!(from_env(env(&[base]))
+            .unwrap()
+            .hold_exempt_clients
+            .is_empty());
+        assert!(set(" , ").unwrap().hold_exempt_clients.is_empty());
+        assert_eq!(
+            set(" novie-heartbeat, b2,novie-heartbeat ,")
+                .unwrap()
+                .hold_exempt_clients,
+            ["novie-heartbeat", "b2"]
+        );
+        let names = |n: usize| {
+            (0..n)
+                .map(|i| format!("c{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let (most, too_many) = (names(16), names(17));
+        assert_eq!(set(&most).unwrap().hold_exempt_clients.len(), 16);
+        for bad in [
+            "relay",
+            "a,relay",
+            "Novie",
+            "a b",
+            "*",
+            "aaaaaaaaaaaaaaaaaaaaaaaaa",
+            &too_many,
+        ] {
+            let err = set(bad).unwrap_err();
+            assert!(err.contains("GATE_OWNER_HOLD_EXEMPT_CLIENTS"), "{err}");
         }
     }
 
