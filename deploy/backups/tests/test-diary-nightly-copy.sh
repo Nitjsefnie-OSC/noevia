@@ -116,9 +116,9 @@ echo "== Novie's home, fetched from the other machine"
 H=$B/home
 home() { # a made-up home, and an ssh that starts the packer here, as the forced command would over there
   fresh; mkdir -p "$H/memories/QA private folder" "$H/mac" "$H/x/node_modules" "$H/empty"; printf '%s\n' "NOVIE_HOST=${1:-her@engine}" "NOVIE_KEY=${2:-/root/key}" >>"$B/conf"
-  for i in 1 2 3 4 5 6; do echo "$SECRET $i" >"$H/memories/QA private folder/$i.md"; done; echo no >"$H/mac/his.txt"; echo no >"$H/x/node_modules/lib.js"; mkdir "$H/keys"; echo no >"$H/keys/id"; echo no >"$H/.env"; echo no >"$H/x/.env"; echo yes >"$H/x/env"; ln -s /etc/hostname "$H/a link"
+  for i in 1 2 3 4 5 6; do echo "$SECRET $i" >"$H/memories/QA private folder/$i.md"; done; echo no >"$H/mac/his.txt"; echo no >"$H/x/node_modules/lib.js"; mkdir "$H/keys"; echo no >"$H/keys/id"; echo no >"$H/.env"; echo no >"$H/x/.env"; echo yes >"$H/x/env"; for i in .env.bak x/.env.before-1222 auth.json x/auth.json; do echo no >"$H/$i"; done; ln -s /etc/hostname "$H/a link"
   sqlite3 "$H/state.db" "pragma journal_mode=wal; create table t(x); insert into t values('$SECRET')" >/dev/null; big "$H/second" 50; echo mine >"$H/.copy-record"; chmod 640 "$H/state.db"
-  bin ssh "printf '%s\\n' \"\$*\" >>$B/asked; exec python3 '$K' --home '$H' --skip mac --skip keys --skip-name node_modules --skip-name .env"
+  bin ssh "printf '%s\\n' \"\$*\" >>$B/asked; exec python3 '$K' --home '$H' --skip mac --skip keys --skip-name node_modules --skip-name '.env*' --skip-name auth.json"
 }
 her() { ls "$D" | grep -c '^novie-'; }
 out() { rm -rf "$B/elsewhere"; mkdir "$B/elsewhere"; tar -xzf "$D/novie-$T.tar.gz" -C "$B/elsewhere"; }
@@ -126,7 +126,7 @@ work() { find "$H" -maxdepth 1 -name '.copy-work-*' | wc -l; }
 home; run; is "three copies, no alert" "$RC $(ls "$D" | grep -c "$T.tar.gz") $(sent)" "0 3 0"; out; E=$B/elsewhere
 is "her files come back identical" "$(diff -r "$H/memories" "$E/memories" >/dev/null && echo same)" same; is "her database comes back readable" "$(sqlite3 "$E/state.db" 'select x from t; pragma integrity_check' | tr '\n' ' ')" "$SECRET ok "
 is "a database without .db in its name is known too" "$(sqlite3 "$E/second" 'select count(*) from big')" 50; is "with its mode" "$(stat -c %a "$E/state.db")" 640; is "a link stays a link" "$(readlink "$E/a link")" /etc/hostname; is "empty folders come along" "$([ -d "$E/empty" ] && echo yes)" yes
-is "the Mac, what can be built again, keys and .env files stay out, wherever they are" "$(ls -d "$E/mac" "$E/x/node_modules" "$E/keys" "$E/.env" "$E/x/.env" 2>/dev/null | wc -l) $(cat "$E/x/env") $(tar -tzf "$D/novie-$T.tar.gz" | grep -cE "^\./(mac|keys)")" "0 yes 0"
+is "the Mac, what can be built again, keys and .env files stay out, wherever they are" "$(ls -d "$E/mac" "$E/x/node_modules" "$E/keys" "$E"/.env* "$E"/x/.env* "$E"/{,x/}auth.json 2>/dev/null | wc -l) $(cat "$E/x/env") $(tar -tzf "$D/novie-$T.tar.gz" | grep -cE "^\./(mac|keys)")" "0 yes 0"
 is "no name and no line of hers is printed, logged or sent" "$(leak)$(printf '%s' "$OUT" | grep -c 'state.db')" 00; is "nor kept in the record" "$(grep -cE 'state|second|QA' "$D/last-good-novie")" 0
 is "closed to others" "$(find "$D" -perm /077 | wc -l)" 0; is "nothing is left behind, here or there" "$(left) $(work)" "0 0"; is "only this key, a known machine, never a question" "$(grep -c -- '-i /root/key .*IdentitiesOnly=yes .*BatchMode=yes .*StrictHostKeyChecking=yes .*-- her@engine pack' "$B/asked")" 1
 run; is "a second run on the same day keeps one" "$RC $(her)" "0 1"; run --check; is "the second look is quiet" "$RC" 0; rm "$D/last-good-novie"; run --check; is "and speaks up when her copy is missing" "$RC $(sent)" "1 1"
@@ -156,6 +156,10 @@ home; dd if=/dev/urandom of="$H/state.db" bs=1 seek=4096 count=3000 conv=notrunc
 home; sqlite3 -cmd '.dbconfig defensive off' "$H/state.db" "create table n(x); insert into n values(null); pragma writable_schema=1; update sqlite_schema set sql='create table n(x not null)' where name='n'"; run; is "a database that can be copied but fails its check: refused" "$RC $(her) $(work)" "1 0 0"
 home; mkdir "$H/drive"; bin ssh "exec unshare -Urm sh -c 'mount -t tmpfs none \"$H/drive\" && echo other >\"$H/drive/f\" && exec python3 \"$K\" --home \"$H\" --skip mac'"; run; is "another drive inside her home stays out" "$RC $(her) $(tar -tzf "$D/novie-$T.tar.gz" | grep -c drive)" "0 1 0"
 home; chmod 000 "$H/memories/QA private folder/3.md"; run; is "a file she cannot read: refused" "$RC $(her)" "1 0"; is "without its name" "$(leak)$(python3 "$K" --home "$H" --skip mac 2>&1 >/dev/null | grep -cE 'QA|md')" 00
+home; chmod 000 "$H/memories/QA private folder"; run; is "a folder she cannot read: refused" "$RC $(her)" "1 0"; is "without its name, too" "$(leak)" 0
+# 600 MB of nothing that keeps growing, and only 300 MB of memory for the packer
+home; truncate -s 600M "$H/huge"; sed -i '2i ulimit -v 300000' "$B/bin/ssh"; while :; do echo more >>"$H/huge"; sleep 0.01; done & p=$!; run; kill $p; wait $p 2>/dev/null
+got=$(tar -tvzf "$D/novie-$T.tar.gz" ./huge | awk '{print $3}'); is "a huge file that grows comes along without lying in memory" "$RC $(her) $([ "${got:-0}" -ge 629145600 ] && [ "$got" -lt "$(stat -c %s "$H/huge")" ] && echo whole)" "0 1 whole"
 for bad in '-oProxyCommand=x|/k' 'her@-x|/k' 'her@engine|key' 'engine|/k' '|/k' 'her@engine|'; do home; sed -i '/^NOVIE/d' "$B/conf"; printf '%s\n' "NOVIE_HOST=${bad%|*}" "NOVIE_KEY=${bad#*|}" >>"$B/conf"; run; is "a wrong setting ($bad) stops it" "$RC $([ -e "$B/asked" ] && echo asked || echo no)" "1 no"; done
 home; bin notified 'sleep 40; echo x >>'"$B"'/sent'; sed -i "s#^NOTIFY=.*#NOTIFY=$B/bin/notified#" "$B/conf"; bin ssh 'exit 255'; [ -n "${QUIET:-}" ] && [ -z "${SLOW:-}" ] || { run; is "an alarm that takes 40 seconds still arrives" "$(sent)" 1; }
 
@@ -191,7 +195,8 @@ P
   m '[ "$(wc -l <"$work/databases")" = "$d" ] ||' 'true ||'; m "\"\$work/databases\")\" = \"\$d\" ] &&" '"$work/databases")" != x ] &&'; m 'plausible novie "$n" "$b" &&' ''; m '-gt $((max / 1024 + 1048576)) ]' '-gt 0 ]'; m "parts+=(novie)" 'true'; m '$NOVIE_KEY == /* &&' ''; m '-o StrictHostKeyChecking=yes ' ''
   m '[[ $NOVIE_HOST =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9]' '[[ $NOVIE_HOST =~ ^.*'
   F=$K
-  m 'info.st_dev != drive' 'False'; m 'path in skip or ' ''; m 'e.name in names or ' ''; m 'e.name.startswith(WORK)' 'False'; m '> 7200' '> 0'; m 'shutil.rmtree(old, ignore_errors=True)' 'pass'; m 'raise Broken' 'pass'; m 'source.backup(target)' 'target.executescript("create table t(x)")'
+  m 'info.st_dev != drive' 'False'; m 'path in skip or ' ''; m 'any(fnmatch.fnmatchcase(e.name, n) for n in names) or ' ''; m 'any(fnmatch.fnmatchcase(e.name, n) for n in names)' 'e.name in names'; m 'before.st_size > BIG' 'False'
+  m $'except FileNotFoundError:\n            continue  # gone' $'except OSError:\n            continue  # gone'; m $'except FileNotFoundError:\n                continue\n            data.seek' $'except OSError:\n                continue\n            data.seek'; m 'e.name.startswith(WORK)' 'False'; m '> 7200' '> 0'; m 'shutil.rmtree(old, ignore_errors=True)' 'pass'; m 'raise Broken' 'pass'; m 'source.backup(target)' 'target.executescript("create table t(x)")'
   m '                    continue  # SQLite' '                    pass  # SQLite'; m '(tarfile.REGTYPE, "") if entry.islnk() else ' ''; m '== b"SQLite format 3\0"' '== b""'; m 'hexdigest()[:16]' 'hexdigest()[:16] + rel'; m '{type(e).__name__}' '{e}'; m '{len(databases)}' '0'
   wait; cat "$B"/m/*.out; alive=$(cat "$B"/m/*.out | grep -vc '^caught')
   echo "RESULT mutants: $n, not caught: $alive"; [ "$alive" = 0 ] || FAIL=1

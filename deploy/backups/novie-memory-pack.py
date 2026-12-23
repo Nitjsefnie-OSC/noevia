@@ -5,19 +5,21 @@ The server's key may start this and nothing else (authorized_keys: restrict,comm
 Nobody reads anything: no name and no line is printed, only a fixed word when something fails. Her memory is hers.
 
     --skip PATH        a folder or file below the home to leave out (repeat)
-    --skip-name NAME   every folder or file with this name, wherever it is (repeat): caches, and .env files with keys in them
+    --skip-name NAME   every folder or file with this name, wherever it is (repeat): caches, and files with keys in them. A star stands for
+                       anything: '.env*' also catches the .env.bak that a key change leaves behind (quote it, or the shell takes the star)
 
 Other drives inside the home are always left out. Name the Mac's folder with --skip as well: when the Mac sleeps, even asking what
 that folder is can hang. Databases are copied by SQLite itself, because a plain copy of a live file can be torn.
 The last entry, .copy-record, says what must have arrived:
     FILES BYTES DATABASES         then one line for each database: SIZE ./HASH-OF-ITS-NAME
 """
-import argparse, hashlib, io, os, shutil, signal, sqlite3, stat, sys, tarfile, tempfile, time
+import argparse, fnmatch, hashlib, io, os, shutil, signal, sqlite3, stat, sys, tarfile, tempfile, time
 from pathlib import Path
 
 RECORD = ".copy-record"
 WORK = ".copy-work-"
 HELPERS = ("-wal", "-shm", "-journal")
+BIG = 64 << 20  # a file above this never lies in memory whole: a model thinks on this machine
 
 
 class Broken(Exception):
@@ -40,7 +42,7 @@ def walk(home, skip, names, drive):
             continue  # gone since the list was made
         for e in entries:
             path = Path(e.path)
-            if path in skip or e.name in names or (folder == home and e.name.startswith(WORK)):
+            if path in skip or any(fnmatch.fnmatchcase(e.name, n) for n in names) or (folder == home and e.name.startswith(WORK)):
                 continue
             try:
                 info = e.stat(follow_symlinks=False)
@@ -56,14 +58,18 @@ def walk(home, skip, names, drive):
 
 
 def steady(path):
-    """A file's content, read again if it changed meanwhile. The last try counts: a log that never rests is no reason for no copy."""
+    """A file's content and size, read again if it changed meanwhile. The last try counts: a log that never rests is no reason for no copy.
+    A big file is handed over open instead, with the size it has now: what is added later waits for tomorrow, and if it shrinks, tar fails."""
     for last in (False, False, True):
-        with open(path, "rb") as f:
-            before = os.fstat(f.fileno())
-            data = f.read()
+        f = open(path, "rb")
+        before = os.fstat(f.fileno())
+        if before.st_size > BIG:
+            return f, before.st_size
+        with f:
+            data = f.read(before.st_size)
             after = os.fstat(f.fileno())
         if last or (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns) == (len(data), before.st_mtime_ns):
-            return data
+            return io.BytesIO(data), len(data)
         time.sleep(0.2)
 
 
@@ -114,15 +120,15 @@ def main():
                     tar.addfile(entry)
                     continue
                 if entry.issym():
-                    data = io.BytesIO()
+                    data, entry.size = io.BytesIO(), 0
                 elif is_database(path):
                     data = database(path, work)
-                    databases.append(f"{data.seek(0, 2)} ./{hashlib.sha256(os.fsencode(rel)).hexdigest()[:16]}")
+                    entry.size = data.seek(0, 2)
+                    databases.append(f"{entry.size} ./{hashlib.sha256(os.fsencode(rel)).hexdigest()[:16]}")
                 else:
-                    data = io.BytesIO(steady(path))
+                    data, entry.size = steady(path)
             except FileNotFoundError:
                 continue
-            entry.size = data.seek(0, 2)
             data.seek(0)
             with data:
                 tar.addfile(entry, data)

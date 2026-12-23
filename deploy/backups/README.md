@@ -93,10 +93,13 @@ same refusals, same alarm. Install, after the two parts above work:
 
 1. On the server: `ssh-keygen -t ed25519 -N '' -f KEY-FILE`, and one connection by hand to learn the engine host's key.
 2. On the engine host, one line in her `~/.ssh/authorized_keys` (the script belongs to root, outside her home):
-   `restrict,from="SERVER-ADDRESS",command="python3 /PATH/novie-memory-pack.py --skip MAC-FOLDER --skip .ssh --skip-name .env …" ssh-ed25519 …`
-   Leave out: the Mac's folder, programs and caches that can be fetched again, and every key and sign-in (`.ssh`, `.env`, `secrets`).
+   `restrict,from="SERVER-ADDRESS",command="python3 /PATH/novie-memory-pack.py --skip MAC-FOLDER --skip .ssh --skip-name '.env*' --skip-name auth.json …" ssh-ed25519 …`
+   Leave out: the Mac's folder, programs and caches that can be fetched again, and every key and sign-in (`.ssh`, `.env*`, `auth.json`, `secrets`).
+   Keep the quotes and the star: a key change leaves an `.env.bak` behind, and the copy is not encrypted.
    **After a restore those keys are made anew or put back by hand.** When in doubt about a folder, keep it.
 3. The `NOVIE_` lines in the settings, then once by hand. Any other command over this key also starts only the packer.
+4. After that first run compare two numbers: the files below her memory folder, and the entries below it in the copy (`tar -tzf … | grep -c`,
+   no names). A memory folder that is a link or on another drive is not followed, and no alarm says so.
 
 Undo: remove the `NOVIE_` lines and that one key line. A restored database is not in WAL mode until her software opens it again.
 
