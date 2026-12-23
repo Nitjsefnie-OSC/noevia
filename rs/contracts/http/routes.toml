@@ -268,7 +268,7 @@ methods = ["POST"]
 client = false
 
 # Admin service tokens (n8n, inbound gateway): Settings > Service tokens issues, lists and revokes
-# them (crates/server-account service_tokens.rs).
+# them, and changes when one ends (crates/server-account service_tokens.rs).
 [[route]]
 path = "/api/admin/service-tokens"
 owner = "rust"
@@ -277,7 +277,7 @@ methods = ["GET", "POST"]
 [[route]]
 path = "/api/admin/service-tokens/{id}"
 owner = "rust"
-methods = ["DELETE"]
+methods = ["PATCH", "DELETE"]
 
 [[route]]
 path = "/api/instance"

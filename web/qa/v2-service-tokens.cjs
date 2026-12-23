@@ -118,6 +118,47 @@ async function walkAdmin(browser, size, scheme) {
   check((await overflow(page)) <= 1, `${at}: list has no horizontal overflow (${await overflow(page)}px)`);
   await shot(page, `svctok-${size}-${scheme}-list`);
 
+  // An existing key: the switch takes its end off, off again asks for days first, and the key is never shown.
+  const seedRow = pane.locator('[data-service-token-row="qa-n8n"]');
+  const seedSwitch = seedRow.getByRole('switch', { name: 'Never expires: qa-n8n' });
+  const seedEnd = () => seedRow.locator('dd').nth(1).innerText();
+  await seedRow.scrollIntoViewIfNeeded();
+  check((await seedSwitch.getAttribute('aria-checked')) === 'false', `${at}: a key with an end has its switch off`);
+  await seedSwitch.click();
+  await seedRow.getByRole('status').waitFor({ state: 'visible', timeout: 10000 });
+  check((await seedSwitch.getAttribute('aria-checked')) === 'true' && (await seedEnd()) === 'Never', `${at}: the key in use never expires now (${await seedEnd()})`);
+  check(!(await pane.innerText()).includes('nvs_'), `${at}: its secret is not shown`);
+  const lineHeight = await seedRow.locator('[data-key-expiry] label').first().evaluate((el) => el.getBoundingClientRect().height);
+  check(lineHeight >= 44, `${at}: the switch line is touch-sized (${lineHeight}px)`);
+  await page.waitForTimeout(250);
+  await shot(page, `svctok-${size}-${scheme}-row-never`);
+  await page.reload();
+  await seedRow.waitFor({ state: 'visible', timeout: 20000 });
+  check((await seedSwitch.getAttribute('aria-checked')) === 'true', `${at}: still so after a reload`);
+  await seedRow.scrollIntoViewIfNeeded();
+  await seedSwitch.focus();
+  await page.keyboard.press('Space');
+  const seedDays = seedRow.locator('input[name="days"]');
+  await seedDays.waitFor({ state: 'visible', timeout: 5000 });
+  check(await seedDays.evaluate((el) => el === document.activeElement), `${at}: the days field has the keyboard`);
+  check((await seedEnd()) === 'Never', `${at}: nothing changed before Save`);
+  await page.waitForTimeout(250);
+  await shot(page, `svctok-${size}-${scheme}-row-days`);
+  check((await overflow(page)) <= 1, `${at}: the days question has no horizontal overflow`);
+  await page.keyboard.press('Escape');
+  await seedDays.waitFor({ state: 'detached', timeout: 5000 });
+  check((await seedSwitch.getAttribute('aria-checked')) === 'true' && (await seedSwitch.evaluate((el) => el === document.activeElement)), `${at}: Escape puts the switch back and keeps the keyboard there`);
+  check(await settings.isVisible(), `${at}: Escape leaves Settings open`);
+  await seedSwitch.click();
+  await seedDays.fill('400');
+  await page.keyboard.press('Enter');
+  await seedRow.getByRole('alert').waitFor({ state: 'visible', timeout: 5000 });
+  await shot(page, `svctok-${size}-${scheme}-row-wrong`);
+  await seedDays.fill('45');
+  await page.keyboard.press('Enter');
+  await seedDays.waitFor({ state: 'detached', timeout: 10000 });
+  check((await seedSwitch.getAttribute('aria-checked')) === 'false' && (await seedEnd()) !== 'Never', `${at}: it ends in 45 days again (${await seedEnd()})`);
+
   // Create form: fill label, verify owner-scope explanation + client-side rule, then satisfy rule.
   const nameInput = pane.locator('#service-token-name');
   await nameInput.scrollIntoViewIfNeeded();
@@ -136,6 +177,11 @@ async function walkAdmin(browser, size, scheme) {
 
   // Satisfy rule with inference:local and set expiry to 30 days.
   await localLabel.locator('input[type="checkbox"]').check();
+  const newNever = pane.locator('#service-token-never');
+  check((await newNever.getAttribute('aria-checked')) === 'true' && (await pane.locator('#service-token-days').count()) === 0, `${at}: a new key never expires unless changed`);
+  await newNever.scrollIntoViewIfNeeded();
+  await shot(page, `svctok-${size}-${scheme}-create-never`);
+  await newNever.click();
   await pane.locator('#service-token-days').fill('30');
   await pane.locator('form button[type="submit"]').scrollIntoViewIfNeeded();
   check(!(await pane.locator('form button[type="submit"]').isDisabled()), `${at}: submit enabled once inference:local selected`);

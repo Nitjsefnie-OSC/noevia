@@ -13,6 +13,10 @@
 //! non-expiring token (stored as `server_auth::service::NEVER_EXPIRES_AT` and reported as
 //! `expiresAt: null, never: true`). Revocation via `DELETE` still takes effect immediately.
 //!
+//! `PATCH /api/admin/service-tokens/<id>` with the same `days` changes only when one of the caller's own
+//! LIVE tokens ends: its digest, label and scopes stay, so whatever uses it keeps working. An ended
+//! token stays ended (409), and the reply never holds the token.
+//!
 //! The token is returned once and never stored, logged or audited; only its digest is kept.
 
 use crate::users::{audit, rows_js};
@@ -81,12 +85,15 @@ pub(crate) fn handle(
         .strip_prefix(PATH)
         .and_then(|r| r.strip_prefix('/'))
         .unwrap_or("");
-    if m != "DELETE" {
+    if !matches!(m, "DELETE" | "PATCH") {
         return reply(Reply::error(405, "method not allowed"));
     }
     let hex32 = id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if !hex32 {
         return reply(Reply::error(404, "not found"));
+    }
+    if m == "PATCH" {
+        return set_expiry(acct, req, uid, id, now);
     }
     let done = acct.writer.write(|tx| {
         let row = tx.reader().row(
@@ -201,9 +208,155 @@ fn list(acct: &Account, uid: &str, now: i64) -> Result<Option<Outcome>, Fault> {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Expiry {
     Days(i64),
     Never,
+}
+
+const BAD_DAYS: &str = "days must be a number of at least 1, or \"never\"";
+
+impl Expiry {
+    /// `days` as sent: `"never"` or a number of at least 1 (whole days). `None`: neither.
+    fn parse(days: &JValue) -> Option<Expiry> {
+        if days.as_str() == Some("never") {
+            return Some(Expiry::Never);
+        }
+        days.as_num()
+            .filter(|n| n.is_finite() && *n >= 1.0)
+            .map(|n| Expiry::Days(n.floor() as i64))
+    }
+
+    /// No more days than a token with these scopes may have.
+    fn capped(self, scopes: &[Scope]) -> Expiry {
+        match self {
+            Expiry::Days(days) => Expiry::Days(days.min(longest_days(scopes))),
+            Expiry::Never => Expiry::Never,
+        }
+    }
+
+    fn never(self) -> bool {
+        self == Expiry::Never
+    }
+
+    /// The stored `expires_at`.
+    fn ends_at(self, now: i64) -> i64 {
+        match self {
+            Expiry::Days(days) => now + days * DAY_MS,
+            Expiry::Never => service::NEVER_EXPIRES_AT,
+        }
+    }
+
+    /// `expiresAt` in a reply: null for a token without an end.
+    fn ends_at_json(self, now: i64) -> JValue {
+        match self {
+            Expiry::Days(_) => JValue::Num(self.ends_at(now) as f64),
+            Expiry::Never => JValue::Null,
+        }
+    }
+
+    /// `days` in the audit log.
+    fn days_json(self) -> JValue {
+        match self {
+            Expiry::Days(days) => JValue::Num(days as f64),
+            Expiry::Never => JValue::from("never"),
+        }
+    }
+}
+
+fn longest_days(scopes: &[Scope]) -> i64 {
+    if scopes.contains(&Scope::WorkspaceHermes) {
+        MAX_HERMES_DAYS
+    } else {
+        MAX_DAYS
+    }
+}
+
+enum Changed {
+    Done(Expiry),
+    NotFound,
+    Ended,
+}
+
+/// Moves the end of the caller's own live token. The grant and its one access token always move
+/// together, in one transaction with the audit row; nothing else of either row is written.
+fn set_expiry(
+    acct: &Account,
+    req: &Request,
+    uid: &str,
+    id: &str,
+    now: i64,
+) -> Result<Option<Outcome>, Fault> {
+    let body = read_object(req)?;
+    let Some(wanted) = Expiry::parse(body.get("days")) else {
+        return reply(Reply::error(400, BAD_DAYS));
+    };
+    let changed = acct.writer.write(|tx| {
+        let row = tx.reader().row(
+            &format!(
+                "SELECT client_name, expires_at, EXISTS(SELECT 1 FROM device_tokens t WHERE t.grant_id=device_grants.id AND t.kind='access' AND t.expires_at>?3) FROM device_grants WHERE id=?1 AND user_id=?2 AND {}",
+                service::REAL_GRANT_SQL
+            ),
+            (id, uid, now),
+            |x| Ok((x.get::<_, String>(0)?, x.get::<_, i64>(1)?, x.get::<_, bool>(2)?)),
+        )?;
+        let Some((client_name, ends, token_live)) = row else {
+            return Ok(Changed::NotFound);
+        };
+        // An ended token that no list has swept yet is over all the same.
+        if ends <= now || !token_live {
+            return Ok(Changed::Ended);
+        }
+        let scopes = service::parse_client_name(&client_name)
+            .map(|n| n.scopes)
+            .unwrap_or_default();
+        let expiry = wanted.capped(&scopes);
+        let was_never = service::is_never_expiring(ends);
+        if was_never && expiry.never() {
+            return Ok(Changed::Done(expiry));
+        }
+        let ends_at = expiry.ends_at(now);
+        tx.execute(
+            "UPDATE device_grants SET expires_at=?1 WHERE id=?2 AND user_id=?3",
+            (ends_at, id, uid),
+        )?;
+        tx.execute(
+            "UPDATE device_tokens SET expires_at=?1 WHERE grant_id=?2 AND kind='access'",
+            (ends_at, id),
+        )?;
+        audit(
+            tx,
+            "service_token.expiry",
+            Some(uid),
+            Some(uid),
+            &JValue::obj([
+                ("grantId", JValue::from(id)),
+                ("label", JValue::from(label_of(&client_name).as_str())),
+                ("scopes", scope_names(&scopes)),
+                (
+                    "ownerClass",
+                    JValue::Bool(scopes.contains(&Scope::InferenceOwner)),
+                ),
+                ("days", expiry.days_json()),
+                ("never", JValue::Bool(expiry.never())),
+                ("wasNever", JValue::Bool(was_never)),
+            ]),
+            now,
+        )?;
+        Ok(Changed::Done(expiry))
+    })?;
+    reply(match changed {
+        Changed::Done(expiry) => Reply::json(
+            200,
+            &JValue::obj([
+                ("id", JValue::from(id)),
+                ("expiresAt", expiry.ends_at_json(now)),
+                ("never", JValue::Bool(expiry.never())),
+            ]),
+        ),
+        Changed::NotFound => Reply::error(404, "not found"),
+        Changed::Ended => Reply::error(409, "this token has ended: create a new one"),
+    })
 }
 
 fn create(
@@ -256,36 +409,17 @@ fn create(
             "inference:owner requires inference or inference:local",
         ));
     }
-    let longest = if scopes.contains(&Scope::WorkspaceHermes) {
-        MAX_HERMES_DAYS
-    } else {
-        MAX_DAYS
-    };
     let expiry = match body.get("days") {
-        JValue::Undefined | JValue::Null => Expiry::Days(longest),
-        JValue::Str(s) if s == "never" => {
-            if authn.account_role != Role::Admin {
-                return reply(Reply::error(403, "administrator required"));
-            }
-            Expiry::Never
-        }
-        other => match other.as_num() {
-            Some(n) if n.is_finite() && n >= 1.0 => Expiry::Days((n.floor() as i64).min(longest)),
-            _ => {
-                return reply(Reply::error(
-                    400,
-                    "days must be a number of at least 1, or \"never\"",
-                ));
-            }
+        JValue::Undefined | JValue::Null => Expiry::Days(longest_days(&scopes)),
+        sent => match Expiry::parse(sent) {
+            Some(expiry) => expiry.capped(&scopes),
+            None => return reply(Reply::error(400, BAD_DAYS)),
         },
     };
-    let never = matches!(expiry, Expiry::Never);
+    let never = expiry.never();
     let token = format!("{SERVICE_PREFIX}{}", util::random_token(32));
     let grant = util::random_hex(16);
-    let expires = match expiry {
-        Expiry::Days(days) => now + days * DAY_MS,
-        Expiry::Never => service::NEVER_EXPIRES_AT,
-    };
+    let expires = expiry.ends_at(now);
     let name = service::client_name(label, &scopes);
     let same_label = format!("{SERVICE_CLIENT_PREFIX}{label}:");
     let ua = util::slice16(&req.user_agent, 300);
@@ -335,13 +469,7 @@ fn create(
                     "ownerClass",
                     JValue::Bool(scopes.contains(&Scope::InferenceOwner)),
                 ),
-                (
-                    "days",
-                    match expiry {
-                        Expiry::Days(days) => JValue::Num(days as f64),
-                        Expiry::Never => JValue::from("never"),
-                    },
-                ),
+                ("days", expiry.days_json()),
                 ("never", JValue::Bool(never)),
             ]),
             now,
@@ -358,18 +486,13 @@ fn create(
             scope_list.join("+")
         );
     }
-    let expires_json = if never {
-        JValue::Null
-    } else {
-        JValue::Num(expires as f64)
-    };
     reply(Reply::json(
         201,
         &JValue::obj([
             ("id", JValue::from(grant.as_str())),
             ("label", JValue::from(label)),
             ("token", JValue::from(token)),
-            ("expiresAt", expires_json),
+            ("expiresAt", expiry.ends_at_json(now)),
             ("never", JValue::Bool(never)),
             ("scopes", scope_names(&scopes)),
             (
@@ -620,6 +743,253 @@ mod tests {
             far_future,
         ));
         assert_eq!(st, 201);
+    }
+
+    fn mint(f: &Fx, who: &Identity, body: &str, now: i64) -> (String, String) {
+        let (st, v) = reply_of(handle(&f.acct, &req("POST", PATH, body), who, now));
+        assert_eq!(st, 201, "{v}");
+        (
+            v["id"].as_str().unwrap().to_string(),
+            v["token"].as_str().unwrap().to_string(),
+        )
+    }
+
+    fn patch(
+        f: &Fx,
+        who: &Identity,
+        id: &str,
+        body: &str,
+        now: i64,
+    ) -> (u16, serde_json::Value) {
+        let r = req("PATCH", &format!("{PATH}/{id}"), body);
+        reply_of(handle(&f.acct, &r, who, now))
+    }
+
+    /// Every column of the grant and of its tokens, as text.
+    fn rows_of(f: &Fx, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (sql, n) in [
+            ("SELECT * FROM device_grants WHERE id=?1", 8),
+            ("SELECT * FROM device_tokens WHERE grant_id=?1", 7),
+        ] {
+            let mut q = f.db.prepare(sql).unwrap();
+            assert_eq!(q.column_count(), n);
+            let found = q
+                .query_map([id], |r| {
+                    (0..n)
+                        .map(|i| {
+                            r.get::<_, server_store::rusqlite::types::Value>(i)
+                                .map(|v| format!("{v:?}"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap()
+                .map(|r| r.unwrap().join("|"));
+            out.extend(found);
+        }
+        out
+    }
+
+    fn ends(f: &Fx, id: &str) -> (i64, i64) {
+        f.db.query_row(
+            "SELECT g.expires_at, t.expires_at FROM device_grants g JOIN device_tokens t ON t.grant_id=g.id WHERE g.id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn expiry_audits(f: &Fx) -> Vec<serde_json::Value> {
+        f.db.prepare("SELECT detail FROM audit_events WHERE action='service_token.expiry' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_live_token_stops_ending_and_ends_again_with_nothing_else_changed() {
+        let f = fx();
+        let admin = session_id(ADMIN_ID, Role::Admin);
+        let (id, secret) = mint(&f, &admin, r#"{"label":"n8n","scopes":["chat"],"days":5}"#, T0);
+        let before = rows_of(&f, &id);
+
+        // A label or scope sent along changes nothing.
+        let (st, v) = patch(
+            &f,
+            &admin,
+            &id,
+            r#"{"days":"never","label":"other","scopes":["agent"]}"#,
+            T0 + DAY_MS,
+        );
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v, serde_json::json!({"id": id, "expiresAt": null, "never": true}));
+        let never = service::NEVER_EXPIRES_AT;
+        assert_eq!(ends(&f, &id), (never, never));
+        let old_end = (T0 + 5 * DAY_MS).to_string();
+        let expected: Vec<String> = before
+            .iter()
+            .map(|r| r.replace(&old_end, &never.to_string()))
+            .collect();
+        assert_eq!(rows_of(&f, &id), expected, "only the two ends moved");
+
+        // Asking again changes and records nothing.
+        assert_eq!(patch(&f, &admin, &id, r#"{"days":"never"}"#, T0 + DAY_MS).0, 200);
+        assert_eq!(expiry_audits(&f).len(), 1);
+
+        // Back to a number of days, counted from now and never more than the limit.
+        let later = T0 + 400 * DAY_MS;
+        let (st, v) = patch(&f, &admin, &id, r#"{"days":7}"#, later);
+        assert_eq!((st, v["never"].as_bool()), (200, Some(false)));
+        assert_eq!(v["expiresAt"].as_i64(), Some(later + 7 * DAY_MS));
+        assert_eq!(ends(&f, &id), (later + 7 * DAY_MS, later + 7 * DAY_MS));
+        patch(&f, &admin, &id, r#"{"days":1000}"#, later);
+        assert_eq!(ends(&f, &id).0, later + MAX_DAYS * DAY_MS);
+        let (hermes, _) = mint(
+            &f,
+            &admin,
+            r#"{"label":"hermes-app","scopes":["workspace:hermes"],"days":"never"}"#,
+            later,
+        );
+        patch(&f, &admin, &hermes, r#"{"days":90}"#, later);
+        assert_eq!(ends(&f, &hermes).0, later + MAX_HERMES_DAYS * DAY_MS);
+
+        let audits = expiry_audits(&f);
+        assert_eq!(audits.len(), 4);
+        assert_eq!(
+            audits[0],
+            serde_json::json!({"grantId": id, "label": "n8n", "scopes": ["chat"], "ownerClass": false,
+                "days": "never", "never": true, "wasNever": false})
+        );
+        assert_eq!(audits[1]["days"], 7);
+        assert_eq!(audits[1]["wasNever"], true);
+        let all = format!("{audits:?}");
+        assert!(!all.contains("nvs_") && !all.contains(&util::digest(&secret)));
+    }
+
+    #[test]
+    fn an_ended_a_revoked_and_another_accounts_token_stay_as_they_are() {
+        let f = fx();
+        f.db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES('admin-2','admin-2','admin-2','QA2','admin','x','admin-2',1,1)",
+            [],
+        )
+        .unwrap();
+        let admin = session_id(ADMIN_ID, Role::Admin);
+        let other = session_id("admin-2", Role::Admin);
+        let member = session_id(MEMBER_ID, Role::Member);
+        let never = r#"{"days":"never"}"#;
+        let (id, _) = mint(&f, &admin, r#"{"label":"a","scopes":["chat"],"days":1}"#, T0);
+        let before = rows_of(&f, &id);
+
+        // Another administrator and a member.
+        assert_eq!(patch(&f, &other, &id, never, T0).0, 404);
+        assert_eq!(patch(&f, &member, &id, never, T0).0, 403);
+        // Any credential that is not a browser session, the token's own included.
+        let mut own = session_id(ADMIN_ID, Role::Admin);
+        own.credential = Credential::Device {
+            grant_id: id.clone(),
+            client_name: "service:a:chat".into(),
+            expires_at: T0 + DAY_MS,
+        };
+        assert_eq!(patch(&f, &own, &id, never, T0).0, 403);
+        // Values that are no end.
+        for bad in [
+            "{}",
+            r#"{"days":null}"#,
+            r#"{"days":0}"#,
+            r#"{"days":-1}"#,
+            r#"{"days":"5"}"#,
+            r#"{"days":"Never"}"#,
+            r#"{"days":true}"#,
+            r#"{"never":true}"#,
+        ] {
+            assert_eq!(patch(&f, &admin, &id, bad, T0).0, 400, "{bad}");
+        }
+        for bad_id in ["nope", "0123456789abcdef0123456789abcdef"] {
+            assert_eq!(patch(&f, &admin, bad_id, never, T0).0, 404);
+        }
+        assert_eq!(rows_of(&f, &id), before);
+
+        // Ended, from the exact millisecond on, though no list has swept it yet.
+        for at in [T0 + DAY_MS, T0 + 9 * DAY_MS] {
+            assert_eq!(patch(&f, &admin, &id, never, at).0, 409);
+            assert_eq!(patch(&f, &admin, &id, r#"{"days":30}"#, at).0, 409);
+        }
+        assert_eq!(rows_of(&f, &id), before);
+        // A grant whose access token alone has ended is over too.
+        let (half, _) = mint(&f, &admin, r#"{"label":"half","scopes":["chat"],"days":9}"#, T0);
+        f.db.execute(
+            "UPDATE device_tokens SET expires_at=?1 WHERE grant_id=?2",
+            (T0 + 1, &half),
+        )
+        .unwrap();
+        let half_rows = rows_of(&f, &half);
+        assert_eq!(patch(&f, &admin, &half, never, T0 + 2).0, 409);
+        assert_eq!(rows_of(&f, &half), half_rows);
+
+        // Revoked: gone, and the switch does not bring it back.
+        let (gone, _) = mint(&f, &admin, r#"{"label":"gone","scopes":["chat"],"days":"never"}"#, T0);
+        let del = req("DELETE", &format!("{PATH}/{gone}"), "");
+        assert_eq!(reply_of(handle(&f.acct, &del, &admin, T0)).0, 200);
+        assert!(rows_of(&f, &gone).is_empty());
+        assert_eq!(patch(&f, &admin, &gone, never, T0).0, 404);
+        assert!(rows_of(&f, &gone).is_empty());
+
+        // A native sign-in that calls itself a service token has a refresh token: not one of these.
+        f.db.execute("INSERT INTO device_grants(id,user_id,client_name,created_at,last_used_at,expires_at,ip,user_agent) VALUES('abababababababababababababababab',?1,'service:x:chat',?2,?2,?3,'127.0.0.1','Synthetic')", (ADMIN_ID, T0, T0 + DAY_MS)).unwrap();
+        for kind in ["access", "refresh"] {
+            f.db.execute("INSERT INTO device_tokens(token_hash,grant_id,kind,created_at,expires_at) VALUES(?1,'abababababababababababababababab',?1,?2,?3)", (kind, T0, T0 + DAY_MS)).unwrap();
+        }
+        let native = "ab".repeat(16);
+        let native_rows = rows_of(&f, &native);
+        assert_eq!(patch(&f, &admin, &native, never, T0).0, 404);
+        assert_eq!(rows_of(&f, &native), native_rows);
+        assert!(expiry_audits(&f).is_empty(), "a refusal records no change");
+    }
+
+    /// Going back to the version before this one: what a changed token leaves in the database is exactly what
+    /// that version writes itself for a token made without an end, and its own statements (copied from it, so a
+    /// later edit here cannot soften them) list it, count it, accept it and never sweep it.
+    #[test]
+    fn the_version_before_reads_a_changed_token_as_one_of_its_own() {
+        let f = fx();
+        let admin = session_id(ADMIN_ID, Role::Admin);
+        let (made, _) = mint(&f, &admin, r#"{"label":"made","scopes":["chat"],"days":"never"}"#, T0);
+        let (changed, _) = mint(&f, &admin, r#"{"label":"changed","scopes":["chat"],"days":3}"#, T0);
+        assert_eq!(patch(&f, &admin, &changed, r#"{"days":"never"}"#, T0).0, 200);
+        assert_eq!(ends(&f, &made), (8_640_000_000_000_000, 8_640_000_000_000_000));
+        assert_eq!(ends(&f, &changed), ends(&f, &made));
+
+        const REAL: &str = "(substr(device_grants.client_name,1,8)='service:' AND NOT EXISTS (SELECT 1 FROM device_tokens rt WHERE rt.grant_id=device_grants.id AND rt.kind='refresh'))";
+        let far = T0 + 200 * 365 * DAY_MS;
+        let swept = f
+            .db
+            .execute(
+                &format!("DELETE FROM device_grants WHERE user_id=?1 AND {REAL} AND expires_at<=?2"),
+                (ADMIN_ID, far),
+            )
+            .unwrap();
+        assert_eq!(swept, 0);
+        let held: i64 = f
+            .db
+            .query_row(
+                &format!("SELECT count(*) FROM device_grants WHERE user_id=?1 AND {REAL} AND expires_at>?2"),
+                (ADMIN_ID, far),
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 2);
+        let accepted: i64 = f
+            .db
+            .query_row(
+                "SELECT count(*) FROM device_tokens t JOIN device_grants g ON g.id=t.grant_id WHERE t.kind='access' AND t.expires_at>?1 AND g.expires_at>?1",
+                [far],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(accepted, 2);
     }
 
     #[test]

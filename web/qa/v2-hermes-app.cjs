@@ -36,6 +36,13 @@ async function tokenRoutes(ctx, posted) {
     const req = route.request();
     const id = new URL(req.url()).pathname.split('/')[4];
     if (req.method() === 'GET') return route.fulfill({ json: { tokens } });
+    if (req.method() === 'PATCH') {
+      const row = tokens.find((t) => t.id === id);
+      const { days } = req.postDataJSON();
+      row.never = days === 'never';
+      row.expiresAt = row.never ? null : Date.now() + days * 86400000;
+      return route.fulfill({ json: { id, never: row.never, expiresAt: row.expiresAt } });
+    }
     if (req.method() === 'DELETE') {
       tokens.splice(tokens.findIndex((t) => t.id === id), 1);
       return route.fulfill({ json: { ok: true } });
@@ -44,7 +51,7 @@ async function tokenRoutes(ctx, posted) {
     posted.push(body);
     n += 1;
     const now = Date.now();
-    const row = { id: String(n).repeat(32), label: body.label, scopes: body.scopes, ownerClass: false, createdAt: now, lastUsedAt: now, expiresAt: now + body.days * 86400000 };
+    const row = { id: String(n).repeat(32), label: body.label, scopes: body.scopes, ownerClass: false, createdAt: now, lastUsedAt: now, never: body.days === 'never', expiresAt: body.days === 'never' ? null : now + body.days * 86400000 };
     tokens.push(row);
     return route.fulfill({ status: 201, json: { ...row, token: `nvs_synthetic-token-${n}-AbCdEfGhIjKlMnOpQrStUvWxYz012345` } });
   });
@@ -97,7 +104,7 @@ async function run(browser, base, name, opts) {
   await once.waitFor({ state: 'visible', timeout: 15000 });
   check(clicks <= 2, `${name}: connected in ${clicks} click(s) from Settings`);
   check((await once.getByRole('textbox', { name: 'Session token' }).inputValue()).startsWith('nvs_'), `${name}: the token is shown`);
-  check(JSON.stringify(posted[0]) === JSON.stringify({ label: 'hermes-app', scopes: ['workspace:hermes'], days: 30 }), `${name}: asked for ${JSON.stringify(posted[0])}`);
+  check(JSON.stringify(posted[0]) === JSON.stringify({ label: 'hermes-app', scopes: ['workspace:hermes'], days: 'never' }), `${name}: asked for ${JSON.stringify(posted[0])}`);
   // The whole box, Done included, above the phone's floating tab bar.
   const seenToken = await once.evaluate((el, bar) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight - bar; }, opts.isMobile ? 70 : 0);
   // A landscape phone (568x320) cannot hold the whole box; there it only has to be reachable by scrolling.
@@ -120,6 +127,26 @@ async function run(browser, base, name, opts) {
   check(/App tokens: 2/.test(await toggle.innerText()), `${name}: the summary counts them`);
   await section.locator('[data-hermes-app-token="hermes-app-2"]').scrollIntoViewIfNeeded();
   await shot('4-two-tokens');
+
+  // The end of a key that is in use: off asks for days (30 at most), on takes the end off again.
+  const second = section.locator('[data-hermes-app-token="hermes-app-2"]');
+  const sw = second.getByRole('switch', { name: 'Never expires: hermes-app-2' });
+  check((await sw.getAttribute('aria-checked')) === 'true' && /Never expires/.test(await second.innerText()), `${name}: a new key never expires`);
+  await sw.click();
+  const days = second.locator('input[name="days"]');
+  check((await days.inputValue()) === '30' && (await days.getAttribute('max')) === '30', `${name}: at most 30 days`);
+  await days.fill('12');
+  await second.scrollIntoViewIfNeeded();
+  await fits('days');
+  await shot('4b-days');
+  await second.getByRole('button', { name: 'Save' }).click();
+  await days.waitFor({ state: 'detached', timeout: 10000 });
+  await p.waitForFunction(() => /Expires \w/.test(document.querySelector('[data-hermes-app-token="hermes-app-2"]').innerText));
+  check((await sw.getAttribute('aria-checked')) === 'false', `${name}: it ends in 12 days`);
+  await sw.click();
+  await second.getByRole('status').waitFor({ state: 'visible', timeout: 10000 });
+  check((await sw.getAttribute('aria-checked')) === 'true', `${name}: and never again`);
+  await shot('4c-never');
 
   if (opts.isMobile) {
     const small = await section.evaluate((el) => [...el.querySelectorAll('button')].map((b) => [b.textContent.trim(), Math.round(b.getBoundingClientRect().height)]).filter(([, h]) => h < 44));

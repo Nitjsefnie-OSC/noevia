@@ -16,6 +16,9 @@ export const SERVICE_TOKEN_SCOPES = [
 
 export type ServiceTokenScope = (typeof SERVICE_TOKEN_SCOPES)[number];
 
+/** How long a key lasts: a number of days from now, or without an end. */
+export type TokenDays = number | 'never';
+
 export interface ServiceToken {
   id: string;
   label: string;
@@ -41,7 +44,7 @@ export interface CreateServiceTokenInput {
   label: string;
   /** `workspace:hermes` is minted alone, by the Hermes phone app card; the generic form does not offer it. */
   scopes: ServiceTokenScope[] | ['workspace:hermes'];
-  days: number | 'never';
+  days: TokenDays;
 }
 
 interface RawServiceToken {
@@ -122,6 +125,19 @@ export async function createServiceToken(input: CreateServiceTokenInput): Promis
     scopes,
     ownerClass,
   };
+}
+
+/** Changes only when a key ends. The key keeps working, and the answer never holds it. */
+export async function setServiceTokenExpiry(id: string, days: TokenDays): Promise<Pick<ServiceToken, 'expiresAt' | 'never'>> {
+  const data = await readApiJson<{ expiresAt?: unknown; never?: unknown }>(
+    await apiFetch(`/api/admin/service-tokens/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days }),
+    }),
+  );
+  const never = data?.never === true;
+  return { never, expiresAt: never ? null : asOptionalTimestamp(data?.expiresAt) };
 }
 
 export async function revokeServiceToken(id: string): Promise<void> {

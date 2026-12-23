@@ -1600,6 +1600,17 @@ http.createServer(async (req, res) => {
       state.serviceTokens.push({ id, label, scopes, ownerClass, createdAt: now, lastUsedAt: now, expiresAt, never });
       return json({ id, label, token, expiresAt, never, scopes, ownerClass }, 201);
     }
+    if ((m = /^\/api\/admin\/service-tokens\/([0-9a-f]{32})$/.exec(p)) && req.method === 'PATCH') {
+      const never = b.days === 'never';
+      if (!never && !(typeof b.days === 'number' && b.days >= 1)) return json({ error: 'days must be a number of at least 1, or "never"' }, 400);
+      const tok = state.serviceTokens.find((t) => t.id === m[1]);
+      if (!tok) return json({ error: 'not found' }, 404);
+      const now = Date.now();
+      if (!tok.never && !(tok.expiresAt > now)) return json({ error: 'this token has ended: create a new one' }, 409);
+      tok.never = never;
+      tok.expiresAt = never ? null : now + Math.min(tok.scopes.includes('workspace:hermes') ? 30 : 90, Math.floor(b.days)) * 86400000;
+      return json({ id: tok.id, expiresAt: tok.expiresAt, never });
+    }
     if ((m = /^\/api\/admin\/service-tokens\/([0-9a-f]{32})$/.exec(p)) && req.method === 'DELETE') {
       const before = state.serviceTokens.length;
       state.serviceTokens = state.serviceTokens.filter((t) => t.id !== m[1]);

@@ -61,6 +61,10 @@ test('service-tokens model validates labels, scopes, owner rule, days, duplicate
   assert.equal(m.parseDays('-5'), null);
   assert.equal(m.parseDays('12.5'), null);
   assert.equal(m.parseDays('abc'), null);
+  assert.equal(m.maxDaysFor(['chat']), 90);
+  assert.equal(m.maxDaysFor(['workspace:hermes']), 30);
+  assert.equal(m.parseDays('31', 30), null);
+  assert.equal(m.parseDays('30', 30), 30);
 
   assert.equal(m.isOwnerToken({ scopes: ['inference:local', 'inference:owner'], ownerClass: false }), true);
   assert.equal(m.isOwnerToken({ scopes: ['inference:local'], ownerClass: true }), true);
@@ -225,6 +229,8 @@ test('create enforces owner-scope rule client-side, shows explanation, sends CSR
     assert.equal(d.q('[data-owner-rule-error]'), null);
     assert.equal(createBtn.disabled, false);
 
+    assert.equal(d.q('#service-token-days'), null, 'no days asked while the key never expires');
+    await d.click(d.q('#service-token-never'));
     await d.setValue(d.q('#service-token-days'), '30');
     await d.click(createBtn);
     await d.settle();
@@ -345,7 +351,7 @@ test('members do not see Service tokens in Settings and direct pane renders noth
   });
 });
 
-test('service-tokens model and pane support never-expiring tokens with warning and badge', async () => {
+test('a new key never expires unless he chooses days, and the choice is back after each key', async () => {
   const m = await server.ssrLoadModule('/src/v2/lib/service-tokens-model.ts');
   assert.equal(m.isNeverExpiring({ expiresAt: null, never: true }), true);
   assert.equal(m.isNeverExpiring({ expiresAt: null, never: false }), false);
@@ -400,25 +406,22 @@ test('service-tokens model and pane support never-expiring tokens with warning a
   }, async (d) => {
     await mountPane(d, 'admin');
 
-    // Existing never-expire token shows the Never expires badge, Never in Expires, and last-used.
+    // Existing never-expire token: its switch is on, Never in Expires, and last-used.
     const existingRow = d.q('[data-service-token-row="qa-permanent"]');
     assert.ok(existingRow, 'never-expire row renders');
-    assert.ok(existingRow.querySelector('[data-never-expires-badge]'), 'row shows Never expires badge');
+    assert.equal(existingRow.querySelector('[role="switch"]').getAttribute('aria-checked'), 'true');
     assert.ok(existingRow.textContent.includes('Never'), 'row shows Never expiry');
     assert.ok(existingRow.textContent.includes('Last used'), 'row shows Last used');
 
-    // Checking Never expires disables days input and displays warning.
-    const daysInput = d.q('#service-token-days');
-    const neverBox = d.q('[data-service-token-never]');
-    assert.ok(neverBox, 'Never expires checkbox renders');
-    assert.equal(daysInput.disabled, false);
-    assert.equal(d.q('[data-service-token-never-warning]'), null);
-
-    await d.click(neverBox);
-    assert.equal(daysInput.disabled, true, 'days input disabled when Never expires checked');
-    const warning = d.q('[data-service-token-never-warning]');
-    assert.ok(warning, 'warning line renders when Never expires checked');
-    assert.ok(warning.textContent.includes('revoke'), 'warning mentions revocation');
+    // Never expires is chosen already: no days field, one plain line. Off shows the days, on again hides them.
+    const neverBox = () => d.q('#service-token-never');
+    assert.equal(neverBox().getAttribute('aria-checked'), 'true');
+    assert.equal(d.q('#service-token-days'), null);
+    assert.equal(d.qa('[data-never-note]').length, 1);
+    await d.click(neverBox());
+    assert.equal(d.q('#service-token-days').value, '90');
+    assert.equal(d.q('[data-never-note]'), null);
+    await d.click(neverBox());
 
     // Submitting sends days: "never" and renders once card with Never expires badge.
     await d.setValue(d.q('#service-token-name'), 'novie-agent');
@@ -433,8 +436,109 @@ test('service-tokens model and pane support never-expiring tokens with warning a
     const once = d.q('[data-service-token-once]');
     assert.ok(once, 'show-once card renders');
     assert.ok(once.querySelector('[data-never-expires-badge]'), 'show-once card marks Never expires');
-    assert.equal(neverBox.checked, false, 'checkbox resets after creation');
+
+    // A key with an end is still possible, and the next one starts at Never expires again.
+    await d.click([...once.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Done'));
+    await d.click(neverBox());
+    await d.setValue(d.q('#service-token-days'), '91');
+    await d.setValue(d.q('#service-token-name'), 'short-lived');
+    await d.click(d.qa('fieldset label').find((l) => l.querySelector('span.font-mono')?.textContent === 'chat').querySelector('input'));
+    await d.click(d.q('button[type="submit"]'));
+    assert.ok(d.q('[data-service-token-form-error]').textContent.includes('from 1 to 90'));
+    assert.equal(posted.length, 1);
+    await d.setValue(d.q('#service-token-days'), '7');
+    await d.click(d.q('button[type="submit"]'));
+    await d.settle();
+    assert.equal(posted[1].days, 7);
+    assert.equal(neverBox().getAttribute('aria-checked'), 'true');
   });
+});
+
+function expiryBackend(tokens, answer) {
+  const sent = [];
+  const handler = (rel, method, body) => {
+    if (rel === '/api/features' && method === 'GET') return { flags: { workspaceHermes: true } };
+    if (rel === '/api/admin/service-tokens' && method === 'GET') return { tokens: tokens.map((x) => ({ ...x })) };
+    const m = /^\/api\/admin\/service-tokens\/([0-9a-f]{32})$/.exec(rel);
+    if (!m || method !== 'PATCH') return undefined;
+    sent.push({ id: m[1], body });
+    const refused = answer?.();
+    if (refused) return refused;
+    const tok = tokens.find((x) => x.id === m[1]);
+    tok.never = body.days === 'never';
+    tok.expiresAt = tok.never ? null : NOW + body.days * DAY;
+    return { id: tok.id, expiresAt: tok.expiresAt, never: tok.never };
+  };
+  return { sent, handler };
+}
+
+test('the switch in a row takes the end off a key in use, and off again asks for days first', async () => {
+  const tokens = seedTokens();
+  const { sent, handler } = expiryBackend(tokens);
+  await withDom(server, { role: 'admin', handler }, async (d) => {
+    d.w.document.cookie = 'noevia_csrf=qa-csrf-exp-789';
+    const csrf = [];
+    const origFetch = global.fetch;
+    global.fetch = async (input, init = {}) => {
+      if (init.method === 'PATCH') csrf.push(new d.w.Headers(init.headers).get('X-CSRF-Token'));
+      return origFetch(input, init);
+    };
+    await mountPane(d, 'admin');
+    const row = () => d.q('[data-service-token-row="qa-n8n"]');
+    const sw = () => row().querySelector('[role="switch"]');
+    const expires = () => row().querySelectorAll('dd')[1].textContent.trim();
+    assert.equal(sw().getAttribute('aria-checked'), 'false');
+    assert.equal(sw().getAttribute('aria-label'), 'Never expires: qa-n8n');
+    assert.notEqual(expires(), 'Never');
+
+    await d.click(sw());
+    await d.settle();
+    assert.deepEqual(sent, [{ id: '1'.repeat(32), body: { days: 'never' } }]);
+    assert.deepEqual(csrf, ['qa-csrf-exp-789']);
+    assert.equal(sw().getAttribute('aria-checked'), 'true');
+    assert.equal(expires(), 'Never');
+    assert.ok(row().querySelector('[role="status"]').textContent.includes('no longer expires'));
+    assert.ok(!d.w.document.getElementById('root').textContent.includes('nvs_'), 'the key is not shown again');
+    assert.equal(d.q('[data-service-token-once]'), null);
+
+    // Off: days first, nothing sent; Cancel puts it back.
+    await d.click(sw());
+    assert.equal(sent.length, 1);
+    const days = () => row().querySelector('input[name="days"]');
+    assert.equal(days().value, '90');
+    const button = (name) => [...row().querySelectorAll('button')].find((b) => b.textContent.trim() === name);
+    await d.click(button('Cancel'));
+    assert.equal(sw().getAttribute('aria-checked'), 'true');
+    assert.equal(days(), null);
+
+    await d.click(sw());
+    await d.setValue(days(), '0');
+    await d.click(button('Save'));
+    assert.equal(sent.length, 1, 'a wrong number is not sent');
+    assert.ok(row().querySelector('[role="alert"]').textContent.includes('from 1 to 90'));
+    await d.setValue(days(), '14');
+    await d.click(button('Save'));
+    await d.settle();
+    assert.deepEqual(sent[1], { id: '1'.repeat(32), body: { days: 14 } });
+    assert.equal(sw().getAttribute('aria-checked'), 'false');
+    assert.notEqual(expires(), 'Never');
+    assert.equal(d.q('[data-service-token-row="qa-hermes"] [role="switch"]').getAttribute('aria-checked'), 'false', 'the other key is as it was');
+  });
+});
+
+test('a key that ended or could not be changed says so in its row and keeps its state', async () => {
+  for (const [status, text] of [[409, 'already ended'], [404, 'already ended'], [500, 'could not be changed']]) {
+    const { sent, handler } = expiryBackend(seedTokens(), () => json({ error: 'x' }, status));
+    await withDom(server, { role: 'admin', handler }, async (d) => {
+      await mountPane(d, 'admin');
+      const row = d.q('[data-service-token-row="qa-n8n"]');
+      await d.click(row.querySelector('[role="switch"]'));
+      await d.settle();
+      assert.equal(sent.length, 1);
+      assert.equal(row.querySelector('[role="switch"]').getAttribute('aria-checked'), 'false', String(status));
+      assert.ok(row.querySelector('[role="alert"]').textContent.includes(text), String(status));
+    });
+  }
 });
 
 test('missing, zero, null-without-never, or malformed expiresAt renders fallback rather than Never expires', async () => {
@@ -509,12 +613,12 @@ test('missing, zero, null-without-never, or malformed expiresAt renders fallback
     for (const label of ['missing-exp', 'zero-exp', 'bad-exp', 'null-not-never']) {
       const row = d.q(`[data-service-token-row="${label}"]`);
       assert.ok(row, `${label} row renders`);
-      assert.equal(row.querySelector('[data-never-expires-badge]'), null, `${label} has no Never expires badge`);
+      assert.equal(row.querySelector('[role="switch"]').getAttribute('aria-checked'), 'false', `${label} is not shown as never expiring`);
       const dds = Array.from(row.querySelectorAll('dd')).map((el) => el.textContent.trim());
       assert.equal(dds[1], '—', `${label} shows em-dash fallback for malformed expiry`);
     }
     const neverRow = d.q('[data-service-token-row="true-never"]');
-    assert.ok(neverRow.querySelector('[data-never-expires-badge]'));
+    assert.equal(neverRow.querySelector('[role="switch"]').getAttribute('aria-checked'), 'true');
     assert.equal(Array.from(neverRow.querySelectorAll('dd'))[1].textContent.trim(), 'Never');
   });
 });
@@ -559,7 +663,6 @@ test('ServiceTokensPane Diary bridge preset selects inference:local only for lea
     assert.equal(preset.getAttribute('aria-pressed'), 'true');
 
     await d.setValue(d.q('#service-token-name'), 'diary-bridge');
-    await d.click(d.q('[data-service-token-never]'));
     await d.click(d.q('form button[type="submit"]'));
     await d.settle();
 
@@ -568,7 +671,7 @@ test('ServiceTokensPane Diary bridge preset selects inference:local only for lea
   });
 });
 
-test('HermesAppCard defaults to 30 days, supports admin-only Never expires with warning, and renders fallback for malformed expiry', async () => {
+test('HermesAppCard makes keys that never expire unless a number of days is chosen, changes the end of one it has, and renders fallback for malformed expiry', async () => {
   const tokens = [
     {
       id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
@@ -607,44 +710,56 @@ test('HermesAppCard defaults to 30 days, supports admin-only Never expires with 
   }, async (d) => {
     const { HermesAppPagePane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
     await d.mount(d.React.createElement(HermesAppPagePane));
-    await d.waitFor(() => d.q('[data-hermes-app-never]'), { what: 'HermesAppCard renders' });
+    await d.waitFor(() => d.q('#hermes-app-never'), { what: 'HermesAppCard renders' });
     await d.settle();
 
     // Malformed expiry shows em-dash fallback, not Never expires.
     const malformedRow = d.q('[data-hermes-app-token="hermes-malformed"]');
     assert.ok(malformedRow);
     assert.ok(malformedRow.textContent.includes('—'), 'HermesAppCard shows fallback for malformed expiry');
-    assert.ok(!malformedRow.textContent.includes('Never expires'));
+    assert.equal(malformedRow.querySelector('[role="switch"]').getAttribute('aria-checked'), 'false');
 
-    // Default state: 30-day validity text, unchecked Never expires, no warning.
-    const neverBox = d.q('[data-hermes-app-never]');
-    assert.equal(neverBox.checked, false);
-    assert.equal(d.q('[data-hermes-app-never-warning]'), null);
-    assert.ok(d.q('[data-hermes-app]').textContent.includes('30 days'));
-
-    // Default create sends days: 30.
-    await d.click(d.q('[data-hermes-app-create]'));
+    // Never expires is chosen already, and one press makes such a key.
+    const never = () => d.q('#hermes-app-never').getAttribute('aria-checked');
+    const create = () => d.q('[data-hermes-app-create]');
+    assert.equal(never(), 'true');
+    assert.equal(d.q('#hermes-app-days'), null);
+    await d.click(create());
     await d.waitFor(() => posted.length === 1, { what: 'first Hermes app token created' });
     await d.settle();
-    assert.deepEqual(posted[0], { label: 'hermes-app', scopes: ['workspace:hermes'], days: 30 });
-    assert.equal(d.q('[data-hermes-app-once] [data-never-expires-badge]'), null);
+    assert.deepEqual(posted[0], { label: 'hermes-app', scopes: ['workspace:hermes'], days: 'never' });
+    assert.ok(d.q('[data-hermes-app-once] [data-never-expires-badge]'), 'once card says Never expires');
+    assert.ok(d.q('[data-hermes-app-token="hermes-app"]').textContent.includes('Never expires'));
 
-    // Checking Never expires shows revocation warning and sends days: "never".
-    await d.click(neverBox);
-    assert.equal(neverBox.checked, true);
-    const warn = d.q('[data-hermes-app-never-warning]');
-    assert.ok(warn, 'warning renders when Never expires checked');
-    assert.ok(warn.textContent.includes('revoke'));
-    assert.ok(!d.q('[data-hermes-app]').textContent.includes('30 days'));
-
-    await d.click(d.q('[data-hermes-app-create]'));
-    await d.waitFor(() => posted.length === 2, { what: 'never-expiring Hermes app token created' });
+    // A number of days instead: up to 30, and no key while the number is not one.
+    await d.click(d.q('#hermes-app-never'));
+    assert.equal(d.q('#hermes-app-days').value, '30');
+    await d.setValue(d.q('#hermes-app-days'), '31');
+    assert.equal(create().disabled, true);
+    await d.setValue(d.q('#hermes-app-days'), '10');
+    await d.click(create());
+    await d.waitFor(() => posted.length === 2, { what: 'second Hermes app token created' });
     await d.settle();
-    assert.deepEqual(posted[1], { label: 'hermes-app-2', scopes: ['workspace:hermes'], days: 'never' });
-    assert.ok(d.q('[data-hermes-app-once] [data-never-expires-badge]'), 'once card shows Never expires badge');
-    assert.equal(neverBox.checked, false, 'checkbox resets after creation');
-    const neverTokRow = d.q('[data-hermes-app-token="hermes-app-2"]');
-    assert.ok(neverTokRow && neverTokRow.textContent.includes('Never expires'));
+    assert.deepEqual(posted[1], { label: 'hermes-app-2', scopes: ['workspace:hermes'], days: 10 });
+    assert.equal(d.q('[data-hermes-app-once] [data-never-expires-badge]'), null);
+    assert.equal(never(), 'true', 'the choice is back after creation');
+  });
+
+  // One that ends in 30 days loses its end in its row; back to days is at most 30.
+  const held = [{ id: 'cc'.repeat(16), label: 'hermes-app', scopes: ['workspace:hermes'], ownerClass: false, createdAt: NOW, lastUsedAt: NOW, expiresAt: NOW + 30 * DAY, never: false }];
+  const { sent, handler } = expiryBackend(held);
+  await withDom(server, { role: 'admin', handler }, async (d) => {
+    const { HermesAppPagePane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
+    await d.mount(d.React.createElement(HermesAppPagePane));
+    await d.waitFor(() => d.q('[data-hermes-app-token="hermes-app"]'), { what: 'the key is listed' });
+    const row = () => d.q('[data-hermes-app-token="hermes-app"]');
+    const sw = () => row().querySelector('[role="switch"]');
+    await d.click(sw());
+    await d.settle();
+    assert.deepEqual(sent, [{ id: 'cc'.repeat(16), body: { days: 'never' } }]);
+    assert.equal(sw().getAttribute('aria-checked'), 'true');
+    await d.click(sw());
+    assert.equal(row().querySelector('input[name="days"]').max, '30');
   });
 
   // Member role cannot mount HermesAppCard.
@@ -659,6 +774,9 @@ test('HermesAppCard defaults to 30 days, supports admin-only Never expires with 
       busy: false,
       neverExpires: false,
       setNeverExpires() {},
+      daysText: '30',
+      setDaysText() {},
+      saveExpiry: async () => ({ never: true, expiresAt: null }),
       ready: false,
       dismiss() {},
       create: async () => {},
