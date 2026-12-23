@@ -3,7 +3,7 @@
 // Checks, with Hermes and n8n answering: the rail has the same parts in the same order in Chat, Agents and Diary (only the list and the one
 // primary action change); no More fold and no Models / Hermes / Scheduled / Assistants / Settings rows; one profile button opens Settings and
 // Settings from Agents keeps the Agents rail; ⌘K opens a visible, focused search box in every mode; the engine opens from the Settings window or by its shortcut.
-// On a phone (mobile UA, 390 wide): the same palette opens from the More sheet, which holds the same single profile button.
+// On a phone (mobile UA, 390 wide): the same palette opens from the Chat menu; the account is in Settings.
 // Screenshots at 1440 and 390 when QA_SHOTS is set.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-one-rail-l38.cjs
 'use strict';
@@ -157,7 +157,7 @@ async function phone(browser, base) {
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
   });
   await p.goto(`${base}/ui-v2.html#/chat`);
-  const open = p.locator('button[data-phone-tab="more"]');
+  const open = p.locator('main [data-menu-button]');
   await open.waitFor({ state: 'visible', timeout: 15000 });
   await p.waitForTimeout(500);
   await shot(p, 'chat-390');
@@ -166,8 +166,8 @@ async function phone(browser, base) {
   await sheet.waitFor({ state: 'visible', timeout: 5000 });
   await p.waitForTimeout(400);
   await shot(p, 'drawer-390');
-  check((await sheet.locator('[data-profile-button]').count()) === 1, 'phone: More holds one profile button');
-  check((await sheet.locator('button[aria-label="Settings"]').count()) === 0, 'phone: and no second Settings control beside it');
+  check((await sheet.locator('[data-profile-button]').count()) === 0, 'phone: the account is in Settings, not in the menu');
+  check((await sheet.locator('button[aria-label="Settings"]').count()) === 0, 'phone: and no Settings control in it either');
   await sheet.locator('button[aria-label="Search chats"]').tap();
   const box = p.locator('input[data-palette-input]');
   await box.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});

@@ -36,7 +36,7 @@ async function mountApp(d) {
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
   const h = d.React.createElement;
   await d.mount(h(SessionGate, { signIn: () => h('p', null, 'sign in') }, h(UnfinishedProvider, null, h(WorkspaceProvider, null, h(ActiveTasksProvider, null, h(AgentsAvailabilityProvider, null, h(AreasProvider, null, h(AppShell))))))));
-  await d.waitFor(() => d.q('[data-profile-button]') || d.q('button[data-phone-tab="more"]'), { timeout: 30000, what: 'the shell with its profile (or phone More) button' });
+  await d.waitFor(() => d.q('[data-profile-button]') || d.q('button[data-phone-tab="settings"]'), { timeout: 30000, what: 'the shell with its profile button (or phone Settings tab)' });
   void SettingsPage;
 }
 
@@ -50,7 +50,7 @@ const toAccount = async (d) => {
   const toggle = await d.waitFor(() => d.q('[data-section-toggle="account"]'), { what: 'the Your Noevia account collapsible header' });
   if (toggle.getAttribute('aria-expanded') !== 'true') await d.click(toggle);
 };
-// Settings is the one item in the profile menu at the foot of the sidebar (L38 PR 3; on a phone, in the More sheet's profile button).
+// Settings is the one item in the profile menu at the foot of the sidebar (L38 PR 3; on a phone it is a tab).
 const openSettings = async (d) => {
   const profile = d.q('[data-profile-button]');
   await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
@@ -125,11 +125,8 @@ test('phone: the Diary tab appears right after the switch is turned on', async (
     await mountApp(d);
     const tab = () => d.qa('nav[data-phone-tabs] button').filter((b) => b.textContent.trim() === 'Diary');
     assert.equal(tab().length, 0, 'Diary off: no Diary tab');
-    // Settings on a phone is the profile button in the More sheet (the one way in).
-    await d.click(d.q('button[data-phone-tab="more"]'));
-    const profile = await d.waitFor(() => d.q('[data-more-sheet] [data-profile-button]'), { what: 'the profile button in More' });
-    await d.act(async () => { profile.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
-    await d.click(await d.waitFor(() => d.byText('[role=menuitem]', 'Settings'), { what: 'Settings in the profile menu' }));
+    await d.click(d.q('button[data-phone-tab="settings"]'));
+    await d.waitFor(() => d.q('[data-settings-page] nav.snav-list'), { what: 'the Settings list' });
     await toAccount(d);
     await d.waitFor(() => d.q('[role="switch"][aria-label="Diary"]'), { what: 'the Diary switch' });
     await flip(d);

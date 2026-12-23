@@ -105,6 +105,19 @@ export function usePhoneMenu(enabled: boolean): PhoneMenuState {
     (before ?? shell.current?.querySelector<HTMLElement>('main [data-menu-button]') ?? shell.current?.querySelector<HTMLElement>('[data-phone-tabs] [aria-current]'))?.focus({ preventScroll: true });
   }, [open]);
 
+  // Escape, from inside the menu itself: a list or a question opened from it closes first, and a field in it keeps the key.
+  useEffect(() => {
+    const el = panel.current;
+    if (!open || !el) return undefined;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || (e.target instanceof Element && e.target.matches(EDITABLE))) return;
+      e.preventDefault();
+      go(0);
+    };
+    el.addEventListener('keydown', key);
+    return () => el.removeEventListener('keydown', key);
+  }, [open, go]);
+
   useEffect(() => {
     const root = shell.current;
     if (!enabled || !root) return undefined;

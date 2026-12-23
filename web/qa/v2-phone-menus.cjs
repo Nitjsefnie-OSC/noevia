@@ -267,8 +267,10 @@ async function looks(browser) {
     const cut = [...document.querySelectorAll('nav[data-phone-tabs] button > span:not(.sr-only, .tbadge, .tab-light), [data-phone-menu] .nav-i > span:not(.badge)')].filter((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
     return { side: document.documentElement.scrollWidth - innerWidth, small, cut };
   });
-  const look = async (tag, opts, { hashes = ['#/chat/c0'], shots = true } = {}) => {
-    for (const hash of hashes) {
+  // Four pages at a time.
+  const jobs = [];
+  const look = (tag, opts, { hashes = ['#/chat/c0'], shots = true } = {}) => {
+    for (const hash of hashes) jobs.push(async () => {
       const { ctx, p, errors } = await open(browser, hash, opts);
       const name = `${tag}-${hash.split('/')[1]}`;
       if (shots) await shot(p, `${name}-page`);
@@ -276,15 +278,16 @@ async function looks(browser) {
       const f = await fits(p);
       check(f.side <= 0 && f.small.length === 0 && f.cut.length === 0 && errors.length === 0, `${name}: nothing too small, cut off or wider than the screen (${JSON.stringify(f)} ${errors.join('|')})`);
       await ctx.close();
-    }
+    });
   };
   const all = ['#/chat/c0', '#/agents', '#/diary', '#/settings', '#/make'];
-  for (const theme of ['dark', 'light']) await look(`390-${theme}`, { prefs: { theme }, colorScheme: theme }, { hashes: all });
-  await look('390-black', { prefs: { theme: 'dark', appearance: { oled: true } } }, { hashes: ['#/chat/c0', '#/settings'] });
-  for (const w of [320, 360, 430]) await look(String(w), { w, h: w === 320 ? 568 : 800 }, { hashes: all });
-  await look('side-568', { w: 568, h: 320 }, { hashes: all });
-  await look('text-200', { script: () => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }) }, { hashes: ['#/chat/c0', '#/agents', '#/settings'] });
-  for (const l of langs) await look(`lang-${l}`, { w: 320, h: 640, locale: l }, { hashes: ['#/agents', '#/chat/c0', '#/settings'], shots: l === 'de-DE' || l === 'fr-FR' });
+  for (const theme of ['dark', 'light']) look(`390-${theme}`, { prefs: { theme }, colorScheme: theme }, { hashes: all });
+  look('390-softdark', { prefs: { theme: 'dark', appearance: { trueBlack: false } } }, { hashes: ['#/chat/c0', '#/settings'] });
+  for (const w of [320, 360, 430]) look(String(w), { w, h: w === 320 ? 568 : 800 }, { hashes: all });
+  look('side-568', { w: 568, h: 320 }, { hashes: all });
+  look('text-200', { script: () => document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '200%'; }) }, { hashes: ['#/chat/c0', '#/agents', '#/settings'] });
+  for (const l of langs) look(`lang-${l}`, { w: 320, h: 640, locale: l }, { hashes: ['#/agents', '#/chat/c0', '#/settings'], shots: l === 'de-DE' || l === 'fr-FR' });
+  await Promise.all(Array.from({ length: 4 }, async () => { for (let job = jobs.shift(); job; job = jobs.shift()) { try { await job(); } catch (e) { check(false, `looks: ${String(e.message).slice(0, 300)}`); } } }));
   // Right to left: the menu is on the right and comes in with a swipe to the left.
   const rtl = await open(browser, '#/chat/c0', { rtl: true });
   await finger(rtl.cdp, line(330, 420, 130, 420, 20));
@@ -312,10 +315,14 @@ async function looks(browser) {
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
     browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
     const parts = { swipes, others, hands, nothingLost, settingsTab, looks };
-    for (const [name, run] of Object.entries(parts)) {
-      if (process.env.QA_ONLY && !process.env.QA_ONLY.split(',').includes(name)) continue;
+    // Each part has its own page; the ones that time a finger run first and alone, the rest side by side.
+    const one = async ([name, run]) => {
+      if (process.env.QA_ONLY && !process.env.QA_ONLY.split(',').includes(name)) return;
       try { await run(browser); } catch (e) { failed++; console.log(`FAIL: ${name}: ${String((e && e.message) || e).slice(0, 400)}`); }
-    }
+    };
+    const all = Object.entries(parts);
+    await one(all[0]);
+    await Promise.all(all.slice(1).map(one));
   } finally { if (browser) await browser.close(); server.kill(); }
   console.log(failed ? `${failed} check(s) failed` : 'v2-phone-menus: all checks passed');
   process.exit(failed ? 1 : 0);

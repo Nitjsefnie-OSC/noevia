@@ -64,11 +64,11 @@ async function runViewport(browser, opts) {
   await p.goto(`${BASE}/ui-v2.html`);
   await signIn(p, 'qa-v2');
 
-  // On the phone the chat list lives in the More sheet.
+  // On the phone the chat list is in the Chat menu.
   const list = p.locator('section[aria-label="All chats"]');
   const openList = async () => {
     if (!phone || await list.isVisible().catch(() => false)) return;
-    await tap(p.locator('button[data-phone-tab="more"]'));
+    await tap(p.locator('main [data-menu-button]'));
     await list.waitFor({ state: 'visible', timeout: 10000 });
   };
   const actions = p.locator(`button[aria-label="${CHAT} actions"]`).first();

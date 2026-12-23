@@ -95,10 +95,9 @@ test('the five core surfaces, the server-gated ones (Spaces, Assistants, AI), an
   const routes = fs.readFileSync(path.join(V2, 'shell', 'routes.ts'), 'utf8');
   assert.match(routes, /\['chat', 'agents', 'projects', 'diary', 'engine', 'spaces', 'assistants', 'ai', 'make', 'settings', 'code', 'workflows'\]/);
   const shell = fs.readFileSync(path.join(V2, 'shell', 'AppShell.tsx'), 'utf8');
-  // Mobile bottom bar (L38 PR 4): Agents, Chat, Diary and More, the same in every mode; Projects sits under More with the other surfaces.
+  // Mobile bottom bar: Agents, Chat, Diary and Settings, the same in every mode; every other page is in a tab's menu or in Settings.
   assert.match(shell, /const PHONE_TABS = \[/);
-  assert.match(shell, /data-phone-tab="more"/);
-  assert.match(shell, /More/);
+  assert.match(shell, /data-phone-tab="settings"/);
 });
 
 test('Diary carries no model chip or agent chrome', () => {

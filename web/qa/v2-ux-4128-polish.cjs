@@ -199,13 +199,13 @@ async function runOne(browser, base, vp, failures) {
   }
   await page.waitForTimeout(400);
   if (vp.mobile) {
-    const moreBtn = page.locator('[data-phone-tab="more"]').first();
-    if (await moreBtn.isVisible().catch(() => false)) {
-      await moreBtn.click();
-      await page.waitForTimeout(300);
-      await page.screenshot({ path: path.join(SHOTS, `rail-more-${vp.name}.png`), fullPage: false });
+    const menuBtn = page.locator('main [data-menu-button]').first();
+    if (await menuBtn.isVisible().catch(() => false)) {
+      await menuBtn.click();
+      await page.waitForTimeout(600);
+      await page.screenshot({ path: path.join(SHOTS, `rail-menu-${vp.name}.png`), fullPage: false });
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(200);
+      await page.waitForTimeout(600);
     }
   }
   await openPanel();

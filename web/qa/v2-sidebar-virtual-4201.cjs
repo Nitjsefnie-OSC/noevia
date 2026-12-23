@@ -277,7 +277,7 @@ const VIEWPORTS = [
       if (!vp.mobile) await p.waitForTimeout(300);
 
       if (vp.mobile) {
-        const moreBtn = p.locator('button[aria-label="More"], button:has-text("More")').first();
+        const moreBtn = p.locator('main [data-menu-button], button[aria-label="More"]').first();
         if (await moreBtn.count()) {
           await moreBtn.click();
           await p.waitForTimeout(500);
@@ -286,7 +286,7 @@ const VIEWPORTS = [
         let mobileMidMounted = mobileMounted;
         if (!ALLOW_BEFORE) {
           mobileMidMounted = await p.evaluate(async () => {
-            const sc = document.querySelector('.more-scroll');
+            const sc = document.querySelector('.phone-menu-scroll, .more-scroll');
             if (!sc) return -1;
             sc.scrollTop = Math.round(sc.scrollHeight * 0.5);
             await new Promise((r) => requestAnimationFrame(r));
@@ -300,14 +300,14 @@ const VIEWPORTS = [
           check(mobileMidMounted > 0 && mobileMidMounted <= 80, `${vp.name}: mobile drawer virtualized mid-scroll (${mobileMidMounted} links mounted)`);
           if (vp.name === '390x844-dark') {
             await p.evaluate(async () => {
-              const sc = document.querySelector('.more-scroll');
+              const sc = document.querySelector('.phone-menu-scroll, .more-scroll');
               if (sc) sc.scrollTop = Math.round(sc.scrollHeight * 0.5);
               await new Promise((r) => requestAnimationFrame(r));
               await new Promise((r) => requestAnimationFrame(r));
             });
             await shot(p, '390x844-dark-scrolled');
             await p.evaluate(async () => {
-              const sc = document.querySelector('.more-scroll');
+              const sc = document.querySelector('.phone-menu-scroll, .more-scroll');
               if (sc) sc.scrollTop = 0;
               await new Promise((r) => requestAnimationFrame(r));
             });

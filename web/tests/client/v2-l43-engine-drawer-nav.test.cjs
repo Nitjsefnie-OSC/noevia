@@ -387,17 +387,15 @@ test('L43 D3 authz: non-admin member hides Load/Unload, disables reasoning effor
   });
 });
 
-test('L43 D3/D5 phone: Engine drawer renders bottom sheet with max-h-sheet + Close button and opens from More inside Hermes', async () => {
+test('L43 D3/D5 phone: Engine drawer renders bottom sheet with max-h-sheet + Close button and opens from Settings and leaves the page alone', async () => {
   const { handler } = makeHandler({ admin: true });
-  await withDom(server, { role: 'admin', hash: '#/workspace/hermes', handler }, async (d) => {
+  await withDom(server, { role: 'admin', hash: '#/settings', handler }, async (d) => {
     d.w.matchMedia = (q) => ({ matches: q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} });
     await mountShell(d);
-    await d.waitFor(() => d.q('button[data-phone-tab="more"]'), { what: 'phone More tab' });
-    await d.click(d.q('button[data-phone-tab="more"]'));
-    await d.waitFor(() => d.q('[data-more-engine]'), { what: 'Engine item in More sheet' });
-    await d.click(d.q('[data-more-engine]'));
-    await d.waitFor(() => d.q('[data-engine-drawer]'), { what: 'phone Engine bottom sheet opened inside Hermes' });
-    assert.equal(d.w.location.hash, '#/workspace/hermes', 'stays in Hermes on phone without navigating away');
+    await d.waitFor(() => d.q('[data-phone-link="engine"]'), { what: 'Models at the top of Settings' });
+    await d.click(d.q('[data-phone-link="engine"]'));
+    await d.waitFor(() => d.q('[data-engine-drawer]'), { what: 'the phone Engine bottom sheet' });
+    assert.equal(d.w.location.hash, '#/settings', 'stays where it was');
 
     const content = d.q('[data-engine-drawer]').closest('[role="dialog"]');
     assert.ok(content && content.className.includes('max-h-sheet'), 'phone drawer uses max-h-sheet');
