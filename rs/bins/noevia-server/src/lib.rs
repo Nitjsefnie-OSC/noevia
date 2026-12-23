@@ -28,6 +28,7 @@ pub mod autotune_runner;
 pub mod autotune_settings_routes;
 pub mod autotune_untuned_routes;
 pub mod brain_harness;
+pub mod brain_mode_routes;
 pub mod brain_routes;
 pub mod browser_routes;
 pub mod calibration_cancel_routes;
@@ -946,6 +947,7 @@ pub struct App {
     #[cfg(unix)]
     pub rhythm_tick_task: std::sync::Mutex<Option<agents_tick::TickSchedulerHandle>>,
     pub engine_live: engine_devices_routes::Live,
+    pub brain_mode: brain_mode_routes::Live,
     /// GET /api/export/conversations runs one export at a time (#1315; export_routes.rs).
     pub export: Arc<tokio::sync::Semaphore>,
     pub routing_files:
@@ -1196,6 +1198,7 @@ impl App {
             #[cfg(unix)]
             rhythm_tick_task: std::sync::Mutex::new(None),
             engine_live: engine_devices_routes::Live::default(),
+            brain_mode: brain_mode_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
                 Arc::new(stats_routes::StatsLayer::new(Arc::clone(engine)).with_host(
                     config.model_manager_scan.clone(),
@@ -1705,6 +1708,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | routes::Native::Brain
                     | routes::Native::BrainHarness
                     | routes::Native::EngineDevices
+                    | routes::Native::BrainMode
                     | routes::Native::CodePolicy
                     | routes::Native::CodeHarnesses
                     | routes::Native::CodeEgressStatus
@@ -1864,6 +1868,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
             | routes::Native::Brain
             | routes::Native::BrainHarness
             | routes::Native::EngineDevices
+            | routes::Native::BrainMode
             | routes::Native::CodePolicy
             | routes::Native::CodeHarnesses
             | routes::Native::CodeEgressStatus
@@ -2111,6 +2116,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             engine_devices_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::BrainMode) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            brain_mode_routes::serve(&app, req, p).await
         }
         Some(routes::Native::CodePolicy) => {
             let Some(p) = whatwg else {
