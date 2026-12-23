@@ -1,7 +1,8 @@
 'use strict';
 // Her computer's screen for the stub server, as the front sends it (rs/crates/screen-view): one WebSocket that opens like a screen without a password and then
 // sends pictures. A drawn desktop with one thing that moves; no real screen. A mode that is a number closes the view with that code instead, and
-// `front:<port>|<cookie>|<origin>` hands the line to a real front on this machine (a real VNC server behind it).
+// `front:<port>|<cookie>|<origin>` hands both lines to a real front on this machine (a real VNC server and a real hand behind it).
+// The line for taking over (/api/novie-screen/hand) asks for no passkey here: `hand(<word>)` decides what it says, and what the page sends is kept to be looked at.
 const crypto = require('node:crypto');
 const net = require('node:net');
 
@@ -41,14 +42,21 @@ const frame = (op, body) => {
 module.exports = (first) => {
   let mode = first || '';
   let heard = 0;
+  let hand = 'yours';
+  const held = new Set();
+  const done = [];
+  const tell = (s, o) => s.write(frame(1, Buffer.from(JSON.stringify(o))));
   const open = new Set();
   const close = (s, code) => { s.write(frame(8, Buffer.from(u16(code)))); s.end(); };
   return {
     on: !!first,
     heard: () => heard,
+    /** `yours`: the next one gets it at once. Anything else as JSON is said to whoever has it (or to the next one). Returns the messages so far, in hex. */
+    hand(word) { hand = word || hand; if (word && word !== 'yours') for (const s of [...held]) { tell(s, JSON.parse(word)); if (word.includes('over')) s.end(); } return done.splice(0); },
     set(next) { mode = String(next); if (/^\d+$/.test(mode)) for (const s of [...open]) close(s, Number(mode)); },
     upgrade(req, s) {
-      if (!mode || new URL(req.url, 'http://h').pathname !== '/api/novie-screen/live') return void s.destroy();
+      const { pathname } = new URL(req.url, 'http://h');
+      if (!mode || !['/api/novie-screen/live', '/api/novie-screen/hand'].includes(pathname)) return void s.destroy();
       if (mode.startsWith('front:')) {
         const [port, cookie, origin] = mode.slice(6).split('|');
         const up = net.connect(Number(port), '127.0.0.1', () => {
@@ -61,6 +69,22 @@ module.exports = (first) => {
       const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
       s.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
       s.on('error', () => {});
+      if (pathname.endsWith('/hand')) {
+        held.add(s);
+        s.on('close', () => held.delete(s));
+        s.on('data', (d) => {
+          // One small frame after the other, as the page sends them.
+          for (let at = 0; at + 6 <= d.length;) {
+            const n = d[at + 1] & 127, head = n === 126 ? 4 : 2, len = n === 126 ? d.readUInt16BE(at + 2) : n;
+            const mask = d.subarray(at + head, at + head + 4), body = Buffer.from(d.subarray(at + head + 4, at + head + 4 + len).map((x, i) => x ^ mask[i & 3]));
+            if ((d[at] & 15) === 8) s.end(); else done.push(body.toString('hex'));
+            if (body[0] === 6) { tell(s, { over: 'gave-back' }); s.end(); }
+            at += head + 4 + len;
+          }
+        });
+        if (hand === 'yours') tell(s, { yours: 300 }); else if (hand !== 'wait') { tell(s, JSON.parse(hand)); s.end(); }
+        return;
+      }
       if (mode !== 'live') return void close(s, Number(mode));
       open.add(s);
       s.on('data', (d) => { heard += d.length; if ((d[0] & 15) === 8) s.end(); });
