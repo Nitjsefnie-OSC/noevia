@@ -6,8 +6,10 @@ import '../i18n/shell';
 
 type Mode = ModeIntent;
 
-/** The mode names, for places that label a mode outside the switch (the phone More sheet). */
+/** The mode names, for places that label a mode outside the switch (the menus and the phone's tabs). */
 export const MODE_LABEL = { agent: 'shell.mode.agent', classic: 'shell.mode.classic' } as const;
+/** What Make is called where it sits in the Agents menu (the phone). Once the tab really is Novie it becomes "What she made": change it here, together with the name above. */
+export const AGENTS_MAKE_LABEL = 'shell.make.title' as const;
 /** A mode is a view of the current route. Only an explicit choice changes the next
  * start page. Return addresses stay in this tab and never enter preferences.
  * Each mode returns to the last page OF THAT MODE: Chat to a chat or a project, Agents to an Agents page, Diary to a Diary page. Engine, Settings,

@@ -881,13 +881,17 @@ const LOCAL: &str =
 const OUTSIDE: &str = r#"[{"id":"say","name":"Say","kind":"transform","op":"text","input":"You said {{input.q}}"},
     {"id":"post","name":"Post","kind":"http","method":"POST","url":"https://outside.example.com/in","body":"{{steps.say}}"}]"#;
 
-/// Calls the webhook of a workflow with these steps, with a Diary lock on one token when `locked`:
-/// the answer, how the run ended, and how many names were looked up for it.
-async fn webhook(scope: &str, locked: bool, steps: &str) -> (u16, Option<Run>, usize) {
+/// The account whose workflow it is, and another one.
+const OWN: Option<&str> = Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+const OTHER: Option<&str> = Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+
+/// Calls the webhook of a workflow with these steps, with a Diary lock on one token of `locked` (or on that
+/// whole account): the answer, how the run ended, and how many names were looked up for it.
+async fn webhook(scope: &str, locked: Option<&str>, steps: &str) -> (u16, Option<Run>, usize) {
     use std::os::unix::fs::PermissionsExt as _;
-    let user = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let user = OWN.unwrap();
     let dir = tempfile::tempdir().unwrap();
-    if locked {
+    if let Some(locked) = locked {
         let (now, token) = (now_ms(), "a".repeat(32));
         let lock = json!({"tainted": true, "firstTaintedAtMs": now, "lastReadAtMs": now,
             "minClearAtMs": now, "lastGrantId": null, "clearedAtMs": null});
@@ -904,7 +908,7 @@ async fn webhook(scope: &str, locked: bool, steps: &str) -> (u16, Option<Run>, u
             one["lastTokenId"] = json!(token);
             json!({"version": 3, "taint": one})
         };
-        let own = dir.path().join("users").join(user);
+        let own = dir.path().join("users").join(locked);
         std::fs::create_dir_all(&own).unwrap();
         let file = own.join("hermes-diary-tainted.json");
         std::fs::write(&file, doc.to_string()).unwrap();
@@ -972,19 +976,27 @@ async fn webhook(scope: &str, locked: bool, steps: &str) -> (u16, Option<Run>, u
 
 #[tokio::test]
 async fn while_a_token_is_locked_a_webhook_starts_and_only_its_outside_calls_are_refused() {
-    for locked in [false, true] {
+    for locked in [None, OWN, OTHER] {
         let (status, run, _) = webhook("token", locked, LOCAL).await;
         let run = run.unwrap();
-        assert_eq!((status, run.state.as_str()), (202, "succeeded"), "{locked}");
+        assert_eq!(
+            (status, run.state.as_str()),
+            (202, "succeeded"),
+            "{locked:?}"
+        );
         assert_eq!(run.output.as_deref(), Some("You said hi"));
     }
     // Without the lock the same step gets as far as looking the address up.
-    let (status, _, lookups) = webhook("token", false, OUTSIDE).await;
+    let (status, _, lookups) = webhook("token", None, OUTSIDE).await;
     assert_eq!((status, lookups), (202, 1));
-    let (status, run, lookups) = webhook("token", true, OUTSIDE).await;
-    assert_eq!((status, lookups), (202, 0), "nothing went out");
-    assert_eq!(run.unwrap().state, "failed");
-    // A lock on the whole account refuses the call itself, as before.
-    let (status, run, _) = webhook("account", true, LOCAL).await;
+    // The caller may hold another account's locked key and know only this workflow's secret, so a lock there
+    // counts as much as one here.
+    for (scope, locked) in [("token", OWN), ("token", OTHER), ("account", OTHER)] {
+        let (status, run, lookups) = webhook(scope, locked, OUTSIDE).await;
+        assert_eq!((status, lookups), (202, 0), "{scope} {locked:?}");
+        assert_eq!(run.unwrap().state, "failed", "{scope} {locked:?}");
+    }
+    // A lock on the workflow's own whole account refuses the call itself, as before.
+    let (status, run, _) = webhook("account", OWN, LOCAL).await;
     assert_eq!((status, run.is_none()), (403, true));
 }

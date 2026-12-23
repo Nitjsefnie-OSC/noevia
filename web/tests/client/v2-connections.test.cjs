@@ -680,8 +680,11 @@ test('Storage: Change connection keeps the saved password while nothing else cha
     await d.settle();
     assert.equal(puts(d).length, 1);
     assert.match(d.text(), /Saved\./);
+    const elsewhere = () => d.q('[data-storage-elsewhere]')?.textContent ?? '';
+    assert.equal(elsewhere(), '', 'the same connection leads nowhere else');
     const [address] = d.qa('input');
     await d.setValue(address, 'https://elsewhere.example.com/files');
+    assert.match(elsewhere(), /moves nothing.*stay where they are now/, 'said before anything is saved');
     assert.doesNotMatch(d.text(), /One is saved already/);
     const before = d.requests.length;
     for (const name of ['Save', 'Test connection']) {
@@ -695,6 +698,8 @@ test('Storage: Change connection keeps the saved password while nothing else cha
     await d.settle();
     assert.equal(puts(d).length, 2);
     assert.equal(puts(d)[1].body.secret, 'typed-again-1');
+    const pick = (kind) => d.act(async () => { const s = d.q('select'); Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(s, kind); s.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
+    for (const kind of ['s3', 'nextcloud', 'local']) { await pick(kind); assert.match(elsewhere(), /moves nothing/, kind); assert.equal(/forgets the sign-in/.test(elsewhere()), kind === 'local', kind); }
   });
 });
 
@@ -721,6 +726,10 @@ test('Storage: setting one up for the first time asks for everything in one form
     await d.click(button(d, 'Save'));
     await d.settle();
     assert.equal(puts(d)[0].body.corpusRoot, 'diary/new');
+    await d.click(button(d, 'Change folder'));
+    await d.settle();
+    await d.setValue(d.q('[data-storage-folder] input'), ' / ');
+    assert.equal(button(d, 'Save').disabled, true, 'the top of a bucket is no Diary folder either');
     assert.ok(!d.requests.some((r) => r.url.includes('/storage/files')), 'a bucket is listed from the saved folder down, so it is not offered as a list');
   });
 });
@@ -739,6 +748,13 @@ test('the keep-the-password rule and the failure sentences, field by field', asy
   assert.match(m.storageProblem(new Error('S3 returned 404 — no such bucket'), 'test'), /no bucket with that name/);
   assert.match(m.storageProblem(new Error('fetch failed'), 'test'), /could not be reached/);
   assert.match(m.storageProblem(new Error('The operation was aborted due to timeout'), 'test'), /too long to answer/);
+  assert.match(m.storageProblem(Object.assign(new Error('diary_tainted_external_refused'), { code: 'diary_tainted_external_refused' }), 'browse'), /Diary read lock is on.*App access keys/);
+  const nc = { ...DAV, kind: 'nextcloud', baseUrl: 'https://cloud.example.com/remote.php/dav/files/Mira' };
+  assert.equal(m.leadsElsewhere(nc, nc, 'https://cloud.example.com/'), false, 'signing in to the same Nextcloud again');
+  assert.equal(m.leadsElsewhere(nc, nc, 'https://other.example.com'), true);
+  assert.equal(m.leadsElsewhere({ ...DAV, corpusRoot: 'X' }, DAV), false, 'another folder has its own sentence');
+  for (const change of [{ username: 'Sam' }, { baseUrl: 'https://dav.example.com' }, { kind: 'local' }]) assert.equal(m.leadsElsewhere({ ...DAV, ...change }, DAV), true, JSON.stringify(change));
+  assert.equal(m.leadsElsewhere({ ...s3, bucket: 'other' }, s3), true);
   assert.equal(m.parentFolder('a/b/c'), 'a/b');
   assert.equal(m.parentFolder('a'), '');
 });

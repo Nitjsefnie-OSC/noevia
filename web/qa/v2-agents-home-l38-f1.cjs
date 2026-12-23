@@ -131,8 +131,8 @@ async function runViewport(browser, opts) {
     await shot(p, `fix-f1-agents-result-${tag}`);
     await tap(p.getByRole('button', { name: /Agent home/ }));
     await p.waitForTimeout(400);
-    // Tasks (a row of the Agents list: the rail on a wide screen, the More sheet on a phone) opens the task list, not the home page it is already on.
-    if (phone) await tap(p.locator('button[data-phone-tab="more"]'));
+    // Tasks (a row of the Agents list: the rail on a wide screen, the Agents menu on a phone) opens the task list, not the home page it is already on.
+    if (phone) await tap(p.locator('main [data-menu-button]'));
     await tap(p.locator('[data-rail-list="agents"] button').filter({ hasText: /^\s*Tasks/ }).first());
     await p.waitForTimeout(400);
     check(await p.evaluate(() => window.location.hash) === '#/agents/tasks', `${tag}: Tasks opens #/agents/tasks`);

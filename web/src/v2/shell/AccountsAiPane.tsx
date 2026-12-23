@@ -7,6 +7,7 @@ import type { Provider } from '../../shared/types';
 import { Button } from '../components/ui/button';
 import { listServiceTokens, type ServiceToken } from '../data/service-tokens-api';
 import { useFeature } from '../data/features';
+import type { ServerSwitches } from '../data/server-switches';
 import { useSession } from '../data/session';
 import { useT } from '../i18n';
 import '../i18n/account';
@@ -17,11 +18,13 @@ import '../i18n/settings';
 import { formatClock } from '../i18n/format';
 import { canStartSignIn } from '../lib/cli-provider-status';
 import { engineMachines, machineName } from '../lib/engine-machines';
+import { switchSection } from '../lib/feature-places';
 import { isHermesAppToken } from '../lib/hermes-app-model';
 import { cn } from '../lib/utils';
 import { CliProviderCards, useCliProviders } from '../surfaces/CliProviders';
 import { AgentProvidersCard } from './AgentProvidersCard';
 import { ConnectorsSection } from './ConnectorsSection';
+import { FeatureRows, FeatureRowsFailed } from './FeatureRows';
 import { Later, lazyNamed } from './lazy';
 import { PlanUsageCard, usePlanUsage } from './PlanUsage';
 import { ProvidersSection } from './ProvidersSection';
@@ -398,13 +401,18 @@ function HermesAppOnPage() {
 export function AccountsAiPane({
   targetSection,
   targetNonce = 0,
+  switches,
 }: {
   targetSection?: string | null;
   targetNonce?: number;
+  /** The server's switches, read once by Settings; those of the engine and of the providers sit inside their own section here. */
+  switches?: ServerSwitches;
 }) {
   const t = useT();
   const { user } = useSession();
   const isAdmin = user.role === 'admin';
+  // The engine's switches are inside its section, which has to be open to go to them.
+  const toOpen = targetSection === switchSection('Engine') ? 'engine' : targetSection;
   // Counted by the card once it has been opened: a closed section asks the server nothing.
   const [readyHarnesses, setReadyHarnesses] = useState<number | null>(null);
 
@@ -423,13 +431,13 @@ export function AccountsAiPane({
 
   // Collapsible sub-sections open on click or explicit navigation / deep-link (never left open by search typing).
   const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
-    targetSection ? { [targetSection]: true } : {},
+    toOpen ? { [toOpen]: true } : {},
   );
 
   useEffect(() => {
-    if (!targetSection) return;
-    setOpenSections((prev) => (prev[targetSection] ? prev : { ...prev, [targetSection]: true }));
-  }, [targetSection, targetNonce]);
+    if (!toOpen) return;
+    setOpenSections((prev) => (prev[toOpen] ? prev : { ...prev, [toOpen]: true }));
+  }, [toOpen, targetNonce]);
 
   const toggleSection = (id: string) => {
     setOpenSections((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -512,6 +520,7 @@ export function AccountsAiPane({
   return (
     <div data-accounts-ai-pane="" className="flex flex-col gap-6">
       <SignInsSection checkedAt={checkedAt} onRecheck={recheck} />
+      {switches && <FeatureRows place="Providers" from={switches} />}
 
       {/* Collapsible sub-sections with live one-line status summaries */}
       <div className="flex flex-col gap-2.5">
@@ -524,6 +533,7 @@ export function AccountsAiPane({
         >
           <LocalEngineCard view={machinesView} failed={machinesFailed} />
           <Later><EnginePane /></Later>
+          {switches && <><FeatureRows place="Engine" from={switches} /><FeatureRowsFailed from={switches} /></>}
         </CollapsibleSection>
 
         <CollapsibleSection

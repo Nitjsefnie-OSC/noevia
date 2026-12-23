@@ -335,10 +335,7 @@ impl Machines for FrontMachines {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, request.accept);
         if let Some(key) = request.local.as_ref().and_then(|l| l.key.as_ref()) {
-            let mut value =
-                reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key.expose()))
-                    .map_err(|_| Unsent(ConnectWhy::Other))?;
-            value.set_sensitive(true);
+            let value = crate::bearer::bearer(key.expose()).ok_or(Unsent(ConnectWhy::Other))?;
             post = post.header(reqwest::header::AUTHORIZATION, value);
         }
         let sent = post.body(request.body).send().await.map_err(|e| {
@@ -556,12 +553,12 @@ pub fn local_v6(listing: &str) -> Vec<String> {
 }
 
 async fn lookup(host: &str) -> Result<String, String> {
-    let found = crate::egress::lookup_host(host, 0)
+    let found = crate::egress::lookup_own_name(host)
         .await
         .map_err(|e| e.to_string())?;
     found
         .into_iter()
-        .map(|a| a.ip().to_string())
+        .map(|a| a.to_string())
         .next()
         .ok_or_else(|| format!("getaddrinfo ENOTFOUND {host}"))
 }

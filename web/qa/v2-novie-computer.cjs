@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Browser check and screenshots of "Novie's computer" (#/workspace/novie-computer), on the stub server's drawn screen.
-// - reached by hand: Agents menu on a computer, More on a phone; nowhere to be found when the server doesn't offer it
+// - reached by hand: the Agents menu, on a computer and on a phone; nowhere to be found when the server doesn't offer it
 // - the picture has colour and moves, keeps its shape, fits, and nothing scrolls sideways, at five sizes in light and dark
 // - a tap says "You're only watching"; keys, clicks and the wheel send nothing beyond "next picture"
 // - "Zoom in" can be scrolled; every reason for no picture has its words, and the page comes back by itself
@@ -79,11 +79,13 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       await page.goto(`${on.base}/`);
       await signIn(page);
       if (size.phone) {
-        await page.locator('[data-mobile-more], button:has-text("More")').first().click();
-        const tile = page.locator('[data-more-workspace="novie-computer"]');
+        await page.goto(`${on.base}/#/agents`);
+        await page.locator('[data-menu-button]').first().click();
+        const tile = page.locator('[data-phone-menu="agents"]').getByRole('button', { name: "Novie's computer" });
         await tile.waitFor();
+        await page.waitForTimeout(700);
         const box = await tile.boundingBox();
-        check(box.height >= 44 && box.width >= 44, `${at}: her computer is a tile under More, big enough`, box);
+        check(box.height >= 44 && box.width >= 44, `${at}: her computer is a row of the Agents menu, big enough`, box);
         await shot('menu');
         await tile.click();
       } else {
@@ -126,6 +128,21 @@ const live = (page) => page.locator('[data-novie-computer="live"]').waitFor({ ti
       await page.waitForTimeout(500);
       check(sizes.length > 0 && sizes.every((m) => m[0] === 3 && m.length === 10), `${at}: taps, keys and the wheel send nothing`, sizes.filter((m) => m[0] !== 3).map((m) => [...m]));
 
+      if (size.phone) {
+        // A finger drawn to the right over her screen is meant for her screen; the same on the page's head brings the menu in.
+        const draw = async (x, y) => {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+          for (let i = 1; i <= 12; i++) { await page.waitForTimeout(16); await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + i * 14, y, id: 1 }] }); }
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await page.waitForTimeout(700);
+          return page.evaluate(() => { const m = document.querySelector('[data-phone-menu]'); return !!m && !m.inert; });
+        };
+        check(!(await draw(p.frame.x + 60, p.frame.y + p.frame.h / 2)), `${at}: a finger drawn over her screen leaves the menu away`);
+        const head = await page.locator('.her-screen-head h1').boundingBox();
+        check(await draw(head.x + 10, head.y + head.height / 2), `${at}: on the page's head it brings the menu in`);
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(700);
+      }
       check(!!p.zoom === p.frame.w < 1280 * 0.95, `${at}: "Zoom in" is there when it would do something`, p);
       if (p.zoom) {
       await page.locator('.her-screen-zoom').click();

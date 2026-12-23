@@ -14,8 +14,8 @@ FROM rust:1.99-slim-bookworm@sha256:2c3a22f0a5533ea2dd5a16627bc841228151faa2d4de
 # its pin is a commit of THIS repo and the tar is the rs/ subtree of it: git archive <ref>:rs with the
 # commit time as mtime (stage-rs-pins.sh reads ARG NOEVIA_RS_SUBTREE). The sha256 below is that tar's, checked before anything is built. The other four
 # sidecars stay on their imported noevia-rs pin.
-ARG NOEVIA_RS_REF=d9117f6db184528e9e193604545aa251581e9571
-ARG NOEVIA_RS_SHA256=f9f4178b46f80dd63ce550f826676830da2db0ebc03588b3df76e52cc91bc69f
+ARG NOEVIA_RS_REF=42a3a7ac15ff552978b1e43a1cc949720cbf249b
+ARG NOEVIA_RS_SHA256=9237ef8f1d7fb03ccc2cb18bcdf357682683994852347ed1b3ae793305459034
 ARG NOEVIA_RS_SUBTREE=rs
 # The source's rust-toolchain.toml names 1.99.0 plus clippy/rustfmt; pin to the image's own
 # toolchain so the build never downloads components it does not need.

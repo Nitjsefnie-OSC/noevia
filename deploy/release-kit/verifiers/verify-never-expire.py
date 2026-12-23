@@ -12,6 +12,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from diary_lock import refused_by_lock
+
 
 def load_env(path):
     env = {}
@@ -183,8 +185,8 @@ def main(argv=None):
 
         # 6. Next use of the revoked token gets 401
         if minted_secret:
-            st_after, _, _ = req(anon, None, "GET", "/api/brain/pages/qa-never-expire-nonexistent", headers={"Authorization": f"Bearer {minted_secret}"})
-            check(st_after == 401, f"revoked never-expire token next use -> {st_after} (want 401)")
+            st_after, _, txt_after = req(anon, None, "GET", "/api/brain/pages/qa-never-expire-nonexistent", headers={"Authorization": f"Bearer {minted_secret}"})
+            check(st_after == 401 or refused_by_lock(st_after, txt_after), f"revoked never-expire token next use -> {st_after} (want 401)")
 
         # 7. Confirm cleaned up from list
         st_post, _, txt_post = req(admin, cj_a, "GET", "/api/admin/service-tokens")

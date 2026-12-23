@@ -78,7 +78,8 @@ test('the Settings page offers every page in a labelled list; on a phone that li
     await d.settle();
     assert.equal(d.w.location.hash, '#/settings/system');
     assert.equal(d.q('[data-settings-page] h1').textContent, 'System');
-    assert.ok(d.q('[data-settings-section="features"]'), 'admin sees Features inside System');
+    assert.ok(d.q('[data-settings-section="members"]'), 'admin sees Members inside System');
+    for (const gone of ['features', 'advanced']) assert.equal(d.q(`[data-settings-section="${gone}"]`), null, `${gone} is no page any more`);
     assert.equal(d.q('nav[aria-label="Settings pages"]'), null, 'the list gives way to the page');
     await d.click(d.q('[data-settings-back]'));
     await d.settle();

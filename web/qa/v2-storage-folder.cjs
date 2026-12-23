@@ -81,6 +81,11 @@ const PANEL = '[data-storage-folder]';
       await button('Save').click();
       check(await p.getByRole('alert').filter({ hasText: /Enter it again/ }).count() === 1 && puts.length === 2, `${at}: another username asks for the password and sends nothing`);
       await p.getByRole('alert').scrollIntoViewIfNeeded(); await shot(p, `10-asks-${at}`);
+      const says = async () => (await p.locator('[data-storage-elsewhere]').allInnerTexts()).join(' ');
+      check(/moves nothing.*stay where they are now/.test(await says()), `${at}: another account: the form says that nothing moves, before saving`);
+      await p.getByLabel('Where to keep files').selectOption('local');
+      check(/moves nothing.*forgets the sign-in/.test(await says()), `${at}: this server: also that the old sign-in is forgotten`);
+      await p.locator('[data-storage-elsewhere]').scrollIntoViewIfNeeded(); await shot(p, `11-elsewhere-${at}`);
       await ctx.close();
     }
   } catch (e) { failed++; console.log(`FAIL: ${e && e.message}`); } finally { await browser.close(); server.kill(); }

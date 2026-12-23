@@ -63,7 +63,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
       ) : (
         <>
           <div className="flex min-h-touch items-center">
-            {path && <Button variant="ghost" size="icon" className="-ml-1 phone:-ml-1.5" aria-label={t('account.storage.folderUp')} disabled={busy} onClick={() => open(parentFolder(path))}><ArrowUp aria-hidden strokeWidth={1.75} /></Button>}
+            {path && <Button variant="ghost" size="icon" className="-ml-1" aria-label={t('account.storage.folderUp')} disabled={busy} onClick={() => open(parentFolder(path))}><ArrowUp aria-hidden strokeWidth={1.75} /></Button>}
             <p ref={heading} tabIndex={-1} data-storage-open={path} className="min-w-0 flex-1 rounded-md px-2 py-1 text-sm font-medium text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <span className="block truncate">{here}</span>
               {path.includes('/') && <span className="block truncate text-xs font-normal text-fg-subtle">{path}</span>}
@@ -93,7 +93,7 @@ export function StorageFolder({ storage, onSaved, onCancel }: { storage: Storage
       )}
       <div className="flex flex-wrap gap-2">
         {typing
-          ? <Button variant="brand" disabled={busy || tidy(typed) === current || (canList && !tidy(typed))} onClick={() => void save(tidy(typed))}>{busy ? t('account.devices.working') : t('common.save')}</Button>
+          ? <Button variant="brand" disabled={busy || tidy(typed) === current || !tidy(typed)} onClick={() => void save(tidy(typed))}>{busy ? t('account.devices.working') : t('common.save')}</Button>
           : moved && path && folders && <Button variant="brand" className="max-w-full shrink" disabled={busy || path === current} onClick={() => void save(path)}><span className="truncate">{busy ? t('account.devices.working') : path === current ? t('account.storage.folderInUse') : t('account.storage.folderUse', { name: here })}</span></Button>}
         {!typing && listProblem && <Button variant="outline" onClick={() => { heading.current?.focus(); setAttempt((n) => n + 1); }}>{t('common.tryAgain')}</Button>}
         <Button variant="outline" disabled={busy} onClick={onCancel}>{t('common.cancel')}</Button>

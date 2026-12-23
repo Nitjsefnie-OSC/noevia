@@ -1,5 +1,5 @@
 'use strict';
-// Redesign 1G slice 07: the global agent Stop sits in the Agent rail (and the phone More sheet), outside the customizable Agents layout.
+// Redesign 1G slice 07: the global agent Stop sits in the Agent rail (and at the foot of the phone's Agents menu), outside the customizable Agents layout.
 // Stop all is confirmed first and uses POST /api/agents/stop; Resume uses PUT /api/agents/settings. jsdom through Vite SSR; synthetic state only.
 const test = require('node:test');
 const assert = require('node:assert/strict');

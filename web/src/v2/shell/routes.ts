@@ -39,9 +39,17 @@ export function hashIsUnknownSurface(): boolean {
 /** A page kept under the Settings dialog goes on reading the address it was drawn for (null: the real one). */
 export const HeldHash = createContext<string | null>(null);
 
+// One listener for every reader of the address, so they all change in one render. With a listener each, a page about to be held under Settings was drawn once for
+// the new address first: an open chat went away and was fetched again.
+const hashReaders = new Set<() => void>();
+const tellHashReaders = () => { for (const f of [...hashReaders]) f(); };
 function subscribeHash(onChange: () => void): () => void {
-  window.addEventListener('hashchange', onChange);
-  return () => window.removeEventListener('hashchange', onChange);
+  if (hashReaders.size === 0) window.addEventListener('hashchange', tellHashReaders);
+  hashReaders.add(onChange);
+  return () => {
+    hashReaders.delete(onChange);
+    if (hashReaders.size === 0) window.removeEventListener('hashchange', tellHashReaders);
+  };
 }
 
 function useHashValue<T>(read: (hash: string) => T, server: T): T {

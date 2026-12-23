@@ -29,4 +29,4 @@ subtle = { version = "=2.6.1", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 url = "2"
-webpki-roots = "=1.0.9"
+webpki-roots = "=1.0.10"

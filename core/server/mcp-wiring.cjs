@@ -45,11 +45,20 @@ function parseNextcloudOrigins(value) {
   return String(value || '').split(',').map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean);
 }
 
+// The stored address without its user part (#2904), for a log line.
+// After a scheme and two slashes (either way), everything up to the authority's last '@' goes.
+function withoutUserinfo(address) {
+  return String(address).replace(/^([A-Za-z][A-Za-z0-9+.-]*:[\/\\]{2})[^\/\\?#]*@/, '$1');
+}
+
 function createCredentialOriginCheck(origins) {
   const list = Array.isArray(origins) ? origins : parseNextcloudOrigins(origins);
   return function mcpCredentialOriginAllowed(baseUrl) {
     try {
-      return list.includes(new URL(baseUrl).origin);
+      const { origin } = new URL(baseUrl);
+      // An opaque origin serializes as 'null' and never matches the list (#2900).
+      if (origin === 'null') return false;
+      return list.includes(origin);
     } catch { return false; }
   };
 }
@@ -209,7 +218,7 @@ function createMcpWiring({
     if (!['nextcloud', 'webdav'].includes(storage.kind)) return null;
     if (!storage.username || !storage.secret) return null;
     if (!credentialOriginAllowed(storage.baseUrl)) {
-      logger.warn(`[mcp] refusing to forward credentials for ${storage.baseUrl}: origin not in MCP_NEXTCLOUD_ORIGINS`);
+      logger.warn(`[mcp] refusing to forward credentials for ${withoutUserinfo(storage.baseUrl)}: origin not in MCP_NEXTCLOUD_ORIGINS`);
       return null;
     }
     const basic = Buffer.from(`${storage.username}:${storage.secret}`).toString('base64');
@@ -699,4 +708,4 @@ function createMcpWiring({
   };
 }
 
-module.exports = { createMcpWiring, createDirectoryUrlAllowed, createCredentialOriginCheck, parseNextcloudOrigins };
+module.exports = { createMcpWiring, createDirectoryUrlAllowed, createCredentialOriginCheck, parseNextcloudOrigins, withoutUserinfo };

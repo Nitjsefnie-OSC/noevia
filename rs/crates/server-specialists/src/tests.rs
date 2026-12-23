@@ -631,36 +631,35 @@ fn a_row_left_stale_by_a_crash_is_repaired_by_the_next_write_and_a_missing_file_
 }
 
 /// noevia-rs#854: a search reads page content after letting go of the account's lock, so a write
-/// to the account is never kept waiting by a search reading up to its budget. A page file that is
-/// a pipe holds the search mid-read for as long as the test likes.
-#[cfg(unix)]
+/// to the account is never kept waiting by a search reading up to its budget. The search stops right
+/// before it reads the page until the write is done.
 #[test]
 fn a_search_reads_pages_without_holding_the_account_lock() {
-    use std::io::Write as _;
+    use std::sync::mpsc::channel;
     let (_t, s) = store();
     let sp = space(&s, "Notes");
     let slow = s
-        .create_page(&sp, "slow", "placeholder", SAVED_BY_YOU)
+        .create_page(&sp, "slow", "the needle is here", SAVED_BY_YOU)
         .unwrap()
         .page;
-    let file = s.space_dir(&sp).join(format!("{}.md", slow.id));
-    std::fs::remove_file(&file).unwrap();
-    let made = std::process::Command::new("mkfifo")
-        .arg(&file)
-        .status()
-        .unwrap();
-    assert!(made.success());
+    let (reading, is_reading) = channel();
+    let (go_on, may_go_on) = channel::<()>();
+    let limit = std::time::Duration::from_secs(60);
     let searcher = {
         let (s, sp) = (s.clone(), sp.clone());
-        std::thread::spawn(move || s.list_pages(&sp, Some("needle"), None, 0, None))
+        std::thread::spawn(move || {
+            pages::BEFORE_READ.set(Some(Box::new(move || {
+                reading.send(()).unwrap();
+                may_go_on.recv_timeout(limit).unwrap();
+            })));
+            s.list_pages(&sp, Some("needle"), None, 0, None)
+        })
     };
-    // Opening the pipe to write waits until the search has opened it to read: it is reading now.
-    let mut pipe = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    is_reading.recv_timeout(limit).unwrap();
     let started = std::time::Instant::now();
     let meanwhile = s.create_page(&sp, "meanwhile", "written during the search", SAVED_BY_YOU);
     let waited = started.elapsed();
-    pipe.write_all(b"the needle is here").unwrap();
-    drop(pipe);
+    go_on.send(()).unwrap();
     let found = searcher.join().unwrap().unwrap();
     assert!(meanwhile.is_ok(), "a write during a search: {meanwhile:?}");
     assert!(
@@ -669,4 +668,66 @@ fn a_search_reads_pages_without_holding_the_account_lock() {
     );
     let ids: Vec<&str> = found.pages.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, [slow.id.as_str()]);
+}
+
+/// A page is read only from a regular file of at most the page limit inside the account's own folder.
+#[cfg(unix)]
+#[test]
+fn a_page_file_that_is_a_link_a_pipe_or_too_large_is_not_read() {
+    use std::os::unix::fs::symlink;
+    let (t, s) = store();
+    let sp = space(&s, "Notes");
+    let page = s
+        .create_page(&sp, "QA page", "own", SAVED_BY_YOU)
+        .unwrap()
+        .page;
+    let dir = s.space_dir(&sp);
+    let file = dir.join(format!("{}.md", page.id));
+    let hits = |s: &Store| {
+        s.list_pages(&sp, Some("needle"), None, 0, None)
+            .unwrap()
+            .pages
+            .len()
+    };
+
+    // At the limit it is read, one byte over it is not.
+    let mut text = "needle".to_owned();
+    text.push_str(&"x".repeat(MAX_PAGE_BYTES - text.len()));
+    std::fs::write(&file, &text).unwrap();
+    assert_eq!(s.get_page(&sp, &page.id).unwrap().1, text);
+    assert_eq!(hits(&s), 1);
+    text.push('x');
+    std::fs::write(&file, &text).unwrap();
+    assert!(matches!(s.get_page(&sp, &page.id), Err(Error::Corrupt(_))));
+    assert_eq!(hits(&s), 0);
+
+    // A pipe answers at once instead of waiting for a writer.
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (done, is_done) = std::sync::mpsc::channel();
+    let (s2, sp2, id2) = (s.clone(), sp.clone(), page.id.clone());
+    std::thread::spawn(move || {
+        done.send(matches!(s2.get_page(&sp2, &id2), Err(Error::Corrupt(_))))
+    });
+    assert!(is_done
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .unwrap());
+
+    // A link in the file's place, then in the folder's.
+    let outside = t.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join(format!("{}.md", page.id)), "a needle").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    symlink(outside.join(format!("{}.md", page.id)), &file).unwrap();
+    assert!(matches!(s.get_page(&sp, &page.id), Err(Error::NotFound)));
+    assert_eq!(hits(&s), 0);
+    std::fs::copy(dir.join("index.json"), outside.join("index.json")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    symlink(&outside, &dir).unwrap();
+    assert!(matches!(s.get_page(&sp, &page.id), Err(Error::NotFound)));
+    assert_eq!(hits(&s), 0);
 }

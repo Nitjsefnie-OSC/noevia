@@ -72,7 +72,7 @@ async function signIn(p) {
     await shot(p, '01-signin');
     await signIn(p);
     await shot(p, '02-chat-home');
-    check(await p.locator('[data-profile-button]').count() > 0 || await p.getByRole('button', { name: 'More' }).count() > 0, 'signed in: the chat home shows the app shell');
+    check(await p.locator('[data-profile-button]').count() > 0 || await p.locator('[data-phone-tab="settings"]').count() > 0, 'signed in: the chat home shows the app shell');
 
     // L38 PR 3: Settings is the profile button's menu.
     await p.locator('[data-profile-button]').first().click();
