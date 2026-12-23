@@ -1,5 +1,5 @@
 'use strict';
-// Owner request (PB99): the top-left Noevia logo (now the phone's More sheet; a computer has no logo, its slim menu's first entry is home) is a real <a href>
+// Owner request (PB99): the top-left Noevia logo (now in the head of the phone's menus; a computer has no logo, its slim menu's first entry is home) is a real <a href>
 // link to the app's default landing (Agents home, or Chat when Agents is off), with localized "Noevia home"
 // aria-label and a visible focus ring. jsdom through Vite SSR with a fetch stub; synthetic data only.
 if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = y; this.left = x; this.right = x + w; this.bottom = y + h; } }; }
@@ -49,22 +49,21 @@ async function mountShell(d, { mobile = false } = {}) {
   await d.settle(200);
 }
 
-test('phone: the Noevia logo link (the first row of More, with the apps) is a real <a href="#/agents"> link and clicking it navigates home from Chat, Diary and Settings', async () => {
+test('phone: the Noevia logo link (the head of each menu) is a real <a href="#/agents"> link and clicking it navigates home from Chat and Diary', async () => {
   const handler = makeHandler({ agents: true, workspaces: true });
-  for (const startHash of ['#/chat', '#/diary', '#/settings']) {
+  for (const startHash of ['#/chat', '#/diary']) {
     await withDom(server, { role: 'admin', hash: startHash, handler }, async (d) => {
       await mountShell(d, { mobile: true });
       assert.equal(d.q('nav[data-rail-mode]'), null, `${startHash}: desktop rail is absent on phone`);
-      // L38 PR 4: a phone has no workspace row at the top; the Noevia logo link is the first row of More, with the apps.
-      await d.click(await d.waitFor(() => d.q('button[data-phone-tab="more"]'), { what: 'the More tab' }));
+      await d.click(await d.waitFor(() => d.q('main [data-menu-button]'), { what: 'the menu button' }));
       const link = await d.waitFor(() => {
-        const el = d.q('[data-more-sheet] a[data-workspace="noevia"][data-brand-home]');
+        const el = d.q('[data-phone-menu] a[data-brand-home]');
         return el && el.getAttribute('href') === '#/agents' ? el : null;
       }, { what: `phone Noevia logo link settling to #/agents from ${startHash}` });
       assert.equal(link.tagName, 'A');
       assert.equal(link.getAttribute('href'), '#/agents', `${startHash}: links to Agents home`);
       assert.equal(link.getAttribute('aria-label'), 'Noevia home', `${startHash}: accessible label`);
-      assert.ok(link.querySelector('svg.workspace-mark'), `${startHash}: contains NoeviaMark`);
+      assert.ok(link.querySelector('svg'), `${startHash}: contains NoeviaMark`);
       await d.click(link);
       await d.waitFor(() => d.w.location.hash === '#/agents', { what: `phone hash -> #/agents from ${startHash}` });
     });

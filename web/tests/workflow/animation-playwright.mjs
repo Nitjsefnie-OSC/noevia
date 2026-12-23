@@ -382,9 +382,9 @@ async function run() {
     metrics.checks.mobileOverflow = await mPage.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     await mPage.screenshot({ path: resolve(outDir, '390-chat-idle.png') });
 
-    const moreBtn = mPage.locator('[data-phone-tabs] button').last();
-    if (await moreBtn.count()) {
-      await moreBtn.click();
+    const engineBtn = mPage.locator('main [data-engine-entry] button').first();
+    if (await engineBtn.count()) {
+      await engineBtn.click();
       await captureStrip(mPage, '390-sheet', [35, 120, 220]);
       metrics.checks.mobileDrawer = await mPage.evaluate(() => {
         const el = document.querySelector('[data-slot="drawer-content"], [data-slot="sheet-content"]');

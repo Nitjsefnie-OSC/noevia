@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // L38 PR 4 "Phone bar fixed" (audit §F row 4). Playwright with a mobile user agent (390 wide, touch) against the built app and the synthetic stub server,
-// with Hermes and n8n answering. Checks: the bottom bar reads Agents, Chat, Diary, More in Agents, Chat, Diary, Settings and Engine; the lit tab is the
-// mode; Settings (opened from the More sheet's profile button) never changes the mode; there is exactly one mode control (no .mode-switch, no header row);
-// the workspace row (Noevia, Hermes, n8n) is in More and opens an app; More has no Stop all or other destructive row. At 1440 the slim menu is
+// with Hermes and n8n answering. Checks: the bottom bar reads Agents, Chat, Diary, Settings on every page; the lit tab is the place you are in, or on
+// the engine's page the one you came from; there is exactly one mode control (no .mode-switch, no header row); each tab's menu holds its list, with Stop all agents
+// at the foot of the Agents one; the apps are at the top of Settings, and an open app has its menu button and its own-tab link. (The swipe: v2-phone-menus.cjs.) At 1440 the slim menu is
 // there and the bar is not. Screenshots at 390 and 1440 when QA_SHOTS is set.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-phone-bar-l38.cjs
 'use strict';
@@ -49,7 +49,7 @@ const names = (p) => bar(p).locator('button').allInnerTexts().then((a) => a.map(
 const lit = (p) => bar(p).locator('button[aria-current]').evaluateAll((els) => els.map((e) => e.getAttribute('data-phone-tab')));
 const hashOf = (p) => p.evaluate(() => window.location.hash);
 const goTo = async (p, base, hash) => { await p.goto(`${base}/ui-v2.html${hash}`); await bar(p).waitFor({ state: 'visible', timeout: 15000 }); await p.waitForTimeout(600); };
-const READ = ['Agents', 'Chat', 'Diary', 'More'];
+const READ = ['Agents', 'Chat', 'Diary', 'Settings'];
 
 async function phone(browser, base) {
   const { ctx, p, errors } = await signedInPage(browser, base, {
@@ -73,27 +73,23 @@ async function phone(browser, base) {
   await p.waitForTimeout(500);
   check(JSON.stringify(await lit(p)) === '["classic"]' && (await hashOf(p)).startsWith('#/chat'), `390: Chat tab opens Chat and is lit (${await hashOf(p)})`);
 
-  // L47: no sidebar on a phone. More holds the mode's list, Stop all first in Agents, and every row in it is a 44 px target.
-  await goTo(p, base, '#/agents');
-  check(await p.locator('button.menu-btn').count() === 0, '390: no menu button (no sidebar)');
+  // Each tab's menu holds its list, and every row in it is a 44 px target.
   for (const [hash, mode] of [['#/agents', 'agents'], ['#/chat', 'chat'], ['#/diary', 'diary']]) {
     await goTo(p, base, hash);
-    await bar(p).locator('button[data-phone-tab="more"]').tap();
-    const sheetEl = p.locator('[data-more-sheet]');
-    await sheetEl.waitFor({ state: 'visible', timeout: 5000 });
+    await p.locator('main [data-menu-button]').tap();
+    const menu = p.locator(`[role="dialog"][data-phone-menu="${mode}"]`);
+    await menu.waitFor({ state: 'visible', timeout: 5000 });
     await p.waitForTimeout(700);
-    check(await sheetEl.locator(`[data-more-mode="${mode}"] [data-rail-list="${mode}"]`).count() === 1, `390 ${mode}: More holds the ${mode} list`);
+    check(await menu.locator(`[data-rail-list="${mode}"]`).count() === 1, `390 ${mode}: the menu holds the ${mode} list`);
     if (mode === 'agents') {
-      const first = await sheetEl.locator('[data-rail-list="agents"] > *').first().evaluate((el) => ({ stop: el.hasAttribute('data-agent-stop'), text: (el.textContent || '').trim() }));
-      check(first.stop && /Stop all agents/.test(first.text), `390 Agents: Stop all agents is first in the list (${first.text.slice(0, 40)})`);
+      const stop = await menu.locator('[data-agent-stop]').boundingBox();
+      check(!!stop && stop.y + stop.height <= 845, `390 Agents: Stop all agents is on screen without scrolling (${stop ? Math.round(stop.y + stop.height) : 'none'})`);
     }
-    const sizes = await sheetEl.locator('.more-mode .nav-i, .more-mode .recent, .more-foot .profile, .more-tile').evaluateAll((els) => els.map((e) => ({ t: (e.textContent || '').trim().slice(0, 24), h: Math.round(e.getBoundingClientRect().height * 10) / 10 })));
-    check(sizes.length >= 3 && sizes.every((r) => r.h >= 44), `390 ${mode}: every row, tile and the profile button is 44 px or more (${sizes.map((r) => `${r.t}=${r.h}`).join(', ')})`);
-    const foot = await sheetEl.locator('.more-foot').boundingBox();
-    check(!!foot && foot.y + foot.height <= 844 + 1, `390 ${mode}: the account row is on screen without scrolling (${foot ? Math.round(foot.y + foot.height) : 'none'})`);
-    await shot(p, `more-${mode}-390`);
+    const sizes = await menu.locator('.nav-i, .recent, .rail-search, .icon-btn').evaluateAll((els) => els.map((e) => ({ t: (e.getAttribute('aria-label') || e.textContent || '').trim().slice(0, 24), h: Math.round(e.getBoundingClientRect().height * 10) / 10 })));
+    check(sizes.length >= 3 && sizes.every((r) => r.h >= 44), `390 ${mode}: every row is 44 px or more (${sizes.map((r) => `${r.t}=${r.h}`).join(', ')})`);
+    await shot(p, `menu-${mode}-390`);
     await p.keyboard.press('Escape');
-    await p.waitForTimeout(400);
+    await p.waitForTimeout(600);
   }
 
   // While something runs, the Agents page carries Stop all agents (phone only) alongside the mobile Tasks pill.
@@ -113,54 +109,30 @@ async function phone(browser, base) {
   });
   check(flat.capsule === 'none' && flat.fills === 0 && flat.h === 56 && flat.small === 0 && flat.lit === 1 && flat.lines.length === 1 && flat.lines[0].w === '24px' && flat.lines[0].h === '2px', `390: flat tabs with one short line on the lit one (${JSON.stringify(flat)})`);
 
-  // More: the workspace row, no destructive row; the profile button is the one way to Settings, and it keeps the mode.
-  await goTo(p, base, '#/agents');
-  await bar(p).locator('button[data-phone-tab="more"]').tap();
-  const sheet = p.locator('[data-more-sheet]');
-  await sheet.waitFor({ state: 'visible', timeout: 5000 });
+  // Settings is a tab: the account, the models and the apps first; leaving it goes back to where you were.
+  await goTo(p, base, '#/agents/tasks');
+  await bar(p).locator('button[data-phone-tab="settings"]').tap();
+  const links = p.locator('[data-phone-settings-links]');
+  await links.waitFor({ state: 'visible', timeout: 8000 });
+  await links.locator('[data-phone-link="n8n"]').waitFor({ timeout: 5000 });
+  const rows = await links.locator('[data-phone-link]').evaluateAll((els) => els.map((e) => ({ id: e.getAttribute('data-phone-link'), h: Math.round(e.getBoundingClientRect().height) })));
+  check(rows.map((r) => r.id).join() === 'account,engine,hermes,n8n' && rows.every((r) => r.h >= 44), `390: Settings starts with the account, the models and the apps (${JSON.stringify(rows)})`);
+  check(JSON.stringify(await lit(p)) === '["settings"]' && JSON.stringify(await names(p)) === JSON.stringify(READ), '390: the Settings tab is lit and the bar is unchanged');
+  await shot(p, 'settings-390');
+  await bar(p).locator('button[data-phone-tab="agent"]').tap();
   await p.waitForTimeout(500);
-  const rows = await sheet.locator('[data-more-workspace]').evaluateAll((els) => els.map((e) => e.getAttribute('data-more-workspace')));
-  check(JSON.stringify(rows) === JSON.stringify(['noevia', 'hermes', 'n8n']), `390: More holds the workspace row (${rows.join(', ')})`);
-  const home = sheet.locator('a[data-more-workspace="noevia"][data-brand-home]');
-  check(await home.count() === 1 && (await home.getAttribute('href')) === '#/agents' && (await home.getAttribute('aria-label')) === 'Noevia home', '390: the Noevia row in More is the logo-as-home link (#3984)');
-  const tiles = await sheet.locator('.more-tiles .more-tile').evaluateAll((els) => els.map((e) => e.getAttribute('data-more-workspace') ?? e.getAttribute('data-more-page') ?? 'engine'));
-  check(tiles.slice(0, 4).join(',') === 'noevia,hermes,n8n,projects', `390: one tile grid, the apps then the pages (${tiles.join(' | ')})`);
-  const profileH = await sheet.locator('[data-profile-button]').evaluate((e) => Math.round(e.getBoundingClientRect().height));
-  check(profileH >= 44, `390: the profile button in More is 44 px or more (${profileH})`);
-  check(await sheet.locator('[data-more-new-tab]').count() === 0, '390: no new-tab row while Noevia itself is open');
-  const text = (await sheet.locator('.more-tiles').allInnerTexts()).join(' ').toLowerCase();
-  check(!/stop|pause|delete|remove|sign out/.test(text), `390: no destructive item among the tiles (${text.replace(/\s+/g, ' ').slice(0, 120)})`);
-  check(await sheet.locator('[data-profile-button]').count() === 1, '390: one profile button in More');
-  await shot(p, 'more-390');
-  await sheet.locator('[data-profile-button]').tap();
-  const settingsItem = p.getByRole('menuitem', { name: 'Settings' });
-  await settingsItem.waitFor({ state: 'visible', timeout: 5000 });
-  await settingsItem.tap();
-  await p.waitForFunction(() => window.location.hash.startsWith('#/settings'), null, { timeout: 8000 }).catch(() => {});
-  await p.waitForTimeout(600);
-  check((await hashOf(p)).startsWith('#/settings'), `390: Settings opened (${await hashOf(p)})`);
-  check(JSON.stringify(await lit(p)) === '["agent"]', '390: opening Settings from Agents leaves Agents lit');
-  check(JSON.stringify(await names(p)) === JSON.stringify(READ), '390: and the bar is unchanged');
-  await shot(p, 'settings-from-agents-390');
+  check((await hashOf(p)) === '#/agents/tasks', `390: Agents is where it was (${await hashOf(p)})`);
 
-  // An app opens from its More row and the bar stays.
-  await goTo(p, base, '#/chat');
-  await bar(p).locator('button[data-phone-tab="more"]').tap();
-  await sheet.waitFor({ state: 'visible', timeout: 5000 });
-  await p.waitForTimeout(400);
-  await sheet.locator('[data-more-workspace="hermes"]').tap();
+  // An app opens from its row and the bar stays.
+  await bar(p).locator('button[data-phone-tab="settings"]').tap();
+  await links.locator('[data-phone-link="hermes"]').tap();
   await p.waitForFunction(() => window.location.hash === '#/workspace/hermes', null, { timeout: 8000 }).catch(() => {});
   await p.waitForTimeout(600);
-  check((await hashOf(p)) === '#/workspace/hermes', `390: Hermes opens from More (${await hashOf(p)})`);
+  check((await hashOf(p)) === '#/workspace/hermes', `390: Hermes opens from Settings (${await hashOf(p)})`);
   check(await p.locator('[data-workspace-bar]').count() === 0, '390: with an app open there is still no workspace row at the top');
-  await bar(p).locator('button[data-phone-tab="more"]').tap();
-  await sheet.waitFor({ state: 'visible', timeout: 5000 });
-  await p.waitForTimeout(400);
-  const newTab = sheet.locator('a[data-more-new-tab]');
-  check(await newTab.count() === 1 && (await newTab.getAttribute('href')) === '/app/hermes/' && (await newTab.getAttribute('target')) === '_blank', '390: with Hermes open, More keeps "Open in a new tab" (opens /app/hermes/ in its own tab)');
-  await shot(p, 'more-hermes-390');
-  await p.keyboard.press('Escape');
-  await p.waitForTimeout(400);
+  const newTab = p.locator('main a[data-workspace-new-tab]');
+  check(await newTab.count() === 1 && (await newTab.getAttribute('href')) === '/app/hermes/' && (await newTab.getAttribute('target')) === '_blank' && await p.locator('main [data-menu-button]').count() === 1, '390: an open app has its menu button and "Open in a new tab"');
+  await shot(p, 'hermes-390');
   const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   check(overflow <= 0, `390: no sideways scroll (${overflow})`);
 
