@@ -475,6 +475,8 @@ export function AccountsAiPane({
   useEffect(() => { void loadSummaries(); }, [loadSummaries]);
 
   const refreshSummaries = () => void loadSummaries();
+  // The Hermes section and the full key list show the same keys; a change in the first has the second read them again.
+  const [keysChanged, setKeysChanged] = useState(0);
 
   const recheck = async () => {
     await loadSummaries();
@@ -571,7 +573,7 @@ export function AccountsAiPane({
           <HermesAppSection
             tokens={tokens}
             failed={tokensFailed}
-            onChanged={refreshSummaries}
+            onChanged={() => { refreshSummaries(); setKeysChanged((n) => n + 1); }}
             open={Boolean(openSections['hermes-app'])}
             onToggle={() => toggleSection('hermes-app')}
             onOpen={() => setOpenSections((prev) => ({ ...prev, 'hermes-app': true }))}
@@ -586,7 +588,7 @@ export function AccountsAiPane({
             open={Boolean(openSections['service-tokens'])}
             onToggle={() => toggleSection('service-tokens')}
           >
-            <Later><ServiceTokensPane onChanged={refreshSummaries} /></Later>
+            <Later><ServiceTokensPane onChanged={refreshSummaries} refresh={keysChanged} /></Later>
           </CollapsibleSection>
         )}
 

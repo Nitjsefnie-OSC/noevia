@@ -526,6 +526,36 @@ test('the switch in a row takes the end off a key in use, and off again asks for
   });
 });
 
+test('on the phone page a key changed under Hermes shows its new end in the open key list too, and the other way round', async () => {
+  const held = [{ id: 'cc'.repeat(16), label: 'hermes-app', scopes: ['workspace:hermes'], ownerClass: false, createdAt: NOW, lastUsedAt: NOW, expiresAt: NOW + 30 * DAY, never: false }];
+  const { sent, handler } = expiryBackend(held);
+  await withDom(server, { role: 'admin', handler }, async (d) => {
+    const { AccountsAiPane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
+    const show = (targetSection, targetNonce) => d.mount(d.React.createElement(AccountsAiPane, { targetSection, targetNonce }));
+    await show('hermes-app', 1);
+    await show('service-tokens', 2);
+    const hermes = () => d.q('[data-hermes-app-token="hermes-app"]');
+    const listed = () => d.q('[data-service-token-row="hermes-app"]');
+    await d.waitFor(() => hermes() && listed(), { what: 'the key is in both open sections' });
+    await d.settle();
+    const sw = (row) => row().querySelector('[role="switch"]');
+    const on = (row) => sw(row).getAttribute('aria-checked');
+    assert.deepEqual([on(hermes), on(listed)], ['false', 'false']);
+
+    await d.click(sw(hermes));
+    await d.settle();
+    assert.equal(sent.length, 1);
+    assert.deepEqual([on(hermes), on(listed)], ['true', 'true'], 'both show that it never expires');
+    assert.equal(listed().querySelectorAll('dd')[1].textContent.trim(), 'Never');
+
+    await d.click(sw(listed));
+    await d.click([...listed().querySelectorAll('button')].find((b) => /^Save/.test(b.textContent.trim())));
+    await d.settle();
+    assert.equal(sent.length, 2);
+    assert.deepEqual([on(hermes), on(listed)], ['false', 'false'], 'both show that it ends again');
+  });
+});
+
 test('a key that ended or could not be changed says so in its row and keeps its state', async () => {
   for (const [status, text] of [[409, 'already ended'], [404, 'already ended'], [500, 'could not be changed']]) {
     const { sent, handler } = expiryBackend(seedTokens(), () => json({ error: 'x' }, status));
