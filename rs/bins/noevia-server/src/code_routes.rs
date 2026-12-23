@@ -336,15 +336,23 @@ fn text_of(v: &JValue) -> String {
 pub(crate) struct FrontEgress {
     issuer: Arc<Issuer>,
     rt: tokio::runtime::Handle,
+    /// The request that started the task, for the Diary lock: a grant is asked for on a thread that knows
+    /// no caller, and while any key is locked an unknown caller gets none. `None`: unknown.
+    caller: Option<crate::egress::EgressContext>,
 }
 
 /// The egress controller over the front's issuer, for Browser tasks too (browser_routes.rs): one
 /// proxy per deployment, each task scoped by its own grant.
 pub(crate) fn front_egress(app: &App) -> Option<Arc<FrontEgress>> {
+    egress_for(app, None)
+}
+
+/// [`front_egress`] whose grants are asked for as `caller`.
+fn egress_for(app: &App, caller: Option<crate::egress::EgressContext>) -> Option<Arc<FrontEgress>> {
     let rt = tokio::runtime::Handle::current();
     app.code_egress
         .clone()
-        .map(|issuer| Arc::new(FrontEgress { issuer, rt }))
+        .map(|issuer| Arc::new(FrontEgress { issuer, rt, caller }))
 }
 
 /// code-egress-client.cjs `EgressUnavailableError`.
@@ -364,10 +372,14 @@ impl Egress for FrontEgress {
         self.issuer.status().get("available") == Some(&serde_json::Value::Bool(true))
     }
     fn grant(&self, task_id: &str, domains: &[String]) -> Result<JValue, Fail> {
-        let handle = self
-            .rt
-            .block_on(self.issuer.grant(task_id, domains))
-            .map_err(|_| egress_down())?;
+        let grant = self.issuer.grant(task_id, domains);
+        let handle = match self.caller.clone() {
+            Some(caller) => self
+                .rt
+                .block_on(crate::egress::scope_context(caller, grant)),
+            None => self.rt.block_on(grant),
+        }
+        .map_err(|_| egress_down())?;
         Ok(JValue::obj([
             ("handle", JValue::Str(handle.id)),
             ("taskId", JValue::Str(handle.task_id)),
@@ -801,10 +813,7 @@ impl role_engine::Deps for FrontRoles {
         }
         if !has_auth && local_auth_allows(&self.local_auth, req.method, &req.url) {
             if let Some((_, key)) = &self.local_auth {
-                if let Ok(mut value) =
-                    reqwest::header::HeaderValue::from_str(&format!("Bearer {}", key.expose()))
-                {
-                    value.set_sensitive(true);
+                if let Some(value) = crate::bearer::bearer(key.expose()) {
                     b = b.header(reqwest::header::AUTHORIZATION, value);
                 }
             }
@@ -917,12 +926,7 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
         .get_or_init(|| {
             let s = &app.config.code;
             let rt = tokio::runtime::Handle::current();
-            let egress = app.code_egress.clone().map(|issuer| {
-                Arc::new(FrontEgress {
-                    issuer,
-                    rt: rt.clone(),
-                }) as Arc<dyn Egress>
-            });
+            let egress = front_egress(app).map(|e| e as Arc<dyn Egress>);
             let worktree_helper = s.worktree_helper.clone().map(|c| {
                 Arc::new(c) as Arc<dyn code_harness::service::WorktreeHelper>
             });
@@ -1119,6 +1123,7 @@ async fn resolve(
             engine: resolved_engine,
             turn_opener: local_opener,
             policy: Some(crate::code_policy_routes::lookup(&app, &user)),
+            grants: None, // `start` knows the caller
             inference: Some(Arc::new(gate)),
             context: facts.get("context").as_str().unwrap_or("").to_string(),
             facts: Some(facts),
@@ -1148,6 +1153,7 @@ async fn resolve(
             pinned_machine,
         )),
         policy: Some(policy),
+        grants: None,
         inference: Some(Arc::new(gate)),
         context: facts.get("context").as_str().unwrap_or("").to_string(),
         facts: Some(facts),
@@ -1192,6 +1198,8 @@ async fn start(
         v if v.truthy() => wtf16::stringify(v),
         _ => None,
     };
+    let caller = crate::egress::current_context().map(|c| c.detached_clone());
+    let grants = egress_for(&app, caller).map(|e| e as Arc<dyn Egress>);
     tokio::task::spawn_blocking(move || {
         let _held = permit;
         let project = Project {
@@ -1207,6 +1215,10 @@ async fn start(
                 Arc::clone(&flag),
                 named.clone(),
             ))
+            .map(|resolved| Resolved {
+                grants: grants.clone(),
+                ..resolved
+            })
         };
         service.start(&dir, Some(&user), &project, &resolve, &body)
     })

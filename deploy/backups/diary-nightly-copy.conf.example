@@ -4,3 +4,7 @@ APP_DIR=/path/to/state/diary/users/ACCOUNT-ID
 DEST_MOUNT=/mnt/BACKUP-DRIVE
 DEST=/mnt/BACKUP-DRIVE/backups/diary-nightly
 NOTIFY=/usr/local/emhttp/webGui/scripts/notify
+# Novie's home, fetched from the machine she lives on. Leave the lines out when there is no such machine.
+#NOVIE_HOST=novie@ENGINE-HOST
+#NOVIE_KEY=/root/.ssh/novie-memory-copy
+#NOVIE_MAX_MB=4096

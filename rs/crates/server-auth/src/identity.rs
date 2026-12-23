@@ -556,6 +556,14 @@ fn says_where_from(creds: &Creds) -> bool {
         || creds.sec_fetch_site.as_deref() == Some("same-origin")
 }
 
+/// The same question for a route that answers before anybody is signed in (set-up, sign-in, passkeys,
+/// invitations, recovery, device codes), where there is no session to judge by. A browser says where a
+/// request came from, so with no Origin a `Sec-Fetch-Site` that is there must be `same-origin`. With
+/// neither header the caller is not a browser (the native clients) and passes, as before.
+pub fn open_fetch_site_valid(creds: &Creds) -> bool {
+    says_where_from(creds) || creds.sec_fetch_site.is_none()
+}
+
 /// noevia-rs#679 for a write the front forwards to Node, whose `originValid` still accepts a cookie
 /// write without an Origin: the same rule, judged from the headers alone before forwarding. A write
 /// (not GET/HEAD/OPTIONS) that carries a `cowork_session` cookie and no bearer token, but neither an
@@ -653,6 +661,24 @@ impl Authenticator {
             return Ok(Err(Refusal::Csrf));
         }
         Ok(Ok(authn))
+    }
+
+    /// [`gate_embedded_in`](Self::gate_embedded_in) for a WebSocket that only our own pages may open. Neither CORS nor
+    /// the CSRF token covers a WebSocket, so its `Origin` has to be there and be one of the app's configured
+    /// addresses, compared with those and not with `Host`. An app that knows no address of its own lets nobody in.
+    pub fn gate_own_page_in(
+        &self,
+        r: &Reader<'_>,
+        creds: &Creds,
+        now_ms: i64,
+    ) -> Result<Result<Identity, Refusal>, StoreError> {
+        let named = creds.origin.as_deref().is_some_and(|o| !o.is_empty())
+            && self.current_origin(r)? != CurrentOrigin::Unset
+            && self.origin_valid(r, creds)?;
+        if !named {
+            return Ok(Err(Refusal::Csrf));
+        }
+        self.gate_embedded_in(r, creds, now_ms)
     }
 }
 

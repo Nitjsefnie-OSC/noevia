@@ -141,7 +141,7 @@ async fn served_embedding_models(base_url: Option<&str>) -> Option<Vec<String>> 
                 .find_map(|k| std::env::var(k).ok().filter(|s| !s.trim().is_empty()))
                 .filter(|s| s != "local");
             if let Some(tok) = token {
-                req = req.header("Authorization", format!("Bearer {tok}"));
+                req = crate::bearer::with_bearer(req, &tok);
             }
         }
         let mut resp = req.send().await.ok()?;

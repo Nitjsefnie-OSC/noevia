@@ -7,15 +7,10 @@
 /// The provider's status, carried on the relay's own 200.
 pub const STATUS_HEADER: &str = "x-noevia-upstream-status";
 
-/// Response headers that may cross, lower-case. `x-noevia-gate-refusal` and
-/// `x-noevia-provider-message` are the two `providerFailureText` reads; `retry-after` is the
-/// rate-limit advice.
-pub const ALLOWED: &[&str] = &[
-    "content-type",
-    "retry-after",
-    "x-noevia-gate-refusal",
-    "x-noevia-provider-message",
-];
+/// Response headers that may cross, lower-case. `x-noevia-provider-message` is read by
+/// `providerFailureText`; `retry-after` is the rate-limit advice. `x-noevia-gate-refusal` is not
+/// here: it is the inference gate's own word, and a relayed answer is a provider's.
+pub const ALLOWED: &[&str] = &["content-type", "retry-after", "x-noevia-provider-message"];
 
 /// The headers a relay answers with for a provider answer of `status` with `headers`: the status
 /// header first, then each allowed header in the provider's order (names lower-cased; repeated
@@ -77,6 +72,7 @@ mod tests {
                 ("Content-Length", "10"),
                 ("Retry-After", "3"),
                 ("Authorization", "Bearer x"),
+                ("X-Noevia-Gate-Refusal", "engine_busy"),
                 ("x-noevia-upstream-status", "200"),
             ]),
         );

@@ -5,7 +5,7 @@
 // Slot 3 (`Alt+3`) precedence: `novies-place` replaces `n8n` (n8n is retired by PB135 cutover). Both must never appear in the same slot: when
 // `workspaceNoviesPlace` is on (or `novies-place` is up), `n8n` is neither offered nor shown. If `novies-place` is off/down, `n8n` retains fallback visibility.
 
-export type WorkspaceId = 'noevia' | 'hermes' | 'novies-place' | 'n8n';
+export type WorkspaceId = 'noevia' | 'hermes' | 'novies-place' | 'novie-computer' | 'n8n';
 
 export interface Workspace {
   id: WorkspaceId;
@@ -17,19 +17,22 @@ export interface Workspace {
   key: string;
   /** When true, render inside an opaque empty-sandbox iframe (`sandbox=""`) with a plain-text caption strip and no same-origin key hook. */
   sandboxed?: boolean;
+  /** Noevia's own page (surfaces/NovieComputer.tsx), not an app on a subpath: there is no address to check and nothing to frame. */
+  own?: boolean;
 }
 
 export const WORKSPACES: readonly Workspace[] = [
   { id: 'noevia', name: 'Noevia', path: '/', key: '1' },
   { id: 'hermes', name: 'Hermes', path: '/app/hermes/', key: '2' },
   { id: 'novies-place', name: "Novie's Place", path: '/app/novies-place/', key: '3', sandboxed: true },
+  { id: 'novie-computer', name: "Novie's computer", path: '', key: '4', own: true },
   { id: 'n8n', name: 'n8n', path: '/app/n8n/', key: '3' },
 ];
 
 /** The apps that need a health check (everything but Noevia). */
 export const EMBEDDED: readonly Workspace[] = WORKSPACES.filter((w) => w.id !== 'noevia');
 
-export type Health = Record<'noevia' | 'hermes' | 'n8n', boolean> & { 'novies-place'?: boolean };
+export type Health = Record<'noevia' | 'hermes' | 'n8n', boolean> & { 'novies-place'?: boolean; 'novie-computer'?: boolean };
 /** Nothing but Noevia is up until a check says so. */
 export const NO_APPS_UP: Health = { noevia: true, hermes: false, 'novies-place': false, n8n: false };
 
@@ -62,6 +65,7 @@ export const WORKSPACE_HEADER = 'x-noevia-workspace';
  * says the gateway does not serve the app for this person. Never throws: any failure, a timeout included, is "down".
  */
 export async function probeWorkspace(w: Workspace, fetcher: Fetcher = fetch as unknown as Fetcher, timeoutMs = 4000, origin = typeof window === 'undefined' ? 'http://localhost' : window.location.origin): Promise<boolean> {
+  if (w.own) return true; // offered means there; the page itself says when the computer doesn't answer
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
@@ -85,7 +89,7 @@ export async function probeWorkspace(w: Workspace, fetcher: Fetcher = fetch as u
 }
 
 /** The server flag (GET /api/features) that says an app is configured and this person may open it. No flag, no request to the app's address (noevia#3777). */
-export const WORKSPACE_FLAG = { hermes: 'workspaceHermes', 'novies-place': 'workspaceNoviesPlace', n8n: 'workspaceN8n' } as const;
+export const WORKSPACE_FLAG = { hermes: 'workspaceHermes', 'novies-place': 'workspaceNoviesPlace', 'novie-computer': 'workspaceNovieComputer', n8n: 'workspaceN8n' } as const;
 
 /** The apps the server offers this person: the ones whose flag is on. When two apps share an Alt+digit slot, the earlier entry wins (`novies-place` over `n8n`). */
 export function offeredWorkspaces(flags: Partial<Record<string, boolean>>): WorkspaceId[] {
@@ -102,7 +106,7 @@ export function offeredWorkspaces(flags: Partial<Record<string, boolean>>): Work
 
 /** Every offered app's check (all of them when `offered` is not given), as a health map (Noevia is always up). An app that is not offered is never asked about. */
 export async function probeAll(fetcher?: Fetcher, timeoutMs?: number, offered?: readonly WorkspaceId[]): Promise<Health> {
-  const asked = offered ? EMBEDDED.filter((w) => offered.includes(w.id)) : EMBEDDED;
+  const asked = offered ? EMBEDDED.filter((w) => offered.includes(w.id)) : EMBEDDED.filter((w) => !w.own);
   const results = await Promise.all(asked.map((w) => probeWorkspace(w, fetcher, timeoutMs)));
   const health: Health = { ...NO_APPS_UP };
   asked.forEach((w, i) => { health[w.id] = results[i]; });
@@ -122,7 +126,7 @@ export function visibleWorkspaces(health: Health): Workspace[] {
   return tabs.length > 1 ? tabs : [];
 }
 
-/** The shortcut Alt + 1/2/3 as a workspace id, or null for any other key press. (Ctrl/Cmd + digit belongs to the browser's own tabs.) When `health` is passed, matches the visible winner for that slot. */
+/** The shortcut Alt + 1/2/3/4 as a workspace id, or null for any other key press. (Ctrl/Cmd + digit belongs to the browser's own tabs.) When `health` is passed, matches the visible winner for that slot. */
 export function workspaceForKey(
   e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; code?: string; key?: string; getModifierState?: (k: string) => boolean },
   health?: Health,

@@ -166,6 +166,7 @@ pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/api/diary/storage-status", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary storage status (R9-1)"),
     ("/api/flows/hooks", "Rust flows_routes::hook: a workflow's own secret first; a whole-account lock refuses the call there, and with per-token locks every outside call of the run is refused"),
     ("/app/novies-place", "Rust novies_place_routes::serve is strictly read-only local static HTML with zero egress, zero writes, and owner-session-only auth"),
+    ("/api/novie-screen/live", "Rust novie_screen::serve, watch only: what goes to the other computer is screen-view's five constant messages, no byte of the browser's; the picture only comes in"),
 ];
 
 fn hex_nibble(b: u8) -> Option<u8> {

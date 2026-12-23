@@ -1,0 +1,22 @@
+/* Novie's computer (surfaces/NovieComputer.tsx). The frame has the shape of her screen and is as large as the page allows, both ways. */
+.her-screen { display: flex; flex: 1; flex-direction: column; gap: var(--sp-3); min-height: 0; padding: var(--sp-4) var(--sp-5) var(--sp-5) }
+.her-screen-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3) }
+.her-screen-head h1 { font-size: 17px; font-weight: 600 }
+.her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 13px }
+.her-screen-room { flex: 1; min-height: 0; container-type: size }
+.her-screen-frame { position: relative; margin-inline: auto; width: min(100cqw, 100cqh * var(--screen-w) / var(--screen-h)); aspect-ratio: var(--screen-w) / var(--screen-h); overflow: hidden; border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--border) }
+.her-screen-scroll { width: 100%; height: 100%; overflow: hidden }
+.her-screen-picture { width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity var(--dur-md) var(--ease-out) }
+.her-screen-picture[data-seen] { opacity: 1 }
+/* Nearer: the frame takes the whole room and the picture its own size, moved about by scrolling. */
+.her-screen-frame[data-near] { width: 100%; height: 100%; aspect-ratio: auto }
+.her-screen-frame[data-near] .her-screen-scroll { overflow: auto; overscroll-behavior: contain }
+.her-screen-frame[data-near] .her-screen-picture { width: calc(var(--screen-w) * 1px); height: calc(var(--screen-h) * 1px) }
+.her-screen-off { position: absolute; inset: 0; display: grid; place-content: center; gap: var(--sp-1); padding: var(--sp-5); text-align: center }
+.her-screen-off span { color: var(--text-muted); font-size: 13px }
+.her-screen-tip { position: absolute; inset-inline: 0; bottom: var(--sp-3); width: fit-content; margin-inline: auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transform: translateY(var(--sp-2)); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); pointer-events: none }
+.her-screen-tip[data-shown] { opacity: 1; transform: none }
+@media (max-width: 767px) { .her-screen { padding-inline: var(--sp-3) } }
+/* A phone on its side: the picture needs the height. */
+@media (max-height: 480px) { .her-screen { gap: var(--sp-2); padding-block: var(--sp-2) } .her-screen-head > div { display: flex; align-items: baseline; gap: var(--sp-3) } }
+@media (prefers-reduced-motion: reduce) { .her-screen-picture, .her-screen-tip { transition: none } }

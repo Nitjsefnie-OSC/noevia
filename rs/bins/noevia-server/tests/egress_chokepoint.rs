@@ -1159,6 +1159,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
         ),
         // Audited workspace crates (guarded or strictly local-only)
         (
+            "crates/screen-view/src/relay.rs",
+            (
+                &["alternate_http_ws_crate"][..],
+                "Watching Novie's screen: only constants go to the other computer. The crate frames the server's end of the page's WebSocket and opens no connection; novie_screen.rs connects through egress::tcp_connect_checked, and no byte from the browser gets there (tests/suite_2/novie_screen.rs)",
+            ),
+        ),
+        (
             "crates/server-storage-reads/src/transport.rs",
             (
                 &["ChildTransport", "Command::new"][..],
@@ -1661,6 +1668,35 @@ fn workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowl
          primitives through `egress.rs` or add a reviewed, justified allowlist entry:\n{}",
         violations.join("\n")
     );
+}
+
+/// `lookup_own_name` doesn't ask the Diary lock, so only the two starts that look up the server's own name may use it.
+#[test]
+fn only_the_servers_own_names_are_looked_up_past_the_diary_lock() {
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files);
+    let mut users: Vec<(String, usize)> = files
+        .iter()
+        .map(|p| {
+            let source = fs::read_to_string(p).unwrap();
+            let uses = tokenize_rust(&source)
+                .iter()
+                .filter(|t| t.text == "lookup_own_name")
+                .count();
+            (
+                p.strip_prefix(&src_dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                uses,
+            )
+        })
+        .filter(|(_, uses)| *uses > 0)
+        .collect();
+    users.sort();
+    let want = ["code_net.rs", "code_relay.rs", "egress.rs"].map(|f| (f.to_string(), 1));
+    assert_eq!(users, want);
 }
 
 #[test]

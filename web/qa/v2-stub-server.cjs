@@ -19,6 +19,8 @@
 //   event; the reply streams on after the page goes away and the server appends it after the turn's user message (the reply so far, marked interrupted, on
 //   POST /api/chat/stop). QA_DETACH=notkept sends `kept:false`; off (the default, so other scripts keep today's turn) sends no event. Without kept the client
 //   saves. POST /api/qa-detach {mode} switches it while running ({holdNextSaveMs} holds the next history save that long, web#340); GET /api/qa-detach lists the stops, the server's appends and every history save per chat.
+//   noevia#4497: a Stop of a kept turn is answered once that save is done, for 4 s at most (`save`: saved, or pending). {stopSaveMs} holds the save that
+//   long; {stopAnswer: 'old'} answers at once and without `save`, as servers before #4497 did.
 //   A message containing 'longreply' streams a long reply slowly.
 //   QA_GENUI=1 turns the `generativeUi` switch on (plan 2026-12-01-web-generative-ui-in-chat §4, backend plan §3): a message starting "/ui <kind>" (choices, questions, other, confirm,
 //   form, table, chart, progress, keyvalue, six; diagram, bigflow and checklist too; explainer is experimental; bad is refused by the client) streams one `ui` event
@@ -662,7 +664,7 @@ state.history['specialist-chat-asst-writer'] = [{ role: 'user', content: 'QA: pl
 const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
 let tooLongSaves = 0;
 // web#301: see QA_DETACH in the header.
-const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0 };
+const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0, stopSaveMs: 0, stopAnswer: 'new' };
 const LONG_REPLY = 'A long synthetic reply about tide pools. The water is cold all year, so the animals that live there are hardy. Anemones close up when the tide goes out, crabs hide under rocks, and limpets clamp down to keep from drying out. When the tide returns, everything opens up again and the pool is busy once more. That is the end of this long synthetic reply.';
 let tooLongMoves = 0;
 if (TOO_LONG_CHAT) {
@@ -883,7 +885,14 @@ function streamReplyNow(res, text, opts = {}) {
     if (ok) { state.history[chatId] = [...hist, entry]; state.revision[chatId] = `r${Date.now()}`; }
   };
   const so = () => words.slice(0, i).join(' ');
-  if (kept) detach.running.set(opts.detach.chatId, { stop() { clearInterval(timer); detach.running.delete(opts.detach.chatId); appendKept({ role: 'assistant', content: so(), interrupted: true, model: opts.model || 'Synthetic-27B' }); if (!res.writableEnded) res.end(); } });
+  if (kept) detach.running.set(opts.detach.chatId, { async stop() {
+    clearInterval(timer);
+    detach.running.delete(opts.detach.chatId);
+    const entry = { role: 'assistant', content: so(), interrupted: true, model: opts.model || 'Synthetic-27B' };
+    if (!res.writableEnded) res.end();
+    if (detach.stopSaveMs) await new Promise((r) => setTimeout(r, detach.stopSaveMs));
+    appendKept(entry);
+  } });
   const timer = setInterval(() => {
     if (res.destroyed && !kept) { clearInterval(timer); return; }
     if (i < words.length) { send({ type: 'delta', text: (i ? ' ' : '') + words[i] }); i += 1; return; }
@@ -1144,6 +1153,8 @@ function cliRoute(req, res, p, url, b, user, json) {
 // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (see the route).
 // QA_WORKSPACES=hermes,n8n serves those apps on /app/<id>/ (the switcher's health check and its frame); POST /api/qa-workspaces {down:['hermes']} stops one, {up:['hermes']} starts it again.
 const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((x) => ['hermes', 'novies-place', 'n8n'].includes(x)));
+// QA_NOVIE_SCREEN=live|4001|4002|4004 serves her computer's screen as the front does (novie-screen-stub.cjs); POST /api/qa-novie-screen {mode} changes it.
+const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 const qaWorkflows = {
   mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
   nextExec: 100,
@@ -1300,6 +1311,7 @@ http.createServer(async (req, res) => {
     return void setTimeout(() => { if (!res.destroyed) json({ mod: look }); }, /slow/.test(said) ? 5000 : 300);
   }
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
+  if (p === '/api/qa-novie-screen' && req.method === 'POST') { novieScreen.set(b.mode); return json({ mode: b.mode, heard: novieScreen.heard() }); }
   if (p === '/api/qa-novies-place' && req.method === 'POST') {
     if (typeof b.state === 'string') noviesPlace.state = b.state;
     if (typeof b.caption === 'string') noviesPlace.caption = b.caption;
@@ -1410,7 +1422,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1632,7 +1644,11 @@ http.createServer(async (req, res) => {
     const turn = detach.running.get(cid);
     const held = steerQueueState.heldStreams.get(cid);
     detach.stops.push({ at: Date.now(), chatId: b.chatId ?? null, csrf: req.headers['x-csrf-token'] || null, running: !!(turn || held) });
-    if (turn) { turn.stop(); return json({ stopped: true }); }
+    if (turn) {
+      const save = turn.stop().then(() => 'saved');
+      if (detach.stopAnswer === 'old') return json({ stopped: true });
+      return json({ stopped: true, save: await Promise.race([save, new Promise((r) => setTimeout(() => r('pending'), 4000))]) });
+    }
     if (held) {
       steerQueueState.heldStreams.delete(cid);
       if (!held.res.writableEnded) held.res.end();
@@ -1643,6 +1659,8 @@ http.createServer(async (req, res) => {
   if (p === '/api/qa-detach') {
     if (req.method === 'POST' && ['kept', 'notkept', 'off'].includes(b.mode)) detach.mode = b.mode;
     if (req.method === 'POST' && Number.isFinite(b.holdNextSaveMs)) detach.holdNextSaveMs = b.holdNextSaveMs;
+    if (req.method === 'POST' && Number.isFinite(b.stopSaveMs)) detach.stopSaveMs = b.stopSaveMs;
+    if (req.method === 'POST' && ['old', 'new'].includes(b.stopAnswer)) detach.stopAnswer = b.stopAnswer;
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
   }
   if (p === '/api/chat') {
@@ -3309,7 +3327,7 @@ http.createServer(async (req, res) => {
     return json({ error: 'not found' }, 404);
   }
   return json({ error: `stub: ${p}` }, 404);
-}).listen(PORT, '127.0.0.1', () => console.log(`v2 stub on http://127.0.0.1:${PORT}/ui-v2.html (dist ${DIST})`));
+}).on('upgrade', novieScreen.upgrade).listen(PORT, '127.0.0.1', () => console.log(`v2 stub on http://127.0.0.1:${PORT}/ui-v2.html (dist ${DIST})`));
 
 // The stub never outlives what started it. A script that is killed (a timeout, a SIGKILL, the runner stopped) cannot close its stub, and a stub left
 // on the build host holds a port and CPU for the next run (it made chat_turn_nodeoff fail on the build host). So: a stop signal ends it, and so does the start

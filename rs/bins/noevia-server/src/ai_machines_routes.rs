@@ -13,7 +13,8 @@
 //! The ids: `web`, `engine` (the standalone engine host) and the added machines' ids, the ones the
 //! provider rows' `machineId` uses. An id that could read as an address (anything but 1-64 ASCII
 //! letters, digits, `_` and `-` with at least one letter, and no `0x` prefix) is listed as an opaque
-//! `m-<12 hex>`, the first six bytes of its SHA-256: stable across requests and restarts. The server
+//! `m-<12 hex>`, the first six bytes of an HMAC-SHA-256 under a key made from the deployment's
+//! `secrets.key` ([`IdKey`]): stable across requests and restarts, new when that key is. The server
 //! makes ids as `m_<random>`, so only a hand-edited or legacy registry ever gets one.
 //! `GET /api/providers` shows a row's `machineId` through the same mapping, and the provider create
 //! and edit routes accept either form and store the registry's own id. `/api/models/machines`
@@ -24,6 +25,7 @@
 //! 405.
 
 use crate::inference_machines::{self as registry, HostIdentity};
+use crate::mcp_directory_routes::hmac_sha256;
 use crate::{identity, reply, App};
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode};
@@ -69,20 +71,41 @@ fn plain_id(raw: &str) -> bool {
         && !hex_number(raw)
 }
 
+/// The key of the opaque ids. Made from the deployment's secrets key; where that cannot be read, a
+/// random one of this process, so an id is never made without a key.
+pub(crate) struct IdKey([u8; 32]);
+
+impl IdKey {
+    pub(crate) fn of(keys: Option<&server_auth::secrets::SecretKeys>) -> Self {
+        static OWN: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+        IdKey(match keys {
+            Some(keys) => {
+                keys.derive_with(|k| hmac_sha256(k, b"noevia ai-machine-id v1"))
+                    .0
+            }
+            None => *OWN.get_or_init(|| {
+                use rand_core::RngCore as _;
+                let mut key = [0u8; 32];
+                rand_core::OsRng.fill_bytes(&mut key);
+                key
+            }),
+        })
+    }
+}
+
 /// The id members see for a machine: the id itself, or an opaque stable `m-<12 hex>` when the id
 /// could read as an address.
-pub(crate) fn public_machine_id(raw: &str) -> String {
-    use sha2::{Digest, Sha256};
+pub(crate) fn public_machine_id(raw: &str, key: &IdKey) -> String {
     if plain_id(raw) {
         return raw.to_owned();
     }
-    let digest = Sha256::digest(raw.as_bytes());
+    let digest = hmac_sha256(&key.0, raw.as_bytes());
     let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
     format!("m-{hex}")
 }
 
 /// The member view of the machines, from the registry state and the host identity.
-pub(crate) fn machines_view(state: &Value, id: &HostIdentity) -> Value {
+pub(crate) fn machines_view(state: &Value, id: &HostIdentity, key: &IdKey) -> Value {
     let web_name = state
         .get("webName")
         .and_then(Value::as_str)
@@ -106,7 +129,8 @@ pub(crate) fn machines_view(state: &Value, id: &HostIdentity) -> Value {
             .as_str()
             .and_then(plain_name)
             .unwrap_or_else(|| "Machine".to_owned());
-        machines.push(json!({"id": public_machine_id(mid), "name": name, "roles": ["engine"]}));
+        machines
+            .push(json!({"id": public_machine_id(mid, key), "name": name, "roles": ["engine"]}));
     }
     json!({ "machines": machines })
 }
@@ -145,7 +169,12 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
                 .or_else(|| std::env::var(k).ok())
         };
         let id = HostIdentity::from_env(&env, None, std::collections::HashMap::new());
-        machines_view(&state, &id)
+        let keys = app_clone
+            .config
+            .data_dir
+            .as_deref()
+            .and_then(crate::provider_deployment::load_keys);
+        machines_view(&state, &id, &IdKey::of(keys.as_ref()))
     })
     .await;
     match body {
@@ -158,6 +187,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    const KEY: IdKey = IdKey([7; 32]);
 
     #[test]
     fn a_name_that_reads_as_an_address_is_not_a_name() {
@@ -194,7 +225,7 @@ mod tests {
     #[test]
     fn an_id_that_could_read_as_an_address_is_listed_opaque_and_stable() {
         for id in ["web", "engine", "m_0123456789ab", "modelhost", "box-2"] {
-            assert_eq!(public_machine_id(id), id);
+            assert_eq!(public_machine_id(id, &KEY), id);
         }
         for id in [
             "10.0.0.9",
@@ -205,12 +236,31 @@ mod tests {
             "10.0.0.1.",
             "",
         ] {
-            let public = public_machine_id(id);
+            let public = public_machine_id(id, &KEY);
             assert!(public.starts_with("m-") && public.len() == 14, "{public}");
-            assert_eq!(public, public_machine_id(id), "stable");
+            assert_eq!(public, public_machine_id(id, &KEY), "stable");
             assert!(!public.contains(id) || id.is_empty(), "{public}");
         }
-        assert_ne!(public_machine_id("10.0.0.9"), public_machine_id("10.0.0.8"));
+        assert_ne!(
+            public_machine_id("10.0.0.9", &KEY),
+            public_machine_id("10.0.0.8", &KEY)
+        );
+    }
+
+    #[test]
+    fn an_opaque_id_depends_on_the_deployments_key() {
+        let id = "10.0.0.9";
+        let shown = public_machine_id(id, &KEY);
+        assert_ne!(shown, public_machine_id(id, &IdKey([8; 32])));
+        // Not the bare digest, and without a secrets key still one key for the whole process.
+        use sha2::{Digest, Sha256};
+        let bare = Sha256::digest(id.as_bytes());
+        let bare: String = bare.iter().take(6).map(|b| format!("{b:02x}")).collect();
+        let own = public_machine_id(id, &IdKey::of(None));
+        assert_eq!(own, public_machine_id(id, &IdKey::of(None)));
+        for made in [&shown, &own] {
+            assert_ne!(*made, format!("m-{bare}"));
+        }
     }
 
     #[test]
@@ -226,7 +276,7 @@ mod tests {
             engine_address_env: Some("http://10.250.0.133:18000".into()),
             ..HostIdentity::default()
         };
-        let v = machines_view(&state, &id);
+        let v = machines_view(&state, &id, &KEY);
         let text = v.to_string();
         for leak in [
             "10.250.0.133",
@@ -245,8 +295,8 @@ mod tests {
                 {"id": "web", "name": "apphost", "roles": ["web"]},
                 {"id": "modelhost", "name": "MODELHOST", "roles": ["engine"]},
                 {"id": "box", "name": "Machine", "roles": ["engine"]},
-                {"id": public_machine_id("10.0.0.7"), "name": "Machine", "roles": ["engine"]},
-                {"id": public_machine_id("167772161"), "name": "Machine", "roles": ["engine"]}
+                {"id": public_machine_id("10.0.0.7", &KEY), "name": "Machine", "roles": ["engine"]},
+                {"id": public_machine_id("167772161", &KEY), "name": "Machine", "roles": ["engine"]}
             ]})
         );
     }

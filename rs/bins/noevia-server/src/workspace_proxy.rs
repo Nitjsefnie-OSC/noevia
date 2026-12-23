@@ -884,7 +884,7 @@ async fn login_upstream_inner(
 }
 
 /// A WebSocket opening handshake (RFC 6455 §4.1): a GET with the upgrade tokens, a key and version 13.
-fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
+pub(crate) fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
     let token = |name: HeaderName, want: &str| {
         h.get_all(name).iter().any(|v| {
             v.to_str()
@@ -1180,8 +1180,7 @@ fn upstream_headers(
             HeaderValue::from_static(HERMES_PREFIX),
         );
         if let Some(token) = app.config.workspace_hermes_token.as_ref() {
-            if let Ok(mut v) = HeaderValue::from_str(&format!("Bearer {}", token.as_str())) {
-                v.set_sensitive(true);
+            if let Some(v) = crate::bearer::bearer(token.as_str()) {
                 out.insert(header::AUTHORIZATION, v);
             }
         }
