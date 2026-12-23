@@ -1157,6 +1157,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
                 "Code-sandbox model proxy forwarding only to local gateway; gated by code_routes diary_egress_tainted",
             ),
         ),
+        (
+            "bins/noevia-server/src/novie_hand.rs",
+            (
+                &["alternate_http_ws_crate"][..],
+                "Taking over Novie's computer: reads and writes messages on the page's already open WebSocket and opens no connection; the one to her computer goes through egress::tcp_connect_checked (novie_screen::Settings::reach). While the Diary lock is on the route is refused, and the lock is asked before every message sent (tests/suite_2/novie_screen.rs)",
+            ),
+        ),
         // Audited workspace crates (guarded or strictly local-only)
         (
             "crates/screen-view/src/relay.rs",

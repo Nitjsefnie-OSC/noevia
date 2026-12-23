@@ -33,6 +33,7 @@ import { clientTimeFields } from './turn-time';
 import { CSRF_COOKIE, LEGACY_CSRF_COOKIE, STORAGE_RETRY_HEADER, WIRE_CODE_TASK_MODE } from './legacy-wire-names';
 import { API_MAJOR, hasApiMajorMismatch, hasApiMajorMismatchHeader, type SkillPin } from './api-contract';
 import { withPartialTurn } from './interrupted-reply';
+import { createProjectFileTextSearch, type ProjectFileTextSearch } from './sidebar-search';
 
 function cookie(name: string): string {
   const item = document.cookie.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${name}=`));
@@ -207,6 +208,9 @@ export async function saveStorage(body: StorageConnection & { secret?: string })
   return res.json() as Promise<StorageSaveResult>;
 }
 export const testStorage = (body: Partial<StorageConnection> & { secret?: string; useSavedSecret?: boolean }) => postJson<{ ok: true }>('/api/integrations/storage/test', body);
+/** #2768: the WebDAV address of the account's own space, as the storage server's own list names it, asked with the typed login (or the
+ *  saved password, under Test's rule). Nothing is saved. `storageSpaceNotOffered`: this server names none. */
+export const findStorageSpace = (body: Partial<StorageConnection> & { secret?: string; useSavedSecret?: boolean }) => postJson<{ webDavUrl: string }>('/api/integrations/storage/space', body);
 /** #1427: a Nextcloud sign-in failure keeps the server's `code` (nextcloudUnreachable, nextcloudNotFound,
  *  nextcloudThrottled, nextcloudHttpsRequired, nextcloudFlowExpired, storageLoginRejected) plus
  *  `reason` and `retryAfter`, so the screen can say what actually happened. */
@@ -720,6 +724,15 @@ export function searchChatText(text: string): Promise<{ chats: string[]; truncat
     truncated: r.truncated === true,
   }));
 }
+
+// #2953: the project files whose text holds a query (names are matched in the search box itself). A server without the
+// route is asked once per page load; see createProjectFileTextSearch.
+let projectFileText: ReturnType<typeof createProjectFileTextSearch> | undefined;
+const fileTextSearch = () => (projectFileText ??= createProjectFileTextSearch((url) => apiFetch(url)));
+export const projectFileTextSearchOffered = (): boolean => fileTextSearch().offered();
+export const searchProjectFileText = (text: string): Promise<ProjectFileTextSearch> => fileTextSearch().search(text);
+/** For tests: ask the server afresh. */
+export const resetProjectFileTextSearch = (): void => { projectFileText = undefined; };
 
 export function fetchChatHistoryRevision(chatId: string): Promise<{ history: HistoryEntry[]; revision: string | null }> {
   // #1507: core sends a reply it kept partway as `partial` beside `history` (already marked interrupted);
