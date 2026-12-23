@@ -43,12 +43,12 @@ async function open(browser, size, scheme, hash, locale) {
   await p.locator('input[autocomplete^="username"], form button, [data-engine-live], textarea').first().waitFor({ state: 'visible', timeout: 45000 });
   await p.waitForTimeout(500);
   if (!(await p.locator('[data-engine-live], textarea').count())) {
-    if (!(await p.locator('input[autocomplete="current-password"]').count())) await p.getByRole('button', { name: /password|Passwort/i }).first().click();
+    if (!(await p.locator('input[autocomplete="current-password"]').count())) await p.getByRole('button', { name: /password|Passwort|mot de passe|senha/i }).first().click();
     await p.locator('input[autocomplete^="username"]').fill('qa-v2');
     await p.locator('input[autocomplete="current-password"]').fill('qa-v2-password');
     await p.locator('button[type=submit]').click();
     await p.waitForTimeout(1500);
-    const later = p.getByRole('button', { name: /Set up later|Später/ });
+    const later = p.getByRole('button', { name: /Set up later|Später|plus tard|più tardi|depois|mais tarde/i });
     if (await later.count()) { await later.click(); await p.waitForTimeout(800); }
     await p.goto(`${BASE}/${hash}`);
   }
@@ -82,7 +82,7 @@ const cut = (p) => p.evaluate(() => [...document.querySelectorAll('[data-engine-
     }
     for (const mode of ['1', 'new', 'part']) {
       server = await startStub({ QA_ENGINE_SLOTS: mode, ...(mode === '1' ? {} : { QA_ENGINE_ACTIVITY: 'idle' }) });
-      const views = mode === '1' ? [['desktop', 'light'], ['desktop', 'dark'], ['wide', 'light'], ['phone', 'light'], ['phone', 'dark'], ['low', 'light'], ['tablet', 'light'], ['phone', 'light', 'de-DE']] : [['phone', 'light'], ['desktop', 'dark']];
+      const views = mode === '1' ? [['desktop', 'light'], ['desktop', 'dark'], ['wide', 'light'], ['phone', 'light'], ['phone', 'dark'], ['low', 'light'], ['tablet', 'light'], ['phone', 'light', 'de-DE'], ['phone', 'light', 'fr-FR'], ['phone', 'light', 'it-IT'], ['phone', 'light', 'pt-BR']] : [['phone', 'light'], ['desktop', 'dark']];
       for (const [size, scheme, locale] of views) {
         const at = `${mode} ${size} ${scheme}${locale ? ` ${locale}` : ''}`;
         const { ctx, p, errors } = await open(browser, size, scheme, '#/engine/live', locale);
@@ -97,6 +97,8 @@ const cut = (p) => p.evaluate(() => [...document.querySelectorAll('[data-engine-
         }
         const lost = await cut(p);
         check(lost.length === 0, `${at}: nothing is cut off ${lost.join(' | ')}`);
+        const tall = await p.evaluate(() => [...document.querySelectorAll('[data-engine-now] [data-engine-slots] :is(dt,dd)')].filter((e) => e.getBoundingClientRect().height > 24).map((e) => e.textContent));
+        check(tall.length === 0, `${at}: every figure fits on one line ${tall.join(' | ')}`);
         check(await overflow(p) <= 0, `${at}: no sideways scroll`);
         await shot(p, `live-${at.replace(/ /g, '-')}`);
         if (mode === '1' && !locale) {
