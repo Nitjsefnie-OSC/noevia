@@ -1,0 +1,24 @@
+[package]
+name = "screen-view"
+version = "0.1.0"
+description = "Watching another computer's screen (VNC over pinned TLS) from a browser page, watch-only by construction: every message to the screen is this crate's own"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+des = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+rustls = { version = "=0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "macros", "sync", "time"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+zeroize = { version = "=1.9.1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "time", "sync", "test-util"] }

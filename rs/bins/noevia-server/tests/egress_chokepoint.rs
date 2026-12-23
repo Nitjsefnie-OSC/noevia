@@ -1159,6 +1159,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
         ),
         // Audited workspace crates (guarded or strictly local-only)
         (
+            "crates/screen-view/src/relay.rs",
+            (
+                &["alternate_http_ws_crate"][..],
+                "Watching Novie's screen: only constants go to the other computer. The crate frames the server's end of the page's WebSocket and opens no connection; novie_screen.rs connects through egress::tcp_connect_checked, and no byte from the browser gets there (tests/suite_2/novie_screen.rs)",
+            ),
+        ),
+        (
             "crates/server-storage-reads/src/transport.rs",
             (
                 &["ChildTransport", "Command::new"][..],

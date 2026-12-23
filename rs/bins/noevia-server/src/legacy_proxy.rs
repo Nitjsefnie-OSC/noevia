@@ -78,6 +78,16 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
         "/api/features",
         "Local feature-flag read from in-memory config/SQLite; zero outbound network I/O",
     ),
+    // Answered before anybody is signed in, so the caller is always unbound and one locked token of any account would
+    // refuse them: the container's health check, the public pages and what the sign-in page loads.
+    (
+        "/api/setup/status",
+        "Whether an account exists and the app's own address, from local SQLite; also the container health check",
+    ),
+    ("/about", "Built-in public page; zero outbound network I/O"),
+    ("/privacy", "Built-in public page; zero outbound network I/O"),
+    ("/device", "Static SPA page for approving a device; its calls are checked under /api/auth"),
+    ("/.well-known/webauthn", "The app's own configured addresses for passkeys; zero outbound network I/O"),
     // Workspace metadata and local user/UI settings: SQLite/filesystem state only; zero external egress.
     (
         "/api/workspace",
@@ -126,6 +136,14 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
     ("/v2-assets/", "Static compiled v2 JS/CSS/font bundles from local dist/v2-assets/; zero outbound network I/O"),
     ("/assets/", "Static compiled classic JS/CSS/font assets from local dist/; zero outbound network I/O"),
     ("/favicon.ico", "Static favicon from local dist/; zero outbound network I/O"),
+    ("/viewport.js", "Static viewport script from local dist/; zero outbound network I/O"),
+    ("/icon.svg", "Static icon from local dist/; zero outbound network I/O"),
+    ("/icon-192.png", "Static icon from local dist/; zero outbound network I/O"),
+    ("/icon-512.png", "Static icon from local dist/; zero outbound network I/O"),
+    ("/icon-maskable.svg", "Static icon from local dist/; zero outbound network I/O"),
+    ("/icon-maskable-512.png", "Static icon from local dist/; zero outbound network I/O"),
+    ("/apple-touch-icon.png", "Static icon from local dist/; zero outbound network I/O"),
+    ("/favicon-32.png", "Static icon from local dist/; zero outbound network I/O"),
     ("/manifest.webmanifest", "Static web manifest from local dist/; zero outbound network I/O"),
     ("/sw.js", "Static service worker script from local dist/; zero outbound network I/O"),
 ];
@@ -147,6 +165,7 @@ pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/api/diary/on-this-day", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary lookup (R9-1)"),
     ("/api/diary/storage-status", "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary storage status (R9-1)"),
     ("/app/novies-place", "Rust novies_place_routes::serve is strictly read-only local static HTML with zero egress, zero writes, and owner-session-only auth"),
+    ("/api/novie-screen/live", "Rust novie_screen::serve, watch only: what goes to the other computer is screen-view's five constant messages, no byte of the browser's; the picture only comes in"),
 ];
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -833,6 +852,33 @@ mod tests {
         strip_hop_by_hop(&mut h);
         assert_eq!(h.len(), 2);
         assert_eq!(h.get_all("set-cookie").iter().count(), 2);
+    }
+
+    /// A locked token must never make the container look broken or strip the sign-in page: the address the health check
+    /// asks and every file at the top of the web app stay open.
+    #[test]
+    fn the_health_check_and_every_static_file_are_on_the_allowlist() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let supervisor = std::fs::read_to_string(root.join("build/web-supervisor.sh")).unwrap();
+        let probe = supervisor
+            .split_once("health_probe()")
+            .and_then(|(_, body)| body.split_once("GET /"))
+            .and_then(|(_, line)| line.split_whitespace().next())
+            .unwrap();
+        assert!(
+            is_canonical_tainted_path_allowed(&format!("/{probe}"), false),
+            "health check: /{probe}"
+        );
+        let mut files = 0;
+        for entry in std::fs::read_dir(root.join("web/public")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                let path = format!("/{}", entry.file_name().to_str().unwrap());
+                assert!(is_canonical_tainted_path_allowed(&path, false), "{path}");
+                files += 1;
+            }
+        }
+        assert!(files > 5, "{files}");
     }
 
     #[test]

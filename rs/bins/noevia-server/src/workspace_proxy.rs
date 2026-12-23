@@ -884,7 +884,7 @@ async fn login_upstream_inner(
 }
 
 /// A WebSocket opening handshake (RFC 6455 §4.1): a GET with the upgrade tokens, a key and version 13.
-fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
+pub(crate) fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
     let token = |name: HeaderName, want: &str| {
         h.get_all(name).iter().any(|v| {
             v.to_str()

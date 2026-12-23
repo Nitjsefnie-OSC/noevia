@@ -169,6 +169,9 @@ code-harness-config = { path = "../../crates/code-harness-config" }
 code-engine-relay = { path = "../../crates/code-engine-relay" }
 # Track R11: the Code engine facts the front can answer for itself (code_facts.rs).
 engine-facts = { path = "../../crates/engine-facts" }
+# Watching Novie's screen (novie_screen.rs, NOEVIA_NOVIE_SCREEN): the VNC and TLS side, watch-only by construction.
+screen-view = { path = "../../crates/screen-view" }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 # area-ct: the framing reasoner of the native turn (chat_framing_native.rs).
 framing-reasoner = { path = "../../crates/framing-reasoner" }
 # Track R11: the inference budget and idle unload PUTs (model_writes_routes.rs).
@@ -213,7 +216,7 @@ egress = { path = "../../crates/egress" }
 egress-issuer = { path = "../../crates/egress-issuer", features = ["testing"] }
 # tests/storage_integrations.rs: a synthetic https Nextcloud on 127.0.0.1 (tests/fixtures/synthetic-tls).
 rustls = { version = "=0.23.45", default-features = false, features = ["std", "ring", "tls12"] }
-tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 tenant-assertion = { path = "../../crates/tenant-assertion" }
 # tests/cli_providers.rs: the real runner in process, with its fake CLIs.
 cli-runner = { path = "../cli-runner" }
