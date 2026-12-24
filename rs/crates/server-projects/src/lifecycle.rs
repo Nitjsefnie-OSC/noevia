@@ -444,6 +444,26 @@ fn fsync_dir(d: &Path) -> std::io::Result<()> {
     std::fs::File::open(d)?.sync_all()
 }
 
+/// Removes the stored text `reference` of a project; no other file may still name it.
+pub(crate) fn remove_text(dir: &Path, project_id: &str, reference: &str) {
+    let id = js::id_chars(project_id);
+    if id.is_empty() {
+        return;
+    }
+    let file = dir
+        .join("project-sources")
+        .join(id)
+        .join(format!("{reference}.txt"));
+    if let Err(e) = std::fs::remove_file(file) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "noevia-server: a stored source text could not be removed: {}",
+                e.kind()
+            );
+        }
+    }
+}
+
 /// source-text.cjs `writeText(wsDir, projectId, ref, text)`: `project-sources/<safe id>/<ref>.txt`
 /// (0600 in 0700 folders, temp file fsynced and renamed, the folders up to the user's fsynced); an
 /// existing file with that text is kept.

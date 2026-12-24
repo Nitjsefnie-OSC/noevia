@@ -312,6 +312,17 @@ model-manager restart never touches it. Its contract is in the pinned Rust
 - Every `GATE_*` limit is optional (`.env.example` lists them with their defaults). An invalid
   value stops the gate before it listens, and the error names the variable, never its value.
 
+**Scheduled wake.** `POST /gate/v1/scheduled-wake` with `{"purpose": "sleep-hour"}` lets a planned task
+wake or load one fixed chat model on an idle engine. Off unless all three settings are given:
+`INFERENCE_GATE_SCHEDULED_WAKE_TOKEN` (its own secret, sent as `X-Noevia-Wake-Token`),
+`INFERENCE_GATE_SCHEDULED_WAKE_MODEL`, and `INFERENCE_GATE_SCHEDULED_WAKE_CLAIMS_FILE`: a file mounted
+read-only that says `none` or `open`, a space and the time in Unix seconds, written every minute.
+
+- It never replaces anything. A chat model that is awake is the answer (200, whichever it is); one that
+  is asleep, work in progress, a maintenance hold or an open claim refuse the wake (409, code in
+  `error.code`). A claims file that is missing or older than five minutes refuses it too.
+- It waits up to five minutes for the model (504 `wake_timeout`). It starts no owner hold.
+
 **Active-model alias.** `INFERENCE_GATE_ACTIVE_MODEL_ALIAS` (off when unset) is a model name that
 always means the chat model that is loaded now, so a client's default never has to name one.
 

@@ -67,7 +67,9 @@ async function run(browser, width, colorScheme, choice) {
     await ctx.request.post(`${base}/api/auth/logout`, { data: {} });
     await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-member', password: 'qa-v2-password' } });
     await page.reload();
-    await page.waitForFunction(() => location.hash !== '#/agents');
+    // L38: the link stays and the page says Agents is not switched on, with none of the other account's runs on it.
+    await page.locator('[data-agents-off]').waitFor();
+    assert.equal(await page.getByText(/Pelican/).count(), 0);
     assert.equal((await ctx.request.get(`${base}/api/agents/summary`)).status(), 404);
     pass(`${tag}: member deep link denied`);
   } finally {

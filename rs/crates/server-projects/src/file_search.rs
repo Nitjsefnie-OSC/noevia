@@ -9,9 +9,14 @@
 //! a chat's attachments, a specialist's) are not searched, as the workspace list does not show them,
 //! and neither are archived projects.
 //!
+//! The Diary is not searched either. Its own service keeps it, so it is never a project's file by
+//! itself, but a person can link a storage folder that is, or holds, the Diary folder, and a refresh
+//! then copied those entries into the project (since #4557 it does not). [`Diary`] leaves them out (sbstndalton/noevia#4500).
+//!
 //! The query follows the chat search (`workspace::search`): trimmed, at most 200 UTF-16 units (400
 //! beyond that), fewer than two answers nothing, and the match is a plain substring under
 //! `String.prototype.toLowerCase` (never a pattern).
+use crate::diary_folder::Diary;
 use crate::{free_chats, sources, store, workspace, Ctx, Reply};
 use js_json::{wtf16, JValue};
 use std::io::Read;
@@ -49,8 +54,8 @@ impl Limits {
 }
 
 /// GET /api/workspace/search?q= under [`Limits::DEFAULT`].
-pub fn search(ctx: Ctx<'_>, query: &str) -> Reply {
-    search_within(ctx, query, &Limits::DEFAULT)
+pub fn search(ctx: Ctx<'_>, query: &str, diary: &Diary) -> Reply {
+    search_within(ctx, query, diary, &Limits::DEFAULT)
 }
 
 fn answer(files: Vec<JValue>, truncated: bool) -> Reply {
@@ -65,7 +70,7 @@ fn answer(files: Vec<JValue>, truncated: bool) -> Reply {
 
 /// `{ "files": [{ "projectId", "name", "excerpt" }], "truncated" }`: in the projects' and their files'
 /// stored order, one entry per file (its first match).
-pub fn search_within(ctx: Ctx<'_>, query: &str, limits: &Limits) -> Reply {
+pub fn search_within(ctx: Ctx<'_>, query: &str, diary: &Diary, limits: &Limits) -> Reply {
     let query = crate::js::trim(query);
     let len = wtf16::len(query);
     if len > MAX_QUERY {
@@ -104,6 +109,9 @@ pub fn search_within(ctx: Ctx<'_>, query: &str, limits: &Limits) -> Reply {
             let Some(name) = file.get("name").as_str().filter(|n| !n.is_empty()) else {
                 continue;
             };
+            if diary.hides(file) {
+                continue;
+            }
             let Some(stored) = Stored::of(file) else {
                 continue;
             };
@@ -401,7 +409,11 @@ mod tests {
                 r#"{{"projects":[{{"id":"qa-one","files":[{{"name":"qa-b.md","content":"B's own heliotrope line"}},{{"name":"qa-b-ref.pdf","textRef":"{ra}"}}]}}]}}"#
             ),
         );
-        let got = body(search(ctx(root.path(), QA_A), "  heliotrope "));
+        let got = body(search(
+            ctx(root.path(), QA_A),
+            "  heliotrope ",
+            &Diary::Unknown,
+        ));
         assert_eq!(names(&got), ["qa-one/qa-inline.md", "qa-one/qa-stored.pdf"]);
         assert_eq!(got["truncated"], false);
         assert_eq!(
@@ -414,7 +426,11 @@ mod tests {
         );
         // B sees its own file only: A's text is never read for B (B's pointer names a file B's
         // directory does not hold).
-        let got = body(search(ctx(root.path(), QA_B), "heliotrope"));
+        let got = body(search(
+            ctx(root.path(), QA_B),
+            "heliotrope",
+            &Diary::Unknown,
+        ));
         assert_eq!(names(&got), ["qa-one/qa-b.md"]);
         assert!(!got.to_string().contains("budget"));
         // A symlink in B's directory to A's text is refused, as the source read refuses it.
@@ -427,14 +443,79 @@ mod tests {
             link.join(format!("{ra}.txt")),
         )
         .unwrap();
-        let got = body(search(ctx(root.path(), QA_B), "heliotrope"));
+        let got = body(search(
+            ctx(root.path(), QA_B),
+            "heliotrope",
+            &Diary::Unknown,
+        ));
         assert_eq!(names(&got), ["qa-one/qa-b.md"]);
         // No account directory: nothing, not an error.
         let got = body(search(
             ctx(root.path(), "cccccccc-3333-4ccc-8ccc-cccccccccccc"),
             "heliotrope",
+            &Diary::Unknown,
         ));
         assert_eq!(names(&got), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_linked_folder_never_brings_diary_text() {
+        let root = tempfile::tempdir().unwrap();
+        let reference = "e".repeat(64);
+        // All made up. "Notes" holds the Diary folder "Notes/Diary"; the last file is an upload.
+        let dir = seed(
+            root.path(),
+            QA_A,
+            &serde_json::json!({"projects":[{"id":"qa-one","files":[
+                {"name":"Notes/plan.md","source":"Notes","content":"qa-marker plan"},
+                {"name":"Notes/Diary/2031-01.md","source":"Notes","content":"qa-marker entry"},
+                {"name":"notes/DIARY/old/2030.md","source":"notes","content":"qa-marker entry"},
+                {"name":"2031-02.md","source":"/Notes/Diary/","content":"qa-marker entry"},
+                {"name":"Notes/Diary/2031-03.pdf","source":"Notes","textRef":reference},
+                {"name":"../Notes/x.md","source":"Notes","content":"qa-marker odd path"},
+                {"name":"Notes/Diary-tips.md","source":"Notes","content":"qa-marker tips"},
+                {"name":"upload.md","content":"qa-marker upload"},
+            ]}]})
+            .to_string(),
+        );
+        stored_text(&dir, "qa-one", &reference, b"qa-marker entry");
+        let c = ctx(root.path(), QA_A);
+        let found = |diary: &Diary| names(&body(search(c, "qa-marker", diary)));
+        for kind in ["webdav", "nextcloud"] {
+            assert_eq!(
+                found(&Diary::of(kind, "/Notes/Diary/")),
+                [
+                    "qa-one/Notes/plan.md",
+                    "qa-one/Notes/Diary-tips.md",
+                    "qa-one/upload.md"
+                ],
+                "{kind}"
+            );
+        }
+        // Where the Diary is cannot be told: uploads only.
+        for (kind, folder) in [
+            ("webdav", ""),
+            ("webdav", "/"),
+            ("nextcloud", "../x"),
+            ("s3", "Notes/Diary"),
+            ("local", ""),
+            ("", "Notes/Diary"),
+        ] {
+            assert_eq!(
+                found(&Diary::of(kind, folder)),
+                ["qa-one/upload.md"],
+                "{kind} {folder}"
+            );
+        }
+        assert_eq!(found(&Diary::Unknown), ["qa-one/upload.md"]);
+        // One name, two spellings in bytes (composed and decomposed): both stay out.
+        let accented = Diary::of("webdav", "Tageb\u{fc}cher");
+        for name in ["Tageb\u{fc}cher/a.md", "Tagebu\u{308}cher/a.md"] {
+            assert!(accented.hides(&JValue::obj([
+                ("name", JValue::from(name)),
+                ("source", JValue::from("Notes")),
+            ])));
+        }
     }
 
     #[test]
@@ -449,27 +530,39 @@ mod tests {
         // Shorter than two units: nothing, and no scan.
         for q in ["", " ", "x", " x "] {
             assert_eq!(
-                search(c, q),
+                search(c, q, &Diary::Unknown),
                 Reply::json(200, r#"{"files":[],"truncated":false}"#.into()),
                 "{q:?}"
             );
         }
         // Exactly 200 units is searched; 201 is refused with the chat search's words.
-        assert_eq!(search(c, &"q".repeat(200)).status, 200);
+        assert_eq!(search(c, &"q".repeat(200), &Diary::Unknown).status, 200);
         assert_eq!(
-            search(c, &"q".repeat(201)),
+            search(c, &"q".repeat(201), &Diary::Unknown),
             Reply::error(400, "Search for at most 200 characters.")
         );
         // An astral character is two units.
-        assert_eq!(search(c, &"😀".repeat(100)).status, 200);
-        assert_eq!(search(c, &"😀".repeat(101)).status, 400);
+        assert_eq!(search(c, &"😀".repeat(100), &Diary::Unknown).status, 200);
+        assert_eq!(search(c, &"😀".repeat(101), &Diary::Unknown).status, 400);
         // The query is text, never a pattern.
-        assert_eq!(names(&body(search(c, "a.b("))), ["qa-one/qa.md"]);
-        assert_eq!(names(&body(search(c, "a.*"))), Vec::<String>::new());
-        assert_eq!(names(&body(search(c, "strasse"))), ["qa-one/qa.md"]);
+        assert_eq!(
+            names(&body(search(c, "a.b(", &Diary::Unknown))),
+            ["qa-one/qa.md"]
+        );
+        assert_eq!(
+            names(&body(search(c, "a.*", &Diary::Unknown))),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            names(&body(search(c, "strasse", &Diary::Unknown))),
+            ["qa-one/qa.md"]
+        );
         // toLowerCase, not case folding: U+0130 lower-cases to `i` and a combining dot.
-        assert_eq!(names(&body(search(c, "i\u{307}stanbul"))), ["qa-one/qa.md"]);
-        let got = body(search(c, "İSTANBUL"));
+        assert_eq!(
+            names(&body(search(c, "i\u{307}stanbul", &Diary::Unknown))),
+            ["qa-one/qa.md"]
+        );
+        let got = body(search(c, "İSTANBUL", &Diary::Unknown));
         assert_eq!(got["files"][0]["excerpt"], "a.b( STRASSE İstanbul x");
     }
 
@@ -486,7 +579,7 @@ mod tests {
             {"name":"qa-end.md","content":"tail needle"},
         ]}]});
         seed(root.path(), QA_A, &projects.to_string());
-        let got = body(search(ctx(root.path(), QA_A), "needle"));
+        let got = body(search(ctx(root.path(), QA_A), "needle", &Diary::Unknown));
         let first = got["files"][0]["excerpt"].as_str().unwrap();
         assert!(first.starts_with('…') && first.ends_with('…'), "{first}");
         assert!(first.contains("[31mqa NEEDLE after z"), "{first}");
@@ -527,22 +620,28 @@ mod tests {
             results: 100,
             ..Limits::DEFAULT
         };
-        let got = body(search_within(c, "qa-marker", &all));
+        let got = body(search_within(c, "qa-marker", &Diary::Unknown, &all));
         assert_eq!(got["files"].as_array().unwrap().len(), 31);
         assert_eq!(got["truncated"], false);
         // The default answer holds 20 files.
-        let got = body(search(c, "qa-marker"));
+        let got = body(search(c, "qa-marker", &Diary::Unknown));
         assert_eq!(got["files"].as_array().unwrap().len(), 20);
         assert_eq!(got["files"][19]["name"], "qa-19.md");
         assert_eq!(got["truncated"], true);
         // Files read.
-        let got = body(search_within(c, "qa-marker", &Limits { files: 5, ..all }));
+        let got = body(search_within(
+            c,
+            "qa-marker",
+            &Diary::Unknown,
+            &Limits { files: 5, ..all },
+        ));
         assert_eq!(got["files"].as_array().unwrap().len(), 5);
         assert_eq!(got["truncated"], true);
         // Bytes in all: each inline text is 100 bytes, so 250 bytes reads two whole and half of a third.
         let got = body(search_within(
             c,
             "qa-marker",
+            &Diary::Unknown,
             &Limits {
                 total_bytes: 250,
                 ..all
@@ -555,6 +654,7 @@ mod tests {
         let got = body(search_within(
             c,
             "qa-marker",
+            &Diary::Unknown,
             &Limits {
                 file_bytes: 1000,
                 ..all
@@ -566,6 +666,7 @@ mod tests {
         let got = body(search_within(
             c,
             "qa-marker",
+            &Diary::Unknown,
             &Limits {
                 time: Duration::ZERO,
                 ..all
@@ -579,6 +680,7 @@ mod tests {
         let got = body(search_within(
             ctx(empty.path(), QA_A),
             "qa-marker",
+            &Diary::Unknown,
             &Limits {
                 time: Duration::ZERO,
                 ..all

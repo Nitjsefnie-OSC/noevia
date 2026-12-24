@@ -67,6 +67,7 @@ mod leases;
 pub mod prefill_policy;
 mod queue;
 mod respond;
+pub mod scheduled_wake;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -90,7 +91,7 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 /// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
 /// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
 /// and a path used only as a match pattern can be compiled away.
-pub const ROUTES: [&str; 11] = [
+pub const ROUTES: [&str; 12] = [
     "/gate/v1",
     "/gate/v1/agent-status",
     "/gate/v1/health",
@@ -98,6 +99,7 @@ pub const ROUTES: [&str; 11] = [
     "/gate/v1/maintenance",
     "/gate/v1/metrics",
     "/gate/v1/queue",
+    "/gate/v1/scheduled-wake",
     "/gate/v1/status",
     "/gate/v1/user-active",
     "/gate/v1/user-waiting",
@@ -122,6 +124,8 @@ pub struct GateConfig {
     /// The file the mind loop keeps its status in (`GATE_AGENT_STATUS_FILE`, absolute path), served
     /// rebuilt at `GET /gate/v1/agent-status`. `None`: the route does not exist.
     pub agent_status_file: Option<std::path::PathBuf>,
+    /// `POST /gate/v1/scheduled-wake`. `None`: the route does not exist.
+    pub scheduled_wake: Option<scheduled_wake::ScheduledWake>,
     /// Optional Ed25519 signing identity loaded from `INFERENCE_GATE_IDENTITY_KEY_FILE`.
     /// When set, health and owner-activity responses carrying a valid `x-noevia-gate-nonce`
     /// header are signed with `x-noevia-gate-sig` and `x-noevia-gate-pubkey` (`noevia#4143`).
@@ -260,6 +264,7 @@ impl GateConfig {
             upstream,
             admin_token: None,
             agent_status_file: None,
+            scheduled_wake: None,
             identity_key: None,
             admission: Config::default(),
             max_body_bytes: 64 * 1024 * 1024,
@@ -1235,7 +1240,8 @@ impl Gate {
     /// Reads the router's listing once and feeds it to the scheduler. A refused or failed
     /// connection marks the router unreachable at once; a slow or malformed answer counts as one
     /// failed listing (several in a row mark it unreachable).
-    async fn refresh_listing(self: &Arc<Self>) {
+    /// `true`: the router answered with a listing.
+    pub(crate) async fn refresh_listing(self: &Arc<Self>) -> bool {
         enum Read {
             Listing(inference_admission::Listing),
             Unreachable,
@@ -1281,6 +1287,7 @@ impl Gate {
             }
             Err(_) => Read::Failed,
         };
+        let read_ok = matches!(read, Read::Listing(_));
         let mut spawn_props_for: Option<String> = None;
         self.with(|inner, now| match read {
             Read::Listing(listing) => {
@@ -1329,6 +1336,7 @@ impl Gate {
                 gate.with(|_, _| ());
             });
         }
+        read_ok
     }
 
     /// `model` names a model or alias the router lists; reads the listing again once when the

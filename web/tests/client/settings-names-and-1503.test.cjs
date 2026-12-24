@@ -4,8 +4,6 @@
 // the references to them use), and the count reads "4 customised" (en-US: "customized").
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const { catalogue, English } = require('./i18n-catalogue.cjs');
 
 test('#1503 every Settings section and group name in English uses "and", not "&"', () => {
@@ -20,7 +18,7 @@ test('#1503 every Settings section and group name in English uses "and", not "&"
 
 test('#1503 the English copy that names a section says "and" too', () => {
   const en = English();
-  for (const key of ['chat.openModels', 'language.openStyle', 'providers.chatgpt.open', 'appPasswords.connectOpen', 'mm.title']) {
+  for (const key of ['language.openStyle', 'providers.chatgpt.open', 'appPasswords.connectOpen', 'mm.title']) {
     assert.doesNotMatch(en[key], /&/, key);
   }
   assert.equal(en['language.openStyle'], 'Open Assistant and style');

@@ -83,6 +83,7 @@ const MAX_NEST: usize = 64;
 /// answer branches branch`, a version's `tail`, an answer's `senderLabel`. The server writes the same
 /// plus `savedAt` and `truncated` on a partial reply (chat-turn `record.rs`, backend-runtime
 /// `chat.rs`). `routeFallbacks` and `failureAction` are kept known ahead of noevia-rs#762 (web#216).
+/// `warning` is the reply's note (sbstndalton/noevia#4498).
 /// Nothing else is a writer's field today, so nothing else is exempt.
 const KNOWN: &[&str] = &[
     "role",
@@ -95,6 +96,7 @@ const KNOWN: &[&str] = &[
     "reasoningMs",
     "toolCalls",
     "stats",
+    "warning",
     "coworkTask",
     "sources",
     "skill",

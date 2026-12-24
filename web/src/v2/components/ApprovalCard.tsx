@@ -60,20 +60,49 @@ export function firstPart(text: string): string | null {
 /** Text a person must be able to read before answering. It never ends out of sight without saying so: no scroll box, and where a very long text is cut, a line
  *  in the warning colour says so and shows the rest. Hidden direction marks are shown. */
 export function WholeText({ text, label, className, plain = false }: { text: string; label?: string; className?: string; plain?: boolean }) {
-  const t = useT();
   const [all, setAll] = useState(false);
   const part = all ? null : firstPart(text);
   const Tag = plain ? 'div' : 'pre';
   return (
     <div data-approval-text={part === null ? 'whole' : 'part'} className={cn('min-w-0', plain ? undefined : 'rounded-md bg-bg px-3 py-2', className)}>
       <Tag aria-label={plain ? undefined : label} className={cn('whitespace-pre-wrap break-words text-xs text-fg', plain ? undefined : 'font-mono')}>{showDirectionControls(part ?? text)}</Tag>
-      {part !== null && (
-        <p className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2 text-sm font-medium text-warning">
-          <span>{t('common.restNotShown')}</span>
-          <Button type="button" size="sm" variant="secondary" className={TOUCH} data-approval-show-all="" onClick={() => setAll(true)}>{t('common.showAll')}</Button>
-        </p>
-      )}
+      {part !== null && <ShowRest onAll={() => setAll(true)} />}
     </div>
+  );
+}
+
+function ShowRest({ onAll }: { onAll: () => void }) {
+  const t = useT();
+  return (
+    <p className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2 text-sm font-medium text-warning">
+      <span>{t('common.restNotShown')}</span>
+      <Button type="button" size="sm" variant="secondary" className={TOUCH} data-approval-show-all="" onClick={onAll}>{t('common.showAll')}</Button>
+    </p>
+  );
+}
+
+export interface DiffLine { kind: 'same' | 'add' | 'del'; text: string }
+const SIGN = { same: ' ', add: '+', del: '−' } as const;
+/** The lines somebody wants to change, under the same rule as WholeText: every line wraps, nothing scrolls, and a cut says so (#4465). */
+export function WholeDiff({ file, lines }: { file: string; lines: readonly DiffLine[] }) {
+  const [all, setAll] = useState(false);
+  const part = all ? null : firstPart(lines.map((l) => l.text).join('\n'));
+  // The cut falls between lines. A single line longer than the limit is still shown whole.
+  let room = MAX_CHARS;
+  const shown = part === null ? lines : lines.slice(0, MAX_LINES).filter((l, i) => { const fits = i === 0 || room > 0; room -= l.text.length + 1; return fits; });
+  const cut = shown.length < lines.length;
+  return (
+    <figure data-approval-diff={cut ? 'part' : 'whole'} className="m-0 min-w-0 rounded-md bg-bg px-3 py-2">
+      <figcaption className="break-words text-xs font-semibold text-fg-muted">{showDirectionControls(file)}</figcaption>
+      <pre aria-label={file} className="mt-1 whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-fg-muted">
+        {shown.map((l, i) => (
+          <span key={i} className={cn('flex gap-2', l.kind === 'add' && 'text-success', l.kind === 'del' && 'text-danger')}>
+            <span className="shrink-0">{SIGN[l.kind]}</span><span className="min-w-0 flex-1">{showDirectionControls(l.text)}{'\n'}</span>
+          </span>
+        ))}
+      </pre>
+      {cut && <ShowRest onAll={() => setAll(true)} />}
+    </figure>
   );
 }
 

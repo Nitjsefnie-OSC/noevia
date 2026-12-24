@@ -460,7 +460,9 @@ function answerNode(spec: UiSpec, nodeId: string): ChoicesNode | ConfirmNode | F
 /** The choices parts of a card, in its order. Two or more are answered together. */
 const asked = (spec: UiSpec): ChoicesNode[] => spec.nodes.filter((n): n is ChoicesNode => n.type === 'choices');
 
-/** An answer in words: the labels picked, the yes or no label, or a form's "Label: value" lines. Model labels are quoted as written. */
+/** A form's label is the model's text inside the person's own message, so it stands in quotes there and can't close them (#4471). */
+const inQuotes = (label: string) => label.replace(/["“”„‟«»]/g, "'");
+/** An answer in words: the labels picked, the yes or no label, or a form's lines, each a quoted label and the value entered. */
 function answerParts(node: ChoicesNode | ConfirmNode | FormNode, a: UiAnswer): string[] {
   if (node.type === 'choices') { const pick = pickOf(a, node.id); return [...node.options.filter((o) => pick?.selected.includes(o.id)).map((o) => o.label), ...(pick?.other ? [pick.other] : [])]; }
   if (node.type === 'confirm') return [a.event === 'yes' ? node.yesLabel || t('chat.genui.yes') : node.noLabel || t('chat.genui.no')];
@@ -469,7 +471,7 @@ function answerParts(node: ChoicesNode | ConfirmNode | FormNode, a: UiAnswer): s
     const v = a.value[f.id];
     if (v === undefined || v === '') continue;
     const shown = f.kind === 'checkbox' ? t(v === true ? 'chat.genui.yes' : 'chat.genui.no') : f.kind === 'select' ? f.options?.find((o) => o.id === v)?.label ?? String(v) : String(v);
-    parts.push(t('chat.genui.answerForm', { label: f.label, value: shown }));
+    parts.push(t('chat.genui.answerForm', { label: inQuotes(f.label), value: shown }));
   }
   return parts;
 }

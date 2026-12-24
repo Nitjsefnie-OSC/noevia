@@ -417,6 +417,8 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Guardado, pero esa dirección lleva a otro sitio, así que no se pudo comprobar. Asegúrate de usar la dirección con la que lo abres.",
   "account.conn.savedTimeout": "Guardado, pero el almacenamiento tardó demasiado en responder, así que no se pudo comprobar.",
   "account.conn.savedUnverified": "Guardado, pero Noevia no pudo comprobar que funciona. Prueba «Probar conexión».",
+  "account.conn.savedUnlisted": "Guardado, pero Noevia no pudo comprobar que funciona. Abre «Cambiar carpeta» para ver si la carpeta está ahí.",
+  "account.conn.savedUntested": "Guardado, pero Noevia no pudo comprobar que funciona. Abre «Cambiar conexión» y luego «Probar conexión».",
   "account.conn.storageRejected": "El almacenamiento no aceptó ese usuario y contraseña. Revísalos e inténtalo de nuevo.",
   "account.conn.storageSaveFailed": "No se pudo guardar el almacenamiento. Revisa los datos e inténtalo de nuevo.",
   "account.conn.storageTestFailed": "La prueba no funcionó. Revisa los datos e inténtalo de nuevo.",
@@ -771,6 +773,7 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Cambiar carpeta",
   "account.storage.folderMoves": "Elegir otra carpeta no mueve nada. Lo que hay en la carpeta anterior se queda ahí y pasa a tratarse como cualquier otra carpeta: los chats con un modelo en la nube y los agentes pueden leerlo.",
   "account.storage.elsewhere": "Al guardar no se mueve nada. El Diario y los archivos de los proyectos se quedan donde están, y a partir de entonces Noevia los busca en el lugar nuevo.",
+  "account.storage.everywhere": "Aquí el Diario no tiene una carpeta propia, así que Noevia no puede distinguirlo de tus otros archivos. Al guardar se quitan de tus proyectos todas las copias de carpetas vinculadas, y mientras siga así no se crean otras. Los archivos de tu almacenamiento se quedan.",
   "account.storage.forgets": "Al guardar se olvida el inicio de sesión del almacenamiento usado hasta ahora. Para volver a él tendrás que escribir otra vez su contraseña.",
   "account.conn.stDiaryLock": "El bloqueo de lectura del Diario está activo, así que Noevia no abre ningún otro servidor ahora. Volver a intentarlo no servirá hasta que se quite el bloqueo en Ajustes, en «Claves para apps».",
   "account.storage.folderTop": "Todas las carpetas",
@@ -784,4 +787,5 @@ export const ES_ES_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Escribir la carpeta",
   "account.storage.folderPick": "Elegir de la lista",
   "account.storage.folderSaved": "Guardado. El diario usa ahora {name}.",
+  "account.storage.folderNotThere": "«{name}» no está en tu almacenamiento. Revisa cómo está escrito o pulsa Guardar otra vez para usarla de todos modos.",
 };

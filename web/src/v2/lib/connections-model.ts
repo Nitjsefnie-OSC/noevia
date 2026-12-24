@@ -44,13 +44,14 @@ export function nextcloudProblem(e: unknown): string {
   }
 }
 
-/** The line shown after a save: a plain success, or the server's "saved but could not be checked" cases in words. */
-export function savedNote(saved: StorageSaveResult, ok: string): string {
+/** The line shown after a save: a plain success, or the server's "saved but could not be checked" cases in words. A new folder, and Nextcloud,
+ *  have no Test button beside them, so there the line names the folder list, which shows the same (`folder`: only the folder was changed). */
+export function savedNote(saved: StorageSaveResult, ok: string, folder = false): string {
   if (saved.warningCode === 'storageThrottled') return t('account.conn.savedThrottled', { wait: waitWords(saved.retryAfter) });
   if (saved.warningCode === 'storageUnverified') {
     if (saved.reason === 'redirect') return t('account.conn.savedRedirect');
     if (saved.reason === 'timeout') return t('account.conn.savedTimeout');
-    return t('account.conn.savedUnverified');
+    return t(folder && saved.kind === 's3' ? 'account.conn.savedUntested' : saved.kind === 'nextcloud' || folder ? 'account.conn.savedUnlisted' : 'account.conn.savedUnverified');
   }
   return ok;
 }
@@ -80,8 +81,13 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
   if (/did not answer in time|aborted due to timeout/.test(message)) return t('account.conn.stTimeout');
   if (/could not be reached|^fetch failed$/.test(message)) return t('account.conn.stUnreachable');
   if (/not approved for member connections/.test(message)) return t('account.conn.stNotAllowed');
-  return plainError(e, t(action === 'find' ? 'account.storage.findFailed' : action === 'test' ? 'account.conn.storageTestFailed' : action === 'browse' ? 'account.conn.stBrowseFailed' : 'account.conn.storageSaveFailed'));
+  // Finding an address can be answered with the server's own sentences (a list too long, a connection changed elsewhere): never shown.
+  if (action === 'find') return t('account.storage.findFailed');
+  return plainError(e, t(action === 'test' ? 'account.conn.storageTestFailed' : action === 'browse' ? 'account.conn.stBrowseFailed' : 'account.conn.storageSaveFailed'));
 }
+
+/** Did the storage say that this folder does not exist? Any other failure says nothing about the folder. */
+export const folderNotThere = (e: unknown) => /^(storage|the storage server|WebDAV) returned 404\b/.test((e as { message?: string } | null)?.message ?? '');
 
 const bare = (s?: string) => String(s ?? '').replace(/\/+$/, '');
 /** Would the server keep the saved password for this connection? The same rule as its save route: only while the kind, the address and the
@@ -99,6 +105,13 @@ export function leadsElsewhere(next: StorageConnection, saved: StorageConnection
   if (next.kind === 'local') return false;
   if (next.kind === 'nextcloud') return !!signIn.trim() && bare(signIn.trim()) !== nextcloudSignInAddress(saved.baseUrl);
   return bare(next.baseUrl) !== bare(saved.baseUrl) || next.username !== saved.username || (next.kind === 's3' && bare(next.bucket) !== bare(saved.bucket));
+}
+
+/** Would saving this form leave the Diary without a folder of its own, where it has one now (or nothing is connected)? The server then takes every
+ *  copy from a linked folder out of the projects (server-projects `Diary::of`). Nextcloud's sign-in fills in a folder itself. */
+export function losesDiaryFolder(next: StorageConnection, saved: StorageConnection | null): boolean {
+  const none = (c: StorageConnection) => c.kind === 's3' || (c.kind === 'webdav' && !c.corpusRoot.replace(/\//g, '').trim());
+  return none(next) && !(saved && none(saved));
 }
 
 /** What is still missing before a WebDAV or S3 connection can be tested or saved, or null. */

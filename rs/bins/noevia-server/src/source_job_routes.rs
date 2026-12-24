@@ -254,6 +254,7 @@ pub fn execute(
                 project_root: &root,
                 progress,
                 lock_wait,
+                diary: &|| crate::project_routes::diary_folder(app, ctx.user_id),
             })
         }
     })

@@ -15,7 +15,7 @@ const code = ts.transpileModule(
 // same-shape object from a different vm context as unequal (different constructors).
 const exports_ = {};
 new Function('exports', 'require', code)(exports_, (m) => { throw new Error('unexpected import ' + m); });
-const { escapeRegExp, highlightSegments, buildSearchResults, matchingDestinations, searchResultKey, matchingProjectFiles, FILE_RESULTS_MAX } = exports_;
+const { escapeRegExp, highlightSegments, buildSearchResults, matchingDestinations, searchResultKey, matchingProjectFiles, FILE_RESULTS_MAX, parseProjectFileTextSearch, mergeProjectFileHits, createProjectFileTextSearch } = exports_;
 
 test('escapeRegExp neutralises every regex metacharacter', () => {
   assert.equal(escapeRegExp('a.b('), 'a\\.b\\(');
@@ -108,4 +108,68 @@ test('#2950 project files match by name, skip archived projects, and follow page
   const many = [{ id: 'p', name: 'QA', files: Array.from({ length: 30 }, (_, i) => ({ name: `qa-${i}.md` })) }];
   assert.equal(matchingProjectFiles(many, 'qa').length, FILE_RESULTS_MAX);
   assert.deepEqual(buildSearchResults([], [], [{ id: 'p1' }], [], [{ id: 'd' }], [{ id: 's/pg' }], [{ id: 'p1/a.md' }]).map((r) => r.kind), ['destination', 'page', 'file', 'project']);
+});
+
+test('#2953 the server\'s file text answer is read strictly', () => {
+  assert.deepEqual(parseProjectFileTextSearch({ files: [{ projectId: 'p1', name: 'qa.md', excerpt: 'a QA line', extra: 1 }], truncated: true }),
+    { files: [{ projectId: 'p1', name: 'qa.md', excerpt: 'a QA line' }], truncated: true });
+  // A row without a project or a name is dropped; a missing excerpt is an empty one; `truncated` must be exactly true.
+  assert.deepEqual(parseProjectFileTextSearch({ files: [null, 'x', { projectId: 'p1' }, { name: 'qa.md' }, { projectId: '', name: 'qa.md' }, { projectId: 7, name: 'qa.md' }, { projectId: 'p1', name: 'qa.md', excerpt: 9 }], truncated: 'yes' }),
+    { files: [{ projectId: 'p1', name: 'qa.md', excerpt: '' }], truncated: false });
+  for (const odd of [null, undefined, 'not found', 404, [], { files: 'qa' }, { error: 'not found' }]) assert.deepEqual(parseProjectFileTextSearch(odd), { files: [], truncated: false });
+});
+
+test('#2953 files found by text follow the name matches, once each, in listed projects only, within the same maximum', () => {
+  const projects = [{ id: 'p1', name: 'QA one' }, { id: 'p2', name: 'QA archived', archived: true }, { id: 'p3', name: 'QA three' }];
+  const byName = [{ id: 'p1/qa-plan.md', projectId: 'p1', projectName: 'QA one', name: 'qa-plan.md' }, { id: 'p3/qa-notes.md', projectId: 'p3', projectName: 'QA three', name: 'qa-notes.md' }];
+  // No text answer (the route is missing, failed, or has not answered yet): exactly the name matches.
+  assert.deepEqual(mergeProjectFileHits(byName, [], projects), byName);
+  const byText = [
+    { projectId: 'p3', name: 'qa-notes.md', excerpt: 'the qa budget' },   // also matched by name: one row, with the excerpt
+    { projectId: 'p1', name: 'report.pdf', excerpt: '…page 2 qa…' },
+    { projectId: 'p1', name: 'report.pdf', excerpt: 'again' },            // the same file twice: once
+    { projectId: 'p2', name: 'old.md', excerpt: 'qa' },                   // archived project
+    { projectId: 'gone', name: 'x.md', excerpt: 'qa' },                   // a project the person does not have
+    { projectId: 'p3', name: 'plain.txt', excerpt: '' },
+  ];
+  assert.deepEqual(mergeProjectFileHits(byName, byText, projects), [
+    { id: 'p1/qa-plan.md', projectId: 'p1', projectName: 'QA one', name: 'qa-plan.md' },
+    { id: 'p3/qa-notes.md', projectId: 'p3', projectName: 'QA three', name: 'qa-notes.md', excerpt: 'the qa budget' },
+    { id: 'p1/report.pdf', projectId: 'p1', projectName: 'QA one', name: 'report.pdf', excerpt: '…page 2 qa…' },
+    { id: 'p3/plain.txt', projectId: 'p3', projectName: 'QA three', name: 'plain.txt' },
+  ]);
+  const many = Array.from({ length: 30 }, (_, i) => ({ projectId: 'p1', name: `qa-${i}.md`, excerpt: 'qa' }));
+  const merged = mergeProjectFileHits(byName, many, projects);
+  assert.equal(merged.length, FILE_RESULTS_MAX);
+  assert.equal(mergeProjectFileHits(byName, many, projects, FILE_RESULTS_MAX + 1).length, FILE_RESULTS_MAX + 1, 'one more, for whoever has to say that the list is cut');
+  assert.deepEqual(merged.slice(0, 2).map((f) => f.id), ['p1/qa-plan.md', 'p3/qa-notes.md'], 'the name matches keep their places');
+});
+
+test('#2953 a server without the search is asked once and then leaves the names alone; other failures are no match', async () => {
+  const asked = [];
+  const answers = [];
+  const session = createProjectFileTextSearch(async (url) => { asked.push(url); return answers.shift(); });
+  const reply = (status, body) => ({ status, json: async () => { if (body === undefined) throw new SyntaxError('not JSON'); return body; } });
+  const none = { files: [], truncated: false };
+  // A 200 in the expected shape; the query is encoded.
+  answers.push(reply(200, { files: [{ projectId: 'p1', name: 'qa.md', excerpt: 'qa & more' }], truncated: true }));
+  assert.deepEqual(await session.search('qa & more?'), { files: [{ projectId: 'p1', name: 'qa.md', excerpt: 'qa & more' }], truncated: true });
+  assert.deepEqual(asked, ['/api/workspace/search?q=qa%20%26%20more%3F']);
+  // Not a 200, a 200 that is not JSON, a 200 of another shape: no match, no error, and the server is asked again next time.
+  for (const answer of [reply(500, { error: 'Internal error' }), reply(502, undefined), reply(400, { error: 'Search for at most 200 characters.' }), reply(204, undefined), reply(200, undefined), { ...reply(200, { chats: [] }), shape: true }]) {
+    answers.push(answer);
+    assert.deepEqual(await session.search('qa'), answer.shape ? none : { ...none, failed: true });
+    assert.equal(session.offered(), true);
+  }
+  assert.equal(asked.length, 7);
+  // 404: the route is not there. Nothing is shown, and it is not asked again.
+  answers.push(reply(404, { error: 'not found' }));
+  assert.deepEqual(await session.search('qa'), none);
+  assert.equal(session.offered(), false);
+  assert.deepEqual(await session.search('qa again'), none);
+  assert.equal(asked.length, 8, 'no request after the 404');
+  // A request that cannot be made rejects; the search box catches it (v2-file-text-search-4500.test.cjs).
+  const failing = createProjectFileTextSearch(async () => { throw new TypeError('network'); });
+  await assert.rejects(failing.search('qa'), /network/);
+  assert.equal(failing.offered(), true);
 });
