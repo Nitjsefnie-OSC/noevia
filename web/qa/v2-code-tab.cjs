@@ -182,6 +182,11 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await p.locator('[data-listed-under][aria-pressed="true"]').click(); await p.locator('[data-folder]').first().waitFor();
       await p.locator('[data-folder]').first().click(); await p.locator('[data-choice-sheet]').waitFor({ state: 'hidden' }); await p.waitForTimeout(200);
       check(/-app$/.test((await p.locator('.code-where').innerText()).trim()), `${at}: one press chooses it`); await shot('new-chosen');
+      if (!phone) {
+        await p.locator('.code-where').click(); await p.locator('[data-folder]').first().click(); await p.locator('[data-code-may]').click(); await p.waitForTimeout(700);
+        check(await p.locator('[data-choice-sheet] [data-may]').count() > 0, `${at}: a choice made and the next word pressed at once: the second stays open`);
+        await p.keyboard.press('Escape'); await p.locator('[data-choice-sheet]').waitFor({ state: 'hidden' }); await p.waitForTimeout(300);
+      }
       await p.locator('[data-code-may]').click(); await sheet('may');
       check(await p.locator('[data-may="execute_command"]').isEnabled() && await p.locator('.send').isDisabled(), `${at}: while a task waits the next one can be set up, not started`);
       await go('#/code/bikes', '[data-code-box]'); await p.locator('[data-code-may]').click(); await sheet('');
