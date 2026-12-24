@@ -390,7 +390,7 @@ export function customRootState(custom: CustomColors, trueBlack: boolean) {
   };
   return { mode, oled, accentFg, vars };
 }
-const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6', '--ink-fresh'] as const;
+const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6'] as const;
 
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
   choice === 'system' ? (prefersLight ? 'light' : 'dark') : choice;
@@ -477,6 +477,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         if (appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
         for (const k of SEG_KEYS) root.style.removeProperty(k);
+        root.style.removeProperty('--ink-fresh');
       }
       const set = FONT_SETS[appearance.font];
       ds.fontUi = set?.ui ?? appearance.fontUi;
