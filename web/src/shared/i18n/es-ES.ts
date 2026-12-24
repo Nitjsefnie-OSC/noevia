@@ -308,6 +308,7 @@ export const ES_ES: Catalogue = {
   'chat.paused.declined': "No se cambió nada: rechazaste {tools}.",
   'chat.paused.declinedNone': "No se cambió nada.",
   'chat.paused.unanswered': "No se cambió nada: se acabó el tiempo antes de que respondieras. No ejecutado: {tools}.",
+  'chat.paused.withdrawn': "No se cambió nada: la página se cerró o se recargó antes de que respondieras. No ejecutado: {tools}.",
   'chat.paused.approved': "La respuesta terminó tras el paso que aprobaste, porque la página se cerró o se recargó. El resultado está arriba.",
   'chat.paused.approvedApplied.one': "Se guardó {count} cambio. La respuesta terminó ahí, porque la página se cerró o se recargó.",
   'chat.paused.approvedApplied.other': "Se guardaron {count} cambios. La respuesta terminó ahí, porque la página se cerró o se recargó.",

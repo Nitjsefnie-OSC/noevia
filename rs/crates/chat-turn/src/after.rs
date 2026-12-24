@@ -283,7 +283,7 @@ mod tests {
     /// #2968: a reply that ended on its card's answer after the client left is kept as that, not as interrupted.
     #[test]
     fn a_card_answered_after_the_client_left_is_not_an_interruption() {
-        for reason in ["declined", "unanswered"] {
+        for reason in ["declined", "unanswered", "withdrawn"] {
             let mut saving = Saving::new(TurnRecord::at(1));
             for event in [
                 r#"{"type":"tool","index":0,"name":"qa_write","args":"{}"}"#.to_owned(),

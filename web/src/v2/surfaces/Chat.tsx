@@ -335,7 +335,7 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {!isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
-      {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} ranOut={m.paused?.reason === 'unanswered'} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
+      {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} ranOut={m.paused?.reason === 'unanswered' || m.paused?.reason === 'withdrawn'} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
       {!live && !m.error && m.paused && m.paused.reason !== 'stopped' && <PausedNote pause={m.paused} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       {m.coworkTask && <Later><TaskCard task={m.coworkTask} disabled={chat.streaming} onRetry={() => { if (prev) chat.rerunTask(prev.content, m.coworkTask!.repository); }} /></Later>}
