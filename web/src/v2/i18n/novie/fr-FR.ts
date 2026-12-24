@@ -69,4 +69,8 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.slow": "Je me mets en route. Les premiers mots peuvent prendre trente secondes.",
   "novie.lock.now": "Déverrouillage de Novie",
   "novie.lock.firstOpening": "Noevia demande votre doigt ou votre visage une fois à l’ouverture, pour déverrouiller Novie. S’il le demande à un autre moment sans que vous ayez appuyé sur quelque chose, appuyez sur Refuser.",
+  "novie.new": "Du nouveau de Novie",
+  "novie.newQuestion": "Novie a une question pour vous",
+  "novie.noLine": "Pas de connexion",
+  "novie.lostAnswer": "La connexion est coupée. Sa réponse s’affichera ici dès qu’elle sera rétablie.",
 };

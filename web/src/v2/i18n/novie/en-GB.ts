@@ -68,5 +68,9 @@ export const EN_GB_NOVIE = {
   "novie.slow": "Getting going. The first words can take half a minute.",
   "novie.lock.now": "Unlocking Novie",
   "novie.lock.firstOpening": "Noevia asks for your finger or face once when you open it, to unlock Novie. If it asks any other time and you didn’t just press something, press Deny.",
+  "novie.new": "New from Novie",
+  "novie.newQuestion": "Novie has a question for you",
+  "novie.noLine": "No connection",
+  "novie.lostAnswer": "The connection is gone. Her answer appears here once it is back.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

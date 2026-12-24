@@ -50,6 +50,9 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3) }
 .nt-left { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums }
 
+.nt-below { position: relative; flex: none; height: 0 }
+.nt-below button { position: absolute; bottom: var(--sp-2); left: 50%; display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 14px; font-weight: 600; white-space: nowrap; transform: translateX(-50%) }
+.nt-below button[data-novie-below="question"] { background: var(--warning) }
 .nt-box { flex: none; width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: 0 var(--sp-3) var(--sp-4) }
 .nt-note { padding: 0 var(--sp-2) var(--sp-2); color: var(--text-muted); font-size: 14px }
 .nt-note:empty { display: none }
@@ -64,7 +67,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-box .composer { border-radius: var(--radius-xl); display: flex; align-items: flex-end; gap: var(--sp-2); padding: var(--sp-2) }
 .nt-box .composer > textarea { flex: 1; width: auto; min-width: 0; min-height: 44px; padding-block: 10px }
 .nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
-@media (pointer: coarse) { .nt-more, .nt-stop .nav-i { min-height: 44px } }
+@media (pointer: coarse) { .nt-more, .nt-below button, .nt-stop .nav-i { min-height: 44px } }
 /* A phone on its side: the words need the height. */
 @media (max-height: 480px) { .nt-sky { display: none } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) }
   /* Her question needs it too: one row of answers, and the message box waits. */

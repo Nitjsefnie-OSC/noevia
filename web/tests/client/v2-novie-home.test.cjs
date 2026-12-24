@@ -172,8 +172,8 @@ async function lockedTab(d, over = {}) {
     uuid: () => 'id', now: () => w.now, later: () => () => {}, visible: () => true,
     opening: { take: () => { const was = w.opening; w.opening = false; return was; }, still: () => w.still },
   };
-  const tab = new NovieTab('u1', deps, over.asks ?? UNLOCK_ASKS);
-  return { tab, w, again: async (more = {}) => { Object.assign(w, { opening: true }, more); const next = new NovieTab('u1', deps, over.asks ?? UNLOCK_ASKS); await next.open(); await tick(); return next; } };
+  const tab = new NovieTab('u1', deps, null, over.asks ?? UNLOCK_ASKS);
+  return { tab, w, again: async (more = {}) => { Object.assign(w, { opening: true }, more); const next = new NovieTab('u1', deps, null, over.asks ?? UNLOCK_ASKS); await next.open(); await tick(); return next; } };
 }
 const no = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
 

@@ -1082,6 +1082,35 @@ async fn a_false_door_gets_no_touch_it_could_use() {
     }
 }
 
+/// The door says that it took another answer than the one he pressed, or for another question: he isn't told that his own went through.
+#[tokio::test]
+async fn an_answer_to_something_else_is_not_his() {
+    let (_data, door, him) = tab().await;
+    for choice in ["deny", "once"] {
+        let other = if choice == "deny" { "once" } else { "deny" };
+        for wrong in ["choice", "request"] {
+            let (card, _rest) = him.say_until("#command", "approval").await;
+            let body = if choice == "deny" {
+                question(&card, choice)
+            } else {
+                him.once(&card, &door).await.0
+            };
+            // As good an id as the real one, of another question.
+            let id = card["request"].as_str().unwrap();
+            let last = if id.ends_with('A') { 'B' } else { 'A' };
+            let another = format!("{}{last}", &id[..id.len() - 1]);
+            door.set(json!({"falsely": if wrong == "choice" { json!({"choice": other}) } else { json!({"request": another}) }}));
+            let said = him.post("/approval", body).await;
+            door.set(json!({"falsely": null}));
+            assert_eq!(code(&said), (503, "door_failed".into()), "{choice}, another {wrong}");
+            assert!(!said.text.contains("choice"), "{}", said.text);
+        }
+    }
+    // The same presses with a door that tells the truth.
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    assert_eq!(him.post("/approval", question(&card, "deny")).await.json(), json!({"choice": "deny"}));
+}
+
 #[tokio::test]
 async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     let (_data, door, him) = tab().await;

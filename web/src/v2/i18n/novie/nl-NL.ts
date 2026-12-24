@@ -69,4 +69,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.slow": "Ik kom op gang. De eerste woorden kunnen een halve minuut duren.",
   "novie.lock.now": "Novie wordt ontgrendeld",
   "novie.lock.firstOpening": "Noevia vraagt één keer om je vinger of gezicht als je het opent, om Novie te ontgrendelen. Vraagt het op een ander moment en heb je niet net iets ingedrukt, druk dan op Weigeren.",
+  "novie.new": "Nieuw van Novie",
+  "novie.newQuestion": "Novie heeft een vraag voor je",
+  "novie.noLine": "Geen verbinding",
+  "novie.lostAnswer": "De verbinding is weg. Haar antwoord verschijnt hier zodra die terug is.",
 };

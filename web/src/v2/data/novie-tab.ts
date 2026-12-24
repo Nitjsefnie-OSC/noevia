@@ -5,6 +5,9 @@
 //
 // She does not need this page: when the phone sleeps or the page is left, she goes on. Coming back asks `status` and, once nothing runs any more,
 // `history`. A message whose fate is not known goes back into the box under the same id, so sending it again can never say it twice.
+//
+// Everything that is found out by asking goes through `refresh`. Only the newest asking counts, and none that began before he pressed Send: an older answer
+// must not wipe out what he has just said. There is one wait for the next asking at a time (`again`).
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
@@ -27,6 +30,9 @@ const NO = 'noevia.v2.novieTab.no.';
 const AN_HOUR = 3_600_000;
 /** A browser that wants a press first refuses at once. Nobody says no that fast. */
 const AT_ONCE = 1000;
+/** How long to wait before asking again: while nothing gets through, and while she is not there. */
+const RETRY_MS = [2000, 5000, 10_000, 30_000] as const;
+const AWAY_MS = 30_000;
 const HEARD = 'noevia.v2.novieTab.heard.';
 const PAGE = 50;
 
@@ -40,7 +46,7 @@ export interface Card { run: string; request: string; generation: number; comman
 export type Line =
   | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed' }
   | { kind: 'answered'; id: string; outcome: Outcome };
-export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; stopping: boolean; /** She has begun to do something about his message, so she has read it. */ read: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean }
+export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; stopping: boolean; /** She has begun to do something about his message, so she has read it. */ read: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
 
 export interface NovieState {
   at: 'checking' | 'locked' | 'open' | 'unreachable';
@@ -97,11 +103,13 @@ const refusedBy = (body: unknown): Refused => {
 };
 const codeOf = (e: unknown): Refused => (e instanceof Refused ? e : new Refused('lost'));
 
+interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
+
 const START: NovieState = {
   at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
-const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, stopping: false, read: false, attached: true, ...over });
+const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, stopping: false, read: false, attached: true, lost: false, ...over });
 
 /** The events of a stream as the ordinary chat's are framed: `data: {...}` and an empty line. */
 export function* framesOf(buffer: { text: string }): Generator<Record<string, unknown>> {
@@ -121,15 +129,34 @@ export class NovieTab {
   private kept: { id: string; text: string } | null = null;
   private stream: AbortController | null = null;
   private lastHeard = 0;
-  private stopPolling: (() => void) | null = null;
+  /** Not known whether she has it. `back`: it stands in the box again meanwhile. */
+  private unknown: { id: string; text: string; back: boolean } | null = null;
+  /** Something may have been said that this page has not seen. */
+  private gap = false;
+  /** Every asking has a number; an older one no longer speaks. */
+  private turn = 0;
+  private asking = false;
+  private waiting: (() => void) | null = null;
   private polls = 0;
+  private fails = 0;
   /** The server's clock minus this device's. */
   private skew = 0;
   private readonly answered = new Set<string>();
   /** Her door itself said "not unlocked", and no question of hers waits. */
   private onlyLocked = false;
 
-  constructor(readonly userId: string, private readonly deps: Deps = realDeps, readonly asks: Asks = UNLOCK_ASKS) {}
+  constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
+    if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; }
+  }
+
+  /** What he wrote and she does not have: the box, and a message that was on its way. */
+  unsent(): Unsent | null {
+    const { draft, lines } = this.state;
+    const kept = this.kept;
+    // Still among the lines: it was being sent, so it isn't in the box.
+    const words = kept && lines.some((l) => l.id === kept.id) ? (draft.trim() ? `${kept.text}\n\n${draft}` : kept.text) : draft;
+    return words.trim() ? { userId: this.userId, draft: words, kept } : null;
+  }
 
   subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   snapshot = (): NovieState => this.state;
@@ -148,9 +175,10 @@ export class NovieTab {
   private readonly stopHer = (): Promise<void> => this.stop();
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; this.stream?.abort(); this.stopPolling?.(); this.state = START; this.kept = null; this.tell(); }
+  close(): void { this.closed = true; this.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    if (this.closed) throw new Refused('lost');
     let res: Response;
     try {
       res = await this.deps.fetch(BASE + path, method === 'GET' ? { cache: 'no-store' } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -170,76 +198,109 @@ export class NovieTab {
 
   /** The page opened, or came back into view. */
   async open(): Promise<void> {
+    if (this.closed) return;
     if (this.stream) {
       // Her line is still being read, unless this device slept through it.
       if (this.deps.now() - this.lastHeard > QUIET_MS) this.stream.abort();
       return;
     }
+    this.polls = 0;
+    this.fails = 0;
     const opening = this.deps.opening.take() && this.asks === 'opening';
-    await this.sync();
+    await this.refresh(true);
     const no = Number(safeLocal.get(NO + this.userId));
     if (opening && this.onlyLocked && this.state.at === 'locked' && !(no && Math.abs(this.deps.now() - no) < AN_HOUR) && this.deps.opening.still()) await this.unlock(true);
   }
 
-  /** Asks how things are, and for what was said. `pending` is a message whose fate is not known. */
-  private async sync(pending?: { id: string; text: string }): Promise<void> {
-    this.stopPolling?.();
-    this.stopPolling = null;
+  /** Asks again in a while, once. */
+  private again(ms: number): void {
+    this.waiting?.();
+    this.waiting = null;
+    if (this.closed) return;
+    this.waiting = this.deps.later(() => {
+      this.waiting = null;
+      if (this.closed || this.stream || !this.deps.visible()) return undefined; // open() asks when the page is back
+      return this.refresh(false);
+    }, ms);
+  }
+  /** What is on its way no longer counts, and nothing is asked until somebody says so. */
+  private hush(): void { this.turn += 1; this.asking = false; this.waiting?.(); this.waiting = null; }
+
+  /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
+  private async refresh(whole: boolean): Promise<void> {
+    if (this.closed) return;
+    this.hush();
+    const turn = this.turn;
+    const late = () => this.closed || this.turn !== turn;
+    this.asking = true;
     this.onlyLocked = false;
     try {
-      const status = await this.ask<{ unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null }>('GET', '/status');
-      if (!status.unlocked) { if (pending) this.giveBack(pending, 'locked'); if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
-      const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`);
-      const lines = page.messages.map(said);
-      // She has it when something runs, or when these words are there once more than before. Wrong the other way round only costs a second press: same id.
-      const times = (all: Line[]) => all.filter((l) => l.kind === 'said' && l.who === 'him' && l.id !== pending?.id && l.text.trim() === pending?.text).length;
-      const has = !pending || (status.runs ?? []).length > 0 || times(lines) > times(this.state.lines);
-      this.set({ at: 'open', why: null, mood: status.novie ?? 'awake', wakes: status.wakes ?? null, lines, older: page.older });
-      if (!has && pending) this.giveBack(pending, 'lost'); else if (pending) this.kept = null;
-      this.show(status.approval ?? null);
+      const status = await this.ask<Status>('GET', '/status');
+      if (late()) return;
+      if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       const [run] = status.runs ?? [];
-      if (run) { this.polls = 0; this.follow(run); } else this.set({ live: null });
+      const live = this.state.live;
+      const followed = !!live && !run;
+      const page = whole || this.gap || this.unknown || this.state.at !== 'open' || !run !== !live ? await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}`) : null;
+      if (late()) return;
+      this.asking = false;
+      this.fails = 0;
+      const mood = status.novie ?? 'awake', wakes = status.wakes ?? null;
+      const before = this.state.lines;
+      this.set({ at: 'open', why: null, mood, wakes, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: page.messages.map(said), older: page.older } : {}) });
+      if (page) { this.gap = false; this.settle(before, !!run); }
+      this.show(status.approval ?? null);
+      this.set({ live: run ? { ...(live?.run === run ? live : newLive({ run })), attached: false, lost: false, tool: null, asleepUntil: mood === 'asleep' ? wakes : null } : null });
+      // Her last words can take a moment to reach the history.
+      const missing = followed && this.state.lines.at(-1)?.kind === 'said' && (this.state.lines.at(-1) as { who: string }).who === 'him';
+      if (missing) this.gap = true;
+      this.askLater(run !== undefined, missing);
     } catch (e) {
+      if (late()) return;
+      this.asking = false;
       const { code, retryAfter } = codeOf(e);
-      if (code === 'locked') { if (pending) this.giveBack(pending, 'locked'); this.lock(); return; }
-      if (pending) this.giveBack(pending, code);
-      if (this.state.at !== 'open') { this.set({ at: 'unreachable', why: code }); return; }
-      this.set({ live: null, note: { code, cameBack: !!pending, retryAfter } });
+      if (code === 'locked') { this.lock(); return; }
+      const first = this.fails === 0;
+      this.fails += 1;
+      if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, code, retryAfter);
+      if (this.state.at !== 'open') this.set({ at: 'unreachable', why: code });
+      else if (this.state.live) { this.gap = true; this.set({ live: { ...this.state.live, attached: false, lost: true } }); }
+      else { this.set({ mood: 'away' }); if (first && !this.unknown) this.set({ note: { code, cameBack: false, retryAfter } }); }
+      if (code !== 'update') this.again(RETRY_MS[Math.min(this.fails, RETRY_MS.length) - 1]!);
     }
+  }
+
+  /** When to ask next: soon while she is at it, when she wakes, now and then while she is not there, and otherwise not at all. */
+  private askLater(running: boolean, missing: boolean): void {
+    const { mood, wakes } = this.state;
+    const left = wakes ? Date.parse(wakes) - (this.deps.now() + this.skew) : NaN;
+    if (running && (mood !== 'asleep' || this.state.live?.stopping)) { this.again(this.polls < 10 ? 2000 : 5000); this.polls += 1; }
+    else if (mood === 'asleep') this.again(running ? Math.min(Math.max(left + 1000, 5000) || 60_000, 60_000) : left > 0 ? left + 2000 : AWAY_MS);
+    else if (missing && this.polls < 13) { this.again(2000); this.polls += 1; }
+    else if (mood === 'away') this.again(AWAY_MS);
+  }
+
+  /** The message nobody knew about: does she have it? Something runs, or these words are there once more than before. Wrong the other way round only costs a second
+   *  press: same id. */
+  private settle(before: Line[], running: boolean): void {
+    const mine = this.unknown;
+    if (!mine) return;
+    this.unknown = null;
+    const times = (all: Line[]) => all.filter((l) => l.kind === 'said' && l.who === 'him' && l.id !== mine.id && l.text.trim() === mine.text).length;
+    if (!running && times(this.state.lines) <= times(before)) { if (!mine.back) this.giveBack(mine, 'lost'); return; }
+    this.kept = null;
+    if (!mine.back) return;
+    const { draft } = this.state;
+    // It went through after all: out of the box again, whatever he has added stays.
+    const rest = draft.trim() === mine.text ? '' : draft.startsWith(`${mine.text}\n\n`) ? draft.slice(mine.text.length + 2) : draft;
+    this.set({ draft: rest, note: null });
   }
 
   /** Her door wants a touch first. A question that waits stays: "Deny" and Stop work without one. */
   private lock(): void {
-    this.stopPolling?.();
-    this.stopPolling = null;
+    this.hush();
+    if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     this.set({ at: 'locked', note: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null }) });
-  }
-
-  /** An answer that runs without this page: asks now and then whether it is there, and shows a question that waits for him. */
-  private follow(run: string): void {
-    const live = this.state.live;
-    this.set({ live: live && !live.attached && live.run === run ? live : newLive({ run, attached: false }) });
-    const wait = this.polls < 10 ? 2000 : 5000;
-    this.polls += 1;
-    this.stopPolling = this.deps.later(() => { void this.look(); }, wait);
-  }
-  private async look(): Promise<void> {
-    if (this.closed || this.stream) return;
-    if (!this.deps.visible()) { this.stopPolling = null; return; } // open() asks again when the page is back
-    try {
-      const status = await this.ask<{ unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null }>('GET', '/status');
-      if (!status.unlocked) { this.lock(); return; }
-      const [run] = status.runs ?? [];
-      if (!run) { await this.sync(); return; }
-      this.set({ mood: status.novie ?? 'answering', wakes: status.wakes ?? null, note: null });
-      this.show(status.approval ?? null);
-      this.follow(run);
-    } catch (e) {
-      const { code, retryAfter } = codeOf(e);
-      if (code === 'locked') { this.lock(); return; }
-      this.set({ note: { code, cameBack: false, retryAfter } });
-      if (this.state.live?.run) this.follow(this.state.live.run);
-    }
   }
 
   async loadOlder(): Promise<void> {
@@ -248,7 +309,7 @@ export class NovieTab {
     this.set({ loadingOlder: true });
     try {
       const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`);
-      this.set({ lines: [...page.messages.map(said), ...this.state.lines], older: page.older });
+      if (this.state.older === older) this.set({ lines: [...page.messages.map(said), ...this.state.lines], older: page.older });
     } catch (e) {
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') this.lock();
@@ -262,6 +323,7 @@ export class NovieTab {
   /** One touch, asked for by the press that is happening now. */
   private async touch(begin: () => Promise<{ challenge_id: string; options: unknown }>): Promise<{ challenge_id: string; credential: unknown }> {
     const asked = await begin();
+    if (this.closed) throw new Refused('cancelled'); // nobody is asked for a finger after a sign-out
     try {
       return { challenge_id: asked.challenge_id, credential: await this.deps.touch(asked.options) };
     } catch (e) {
@@ -284,7 +346,7 @@ export class NovieTab {
       });
       await this.ask('POST', '/unlock', { step: 'answer', ...answer });
       safeLocal.set(HEARD + this.userId, '1');
-      if (this.stream) this.set({ at: 'open' }); else await this.sync();
+      if (this.stream) this.set({ at: 'open' }); else await this.refresh(true);
     } catch (e) {
       const { code } = codeOf(e);
       const browsers = byItself && code === 'cancelled' && this.deps.now() - shown < AT_ONCE;
@@ -300,9 +362,20 @@ export class NovieTab {
   type(draft: string): void { this.set({ draft, ...(this.state.note ? { note: null } : {}) }); }
 
   async send(): Promise<void> {
+    if (this.closed) return;
+    if (this.state.live?.lost && this.state.draft.trim()) {
+      // First what became of the answer that broke off; then his next words, in their order. If she is still at it, they wait in the box.
+      await this.refresh(true);
+      if (this.state.live?.lost) this.set({ note: { code: 'lost', cameBack: false, retryAfter: null } });
+    }
     const text = this.state.draft.trim();
     if (!text || this.state.live || this.state.at !== 'open') return;
     const mine = this.kept?.text === text ? this.kept : { id: this.deps.uuid(), text };
+    // What is being asked just now would be older than this message, so it is dropped and made up for afterwards.
+    if (this.asking || (this.unknown && this.unknown.id !== mine.id)) this.gap = true;
+    this.unknown = null;
+    this.hush();
+    this.lastHeard = this.deps.now();
     this.kept = mine;
     const line: Line = { kind: 'said', id: mine.id, who: 'him', at: new Date(this.deps.now()).toISOString(), text, cut: false, pictures: 0 };
     this.set({ draft: '', note: null, live: newLive(), lines: [...this.state.lines, line] });
@@ -318,24 +391,30 @@ export class NovieTab {
     } catch (e) { failure = codeOf(e); }
     this.stream = null;
     if (this.closed) return;
-    if (!failure) { this.set({ live: null, card: null }); return; }
+    if (!failure) { this.set({ live: null, card: null }); if (this.gap) this.again(2000); return; }
     await this.after(failure, mine, heard.accepted);
   }
 
   /** What a broken or refused answer means for his message. */
   private async after({ code, retryAfter }: Refused, mine: { id: string; text: string }, accepted: boolean): Promise<void> {
-    this.set({ live: null, card: null, ...(code === 'away' ? { mood: 'away' as const } : {}) });
-    if (accepted || code === 'already_sent') { this.kept = null; await this.sync(); return; } // she has it: her answer is found again
-    if (code === 'lost' || code === 'update') { await this.sync(mine); return; } // nobody knows
+    const live = { ...(this.state.live ?? newLive()), attached: false };
+    this.polls = 0;
+    this.fails = 0;
+    // She has it: what she has said so far stays, and her answer is found again.
+    if (accepted || code === 'already_sent') { this.kept = null; this.gap = true; this.set({ live }); await this.refresh(true); return; }
+    // Nobody knows.
+    if (code === 'lost' || code === 'update') { this.unknown = { ...mine, back: false }; this.set({ live }); await this.refresh(true); return; }
     this.giveBack(mine, code, retryAfter);
+    if (code === 'away') { this.set({ mood: 'away' }); this.again(AWAY_MS); }
     if (code === 'locked') this.lock();
   }
 
   /** His words go back into the box, before anything he has typed since. */
   private giveBack(mine: { id: string; text: string }, code: Code, retryAfter: number | null = null): void {
     const { draft, lines } = this.state;
-    this.kept = mine;
-    this.set({ lines: lines.filter((l) => l.id !== mine.id), draft: draft.trim() ? `${mine.text}\n\n${draft}` : mine.text, note: { code, cameBack: true, retryAfter } });
+    this.kept = { id: mine.id, text: mine.text };
+    if (this.unknown) this.unknown.back = true;
+    this.set({ live: null, card: null, lines: lines.filter((l) => l.id !== mine.id), draft: draft.trim() ? `${mine.text}\n\n${draft}` : mine.text, note: { code, cameBack: true, retryAfter } });
   }
 
   private async read(body: ReadableStream<Uint8Array>, stream: AbortController, heard: { accepted: boolean; over: boolean }): Promise<void> {
@@ -363,10 +442,10 @@ export class NovieTab {
       case 'accepted': heard.accepted = true; this.kept = null; this.set({ mood: 'answering', live: { ...live, run: String(e.run) } }); return;
       case 'asleep': this.set({ mood: 'asleep', wakes: String(e.until), live: { ...live, asleepUntil: String(e.until) } }); return;
       case 'text': this.set({ mood: 'answering', live: { ...live, text: live.text + String(e.add), read: true, tool: null, asleepUntil: null } }); return;
-      case 'aside': this.set({ live: { ...live, aside: String(e.text), read: true, asleepUntil: null } }); return;
-      case 'tool': this.set({ live: { ...live, tool: e.state === 'started' ? String(e.name) : null, read: true, asleepUntil: null } }); return;
+      case 'aside': this.set({ mood: 'answering', live: { ...live, aside: String(e.text), read: true, asleepUntil: null } }); return;
+      case 'tool': this.set({ mood: 'answering', live: { ...live, tool: e.state === 'started' ? String(e.name) : null, read: true, asleepUntil: null } }); return;
       case 'approval': this.set({ live: { ...live, read: true } }); this.show(e as unknown as Card); return;
-      case 'approval_over': this.decided(String(e.request), e.result as Outcome); return;
+      case 'approval_over': if (this.state.card?.request === e.request) this.decided(String(e.request), e.result as Outcome); return; // only of the one he sees
       case 'reply': {
         const line: Line = { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(this.deps.now()).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, result: e.result as 'completed' };
         this.set({ mood: 'awake', live: null, card: null, lines: [...this.state.lines, line] });
@@ -382,10 +461,10 @@ export class NovieTab {
     const live = this.state.live;
     if (!live?.run || live.stopping) return;
     this.set({ live: { ...live, stopping: true }, note: null });
-    try { await this.ask('POST', '/stop', { run: live.run }); if (!this.stream) await this.look(); } catch (e) {
+    try { await this.ask('POST', '/stop', { run: live.run }); if (!this.stream) await this.refresh(false); } catch (e) {
       const { code, retryAfter } = codeOf(e);
       if (!this.state.live) return;
-      if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.stream) await this.sync(); return; }
+      if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.stream) await this.refresh(true); return; }
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
     }
   }
@@ -418,7 +497,8 @@ export class NovieTab {
     this.set({ cardBusy: true, cardWhy: null });
     try {
       const touch = choice === 'once' ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which })) : {};
-      await this.ask('POST', '/approval', { step: 'answer', ...which, ...touch });
+      const done = await this.ask<{ choice?: string }>('POST', '/approval', { step: 'answer', ...which, ...touch });
+      if (done.choice !== choice) throw new Refused('door_failed');
       this.decided(card.request, choice);
     } catch (e) {
       const { code } = codeOf(e);
@@ -430,17 +510,30 @@ export class NovieTab {
   }
 }
 
+interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null }
 interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number }[]; older: string | null }
 const said = (m: HistoryPage['messages'][number]): Line => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures });
 
 let current: NovieTab | null = null;
+/** What he had written when his session ran out, until he is signed in again: in this page's memory only, and for him only. */
+let unsent: Unsent | null = null;
 /** The one chat of this account in this tab. It stays when he looks at another page, and goes with the account. */
 export function novieTabOf(userId: string): NovieTab {
-  if (current?.userId !== userId) { current?.close(); current = new NovieTab(userId); }
+  if (current?.userId !== userId) {
+    current?.close();
+    current = new NovieTab(userId, undefined, unsent?.userId === userId ? unsent : null);
+    unsent = null;
+  }
   return current;
 }
-// Wherever the ordinary chats are forgotten, so is this one: a sign-out, a session that is gone, another account in this browser.
-registerNovieClearer(() => { current?.close(); current = null; });
+// Wherever the ordinary chats are forgotten, so is this one: a sign-out, a session that is gone, another account in this browser. Only his own unsent words
+// outlive a session that ran out under him; a sign-out, or anybody else signing in, takes them too.
+registerNovieClearer((how, userId) => {
+  if (how === 'signed-in') { if (unsent && unsent.userId !== userId) unsent = null; return; }
+  if (how === 'ran-out') unsent = current?.unsent() ?? unsent; else if (how === 'left' || current) unsent = null;
+  current?.close();
+  current = null;
+});
 
 export function useNovieTab(userId: string, given?: NovieTab): [NovieState, NovieTab] {
   const tab = useMemo(() => given ?? novieTabOf(userId), [userId, given]);
@@ -449,7 +542,8 @@ export function useNovieTab(userId: string, given?: NovieTab): [NovieState, Novi
     void tab.open();
     const back = () => { if (document.visibilityState === 'visible') void tab.open(); };
     document.addEventListener('visibilitychange', back);
-    return () => document.removeEventListener('visibilitychange', back);
+    window.addEventListener('online', back);
+    return () => { document.removeEventListener('visibilitychange', back); window.removeEventListener('online', back); };
   }, [tab]);
   return [state, tab];
 }

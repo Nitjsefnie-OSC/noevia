@@ -69,4 +69,8 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.slow": "Kommer igång. De första orden kan ta en halv minut.",
   "novie.lock.now": "Låser upp Novie",
   "novie.lock.firstOpening": "Noevia ber om ditt finger eller ansikte en gång när du öppnar det, för att låsa upp Novie. Frågar det någon annan gång och du inte just tryckte på något, tryck Neka.",
+  "novie.new": "Nytt från Novie",
+  "novie.newQuestion": "Novie har en fråga till dig",
+  "novie.noLine": "Ingen förbindelse",
+  "novie.lostAnswer": "Förbindelsen är borta. Hennes svar visas här när den är tillbaka.",
 };
