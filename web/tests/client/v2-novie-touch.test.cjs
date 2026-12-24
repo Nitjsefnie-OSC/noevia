@@ -21,7 +21,9 @@ const go = (f, dx, dy) => ({ ...f, clientX: f.clientX + dx, clientY: f.clientY +
 async function page(d, mine = true) {
   (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
   d.w.matchMedia = (q) => ({ matches: /coarse/.test(q), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
-  for (const [k, v] of [['clientWidth', 360], ['clientHeight', 500]]) Object.defineProperty(d.w.HTMLElement.prototype, k, { configurable: true, get() { return this.classList.contains('her-screen-room') ? v : 0; } });
+  const room = { clientWidth: 360, clientHeight: 500 }, looks = new Set();
+  for (const k of ['clientWidth', 'clientHeight']) Object.defineProperty(d.w.HTMLElement.prototype, k, { configurable: true, get() { return this.classList.contains('her-screen-room') ? room[k] : 0; } });
+  globalThis.ResizeObserver = class { constructor(f) { this.f = f; } observe() { looks.add(this.f); } disconnect() { looks.delete(this.f); } };
   const lines = [], views = [];
   class Line extends d.w.EventTarget {
     constructor() { super(); this.sent = []; this.readyState = 1; lines.push(this); }
@@ -49,13 +51,15 @@ async function page(d, mine = true) {
     finger: (type, ...down) => d.act(() => { const e = new d.w.Event(type, { bubbles: true, cancelable: true }); e.touches = down.map((f) => ({ ...f, target: views.at(-1).canvas })); (views.at(-1).canvas.isConnected ? views.at(-1).canvas : d.q('.her-screen-room')).dispatchEvent(e); p.last = e; }),
     /** What went out as pointer messages since the last time: [buttons, x, y]. */
     heard: () => (lines[0]?.sent.splice(0) ?? []).filter((m) => m[0] === 2).map((m) => [m[7], m[3] * 256 + m[4], m[5] * 256 + m[6]]),
+    /** The room around the picture gets another size (or is only looked at again). */
+    room: (w, h) => d.act(() => { room.clientWidth = w; room.clientHeight = h; for (const f of [...looks]) f(); }),
     scale: () => parseFloat(d.q('.her-screen-picture').style.width) / 1280,
     turn: (to) => d.act(() => { Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, get: () => to }); d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }),
   };
   if (mine) await p.take();
   return p;
 }
-const withPage = (f, mine) => withDom(server, { handler }, async (d) => f(await page(d, mine), d));
+const withPage = async (f, mine) => { try { await withDom(server, { handler }, async (d) => f(await page(d, mine), d)); } finally { delete globalThis.ResizeObserver; } };
 const drag = async (p, d) => { const f = at(300, 300); await p.finger('touchstart', f); await d.act(() => wait(HOLD)); await p.finger('touchmove', go(f, 30, 0)); return go(f, 30, 0); };
 
 test('a tap clicks exactly there, once the finger is up; a second one lands on the first', () => withPage(async (p, d) => {
@@ -162,6 +166,51 @@ test('whatever is held is let go when the view breaks, the app goes to the back,
     assert.deepEqual(p.heard(), [], `${name}: and nothing after it`);
   });
 });
+
+const CHANGES = { 'the hint line goes': [360, 524], 'the keyboard comes': [360, 260], 'the phone is turned': [640, 300] };
+test('the room changes while a finger is down: no click, not somewhere else either', async () => {
+  for (const [name, to] of Object.entries(CHANGES)) for (const held of [false, true]) await withPage(async (p, d) => {
+    const f = at(836, 498);
+    await p.finger('touchstart', f);
+    if (held) await d.act(() => wait(HOLD));
+    await p.room(...to);
+    await p.finger('touchmove', go(f, 2, 2));
+    await p.finger('touchend');
+    assert.deepEqual(p.heard(), [], `${name}, held: ${held}`);
+    assert.equal(d.q('.her-screen-mark'), null, name);
+    const s = Math.min(to[0] / 1280, to[1] / 800);
+    await p.finger('touchstart', { identifier: 2, clientX: (to[0] - 1280 * s) / 2 + 836.5 * s, clientY: (to[1] - 800 * s) / 2 + 498.5 * s });
+    await p.finger('touchend');
+    assert.deepEqual(p.heard()[1], [1, 836, 498], `${name}: the next tap lands`);
+  });
+});
+
+test('the room changes during a drag: it is let go where it was', async () => {
+  for (const [name, to] of Object.entries(CHANGES)) await withPage(async (p, d) => {
+    const f = await drag(p, d);
+    const [button, x, y] = p.heard().at(-1);
+    assert.equal(button, 1);
+    await p.room(...to);
+    assert.deepEqual(p.heard(), [[0, x, y]], name);
+    await p.finger('touchmove', go(f, 40, 0));
+    await p.finger('touchend');
+    assert.deepEqual(p.heard(), [], `${name}: and nothing after it`);
+  });
+});
+
+test('zooming does not count as another room: a pinch goes on to its end', () => withPage(async (p) => {
+  const [a, b] = [at(600, 400, 1), at(680, 400, 2)];
+  await p.finger('touchstart', a, b);
+  let last = p.scale();
+  for (const by of [15, 30, 45, 60]) {
+    await p.finger('touchmove', go(a, -by, 0), go(b, by, 0));
+    await p.room(360, 500);
+    assert.ok(p.scale() > last * 1.1, `at ${by}: ${last} to ${p.scale()}`);
+    last = p.scale();
+  }
+  await p.finger('touchend');
+  assert.deepEqual(p.heard(), []);
+}));
 
 test('an old picture takes no touch, and a finger from before it broke or before he had it does nothing later', async () => {
   await withPage(async (p, d) => {

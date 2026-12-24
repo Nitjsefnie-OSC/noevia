@@ -25,16 +25,6 @@ export function useHerFingers({ on, room, size, typing, may, send, tapped }: {
     const el = room.current;
     if (!on || !el) return undefined;
     const show = (next: { room: Room; view: View }) => { now.current = next; setSeen(next); };
-    const measure = () => {
-      const { room: old, view } = now.current;
-      const next = { width: el.clientWidth, height: el.clientHeight, screenW: size.width, screenH: size.height };
-      if (!next.width || !next.height || SIDES.every((k) => next[k] === old[k])) return;
-      show({ room: next, view: refit(view, old, next, said.current.typing, touched.current) });
-    };
-    measure();
-    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    watch?.observe(el);
-
     const mine = fingers({
       room: () => now.current.room,
       view: () => now.current.view,
@@ -45,6 +35,17 @@ export function useHerFingers({ on, room, size, typing, may, send, tapped }: {
       mark: (at, what) => setMark((was) => (at ? { ...at, what, n: (was?.n ?? 0) + (was?.what === 'held' && what === 'held' ? 0 : 1) } : null)),
     });
     does.current = mine;
+    const measure = () => {
+      const { room: old, view } = now.current;
+      const next = { width: el.clientWidth, height: el.clientHeight, screenW: size.width, screenH: size.height };
+      if (!next.width || !next.height || SIDES.every((k) => next[k] === old[k])) return;
+      // The picture moves under a finger that is down: what it meant is no longer there. A drag is let go where it was, before the new view counts.
+      mine.drop();
+      show({ room: next, view: refit(view, old, next, said.current.typing, touched.current) });
+    };
+    measure();
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    watch?.observe(el);
     // Here, on the way down, and no further: noVNC would make clicks of its own out of it, and the phone a mouse, a zoom or a menu.
     const hear = (what: 'down' | 'move' | 'up') => (e: TouchEvent) => {
       e.preventDefault();
