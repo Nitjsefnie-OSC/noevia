@@ -491,10 +491,7 @@ async fn another_accounts_cookie_never_hides_whose_key_it_is() {
     let (id, reader) = mint(s.front, "reader", &["workspace:hermes"]).await;
     let sessions = "/app/hermes/api/sessions";
     diary_lock(s.data.path(), &[&id], false);
-    let free = [
-        ("x-noevia-proxy-token", phone.as_str()),
-        ("cookie", MEMBER),
-    ];
+    let free = [("x-noevia-proxy-token", phone.as_str()), ("cookie", MEMBER)];
     let r = call(s.front, "GET", sessions, &free).await;
     assert_eq!(r.0, 200, "{}", r.2);
     s.seen.lock().unwrap().clear();
