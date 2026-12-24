@@ -49,7 +49,7 @@ async function runViewport(browser, opts) {
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   const posts = [];
-  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/runs$/.test(r.url())) posts.push(r.postData()); });
+  p.on('request', (r) => { if (r.method() === 'POST' && /\/api\/agents\/feed\/reply$/.test(r.url())) posts.push(r.postData()); });
   const notFound = [];
   p.on('response', (r) => { if (r.status() === 404 && /\/api\/agents\//.test(r.url())) notFound.push(r.url()); });
 
@@ -64,27 +64,33 @@ async function runViewport(browser, opts) {
   check((await p.locator('textarea').count()) === 1, `${tag} Agents: one task composer, not two`);
   check((await p.getByRole('button', { name: /Choose project|Project/ }).count()) === 0, `${tag} Agents: no project picker`);
   check((await p.getByRole('tab', { name: /Remote browser|Browser/i }).count()) === 0, `${tag} Agents: no Remote browser tab while the server does not offer one`);
-  check((await p.locator('[data-draft-approval]').first().textContent() || '').trim().length > 0, `${tag} Agents: the approval mode is shown`);
+  await tap(p.locator('button[data-bare-plus]'));
+  check((await p.locator('[data-bare-menu] [data-draft-approval]').first().textContent() || '').trim().length > 0, `${tag} Agents: the approval mode is shown in the + menu`);
+  await p.keyboard.press('Escape');
+  await p.locator('[data-bare-menu]').waitFor({ state: 'hidden', timeout: 5000 });
   await shot(p, `fix-f1-agents-${tag}`);
 
   // ── A task starts with no project ──
   await box.fill('Tidy the synthetic notes');
   await tap(p.locator('[data-draft-send]'));
-  await p.locator('[data-draft-open-task]').waitFor({ state: 'visible', timeout: 10000 });
+  await p.locator('[data-draft-open-task]').first().waitFor({ state: 'visible', timeout: 10000 });
   const body = JSON.parse(posts[0] || '{}');
-  check(body.kind === 'task' && body.prompt === 'Tidy the synthetic notes' && body.approval === 'ask' && !('projectId' in body) && !('project' in body), `${tag} a task starts with no project and the approval mode is sent (${JSON.stringify(Object.keys(body))})`);
+  check(posts.length === 1 && body.text === 'Tidy the synthetic notes' && body.approval === 'ask' && !('projectId' in body) && !('project' in body), `${tag} a task starts with no project and the approval mode is sent (${JSON.stringify(Object.keys(body))})`);
   await shot(p, `fix-f1-agents-started-${tag}`);
 
-  // ── Chat home: real starters only; the + menu has no inert entries ──
+  // ── Chat home: real starters only; the Tools sheet (it replaced the + menu) has no inert entries ──
   await p.goto(`${BASE}/ui-v2.html#/chat`);
   await p.locator('textarea[aria-label="Message"]').waitFor({ state: 'visible', timeout: 10000 });
   await p.waitForTimeout(400);
   check(!/Sample|Preview/i.test(await p.locator('body').innerText()), `${tag} Chat home: no Sample or Preview badge`);
-  await tap(p.locator('.composer button[aria-label="Add"]').first());
-  const items = p.locator('[role="menuitem"]');
+  await tap(p.locator('.composer button[data-control="tools"]').first());
+  const sheet = p.locator('[data-tools-sheet]');
+  await sheet.waitFor({ state: 'visible', timeout: 5000 });
+  const items = sheet.locator('button, [role="switch"], [role="radio"]');
   await items.first().waitFor({ state: 'visible', timeout: 5000 });
-  const disabled = await items.evaluateAll((els) => els.filter((e) => e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('data-disabled')).length);
-  check(disabled === 0, `${tag} Chat home: the + menu has no disabled entries`);
+  await p.waitForTimeout(600);
+  const disabled = await items.evaluateAll((els) => els.filter((e) => e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('data-disabled')).length);
+  check(await items.count() > 0 && disabled === 0, `${tag} Chat home: the Tools sheet has no disabled entries (${disabled} of ${await items.count()})`);
   await shot(p, `fix-f1-chat-plus-${tag}`);
   await p.keyboard.press('Escape');
 

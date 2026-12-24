@@ -1,0 +1,13 @@
+[package]
+name = "model-family"
+version = "0.1.0"
+description = "One table of what differs by model family: sampling defaults, harmony format, thinking control"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
