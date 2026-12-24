@@ -800,7 +800,7 @@ test('T2 HIGH-3: generic *-cli seam supports gemini-cli across rail, plain chat,
     const row = d.q('[data-subscription-row="gemini-cli"]');
     assert.ok(row, 'gemini-cli appears in subscription list');
     assert.match(row.textContent, /Gemini/);
-    assert.match(row.textContent, /Each message starts fresh/);
+    assert.match(row.textContent, /Starts fresh with every message/);
     await d.click(row);
     assert.deepEqual(picks.at(-1), { routing: 'manual', source: 'cli:gemini-cli', model: 'gemini-cli' });
   });
