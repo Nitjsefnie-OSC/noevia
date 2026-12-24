@@ -1186,7 +1186,7 @@ class CandidateBootTests(unittest.TestCase):
 
         cli_argv = next(v for k, v in by_name.items() if k.endswith('-cli-runner'))
         cap_adds = [cli_argv[i + 1] for i, a in enumerate(cli_argv) if a == '--cap-add']
-        self.assertEqual(set(cap_adds), {'SETUID', 'SETGID', 'CHOWN', 'DAC_OVERRIDE', 'KILL'})
+        self.assertEqual(set(cap_adds), {'SETUID', 'SETGID', 'CHOWN', 'KILL'})
         self.assertNotIn('FOWNER', cap_adds)
         self.assertIn('CLI_RUNNER_PEER_UID=10001', cli_argv)
         self.assertIn('CLI_RUNNER_HOMES_MARKER=.noevia-cli-homes', cli_argv)
