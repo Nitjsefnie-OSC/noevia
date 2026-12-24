@@ -100,17 +100,15 @@ function ExtraFiles({ project, reload }: { project: Project; reload: () => Promi
   return (
     <div className="flex flex-col gap-2 rounded-lg p-3 bg-surface">
       <h3 className="text-sm font-medium text-fg">{t('diary.ex.files')}</h3>
-      {rows.length > 0 && (
-        <ul aria-label={t('diary.ex.extraFiles')} className="flex list-none flex-col">
-          {rows.map((r) => (
-            <li key={r.key} className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
-              <FileText className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
-              <span className="flex min-w-0 flex-1 flex-col"><span className="truncate" title={r.name}>{r.name}</span><span className="truncate text-xs text-fg-subtle">{r.status}</span></span>
-              {r.action !== 'none' && <Button variant="ghost" size="sm" disabled={busy} aria-label={t(r.action === 'delete' ? 'diary.ex.deleteLabel' : 'diary.ex.removeLabel', { name: r.label })} onClick={() => setAsking(r)}>{r.action === 'delete' ? t('common.delete') : t('common.remove')}</Button>}
-            </li>
-          ))}
-        </ul>
-      )}
+      <ul aria-label={t('diary.ex.extraFiles')} className="flex list-none flex-col">
+        {rows.map((r) => (
+          <li key={r.key} className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
+            <FileText className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
+            <span className="flex min-w-0 flex-1 flex-col"><span className="truncate" title={r.name}>{r.name}</span><span className="truncate text-xs text-fg-subtle">{r.status}</span></span>
+            {r.action !== 'none' && <Button variant="ghost" size="sm" disabled={busy} aria-label={t(r.action === 'delete' ? 'diary.ex.deleteLabel' : 'diary.ex.removeLabel', { name: r.label })} onClick={() => setAsking(r)}>{r.action === 'delete' ? t('common.delete') : t('common.remove')}</Button>}
+          </li>
+        ))}
+      </ul>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <Confirm
         open={asking !== null}
