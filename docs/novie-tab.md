@@ -49,6 +49,20 @@ door reads her answer to the end.
 A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
 again can never say it twice.
 
+## Writing while she answers
+
+He can go on writing; what he sends leaves at once. Her service takes the messages of this chat one after the
+other and never two together. Her door takes five at once: the one she is at and four that wait.
+
+- The messages leave the page one by one, each after the one before has arrived, so they can't change places.
+  When one is refused, its words and those that would have followed are back in the box.
+- What waits is shown below her answer in its order. "Take back" stops its run: she never reads it, and the
+  words are in the box again. Sent again they are a new message, because the door remembers the number of the
+  old one. If she had begun on it in that very moment, the message stays.
+- A message that may not have arrived when the network went is sent once more under the same number. The door
+  says a number twice only as "already sent", with its run.
+- A page that is opened later knows how many messages wait (`runs` in `status`), but not their words, and says so.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:

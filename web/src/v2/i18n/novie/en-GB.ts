@@ -76,5 +76,13 @@ export const EN_GB_NOVIE = {
   "novie.failed.model": "Her model gave out before she could finish. You can ask her again.",
   "novie.failed.tooLong": "This took longer than three hours, so it was stopped. You can ask her again, maybe in smaller pieces.",
   "novie.goesOnAt": "Asleep until {time}. She goes on then.",
+  "novie.waits.next": "She reads this next.",
+  "novie.waits.then": "After that, this one.",
+  "novie.waits.takeBack": "Take back",
+  "novie.waits.takeBackThis": "Take back: {text}",
+  "novie.waits.taking": "Taking it back…",
+  "novie.waits.more.one": "1 more of your messages waits for her.",
+  "novie.waits.more.other": "{count} more of your messages wait for her.",
+  "novie.why.full": "Five messages are with her already. This one stays in the box.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

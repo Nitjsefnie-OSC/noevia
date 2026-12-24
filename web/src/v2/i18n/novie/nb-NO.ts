@@ -77,4 +77,12 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.failed.model": "Modellen hennes ga opp før hun ble ferdig. Du kan spørre henne igjen.",
   "novie.failed.tooLong": "Dette tok mer enn tre timer og ble derfor stoppet. Du kan spørre henne igjen, kanskje i mindre deler.",
   "novie.goesOnAt": "Sover til {time}. Da fortsetter hun.",
+  "novie.waits.next": "Dette leser hun som det neste.",
+  "novie.waits.then": "Deretter denne.",
+  "novie.waits.takeBack": "Ta tilbake",
+  "novie.waits.takeBackThis": "Ta tilbake: {text}",
+  "novie.waits.taking": "Tar den tilbake…",
+  "novie.waits.more.one": "1 melding til fra deg venter på henne.",
+  "novie.waits.more.other": "{count} meldinger til fra deg venter på henne.",
+  "novie.why.full": "Hun har fem meldinger allerede. Denne blir i feltet.",
 };

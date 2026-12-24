@@ -77,4 +77,12 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.failed.model": "O modelo dela falhou antes que ela terminasse. Você pode perguntar de novo.",
   "novie.failed.tooLong": "Isso levou mais de três horas e por isso foi interrompido. Você pode perguntar de novo, talvez em partes menores.",
   "novie.goesOnAt": "Dormindo até {time}. Depois ela continua.",
+  "novie.waits.next": "Esta é a próxima que ela vai ler.",
+  "novie.waits.then": "Depois, esta.",
+  "novie.waits.takeBack": "Retirar",
+  "novie.waits.takeBackThis": "Retirar: {text}",
+  "novie.waits.taking": "Retirando…",
+  "novie.waits.more.one": "Mais 1 mensagem sua espera por ela.",
+  "novie.waits.more.other": "Mais {count} mensagens suas esperam por ela.",
+  "novie.why.full": "Ela já tem cinco mensagens. Esta fica na caixa.",
 };

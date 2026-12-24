@@ -77,4 +77,12 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.failed.model": "Haar model gaf het op voordat ze klaar was. Je kunt het haar opnieuw vragen.",
   "novie.failed.tooLong": "Dit duurde langer dan drie uur en is daarom gestopt. Je kunt het haar opnieuw vragen, misschien in kleinere delen.",
   "novie.goesOnAt": "Slaapt tot {time}. Daarna gaat ze verder.",
+  "novie.waits.next": "Dit leest ze hierna.",
+  "novie.waits.then": "Daarna deze.",
+  "novie.waits.takeBack": "Terugnemen",
+  "novie.waits.takeBackThis": "Terugnemen: {text}",
+  "novie.waits.taking": "Wordt teruggenomen…",
+  "novie.waits.more.one": "Er wacht nog 1 bericht van je op haar.",
+  "novie.waits.more.other": "Er wachten nog {count} berichten van je op haar.",
+  "novie.why.full": "Ze heeft al vijf berichten. Dit blijft in het veld.",
 };

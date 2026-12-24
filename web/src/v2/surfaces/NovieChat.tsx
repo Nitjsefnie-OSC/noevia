@@ -9,7 +9,7 @@ import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
-import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
@@ -23,7 +23,7 @@ import './novie-chat.css';
 const WHY = {
   bad_request: 'novie.why.wrong', door_failed: 'novie.why.wrong', not_found: 'novie.why.wrong', already_sent: 'novie.why.wrong', too_large: 'novie.why.tooLarge', locked: 'novie.why.locked',
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
-  update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey',
+  update: 'novie.why.update', cancelled: 'novie.why.cancelled', full: 'novie.why.full', no_passkey: 'novie.why.noPasskey',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
@@ -105,7 +105,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const asked = useRef<string | null>(null);
   const followed = useRef<string | null>(null);
   const top = useRef(0);
-  const { lines, live, card } = state;
+  const { lines, live, card, waiting } = state;
+  const lastWaiting = waiting[waiting.length - 1]?.id;
   const days = useMemo(() => lines.map((_, i) => dayBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
@@ -135,6 +136,11 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (started.current && !atEnd.current) fresh.current = true;
     started.current = true;
   }, [newest, words]);
+  // What he has just sent is in view, also while it waits.
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (el && lastWaiting && !card) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
+  }, [lastWaiting]); // eslint-disable-line react-hooks/exhaustive-deps -- only when one is added
   // Follows her words while he is at the end; never pulls him down when he has scrolled up, and never past a question to its end (it must be read there).
   useLayoutEffect(() => {
     const el = scroll.current;
@@ -150,7 +156,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     followed.current = last?.id ?? null;
     if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
   }, [newest, last, live, card]);
-  useLayoutEffect(lookBelow, [lookBelow, newest, live, card]);
+  useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
@@ -175,6 +181,8 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
             </article>
           )}
           {card && <Ask key={card.request} card={card} state={state} tab={tab} scroller={scroll} />}
+          {state.more > 0 && <p className="nt-over nt-more-wait" data-novie-more-wait="">{t.plural('novie.waits.more', state.more)}</p>}
+          {waiting.map((w, i) => <Waits key={w.id} it={w} first={i === 0 && !state.more} tab={tab} />)}
         </div>
       </div>
       <div className="nt-below">
@@ -211,6 +219,20 @@ function Doing({ state }: { state: NovieState }) {
     : live.run && !live.attached ? t('novie.stillAnswering')
     : live.text ? '' : live.run ? t('novie.thinking') : t('novie.sending');
   return words ? <p className="nt-doing">{!live.asleepUntil && !live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
+}
+
+/** A message of his that she hasn't read yet: which one comes next, and a way to take it back. */
+function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab }) {
+  const t = useT();
+  return (
+    <div className="nt-waits" data-novie-waits={it.run ? 'there' : 'going'}>
+      <div dir="auto" className="msg-u forced-outline whitespace-pre-wrap break-words">{it.text}</div>
+      <p className="nt-over">
+        <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
+        {it.run && <button type="button" data-novie-take-back="" disabled={it.taking} aria-label={t('novie.waits.takeBackThis', { text: it.text.slice(0, 60) })} onClick={() => void tab.takeBack(it.id)}>{t('novie.waits.takeBack')}</button>}
+      </p>
+    </div>
+  );
 }
 
 const dayBefore = (lines: Line[], i: number): string | null => {
@@ -296,7 +318,7 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   );
 }
 
-/** The message box. While she answers it holds what he types next, and its button is Stop. */
+/** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. */
 function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
@@ -318,9 +340,8 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
         />
         <div className="comp-row">
           <span className="flex-1" />
-          {live && !live.lost
-            ? <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>
-            : <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
+          {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
+          {(!live || live.lost || draft.trim()) && <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
         </div>
       </form>
     </div>

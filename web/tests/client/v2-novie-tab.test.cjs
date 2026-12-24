@@ -20,6 +20,8 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 
 /** The server as the page sees it. `she` is changed by a test; `asked` is everything that was asked. */
 function madeUp() {
+  // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
+  const lines = [];
   const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
@@ -38,8 +40,9 @@ function madeUp() {
       if (p === '/stop') return ok({ stopping: true });
       if (p === '/send') {
         if (she.send) return she.send(body);
-        const stream = new ReadableStream({ start(c) { line = c; } });
-        init.signal?.addEventListener('abort', () => { try { line.error(new Error('gone')); } catch { /* closed */ } });
+        const stream = new ReadableStream({ start(c) { line = c; } }), mine = line;
+        lines.push(mine);
+        init.signal?.addEventListener('abort', () => { try { mine.error(new Error('gone')); } catch { /* closed */ } });
         return new Response(stream, { status: 200 });
       }
       return refuse('not_found');
@@ -50,9 +53,11 @@ function madeUp() {
     later: (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; },
     visible: () => true,
   };
-  const say = (...events) => line.enqueue(new TextEncoder().encode(frames(...events)));
+  const speak = (l, events) => l.enqueue(new TextEncoder().encode(frames(...events)));
+  const say = (...events) => speak(line, events);
+  const on = (n) => ({ say: (...events) => speak(lines[n - 1], events), cut: () => lines[n - 1].close() });
   const waiting = () => waits.filter((w) => !w.off).map((w) => w.ms);
-  return { she, asked, touches, deps, waits, waiting, say, cut: () => line.close(), next: async (ms) => { const w = waits.filter((x) => !x.off && x.ms === ms).pop(); assert.ok(w, `nothing waits ${ms} ms`); w.off = true; await w.fn(); await tick(); } };
+  return { she, asked, touches, deps, waits, waiting, say, on, cut: () => line.close(), next: async (ms) => { const w = waits.filter((x) => !x.off && x.ms === ms).pop(); assert.ok(w, `nothing waits ${ms} ms`); w.off = true; await w.fn(); await tick(); } };
 }
 const tick = async (n = 8) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
 const line = (id, who, text) => ({ message: id, at: soon(), who, text, cut: false, pictures: 0 });
@@ -81,8 +86,6 @@ test('an answer as it comes: pieces, what she uses, and the whole of it in the e
     await tick();
     assert.equal(tab.snapshot().live.text, 'Bertha');
     tab.type('next');
-    await tab.send();
-    assert.equal(sent(m).length, 1, 'one at a time');
     m.say({ event: 'reply', run: 'r_1', result: 'completed', text: 'Bertha, of course.', cut: false, pictures: 0 }, { event: 'end' });
     m.cut();
     await done;
@@ -208,6 +211,154 @@ test('back on the page he writes at once: no older answer takes his message, her
     tab.type('Hello'); void tab.send(); await tick();
     await tab.open(); await tick(20);
     assert.deepEqual([tab.snapshot().draft, tab.snapshot().note, !!tab.snapshot().live, m.waiting()], ['', null, true, [60000]]);
+  });
+});
+
+/** Her whole answer to the message whose line is `l`. */
+const whole = async (l, run, text, more = {}) => { l.say({ event: 'text', add: text }, { event: 'reply', run, result: 'completed', code: null, text, cut: false, pictures: 0, ...more }, { event: 'end' }); l.cut(); await tick(); };
+const waits = (tab) => tab.snapshot().waiting.map((w) => [w.text, w.run].join(' '));
+/** She answers "One"; "Two" and "Three" wait. */
+async function three(NovieTab, m = madeUp()) {
+  const tab = new NovieTab('u1', m.deps);
+  await tab.open();
+  for (const [i, text] of ['One', 'Two', 'Three'].entries()) { tab.type(text); void tab.send(); await tick(); m.on(i + 1).say({ event: 'accepted', run: `r_${i + 1}` }); await tick(); }
+  return { m, tab };
+}
+
+test('he writes while she answers: it leaves at once, waits in its order, and each gets its own answer', async () => {
+  await withDom(server, {}, async (d) => {
+    const { m, tab } = await three(await load(d));
+    assert.deepEqual([sent(m).map((b) => b.text), him(tab), waits(tab), tab.snapshot().live.run], [['One', 'Two', 'Three'], ['One'], ['Two r_2', 'Three r_3'], 'r_1']);
+    // What comes on the second line before its turn doesn't get between her words.
+    m.on(1).say({ event: 'text', add: 'First ' });
+    m.on(2).say({ event: 'asleep', until: new Date(Date.now() - 1000).toISOString() }, { event: 'text', add: 'Sec' });
+    await tick();
+    assert.deepEqual([tab.snapshot().live.text, waits(tab)], ['First ', ['Two r_2', 'Three r_3']]);
+    await whole(m.on(1), 'r_1', 'First answer.');
+    assert.deepEqual([texts(tab), tab.snapshot().live.run, tab.snapshot().live.text, tab.snapshot().live.asleepUntil, waits(tab)], [['him One', 'novie First answer.', 'him Two'], 'r_2', 'Sec', null, ['Three r_3']]);
+    await whole(m.on(2), 'r_2', 'Second answer.');
+    await whole(m.on(3), 'r_3', 'Third answer.');
+    assert.deepEqual([texts(tab), tab.snapshot().live, waits(tab), m.waiting()], [['him One', 'novie First answer.', 'him Two', 'novie Second answer.', 'him Three', 'novie Third answer.'], null, [], []]);
+  });
+});
+
+test('they leave one after the other, and what would have followed comes back with the one that was refused', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), m = madeUp(), tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    tab.type('One'); void tab.send(); await tick();
+    tab.type('Two'); void tab.send(); tab.type('Three'); void tab.send(); await tick();
+    assert.deepEqual([sent(m).map((b) => b.text), waits(tab)], [['One'], ['Two ', 'Three ']], 'not before she has the first');
+    m.she.send = () => refuse('too_large', 413);
+    tab.type('and more');
+    m.on(1).say({ event: 'accepted', run: 'r_1' }); await tick(20);
+    assert.deepEqual([sent(m).map((b) => b.text), waits(tab), tab.snapshot().draft, tab.snapshot().note.code, tab.snapshot().live.run], [['One', 'Two'], [], 'Two\n\nThree\n\nand more', 'too_large', 'r_1']);
+    // Five are with her: the sixth doesn't leave.
+    m.she.send = null;
+    tab.type('');
+    for (let i = 2; i <= 5; i += 1) { tab.type(`N${i}`); void tab.send(); await tick(); m.say({ event: 'accepted', run: `r_${i}` }); await tick(); }
+    const before = sent(m).length;
+    tab.type('N6'); await tab.send();
+    assert.deepEqual([sent(m).length, tab.snapshot().draft, tab.snapshot().note.code, waits(tab).length], [before, 'N6', 'full', 4]);
+  });
+});
+
+test('taken back: she never reads it, his words are in the box, and sent again they are a new message', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    let { m, tab } = await three(NovieTab);
+    const second = tab.snapshot().waiting[0].id;
+    void tab.takeBack(second); await tick();
+    assert.equal(tab.snapshot().waiting[0].taking, true);
+    assert.deepEqual(m.asked.at(-1), { p: '/stop', body: { run: 'r_2' } });
+    m.she.messages = [line('m_1', 'him', 'One')];
+    m.on(2).say({ event: 'reply', run: 'r_2', result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(2).cut();
+    await tick(20);
+    assert.deepEqual([waits(tab), tab.snapshot().draft, him(tab), tab.snapshot().live.run], [['Three r_3'], 'Two', ['One'], 'r_1']);
+    void tab.send(); await tick();
+    assert.equal(new Set(sent(m).map((b) => b.message_id)).size, 4, 'her door would call the old number already sent');
+    await whole(m.on(1), 'r_1', 'First.');
+    assert.equal(tab.snapshot().live.run, 'r_3');
+
+    // She had begun on it in that very moment: then it stays, and doesn't come back into the box.
+    ({ m, tab } = await three(NovieTab));
+    void tab.takeBack(tab.snapshot().waiting[0].id); await tick();
+    await whole(m.on(1), 'r_1', 'First.');
+    m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.'), line('m_3', 'him', 'Two')];
+    m.she.runs = ['r_3'];
+    m.on(2).say({ event: 'reply', run: 'r_2', result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(2).cut();
+    await tick(30);
+    assert.deepEqual([tab.snapshot().draft, him(tab).slice(0, 2), waits(tab), tab.snapshot().live.run], ['', ['One', 'Two'], [], 'r_3']);
+
+    // Not to be stopped just now: it waits on, and the page says why.
+    ({ m, tab } = await three(NovieTab));
+    m.she.answer['/stop'] = () => refuse('away', 503);
+    await tab.takeBack(tab.snapshot().waiting[1].id);
+    assert.deepEqual([waits(tab), tab.snapshot().waiting[1].taking, tab.snapshot().note.code, tab.snapshot().draft], [['Two r_2', 'Three r_3'], false, 'away', '']);
+  });
+});
+
+test('the network goes while messages wait: each is found again, and one that may not have arrived goes once more under its number', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    const { m, tab } = await three(NovieTab);
+    tab.type('Four'); void tab.send(); await tick(); // no word yet that she has it
+    m.she.down = true;
+    for (const n of [1, 2, 3, 4]) m.on(n).cut();
+    await tick(30);
+    assert.deepEqual([tab.snapshot().live.lost, waits(tab)], [true, ['Two r_2', 'Three r_3', 'Four ']]);
+    // Meanwhile she has answered two and is at the third.
+    m.she.down = false; m.she.runs = ['r_3']; m.she.novie = 'answering';
+    m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.'), line('m_3', 'him', 'Two'), line('m_4', 'novie', 'Second.'), line('m_5', 'him', 'Three')];
+    await tab.open(); await tick(20);
+    assert.deepEqual([texts(tab), tab.snapshot().live.run, tab.snapshot().live.lost, waits(tab)], [['him One', 'novie First.', 'him Two', 'novie Second.', 'him Three'], 'r_3', false, ['Four ']]);
+    const fours = sent(m).filter((b) => b.text === 'Four');
+    assert.deepEqual([fours.length, fours[0].message_id], [2, fours[1].message_id]);
+    m.say({ event: 'accepted', run: 'r_4' }); await tick();
+    assert.deepEqual(waits(tab), ['Four r_4']);
+    // She begins on it: her last answer is fetched, and this one goes on as it comes.
+    m.she.runs = ['r_4']; m.she.messages.push(line('m_6', 'novie', 'Third.'), line('m_7', 'him', 'Four'));
+    m.say({ event: 'text', add: 'Fourth' }); await tick(20);
+    assert.deepEqual([texts(tab).slice(-3), tab.snapshot().live.text, tab.snapshot().live.attached, waits(tab), m.waiting()], [['him Three', 'novie Third.', 'him Four'], 'Fourth', true, [], [60000]]);
+  });
+});
+
+test('opened after he sent them: the page says how many wait, not which, and never drops one it has just sent', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { runs: ['r_1', 'r_2', 'r_3'], novie: 'answering', messages: [line('m_1', 'him', 'One')] });
+    const { tab } = await page(d, m);
+    assert.match(d.q('[data-novie-more-wait]').textContent, /^2 more of your messages wait for her\.$/);
+    // An asking that began before this message left can't know of it.
+    const slow = held(() => status({ runs: ['r_1', 'r_2'], novie: 'answering' }));
+    m.she.answer['/status'] = slow.answer;
+    await d.act(async () => { void m.next(2000); await tick(); tab.type('New'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_9' }); await tick(); slow.go(); await tick(20); });
+    assert.deepEqual([waits(tab), tab.snapshot().more], [['New r_9'], 1]);
+    assert.match(d.q('[data-novie-more-wait]').textContent, /^1 more of your messages waits for her\.$/);
+    assert.match(d.q('[data-novie-waits]').textContent, /After that, this one\./, 'not next: another one is before it');
+  });
+});
+
+test('waiting on the page: what comes next, Stop and Send side by side, and one press to take it back', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    await page(d, m);
+    const send = async (text) => { await d.setValue(d.q('[data-novie-box]'), text); await d.click(d.q('[data-novie-send]')); };
+    await send('One');
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }); await tick(); });
+    assert.ok(d.q('[data-novie-stop]') && !d.q('[data-novie-send]'));
+    await d.setValue(d.q('[data-novie-box]'), 'Two');
+    assert.ok(d.q('[data-novie-stop]') && d.q('[data-novie-send]'));
+    await d.click(d.q('[data-novie-send]'));
+    assert.match(d.q('[data-novie-waits]').textContent, /^TwoSending…$/, 'nothing to take back before she has it');
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_2' }); await tick(); });
+    await send('Three');
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_3' }); await tick(); });
+    assert.deepEqual(d.qa('[data-novie-waits] p span').map((p) => p.textContent), ['She reads this next.', 'After that, this one.']);
+    await d.click(d.q('[data-novie-take-back]'));
+    await d.act(async () => { m.on(2).say({ event: 'reply', run: 'r_2', result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(2).cut(); await tick(20); });
+    assert.deepEqual([d.q('[data-novie-box]').value, d.qa('[data-novie-waits]').length], ['Two', 1]);
+    assert.equal(d.qa('[data-novie-him]').length, 1);
   });
 });
 
@@ -509,6 +660,7 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
       'she is not there': (m) => { m.she.novie = 'away'; },
       'no connection': (m) => { m.she.down = true; },
       'her answer is being read': async (m, tab) => { await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); },
+      'more of his messages wait': async (m, tab) => { await tab.open(); for (const [n, text] of ['Hello', 'Hello again'].entries()) { tab.type(text); void tab.send(); await tick(); m.say({ event: 'accepted', run: `r_${n}` }); await tick(); } },
       'she keeps his message': async (m, tab) => { await tab.open(); await ends(m, tab, 'kept'); },
       'she may still answer': async (m, tab) => { await tab.open(); await ends(m, tab, 'away'); },
       'the line broke in mid-answer': async (m, tab) => { await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); m.she.down = true; m.cut(); },
@@ -517,9 +669,9 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
       const m = madeUp(), tab = new NovieTab('u1', m.deps);
       await set(m, tab);
       await tick();
-      if (!/answer$|read$|message$/.test(what)) await tab.open();
+      if (!/answer$|read$|message$|wait$/.test(what)) await tab.open();
       await tick();
-      assert.equal(m.waiting().length, 1, `${what}: one wait`);
+      assert.equal(m.waiting().length, /wait$/.test(what) ? 2 : 1, `${what}: one wait for each line, or one for the next asking`);
       tab.close();
       await tick();
       const before = m.asked.length;
