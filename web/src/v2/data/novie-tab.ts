@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
+import type { Heard, HearWhy } from './hearing';
 import { registerNovieClearer } from './streaming-state';
 
 const BASE = '/api/novie-tab';
@@ -21,6 +22,9 @@ export const QUIET_MS = 60_000;
 const RETRY_MS = [2000, 5000, 10_000, 30_000] as const;
 const AWAY_MS = 30_000;
 const HEARD = 'noevia.v2.novieTab.heard.';
+/** The server gives up on the listening service after a minute. */
+const HEAR_MS = 70_000;
+const HEAR_WHY: Record<string, HearWhy> = { busy: 'busy', no_room: 'no_room', lost: 'away' };
 const PAGE = 50;
 
 /** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed. */
@@ -425,6 +429,24 @@ export class NovieTab {
       if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.stream) await this.refresh(true); return; }
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
     }
+  }
+
+  // ── Speaking ──────────────────────────────────────────────────────────────────────────────
+
+  /** His voice to the listening service on his own machine, and the words back. Null when nobody is here any more to read them. */
+  async hear(sound: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<Heard> {
+    if (this.closed) return null;
+    const stop = new AbortController();
+    const quiet = this.deps.later(() => stop.abort(), HEAR_MS);
+    signal.addEventListener('abort', () => stop.abort());
+    try {
+      const res = await this.deps.fetch(`${BASE}/hear`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: sound, signal: stop.signal });
+      const answer = await res.json().catch(() => null) as { text?: unknown; code?: unknown } | null;
+      if (this.closed || signal.aborted) return null;
+      if (res.ok && typeof answer?.text === 'string') return { text: answer.text };
+      if (answer?.code === 'locked') { this.lock(); return null; }
+      return { why: HEAR_WHY[String(answer?.code)] ?? 'broken' };
+    } catch { return this.closed || signal.aborted ? null : { why: 'away' }; } finally { quiet(); }
   }
 
   // ── Her question ──────────────────────────────────────────────────────────────────────────

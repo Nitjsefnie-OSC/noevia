@@ -1,13 +1,16 @@
 // The Agents tab as a plain chat with Novie (`#/agents` for the one account whose switch is on). Her answers go through the chat's own safe renderer; what
 // she asks to run is shown as plain text, by this app, from the real command.
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, KeyRound, Square } from 'lucide-react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { ArrowDown, ArrowUp, KeyRound, Mic, Square, X } from 'lucide-react';
 import { ApprovalCard, ApproveButton, DenyButton } from '../components/ApprovalCard';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
+import { useFeature } from '../data/features';
+import { Hearing, putIn, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
+import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { useNovieTab, type Card, type Code, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -25,6 +28,10 @@ const WHY = {
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey',
 } as const satisfies Record<Code, string>;
+const HEAR_WHY = {
+  refused: 'novie.hear.refused', reload: 'novie.hear.reload', none: 'novie.hear.none', in_use: 'novie.hear.inUse', cannot: 'novie.hear.cannot', nothing: 'novie.hear.nothing',
+  busy: 'novie.hear.busy', no_room: 'novie.hear.noRoom', away: 'novie.hear.away', broken: 'novie.hear.broken',
+} as const satisfies Record<HearWhy, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
@@ -285,17 +292,67 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
   );
 }
 
-/** The message box. While she answers it holds what he types next, and its button is Stop. */
-function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
+/** Speaking into the box, while this page is in view and unlocked. What was said goes where the cursor is. */
+function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, given?: Hearing) {
+  const [hearing] = useState(() => given ?? new Hearing((sound, signal) => tab.hear(sound, signal), (heard) => {
+    if (tab.snapshot().at !== 'open') return;
+    const { draft } = tab.snapshot();
+    const el = box.current;
+    // The cursor stays where it was when the box is left. A box nobody has been in yet has none: then it goes to the end.
+    const own = el && el.value === draft && (document.activeElement === el || el.selectionEnd > 0);
+    const { text, end } = putIn(draft, own ? el.selectionStart : draft.length, own ? el.selectionEnd : draft.length, heard);
+    tab.type(text);
+    // A keyboard goes on from there. On a phone nothing is focused, or its keyboard would cover what he wants to read.
+    if (el && window.matchMedia?.('(pointer: fine)').matches) requestAnimationFrame(() => { el.focus(); el.setSelectionRange(end, end); });
+  }));
+  const state = useSyncExternalStore(hearing.subscribe, hearing.snapshot, hearing.snapshot);
+  useEffect(() => {
+    const hidden = () => { if (document.visibilityState === 'hidden') void hearing.finish(); };
+    const gone = () => hearing.cancel();
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', gone);
+    // Also when the chat locks and at a sign-out: this box goes away then.
+    return () => { document.removeEventListener('visibilitychange', hidden); window.removeEventListener('pagehide', gone); hearing.cancel(); };
+  }, [hearing]);
+  return { hearing, ...state };
+}
+
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+
+/** The message box. While she answers it holds what he types next, and its button is Stop. While it is empty, the button is the microphone. */
+export function Box({ state, tab, hearing: given }: { state: NovieState; tab: NovieTab; hearing?: Hearing }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note } = state;
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
+  const box = useRef<HTMLTextAreaElement>(null);
+  const { hearing, at, seconds, why } = useHearing(tab, box, given);
+  const mayHear = useFeature('novieHears').on || !!given;
+  // Her answer has begun: its Stop needs the button.
+  const answering = !!live && !live.lost;
+  useEffect(() => { if (answering) void hearing.finish(); }, [answering, hearing]);
+  const listening = at === 'listening';
+  const speak = mayHear && !answering && (listening || !draft.trim());
   return (
-    <div className="nt-box">
+    <div className="nt-box" data-novie-hears={at}>
       <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')}</>}</p>
-      <form className="composer forced-outline" onSubmit={(e) => { e.preventDefault(); void tab.send(); }}>
+      {mayHear && (
+        <>
+          <p role="alert" className="nt-note" data-novie-hear-why={why ?? undefined}>{why && t(HEAR_WHY[why])}</p>
+          {why === 'reload' && <Button type="button" variant="secondary" size="sm" className="nt-reload pointer-coarse:min-h-touch" onClick={() => window.location.reload()}>{t('novie.hear.reloadNow')}</Button>}
+          <p role="status" className="sr-only">{listening ? t('novie.hear.listening') : at === 'writing' ? t('novie.hear.writing') : ''}</p>
+          {(listening || at === 'writing') && (
+            <div className="nt-hear">
+              <span aria-hidden>{listening && <i />}{t(listening ? 'novie.hear.listening' : 'novie.hear.writing')}</span>
+              {listening && <span role="timer" aria-live="off">{t('novie.hear.time', { time: clock(seconds), max: clock(LONGEST_S) })}</span>}
+              <Button type="button" variant="ghost" size="sm" data-novie-hear-cancel="" onClick={() => hearing.cancel()}><X aria-hidden /> {t('common.cancel')}</Button>
+            </div>
+          )}
+        </>
+      )}
+      <form className="composer forced-outline" onSubmit={(e) => { e.preventDefault(); void tab.send(); }} onKeyDown={(e) => { if (e.key === 'Escape' && at !== 'off') { e.preventDefault(); hearing.cancel(); } }}>
         <Textarea
+          ref={box}
           rows={1} autoComplete="off" value={draft} placeholder={t('novie.box.placeholder')} aria-label={t('novie.box.placeholder')} data-novie-box=""
           className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
           onChange={(e) => tab.type(e.target.value)}
@@ -309,7 +366,14 @@ function Box({ state, tab }: { state: NovieState; tab: NovieTab }) {
           <span className="flex-1" />
           {live && !live.lost
             ? <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>
-            : <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
+            : speak
+              ? (
+                <button type="button" className="send stop" data-novie-speak={at} aria-label={t(listening ? 'novie.hear.stop' : 'novie.hear.start')} title={t(listening ? 'novie.hear.stop' : 'novie.hear.start')}
+                  disabled={at === 'asking' || at === 'writing'} onClick={() => void (listening ? hearing.finish() : hearing.start())}>
+                  {listening ? <Square className="i s fill-current" strokeWidth={2} aria-hidden /> : <Mic className="i s" aria-hidden />}
+                </button>
+              )
+              : <button type="submit" className="send" data-novie-send="" aria-label={t('common.send')} disabled={!draft.trim()}><ArrowUp className="i s" /></button>}
         </div>
       </form>
     </div>

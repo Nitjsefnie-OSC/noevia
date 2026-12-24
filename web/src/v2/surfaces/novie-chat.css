@@ -49,6 +49,13 @@
 .nt-box { flex: none; width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: 0 var(--sp-3) var(--sp-4) }
 .nt-note { padding: 0 var(--sp-2) var(--sp-2); color: var(--text-muted); font-size: 14px }
 .nt-note:empty { display: none }
+.nt-reload { margin: 0 var(--sp-2) var(--sp-2) }
+/* While the microphone is open it says so, right above the box. */
+.nt-hear { display: flex; align-items: center; gap: var(--sp-3); min-height: 36px; padding: 0 var(--sp-2) var(--sp-1); color: var(--text); font-size: 14px }
+.nt-hear > span:first-child { display: flex; align-items: center; gap: var(--sp-2); font-weight: 500 }
+.nt-hear > span:first-child i { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: nt-breathe calc(var(--dur-lg) * 5) var(--ease-in-out) infinite alternate }
+.nt-hear > [role="timer"] { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums }
+.nt-hear > button { margin-left: auto }
 
 @media (max-width: 767px) {
   .nt-col { gap: var(--sp-5); padding: var(--sp-3) var(--sp-4) var(--sp-5) }
@@ -66,4 +73,4 @@
   /* Her question needs it too: one row of answers, and the message box waits. */
   .nt[data-asks] .nt-box { display: none }
   .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; padding-block: var(--sp-2) } }
-@media (prefers-reduced-motion: reduce) { .nt-doing i { animation: none; opacity: 1 } }
+@media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }
