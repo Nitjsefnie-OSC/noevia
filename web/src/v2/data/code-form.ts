@@ -4,7 +4,7 @@ import { effectivePreparationId, offeredPreparations } from '../../shared/code-p
 import { domainList, needsDomains, needsNetwork } from '../lib/code-tab-model';
 import { readPref, writePref } from '../lib/persist';
 import { useDraft } from './chat-draft';
-import { CODE_DRAFT, takeOldDraft } from './code-draft';
+import { CODE_DRAFT, nextOldDraft, takeDraft, takeOldDraft } from './code-draft';
 import { rememberStart } from './code-again';
 import { keepFolder, lastFolder } from './code-folder';
 import type { CodeProject } from './code-project';
@@ -29,6 +29,8 @@ const forOneTask = (c: Choices): Choices => ({ ...c, domains: undefined, capabil
 export function useCodeForm(projectId: string, state: CodeState, code: CodeProject, onStarted: (taskId: string) => void) {
   const user = useContext(SessionContext)?.user.id ?? '';
   const draft = useDraft(CODE_DRAFT, () => takeOldDraft(user));
+  // Text from before the update that is not in the box yet: offered while the box is empty.
+  const old = draft.text.trim() ? null : nextOldDraft(user);
   const keyOf = (id: string) => `codeChoices.${user}.${id}`;
   const key = keyOf(projectId);
   const [folder, setFolder] = useState(() => lastFolder(user));
@@ -59,7 +61,7 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
     if (id) { rememberStart(user, id, body); draft.clear(); setChoices(forOneTask); onStarted(id); }
   };
   return {
-    text: draft.text, setText: draft.setText, choose, repository, chooseFolder: (id: string) => { setFolder(id); keepFolder(user, id); },
+    text: draft.text, setText: draft.setText, older: old && { text: old.text.trim(), take: () => { takeDraft(user, old); draft.setText(old.text); } }, choose, repository, chooseFolder: (id: string) => { setFolder(id); keepFolder(user, id); },
     /** The task is to be listed under another project: what he sees in the box goes along. */
     takeTo: (id: string) => writePref(keyOf(id), forOneTask(choices)),
     harness, preparation, readPlan, capabilities, domains, online, offered, held, ready, start,

@@ -33,7 +33,7 @@ export function FolderChoice({ state, form: f, project, projects, onProject, ope
   const show = (o: boolean) => { if (!o) setUnder(false); onOpen(o); };
   if (state.repositories.length === 0) return null;
   const now = f.repository || t('projects.code.start.choose');
-  return (
+  const sheet = (
     <ChoiceSheet title={t(under ? 'projects.code.start.whichProject' : 'projects.code.start.where')} open={open} onOpen={show} align={big ? 'center' : 'start'}
       trigger={<button type="button" data-code-folder-choice="" data-empty={f.repository ? undefined : ''} className={big ? 'code-where' : 'code-word'} aria-label={`${t('projects.code.start.where')}: ${now}`}>
         <Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{now}</span>{big ? <ChevronRight aria-hidden strokeWidth={1.75} /> : <ChevronDown aria-hidden strokeWidth={1.75} />}</button>}>
@@ -51,13 +51,17 @@ export function FolderChoice({ state, form: f, project, projects, onProject, ope
       )}
     </ChoiceSheet>
   );
+  if (!big || projects.length < 2) return sheet;
+  // What the project shares goes along with the task, so the start names it.
+  return <>{sheet}<button type="button" data-start-under="" className="code-under" disabled={f.held} onClick={() => { setUnder(true); onOpen(true); }}><span dir="auto">{t('projects.code.start.under', { project: project.name })}</span></button></>;
 }
 
 /** What the task may do, said in a few words on its button; behind it each permission, the sites, and how the task is prepared where there is a choice. */
 export function MayChoice({ state, form: f }: { state: CodeState; form: CodeForm }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const reads = f.capabilities.filter((a) => f.online || !needsNetwork(a)).every((a) => a === 'read_repository');
+  const sent = f.capabilities.filter((a) => f.online || !needsNetwork(a));
+  const reads = sent.length > 0 && sent.every((a) => a === 'read_repository');
   // The button also says that the next task has a way out, and where to.
   const out = f.network ? wayOut(f.sites) : '';
   const allowed = (a: CodeAction): string => {
@@ -65,6 +69,8 @@ export function MayChoice({ state, form: f }: { state: CodeState; form: CodeForm
     // The server lets a task reach the sites he names without asking, and no others (code-actions `decide`, the grant in code-harness `claim`). An installation
     // with a named site opens the same way, also with the network itself off.
     if (a === 'network' && f.sites.length > 0) return t('projects.code.may.named');
+    // With nothing allowed at all the server refuses nothing: it asks each time (code-actions `decide`).
+    if (sent.length === 0) return t('projects.code.may.asks');
     if (!f.capabilities.includes(a)) return t('projects.code.may.never');
     if (a === 'network') return t('projects.code.may.unnamed');
     return t(a === 'read_repository' ? 'projects.code.may.yes' : 'projects.code.may.asks');

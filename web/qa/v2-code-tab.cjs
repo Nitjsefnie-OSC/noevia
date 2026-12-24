@@ -173,7 +173,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .code-row'); await shot('list'); check((await p.locator('[data-code-page="list"] .code-row').count()) === 6, `${at}: the list is the first page`); }
       await go('#/code/new', '[data-code-page="new"] [data-code-box]'); await shot('new'); await measure('a new task');
-      check((await p.locator('.code-column :is(h1, h2, p, button)').count()) === 2 && (await p.locator('.code-column h1').count()) === 1, `${at}: one question and the folder under it, nothing else`);
+      check((await p.locator('.code-column :is(h1, h2, p, button)').count()) === 3 && (await p.locator('.code-column [data-start-under]').count()) === 1 && (await p.locator('.code-column h1').count()) === 1, `${at}: one question, the folder and the project under it, nothing else`);
       const start = await p.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); const [col, h1, where] = [r('.code-scroll'), r('.code-start h1'), r('.code-where')]; return { under: where.top >= h1.bottom - 1 && where.top - h1.bottom < 40, off: Math.round((h1.top + where.bottom) / 2 - (col.top + col.bottom) / 2), side: Math.round((h1.left + h1.right) / 2 - (col.left + col.right) / 2) }; });
       check(start.under && Math.abs(start.off) < h / 8 && Math.abs(start.side) < 12, `${at}: they stand in the middle (${JSON.stringify(start)})`);
       await p.locator('.code-where').click(); await sheet('folder');

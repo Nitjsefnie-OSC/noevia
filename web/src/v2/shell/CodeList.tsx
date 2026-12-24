@@ -3,6 +3,7 @@ import { Check, ChevronDown, Search } from 'lucide-react';
 import type { CodeTaskRow } from '../../shared/code/api';
 import { needGroups, refreshCodeTasks, useCodeTasks, type Need } from '../data/code-tasks';
 import { ChoiceSheet } from '../components/ChoiceSheet';
+import { setLastProject } from '../data/code-last-project';
 import { folderOf, foldersHere } from '../data/code-folder';
 import { SessionContext } from '../data/session';
 import { shortAge } from '../data/workspace';
@@ -44,7 +45,9 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
   const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${place(x)}`.toLocaleLowerCase().includes(find)));
   const isOpen = (x: CodeTaskRow) => surface === 'code' && x.projectId === projectId && x.id === taskId;
   const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? [t('projects.code.row.waiting'), sinceWords(x.updatedAt)].filter(Boolean).join(' ') : waitsForEngine(x) ? engineWords() : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
-  const pick = (id: string) => { setOnly(id); setPicking(false); };
+  // New follows the project the list is narrowed to.
+  const pick = (id: string) => { setOnly(id); if (id) setLastProject(id); setPicking(false); };
+  const elsewhere = chosen ? tasks.filter((x) => x.projectId !== chosen && x.status === 'waiting_approval').length : 0;
   return (
     <>
       {tasks.length > 0 && (
@@ -65,6 +68,7 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
       {paused && <p role="status" className="code-list-note">{codePaused()}</p>}
       {loaded && !failed && !paused && tasks.length === 0 && <p className="code-list-note">{t(unfinishedOnly ? 'projects.code.listNoneOpen' : 'projects.code.listEmpty')}</p>}
       {tasks.length > 0 && seen.length === 0 && <p role="status" className="code-list-note">{t('projects.code.noMatch')}</p>}
+      {elsewhere > 0 && <p role="status" className="code-list-note" data-waits-elsewhere="">{t.plural('projects.code.waitsElsewhere', elsewhere)} <button type="button" onClick={() => pick('')}>{t('projects.code.allProjects')}</button></p>}
       {needGroups(seen).map(({ need, tasks: rows }) => {
         const cut = need === 'earlier' && !all && !find && rows.length > EARLIER;
         return (

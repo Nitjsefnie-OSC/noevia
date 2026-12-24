@@ -78,6 +78,11 @@
 .code-where { display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%; min-height: 44px; padding-inline: var(--sp-3); border-radius: var(--radius-lg); color: var(--text-muted); font-size: 16px }
 .code-where > span { min-width: 0; overflow-wrap: anywhere }
 .code-where > svg { flex: none; width: 17px; height: 17px }
+.code-under { max-width: 100%; min-height: 44px; padding-inline: var(--sp-3); border-radius: var(--radius-md); color: var(--text-subtle); font-size: 13px; overflow-wrap: anywhere }
+.code-under:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (hover: hover) and (pointer: fine) { .code-under:enabled:hover { color: var(--text) } }
+.code-box-old { min-width: 0; margin: 0 }
+.code-box-old > button { display: block; max-width: 100%; min-height: 32px; overflow: hidden; color: var(--text-muted); font-size: 14px; text-align: start; text-decoration: underline; text-overflow: ellipsis; text-underline-offset: 3px; white-space: nowrap }
 .code-where[data-empty] { color: var(--text); text-decoration: underline; text-underline-offset: 4px }
 .code-in { display: flex; align-items: center; gap: var(--sp-2) }
 .code-in > svg { flex: none; width: 15px; height: 15px }
@@ -88,6 +93,6 @@
 .code-older button > span + span { color: var(--text-subtle); font-size: 13px }
 @media (pointer: coarse) {
   .code-foot > details > summary, .code-did > button, .code-file { min-height: 44px }
-  :is(.code-box-note, .code-box-busy) button { min-height: 44px }
+  :is(.code-box-note, .code-box-busy, .code-box-old) button { min-height: 44px }
   :is(.code-box-note, .code-box-busy) button { margin-block: -12px }
 }

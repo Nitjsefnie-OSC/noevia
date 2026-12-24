@@ -36,6 +36,7 @@ test('a project with code tasks says so in one quiet line, which opens them in C
     assert.equal(d.w.location.hash, '#/code');
     const { readPref } = await d.ssr('/src/v2/lib/persist.ts');
     assert.equal(readPref('codeOnly', ''), 'p1', 'with only this project in the list');
+    assert.equal(readPref('codeProject', ''), 'p1', 'and the next task is listed under it');
   });
 });
 
@@ -109,7 +110,7 @@ test('the folder used last is there for the next task, so it is only write and S
   await openCode(server, { flags: FLAGS, routes: codeServer().routes, folder: 'gone' }, async (d) => assert.match(d.q('[data-code-folder-choice]').textContent, /Choose a folder/));
 });
 
-test('text written before the update is still there: the draft of the project used last, else the newest other one, once; a newer draft is never overwritten', async () => {
+test('no text written before the update is lost: the draft of the project used last comes by itself, the others are offered while the box is empty, each once; a newer draft is never overwritten', async () => {
   const at = Date.now();
   const open = (drafts, last, fn, c = codeServer()) => openCode(server, { flags: FLAGS, routes: c.routes, hash: '#/code/new', seed: (d) => {
     d.w.localStorage.setItem('noevia:chat-drafts-owner', 'u1');
@@ -125,7 +126,14 @@ test('text written before the update is still there: the draft of the project us
     await d.click(d.button('Start task')); await d.settle(100);
     c.tasks = [{ ...c.tasks[0], status: 'completed' }]; await d.goTo('#/code/new');
     assert.deepEqual([c.starts.length, d.q(WHAT).value], [1, ''], 'sent, and it does not come back');
-    assert.equal(held()['code-p2'].text, 'Fix the bike');
+    const older = () => d.q('[data-older-draft]');
+    assert.equal(older().textContent, 'An older draft: Fix the bike', 'the other one is offered');
+    await d.setValue(d.q(WHAT), 'x'); assert.ok(!older(), 'not over his own text');
+    await d.setValue(d.q(WHAT), ''); await d.click(older()); await d.settle(40);
+    assert.equal(d.q(WHAT).value, 'Fix the bike');
+    await d.setValue(d.q(WHAT), ''); await d.settle(40);
+    assert.ok(!older(), 'each once, and no chat\'s nor an empty one');
+    assert.equal(held()['code-p2'].text, 'Fix the bike', 'still stored');
   });
   await open(OLD, 'p3', async (d) => assert.equal(d.q(WHAT).value, 'Fix the bike', 'nothing there: the newest other one, never a chat\'s'));
   await open({ ...OLD, 'code-new': 'Mine' }, 'p1', async (d, _c, held) => {
@@ -149,6 +157,9 @@ test('what it may do: one line each with how it is now, the server\'s defaults a
     assert.equal(may(d), 'Asks before changes');
     await d.press('Run commands'); await d.press('Edit files');
     assert.equal(may(d), 'Only reads');
+    await d.press('Read the files');
+    assert.equal(may(d), 'Asks before changes', 'with nothing allowed the server asks each time, it refuses nothing');
+    assert.deepEqual([...new Set(d.lines('[data-may]').map(([, how]) => how))], ['asks you first']);
     assert.ok(!d.q('[data-code-assistant]'), 'one assistant is no choice');
   });
   await openCode(server, { flags: FLAGS, routes: codeServer({ promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: '' }] }).routes }, async (d) => {

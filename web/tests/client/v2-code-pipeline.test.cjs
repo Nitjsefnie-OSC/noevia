@@ -158,7 +158,7 @@ test('a withheld merge says why, in words; his yes is only noted', async () => {
 });
 
 test('a finished task says where its work lies: on its own copy, and the next task starts without it; merged, it is in the folder; nothing is said where nobody can tell', async () => {
-  const STAYS = 'This work is kept on its own copy. The next task starts without it.';
+  const STAYS = 'This work is kept on its own copy. The next task starts without it, unless you merged it yourself.';
   const said = (over, changes) => { let text; return openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'completed', result: { tools: 1 }, ...over })], changes }).routes }, async (d) => { text = d.q('[data-work-lies]')?.textContent ?? ''; assert.doesNotMatch(d.text(), /You accepted|saved to|taken over/i); }).then(() => text); };
   const review = (accepted, decision) => ({ review: { status: 'completed', reviewer: 'planner', verdict: 'approve', summary: 'Good', findings: [] }, result: { tools: 1, review: { reviewed: true, verdict: 'approve', accepted, decision, headSha: 'b2' } } });
   assert.equal(await said({}, LINES), STAYS, 'an ordinary task');

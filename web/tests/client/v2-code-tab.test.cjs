@@ -136,6 +136,42 @@ test('a task in the engine\'s queue says so, in the list and on its page, withou
   await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: codeServer({ tasks: [task({ stage: 'waiting_engine' })] }).routes }, async (d) => assert.equal(d.q('[data-waits-engine]').textContent, 'This goes on as soon as the engine is free.'));
 });
 
+test('from a project\'s page, or with the list narrowed to it, the next task is listed under that project, not the one used last; the start page names it', async () => {
+  const WHAT = 'textarea[aria-label="What the task should do"]';
+  const done = [ROWS[0], ROWS[3]];
+  for (const phone of [false, true]) for (const from of ['its page', 'the list']) {
+    const c = codeServer({ tasks: [task({ id: 'a', status: 'completed' })], repositories: [{ id: 'api' }] });
+    await shell({ phone, hash: '#/chat', active: [], tasks: done, routes: (rel, m, b) => (/projects\/p[12]\/code$/.test(rel) ? c.routes('/api/projects/p1/code', m, b) : undefined) }, async (d) => {
+      const at = `${from}, phone ${phone}`;
+      const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
+      writePref('codeOnly', ''); writePref('codeProject', 'p2');
+      if (from === 'its page') { await d.goTo('#/projects/p1'); await d.click(await d.waitFor(() => d.q('[data-project-code]'), { what: 'the line' })); await d.settle(300); }
+      else {
+        await d.goTo(phone ? '#/code' : '#/code/new');
+        if (!phone) assert.equal(d.q('[data-start-under]').textContent, 'Listed under: Garage', 'the one used last');
+        await d.click(d.q('[data-code-only]')); await d.click(await d.waitFor(() => d.q('[data-only="p1"]'), { what: 'the projects' })); await d.settle(150);
+      }
+      if (phone) { await d.click(d.q('[data-code-new]')); await d.settle(300); }
+      assert.equal((await d.waitFor(() => d.q('[data-start-under]'), { what: `the project on the page (${at})` })).textContent, 'Listed under: Kitchen', at);
+      await d.setValue(d.q(WHAT), 'For Kitchen'); await d.click(d.q('main button[aria-label="Start task"]')); await d.settle(300);
+      assert.deepEqual(d.requests.filter((r) => r.method === 'POST' && /\/code$/.test(r.url)).map((r) => r.url), ['/api/projects/p1/code'], at);
+      writePref('codeOnly', ''); writePref('codeProject', '');
+    });
+  }
+});
+
+test('narrowed to one project, the list still says that a task waits in another, and leads there', async () => {
+  await shell({ hash: '#/code' }, async (d) => {
+    await d.click(menu(d).querySelector('[data-code-only]')); await d.click(await d.waitFor(() => d.q('[data-only="p1"]'), { what: 'the projects' })); await d.settle(60);
+    const note = menu(d).querySelector('[data-waits-elsewhere]');
+    assert.match(note.textContent, /^1 task waits for you in another project\./);
+    await d.click(note.querySelector('button')); await d.settle(60);
+    assert.deepEqual(listed(d), BY_NEED);
+    assert.ok(!menu(d).querySelector('[data-waits-elsewhere]'));
+    const { writePref } = await d.ssr('/src/v2/lib/persist.ts'); writePref('codeOnly', ''); writePref('codeProject', '');
+  });
+});
+
 test('search looks through titles and projects; All projects narrows to one, on this device; nothing found says so', async () => {
   await shell({ hash: '#/code' }, async (d) => {
     const find = menu(d).querySelector('input[type="search"]');
@@ -156,9 +192,11 @@ test('search looks through titles and projects; All projects narrows to one, on 
     assert.equal(chip().textContent, 'Garage');
     assert.deepEqual(listed(d), [['Waiting for you', 'b'], ['Earlier', 'd']]);
     const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
+    const { readPref } = await d.ssr('/src/v2/lib/persist.ts');
+    assert.equal(readPref('codeProject', ''), 'p2', 'New follows it');
     writePref('codeOnly', 'gone'); await d.goTo('#/chat'); await d.goTo('#/code');
     assert.deepEqual(listed(d), BY_NEED, 'a project without tasks hides nothing');
-    writePref('codeOnly', '');
+    writePref('codeOnly', ''); writePref('codeProject', '');
   });
   await shell({ hash: '#/code', tasks: [ROWS[0]] }, async (d) => assert.ok(!menu(d).querySelector('[data-code-only]'), 'one project is no choice'));
   await shell({ hash: '#/code', tasks: [], active: [] }, async (d) => assert.ok(!menu(d).querySelector('input[type="search"]'), 'nothing to search'));

@@ -11,6 +11,7 @@ import {
 } from '../components/ui/alert-dialog';
 import { SessionContext } from '../data/session';
 import { shortAge, useWorkspace } from '../data/workspace';
+import { setLastProject, useLastProject } from '../data/code-last-project';
 import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
@@ -21,7 +22,6 @@ import { rememberStart, startAgain } from '../data/code-again';
 import { CODE_DRAFT } from '../data/code-draft';
 import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { actionLines, questionWords } from '../lib/question-model';
-import { usePref } from '../lib/persist';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
@@ -45,7 +45,7 @@ export function CodeSurface() {
   const projectId = first === 'new' ? '' : first;
   const canAct = useContext(SessionContext)?.user.role === 'admin';
   const { projects, loaded, refresh } = useWorkspace();
-  const [last, setLast] = usePref('codeProject', '');
+  const last = useLastProject();
   const open = useMemo(() => projects.filter((p) => !p.archived || p.id === projectId), [projects, projectId]);
   const project = projectId ? open.find((p) => p.id === projectId) : open.find((p) => p.id === last) ?? open[0];
   // A link to a project made elsewhere a moment ago: the list is read once more before it counts as gone.
@@ -97,14 +97,14 @@ export function CodeSurface() {
   if (!taskId && canAct && code.state) {
     return (
       <SurfaceLayout bare calm ownHeading title={home}>
-        <StartPage key={project.id} project={project} projects={open} code={code} state={code.state} wide={wide} onProject={(id) => { setLast(id); goPath('code', 'new'); }} onStarted={(id) => { setLast(project.id); goPath('code', project.id, id); }} />
+        <StartPage key={project.id} project={project} projects={open} code={code} state={code.state} wide={wide} onProject={(id) => { setLastProject(id); goPath('code', 'new'); }} onStarted={(id) => { setLastProject(project.id); goPath('code', project.id, id); }} />
       </SurfaceLayout>
     );
   }
   return (
     <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
       <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
-        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLast(id); goPath('code', 'new'); }} onStarted={(id) => { setLast(project.id); goPath('code', project.id, id); }} />
+        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLastProject(id); goPath('code', 'new'); }} onStarted={(id) => { setLastProject(project.id); goPath('code', project.id, id); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -317,7 +317,8 @@ function StartPage({ project, projects, code, state, wide, onProject, onStarted 
           {code.error && <p role="alert" className="code-problem">{code.error}</p>}
           <div className="code-act">
             <CodeBox state={state} form={form} busy={code.busy} onWriting={() => undefined} onNoFolder={() => setChoosing(true)} placeholder={t('projects.code.whatPlaceholder')}
-              note={live ? <AtWork live={live} projectId={project.id} here={false} /> : undefined} />
+              note={<>{live && <AtWork live={live} projectId={project.id} here={false} />}
+                {form.older && <p className="code-box-old"><button type="button" data-older-draft="" onClick={form.older.take}><span dir="auto">{t('projects.code.olderDraft', { text: form.older.text })}</span></button></p>}</>} />
           </div>
         </div>
       </div>
