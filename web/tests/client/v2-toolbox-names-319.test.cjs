@@ -12,7 +12,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-// What the server sends today (noevia-rs#952 is still open): built-in boxes with "Nextcloud …" labels.
+// An older server (before #4511) still sends "Nextcloud …" labels: the page words these boxes by id.
 const BOXES = [
   { id: 'nextcloud-files', label: 'Nextcloud Files', description: 'Nextcloud Files: browse and read files', source: 'mcp', inApp: true, toolCount: 4, estTokens: 400 },
   { id: 'nextcloud-sharing', label: 'Nextcloud Sharing', description: 'Nextcloud Sharing: manage shares', source: 'mcp', inApp: true, toolCount: 2, estTokens: 200 },
@@ -87,4 +87,18 @@ test('toolboxCopy: no toolbox.label.* value in any locale names Nextcloud, and t
   const t = (k) => en[k] ?? k;
   assert.deepEqual(BOXES.map((b) => toolboxCopy(t, b).label), ['Files', 'File sharing', 'Acme CRM']);
   assert.equal(toolboxCopy(t, { id: 'nextcloud-files', label: 'Nextcloud Files', description: 'x', source: 'mcp' }).label, 'Nextcloud Files', 'a box without the in-app mark keeps the server label exactly');
+});
+
+// #4511: what the server ships and what the page shows for it, box by box.
+test('no built-in toolbox is called "Nextcloud …", by the server or by the page, and no two share a name', async () => {
+  const path = require('node:path');
+  const manifest = require(path.join(__dirname, '../../../rs/bins/noevia-server/src/mcp_toolbox_manifest.json'));
+  const { toolboxCopy } = await server.ssrLoadModule('/src/shared/toolbox-copy.ts');
+  for (const box of manifest) assert.equal(/nextcloud/i.test(`${box.label} ${box.description}`), false, `${box.id}: ${box.label}`);
+  for (const loc of LOCALES) {
+    const cat = catalogue(loc);
+    const names = manifest.map((box) => toolboxCopy((k) => cat[k] ?? k, { ...box, source: 'mcp', inApp: true }).label.toLowerCase());
+    for (const name of names) assert.equal(/nextcloud|toolbox\./i.test(name), false, `${loc}: ${name}`);
+    assert.deepEqual(names.filter((name, i) => names.indexOf(name) !== i), [], `${loc} has two boxes with one name`);
+  }
 });

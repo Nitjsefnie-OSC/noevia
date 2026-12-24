@@ -16,10 +16,13 @@ export const TOOLBOX_DESCRIPTION_IDS = [
   'nextcloud-deck-notes', 'nextcloud-collectives', 'nextcloud-collectives-admin', 'nextcloud-news', 'nextcloud-cookbook',
   'offline-wikipedia', 'gdrive', 'code',
 ] as const;
-/** Labels that are product names ("Nextcloud Notes") have no label key and stay as they are. */
+/** Built-in ids that have a translated label. */
 export const TOOLBOX_LABEL_IDS = [
-  'core', 'diary', 'project-docs', 'web-search', 'web-crawl', 'nextcloud-calendar-admin', 'nextcloud-file-comments', 'nextcloud-files', 'nextcloud-sharing',
-  'nextcloud-mail-send', 'nextcloud-deck-workflow', 'nextcloud-deck-structure', 'nextcloud-deck-notes', 'nextcloud-collectives-admin',
+  'core', 'diary', 'project-docs', 'web-search', 'web-crawl',
+  'nextcloud-notes', 'nextcloud-calendar', 'nextcloud-calendar-admin', 'nextcloud-tasks', 'nextcloud-files',
+  'nextcloud-file-comments', 'nextcloud-sharing', 'nextcloud-mail', 'nextcloud-mail-send', 'nextcloud-contacts',
+  'nextcloud-talk', 'nextcloud-tables', 'nextcloud-deck', 'nextcloud-deck-workflow', 'nextcloud-deck-structure',
+  'nextcloud-deck-notes', 'nextcloud-collectives', 'nextcloud-collectives-admin', 'nextcloud-news', 'nextcloud-cookbook',
   'offline-wikipedia', 'code',
 ] as const;
 
