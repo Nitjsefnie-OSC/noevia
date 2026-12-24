@@ -555,6 +555,67 @@ test('told in a long thought: when a step begins the same hint says so, also aft
   });
 });
 
+test('a hint she has not read outlives a reload and a closed tab on this device, for his account only, and is gone once it is anywhere else', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), KEY = 'noevia.v2.novieTab.hints';
+    const stored = () => JSON.parse(d.w.localStorage.getItem(KEY) ?? 'null')?.hints.map((h) => h.text) ?? [];
+    /** The tab is closed and opened again a minute later: the old object is simply gone. */
+    const again = async (user, set) => { const m = madeUp(); m.deps.now = () => Date.now() + 60000; Object.assign(m.she, { steer: true, added: [], waiting: [], ...set }); const tab = new NovieTab(user, m.deps); await tab.open(); await tick(10); return { m, tab }; };
+    const tell = async () => { const b = await busy(NovieTab); b.tab.type('Look left'); void b.tab.tellNow(); await tick(); return b; };
+    const one = { ...line('m_1', 'him', 'One'), at: new Date(Date.now() - 1000).toISOString() };
+
+    // Her door was restarted and has forgotten it: looked for twice, then in the box, and no longer on the device.
+    let old = await tell();
+    assert.deepEqual(stored(), ['Look left'], 'before anybody has answered');
+    old.m.on(2).say({ event: 'added', run: 'r_1', at: 'thought' }); await tick();
+    assert.deepEqual(stored(), ['Look left']);
+    let { m, tab } = await again('u1', { messages: [one] });
+    assert.deepEqual([places(tab, 'Look left'), tab.snapshot().draft], [['told'], '']);
+    await m.next(2000); await tick(10);
+    assert.deepEqual([places(tab, 'Look left'), stored(), sent(m)], [['box'], [], []], 'and nothing goes by itself');
+    tab.close(); old.tab.close();
+
+    // She still has it; then she has read it.
+    old = await tell();
+    const added = [{ run: 'r_1', message_id: 'id-2', since: Date.now(), at: 'step', text: 'Look left', cut: false }];
+    ({ m, tab } = await again('u1', { runs: ['r_1'], messages: [one], added }));
+    assert.deepEqual([told(tab), stored()], [['Look left step'], ['Look left']], 'once, not twice');
+    Object.assign(m.she, { added: [], messages: [one, line('m_2', 'him', 'Look left')] });
+    await tab.open(); await tick(10);
+    assert.deepEqual([told(tab), stored()], [[], []]);
+    tab.close(); old.tab.close();
+
+    // On its own line: read, too late, refused, stopped. Each time it leaves the device.
+    for (const [what, end] of Object.entries({ read: [{ event: 'read' }, { event: 'end' }], queued: [{ event: 'queued', run: 'r_2' }], refused: [{ event: 'error', code: 'away', retry_after: null }], stopped: [{ event: 'error', code: 'not_read', retry_after: null }] })) {
+      const b = await tell();
+      assert.deepEqual(stored(), ['Look left'], what);
+      b.m.on(2).say(...end); await tick(10);
+      assert.deepEqual(stored(), [], what);
+      b.tab.close();
+    }
+
+    // Somebody else on this device, and a sign-out.
+    const { claimDeviceState, clearDeviceState } = await d.ssr('/src/shared/account-device-state.ts');
+    old = await tell();
+    ({ tab } = await again('u2', {}));
+    assert.deepEqual([told(tab), stored()], [[], ['Look left']], 'not shown to another account');
+    claimDeviceState('u2');
+    assert.deepEqual(stored(), [], 'and gone once it has signed in');
+    tab.close(); old.tab.close();
+    claimDeviceState('u1');
+    old = await tell();
+    assert.deepEqual(stored(), ['Look left']);
+    clearDeviceState();
+    assert.deepEqual(stored(), []);
+    old.tab.close();
+    // An ordinary message is still never written down.
+    const plain = await busy(NovieTab);
+    plain.tab.type('Two'); void plain.tab.send(); await tick();
+    assert.ok(!Array.from({ length: d.w.localStorage.length }, (_, i) => d.w.localStorage.getItem(d.w.localStorage.key(i))).some((v) => /Two|"One/.test(v)));
+    plain.tab.close();
+  });
+});
+
 test('told, then a reload, a lock, or two presses: nothing is lost and nothing goes twice', async () => {
   await withDom(server, {}, async (d) => {
     // A reload: her door says what she has and hasn't read.

@@ -55,7 +55,8 @@ pub const SIGN_OUT: &str = "/api/auth/logout";
 /// The door takes five messages at once; one more may ask and be told so.
 const TALKS: usize = 6;
 const SHORTS: usize = 8;
-const HINTS: usize = 4;
+/// Her door takes five for one answer; one more may ask and be told so.
+const HINTS: usize = 6;
 /// Stop, Deny and the lock have places of their own, so that nothing else can be in their way.
 const URGENT: usize = 8;
 const PLACE: Duration = Duration::from_secs(5);

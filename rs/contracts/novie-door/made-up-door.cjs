@@ -132,8 +132,9 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       run.isAt('step');
       await wait(stepMs * 10);
       say('tool', { name, state: 'completed' }); say('step', { ...step, state: 'done' });
-      // What he has told her meanwhile she reads now: a message of its own, after the step.
-      for (const h of run.hints.splice(0)) { run.read.push(h.text); door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: h.text, cut: false, pictures: 0 }); h.out({ event: 'read' }); h.out({ event: 'end' }); h.done(); }
+      // What he has told her meanwhile she reads now, one after the other: a message of its own, after the step.
+      const h = run.hints.shift();
+      if (h) { run.read.push(h.text); door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: h.text, cut: false, pictures: 0 }); h.out({ event: 'read' }); h.out({ event: 'end' }); h.done(); }
       run.isAt('thought');
     };
     say(run.late ? 'queued' : 'accepted', { run: run.id });
@@ -184,7 +185,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (code === 'away' && !has('never')) setTimeout(() => hers('I had it after all.'), stepMs * 60);
     runs.delete(run.id);
     // Not read before the end: her next message now, once. After a Stop it went nowhere, and he is told.
-    for (const h of run.hints.splice(0)) { if (run.stopped) { h.out(new Problem('not_read').line); h.done(); } else h.next(); }
+    for (const h of run.hints.splice(0)) { if (run.stopped) { messages.delete(h.message_id); h.out(new Problem('not_read').line); h.done(); } else h.next(); }
     say('reply', { run: run.id, result, code, text: all, cut: false, pictures: 0, steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
     run.end();
     next();
@@ -271,6 +272,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const target = rest.while && runs.get(rest.run);
       if (target && !target.stopped) {
         // A hint for the answer she is giving.
+        if (target.hints.length >= 5) throw new Problem('too_many', { retry_after: 5 });
         let there = true;
         const alive = setInterval(() => { if (there) out({ event: 'alive' }); }, aliveMs);
         const hint = { message_id: rest.message_id, text: rest.text, since: Date.now(), out: (x) => { if (there) out(x); }, done: () => { clearInterval(alive); if (there) done(); there = false; },

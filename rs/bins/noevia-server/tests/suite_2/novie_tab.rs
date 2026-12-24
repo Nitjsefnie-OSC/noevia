@@ -1271,8 +1271,17 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
     // One long thought, and a page that is opened now is told what she has and hasn't read.
     let (_, mut slow) = him.say_until("#slow", "text").await;
     let run = him.get("/status").await.json()["runs"][0].clone();
-    let mut waits = start_hint(&him, &hint(&run, "right folder")).await;
+    let first = hint(&run, "right folder");
+    let mut waits = start_hint(&him, &first).await;
     assert_eq!(until(&mut waits, "added").await["at"], "thought");
+    let mut more = Vec::new();
+    for _ in 0..4 {
+        let mut line = start_hint(&him, &hint(&run, "and more")).await;
+        until(&mut line, "added").await;
+        more.push(line);
+    }
+    let sixth = all(him.post("/send", hint(&run, "one too many")).await);
+    assert_eq!(sixth[0]["code"], "too_many");
     let added = him.get("/status").await.json()["added"].clone();
     assert_eq!(
         (&added[0]["text"], &added[0]["run"], &added[0]["at"]),
@@ -1281,6 +1290,9 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
     him.post("/stop", json!({"run": run})).await;
     assert_eq!(until(&mut waits, "error").await["code"], "not_read");
     until(&mut slow, "end").await;
+    // Nobody read it, so its number is free again.
+    let again = all(him.post("/send", first).await);
+    assert_eq!(names(&again), ["queued", "text", "reply", "end"]);
 
     // Too late: her next message, once, and its answer comes on the same line.
     let late = all(him
@@ -1307,7 +1319,7 @@ async fn a_hint_is_read_goes_on_as_the_next_message_or_comes_back() {
             count("right folder"),
             count("What about the lemon tree?")
         ),
-        (1, 0, 1)
+        (1, 1, 1)
     );
 
     let heard = door.heard().len();

@@ -1,7 +1,8 @@
 // The Agents tab as a chat with Novie: what the page knows and does (server: rs/bins/noevia-server/src/novie_tab.rs, docs/novie-tab.md).
 //
 // Everything said here lives in this object, in this tab's memory, and is gone with a reload: no localStorage, no draft store, no title, no
-// notification, no line in the console. The one thing written down is that he has read the sentence about the passkey (HEARD).
+// notification, no line in the console. Written down is that he has read the sentence about the passkey (HEARD), and one thing he says: a hint in the middle of
+// an answer, until she has read it (shared/novie-hints.ts). Her door holds that in its memory only.
 //
 // She does not need this page: when the phone sleeps or the page is left, she goes on. Coming back asks `status` and, once nothing runs any more,
 // `history`. A message whose fate is not known goes back into the box under the same id, so sending it again can never say it twice.
@@ -17,6 +18,7 @@
 // words are somewhere he sees them: in the talk, among what waits, or in the box again.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
+import { dropHint, keepHint, keptHints } from '../../shared/novie-hints';
 import { safeLocal } from '../../shared/safe-storage';
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
@@ -157,7 +159,7 @@ interface Talk {
 }
 
 /** One hint of his and the line on which it is said what became of it. */
-interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number }
+interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number; /** From what this device kept: another tab of his may be sending it this very moment. */ kept?: boolean }
 
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
@@ -210,6 +212,9 @@ export class NovieTab {
   private onlyLocked = false;
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
+    // Told before a reload, or before the tab was closed: where it is, her door and the history say.
+    const now = deps.now();
+    this.told = keptHints(userId, now).map(({ id, text, since, run }) => ({ id, text, line: aTalk(id, text, since, since).line, since, run, how: 'asking', stream: null, missed: 0, kept: true }));
     if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; }
   }
 
@@ -244,7 +249,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.told = []; this.hintWait = null; this.tell(); }
+  close(): void { this.closed = true; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.told = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -557,6 +562,7 @@ export class NovieTab {
     const { line } = aTalk(id, text, now, now + this.skew);
     const hint: Hint = { id, text, line, since: now + this.skew, run, how: 'going', stream: new AbortController(), missed: 0 };
     this.told.push(hint);
+    keepHint(this.userId, hint);
     this.set({ draft: '', note: null, tookBack: null, sent: id });
     this.tellHints();
     let failure: Refused | null = null, ended = false;
@@ -571,7 +577,7 @@ export class NovieTab {
         if (this.kept?.id === id) this.kept = null;
         if (late) { this.lineSays(late, e); return; }
         if (e.event === 'added') { hint.how = e.at === 'step' ? 'step' : 'thought'; this.tellHints(); }
-        if (e.event === 'read') { hint.how = 'read'; this.tellHints(); this.place(hint); }
+        if (e.event === 'read') { dropHint(this.userId, id); hint.how = 'read'; this.tellHints(); this.place(hint); }
         if (e.event === 'queued') late = this.tooLate(hint, String(e.run));
       });
       if (!ended) throw new Refused('lost');
@@ -596,10 +602,12 @@ export class NovieTab {
     this.hintBack(hint, failure.code, failure.retryAfter);
     if (failure.code === 'locked') this.lock();
   }
+  /** No longer on its way to her: read, a message of its own, or back in his box. */
+  private letGo(hint: Hint): void { this.told = this.told.filter((h) => h !== hint); dropHint(this.userId, hint.id); }
   private tellHints(): void { this.set({ told: this.told.map(({ id, text, how }) => ({ id, text, how })) }); }
   /** She was done before she read it, and her door has sent it on as the next message. */
   private tooLate(hint: Hint, run: string): Talk {
-    this.told = this.told.filter((h) => h !== hint);
+    this.letGo(hint);
     this.tellHints();
     const talk: Talk = { ...aTalk(hint.id, hint.text, Date.parse(hint.line.at), hint.since), run, posted: true, busy: true, fresh: true, stream: hint.stream };
     if (!this.now && !this.state.live && !this.talks.length) { this.hush(); this.begin(talk); } else { this.talks.push(talk); this.tellWaiting(); }
@@ -607,7 +615,7 @@ export class NovieTab {
   }
   /** It went nowhere: his words are in the box again. */
   private hintBack(hint: Hint, code: Code, retryAfter: number | null = null): void {
-    this.told = this.told.filter((h) => h !== hint);
+    this.letGo(hint);
     this.tellHints();
     // Her door had it and it is nowhere now (a Stop, a restart of the door): it may still know the number, and would call it already sent. So it gets a new one.
     this.kept = code === 'lost' || code === 'not_read' ? null : { id: hint.id, text: hint.text };
@@ -618,7 +626,7 @@ export class NovieTab {
   private place(hint: Hint): void {
     const { lines } = this.state, at = lines.findIndex((l) => l.id === `reply-${hint.run}`);
     if (at === -1) return;
-    this.told = this.told.filter((h) => h !== hint);
+    this.letGo(hint);
     this.set({ lines: [...lines.slice(0, at), hint.line, ...lines.slice(at)] });
     this.tellHints();
   }
@@ -631,12 +639,12 @@ export class NovieTab {
     }
     for (const hint of this.told.filter((h) => !h.stream && !added.some((a) => a.message_id === h.id))) {
       // It is her next message by now, or she has read it: either way it is on the page from there.
-      if (this.going().some((t) => t.id === hint.id) || history.some((l) => isIt(l, hint))) this.told = this.told.filter((h) => h !== hint);
+      if (this.going().some((t) => t.id === hint.id) || history.some((l) => isIt(l, hint))) this.letGo(hint);
       // Nowhere, twice: it could have been on its way from one place to the other. Back into the box, and never sent on by the page itself.
-      else if (hint.how !== 'read') { hint.missed += 1; hint.how = 'asking'; if (hint.missed > 1) this.hintBack(hint, 'lost'); }
+      else if (hint.how !== 'read') { if (!hint.kept || this.deps.now() + this.skew - hint.since > 10_000) hint.missed += 1; hint.how = 'asking'; if (hint.missed > 1) this.hintBack(hint, 'lost'); }
     }
     this.tellHints();
-    if (this.told.some((h) => !h.stream && h.how !== 'read')) this.lookAfterHints(this.told.some((h) => h.missed) ? 2000 : 5000);
+    if (this.told.some((h) => !h.stream && h.how !== 'read')) this.lookAfterHints(this.told.some((h) => h.how === 'asking') ? 2000 : 5000);
   }
   /** Also while her answer is still being read: `refresh` doesn't ask then. */
   private lookAfterHints(ms: number): void {

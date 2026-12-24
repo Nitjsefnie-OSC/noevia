@@ -9,6 +9,7 @@ import { claimDrafts, clearAllDrafts, guardDraftWrites } from './chat-drafts';
 import { clearLastPlace, guardLastPlaceWrites, readLastPlace } from './last-view';
 import { claimPreferences, clearPreferences } from './user-preferences';
 import { clearAllPageDrafts, guardPageDraftWrites } from './page-drafts';
+import { claimNovieHints, clearNovieHints, guardNovieHintWrites } from './novie-hints';
 import { claimFavoriteModels, clearFavoriteModels, guardFavoriteWrites } from './favorite-models';
 
 // #1643: a tab whose account another tab replaced must not write that account's drafts or place
@@ -17,6 +18,7 @@ guardDraftWrites(accountChangedElsewhere);
 guardLastPlaceWrites(accountChangedElsewhere);
 guardPageDraftWrites(accountChangedElsewhere);
 guardFavoriteWrites(accountChangedElsewhere);
+guardNovieHintWrites(accountChangedElsewhere);
 
 // The v2 Diary keeps unsent text per account in this tab's sessionStorage (v2/lib/diary-model.ts draftKey, diary-files-model.ts fileDraftKey).
 const V2_DIARY_DRAFT_PREFIXES = ['noevia.v2.diary.draft:', 'noevia.v2.diary.filedraft:'];
@@ -56,6 +58,7 @@ export function claimDeviceState(userId: string): void {
   claimCardTicks(userId);
   claimPreferences(userId);
   claimQueuedMessages(userId);
+  claimNovieHints(userId);
 }
 
 /** Sign-out: nothing typed or opened by this account stays behind on the device. */
@@ -67,6 +70,7 @@ export function clearDeviceState(): void {
   clearLastPlace();
   clearPreferences();
   clearFavoriteModels();
+  clearNovieHints();
   safeLocal.remove(CARD_TICKS_KEY);
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
 }
