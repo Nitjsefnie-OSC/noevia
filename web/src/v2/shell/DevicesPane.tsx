@@ -22,6 +22,9 @@ import {
 } from '../lib/devices-model';
 import { Choice, Section } from './SettingsPanes';
 import { go } from './routes';
+import { Later, lazyNamed } from './lazy';
+
+const DiaryAccess = lazyNamed(() => import('../surfaces/DiaryShare'), 'DiaryAccess');
 
 // B11 app passwords and "Connect a device", B10 signed-in native apps: Settings > Devices, for every account.
 // An app password lets one device or app (Obsidian, a files app, a phone) reach your Diary files without your main password;
@@ -356,6 +359,7 @@ export function DevicesPane() {
         </p>
       )}
       <AppPasswords reload={tick} address={share.sharing && share.sharing.available && share.sharing.scope !== 'off' ? share.sharing.url : ''} />
+      <Later><DiaryAccess /></Later>
       <NativeApps />
     </>
   );

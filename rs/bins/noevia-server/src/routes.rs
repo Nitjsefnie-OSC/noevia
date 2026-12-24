@@ -1228,6 +1228,7 @@ mod tests {
             ("POST", "/api/auth/logout"),
             ("GET", "/api/auth/session"),
             ("DELETE", "/api/auth/sessions/s1"),
+            ("DELETE", "/api/auth/sessions/others"),
             ("PATCH", "/api/auth/passkeys/k1"),
             ("POST", "/api/auth/device/token"),
             ("GET", "/api/auth/devices"),

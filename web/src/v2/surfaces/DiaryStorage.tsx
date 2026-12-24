@@ -2,6 +2,8 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
+import { diaryStorageChanged, useDiaryStorageChanged } from '../data/diary-sharing';
+import { useSession } from '../data/session';
 import { Button } from '../components/ui/button';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -76,7 +78,7 @@ export function useStorageHealth(revision: number) {
 export type StorageHealth = ReturnType<typeof useStorageHealth>;
 
 /** The warning over the Diary: shown only when the storage is down, slow, or its backup is failing. */
-export function StorageBanner({ storage }: { storage: StorageHealth }) {
+export function StorageBanner({ storage, inSettings }: { storage: StorageHealth; inSettings?: boolean }) {
   const t = useT();
   const openSettings = useContext(ShellContext)?.openSettings;
   const n = storageNotice(storage.health);
@@ -88,7 +90,7 @@ export function StorageBanner({ storage }: { storage: StorageHealth }) {
       <p className="text-fg-muted">{n.hint}</p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" onClick={storage.checkNow}>{t('diary.st.checkAgain')}</Button>
-        {openSettings && <Button size="sm" variant="ghost" onClick={() => openSettings('Integrations')}>{t('diary.st.openSettings')}</Button>}
+        {openSettings && !inSettings && <Button size="sm" variant="ghost" onClick={() => openSettings('Integrations')}>{t('diary.st.openSettings')}</Button>}
       </div>
     </div>
   );
@@ -197,4 +199,15 @@ export function StorageCard({ storage, onCopied }: { storage: StorageHealth; onC
       </AlertDialog>
     </section>
   );
+}
+
+/** Settings > Integrations, under Storage: where the Diary is kept, its backup, its warnings and the copy offer. Nothing for an account without a Diary. */
+export function DiaryKept() {
+  return useSession().user.diaryEnabled === false ? null : <Kept />;
+}
+function Kept() {
+  const [revision, setRevision] = useState(0);
+  useDiaryStorageChanged(useCallback(() => setRevision((n) => n + 1), []));
+  const storage = useStorageHealth(revision);
+  return <div data-diary-kept="" className="flex flex-col gap-3"><StorageBanner storage={storage} inSettings /><StorageCard storage={storage} onCopied={diaryStorageChanged} /></div>;
 }

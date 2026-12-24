@@ -4,8 +4,9 @@
 // - the picture has colour and moves, keeps its shape, fits, and nothing scrolls sideways, at five sizes in light and dark
 // - a tap says "You're only watching"; keys, clicks and the wheel send nothing beyond "next picture"
 // - "Take over": the frame, the buttons and the words; clicks, keys, a phone's keyboard and Paste arrive as messages on the other line, at the right place, also
-//   zoomed in and moved; the warning, giving back, and why she has it again. The passkey itself is not here (a real hand: bins/novie-hand)
+//   zoomed in and moved, with a mouse and with fingers; the warning, giving back, and why she has it again. The passkey itself is not here (a real hand: bins/novie-hand)
 // - "Zoom in" can be scrolled; every reason for no picture has its words, and the page comes back by itself
+// - nothing of her picture is cut off: its corners on the glass, also beside a notch, a home bar and a phone's round corners (QA_ONLY=corners runs this alone)
 // - no console error, no request elsewhere
 'use strict';
 const fs = require('node:fs');
@@ -82,7 +83,10 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await hand(on.base, JSON.stringify({ yours: 300 }));
   await page.locator('[data-has-it="mine"]').waitFor();
   await page.waitForTimeout(500);
-  check((await status()).startsWith('You have it. It goes back to Novie after 5 minutes'), `${at}: says that he has it, and until when`, await status());
+  // A phone on its side has room for one of two: until when, or, the first time, how the fingers work.
+  const low = touch && size.height <= 480;
+  check((await status()).startsWith(low ? 'You have it' : 'You have it. It goes back to Novie after 5 minutes'), `${at}: says that he has it, and until when`, await status());
+  if (touch) check(await page.locator('.her-screen-note').evaluate((e) => e.textContent.startsWith('Pinch to zoom') && e.scrollHeight <= e.clientHeight + 1 && e.getBoundingClientRect().bottom <= innerHeight), `${at}: how the fingers work, all of it`);
   await shot('mine');
   const p = await place(page);
   const act = await page.locator('.her-screen-act button:visible').evaluateAll((all) => all.map((b) => { const r = b.getBoundingClientRect(); return { text: b.textContent.trim(), w: r.width, h: r.height, right: r.right, bottom: r.bottom, x: r.x }; }));
@@ -127,7 +131,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await settle();
   check(words(await hand(on.base)) === 'pasted ä', `${at}: Paste types it`);
 
-  if (p.zoom) {
+  if (p.zoom && !touch) {
     await page.locator('.her-screen-zoom').click();
     await settle();
     const n = await place(page);
@@ -136,7 +140,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
     await tapAt(...mid);
     await settle();
     const before = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer).at(-1);
-    if (!touch) { await page.mouse.move(...mid); await page.mouse.down(); await page.mouse.move(mid[0] - 60, mid[1] - 40, { steps: 6 }); await page.mouse.up(); await settle(); await hand(on.base); await tapAt(...mid); await settle(); const after = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer).at(-1); check(after && before && (after.x - before.x > 30 || after.y - before.y > 30), `${at}: nearer, dragging moves the part that is seen`, { before, after }); }
+    { await page.mouse.move(...mid); await page.mouse.down(); await page.mouse.move(mid[0] - 60, mid[1] - 40, { steps: 6 }); await page.mouse.up(); await settle(); await hand(on.base); await tapAt(...mid); await settle(); const after = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer).at(-1); check(after && before && (after.x - before.x > 30 || after.y - before.y > 30), `${at}: nearer, dragging moves the part that is seen`, { before, after }); }
     check(before && Math.abs(before.x - n.canvas.w / 2) < 3 && n.canvas.w <= n.room.w + 1, `${at}: nearer, one point is one point`, { before, n });
     await shot('mine-near');
     await page.locator('.her-screen-zoom').click();
@@ -144,16 +148,20 @@ async function takeOver(page, ctx, on, size, at, shot) {
   }
 
   if (touch) {
-    // A finger that drags across the picture drags there. It must not pull the phone's menu in.
+    // One finger over the picture scrolls there; held first, it drags. It must not pull the phone's menu in.
     const cdp = await ctx.newCDPSession(page);
     const finger = (type, x) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: cy }] });
-    await hand(on.base);
-    await finger('touchStart', cx);
-    for (let i = 1; i <= 8; i += 1) { await finger('touchMove', cx + i * 14); await page.waitForTimeout(20); }
-    await finger('touchEnd');
-    await page.waitForTimeout(500);
-    const drag = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer);
-    check(drag.some((m) => m.buttons === 1) && drag.at(-1)?.buttons === 0 && drag.at(-1).x > drag[0].x + 50, `${at}: a finger drags on her screen`, drag);
+    for (const held of [false, true]) {
+      await hand(on.base);
+      await finger('touchStart', cx);
+      if (held) await page.waitForTimeout(600);
+      for (let i = 1; i <= 8; i += 1) { await finger('touchMove', cx + i * 14); await page.waitForTimeout(20); }
+      await finger('touchEnd');
+      await page.waitForTimeout(500);
+      const got = (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer);
+      if (held) check(got.some((m) => m.buttons === 1) && got.at(-1)?.buttons === 0 && got.at(-1).x > got[0].x + 50, `${at}: a held finger drags on her screen`, got);
+      else check(got.some((m) => m.buttons === 32) && got.every((m) => m.buttons === 0 || m.buttons === 32), `${at}: a finger scrolls, without a click`, got);
+    }
     check(await page.evaluate(() => { const m = document.querySelector('.phone-menu'); return !m || m.inert; }), `${at}: and the phone's menu stays away`);
   }
   await hand(on.base, JSON.stringify({ soon: 30 }));
@@ -162,7 +170,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await shot('soon');
   await tapAt(cx, cy);
   await settle();
-  check((await status()).startsWith('You have it.'), `${at}: a touch keeps it`);
+  check((await status()).startsWith('You have it'), `${at}: a touch keeps it`);
   await hand(on.base);
   await go.click();
   await page.locator('[data-has-it="novie"]').waitFor();
@@ -183,11 +191,215 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await shot('diary');
 }
 
+/** Phones with a notch and a home bar, as [top, right, bottom, left], and how round their glass is. The browser itself has no notch, so it is told of one. */
+const PHONES = [
+  { name: 'browser-upright', width: 393, height: 660, edge: [0, 0, 34, 0], round: 0 }, // the browser's own bars lie over the phone's corners
+  { name: 'app-upright', width: 393, height: 852, edge: [59, 0, 34, 0], round: 55 },
+  { name: 'on-its-side', width: 852, height: 393, edge: [0, 59, 21, 59], round: 55 },
+  { name: 'small-on-its-side', width: 740, height: 360, edge: [0, 0, 24, 32], round: 40 },
+  { name: 'small-other-side', width: 740, height: 360, edge: [0, 32, 24, 0], round: 40 },
+];
+const CORNERS = [[240, 60, 60], [60, 200, 90], [70, 120, 250], [250, 190, 40]]; // as novie-screen-stub.cjs draws them
+
+/** What fingers do on two phones, upright and on their side, with a keyboard of 336 or 220 points that only covers the page, as an iPhone's does. */
+async function touches(browser) {
+  await Promise.all([PHONES[1], PHONES[2]].map(async (phone) => { const on = await stub('live'); try { for (const scheme of ['dark', 'light']) {
+    const at = `touch/${phone.name}/${scheme}`;
+    const ctx = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, deviceScaleFactor: 3, colorScheme: scheme, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
+    const page = await ctx.newPage();
+    const cdp = await ctx.newCDPSession(page);
+    const [top, right, bottom, left] = phone.edge;
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+    const shot = (name) => page.screenshot({ path: path.join(OUT, `touch-${phone.name}-${scheme}-${name}.png`) });
+    const settle = (ms = 250) => page.waitForTimeout(ms);
+    const send = (type, ...points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    const pinch = async (x, y, from, to) => { await send('touchStart', [x - from, y]); await send('touchStart', [x - from, y], [x + from, y]); for (let i = 1; i <= 10; i += 1) { const r = from + ((to - from) * i) / 10; await send('touchMove', [x - r, y], [x + r, y]); await page.waitForTimeout(16); } await send('touchEnd'); await settle(); };
+    const heard = async () => (await hand(on.base)).filter((m) => m.startsWith('02')).map(pointer);
+    const keyboard = (high) => page.evaluate((h) => { if (h) Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => innerHeight - h }); else delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize')); }, high);
+    /** Taps a place on her screen where it is seen now, and says where it landed. */
+    const tapHers = async (x, y) => { const c = (await place(page)).canvas; await heard(); const spot = [c.x + ((x + 0.5) * c.w) / 1280, c.y + ((y + 0.5) * c.h) / 800]; await page.touchscreen.tap(...spot); await settle(120); return { spot, got: await heard() }; };
+    const lands = (r, x, y, slack) => r.got.some((m) => m.buttons === 1) && r.got.every((m) => Math.abs(m.x - x) <= slack && Math.abs(m.y - y) <= slack);
+    const buttons = () => page.locator('.her-screen button:visible').evaluateAll((all) => all.map((e) => { const b = e.getBoundingClientRect(); return { what: e.textContent.trim(), x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom, hit: e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)) }; }));
+    const reachable = (all, h) => all.every((b) => b.hit && b.h >= 44 && b.w >= 44 && b.x >= left - 0.5 && b.right <= phone.width - right + 0.5 && b.y >= top - 0.5 && b.bottom <= h + 0.5);
+
+    await page.goto(`${on.base}/`);
+    await signIn(page);
+    await page.goto(`${on.base}/${ADDRESS}`);
+    await live(page);
+    await settle(400);
+    const first = await place(page);
+    const [mx, my] = [first.room.x + first.room.w / 2, first.room.y + first.room.h / 2];
+    await shot('1-watching');
+    await pinch(mx, my, 30, 110);
+    const closer = await place(page);
+    check(closer.canvas.w > first.canvas.w * 2 && closer.frame.h > first.room.h - 2 && closer.over <= 1, `${at}: watching, a pinch makes the picture larger, into all the room`, closer);
+    check((await page.evaluate(() => visualViewport.scale)) === 1, `${at}: and the page stays as it is`);
+    await shot('2-watching-near');
+    await pinch(mx, my, 110, 20);
+    check(Math.abs((await place(page)).canvas.w - first.canvas.w) < 2, `${at}: and all of it again`);
+
+    await hand(on.base, 'yours');
+    await page.locator('.her-screen-go').click();
+    await page.locator('[data-has-it="mine"]').waitFor();
+    await settle();
+    await shot('3-mine');
+    check((await page.locator('.her-screen-note').innerText()).startsWith('Pinch to zoom'), `${at}: one line about the fingers, the first time`);
+    check(lands(await tapHers(960, 200), 960, 200, 2), `${at}: a tap lands where it is put`);
+    await heard();
+    await pinch(mx, my, 30, 110);
+    check((await heard()).length === 0, `${at}: a pinch sends nothing`);
+    const p = await place(page);
+    const spot = [Math.floor(((mx - p.canvas.x) / p.canvas.w) * 1280), Math.floor(((my - p.canvas.y) / p.canvas.h) * 800)];
+    check(lands(await tapHers(...spot), ...spot, 1), `${at}: nearer, a tap lands to the point`);
+    await send('touchStart', [mx, my]);
+    await settle(600);
+    check(await page.locator('.her-screen-mark[data-what="held"]').count() === 1 && (await heard()).length === 0, `${at}: a held finger is marked, nothing goes out yet`);
+    await shot('4-held');
+    await send('touchEnd');
+    await settle();
+    check((await heard()).some((m) => m.buttons === 4), `${at}: and it is the right button`);
+
+    const all = phone.width > phone.height ? 220 : 336;
+    for (const full of [false, true]) {
+      const where = full ? 'the whole phone' : 'the page';
+      if (full) { await page.getByRole('button', { name: 'Full window' }).click(); await settle(400); await shot('6-full-near'); await pinch(mx, my, 150, 15); await shot('7-full'); }
+      const f = await place(page);
+      check(reachable(await buttons(), phone.height - bottom), `${at}: ${where}: every button can be reached`, await buttons());
+      if (full) check(f.frame.w >= first.frame.w - 1 && (await page.locator('.tabbar, .slim-menu').evaluateAll((x) => x.every((e) => getComputedStyle(e).visibility === 'hidden'))), `${at}: the whole phone: at least as large, and nothing under it can be reached`, f);
+      const low = await place(page);
+      // Something low on the screen, which the keyboard will cover.
+      const y = Math.min(low.frame.bottom, low.room.bottom) - 12, x = low.frame.x + low.frame.w * 0.7;
+      const hers = [Math.floor(((x - low.canvas.x) / low.canvas.w) * 1280), Math.floor(((y - low.canvas.y) / low.canvas.h) * 800)];
+      await tapHers(...hers);
+      await page.locator('.her-screen-touch').click();
+      await keyboard(all);
+      await settle(400);
+      const k = await place(page);
+      const now = [k.canvas.x + (hers[0] / 1280) * k.canvas.w, k.canvas.y + (hers[1] / 800) * k.canvas.h];
+      check(k.room.h > 60 && now[1] > k.room.y && now[1] < k.room.bottom && k.room.bottom <= phone.height - all && now[0] > k.room.x && now[0] < k.room.right, `${at}: ${where}: what he touched stays above the keyboard`, { now, k });
+      check(reachable(await buttons(), phone.height - all), `${at}: ${where}: so do the buttons`, await buttons());
+      await hand(on.base);
+      await page.keyboard.insertText('Hello');
+      await settle(150);
+      const typed = await place(page);
+      check(words(await hand(on.base)) === 'Hello' && Math.abs(typed.canvas.x - k.canvas.x) < 1 && Math.abs(typed.canvas.y - k.canvas.y) < 1 && (await page.evaluate(() => scrollY)) === 0, `${at}: ${where}: typing arrives and moves nothing`, { k, typed });
+      check(lands(await tapHers(...hers), ...hers, 2) && await page.evaluate(() => document.activeElement?.classList.contains('her-screen-keys')), `${at}: ${where}: a tap lands there and the keyboard stays`);
+      await page.evaluate(([h, w, c]) => { const e = document.createElement('div'); e.id = 'qa-keys'; e.style.cssText = `position:fixed;left:0;bottom:0;width:${w}px;height:${h}px;background:${c};z-index:9999`; document.body.append(e); }, [all, phone.width, scheme === 'dark' ? '#333' : '#ccc']);
+      await shot(full ? '8-full-typing' : '5-typing');
+      await page.evaluate(() => document.getElementById('qa-keys').remove());
+      await page.locator('.her-screen-touch').click();
+      await keyboard(0);
+      await settle(400);
+    }
+    await hand(on.base, JSON.stringify({ soon: 30 }));
+    await settle();
+    check(/(30|29) s/.test(await page.locator('.her-screen-line').innerText()), `${at}: the whole phone: the warning is there`);
+    await shot('9-full-soon');
+    await tapHers(300, 300);
+    await page.locator('.her-screen-go').click();
+    await page.locator('[data-has-it="novie"]').waitFor();
+    check(true, `${at}: the whole phone: given back`);
+    await shot('10-full-watching');
+    await page.getByRole('button', { name: 'Leave full window' }).click();
+    await settle();
+    check(await page.locator('.her-screen[data-full]').count() === 0, `${at}: and out again`);
+    await ctx.close();
+  } } finally { on.child.kill(); } }));
+}
+
+async function corners(browser) {
+  await Promise.all(PHONES.map(async (phone) => { const on = await stub('live'); try {
+    for (const scheme of ['dark', 'light']) {
+      const ctx = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, deviceScaleFactor: 3, colorScheme: scheme, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+      await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
+      const page = await ctx.newPage();
+      const [top, right, bottom, left] = phone.edge;
+      await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+      await page.goto(`${on.base}/`);
+      await signIn(page);
+      await page.goto(`${on.base}/${ADDRESS}`);
+      await live(page);
+      await page.waitForTimeout(400);
+      await hand(on.base, 'yours');
+      for (const state of ['watching', 'mine']) {
+        const at = `corners/${phone.name}/${scheme}/${state}`;
+        if (state === 'mine') { await page.locator('.her-screen-go').click(); await page.locator('[data-has-it="mine"]').waitFor(); await page.waitForTimeout(400); }
+        const p = await place(page);
+        const f = p.frame;
+        const png = await page.screenshot({ path: path.join(OUT, `corners-${phone.name}-${scheme}-${state}.png`) });
+        const glass = await ctx.newPage();
+        // One point in from each corner, on the glass itself.
+        const seen = await glass.evaluate(async ([b64, spots]) => { const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode(); const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); return spots.map(([x, y]) => [...g.getImageData(Math.round(x * 3), Math.round(y * 3), 1, 1).data].slice(0, 3)); },
+          [png.toString('base64'), [[f.x + 1.5, f.y + 1.5], [f.right - 1.5, f.y + 1.5], [f.x + 1.5, f.bottom - 1.5], [f.right - 1.5, f.bottom - 1.5]]]);
+        await glass.close();
+        check(seen.every((c, i) => c.every((v, j) => Math.abs(v - CORNERS[i][j]) < 25)), `${at}: all four corners of her picture are there`, seen);
+        // How far a corner of the picture lies outside the round corner of the phone; 0 or less is on the glass.
+        const r = phone.round;
+        const cut = [[f.x, f.y], [f.right, f.y], [f.x, f.bottom], [f.right, f.bottom]].map(([x, y]) => { const dx = Math.max(r - x, x - (p.w - r), 0), dy = Math.max(r - y, y - (p.h - r), 0); return dx && dy ? Math.round(Math.hypot(dx, dy) - r) : 0; });
+        check(cut.every((c) => c <= 0), `${at}: the phone's round corners cut nothing off it`, { cut, f });
+        const things = await page.locator('.her-screen-frame, .her-screen-head button:visible, .her-screen-line, .her-screen-act button:visible, .her-screen-before:visible').evaluateAll((all) => all.map((e) => { const b = e.getBoundingClientRect(); return { what: e.className.toString().slice(0, 40), x: b.x, y: b.y, right: b.right, bottom: b.bottom }; }));
+        const hidden = things.filter((b) => b.y < top - 0.5 || b.x < left - 0.5 || b.right > p.w - right + 0.5 || b.bottom > p.h - bottom + 0.5);
+        check(things.length >= 4 && hidden.length === 0, `${at}: nothing under the notch or the home bar`, hidden);
+        check(p.over <= 1 && Math.abs(f.w / f.h - 1.6) < 0.03, `${at}: keeps its shape, nothing sideways`, p);
+      }
+      await ctx.close();
+    }
+  } finally { on.child.kill(); } }));
+}
+
+/** The longest words there are: everything can still be reached and read, with the keyboard, the warning and the whole phone. */
+async function languages(browser) {
+  await Promise.all([PHONES[1], PHONES[2]].map(async (phone) => { const on = await stub('live'); try {
+    // Signed in once, in English: the words on that page are found by name.
+    const door = await browser.newContext();
+    const way = await door.newPage();
+    await way.goto(`${on.base}/`);
+    await signIn(way);
+    await way.locator('.slim-menu').waitFor();
+    const storageState = await door.storageState();
+    await door.close();
+    for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+    const at = `words/${phone.name}/${lang}`;
+    const ctx = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, colorScheme: 'dark', locale: lang, storageState, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    const page = await ctx.newPage();
+    const [top, right, bottom, left] = phone.edge;
+    await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+    await page.goto(`${on.base}/${ADDRESS}`);
+    await live(page);
+    await hand(on.base, 'yours');
+    check((await page.evaluate(() => document.documentElement.lang)).slice(0, 2) === lang.slice(0, 2), `${at}: in that language`);
+    const high = phone.width > phone.height ? 220 : 336;
+    const fits = async (what, low) => {
+      await page.waitForTimeout(250);
+      const bad = await page.locator('.her-screen button:visible, .her-screen-line, .her-screen-before:visible, .her-screen-note').evaluateAll((all, [t, rr, b, l]) => all.map((e) => { const x = e.getBoundingClientRect(); return { what: e.className.toString().slice(0, 24) + e.textContent.slice(0, 40), y: x.y, bottom: x.bottom, over: [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight], out: x.width > 1 && x.height > 1 && (x.y < t - 0.5 || x.bottom > b + 0.5 || x.x < l - 0.5 || x.right > rr + 0.5) }; }).filter((x) => x.out || (!/her-screen-line/.test(x.what) && (x.over[0] > 1 || x.over[1] > 1))), [top, phone.width - right, low, left]);
+      check(bad.length === 0, `${at}: ${what}`, bad);
+    };
+    await fits('watching', phone.height - bottom);
+    await page.locator('.her-screen-go').click();
+    await page.locator('[data-has-it="mine"]').waitFor();
+    await fits('his', phone.height - bottom);
+    for (const full of [false, true]) {
+      if (full) { await page.locator('.her-screen-zoom').click(); await hand(on.base, JSON.stringify({ soon: 30 })); await fits('the whole phone, the warning', phone.height - bottom); if (lang === 'de-DE') await page.screenshot({ path: path.join(OUT, `words-${phone.name}-full.png`) }); }
+      await page.locator('.her-screen-touch').click();
+      const vv = (h) => page.evaluate((x) => { if (x) Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => innerHeight - x }); else delete visualViewport.height; visualViewport.dispatchEvent(new Event('resize')); }, h);
+      await vv(high);
+      await fits(`${full ? 'the whole phone' : 'the page'}, typing`, phone.height - high);
+      if (lang === 'de-DE') await page.screenshot({ path: path.join(OUT, `words-${phone.name}-typing-${full}.png`) });
+      await vv(0);
+      await page.locator('.her-screen-touch').click();
+    }
+    await ctx.close();
+  } } finally { on.child.kill(); } }));
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   const off = await stub('');
   try {
+    await Promise.all([corners(browser), touches(browser), languages(browser)]);
+    if (process.env.QA_ONLY === 'corners') return;
     // Every size has its own server, so they can go side by side.
     await Promise.all(SIZES.map(async (size) => { const on = await stub('live'); try { for (const scheme of ['dark', 'light']) {
       const at = `${size.name}/${scheme}`;
@@ -268,8 +480,9 @@ async function takeOver(page, ctx, on, size, at, shot) {
         await page.keyboard.press('Escape');
         await page.waitForTimeout(700);
       }
-      check(!!p.zoom === p.frame.w < 1280 * 0.95, `${at}: "Zoom in" is there when it would do something`, p);
-      if (p.zoom) {
+      const mouse = !size.phone && !size.touch;
+      check(!!p.zoom === (!mouse || p.frame.w < 1280 * 0.95), `${at}: "Zoom in" is there when it would do something, "Full window" for fingers`, p);
+      if (p.zoom && mouse) {
       await page.locator('.her-screen-zoom').click();
       await page.waitForTimeout(300);
       const near = await page.evaluate(() => { const s = document.querySelector('.her-screen-scroll'); s.scrollTo(200, 150); const c = s.querySelector('canvas').getBoundingClientRect(); return { left: s.scrollLeft, top: s.scrollTop, w: Math.round(c.width), room: [s.clientWidth, s.clientHeight], over: document.documentElement.scrollWidth - innerWidth }; });
@@ -327,6 +540,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
     await browser.close();
     off.child.kill();
   }
+})().then(() => {
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
-})().catch((e) => { console.error(e); process.exit(2); });
+}).catch((e) => { console.error(e); process.exit(2); });

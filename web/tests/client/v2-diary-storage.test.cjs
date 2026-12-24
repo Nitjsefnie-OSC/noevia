@@ -21,6 +21,13 @@ async function open(d, hash = '#/diary') {
   await d.mount(d.React.createElement(DiarySurface));
   await d.settle();
 }
+/** The storage card, in Settings > Integrations. */
+async function openKept(d) {
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  const { DiaryKept } = await d.ssr('/src/v2/surfaces/DiaryStorage.tsx');
+  await d.mount(d.React.createElement(DiaryKept));
+  await d.settle();
+}
 const button = (d, text) => d.qa('button').find((b) => b.textContent.trim() === text);
 const statusReads = (d) => d.requests.filter((r) => r.url === '/api/diary/storage-status').length;
 
@@ -112,8 +119,8 @@ test('a failing backup is shown, with the reassurance that saves are kept', asyn
 
 test('an old Diary on the server’s own disk is offered a copy; nothing is copied until the person confirms', async () => {
   const w = world({ storage: { mode: 'legacy', backup: 'not_configured', lastBackedUp: null }, storageKind: 'local' });
-  await withDom(server, { role: 'member', hash: '#/diary/storage', handler: w.handler }, async (d) => {
-    await open(d);
+  await withDom(server, { role: 'member', hash: '#/settings/integrations', handler: w.handler }, async (d) => {
+    await openKept(d);
     assert.match(d.text(), /still uses its original storage on this server/);
     await d.click(button(d, 'Look at the files to copy'));
     await d.settle();
@@ -141,8 +148,8 @@ test('an old Diary on the server’s own disk is offered a copy; nothing is copi
 
 test('a Diary kept on connected storage (Nextcloud) is never offered a copy', async () => {
   const w = world({ storage: { mode: 'legacy', backup: 'not_configured', lastBackedUp: null }, storageKind: 'nextcloud' });
-  await withDom(server, { role: 'member', hash: '#/diary/storage', handler: w.handler }, async (d) => {
-    await open(d);
+  await withDom(server, { role: 'member', hash: '#/settings/integrations', handler: w.handler }, async (d) => {
+    await openKept(d);
     assert.equal(button(d, 'Look at the files to copy'), undefined);
     assert.match(d.text(), /nothing to copy here/);
     assert.equal(d.qa('[role=note]').filter((n) => /original storage/.test(n.textContent)).length, 0);
@@ -151,12 +158,23 @@ test('a Diary kept on connected storage (Nextcloud) is never offered a copy', as
 
 test('a failed look or copy shows a fixed plain sentence, never the server’s words', async () => {
   const w = world({ storage: { mode: 'legacy', backup: 'not_configured', lastBackedUp: null }, storageKind: 'local', importFails: true });
-  await withDom(server, { role: 'member', hash: '#/diary/storage', handler: w.handler }, async (d) => {
-    await open(d);
+  await withDom(server, { role: 'member', hash: '#/settings/integrations', handler: w.handler }, async (d) => {
+    await openKept(d);
     await d.click(button(d, 'Look at the files to copy'));
     await d.settle();
     const alert = d.qa('[role=alert]').map((n) => n.textContent).join(' ');
     assert.match(alert, /Could not look at the old files right now\. Nothing was copied/);
     assert.doesNotMatch(alert, LEAK);
+  });
+});
+
+test('an old Diary on the server’s own disk: the Diary says so by itself, and its button opens Settings > Integrations', async () => {
+  const w = world({ storage: { mode: 'legacy', backup: 'not_configured', lastBackedUp: null }, storageKind: 'local' });
+  await withDom(server, { role: 'member', hash: '#/diary', handler: w.handler }, async (d) => {
+    await open(d);
+    const note = d.qa('[role=note]').find((n) => /original storage/.test(n.textContent));
+    await d.click(note.querySelector('button'));
+    await d.settle();
+    assert.equal(d.w.location.hash, '#/settings/integrations');
   });
 });

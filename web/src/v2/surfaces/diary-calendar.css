@@ -1,5 +1,5 @@
 .journal-column:has(.journal-calendar, .journal-day-nav) { padding-block: 24px; gap: 16px; }
-.journal-column [role="tabpanel"]:has(.journal-calendar, .journal-day-nav) { gap: 12px; }
+.journal-column [data-diary-section="journal"]:has(.journal-calendar, .journal-day-nav) { gap: 12px; }
 .journal-view, .journal-toolbar, .journal-legend, .journal-status {
   display: flex;
   align-items: center;
@@ -102,7 +102,7 @@
 .journal-summary-days button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
 .journal-sheet { padding: 4px 16px 16px; overflow-y: auto; }
 @media (hover: hover) { .journal-summary-days button:hover { background: var(--hover); } }
-.journal-column.journal-wide [role="tabpanel"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }
+.journal-column.journal-wide [data-diary-section="journal"] > :not(.journal-calendar):not(.journal-view) { width: 100%; max-width: var(--diary-max); }
 .journal-legend .journal-keys { margin-inline-start: auto; color: var(--text-subtle); font-size: 12px }
 .journal-body { display: flex; flex-direction: column; gap: var(--sp-6); margin-top: var(--sp-4) }
 .journal-main { min-width: 0 }
