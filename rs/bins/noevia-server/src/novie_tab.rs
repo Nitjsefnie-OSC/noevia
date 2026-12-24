@@ -337,6 +337,10 @@ struct Stop {
     run: Id,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
+
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Step {
@@ -422,6 +426,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
+        ("POST", "/stop_all") => ("stop_all", stop_all(&settings, body).await),
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
         ("POST", "/send") => match send(&settings, pass, body).await {
             Ok(stream) => return stream,
@@ -552,6 +557,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         wakes,
         runs,
         waiting,
+        doing,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -565,7 +571,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         return Ok(res);
     }
     ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "approval": approval}),
+        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing, "approval": approval}),
     )
 }
 
@@ -700,7 +706,21 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
     let Stop { run } = body_of(body).await?;
     let _place = place(&settings.urgent).await?;
     match only(door::once(settings, Ask::new("stop", json!({"run": run}))).await?)? {
-        Event::Stopping { .. } => ok(json!({"stopping": true})),
+        Event::Stopping { run: Some(_), .. } => ok(json!({"stopping": true})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Everything of hers that runs, here and in her other chats. Like Stop it works without an unlock: it only ends things.
+async fn stop_all(settings: &Settings, body: Body) -> Reply {
+    let Nothing {} = body_of(body).await?;
+    let _place = place(&settings.urgent).await?;
+    match only(door::once(settings, Ask::new("stop_all", json!({}))).await?)? {
+        Event::Stopping {
+            runs: Some(runs),
+            left: Some(left),
+            ..
+        } => ok(json!({"runs": runs, "left": left})),
         _ => Err(Refusal::Odd),
     }
 }

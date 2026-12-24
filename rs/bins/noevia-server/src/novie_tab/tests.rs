@@ -184,6 +184,7 @@ async fn the_examples_of_the_format_are_understood() {
             "approval" => "approval",
             "history" => "history",
             "days" => "days",
+            "stop_all" => "stop_all",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -510,6 +511,41 @@ async fn no_reason_and_no_number_costs_her_answer() {
     );
     let told = reply("stopped", json!({"steps": 3, "seconds": 61})).await;
     assert_eq!((&told["steps"], &told["seconds"]), (&json!(3), &json!(61)));
+}
+
+/// What still runs is told, also from a place this app has no name for; only an empty list says that all has stopped.
+#[test]
+fn something_that_is_left_is_never_kept_quiet() {
+    let read = |v: Value| serde_json::from_value::<Event>(v);
+    let left = |places: &[&str]| {
+        let left: Vec<Value> = places.iter().map(|p| json!({"where": p})).collect();
+        let Event::Stopping { left: Some(left), .. } =
+            read(json!({"event": "stopping", "runs": 1, "left": left})).unwrap()
+        else {
+            unreachable!()
+        };
+        json!(left)
+    };
+    assert_eq!(left(&[]), json!([]));
+    assert_eq!(left(&["t3", "night", "moon"]), json!([{"where": "t3"}, {"where": "night"}, {"where": "unknown"}]));
+    assert!(read(json!({"event": "stopping", "runs": 1, "left": "none"})).is_err());
+
+    // What she is up to: one word from a closed list, and her own words as one plain line.
+    let doing = |v: Value| {
+        let Event::State { doing, .. } =
+            read(json!({"event": "state", "unlocked": true, "doing": v})).unwrap()
+        else {
+            unreachable!()
+        };
+        json!(doing)
+    };
+    assert_eq!(
+        doing(json!({"kind": "own", "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "what": "MARKER"})),
+        json!({"kind": "own", "words": "Sorting your photos", "done": 214, "of": 380, "since": 7})
+    );
+    for none in [json!(null), json!({"kind": "own_time"}), json!("own"), json!({"kind": "own", "done": "many"})] {
+        assert_eq!(doing(none.clone()), Value::Null, "{none}");
+    }
 }
 
 #[test]

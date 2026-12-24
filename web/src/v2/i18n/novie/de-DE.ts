@@ -85,4 +85,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "1 weitere Nachricht von dir wartet auf sie.",
   "novie.waits.more.other": "{count} weitere Nachrichten von dir warten auf sie.",
   "novie.why.full": "Fünf Nachrichten sind schon bei ihr. Diese bleibt im Feld.",
+  "novie.doing.elsewhere": "In einem anderen Chat beschäftigt",
+  "novie.doing.own": "Macht etwas Eigenes",
+  "novie.doing.counted": "{words}, {done} von {of}",
 };

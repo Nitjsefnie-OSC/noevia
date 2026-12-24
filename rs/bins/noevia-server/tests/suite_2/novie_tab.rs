@@ -1148,6 +1148,39 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     }
 }
 
+/// One stop for everything, without an unlock, and the truth about what goes on.
+#[tokio::test]
+async fn stop_everything_says_what_it_could_not_stop() {
+    let (_data, door, him) = tab().await;
+    let (_, mut slow) = him.say_until("#slow", "text").await;
+    let (_, mut behind) = him.say_until("and this", "accepted").await;
+    let doing = him.get("/status").await.json()["doing"].clone();
+    assert_eq!(doing["kind"], "here");
+    let locked = Him::new(him.at);
+    door.set(json!({"left_after": [{"where": "t3"}, {"where": "somewhere new"}]}));
+    assert_eq!(
+        locked.post("/stop_all", json!({})).await.json(),
+        json!({"runs": 2, "left": [{"where": "t3"}, {"where": "unknown"}]})
+    );
+    assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
+    assert_eq!(until(&mut behind, "reply").await["result"], "stopped");
+    door.set(json!({"left_after": [], "doing": {"kind": "own", "words": null, "done": null, "of": null, "since": null}}));
+    assert_eq!(
+        him.post("/stop_all", json!({})).await.json(),
+        json!({"runs": 0, "left": []})
+    );
+    assert_eq!(him.get("/status").await.json()["doing"]["kind"], "own");
+
+    let heard = door.heard().len();
+    let more = him.post("/stop_all", json!({"where": "t3"})).await;
+    assert_eq!(code(&more), (400, "bad_request".into()));
+    assert_eq!(door.heard().len(), heard);
+    door.set(json!({"older": true}));
+    let older = him.post("/stop_all", json!({})).await;
+    assert_eq!(code(&older), (400, "bad_request".into()));
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+}
+
 /// The days that have messages, in his own zone, each with the way to its page of history.
 #[tokio::test]
 async fn earlier_days_open_where_they_end() {
@@ -1357,7 +1390,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 7, "{keys:?}");
+    assert_eq!(keys.len(), 8, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;

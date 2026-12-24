@@ -85,4 +85,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "1 melding til fra deg venter på henne.",
   "novie.waits.more.other": "{count} meldinger til fra deg venter på henne.",
   "novie.why.full": "Hun har fem meldinger allerede. Denne blir i feltet.",
+  "novie.doing.elsewhere": "Opptatt i en annen samtale",
+  "novie.doing.own": "Gjør noe eget",
+  "novie.doing.counted": "{words}, {done} av {of}",
 };

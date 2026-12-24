@@ -47,6 +47,11 @@ export type Line =
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** She had started on it, so she goes on rather than begins when she wakes. */ began: boolean; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
 
+/** What she is up to. `own`: something of her own, never what. `words` and the numbers only when she says them herself. */
+export interface Doing { kind: 'here' | 'elsewhere' | 'own' | 'night'; words: string | null; done: number | null; of: number | null; since: number | null }
+/** Where something of hers still runs. `unknown`: the app doesn't know. Only an empty list means that everything has stopped. */
+export type Place = 't3' | 'phone' | 'terminal' | 'tab' | 'beat' | 'elsewhere' | 'night' | 'unknown';
+
 /** A day of this chat; `before` opens the page of history that ends with it, null is the newest one. */
 export interface Day { day: string; messages: number; before: string | null }
 /** An earlier day, open instead of now. */
@@ -64,6 +69,9 @@ export interface NovieState {
   older: string | null;
   loadingOlder: boolean;
   live: Live | null;
+  doing: Doing | null;
+  /** Her door can stop everything of hers. An older one can't, and then there is no button for it. */
+  stopsAll: boolean;
   /** The days with messages, newest first; null until asked, and with a door that doesn't tell. */
   days: Day[] | null;
   moreDays: boolean;
@@ -135,7 +143,7 @@ interface Talk {
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, days: null, moreDays: false, past: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, doing: null, stopsAll: false, days: null, moreDays: false, past: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -269,7 +277,7 @@ export class NovieTab {
       const mood = status.novie ?? 'awake', wakes = status.wakes ?? null;
       const before = this.state.lines;
       this.sort(runs);
-      this.set({ at: 'open', why: null, mood, wakes, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.withMine(this.withOwed(page.messages.map(said), !!page.older)), older: page.older } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, stopsAll: status.waiting != null, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.withMine(this.withOwed(page.messages.map(said), !!page.older)), older: page.older } : {}) });
       if (page) { this.gap = false; this.settle(before, !!run); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
@@ -747,6 +755,15 @@ export class NovieTab {
     }
   }
 
+  /** Ends everything of hers that runs, here and in her other chats: what still goes on, or why nobody can say. */
+  async stopAll(): Promise<{ runs: number; left: Place[] } | Code> {
+    try {
+      const { runs, left } = await this.ask<{ runs: number; left: { where: Place }[] }>('POST', '/stop_all', {});
+      if (!this.now?.stream) void this.refresh(true);
+      return { runs, left: left.map((l) => l.where) };
+    } catch (e) { return codeOf(e).code; }
+  }
+
   // ── Her question ──────────────────────────────────────────────────────────────────────────
 
   private show(card: Card | null): void {
@@ -787,7 +804,7 @@ export class NovieTab {
   }
 }
 
-interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null;
+interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; doing?: Doing | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
 interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number }[]; older: string | null }
 const FAILED = new Set<unknown>(['kept', 'away', 'model', 'too_long', 'door']);

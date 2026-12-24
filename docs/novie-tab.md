@@ -34,6 +34,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `GET /days?zone=` | The days that have messages in that time zone, each with the `before` of its page of history |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
+| `POST /stop_all` | Everything of hers, also her other chats: how many ran, and `left`, what still goes on and where. Only an empty `left` means that everything has stopped |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and

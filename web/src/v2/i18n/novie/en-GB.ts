@@ -84,5 +84,8 @@ export const EN_GB_NOVIE = {
   "novie.waits.more.one": "1 more of your messages waits for her.",
   "novie.waits.more.other": "{count} more of your messages wait for her.",
   "novie.why.full": "Five messages are with her already. This one stays in the box.",
+  "novie.doing.elsewhere": "Busy in another chat",
+  "novie.doing.own": "Doing something of her own",
+  "novie.doing.counted": "{words}, {done} of {of}",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

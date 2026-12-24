@@ -288,6 +288,48 @@ pub enum Mood {
     Away,
 }
 
+/// What she is up to, in one word. `Own` is something of her own; what, is hers, and no word for more is known here.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpTo {
+    Here,
+    Elsewhere,
+    Own,
+    Night,
+}
+
+/// `words`, `done` and `of` are only there when she says them herself.
+#[derive(Serialize, Deserialize)]
+pub struct Doing {
+    kind: UpTo,
+    words: Option<Words<60>>,
+    done: Option<u32>,
+    of: Option<u32>,
+    since: Option<u64>,
+}
+
+/// Where something of hers still runs after "stop everything".
+#[derive(Serialize, Deserialize)]
+pub struct Left {
+    #[serde(rename = "where")]
+    place: Place,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    T3,
+    Phone,
+    Terminal,
+    Tab,
+    Beat,
+    Elsewhere,
+    Night,
+    /// Nobody could say. Also every place this version does not know: something is left, and that is never kept quiet.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Why she hasn't read a message yet.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -468,8 +510,11 @@ pub enum Event {
         seconds: Option<u32>,
     },
     Alive,
+    /// One run (`run`), or everything of hers (`runs` and `left`).
     Stopping {
-        run: Id,
+        run: Option<Id>,
+        runs: Option<u32>,
+        left: Option<Vec<Left>>,
     },
     Answered {
         request: Id,
@@ -500,6 +545,8 @@ pub enum Event {
         /// Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         waiting: Option<Vec<Waits>>,
+        #[serde(default, deserialize_with = "if_good")]
+        doing: Option<Doing>,
         approval: Option<Card>,
     },
     Error {
@@ -636,7 +683,7 @@ impl Refusal {
     }
 }
 
-/// One of the seven requests. `fields` is put together by this app, never taken over from a page.
+/// One of the eight requests. `fields` is put together by this app, never taken over from a page.
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,

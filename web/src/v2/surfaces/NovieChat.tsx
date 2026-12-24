@@ -39,7 +39,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.live?.lost ? t('novie.noLine') : state.card ? t('novie.waitsForYou')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : state.mood === 'asleep' && state.wakes ? t(isMobile ? 'novie.asleepShort' : 'novie.asleepUntil', { time: formatClock(new Date(state.wakes)) })
-    : t('novie.here');
+    : upTo(state.doing, t) ?? t('novie.here');
   const dot = at === 'open' && state.mood !== 'away' ? (state.mood === 'asleep' || state.live?.lost ? 'idle' : state.card ? 'waiting' : state.live ? 'running' : 'connected') : 'idle';
   const how = <><span aria-hidden className="contents"><StatusDot state={dot} /></span>{line}</>;
   return (
@@ -54,6 +54,13 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
       </section>
     </SurfaceLayout>
   );
+}
+
+/** Her own words where she gives them; the numbers only both together. Otherwise no more than her door says. */
+function upTo(doing: NovieState['doing'], t: ReturnType<typeof useT>): string | null {
+  if (!doing) return null;
+  if (doing.words) return doing.done !== null && doing.of !== null ? t('novie.doing.counted', { words: doing.words, done: doing.done, of: doing.of }) : doing.words;
+  return doing.kind === 'elsewhere' ? t('novie.doing.elsewhere') : doing.kind === 'own' ? t('novie.doing.own') : null;
 }
 
 function Middle({ title, children }: { title: string; children: ReactNode }) {

@@ -22,7 +22,7 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 function madeUp() {
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
-  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
+  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: null, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
   const deps = {
@@ -33,7 +33,7 @@ function madeUp() {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, doing: she.doing, approval: she.approval } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -431,6 +431,29 @@ test('after a reload the page shows what waits in his own words, and what she ke
     assert.equal(d.q('[data-novie-take-back]'), null);
     await tab.takeBack('id-2');
     assert.ok(!m.asked.some((a) => a.p === '/stop'));
+  });
+});
+
+test('what she is up to is said in her door\u2019s one word or in her own, and "stop everything" tells what goes on', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    const says = async (doing) => { m.she.doing = doing; await d.act(async () => { await tab.open(); }); return d.q('.nt-head p').textContent; };
+    const it = (kind, more = {}) => ({ kind, words: null, done: null, of: null, since: null, ...more });
+    assert.equal(tab.snapshot().stopsAll, false, 'an older door can\u2019t');
+    assert.match(await says(null), /^Here, on your own computers$/);
+    assert.match(await says(it('elsewhere')), /^Busy in another chat$/);
+    assert.match(await says(it('own')), /^Doing something of her own$/);
+    assert.match(await says(it('own', { words: 'Sorting your photos', done: 214, of: 380 })), /^Sorting your photos, 214 of 380$/);
+    assert.match(await says(it('own', { words: 'Sorting your photos', done: 214 })), /^Sorting your photos$/, 'one number alone says nothing');
+    m.she.waiting = [];
+    await says(null);
+    assert.equal(tab.snapshot().stopsAll, true);
+    m.she.answer['/stop_all'] = () => new Response(JSON.stringify({ runs: 2, left: [{ where: 't3' }, { where: 'unknown' }] }), { status: 200 });
+    assert.deepEqual(await tab.stopAll(), { runs: 2, left: ['t3', 'unknown'] });
+    m.she.answer['/stop_all'] = () => refuse('away', 503);
+    assert.equal(await tab.stopAll(), 'away');
+    await tick();
   });
 });
 
