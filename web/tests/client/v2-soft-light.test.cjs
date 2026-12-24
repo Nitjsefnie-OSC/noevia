@@ -67,16 +67,16 @@ test('Terracotta\'s light is red-orange, well away from the amber of an approval
   assert.ok(hue('#e0921e') - hue(LIGHTS.terracotta) >= 18);
 });
 
-test('fresh ink is readable from its first moment on every theme', () => {
+const STEPS = [...css.matchAll(/::highlight\(nv-ink-(\d)\) \{ color: (color-mix\(in oklab, var\(--ink-fresh\) (\d+)%, var\(--text\)\)); \}/g)];
+test('fresh ink is 4.5:1 at each of its ten steps, on the page, a card and a raised card, on every theme, dark, true black and light', () => {
+  assert.equal(STEPS.length, 10); assert.equal(Number(STEPS[0][3]), 100);
   const src = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8'); const at = src.indexOf('export const PRESETS');
-  const low = [];
+  const low = []; let measured = 0;
   for (const [mode, oled] of THEMES) for (const [, preset] of src.slice(at, src.indexOf('] as const;', at)).matchAll(/id: '([a-z]+)'/g)) {
     const vars = rootVars({ mode, oled, preset });
-    const got = contrastOf(resolve('var(--ink-fresh)', vars), resolve('var(--bg)', vars));
-    if (got < 4.5) low.push(`${mode}/${preset} ${got.toFixed(2)}:1`);
+    for (const [, n, value] of STEPS) for (const ground of ['bg', 'surface', 'elevated']) { measured++; const got = contrastOf(resolve(value, vars), resolve(`var(--${ground})`, vars)); if (got < 4.5) low.push(`${mode}${oled ? ' black' : ''}/${preset} step ${n} on ${ground} ${got.toFixed(2)}:1`); }
   }
-  assert.deepEqual(low, []);
-  assert.equal([...css.matchAll(/::highlight\(nv-ink-(\d)\) \{ color: [^;]+; \}/g)].length, 10, 'colour is all a highlight sets');
+  assert.deepEqual(low, []); assert.equal(measured, 900);
 });
 
 let server;
@@ -108,6 +108,34 @@ test('ink: words that come together cool together, a word in two pieces is one w
   });
 });
 
+test('ink under one\'s own colours: at each step no harder to read than 4.5:1, or than the text itself where that is less', async () => {
+  const { inkTone, customRootState, contrastIssues } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  const picks = [['#202030', '#2a2a3a', '#eeeeee', '#aa3344'], ['#101010', '#1b1b1b', '#f0f0f0', '#7a2233'], ['#faf7ef', '#efe9db', '#23201a', '#e8b030'], ['#ffffff', '#f3f3f3', '#111111', '#9a9a9a'], ['#000000', '#111111', '#ffffff', '#0000ff'], ['#fdf6e3', '#eee8d5', '#3b4a50', '#cb4b16'], ['#808080', '#777777', '#ffffff', '#ff00ff']];
+  for (const [bg, surface, text, accent] of picks) for (const trueBlack of [false, true]) {
+    const c = { bg, surface, text, accent }; const state = customRootState(c, trueBlack);
+    const vars = rootVars({ mode: state.mode, oled: state.oled, custom: true, inline: state.vars });
+    for (const [, n, value] of STEPS) for (const ground of ['bg', 'surface']) {
+      const g = resolve(`var(--${ground})`, vars); const got = contrastOf(resolve(value, vars), g); const plain = contrastOf(resolve('var(--text)', vars), g);
+      assert.ok(got >= Math.min(4.5, plain) - 0.01, `${JSON.stringify(c)} black ${trueBlack} step ${n} on ${ground}: ${got.toFixed(2)}, the text ${plain.toFixed(2)}`);
+    }
+  }
+  assert.notEqual(inkTone({ bg: '#101010', surface: '#1b1b1b', text: '#f0f0f0', accent: '#d97a8b' }), '#f0f0f0', 'where there is room it has the accent');
+  void contrastIssues;
+});
+
+test('text without spaces: only what is new is lit, never the paragraph', async () => {
+  await withDom(server, {}, async (d) => {
+    const { inkRanges, INK_MAX_CHARS, INK_WORD_CHARS } = await d.ssr('/src/v2/lib/fresh-ink.ts'); global.NodeFilter ??= d.w.NodeFilter;
+    const lit = (text, from) => { const p = d.w.document.createElement('p'); p.textContent = text; return [...inkRanges(p, [{ from, to: text.length, at: 0 }], 0).values()].flat().map(String).join(''); };
+    assert.equal(lit('阳台上没有太阳也可以种蕨类植物'.repeat(30), 440), '阳台上没有太阳也可以种蕨类植物'.repeat(30).slice(440), 'Chinese');
+    const address = `https://example.org/${'a'.repeat(300)}`; assert.equal(lit(address, 310), address.slice(310), 'a long address');
+    assert.equal(lit('x'.repeat(5000), 0).length, INK_MAX_CHARS, 'one long line, all at once');
+    assert.ok(lit('x'.repeat(5000), 4790).length <= INK_MAX_CHARS);
+    const word = 'w'.repeat(INK_WORD_CHARS - 2); assert.equal(lit(`one ${word}`, 4 + word.length - 1), word, 'an ordinary long word is still one word');
+    assert.equal(lit(`one ${'w'.repeat(60)}`, 63), 'w', 'longer than any word: only the new piece');
+  });
+});
+
 test('ink in a live reply: lit, cooled, then nothing runs; the text on the page is untouched; none with less motion', async () => {
   await withDom(server, {}, async (d) => {
     const { useFreshInk } = await d.ssr('/src/v2/lib/fresh-ink.ts');
@@ -135,7 +163,11 @@ test('ink in a live reply: lit, cooled, then nothing runs; the text on the page 
       await d.act(async () => { set({ t: 'Hello there, you', live: true }); });
       assert.equal(marks.size, 0); assert.equal(asked, 0);
       delete d.w.document.documentElement.dataset.motion;
-      await d.act(async () => { set({ t: 'Hello there, you two', live: false }); });
+      await d.act(async () => { set({ t: 'Hello there, you **two', live: true }); }); assert.match(lit(), /two/);
+      await d.act(async () => { set({ t: 'Hello there, you two', live: true }); }); assert.match(lit(), /two/, 'shorter by its marks, and still lit');
+      for (let i = 0; i < 20; i++) tick(50);
+      assert.equal(queue.length, 0);
+      await d.act(async () => { set({ t: 'Hello there, you two and all', live: false }); });
       assert.equal(marks.size, 0, 'a finished reply is only text');
     } finally { [global.CSS, global.Highlight, global.requestAnimationFrame, global.cancelAnimationFrame, performance.now] = saved; }
   });

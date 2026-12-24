@@ -304,6 +304,16 @@ export function contrastIssues(c: CustomColors): ContrastIssue[] {
   return checks.map(([label, ratio, floor]) => ({ label, ratio, floor })).filter((i) => i.ratio < i.floor);
 }
 
+/** Where fresh ink starts under colours nobody has measured (a person's own, a change's accent): as much of the accent as stays 4.5:1 on the page and on the cards,
+ *  at most half; the text colour itself where there is no room. The steps down to the text colour lie between the two, so they are readable as well. */
+export function inkTone(c: CustomColors): string {
+  for (let share = 50; share > 0; share -= 5) {
+    const tone = mix(c.accent, c.text, share / 100);
+    if (contrast(tone, c.bg) >= 4.6 && contrast(tone, c.surface) >= 4.6) return tone;
+  }
+  return c.text;
+}
+
 /** The four colours on the page right now, mods and the person's own theme included, or null when one cannot be read. */
 export function readScreenColors(): CustomColors | null {
   const cs = getComputedStyle(document.documentElement);
@@ -355,10 +365,11 @@ export function customRootState(custom: CustomColors, trueBlack: boolean) {
     '--bg': oled ? null : custom.bg, '--surface': oled ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
     '--seg-model': tones?.model ?? null, '--seg-kv': tones?.kv ?? null, '--seg-track': tones?.track ?? null,
     '--seg-dev-3': devices?.[0] ?? null, '--seg-dev-4': devices?.[1] ?? null, '--seg-dev-5': devices?.[2] ?? null, '--seg-dev-6': devices?.[3] ?? null,
+    '--ink-fresh': inkTone(oled ? { ...custom, bg: BLACK_HEX, surface: normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface } : custom),
   };
   return { mode, oled, accentFg, vars };
 }
-const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6'] as const;
+const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6', '--ink-fresh'] as const;
 
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
   choice === 'system' ? (prefersLight ? 'light' : 'dark') : choice;
@@ -462,6 +473,8 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
             ? DARK_FG_HEX
             : LIGHT_FG_HEX;
           root.style.setProperty('--accent-fg', fg);
+          const now = readScreenColors();
+          if (now) root.style.setProperty('--ink-fresh', inkTone(now));
         }
         if (modOverrides.radius) ds.radius = modOverrides.radius;
         if (modOverrides.fontUi) ds.fontUi = modOverrides.fontUi;
