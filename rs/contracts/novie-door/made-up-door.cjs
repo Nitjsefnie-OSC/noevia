@@ -180,7 +180,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     const all = run.said.trim();
     const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: 0 });
     if (result !== 'failed') code = null;
-    if (all && (!code || code === 'limit')) hers(all);
+    if ((all || !run.read.length) && (!code || code === 'limit')) hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
     if (code === 'kept') { const i = door.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = door.history.splice(i, 1); const it = waits(run, 'kept'); door.kept.push(it); setTimeout(() => { door.kept = door.kept.filter((k) => k !== it); door.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
     if (code === 'away' && !has('never')) setTimeout(() => hers('I had it after all.'), stepMs * 60);
