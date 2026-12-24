@@ -308,6 +308,7 @@ export const FR_FR: Catalogue = {
   'chat.paused.declined': "Rien n’a été modifié : vous avez refusé {tools}.",
   'chat.paused.declinedNone': "Rien n’a été modifié.",
   'chat.paused.unanswered': "Rien n’a été modifié : le délai est écoulé avant votre réponse. Non exécuté : {tools}.",
+  'chat.paused.withdrawn': "Rien n’a été modifié : la page a été fermée ou rechargée avant votre réponse. Non exécuté : {tools}.",
   'chat.paused.approved': "La réponse s’est arrêtée après l’étape que vous avez approuvée, car la page a été fermée ou rechargée. Le résultat est ci-dessus.",
   'chat.paused.approvedApplied.one': "{count} modification a été enregistrée. La réponse s’est arrêtée là, car la page a été fermée ou rechargée.",
   'chat.paused.approvedApplied.other': "{count} modifications ont été enregistrées. La réponse s’est arrêtée là, car la page a été fermée ou rechargée.",
