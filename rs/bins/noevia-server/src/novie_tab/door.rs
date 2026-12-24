@@ -181,8 +181,12 @@ impl Options {
     /// The same passkey signs him in to this app. A door that is not hers any more could send the app's own sign-in
     /// challenge, and his touch would sign somebody else in as him. So his passkey never signs the door's bytes: it
     /// signs `SHA-256(label, one zero byte, the 32 bytes)`, which is good for her door and nowhere else. The label
-    /// says what he pressed. `None` when there are not exactly 32 bytes.
-    pub fn for_browser(self, pressed: Purpose) -> Option<Value> {
+    /// says what he pressed. `own_site` is the app's own `rpId`. `None` when the door names another site, or when there
+    /// are not exactly 32 bytes.
+    pub fn for_browser(self, pressed: Purpose, own_site: &str) -> Option<Value> {
+        if self.rp_id != own_site {
+            return None;
+        }
         let bytes = URL_SAFE_NO_PAD.decode(&self.challenge).ok()?;
         let bytes: [u8; 32] = bytes.try_into().ok()?;
         let mut signs = Sha256::new();
@@ -192,7 +196,7 @@ impl Options {
         let challenge = URL_SAFE_NO_PAD.encode(signs.finalize());
         Some(json!({
             "challenge": challenge,
-            "rpId": self.rp_id,
+            "rpId": own_site,
             "allowCredentials": self.allow_credentials,
             "userVerification": self.user_verification,
             "timeout": self.timeout,

@@ -21,7 +21,8 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 - The same passkey signs in to the app, so his touch never signs the door's own bytes: a door that is no
   longer hers could otherwise send the app's sign-in challenge. The app's server gives the browser
   `SHA-256(label, one zero byte, the door's 32 bytes)`, picks the label from what was pressed, and builds
-  the browser's options itself from five known fields.
+  the browser's options itself from five known fields. The site (`rpId`) is the app's own; if the door's
+  differs, nothing is asked. After a change of the web address the door's setting has to follow.
 - "Allow once" takes a touch of its own, made for that one question. "Deny" and Stop take none and
   also work when the 12 hours are over.
 

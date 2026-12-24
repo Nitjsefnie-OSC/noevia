@@ -30,6 +30,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
+/// The site the app's own passkeys are for: the host of its address.
+const SITE: &str = "127.0.0.1";
 const C: &str = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 const OTHER_ADMIN: &str = "cowork_session=other-admin-token; cowork_csrf=csrf";
 const MARKER: &str = "MARKERword";
@@ -87,6 +89,7 @@ impl Door {
             .arg(&program)
             .arg("--serve")
             .arg(&socket)
+            .args([SITE, OURS])
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -124,11 +127,6 @@ impl Door {
 
     fn touch(&self, challenge: &Value) -> Value {
         self.test(json!({"test": "touch", "options": challenge["options"]}))
-    }
-
-    /// His passkey, used at the app's own address.
-    fn touch_at_the_app(&self, options: &Value) -> Value {
-        self.test(json!({"test": "touch", "options": options, "origin": OURS}))
     }
 
     fn settings(&self) -> HashMap<&'static str, String> {
@@ -924,6 +922,8 @@ async fn a_false_door_gets_no_touch_it_could_use() {
             json!({"options": {"challenge": short}}),
             json!({"options": {"challenge": long}}),
             json!({"options": {"challenge": ""}}),
+            json!({"options": {"rpId": "elsewhere.example"}}),
+            json!({"options": {"rpId": ""}}),
         ] {
             door.set(json!({"falsely": falsely}));
             let said = him.post(route, body.clone()).await;
@@ -990,7 +990,7 @@ async fn a_false_door_gets_no_touch_it_could_use() {
     let begun = begin().await;
     let own = sign_in(
         "verify",
-        answer(&begun, door.touch_at_the_app(&begun["options"])),
+        answer(&begun, door.touch(&begun)),
     )
     .await;
     assert!(own.status == 200 && has_session(&own), "{}", own.text);
@@ -1003,7 +1003,7 @@ async fn a_false_door_gets_no_touch_it_could_use() {
         let asked = him.post(route, body.clone()).await.json();
         assert_eq!(asked["options"]["rpId"], options["rpId"]);
         assert_ne!(asked["options"]["challenge"], options["challenge"]);
-        let touched = door.touch_at_the_app(&asked["options"]);
+        let touched = door.touch(&asked);
         let stolen = sign_in("verify", answer(&begun, touched)).await;
         assert_eq!(stolen.status, 401, "{route}: {}", stolen.text);
         assert!(

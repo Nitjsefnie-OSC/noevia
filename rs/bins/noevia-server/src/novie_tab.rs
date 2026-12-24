@@ -17,7 +17,7 @@
 
 pub mod door;
 
-use crate::{egress, identity, reply, App};
+use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
@@ -391,9 +391,9 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
-        ("POST", "/unlock") => ("unlock", unlock(&settings, &him, pass, body).await),
+        ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
-        ("POST", "/approval") => ("approval", approval(&settings, pass, body).await),
+        ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
         ("POST", "/send") => match send(&settings, pass, body).await {
             Ok(stream) => return stream,
             Err(why) => ("send", Err(why)),
@@ -492,8 +492,12 @@ fn only(events: Vec<Event>) -> Result<Event, Refusal> {
     }
 }
 
-/// `pressed` is what he asked for. A door that names another purpose, or sends no 32 bytes, gets no touch.
-fn challenge(event: Event, pressed: Purpose) -> Reply {
+/// `pressed` is what he asked for. A door that names another purpose or another site, or sends no 32 bytes, gets no
+/// touch.
+async fn challenge(app: &Arc<App>, event: Event, pressed: Purpose) -> Reply {
+    let app = Arc::clone(app);
+    let own = tokio::task::spawn_blocking(move || web_address_routes::own_rp_id(&app)).await;
+    let own = own.ok().flatten().ok_or(Refusal::Odd)?;
     match event {
         Event::Challenge {
             challenge_id,
@@ -501,7 +505,7 @@ fn challenge(event: Event, pressed: Purpose) -> Reply {
             options,
             expires,
         } if purpose == pressed => {
-            let options = options.for_browser(pressed).ok_or(Refusal::Odd)?;
+            let options = options.for_browser(pressed, &own).ok_or(Refusal::Odd)?;
             ok(json!({"challenge_id": challenge_id, "options": options, "expires": expires}))
         }
         _ => Err(Refusal::Odd),
@@ -574,12 +578,23 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
     ok(json!({"messages": messages, "older": older}))
 }
 
-async fn unlock(settings: &Settings, him: &Him, pass: Option<Pass>, body: Body) -> Reply {
+async fn unlock(
+    app: &Arc<App>,
+    settings: &Settings,
+    him: &Him,
+    pass: Option<Pass>,
+    body: Body,
+) -> Reply {
     match body_of::<Unlock>(body).await? {
         Unlock::Begin {} => {
             let _place = place(&settings.shorts).await?;
             let ask = Ask::new("unlock", json!({"step": "begin"}));
-            challenge(only(door::once(settings, ask).await?)?, Purpose::Unlock)
+            challenge(
+                app,
+                only(door::once(settings, ask).await?)?,
+                Purpose::Unlock,
+            )
+            .await
         }
         Unlock::Answer {
             challenge_id,
@@ -631,7 +646,12 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
 }
 
 /// "Deny" in one step and without an unlock; "once" in two, with a touch of its own.
-async fn approval(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+async fn approval(
+    app: &Arc<App>,
+    settings: &Settings,
+    pass: Option<Pass>,
+    body: Body,
+) -> Reply {
     let Approval {
         step,
         run,
@@ -664,7 +684,7 @@ async fn approval(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply 
     let _place = place(lane).await?;
     let event = only(door::once(settings, Ask::new("approval", fields)).await?)?;
     if step == Step::Begin {
-        return challenge(event, Purpose::Once);
+        return challenge(app, event, Purpose::Once).await;
     }
     match event {
         Event::Answered {
