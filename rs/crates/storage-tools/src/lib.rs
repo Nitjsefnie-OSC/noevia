@@ -360,10 +360,10 @@ fn inside(path: &str, root: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// The private folder, as a guard: none, a normalised folder, or everything (fail closed).
+/// The private folders, as a guard: none, normalised folders, or everything (fail closed).
 enum Guard {
     Open,
-    Private(String),
+    Private(Vec<String>),
     Closed,
 }
 
@@ -372,17 +372,20 @@ impl Guard {
     /// Diary folder. The read engine prefixes every S3 path with the corpus root (everything the
     /// tools reach is inside the Diary folder), and any other kind is not identified: closed,
     /// as provider-egress `diary_folder` treats them.
-    fn new(root: Option<&str>, kind: Kind) -> Self {
-        match root {
-            None => Self::Open,
-            Some(_) if !matches!(kind, Kind::WebDav | Kind::Nextcloud) => Self::Closed,
-            Some(root) => match normalise(root) {
-                Some(n) if !n.is_empty() => Self::Private(n),
-                _ => Self::Closed,
-            },
+    fn new(roots: &[&str], kind: Kind) -> Self {
+        if roots.is_empty() {
+            return Self::Open;
         }
+        if !matches!(kind, Kind::WebDav | Kind::Nextcloud) {
+            return Self::Closed;
+        }
+        roots
+            .iter()
+            .map(|root| normalise(root).filter(|n| !n.is_empty()))
+            .collect::<Option<Vec<_>>>()
+            .map_or(Self::Closed, Self::Private)
     }
-    /// Whether `path` is the private folder or inside it. There are no Unicode normalisation
+    /// Whether `path` is a private folder or inside one. There are no Unicode normalisation
     /// tables here, so a root with any non-ASCII character fails closed: it blocks every path with
     /// a non-ASCII character (a composed and a decomposed spelling of the same name differ by
     /// bytes). An ASCII root cannot equal a non-ASCII path, so it keeps the plain rule.
@@ -390,8 +393,11 @@ impl Guard {
         match self {
             Self::Open => false,
             Self::Closed => true,
-            Self::Private(root) => normalise(path)
-                .is_none_or(|p| (!root.is_ascii() && !p.is_ascii()) || inside(&p, root)),
+            Self::Private(roots) => normalise(path).is_none_or(|p| {
+                roots
+                    .iter()
+                    .any(|root| (!root.is_ascii() && !p.is_ascii()) || inside(&p, root))
+            }),
         }
     }
 }
@@ -409,7 +415,7 @@ pub fn private_refusal(call: &Call, kind: Kind, corpus_root: &str) -> Option<Str
         | Call::DeleteFile { path } => path,
         Call::Find { folder, .. } => folder,
     };
-    Guard::new(Some(corpus_root), kind)
+    Guard::new(&[corpus_root], kind)
         .blocks(path)
         .then(|| PRIVATE_REFUSAL.to_owned())
 }
@@ -430,13 +436,24 @@ pub fn run(
     t: &mut impl Transport,
     skip: Option<&str>,
 ) -> Result<String, ToolError> {
+    run_beside(call, c, t, skip.as_slice())
+}
+
+/// [`run`] with several folders never read or descended into: the Diary folder and the ones that
+/// were it before (noevia#4540). Each follows `skip`'s rule.
+pub fn run_beside(
+    call: &Call,
+    c: &Connection,
+    t: &mut impl Transport,
+    skip: &[&str],
+) -> Result<String, ToolError> {
     let guard = Guard::new(skip, c.kind);
     // A write never lands in the Diary folder, even when a host forgets `skip` or passes another
     // folder: the connection's own Diary folder guards every write as well as `skip`.
     let own = if c.corpus_root.trim().is_empty() {
         Guard::Open
     } else {
-        Guard::new(Some(&c.corpus_root), c.kind)
+        Guard::new(&[&c.corpus_root], c.kind)
     };
     let write_guards = [&guard, &own];
     match call {

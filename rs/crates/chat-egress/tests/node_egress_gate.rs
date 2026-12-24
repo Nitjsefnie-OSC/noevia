@@ -61,6 +61,7 @@ fn storage_of(s: &JValue) -> Option<Storage> {
         kind: s.get("kind").as_str().map(units),
         corpus_root: units(s.get("corpusRoot").as_str().unwrap_or_default()),
         base_url: units(s.get("baseUrl").as_str().unwrap_or_default()),
+        ..Storage::default()
     })
 }
 

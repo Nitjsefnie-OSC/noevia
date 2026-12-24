@@ -49,6 +49,7 @@ impl<'a> OwnerBoundSecretKeys<'a> {
 // No Debug, Clone or serialization of credential-bearing configuration.
 pub struct ProjectedConnection {
     connection: Connection,
+    former_folders: Vec<String>,
     metadata_kind: String,
     row_present: bool,
     effective_role: Role,
@@ -58,6 +59,10 @@ pub struct ProjectedConnection {
 impl ProjectedConnection {
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+    /// The folders that were once the Diary folder, still as private as it (noevia#4540).
+    pub fn former_folders(&self) -> &[String] {
+        &self.former_folders
     }
     pub fn effective_role(&self) -> Role {
         self.effective_role
@@ -95,6 +100,7 @@ pub fn project_connection_with(
 ) -> Result<ProjectedConnection, ProjectionError> {
     let bound = OwnerBoundSecretKeys::bind(identity, keys)?;
     let row = connection_row::snapshot(store, &bound.owner)?;
+    let former_folders = connection_row::former_folders(store, &bound.owner)?;
     let row_present = row.is_some();
     let metadata_kind = row
         .as_ref()
@@ -139,6 +145,7 @@ pub fn project_connection_with(
     Ok(ProjectedConnection {
         secret_configured: !connection.secret.is_empty(),
         connection,
+        former_folders,
         metadata_kind,
         row_present,
         effective_role: bound.role,
@@ -181,6 +188,16 @@ pub fn metadata_json(projected: &ProjectedConnection) -> String {
             ",\"secretNeedsReauth\":false"
         });
     }
+    if !projected.former_folders.is_empty() {
+        out.push_str(",\"formerFolders\":[");
+        for (index, folder) in projected.former_folders.iter().enumerate() {
+            if index != 0 {
+                out.push(',');
+            }
+            crate::json::quote_units(&mut out, &folder.encode_utf16().collect::<Vec<_>>());
+        }
+        out.push(']');
+    }
     out.push('}');
     out
 }
@@ -215,6 +232,8 @@ pub struct EgressStorage {
     pub kind: String,
     pub corpus_root: String,
     pub base_url: String,
+    /// The folders that were once the Diary folder (noevia#4540).
+    pub former_folders: Vec<String>,
 }
 
 pub fn egress_projection(
@@ -222,16 +241,20 @@ pub fn egress_projection(
     identity: &Identity,
 ) -> Result<EgressStorage, ProjectionError> {
     let bound = OwnerBoundSecretKeys::bind(identity, None)?;
-    Ok(match connection_row::snapshot(store, &bound.owner)? {
+    let row = connection_row::snapshot(store, &bound.owner)?;
+    let former_folders = connection_row::former_folders(store, &bound.owner)?;
+    Ok(match row {
         Some(row) => EgressStorage {
             kind: row.kind,
             corpus_root: row.corpus_root,
             base_url: row.base_url,
+            former_folders,
         },
         None => EgressStorage {
             kind: "local".into(),
             corpus_root: String::new(),
             base_url: String::new(),
+            former_folders,
         },
     })
 }

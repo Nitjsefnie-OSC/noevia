@@ -140,6 +140,16 @@ pub(crate) fn snapshot(store: &Store, owner: &str) -> Result<Option<Snapshot>, P
     }).map_err(|_| ProjectionError::Unavailable)?
 }
 
+/// The account's former Diary folders ([`server_store::former_diary_folders`]) that name a folder of the
+/// storage. Read after [`snapshot`], so a change in between is seen by one of the two.
+pub(crate) fn former_folders(store: &Store, owner: &str) -> Result<Vec<String>, ProjectionError> {
+    let mut list = store
+        .read(|r| server_store::former_diary_folders(r, owner))
+        .map_err(|_| ProjectionError::Unavailable)?;
+    list.retain(|f| storage_path::safe_relative_path(f).is_ok_and(|p| !p.is_empty()));
+    Ok(list)
+}
+
 /// A connection's non-secret fields, as core's `authService.getStorage(userId)` returns them
 /// beside the secret (the region as stored; core normalises it with `normalizeS3Region`).
 #[derive(Clone, Debug, PartialEq, Eq)]

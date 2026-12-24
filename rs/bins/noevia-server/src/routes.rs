@@ -462,6 +462,7 @@ const STORAGE_INTEGRATIONS: &[&str] = &[
     "/api/integrations/storage/folder",
     "/api/integrations/storage/test",
     "/api/integrations/storage/space",
+    "/api/integrations/storage/former-folder",
     "/api/integrations/storage/nextcloud/start",
     "/api/integrations/storage/nextcloud/poll",
     "/api/integrations/storage/nextcloud/cancel",

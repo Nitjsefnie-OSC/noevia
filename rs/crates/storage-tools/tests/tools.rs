@@ -14,7 +14,7 @@ use server_storage_reads::protocol::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use storage_tools::{
-    manifest_line, parse, private_refusal, run, Call, Mode, CREATE_FOLDER, CREATE_UNCONFIRMED,
+    manifest_line, parse, private_refusal, run, run_beside, Call, Mode, CREATE_FOLDER, CREATE_UNCONFIRMED,
     DELETE_FILE, FIND_FILES, LIST_FOLDER, MAX_CONTENT_BYTES, MAX_DEPTH, MAX_FOLDERS, MAX_MATCHES,
     PRIVATE_REFUSAL, READ_FILE, TOOLS, WRITE_FILE, WRITE_UNSUPPORTED,
 };
@@ -1217,6 +1217,36 @@ fn delete_file_reads_the_version_first_and_refuses_folders() {
     );
     assert_eq!(methods(&fake), vec![Method::Propfind]);
     assert!(fake.tree.contains_key("Notes/qa-list.txt"));
+}
+
+/// noevia#4540: several private folders, each by the rule of one.
+#[test]
+fn several_private_folders_are_each_left_alone() {
+    let skip = ["New", "Diary"];
+    for (tool, args) in [
+        (LIST_FOLDER, r#"{"path":"Diary"}"#),
+        (READ_FILE, r#"{"path":"diary/2026-11.md"}"#),
+        (
+            WRITE_FILE,
+            r#"{"path":"New/a.md","content":"x","mode":"create"}"#,
+        ),
+        (DELETE_FILE, r#"{"path":"Diary/2026-11.md"}"#),
+    ] {
+        let mut fake = tree();
+        let call = parse(tool, args).unwrap();
+        let error = run_beside(&call, &connection(), &mut fake, &skip).unwrap_err();
+        assert_eq!(error.message, PRIVATE_REFUSAL, "{args}");
+        assert!(fake.requests.is_empty(), "{args}");
+    }
+    let find = parse(FIND_FILES, r#"{"extension":"md"}"#).unwrap();
+    let mut fake = tree();
+    let found = run_beside(&find, &connection(), &mut fake, &skip).unwrap();
+    assert!(!found.contains("2026-11"), "{found}");
+    // One that names no folder closes everything.
+    let list = parse(LIST_FOLDER, r#"{"path":"Notes"}"#).unwrap();
+    let mut fake = tree();
+    assert!(run_beside(&list, &connection(), &mut fake, &["Diary", ""]).is_err());
+    assert!(fake.requests.is_empty());
 }
 
 #[test]

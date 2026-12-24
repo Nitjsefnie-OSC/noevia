@@ -4,6 +4,7 @@
 //! copies a linked folder into the project, and a project's files go to whichever model answers its
 //! chats, a cloud one too. So a refresh leaves the Diary folder out ([`Diary::keeps_out`]), and copies
 //! an earlier version made, or that a newly chosen Diary folder now covers, go ([`drop_copies`]).
+//! Folders that were the Diary folder before stay out the same way (noevia#4540).
 //! The storage itself is never changed here.
 
 use crate::uploads_ingest::GROUPS;
@@ -17,7 +18,8 @@ use unicode_normalization::UnicodeNormalization;
 pub enum Diary {
     /// The Diary folder, normalised: that folder and everything in it. Empty: the Diary has no folder of its
     /// own there, so everything in the storage may be the Diary's (S3, or a Diary at the top; #4565).
-    Folder(String),
+    /// The present one is first; the others were it before and are as private.
+    Folders(Vec<String>),
     /// There is no storage a folder could be linked from.
     Unknown,
 }
@@ -28,51 +30,68 @@ impl Diary {
     /// from a root that holds the Diary folder; on S3 every path lies under the Diary's root.
     pub fn of(kind: &str, folder: &str) -> Self {
         match kind {
-            "webdav" | "nextcloud" => Self::Folder(normalise(folder).unwrap_or_default()),
-            "s3" => Self::Folder(String::new()),
+            "webdav" | "nextcloud" => Self::Folders(vec![normalise(folder).unwrap_or_default()]),
+            "s3" => Self::Folders(vec![String::new()]),
             _ => Self::Unknown,
+        }
+    }
+
+    /// With the folders that were the Diary folder before. One that names no folder says nothing.
+    pub fn and_former<'a>(mut self, former: impl IntoIterator<Item = &'a str>) -> Self {
+        if let Self::Folders(roots) = &mut self {
+            roots.extend(
+                former
+                    .into_iter()
+                    .filter_map(normalise)
+                    .filter(|f| !f.is_empty()),
+            );
+        }
+        self
+    }
+
+    fn roots(&self) -> &[String] {
+        match self {
+            Self::Folders(roots) => roots,
+            Self::Unknown => &[],
         }
     }
 
     /// Whether the Diary has no folder of its own in the storage.
     pub(crate) fn everywhere(&self) -> bool {
-        matches!(self, Self::Folder(root) if root.is_empty())
+        self.roots().first().is_some_and(String::is_empty)
     }
 
     /// Whether the file text search leaves this file out. A file the person uploaded came from no
     /// folder and is always searched. With [`Diary::Unknown`] every file from a linked folder is out.
     pub(crate) fn hides(&self, file: &JValue) -> bool {
         file.get("source").truthy()
-            && match self {
-                Self::Folder(root) => from_diary(file, root),
-                Self::Unknown => true,
-            }
+            && (*self == Self::Unknown || self.roots().iter().any(|root| from_diary(file, root)))
     }
 
     /// Whether this storage path is the Diary's, or may be.
     pub(crate) fn keeps_out(&self, path: &str) -> bool {
-        matches!(self, Self::Folder(root) if inside(path, root))
+        self.roots().iter().any(|root| inside(path, root))
     }
 
     /// Whether a refresh of `project` leaves this path of its storage out: what is in the Diary folder, but
     /// for the project's own uploads ([`own_upload`]).
     pub(crate) fn leaves_out(&self, project: &JValue, path: &str) -> bool {
-        self.keeps_out(path)
-            && !matches!(self, Self::Folder(root) if own_upload(project, path, root))
+        self.roots()
+            .iter()
+            .any(|root| inside(path, root) && !own_upload(project, path, root))
     }
 
     /// Whether `file` of `project` is a copy a refresh made of something in the Diary folder.
     pub(crate) fn copied(&self, project: &JValue, file: &JValue) -> bool {
-        let Self::Folder(root) = self else {
-            return false;
-        };
         file.get("source").truthy()
-            && from_diary(file, root)
-            && !(file.get("source").as_str() == project.get("projectFolder").as_str()
-                && file
-                    .get("name")
-                    .as_str()
-                    .is_some_and(|n| own_upload(project, n, root)))
+            && self.roots().iter().any(|root| {
+                from_diary(file, root)
+                    && !(file.get("source").as_str() == project.get("projectFolder").as_str()
+                        && file
+                            .get("name")
+                            .as_str()
+                            .is_some_and(|n| own_upload(project, n, root)))
+            })
     }
 
     /// Whether the linked `folder` of `project` is itself in the Diary folder. The project's own folder is
@@ -341,6 +360,34 @@ mod tests {
             Ok(0)
         );
         assert_eq!(listed(&dir), ["p1/plan.md from p1"]);
+    }
+
+    #[test]
+    fn a_folder_that_was_the_diary_folder_before_is_as_private_as_the_present_one() {
+        let d = Diary::of("webdav", "New").and_former(["Old/Diary", "", "../x"]);
+        for p in ["New/a.md", "Old/Diary", "old/diary/2031/a.md"] {
+            assert!(d.keeps_out(p) && d.hides(&file(p, "Old")), "{p}");
+        }
+        assert!(!d.everywhere() && !d.keeps_out("Old/plan.md") && !d.keeps_out("Work/a.md"));
+        // Without a folder of its own the Diary may be anywhere, whatever was before.
+        assert!(Diary::of("s3", "").and_former(["Old"]).everywhere());
+        assert_eq!(Diary::of("local", "").and_former(["Old"]), Diary::Unknown);
+        // Copies go from both; an upload in the project's own folder stays, wherever that is.
+        let (root, dir) = account(
+            serde_json::json!({"projects":[{"id":"p1","projectFolder":"Old/Diary/p1","files":[
+            {"name":"Old/Diary/a.md","source":"Old","content":"made-up entry"},
+            {"name":"New/b.md","source":"New","content":"made-up entry"},
+            {"name":"Old/plan.md","source":"Old","content":"plan"},
+            {"name":"Old/Diary/p1/Text/up.md","source":"Old/Diary/p1","content":"upload"}]}]}),
+        );
+        assert_eq!(drop_copies(at(root.path()), &d), Ok(2));
+        assert_eq!(
+            listed(&dir),
+            [
+                "Old/plan.md from Old",
+                "Old/Diary/p1/Text/up.md from Old/Diary/p1"
+            ]
+        );
     }
 
     #[test]

@@ -300,6 +300,35 @@ async fn prove(dialect: Dialect) {
     }
     assert_eq!(state(&dav), start, "{tag}: a Diary call changed storage");
 
+    // noevia#4540: a folder that was the Diary folder before is left alone like the present one.
+    let db = Connection::open(dir.path().join("cowork.db")).unwrap();
+    let key = format!("storage:former-diary-folders:{OWNER}");
+    let former = |value: &str| {
+        db.execute(
+            "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
+            [key.as_str(), value],
+        )
+        .unwrap();
+    };
+    let list = |path: &'static str| {
+        let app = Arc::clone(&app);
+        async move {
+            let arguments = format!(r#"{{"path":"{path}"}}"#);
+            call(&app, OWNER, "storage_list_folder", &arguments, false).await
+        }
+    };
+    former(r#"["QA/sub"]"#);
+    assert!(list("QA/sub").await.error, "{tag}");
+    assert!(take_seen(&dav, &mut all).is_empty(), "{tag}");
+    assert!(!list("QA").await.error, "{tag}");
+    // A list that can't be read closes storage; it never counts as empty.
+    take_seen(&dav, &mut all);
+    former("[1");
+    assert!(list("QA").await.error, "{tag}");
+    assert!(take_seen(&dav, &mut all).is_empty(), "{tag}");
+    db.execute("DELETE FROM settings WHERE key=?1", [key.as_str()])
+        .unwrap();
+
     // A path that leaves the storage root is refused before any request.
     for (name, arguments) in [
         (

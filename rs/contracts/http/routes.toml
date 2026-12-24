@@ -704,6 +704,13 @@ owner = "rust"
 methods = ["GET"]
 
 [[route]]
+# noevia#4540: a folder that was once the account's Diary folder stops being private
+# (storage_integration_routes.rs); Node never had this path.
+path = "/api/integrations/storage/former-folder"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
 path = "/api/integrations/storage/folder"
 owner = "rust"
 methods = ["POST"]

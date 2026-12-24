@@ -1267,15 +1267,21 @@ pub(crate) fn diary_folder(app: &App, user: &str) -> Option<Diary> {
         .store_blocking()
         .and_then(|store| {
             store.read(|r| {
-                r.row(
+                let row = r.row(
                     "SELECT kind,corpus_root FROM storage_connections WHERE user_id=?1",
                     [user],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                )
+                )?;
+                // After the row: a folder left in between is in one of the two.
+                Ok(row.map(|(kind, folder)| {
+                    server_store::former_diary_folders(r, user).map(|former| {
+                        Diary::of(&kind, &folder).and_former(former.iter().map(String::as_str))
+                    })
+                }))
             })
         })
         .ok()?;
-    Some(row.map_or(Diary::Unknown, |(kind, folder)| Diary::of(&kind, &folder)))
+    row.map_or(Some(Diary::Unknown), Result::ok)
 }
 
 /// The user's storage kind as core's createProject reads it (`authService.getStorage(userId, true)`

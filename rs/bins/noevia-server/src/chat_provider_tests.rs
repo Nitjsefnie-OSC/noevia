@@ -1148,6 +1148,7 @@ fn the_storage_projection_drops_user_information() {
         kind: "nextcloud".into(),
         corpus_root: "Cowork/Diary".into(),
         base_url: "https://qa:secret@qa-files.example/remote.php/dav/files/qa".into(),
+        former_folders: vec!["Alt/Tagebuch".into()],
     };
     let p = egress_storage(&s);
     assert_eq!(
@@ -1155,6 +1156,7 @@ fn the_storage_projection_drops_user_information() {
         "https://qa-files.example/remote.php/dav/files/qa"
     );
     assert_eq!(String::from_utf16_lossy(&p.corpus_root), "Cowork/Diary");
+    assert_eq!(p.former, ["Alt/Tagebuch".encode_utf16().collect::<Vec<_>>()]);
     assert_eq!(
         p.kind.map(|k| String::from_utf16_lossy(&k)),
         Some("nextcloud".into())

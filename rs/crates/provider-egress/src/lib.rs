@@ -151,6 +151,8 @@ pub struct Storage {
     pub corpus_root: Vec<u16>,
     /// `String(storage.baseUrl || '')`.
     pub base_url: Vec<u16>,
+    /// The folders that were once the Diary folder, each as private as it (noevia#4540). Not Node's.
+    pub former: Vec<Vec<u16>>,
 }
 
 fn starts_with(s: &[u16], prefix: &str) -> bool {
@@ -692,8 +694,28 @@ fn is_tree_tool(name: &[u16]) -> bool {
 
 /// `toolRefusal({ provider, toolName, rawArgs, storage })` with `name = String(toolName || '')`
 /// and `raw_args` the JSON value the host sent: a string is parsed (`''` as `{}`), a falsy
-/// non-string is `{}`, anything else is used as is.
+/// non-string is `{}`, anything else is used as is. A former Diary folder refuses as the present one.
 pub fn tool_refusal(
+    provider: Option<&Provider>,
+    name: &[u16],
+    raw_args: &Value,
+    storage: Option<&Storage>,
+) -> Option<Vec<u16>> {
+    refusal_beside_one(provider, name, raw_args, storage).or_else(|| {
+        let now = storage?;
+        now.former.iter().find_map(|folder| {
+            let then = Storage {
+                kind: now.kind.clone(),
+                corpus_root: folder.clone(),
+                base_url: now.base_url.clone(),
+                former: Vec::new(),
+            };
+            refusal_beside_one(provider, name, raw_args, Some(&then))
+        })
+    })
+}
+
+fn refusal_beside_one(
     provider: Option<&Provider>,
     name: &[u16],
     raw_args: &Value,
@@ -904,6 +926,7 @@ fn storage_of(v: &Value) -> Result<Option<Storage>, Refusal> {
         kind: opt_str(kind)?,
         corpus_root: string(root)?,
         base_url: string(base)?,
+        former: Vec::new(),
     }))
 }
 
@@ -1049,6 +1072,7 @@ mod tests {
             kind: Some(units("nextcloud")),
             corpus_root: units(root),
             base_url: units("https://nc.example/remote.php/dav/files/u"),
+            former: Vec::new(),
         }
     }
     fn refusal(name: &str, args: &str, storage: &Storage) -> Option<String> {
@@ -1085,6 +1109,39 @@ mod tests {
         ] {
             assert_eq!(refused(plain), None, "{plain}");
         }
+    }
+
+    /// noevia#4540: choosing another Diary folder moves nothing, so the old one stays closed.
+    #[test]
+    fn a_former_diary_folder_is_refused_like_the_present_one() {
+        let now = nc("New");
+        let both = Storage {
+            former: vec![units("Old/Diary")],
+            ..nc("New")
+        };
+        let read = |path: &str, st: &Storage| {
+            refusal(
+                "nc_webdav_read_file",
+                &format!(r#"{{"path":"{path}"}}"#),
+                st,
+            )
+        };
+        assert_eq!(read("Old/Diary/a.md", &now), None);
+        for path in ["Old/Diary/a.md", "old/diary", "New/b.md"] {
+            assert!(read(path, &both).is_some(), "{path}");
+        }
+        for path in ["Old/plan.md", "Work/a.md"] {
+            assert_eq!(read(path, &both), None, "{path}");
+        }
+        // From a folder above it, a search would go through it.
+        let search = |st: &Storage| refusal("nc_webdav_search_files", r#"{"path":"Old"}"#, st);
+        assert!(search(&now).is_none() && search(&both).is_some());
+        // A name that can't be compared closes storage, as a present folder of that name does.
+        let odd = Storage {
+            former: vec![units("Ημερολόγιο")],
+            ..nc("New")
+        };
+        assert!(read("Work/a.md", &odd).is_some());
     }
 
     #[test]

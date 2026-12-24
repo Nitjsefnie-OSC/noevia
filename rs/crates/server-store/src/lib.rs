@@ -1135,6 +1135,31 @@ pub struct WriteTx<'a> {
     delete_open: &'a AtomicBool,
 }
 
+fn former_diary_key(user_id: &str) -> String {
+    format!("storage:former-diary-folders:{user_id}")
+}
+
+/// A Diary folder as the list keeps it: no slashes or spaces around it.
+fn bare_folder(folder: &str) -> &str {
+    folder.trim_matches(|c: char| c == '/' || c.is_whitespace())
+}
+
+/// The folders that were once the account's Diary folder (noevia#4540). Choosing another one moves
+/// nothing, so they stay as private as the Diary until the person says otherwise
+/// ([`WriteTx::release_former_diary_folder`]). A list that can't be read is an error, never "none".
+/// Read it after the connection row: a change in between is then seen by one of the two.
+pub fn former_diary_folders(r: &Reader<'_>, user_id: &str) -> Result<Vec<String>, StoreError> {
+    let stored: Option<String> = r.row(
+        "SELECT value FROM settings WHERE key=?1",
+        [former_diary_key(user_id)],
+        |row| row.get(0),
+    )?;
+    stored.map_or(Ok(Vec::new()), |text| {
+        serde_json::from_str(&text)
+            .map_err(|_| StoreError::Sqlite("the list of former Diary folders is damaged".into()))
+    })
+}
+
 /// Opens the `settings` grant for one statement (prepared uncached, so no authorized statement
 /// outlives it) and closes it again whatever happens.
 struct SettingsWindow<'a>(&'a AtomicBool);
@@ -1388,6 +1413,9 @@ impl WriteTx<'_> {
     /// Exactly core auth.cjs `saveStorage`'s upsert (sbstndalton/noevia#2190: a Nextcloud sign-in
     /// that completed, saved by the Rust front), under its own capability; the values are already
     /// normalized and the secret sealed by the caller. The audit row is the caller's.
+    ///
+    /// The Diary folder this replaces joins the account's former ones in the same transaction
+    /// ([`former_diary_folders`], noevia#4540); a list that can't be read refuses the save.
     #[allow(clippy::too_many_arguments)]
     pub fn save_storage_connection(
         &self,
@@ -1402,6 +1430,21 @@ impl WriteTx<'_> {
         corpus_root: &str,
         updated_at: i64,
     ) -> Result<usize, StoreError> {
+        let left: Option<String> = self.reader().row(
+            "SELECT corpus_root FROM storage_connections WHERE user_id=?1 AND kind IN ('webdav','nextcloud')",
+            [user_id],
+            |r| r.get(0),
+        )?;
+        if let Some(left) = left.as_deref().map(bare_folder) {
+            let mut former = former_diary_folders(&self.reader(), user_id)?;
+            if !left.is_empty()
+                && left != bare_folder(corpus_root)
+                && !former.iter().any(|f| f == left)
+            {
+                former.push(left.to_owned());
+                self.set_former_diary_folders(user_id, &former)?;
+            }
+        }
         self.storage_open.store(true, Ordering::SeqCst);
         let _close = SettingsWindow(self.storage_open);
         let mut stmt = self.conn.prepare(
@@ -1420,6 +1463,39 @@ impl WriteTx<'_> {
             corpus_root,
             updated_at
         ])?)
+    }
+
+    /// The person says a former Diary folder of theirs is no longer private. `false`: it was not listed.
+    pub fn release_former_diary_folder(
+        &self,
+        _storage: RustStorageIntegrations,
+        user_id: &str,
+        folder: &str,
+    ) -> Result<bool, StoreError> {
+        let mut former = former_diary_folders(&self.reader(), user_id)?;
+        let before = former.len();
+        former.retain(|f| f != bare_folder(folder));
+        if former.len() == before {
+            return Ok(false);
+        }
+        self.set_former_diary_folders(user_id, &former)?;
+        Ok(true)
+    }
+
+    fn set_former_diary_folders(&self, user_id: &str, list: &[String]) -> Result<(), StoreError> {
+        let key = former_diary_key(user_id);
+        self.settings_open.store(true, Ordering::SeqCst);
+        let _close = SettingsWindow(self.settings_open);
+        if list.is_empty() {
+            self.conn
+                .execute("DELETE FROM settings WHERE key=?1", [key])?;
+        } else {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO settings(key,value) VALUES(?1,?2)",
+                [key, serde_json::json!(list).to_string()],
+            )?;
+        }
+        Ok(())
     }
 
     /// Exactly core rust-storage-connection.cjs `RESEAL_SQL`, the secrets rotation's compare-and-swap
@@ -1567,6 +1643,8 @@ impl WriteTx<'_> {
         _cap: RustAccountDeletion,
         user_id: &str,
     ) -> Result<usize, StoreError> {
+        // Not a row the account's own cascade reaches.
+        self.set_former_diary_folders(user_id, &[])?;
         self.delete_open.store(true, Ordering::SeqCst);
         let _close = SettingsWindow(self.delete_open);
         let mut stmt = self.conn.prepare("DELETE FROM users WHERE id=?1")?;

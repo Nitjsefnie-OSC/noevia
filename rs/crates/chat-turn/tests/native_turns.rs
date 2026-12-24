@@ -3340,6 +3340,7 @@ fn recorded_gate(case: &JValue) -> Option<Egress> {
                 .map(|k| k.encode_utf16().collect()),
             corpus_root: units(storage.get("corpusRoot")),
             base_url: units(storage.get("baseUrl")),
+            ..chat_egress::Storage::default()
         }),
     })
 }

@@ -301,6 +301,11 @@ pub fn egress_storage(
         kind: Some(s.kind.encode_utf16().collect()),
         corpus_root: s.corpus_root.encode_utf16().collect(),
         base_url: without_userinfo(&s.base_url).encode_utf16().collect(),
+        former: s
+            .former_folders
+            .iter()
+            .map(|f| f.encode_utf16().collect())
+            .collect(),
     }
 }
 

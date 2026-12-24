@@ -2530,4 +2530,76 @@ async fn copies_leave_the_projects_when_a_diary_folder_is_chosen_and_at_start_up
     noevia_server::source_startup::run(&app).await;
     assert_eq!(names(), left);
     assert_eq!(row(&db, A).unwrap().4, "Notes/Diary");
+    // noevia#4540: another folder moves nothing, so the one left stays as private as it was.
+    write();
+    let (status, saved) = put(f.addr, ADMIN, &save("New")).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        saved["formerFolders"],
+        serde_json::json!(["Elsewhere", "Notes/Diary"])
+    );
+    assert_eq!(names(), left);
+    write();
+    noevia_server::source_startup::run(&app).await;
+    assert_eq!(names(), left, "at start-up too");
+    let path = "/api/integrations/storage/former-folder";
+    let (_, shown) = raw(f.addr, "GET", CONNECTION, ADMIN, "", b"").await;
+    assert_eq!(shown["formerFolders"], saved["formerFolders"]);
+    // Only the account itself can say that one is no longer private.
+    let body = r#"{"folder":"Notes/Diary"}"#;
+    assert_eq!(call(f.addr, path, MEMBER, body).await.0, 404);
+    assert_eq!(
+        raw(f.addr, "POST", path, ADMIN, "", body.as_bytes())
+            .await
+            .0,
+        403,
+        "no CSRF token"
+    );
+    let (status, after) = call(f.addr, path, ADMIN, body).await;
+    assert_eq!(status, 200);
+    assert_eq!(after["formerFolders"], serde_json::json!(["Elsewhere"]));
+    assert!(after.get("secret").is_none());
+    assert_eq!(call(f.addr, path, ADMIN, body).await.0, 404);
+    write();
+    assert_eq!(put(f.addr, ADMIN, &save("New")).await.0, 200);
+    assert_eq!(names().len(), 3, "an ordinary folder now");
+}
+
+/// noevia#4578: a folder the path rule refuses would be saved as no folder at all.
+#[tokio::test]
+async fn a_mistyped_diary_folder_is_refused_and_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let dav = upstream(false).await;
+    dav.set(|_: &Seen| now(reply("207 Multi-Status", "", "")));
+    let f = front(d.path()).await;
+    let save = |root: &str| {
+        serde_json::json!({"kind":"webdav","baseUrl":format!("{}/dav", dav.base("http")),
+            "username":"alice","secret":"synthetic-secret","corpusRoot":root})
+        .to_string()
+    };
+    assert_eq!(put(f.addr, ADMIN, &save("Notes/Diary")).await.0, 200);
+    let before = row(&db, A);
+    for root in [".", "..", "./Diary", "a/../b", "\\", " /Diary"] {
+        let (status, body) = put(f.addr, ADMIN, &save(root)).await;
+        assert_eq!(status, 400, "{root:?}");
+        assert_eq!(body["code"], "storageFolderRefused", "{root:?}");
+        assert_eq!(row(&db, A), before, "{root:?}");
+        let poll = serde_json::json!({"flowId":"none","corpusRoot":root}).to_string();
+        let (status, body) = call(
+            f.addr,
+            "/api/integrations/storage/nextcloud/poll",
+            ADMIN,
+            &poll,
+        )
+        .await;
+        assert_eq!(
+            (status, body["code"].as_str()),
+            (400, Some("storageFolderRefused"))
+        );
+    }
+    // No folder is a choice, and one with slashes around it is a folder.
+    for root in ["", "/", "/Notes/Diary/"] {
+        assert_eq!(put(f.addr, ADMIN, &save(root)).await.0, 200, "{root:?}");
+    }
 }

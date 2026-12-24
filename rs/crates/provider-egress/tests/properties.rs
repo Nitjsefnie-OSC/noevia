@@ -259,6 +259,7 @@ fn storage(root: &str) -> Storage {
         kind: Some(units("nextcloud")),
         corpus_root: units(root),
         base_url: units("https://nc.example/remote.php/dav/files/alice"),
+        ..Storage::default()
     }
 }
 

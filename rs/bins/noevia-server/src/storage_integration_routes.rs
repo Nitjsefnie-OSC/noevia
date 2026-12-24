@@ -51,6 +51,8 @@ pub const TEST: &str = "/api/integrations/storage/test";
 /// Track S1 (sbstndalton/noevia#2768): the personal space's WebDAV address, asked of the server's
 /// LibreGraph drives list; nothing is saved.
 pub const SPACE: &str = "/api/integrations/storage/space";
+/// noevia#4540: the person says a former Diary folder of theirs is no longer private.
+pub const FORMER: &str = "/api/integrations/storage/former-folder";
 pub const NEXTCLOUD_START: &str = "/api/integrations/storage/nextcloud/start";
 pub const NEXTCLOUD_POLL: &str = "/api/integrations/storage/nextcloud/poll";
 pub const NEXTCLOUD_CANCEL: &str = "/api/integrations/storage/nextcloud/cancel";
@@ -58,6 +60,7 @@ pub const ROUTES: &[&str] = &[
     FOLDER,
     TEST,
     SPACE,
+    FORMER,
     NEXTCLOUD_START,
     NEXTCLOUD_POLL,
     NEXTCLOUD_CANCEL,
@@ -927,6 +930,17 @@ fn saved_object(p: &owner_secret::ProjectedConnection) -> JValue {
             JValue::Bool(p.secret_needs_reauth()),
         ));
     }
+    if !p.former_folders().is_empty() {
+        items.push((
+            "formerFolders".into(),
+            JValue::Arr(
+                p.former_folders()
+                    .iter()
+                    .map(|f| JValue::Str(f.clone()))
+                    .collect(),
+            ),
+        ));
+    }
     JValue::Obj(items)
 }
 
@@ -1098,10 +1112,59 @@ pub async fn serve(
         FOLDER => folder(&ctx, &body).await,
         TEST => test(&ctx, &body).await,
         SPACE => space(&ctx, &body).await,
+        FORMER => former_folder(&ctx, &body).await,
         NEXTCLOUD_START => start(&ctx, &body).await,
         NEXTCLOUD_CANCEL => cancel(&ctx, &body).await,
         _ => poll(&ctx, &body).await,
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// POST /former-folder {"folder":...}: that former Diary folder is an ordinary one from now on.
+
+async fn former_folder(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
+    let folder = or_empty(body.get("folder"));
+    let ctx2 = Arc::clone(ctx);
+    let done = tokio::task::spawn_blocking(move || -> Result<bool, StoreError> {
+        let user = ctx2.user();
+        let now = identity::now_ms();
+        ctx2.app.writes.writer()?.write(|tx| {
+            let gone = tx.release_former_diary_folder(
+                RustStorageIntegrations::owned(),
+                &user,
+                &folder,
+            )?;
+            if gone {
+                // No folder name: the log is not the Diary's.
+                tx.execute(
+                    "INSERT INTO audit_events(actor_user_id,target_user_id,action,detail,created_at) VALUES(?1,?1,'storage.former-folder','{}',?2)",
+                    server_store::rusqlite::params![user, now],
+                )?;
+            }
+            Ok(gone)
+        })
+    })
+    .await;
+    match done {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => return error(404, "not a former Diary folder"),
+        _ => return unavailable(),
+    }
+    let Some(mut saved) = ctx.saved().await else {
+        return unavailable();
+    };
+    if let JValue::Obj(items) = &mut saved {
+        items.retain(|(k, _)| k != "secret");
+    }
+    answer(StatusCode::OK, &saved)
+}
+
+/// Whether a Diary folder on WebDAV or Nextcloud can't be used as typed (noevia#4578): `.`, `../x`,
+/// ` /Diary`. Saved, it would count as no folder at all. Empty is a choice, not a mistake.
+fn folder_refused(folder: &str) -> bool {
+    let bare = folder.trim_matches(|c: char| c == '/' || c.is_whitespace());
+    !bare.is_empty()
+        && storage_path::safe_relative_path(folder.trim_matches('/')).map_or(true, |p| p.is_empty())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1622,6 +1685,9 @@ async fn cancel(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
 }
 
 async fn poll(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
+    if folder_refused(&or_empty(body.get("corpusRoot"))) {
+        return coded(400, FOLDER_REFUSED, "storageFolderRefused");
+    }
     let flow_id = or_empty(body.get("flowId"));
     let looked = {
         let id = flow_id.clone();
@@ -1981,7 +2047,9 @@ pub fn write_row(
     })?;
     if saved {
         // Projects may hold copies of what is the Diary folder from now on.
-        let diary = server_projects::diary_folder::Diary::of(row.kind, &row.corpus_root);
+        let diary = crate::project_routes::diary_folder(app, user).unwrap_or_else(|| {
+            server_projects::diary_folder::Diary::of(row.kind, &row.corpus_root)
+        });
         crate::source_startup::drop_diary_copies(app, user, &diary);
     }
     Ok(saved)
@@ -2053,6 +2121,8 @@ const SECRET_NEEDED_AGAIN: &str =
     "Enter the password again. The saved one is only used while the address, username and storage type stay the same.";
 const CHANGED_MEANWHILE: &str =
     "The storage connection was changed somewhere else just now. Load it again, then try once more.";
+const FOLDER_REFUSED: &str =
+    "That is not a folder name. Type the folder's path from the top of the storage, like Notes/Diary.";
 const REGION_INVALID: &str =
     "Region must be 1-32 lowercase letters, digits, or dashes (for example eu-west-1)";
 
@@ -2182,6 +2252,9 @@ async fn put_connection(ctx: &Arc<Ctx>, body: &JValue) -> Response<Body> {
         return error(400, REGION_INVALID);
     }
     let dav = matches!(body.get("kind").as_str(), Some("nextcloud" | "webdav"));
+    if dav && folder_refused(&or_empty(body.get("corpusRoot"))) {
+        return coded(400, FOLDER_REFUSED, "storageFolderRefused");
+    }
     let mut warning = None;
     let mut space = None;
     if dav {

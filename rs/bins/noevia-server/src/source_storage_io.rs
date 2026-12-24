@@ -344,7 +344,12 @@ impl Session {
             waited: Duration::ZERO,
             refused: false,
         };
-        let out = storage_tools::run(call, connection, &mut t, Some(&connection.corpus_root));
+        // The folders that were the Diary's before are as private as the one it has now (#4540).
+        let skip: Vec<&str> = std::iter::once(&connection.corpus_root)
+            .chain(self.projected.former_folders())
+            .map(String::as_str)
+            .collect();
+        let out = storage_tools::run_beside(call, connection, &mut t, &skip);
         if t.inner.taint_refused {
             return refuse(crate::egress::TAINTED_ERR_CODE);
         }

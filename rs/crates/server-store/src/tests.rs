@@ -659,6 +659,62 @@ fn storage_connections_take_only_the_save_upsert() {
     assert_eq!(count(&node, "SELECT count(*) FROM storage_connections"), 1);
 }
 
+/// noevia#4540: the folder a save replaces is kept beside the connection, for that account alone.
+#[test]
+fn a_replaced_diary_folder_stays_on_the_accounts_list_until_it_is_released() {
+    let (dir, node) = node_db();
+    let w = Writer::open(dir.path(), RustAuth::owned()).unwrap();
+    let cap = RustStorageIntegrations::owned();
+    let save = |user: &str, kind: &str, root: &str| {
+        w.write(|tx| {
+            tx.save_storage_connection(cap, user, kind, "", "", "", "", "", root, 5)?;
+            Ok(())
+        })
+    };
+    let list = |user: &str| w.read(|r| former_diary_folders(r, user));
+    let none: Vec<String> = Vec::new();
+    save("u1", "webdav", "/Old/Diary/").unwrap();
+    assert_eq!(list("u1").unwrap(), none);
+    save("u1", "webdav", "Old/Diary").unwrap();
+    assert_eq!(list("u1").unwrap(), none, "the same folder");
+    save("u1", "nextcloud", "New").unwrap();
+    save("u1", "local", "").unwrap();
+    save("u1", "s3", "notes").unwrap();
+    save("u1", "webdav", "Third").unwrap();
+    save("u1", "webdav", "New").unwrap();
+    save("u1", "webdav", "Third").unwrap();
+    assert_eq!(list("u1").unwrap(), ["Old/Diary", "New", "Third"]);
+    assert_eq!(list("u2").unwrap(), none, "another account");
+    let release = |user: &str, folder: &str| {
+        w.write(|tx| tx.release_former_diary_folder(cap, user, folder))
+            .unwrap()
+    };
+    assert!(!release("u2", "New") && !release("u1", "Old"));
+    assert!(release("u1", "New/") && release("u1", "Third"));
+    assert_eq!(list("u1").unwrap(), ["Old/Diary"]);
+    // A save that is undone leaves the list as it was.
+    let undone: Result<(), StoreError> = w.write(|tx| {
+        tx.save_storage_connection(cap, "u1", "webdav", "", "", "", "", "", "Fourth", 6)?;
+        Err(StoreError::Poisoned)
+    });
+    assert!(undone.is_err());
+    assert_eq!(list("u1").unwrap(), ["Old/Diary"]);
+    // A list that can't be read is never "none": nothing is saved over it.
+    node.execute_batch(
+        "UPDATE settings SET value='[1' WHERE key='storage:former-diary-folders:u1'",
+    )
+    .unwrap();
+    assert!(list("u1").is_err() && save("u1", "webdav", "Fifth").is_err());
+    let root: String = node
+        .query_row(
+            "SELECT corpus_root FROM storage_connections WHERE user_id='u1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(root, "Third");
+}
+
 #[test]
 fn tool_policies_take_only_the_upsert() {
     // sbstndalton/noevia#2190 round 7: Settings -> Connectors' one statement, never a delete.
@@ -1035,11 +1091,23 @@ fn deleting_an_account_cascades_through_every_table_it_owns_and_only_through_its
     let res = writer.write(|w| w.execute("DELETE FROM users WHERE id='u1'", []));
     assert!(matches!(res, Err(StoreError::NotOwned(_))), "{res:?}");
     assert_eq!(count(&node, "SELECT count(*) FROM users"), 2);
+    node.execute_batch(
+        "INSERT INTO settings(key,value) VALUES('storage:former-diary-folders:u1','[\"Old\"]'),('storage:former-diary-folders:u2','[\"Old\"]')",
+    )
+    .unwrap();
     // The window is closed again after a statement: a plain delete of a cascaded table stays refused.
     let gone = writer
         .write(|w| w.delete_user(RustAccountDeletion::owned(), "u1"))
         .unwrap();
     assert_eq!(gone, 1);
+    assert_eq!(
+        count(
+            &node,
+            "SELECT count(*) FROM settings WHERE key LIKE 'storage:former-diary-folders:%'"
+        ),
+        1,
+        "the other account's list stays"
+    );
     for table in [
         "sessions",
         "user_features",
