@@ -8,7 +8,10 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* As wide on both sides as the menu button, so the middle is the middle. */
 .top[data-mobile] .title:has(.nt-bar) { padding-inline: 0 }
 .top[data-mobile] [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: var(--tap) }
+/* No line under it: the talk fades out below the quiet place. */
+.top[data-mobile]:has(.nt-bar) { border-bottom-color: transparent }
 .nt-sky { flex: none; height: 40px }
+.nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 var(--sp-5)) }
 .nt-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none }
 .nt-col { position: relative; display: flex; flex-direction: column; gap: var(--sp-6); width: 100%; max-width: var(--prose-max); min-height: 100%; margin-inline: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6) }
 .nt-older { align-self: center }
@@ -72,7 +75,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
 @media (pointer: coarse) { .nt-more, .nt-below button, .nt-stop .nav-i { min-height: 44px } }
 /* A phone on its side: the words need the height. */
-@media (max-height: 480px) { .nt-sky { display: none } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) }
+@media (max-height: 480px) { .nt-sky { display: none } .nt-scroll { mask-image: none } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) }
   /* Her question needs it too: one row of answers, and the message box waits. */
   .nt[data-asks] .nt-box { display: none }
   .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; padding-block: var(--sp-2) } }

@@ -228,6 +228,8 @@ async function walk(browser, size, scheme) {
 
     // Her question while he reads further up.
     await say('#command while I read');
+    // Up only once she has begun: before her first word the page still follows his own message.
+    await page.waitForFunction(() => /I want/.test(document.querySelector('[data-novie-live]')?.textContent || ''), null, { timeout: 8000 });
     await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = 0; });
     const pill = page.locator('[data-novie-below="question"]');
     await pill.waitFor({ timeout: 8000 });

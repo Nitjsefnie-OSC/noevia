@@ -1099,7 +1099,7 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
 }
 
 /** Novie's menu: her computer and her place; then one way to what the old page still holds until it has a new home. */
-function HerList({ surface, nav, sheet, place, computer, extra }: { surface: Surface | null; nav: Nav; sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
+function HerList({ surface, nav, place, computer, extra }: { surface: Surface | null; nav: Nav; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
   const parts = useHashParts();
   const onHers = surface === 'agents';
@@ -1115,7 +1115,6 @@ function HerList({ surface, nav, sheet, place, computer, extra }: { surface: Sur
         <RailRow icon={ListChecks} label={t('rail.hers.earlier')} collapsed={false} active={onHers && !!parts[0]} onClick={() => nav('agents', 'tasks')}
           trailing={waiting > 0 ? <span aria-label={t('rail.waiting', { count: waiting })} className="badge">{waiting}</span> : null} />
       )}
-      {!sheet && <AgentStopSection collapsed={false} />}
     </>
   );
 }
@@ -1154,7 +1153,7 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   // Only an administrator starts a task.
   if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
-  if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="end">{t('rail.hers.working')}</span> : null} />;
+  if (agents && novie) return <RailRow icon={MessageCircle} label={t('rail.hers.talk')} collapsed={collapsed} active={surface === 'agents' && !parts[0]} onClick={() => { go('agents'); onNavigate?.(); }} trailing={working ? <span className="flex-none text-xs text-fg-muted">{t('rail.hers.working')}</span> : null} />;
   const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (
     <RailRow
@@ -1180,7 +1179,7 @@ export function RailList({ mode, surface, collapsed, rail, agentNav, onNavigate,
   const novie = useNovieHome().on;
   return (
     <div data-rail-list={mode} className="flex flex-col gap-3 pb-3">
-      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} sheet={sheet} place={place} computer={computer} extra={extra} />
+      {mode === 'agents' && novie ? <HerList surface={surface} nav={nav} place={place} computer={computer} extra={extra} />
         : mode === 'agents' ? <AgentsList surface={surface} collapsed={collapsed} agentNav={agentNav} nav={nav} onNavigate={onNavigate} sheet={sheet} place={place} computer={computer} extra={extra} />
         : mode === 'code' ? <CodeList surface={surface} onNavigate={onNavigate} />
         : mode === 'diary' ? <DiaryList collapsed={collapsed} nav={nav} />
@@ -1252,6 +1251,7 @@ export function Rail({
       <div className="side-scroll">
         <RailList mode={mode} surface={surface} collapsed={false} rail={rail} agentNav={agentNav} place={place} computer={computer} />
       </div>
+      {hers && <div className="side-stop"><AgentStopSection collapsed={false} /></div>}
       <div className="side-foot">
         <ProfileButton onSettings={onSettings} />
       </div>

@@ -42,7 +42,8 @@ async function app({ flags = { agents: true, novieTab: true }, phone = true, has
     await d.mount(around.reduceRight((child, P) => E(P, null, child), E(await load('shell/AppShell.tsx', 'AppShell'))));
     await d.settle(500);
     const user = Object.keys(d.w.localStorage).find((k) => k.startsWith('noevia.v2.startsWith.'));
-    await fn(d, { user });
+    // Its waits (she sleeps for minutes) must not keep the test open.
+    try { await fn(d, { user }); } finally { (await d.ssr('/src/v2/data/streaming-state.ts')).clearChatStreams(); }
   });
 }
 const bar = (d) => d.qa('[data-phone-tabs] :is([data-phone-tab], [data-tab-kept])').map((b) => b.dataset.phoneTab ?? 'kept');
@@ -146,6 +147,7 @@ test('locked: no menu and no state, an empty sun, and what stops the old tasks i
     await app({ phone }, async (d) => { await d.waitFor(() => d.q('[data-novie-sign="awake"]'), { what: 'a filled sun' }); assert.ok(d.q('[data-novie-sign] .novie-sun-lit')); assert.match(d.q('[data-novie-sign]').parentElement.textContent, /^Novie, awake$/); });
     await app({ phone, she: { novie: 'asleep', wakes: soon() } }, async (d) => {
       await d.waitFor(() => /Asleep until/.test(d.text()), { what: 'her state' });
+      assert.doesNotMatch(d.text(), /Working/);
       assert.equal(d.q('[data-novie-sign]').dataset.novieSign, 'asleep');
       assert.equal(d.q('[data-novie-sign] .novie-sun-lit'), null, 'empty, in her colour');
     });
@@ -153,19 +155,18 @@ test('locked: no menu and no state, an empty sun, and what stops the old tasks i
 });
 
 test('what stops says exactly what it stops, and her sign forgets what is too old', async () => {
-  await withDom(server, {}, async (d) => {
+  const sent = [];
+  const handler = (p, method) => {
+    if (!p.startsWith('/api/agents/')) return undefined;
+    if (method === 'POST') { sent.push(p); return { paused: true, cancelled: 2 }; }
+    return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
+  };
+  await withDom(server, { role: 'admin', handler }, async (d) => {
     const { tellHer, useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
     const { AgentStopSection } = await d.ssr('/src/v2/shell/Rail.tsx');
     const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
     const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
     const E = d.React.createElement;
-    const real = global.fetch;
-    const sent = [];
-    d.w.fetch = global.fetch = async (url, init = {}) => {
-      const p = String(url);
-      if (p.includes('/api/agents/')) { if (init.method === 'POST') sent.push(p); return new Response(JSON.stringify(p.includes('stop') ? { paused: true, cancelled: 2 } : { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 }), { status: 200 }); }
-      return real(url, init);
-    };
     let stopped = 0, mood;
     function Mood() { mood = useHer().mood; return null; }
     try {
@@ -177,13 +178,13 @@ test('what stops says exactly what it stops, and her sign forgets what is too ol
         await d.click(d.q('[data-agent-stop] button'));
         assert.match(d.w.document.body.textContent, body);
       };
-      const her = { at: 'open', mood: 'awake', working: false, stop: async () => { stopped += 1; } };
+      const her = { at: 'open', mood: 'awake', working: false, running: false, stop: async () => { stopped += 1; } };
       await says({ ...her, at: 'locked', mood: null }, 'Stop earlier tasks', /To stop Novie herself, unlock her first/);
       await d.click(d.byText('button', 'Cancel'));
       await says(her, 'Stop earlier tasks', /none starts until you resume them\. Code goes on\./);
       assert.doesNotMatch(d.w.document.body.textContent, /Novie/);
       await d.click(d.byText('button', 'Cancel'));
-      await says({ ...her, working: true }, 'Stop her answer and tasks', /Novie stops the answer she is giving now/);
+      await says({ ...her, running: true }, 'Stop her answer and tasks', /Novie stops the answer she is giving now/);
       await d.click(d.byText('button', 'Stop all'));
       await d.waitFor(() => sent.length === 1, { what: 'the request' });
       assert.equal(stopped, 1);
@@ -195,7 +196,7 @@ test('what stops says exactly what it stops, and her sign forgets what is too ol
       assert.equal(mood, 'asleep');
       await d.act(async () => forget());
       assert.equal(mood, null, 'three minutes without a word of her');
-    } finally { global.fetch = real; tellHer(null); }
+    } finally { tellHer(null); }
   });
 });
 

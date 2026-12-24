@@ -42,7 +42,7 @@ const WORDS = {
 export function useAgentStop(): AgentStop {
   const t = useT();
   const her = useHer();
-  const words = WORDS[!useNovieHome().on ? 'agents' : her.at === 'open' && her.working ? 'answering' : her.at === 'open' ? 'idle' : 'locked'];
+  const words = WORDS[!useNovieHome().on ? 'agents' : her.at === 'open' && her.running ? 'answering' : her.at === 'open' ? 'idle' : 'locked'];
   // Nothing is requested until the availability probe says the agents API answers for this account (no request that can only be a 404).
   const available = useAgentsAvailable();
   const [settings, setSettings] = useState<AgentsSettings | null>(null);

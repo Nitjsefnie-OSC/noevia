@@ -170,9 +170,10 @@ export class NovieTab {
   }
   /** What the menus may know: only what is really known. */
   private tell(): void {
-    const { at, mood, live } = this.state;
+    const { at, mood, live, card } = this.state;
+    const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', working: at === 'open' && !!live?.run, stop: this.stopHer });
+    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, stop: this.stopHer });
   }
   private readonly stopHer = (): Promise<void> => this.stop();
 

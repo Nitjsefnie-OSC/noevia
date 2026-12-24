@@ -52,6 +52,7 @@ import { SessionContext } from '../data/session';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
+import '../i18n/shell';
 import '../i18n/common';
 import { toolListRetryDelay } from '../data/tool-list-retry';
 import { useAgentsBackend, type ApiAgentRun, type ApiFeedItemBase, type ApprovalState } from '../data/agents-api';
@@ -466,8 +467,10 @@ function LiveCodeTasks() {
 }
 
 export function TasksTab({
-  onOpen, live, liveRuns, onCancelRun, onArchiveRun,
+  old = false, onOpen, live, liveRuns, onCancelRun, onArchiveRun,
 }: {
+  /** Beside Novie these are the tasks from before her; Code has its own list in its own tab. */
+  old?: boolean;
   /** Opens a run's own page (#/agents/tasks/<run>). Always there: every row, an archived one too, opens its result. */
   onOpen?: (id: string) => void;
   /** The agents backend answered. Without it only the real code tasks are listed. */
@@ -528,12 +531,12 @@ export function TasksTab({
   shownIdsRef.current = shown.map((t) => t.id);
 
   // Without the Agents backend the code tasks are the only real thing here.
-  if (!live) return <div className="flex flex-col gap-4"><LiveCodeTasks /></div>;
+  if (!live) return old ? null : <div className="flex flex-col gap-4"><LiveCodeTasks /></div>;
 
   return (
     <div className="flex flex-col gap-4">
-      <LiveCodeTasks />
-      <h2 className="text-sm font-medium">{t('agents.tasks.runs')}</h2>
+      {!old && <LiveCodeTasks />}
+      {!old && <h2 className="text-sm font-medium">{t('agents.tasks.runs')}</h2>}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       <div className="flex flex-wrap items-center gap-3">
         <Segmented<TaskFilter> label={t('agents.tasks.showAria')} options={TASK_FILTERS.map((f) => ({ id: f.id, label: t(f.key) }))} value={filter} onChange={setFilter} />
@@ -796,13 +799,13 @@ export function AgentsSurface() {
 
   if (sub === 'tasks' || sub === 'access') {
     return (
-      <SurfaceLayout title={novie ? t('rail.hers.earlier') : t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' ? inspector : undefined}>
+      <SurfaceLayout calm={novie} title={novie ? t('rail.hers.earlier') : t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' && !novie ? inspector : undefined}>
         <Column width="composer" className="flex flex-col gap-6 py-8">
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
             <ArrowLeft /> {novie ? t('rail.hers.talk') : t('agents.home.backHome')}
           </Button>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-xl">{sub === 'tasks' ? t(novie ? 'rail.hers.earlier' : 'agents.tab.tasks') : t('agents.access.page')}</h2>
+            <h2 className={novie ? 'sr-only' : 'font-display text-xl'}>{sub === 'tasks' ? t(novie ? 'rail.hers.earlier' : 'agents.tab.tasks') : t('agents.access.page')}</h2>
             {sub === 'tasks' && !novie && nativeWorkflows && flagsSettled && (
               <Button variant="ghost" size="sm" data-tasks-open-workflows="" onClick={() => go('agents', 'workflows')}>
                 <Workflow className="size-4" aria-hidden /> {t('agents.workflows.title')}
@@ -812,6 +815,7 @@ export function AgentsSurface() {
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab
+              old={novie}
               onOpen={onTask}
               live={live}
               liveRuns={liveRuns}

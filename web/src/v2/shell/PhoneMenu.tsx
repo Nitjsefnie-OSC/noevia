@@ -64,12 +64,15 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
   return (
     <div ref={panel} className="phone-menu" data-phone-menu={mode} tabIndex={-1} inert={!open} role={open ? 'dialog' : undefined} aria-modal={open || undefined} aria-label={t('shell.menu.name', { name: title })}>
       <div className="phone-menu-head">
-        {/* The logo is a real link home (#3984), so a long press can open it in a new tab. */}
+        {/* With Novie home is her talk, the first row below. */}
+        {!(places.novie && mode === 'agents') && (
+          // The logo is a real link home (#3984), so a long press can open it in a new tab.
         <a href={homeHref} className="icon-btn" data-brand-home="" aria-label={t('shell.nav.homeLink')}
           onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; if (onHome()) e.preventDefault(); onClose(); }}>
           <NoeviaMark className="i" />
         </a>
-        <h2>{title}</h2>
+        )}
+        <h2 className={places.novie && mode === 'agents' ? 'ps-3' : undefined}>{title}</h2>
         {mode !== 'chat' && (
           <button type="button" className="icon-btn" data-rail-search="" aria-label={t('rail.searchChats')} onClick={() => { onClose(); openPalette(); }}><Search className="i" strokeWidth={1.75} /></button>
         )}

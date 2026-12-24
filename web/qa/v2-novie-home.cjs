@@ -42,7 +42,7 @@ async function walk(browser, size, scheme) {
   const at = `${size.name}/${scheme}`, de = size.locale === 'de-DE';
   const { child, base } = await stub();
   const make = async (focus) => {
-    const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
+    const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, deviceScaleFactor: size.phone ? 2 : 1, hasTouch: !!size.phone, reducedMotion: 'reduce', locale: size.locale || 'en-US' });
     await ctx.addInitScript(({ s, f }) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } Document.prototype.hasFocus = () => f; }, { s: scheme, f: focus });
     if (de) await ctx.route('**/api/auth/session', async (r) => { const res = await r.fetch(); const b = await res.json(); if (b.user) b.user.locale = 'de-DE'; await r.fulfill({ response: res, json: b }); });
     const page = await ctx.newPage();
@@ -54,7 +54,7 @@ async function walk(browser, size, scheme) {
   const fits = async (page, what) => {
     const l = await page.evaluate(() => {
       const seen = (e) => e.getClientRects().length > 0;
-      const cut = [...document.querySelectorAll('[data-phone-tabs] button > span:not(.sr-only), .slim-item > span:not(.sr-only, .slim-dot), .nt-bar small, .nt-stop .nav-i > span, [data-phone-menu] .nav-i > span')].filter((e) => seen(e) && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
+      const cut = [...document.querySelectorAll('[data-phone-tabs] button > span:not(.sr-only, .tab-lit-icon), .slim-item > span:not(.sr-only, .slim-dot), .nt-bar small, .nt-stop .nav-i > span, [data-phone-menu] .nav-i > span')].filter((e) => seen(e) && e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
       const small = [...document.querySelectorAll('[data-phone-tabs] button, .nt button, .nt textarea, main [data-menu-button]')].filter(seen).map((e) => { const r = e.getBoundingClientRect(); return { t: (e.getAttribute('aria-label') || e.textContent).slice(0, 24), w: Math.round(r.width), h: Math.round(r.height) }; }).filter((r) => r.w < 44 || r.h < 44);
       return { over: document.documentElement.scrollWidth - innerWidth, cut, small };
     });
@@ -97,10 +97,18 @@ async function walk(browser, size, scheme) {
       return { own: getComputedStyle(name).fontFamily.includes('Kodchasan') && document.fonts.check('600 13px Kodchasan'), others: getComputedStyle(other).fontFamily.includes('Kodchasan'), sign: item.querySelector('svg').getBoundingClientRect().width - next.querySelector('svg').getBoundingClientRect().width, wide: item.offsetWidth - next.offsetWidth, tall: item.offsetHeight - next.offsetHeight };
     }, !!size.phone);
     check(type.own && !type.others && type.sign > 0 && type.sign <= 5 && type.tall === 0, `${at}: she stands out a little: her sign, her type, her place`, type);
+    // A made-up talk of two days, longer than any screen here.
+    const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
+    const talk = [[27, 'him', 'Did the seed shop answer?'], [27, 'novie', 'Not yet. They open again tomorrow at nine.'], [26, 'him', 'The seeds are ordered, finally.'], [26, 'novie', 'Good. Basil goes first, in March. Tomatoes a little later, on the window sill.'], [25, 'him', 'How deep does basil go?'], [25, 'novie', 'Not deep at all. Press the seeds on, don’t cover them, and keep them light and warm.'], [5, 'him', 'And ferns?'], [5, 'novie', 'Two in the corner by the wall. They like it there: no sun, and the drip from the gutter.'], [4, 'him', 'Hey, what’s new?'], [4, 'novie', 'All quiet here.\n\nShall we go through the balcony list?'], [4, 'him', 'Later.'], [4, 'novie', 'Later it is.']];
+    await door(base, { history: talk.map(([h, who, text], i) => ({ message: `m_${i}`, at: ago(h), who, text, cut: false, pictures: 0 })) });
+    await page.reload(); await page.locator('[data-novie-said]').first().waitFor({ timeout: 20000 });
+    check((await door(base)).touches === 1, `${at}: a reload within the 12 hours asks nothing`);
+    await page.waitForTimeout(300); await shot(page, '3-opened');
+    const had = await page.locator('[data-novie-said]').count();
     const box = page.locator('[data-novie-box]');
     if (!size.phone) check(await box.evaluate((e) => e === document.activeElement), `${at}: the box is ready to write in`);
     const say = async (text) => { await box.fill(text); await page.locator('[data-novie-send]').click(); };
-    const answered = (n) => page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
+    const answered = (n) => page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), had + n, { timeout: 20000 });
     const asked = [];
     page.on('request', (r) => { if (r.method() !== 'GET' && /\/api\/agents\//.test(r.url())) asked.push(r.url()); });
     await say('What is up my dude'); await answered(1);
@@ -110,6 +118,7 @@ async function walk(browser, size, scheme) {
     check(asked.length === 0, `${at}: a hello makes no task`, asked);
     check(await page.locator('[data-novie-sign="awake"]').count() === 1, `${at}: awake: the sun is filled`);
     await fits(page, 'talk'); await shot(page, '3-talk');
+    if (size.phone) await page.locator('[data-phone-tabs]').screenshot({ path: path.join(OUT, `${size.name}-${scheme}-bar.png`) });
     if (size.phone) {
       await page.locator('main [data-menu-button]').tap(); await page.waitForTimeout(600);
       await fits(page, 'menu');
@@ -123,6 +132,7 @@ async function walk(browser, size, scheme) {
     // Her question, and something new below it: the line never lies over a button of the question, at any place of the page, with the keyboard open too.
     await say('#long tidy up');
     // He reads further up while it comes, so there is something new below.
+    await page.waitForFunction(() => /I want/.test(document.querySelector('[data-novie-live]')?.textContent || ''), null, { timeout: 8000 });
     await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
     await page.locator('[data-novie-ask]').waitFor({ timeout: 8000 });
     for (const [what, width, height] of size.phone ? [['', size.width, size.height], [', keyboard open', size.width, Math.round(size.height * 0.55)]] : [['', 1440, 900], [', 1024 wide', 1024, 768], [', 820 wide', 820, 1180]]) {
@@ -134,7 +144,7 @@ async function walk(browser, size, scheme) {
           const pill = document.querySelector('[data-novie-below]')?.getBoundingClientRect();
           kinds.add(document.querySelector('[data-novie-below]')?.dataset.novieBelow);
           looks += 1; if (!pill) continue;
-          for (const b of document.querySelectorAll('[data-novie-ask] button')) { const r = b.getBoundingClientRect(); if (r.left < pill.right && r.right > pill.left && r.top < pill.bottom && r.bottom > pill.top) over.push([y, b.textContent.trim()]); }
+          for (const b of document.querySelectorAll('[data-novie-ask] button')) { const r = b.getBoundingClientRect(), view = el.getBoundingClientRect(), bottom = Math.min(r.bottom, view.bottom), top = Math.max(r.top, view.top); /* what is scrolled out of view isn't there to be covered */ if (bottom > top && r.left < pill.right && r.right > pill.left && top < pill.bottom - 0.5 && bottom > pill.top + 0.5) over.push([y, b.textContent.trim()]); }
         }
         return { over: over.slice(0, 5), kinds: [...kinds], looks };
       });
