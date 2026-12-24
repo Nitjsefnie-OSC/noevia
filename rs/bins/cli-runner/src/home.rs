@@ -112,10 +112,7 @@ impl std::error::Error for NotOwn {}
 
 /// [`as_account`] for work below `<homes>/<uid>`. A directory there that is still the runner's (one that stopped between
 /// making a directory and giving it away left it) is given to the account, and the work starts again.
-fn in_home<T: Send>(
-    owner: Option<u32>,
-    work: impl Fn() -> io::Result<T> + Sync,
-) -> io::Result<T> {
+fn in_home<T: Send>(owner: Option<u32>, work: impl Fn() -> io::Result<T> + Sync) -> io::Result<T> {
     loop {
         let error = match as_account(owner, &work) {
             Err(e) => e,
@@ -150,10 +147,7 @@ fn open_own_dir(
         opened?
     };
     if rustix::fs::fstat(&dir)?.st_uid != rustix::process::geteuid().as_raw() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            NotOwn(dir),
-        ));
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, NotOwn(dir)));
     }
     if !shut {
         return Ok(dir);
