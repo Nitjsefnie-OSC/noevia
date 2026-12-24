@@ -120,7 +120,11 @@ for (const step of STEPS) {
 }
 
 test('getting ready takes too long, or the device goes meanwhile: shut, and said', async () => {
-  for (const [how, set, act] of [['no end', { module: never }, null], ['taken away', { resume: never }, (b) => b.tracks[1].onended()], ['a file that fails', { module: async () => { throw new Error('404'); } }, null]]) {
+  for (const [how, set, act] of [
+    ['no end', { module: never }, null], ['no end', { resume: never }, null],
+    ['taken away', { module: never }, (b) => b.tracks[1].onended()], ['taken away', { resume: never }, (b) => b.tracks[1].onended()],
+    ['a step that fails', { module: async () => { throw new Error('404'); } }, null], ['a step that fails', { resume: async () => { throw new Error('no'); } }, null],
+  ]) {
     await withDom(server, {}, async (d) => {
       const b = browser(d, set), said = [];
       const { Hearing, READY } = await d.ssr('/src/v2/data/hearing.ts');
@@ -131,9 +135,9 @@ test('getting ready takes too long, or the device goes meanwhile: shut, and said
         it.subscribe(() => said.push([it.snapshot().at, b.live()]));
         const done = it.start();
         await tick();
-        act?.(b);
+        if (act) { assert.equal(b.live(), 2, 'control: open'); act(b); }
         await done;
-        assert.deepEqual([it.snapshot().at, it.snapshot().why, b.live(), b.closed()], ['off', how === 'a file that fails' ? 'cannot' : 'not_ready', 0, true], how);
+        assert.deepEqual([it.snapshot().at, it.snapshot().why, b.live(), b.closed()], ['off', how === 'a step that fails' ? 'cannot' : 'not_ready', 0, true], how);
         assert.ok(said.every(([at, live]) => at !== 'off' || live === 0), `${how}: ${JSON.stringify(said)}`);
       } finally { READY.ms = was; b.back(); }
     });
