@@ -467,6 +467,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.lineCount.one": "1 ligne ajoutée, {removed} supprimées",
   "projects.code.lineCount.other": "{count} lignes ajoutées, {removed} supprimées",
   "projects.code.binaryFile": "Ce n’est pas un fichier texte, il n’y a donc aucune ligne à afficher.",
+  "projects.code.noLastBreak": "Pas de saut de ligne à la fin.",
   "projects.code.noLines": "Aucune ligne modifiée, seulement le fichier lui-même (son nom ou son existence).",
   "projects.code.diffCut": "La suite des modifications de ce fichier est trop longue pour être affichée ici.",
   "projects.code.filesCut": "D’autres fichiers ont été modifiés que ceux listés ici.",

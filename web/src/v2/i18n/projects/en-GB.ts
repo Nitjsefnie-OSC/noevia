@@ -466,6 +466,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.lineCount.one": "1 line added, {removed} removed",
   "projects.code.lineCount.other": "{count} lines added, {removed} removed",
   "projects.code.binaryFile": "Not a text file, so there are no lines to show.",
+  "projects.code.noLastBreak": "No line break at the end.",
   "projects.code.noLines": "No line changed, only the file itself (its name, or that it exists).",
   "projects.code.diffCut": "The rest of this file's changes is too long to show here.",
   "projects.code.filesCut": "More files changed than are listed here.",

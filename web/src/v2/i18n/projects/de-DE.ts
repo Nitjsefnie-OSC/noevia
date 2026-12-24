@@ -467,6 +467,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.lineCount.one": "1 Zeile hinzugefügt, {removed} entfernt",
   "projects.code.lineCount.other": "{count} Zeilen hinzugefügt, {removed} entfernt",
   "projects.code.binaryFile": "Keine Textdatei, daher gibt es keine Zeilen zu zeigen.",
+  "projects.code.noLastBreak": "Kein Zeilenumbruch am Ende.",
   "projects.code.noLines": "Keine Zeile geändert, nur die Datei selbst (ihr Name oder dass es sie gibt).",
   "projects.code.diffCut": "Der Rest der Änderungen an dieser Datei ist zu lang, um ihn hier zu zeigen.",
   "projects.code.filesCut": "Es wurden mehr Dateien geändert, als hier stehen.",

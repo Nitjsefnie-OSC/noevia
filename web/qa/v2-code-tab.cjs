@@ -123,7 +123,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check((await p.locator('.code-column').innerText()).trim() === '', `${at}: nothing but the box on New task`);
       await p.locator('.code-word').click(); await p.locator('#code-choices').waitFor(); await p.waitForTimeout(400); await shot('choices'); await measure('choices');
       await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(200); await shot('may'); await measure('what it may do');
-      check(await p.locator('[data-may="execute_command"]').isDisabled(), `${at}: while a task waits nothing is chosen for the next one`);
+      check(await p.locator('[data-may="execute_command"]').isEnabled() && await p.locator('.send').isDisabled(), `${at}: while a task waits the next one can be set up, not started`);
       await go('#/code/bikes', '[data-code-box]'); await p.locator('.code-word').click(); await p.locator('[data-choice="may"]').click();
       const may = p.locator('[data-may="execute_command"]'); const was = await may.getAttribute('aria-checked'); await may.click();
       check((await may.getAttribute('aria-checked')) !== was, `${at}: with nothing at work a press changes what it may do`);
@@ -131,6 +131,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await p.locator('[data-choice="sites"]').click(); await p.locator('.code-choice-open input').fill('registry.npmjs.org'); await p.locator('[data-choice-back]').click();
       await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(150); await shot('network-named'); await measure('the network with a site'); await p.locator('.code-word').click(); await p.waitForTimeout(150); await shot('way-out'); await measure('the box says there is a way out');
       check(/registry\.npmjs\.org$/.test(await p.locator('.code-word').innerText()) && await p.locator('.code-word').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the word names the site, whole`);
+      const pick = await p.locator('.code-pick select').evaluate((e) => { const c = document.createElement('canvas').getContext('2d'); const cs = getComputedStyle(e); c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; return e.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - c.measureText(e.selectedOptions[0].text).width; });
+      check(pick > -1, `${at}: and the project's name is whole beside it (${pick.toFixed(1)})`);
       await go('#/projects/garden', '[data-project-code]'); await shot('project');
       check((await p.locator('main [role="tablist"]').count()) === 0, `${at}: a project page without a pill`);
       await p.locator('[data-project-code]').click(); await p.locator('.code-column [data-task-id]').first().waitFor(); await p.waitForTimeout(300); await shot('from-project'); await measure('the tasks of a project');

@@ -467,6 +467,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.lineCount.one": "1 regel toegevoegd, {removed} verwijderd",
   "projects.code.lineCount.other": "{count} regels toegevoegd, {removed} verwijderd",
   "projects.code.binaryFile": "Geen tekstbestand, dus er zijn geen regels om te tonen.",
+  "projects.code.noLastBreak": "Geen regeleinde aan het eind.",
   "projects.code.noLines": "Geen regel gewijzigd, alleen het bestand zelf (de naam, of dat het bestaat).",
   "projects.code.diffCut": "De rest van de wijzigingen in dit bestand is te lang om hier te tonen.",
   "projects.code.filesCut": "Er zijn meer bestanden gewijzigd dan hier staan.",

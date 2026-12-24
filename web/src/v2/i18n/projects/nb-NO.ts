@@ -467,6 +467,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.lineCount.one": "1 linje lagt til, {removed} fjernet",
   "projects.code.lineCount.other": "{count} linjer lagt til, {removed} fjernet",
   "projects.code.binaryFile": "Ikke en tekstfil, så det er ingen linjer å vise.",
+  "projects.code.noLastBreak": "Ingen linjeskift på slutten.",
   "projects.code.noLines": "Ingen linje endret, bare selve filen (navnet, eller at den finnes).",
   "projects.code.diffCut": "Resten av endringene i denne filen er for lang til å vises her.",
   "projects.code.filesCut": "Flere filer er endret enn de som står her.",

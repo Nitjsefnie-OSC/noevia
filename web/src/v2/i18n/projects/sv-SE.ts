@@ -467,6 +467,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.lineCount.one": "1 rad tillagd, {removed} borttagna",
   "projects.code.lineCount.other": "{count} rader tillagda, {removed} borttagna",
   "projects.code.binaryFile": "Inte en textfil, så det finns inga rader att visa.",
+  "projects.code.noLastBreak": "Ingen radbrytning i slutet.",
   "projects.code.noLines": "Ingen rad ändrad, bara själva filen (namnet, eller att den finns).",
   "projects.code.diffCut": "Resten av ändringarna i den här filen är för lång för att visas här.",
   "projects.code.filesCut": "Fler filer har ändrats än de som visas här.",
