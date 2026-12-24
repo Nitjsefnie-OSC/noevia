@@ -28,7 +28,7 @@ function TargetFiles({ paths }: { paths: string[] }) {
 /** What each answer does, in the code harness's own terms: Allow once runs this action; Allow for this task (not offered for a delete or a
  *  push) lets later actions of the same kind run until the task ends; Decline does not run it; no answer in time does not run it either.
  *  The request carries no expiry time, so none is shown. */
-function AnswerScope({ standing }: { standing: boolean }) {
+export function AnswerScope({ standing }: { standing: boolean }) {
   const t = useT();
   const row = (term: string, text: string) => (
     <div className="flex flex-col"><dt className="font-medium text-fg">{term}</dt><dd className="text-fg-muted">{text}</dd></div>
@@ -47,7 +47,7 @@ function AnswerScope({ standing }: { standing: boolean }) {
 }
 
 /** The plan a planner proposes, to read before anything runs. */
-function PlanApproval({ approval }: { approval: CodeApproval }) {
+export function PlanApproval({ approval }: { approval: CodeApproval }) {
   const t = useT();
   const plan = planView(approval.plan) ?? planView(approval.arguments);
   if (!plan) return null;

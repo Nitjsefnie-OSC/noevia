@@ -1,0 +1,147 @@
+#!/usr/bin/env node
+// Code as a tab of its own, in a real browser over the stub server, with made-up projects and tasks. Phone 320, 390 and 393 wide with touch, computer 1280 and 1440;
+// black, dark and light; English and German. Checks: five tabs whose names are whole, the list, the box or the question in view and whole, only one surface while
+// something waits, the code beside the talk on a computer, nothing sideways, 44 px for a finger, the paused notice, an older server without an error, no page error.
+//   npm run build && QA_SHOTS=<dir> node qa/v2-code-tab.cjs
+'use strict';
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const ROOT = path.join(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const PORT = Number(process.env.QA_PORT || 31901);
+const SHOTS = process.env.QA_SHOTS || '';
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const BASE = `http://127.0.0.1:${PORT}`;
+let failed = 0;
+const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
+
+const now = Date.now(); const min = 60000;
+const OLD = 'export function Header() {\n  return <Bar title="Garden" />;\n}\n';
+const NEW = 'export function Header() {\n  const [dark, setDark] = useTheme();\n  return (\n    <Bar title="Garden">\n      <Switch on={dark} set={setDark} />\n    </Bar>\n  );\n}\n';
+const PATCH = 'diff --git a/src/calendar.ts b/src/calendar.ts\nindex 1a2b3c4..5d6e7f8 100644\n--- a/src/calendar.ts\n+++ b/src/calendar.ts\n@@ -8,7 +8,8 @@ export function weeks(from: Date) {\n   const out = [];\n   let day = from;\n   while (out.length < 52) {\n-    out.push(day.getMonth());\n+    // Months count from zero, a gardener does not.\n+    out.push(day.getMonth() + 1);\n     day = addDays(day, 7);\n   }\n   return out;\n@@ -31,3 +32,3 @@\n export const names = [\n-  "Sow",\n+  "Sow inside",\n   "Plant out",';
+const base = { stage: null, error: null, branch: 'task/dark-mode', capabilities: ['read_repository', 'edit_file'], plan: null, meta: null, result: null, approval: null };
+const TASKS = {
+  garden: [
+    { ...base, id: 'g1', status: 'waiting_approval', createdAt: now - 4 * min, updatedAt: now - 20000, task: 'Add a dark mode switch to the top bar and remember the choice.', steps: [{ id: '1', title: 'Read the project', status: 'done' }, { id: '2', title: 'Look for where the top bar is drawn', status: 'done' }],
+      assistantOutput: { text: 'The top bar is in **one file**, so I add the switch there. The choice is kept in the browser.', truncated: false },
+      approval: { id: 'ap-g1', action: 'edit_file', title: 'Edit src/Header.tsx', kind: 'edit', command: '', paths: ['src/Header.tsx'], reason: '', arguments: {}, diff: { path: 'src/Header.tsx', oldText: OLD, newText: NEW } } },
+    { ...base, id: 'g2', status: 'completed', branch: 'task/seed-dates', createdAt: now - 130 * min, updatedAt: now - 120 * min, task: 'Fix the dates in the seed calendar, they are one month early.', steps: ['Read the project', 'Run the tests', 'Edit src/calendar.ts', 'Edit src/names.ts', 'Run the tests', 'Read the result', 'Commit the change'].map((title, i) => ({ id: String(i), title, status: 'done' })),
+      assistantOutput: { text: 'The calendar counted months from zero. I corrected that and gave the first step a clearer name.\n\n- `src/calendar.ts`: months start at 1\n- the 14 tests pass', truncated: false },
+      result: { tools: 9, allowed: 4, refused: 0, denied: 0 }, meta: { harness: 'pi', harnessVersion: null, protocolVersion: 1, usage: { input: 1, output: 2, total: 18400 }, context: { used: 1, size: 65536, percent: 28 }, commands: 2, failedCommands: 0, messageChunks: 1, limitations: ['Cost'] } },
+    { ...base, id: 'g3', status: 'completed', createdAt: now - 3000 * min, updatedAt: now - 2900 * min, task: 'Make the photos smaller', steps: [], assistantOutput: null, result: { tools: 3 } },
+  ],
+  recipes: [
+    { ...base, id: 'r1', status: 'running', createdAt: now - 9 * min, updatedAt: now - 5 * min, task: 'Search recipes by ingredient', steps: [{ id: '1', title: 'Read the project', status: 'done' }, { id: '2', title: 'Run the tests', status: 'running' }], assistantOutput: { text: 'I start with the tests, to see what the search does today.', truncated: false } },
+    { ...base, id: 'r3', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Update the search library', steps: [{ id: '1', title: 'Read the project', status: 'done' }], assistantOutput: { text: 'The search library has a newer version. I run its tests before I change anything.', truncated: false },
+      approval: { id: 'ap-r3', action: 'execute_command', title: 'Run the search tests', kind: 'execute', command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', paths: [], reason: 'To see what works today', arguments: { command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', cwd: 'packages/search' }, diff: null } },
+    { ...base, id: 'r4', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Sort the old recipes', steps: [], assistantOutput: { text: 'I move them into folders by season.', truncated: false },
+      approval: { id: 'ap-r4', action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') + '\nls recipes', paths: [], reason: '', arguments: null, diff: null } },
+    { ...base, id: 'r2', status: 'failed', createdAt: now - 1700 * min, updatedAt: now - 1650 * min, task: 'Print one recipe on one page', steps: [], assistantOutput: null },
+  ],
+  bikes: [{ ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
+};
+const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
+const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
+const STATE = (id) => ({ repositories: [{ id: `${id}-app` }, { id: `${id}-notes` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
+  promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
+
+async function mock(p, { oldServer = false, paused = false } = {}) {
+  const j = (route, json, status = 200) => route.fulfill({ json, status });
+  await p.route(/\/api\/workspace$/, async (route) => { const r = await route.fetch(); const w = await r.json(); w.projects = Object.entries(NAMES).map(([id, name], i) => ({ ...w.projects[0], id, name, chats: [], files: [], memories: [], updatedAt: now - i * min })); await route.fulfill({ response: r, json: w }); });
+  await p.route(/\/api\/code\/tasks$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { tasks: ROWS, total: ROWS.length })));
+  await p.route(/\/api\/code\/active$/, (route) => { const t = ROWS.filter((r) => ['running', 'waiting_approval'].includes(r.status)); return j(route, { tasks: t, total: t.length }); });
+  await p.route(/\/api\/projects\/(garden|recipes|bikes)\/code$/, (route) => j(route, STATE(/projects\/(\w+)/.exec(route.request().url())[1])));
+  await p.route(/\/api\/projects\/\w+\/code\/\w+\/changes$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'src/calendar.ts', patch: PATCH, truncated: false }] })));
+  await p.route(/\/novie-switch$/, (route) => j(route, { available: true, enabled: paused, state: paused ? 'on' : 'off', candidateTokens: [], jobsPaused: paused }));
+}
+
+(async () => {
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
+  const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  try {
+    for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
+    const VIEWS = [
+      { w: 393, h: 852, phone: true, theme: 'black' }, { w: 390, h: 844, phone: true, theme: 'light' }, { w: 320, h: 640, phone: true, theme: 'dark', lang: 'de-DE' },
+      { w: 1440, h: 900, theme: 'black' }, { w: 1280, h: 800, theme: 'light' }, { w: 1280, h: 800, theme: 'dark', lang: 'de-DE' },
+    ];
+    // Each view is a browser context of its own, so they run side by side.
+    await Promise.all(VIEWS.map(async ({ w, h, phone = false, theme, lang = 'en-GB' }) => {
+      const at = `${w}-${theme}${lang === 'en-GB' ? '' : `-${lang.slice(0, 2)}`}`;
+      const ctx = await browser.newContext({ viewport: { width: w, height: h }, locale: lang, colorScheme: theme === 'light' ? 'light' : 'dark', deviceScaleFactor: phone ? 2 : 1, reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
+      await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      const p = await ctx.newPage();
+      p.on('pageerror', (e) => check(false, `${at}: page error ${e.message}`));
+      await mock(p);
+      const shot = async (name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${at}-${name}.png`) }); };
+      const go = async (hash, wait) => {
+        await p.goto('about:blank'); // a new address alone would keep the page
+        await p.goto(`${BASE}/ui-v2.html${hash}`); await p.locator(wait).first().waitFor({ state: 'visible', timeout: 15000 });
+        await p.evaluate((t) => { const d = document.documentElement.dataset; d.theme = t === 'light' ? 'light' : 'dark'; if (t === 'black') d.oled = 'on'; else delete d.oled; }, theme);
+        await p.waitForTimeout(400);
+      };
+      const measure = async (what) => {
+        const m = await p.evaluate((touch) => {
+          const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]'); };
+          const small = !touch ? [] : [...document.querySelectorAll('main [data-code-page] :is(button, summary, select, .code-check), main .code-stop')].filter(seen).filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => `${(e.getAttribute('aria-label') || e.textContent).trim().slice(0, 24)} ${Math.round(e.getBoundingClientRect().height)}`);
+          const act = document.querySelector('[data-code-box], [data-question]')?.getBoundingClientRect(); const bar = document.querySelector('[data-phone-tabs]')?.getBoundingClientRect();
+          const cut = [...document.querySelectorAll('[data-question] :is(p, button)')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent);
+          return { side: document.documentElement.scrollWidth - document.documentElement.clientWidth, inner: [...document.querySelectorAll('.code-scroll, .code-paper')].map((e) => e.scrollWidth - e.clientWidth), small, cut, act: act && { top: act.top, bottom: act.bottom }, floor: bar ? bar.top : window.innerHeight };
+        }, phone);
+        check(m.side <= 0 && m.inner.every((x) => x <= 0), `${at} ${what}: nothing sideways (${m.side}, ${m.inner})`);
+        if (phone) check(m.small.length === 0, `${at} ${what}: 44 px for a finger (${m.small.join(', ') || 'all'})`);
+        check(m.act && m.act.top > 0 && m.act.bottom <= m.floor + 1 && m.cut.length === 0, `${at} ${what}: the place he acts in is in view and whole (${m.cut})`);
+      };
+
+      await go('#/code/garden/g1', '[data-question]'); await shot('waits'); await measure('a question');
+      const lines = await p.locator('[data-action-code] [data-line]').evaluateAll((all) => all.map((x) => x.dataset.line));
+      check(lines.filter((x) => x === 'add').length === 6 && lines.filter((x) => x === 'del').length === 1, `${at}: the edit shows its lines (${lines.join(' ')})`);
+      const surfaces = await p.evaluate(() => { const page = document.querySelector('[data-code-page]'); return [...page.querySelectorAll('*')].filter((e) => { const cs = getComputedStyle(e); const r = e.getBoundingClientRect(); return r.width > 60 && r.height > 30 && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== getComputedStyle(document.body).backgroundColor && !e.closest('[data-question]'); }).map((e) => e.className || e.tagName); });
+      check(surfaces.length === 1, `${at}: nothing but his message and the question is a surface (${surfaces.join(' | ')})`);
+      check((await p.locator('.code-paper').count()) === (phone ? 0 : w >= 1280 ? 1 : 0), `${at}: the code stands ${phone ? 'under' : 'beside'} the talk`);
+      const tabs = await p.locator(phone ? '[data-phone-tabs] button' : '[data-slim-menu] a').evaluateAll((all) => all.map((b) => { const el = b.querySelector(':scope > span:not(.tab-lit-icon, .sr-only)'); return { name: el.textContent, whole: el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().width <= b.getBoundingClientRect().width + 1 && b.getBoundingClientRect().right <= window.innerWidth + 1 }; }));
+      check(tabs.length === (phone ? 5 : 6) && tabs.every((x) => x.whole), `${at}: the names of the menu are whole (${tabs.map((x) => `${x.name}${x.whole ? '' : '!'}`).join(', ')})`);
+      check((await p.locator('.tbadge, .slim-badge').count()) === 0, `${at}: no badge`);
+      if (phone) {
+        await p.evaluate(() => { document.querySelector('.code-scroll').scrollTop = 0; }); await p.waitForTimeout(150); await shot('waits-top');
+        await p.locator('[data-phone-tab="code"]').tap(); await p.locator('[data-phone-menu="code"] .recent').first().waitFor({ state: 'visible' }); await p.waitForTimeout(500); await shot('menu');
+      } else check((await p.locator('[data-rail-list="code"] .recent').count()) === 6, `${at}: all six tasks are in the menu`);
+      await go('#/code/recipes/r3', '[data-question]'); await shot('command'); await measure('a command');
+      await go('#/code/recipes/r4', '[data-question-more]'); await shot('long'); await measure('a long command');
+      const allow = p.locator('[data-answer="approve"]');
+      const top = await p.locator('[data-action-code] [data-line]').first().boundingBox();
+      check(top && top.y > 0 && top.y < h && await allow.isDisabled() && await p.locator('[data-answer="deny"]').isEnabled(), `${at}: a long command is met at its start, and only Decline works`);
+      await p.locator('[data-question-more]').focus(); await p.keyboard.press('Enter'); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
+      check(await allow.isEnabled(), `${at}: after its end was in view, reached with the keyboard, it can be allowed`); await shot('long-end');
+      const endAt = () => p.evaluate(() => { const y = document.querySelector('[data-action-end]').getBoundingClientRect().top; return y > 0 && y < window.innerHeight; });
+      const there = await endAt(); await p.waitForTimeout(2600);
+      check(there && await endAt(), `${at}: he is still at its end after the page has read again`);
+      await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
+      await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
+      if (phone) { await go('#/code', '[data-code-page="list"] .recent'); await shot('list'); check((await p.locator('[data-code-page="list"] .recent').count()) === 6, `${at}: the list is the first page`); }
+      await go('#/code/new', '[data-code-page="new"] [data-code-box]'); await shot('new'); await measure('a new task');
+      check((await p.locator('.code-column').innerText()).trim() === '', `${at}: nothing but the box on New task`);
+      await p.locator('.code-word').click(); await p.locator('#code-choices').waitFor(); await p.waitForTimeout(400); await shot('choices'); await measure('choices');
+      await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(200); await shot('may'); await measure('what it may do');
+      check(await p.locator('[data-may="execute_command"]').isDisabled(), `${at}: while a task waits nothing is chosen for the next one`);
+      await go('#/code/bikes', '[data-code-box]'); await p.locator('.code-word').click(); await p.locator('[data-choice="may"]').click();
+      const may = p.locator('[data-may="execute_command"]'); const was = await may.getAttribute('aria-checked'); await may.click();
+      check((await may.getAttribute('aria-checked')) !== was, `${at}: with nothing at work a press changes what it may do`);
+      await p.locator('[data-may="network"]').click(); await p.waitForTimeout(150); await shot('network'); await measure('the network without a site'); await p.locator('[data-choice-back]').click();
+      await p.locator('[data-choice="sites"]').click(); await p.locator('.code-choice-open input').fill('registry.npmjs.org'); await p.locator('[data-choice-back]').click();
+      await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(150); await shot('network-named'); await measure('the network with a site'); await p.locator('.code-word').click(); await p.waitForTimeout(150); await shot('way-out'); await measure('the box says there is a way out');
+      check(/registry\.npmjs\.org$/.test(await p.locator('.code-word').innerText()) && await p.locator('.code-word').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the word names the site, whole`);
+      await go('#/projects/garden', '[data-project-code]'); await shot('project');
+      check((await p.locator('main [role="tablist"]').count()) === 0, `${at}: a project page without a pill`);
+      await p.locator('[data-project-code]').click(); await p.locator('.code-column [data-task-id]').first().waitFor(); await p.waitForTimeout(300); await shot('from-project'); await measure('the tasks of a project');
+      await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
+      await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('paused');
+      check((await p.locator('[role="alert"]').count()) === 0, `${at}: an older server is no error`);
+      await go('#/projects/recipes/code', '[data-code-box]');
+      check((await p.evaluate(() => location.hash)) === '#/code/recipes', `${at}: the old address opens here`);
+      await ctx.close();
+    }));
+  } catch (e) { check(false, `stopped: ${e.message}`); } finally { await browser.close(); server.kill(); }
+  console.log(failed ? `${failed} failed` : 'all passed');
+  process.exit(failed ? 1 : 0);
+})();
