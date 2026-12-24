@@ -20,6 +20,8 @@ const SIZES = [
   { name: '1280x720', width: 1280, height: 720 }, { name: '1440x900', width: 1440, height: 900 },
   { name: '390x844', width: 390, height: 844, phone: true }, { name: '568x320', width: 568, height: 320, phone: true },
   { name: '820x1180', width: 820, height: 1180, touch: true },
+  // Only when it is asked for by name (QA_SIZE).
+  { name: '393x852', width: 393, height: 852, phone: true, asked: true },
 ];
 const WORD = 'MARKERword';
 let failed = 0, passed = 0;
@@ -260,11 +262,21 @@ async function walk(browser, size, scheme) {
     await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 8000 });
     check(/She reads this next\./.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: what waits says which comes next`);
     await fits('waiting');
+    await box.fill('One more thing');
+    check(await page.locator('[data-novie-send="later"]').innerText() === 'Send when Novie is done' && await page.locator('[data-novie-stop]').isVisible(), `${at}: the button says that it waits, and Stop is beside it`);
+    await fits('waiting, and writing on');
     await shot('19-waiting');
+    await box.fill('');
+    // The door of today has no list of what waits: after a reload the page says how many, and the talk goes on.
+    await door(base, { older: 'days' });
+    await page.reload();
+    await page.locator('[data-novie-more-wait]').waitFor({ timeout: 15000 });
+    check(/^2 more of your messages wait/.test(await page.locator('[data-novie-more-wait]').innerText()), `${at}: with today's door it says how many wait`);
+    await door(base, { older: false });
     await page.reload();
     await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 15000 });
     check(/and how is my lemon tree\?/.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: after a reload what waits is there, in his words`);
-    const back = page.locator('[data-novie-take-back]').last();
+    const back = page.locator('[data-novie-change]').last();
     if (size.phone || size.touch) await back.tap(); else await back.click();
     await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits]').length === 1, null, { timeout: 8000 });
     check(await box.inputValue() === 'this one not', `${at}: taken back, his words are in the box`);
@@ -344,7 +356,7 @@ async function off(browser) {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
-    const wanted = SIZES.filter((s) => !process.env.QA_SIZE || process.env.QA_SIZE.split(',').includes(s.name));
+    const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
     await Promise.all([off(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);

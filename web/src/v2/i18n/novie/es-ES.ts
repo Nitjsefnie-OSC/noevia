@@ -90,4 +90,11 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.failed.silent": "Tiene tu mensaje, pero no ha llegado ninguna respuesta en más de una hora.",
   "novie.foundAsleep": "Duerme hasta las {time}. Tiene tu mensaje, y entonces continúa.",
   "novie.asleep": "Dormida",
+  "novie.send.later": "Enviar cuando Novie termine",
+  "novie.waits.label": "En espera de Novie",
+  "novie.waits.head": "Esto espera hasta que Novie termine. Detener solo acaba su respuesta; después lee lo siguiente.",
+  "novie.waits.change": "Cambiar",
+  "novie.waits.changeThis": "Cambiar: {text}",
+  "novie.waits.taken": "Retirado. No lo leerá.",
+  "novie.waits.toBox": "Ponerlo en el cuadro",
 };

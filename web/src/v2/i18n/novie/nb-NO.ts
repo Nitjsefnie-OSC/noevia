@@ -90,4 +90,11 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.failed.silent": "Hun har meldingen din, men det har ikke kommet noe svar på over en time.",
   "novie.foundAsleep": "Sover til {time}. Hun har meldingen din, og da går det videre.",
   "novie.asleep": "Sover",
+  "novie.send.later": "Send når Novie er ferdig",
+  "novie.waits.label": "Venter på Novie",
+  "novie.waits.head": "Dette venter til Novie er ferdig. Stopp avslutter bare svaret hennes; så leser hun det neste.",
+  "novie.waits.change": "Endre",
+  "novie.waits.changeThis": "Endre: {text}",
+  "novie.waits.taken": "Tatt tilbake. Hun leser det ikke.",
+  "novie.waits.toBox": "Legg det i feltet",
 };

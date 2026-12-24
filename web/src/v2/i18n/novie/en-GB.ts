@@ -89,5 +89,12 @@ export const EN_GB_NOVIE = {
   "novie.failed.silent": "She has your message, but no answer has come for over an hour.",
   "novie.foundAsleep": "Asleep until {time}. She has your message, and it goes on then.",
   "novie.asleep": "Asleep",
+  "novie.send.later": "Send when Novie is done",
+  "novie.waits.label": "Waiting for Novie",
+  "novie.waits.head": "This waits until Novie is done. Stop ends only her answer; then she reads the next one.",
+  "novie.waits.change": "Change",
+  "novie.waits.changeThis": "Change: {text}",
+  "novie.waits.taken": "Taken back. She won’t read it.",
+  "novie.waits.toBox": "Put it in the box",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

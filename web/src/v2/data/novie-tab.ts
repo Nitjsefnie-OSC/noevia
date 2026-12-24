@@ -75,6 +75,8 @@ export interface NovieState {
   loadingOlder: boolean;
   live: Live | null;
   waiting: Waiting[];
+  /** What he took back last without wanting it in the box: one press still brings it there. */
+  tookBack: string | null;
   /** How many more of his wait that this page doesn't have the words of: it was opened after he sent them, and an older door doesn't tell. */
   more: number;
   /** The message he sent last, so that the page goes to it once and not to an old one that is found again. */
@@ -138,6 +140,7 @@ interface Talk {
   /** What came before its turn. */ early: Record<string, unknown>[];
   /** Its line has said everything. */ over: boolean;
   taking: boolean;
+  toBox: boolean;
   /** Stopped before a word of hers: she may never have read it. */ unread: boolean;
   /** She got it after the last asking had begun, so that one can't know of it. */ fresh: boolean;
   /** The page has already asked because of it. */ asked: boolean;
@@ -146,7 +149,7 @@ interface Talk {
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, waiting: [], tookBack: null, more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -512,7 +515,7 @@ export class NovieTab {
     const id = this.kept?.text === text ? this.kept.id : this.deps.uuid();
     const at = this.deps.now();
     const talk = aTalk(id, text, at, at + this.skew);
-    this.set({ draft: '', note: null });
+    this.set({ draft: '', note: null, tookBack: null });
     if (first) {
       // What is being asked just now would be older than this message, so it is dropped and made up for afterwards.
       if (this.asking || (this.unknown && this.unknown.id !== id)) this.gap = true;
@@ -521,8 +524,8 @@ export class NovieTab {
       this.lastHeard = at;
       this.kept = { id, text };
       this.begin(talk);
+      this.set({ sent: id });
     } else { this.talks.push(talk); this.tellWaiting(); }
-    this.set({ sent: id });
     await this.carry(talk);
   }
 
@@ -666,10 +669,11 @@ export class NovieTab {
     this.tellWaiting();
   }
 
-  /** Takes back a message that still waits: she never reads it, and his words are in the box again. */
-  async takeBack(id: string): Promise<void> {
+  /** Takes back a message that still waits: she never reads it. His words are in the box again (to change them), or kept at hand. */
+  async takeBack(id: string, toBox = true): Promise<void> {
     const talk = this.talks.find((t) => t.id === id);
     if (!talk || talk.taking || talk.cut || (talk.posted && !talk.run)) return;
+    talk.toBox = toBox;
     if (!talk.run) { this.dropTo(talk, true); return; }
     talk.taking = true;
     this.set({ note: null });
@@ -698,9 +702,15 @@ export class NovieTab {
     this.dropTo(talk, !begun);
     if (begun) { this.gap = true; if (!this.now?.stream) await this.refresh(true); }
   }
+  /** What he took back goes into the box after all. */
+  putBack(): void {
+    const { tookBack, draft } = this.state;
+    if (tookBack) this.set({ tookBack: null, draft: joined([tookBack, draft]) });
+  }
   private dropTo(talk: Talk, box: boolean): void {
     this.talks = this.talks.filter((t) => t !== talk);
-    if (box) this.set({ draft: joined([talk.text, this.state.draft]) }); // sent again it is a new message: her door remembers the number of this one
+    if (box && !talk.toBox) this.set({ tookBack: talk.text });
+    else if (box) this.set({ draft: joined([talk.text, this.state.draft]) }); // sent again it is a new message: her door remembers the number of this one
     this.tellWaiting();
   }
 
@@ -831,7 +841,7 @@ const failedBy = (code: unknown): Failed => (FAILED.has(code) ? code as Failed :
 /** `at` on this device's clock, `since` on the server's. */
 const aTalk = (id: string, text: string, at: number, since: number): Talk => ({
   id, text, cut: false, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0 }, since,
-  run: null, posted: false, busy: false, stream: null, early: [], over: false, taking: false, unread: false, fresh: false, asked: false,
+  run: null, posted: false, busy: false, stream: null, early: [], over: false, taking: false, toBox: true, unread: false, fresh: false, asked: false,
 });
 /** Her whole answer as a line. At her step limit she stopped by herself and summed up: that is her answer, not a fault. */
 function replyOf(e: Record<string, unknown>, now: number): Said {

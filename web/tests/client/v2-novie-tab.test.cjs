@@ -350,7 +350,7 @@ test('after a reload the page shows what waits in his own words, and what she ke
     assert.deepEqual(d.qa('[data-novie-waits] p span').map((p) => p.textContent), ['She reads this next.', 'After that, this one.']);
     // Taken back here, although another page has sent it.
     m.she.runs = ['r_1', 'r_2']; m.she.waiting = [wait(2, 'Two')];
-    await d.click(d.qa('[data-novie-take-back]')[1]);
+    await d.click(d.qa('[data-novie-change]')[1]);
     await d.act(async () => { await tick(20); });
     assert.deepEqual([m.asked.find((a) => a.p === '/stop').body, waits(tab), tab.snapshot().draft], [{ run: 'r_3' }, ['Two r_2'], 'Three']);
     // Her turn to read the second.
@@ -407,26 +407,48 @@ test('Stop from the menus also takes back what waits, and says honestly when it 
   });
 });
 
-test('waiting on the page: what comes next, Stop and Send side by side, and one press to take it back', async () => {
+test('while she works the button says that it waits; what waits stands above the box, can be changed or taken back, and what Stop does is said', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp();
-    await page(d, m);
+    const { tab } = await page(d, m);
+    const later = () => d.q('[data-novie-send="later"]');
     const send = async (text) => { await d.setValue(d.q('[data-novie-box]'), text); await d.click(d.q('[data-novie-send]')); };
     await send('One');
     await d.act(async () => { m.say({ event: 'accepted', run: 'r_1' }); await tick(); });
     assert.ok(d.q('[data-novie-stop]') && !d.q('[data-novie-send]'));
     await d.setValue(d.q('[data-novie-box]'), 'Two');
-    assert.ok(d.q('[data-novie-stop]') && d.q('[data-novie-send]'));
-    await d.click(d.q('[data-novie-send]'));
-    assert.match(d.q('[data-novie-waits]').textContent, /^TwoSending…$/, 'nothing to take back before she has it');
+    assert.equal(later().textContent, 'Send when Novie is done');
+    assert.ok(d.q('[data-novie-stop]'), 'Stop is a button of its own');
+    await d.click(later());
+    assert.equal(d.q('[data-novie-waits]').textContent, 'TwoSending…', 'nothing to take back before she has it');
     await d.act(async () => { m.say({ event: 'accepted', run: 'r_2' }); await tick(); });
     await send('Three');
     await d.act(async () => { m.say({ event: 'accepted', run: 'r_3' }); await tick(); });
     assert.deepEqual(d.qa('[data-novie-waits] p span').map((p) => p.textContent), ['She reads this next.', 'After that, this one.']);
+    assert.match(d.q('[data-novie-after-stop]').textContent, /^This waits until Novie is done\. Stop ends only her answer; then she reads the next one\.$/);
+    const queue = d.q('[data-novie-queue]');
+    assert.ok(!d.q('.nt-scroll').contains(queue) && queue.compareDocumentPosition(d.q('.nt-box')) & 4, 'above the box, not in the talk');
+    const stopped = async (n) => { await d.act(async () => { m.on(n).say({ event: 'reply', run: `r_${n}`, result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(n).cut(); await tick(20); }); };
+    // Taken back: gone from her, and one press still brings the words into the box.
     await d.click(d.q('[data-novie-take-back]'));
-    await d.act(async () => { m.on(2).say({ event: 'reply', run: 'r_2', result: 'stopped', code: null, text: '', cut: false, pictures: 0 }, { event: 'end' }); m.on(2).cut(); await tick(20); });
-    assert.deepEqual([d.q('[data-novie-box]').value, d.qa('[data-novie-waits]').length], ['Two', 1]);
+    await stopped(2);
+    assert.deepEqual([d.q('[data-novie-box]').value, d.qa('[data-novie-waits]').length], ['', 1]);
+    assert.match(d.q('[data-novie-took-back]').textContent, /Taken back\. She won\u2019t read it\./);
+    await d.click(d.q('[data-novie-took-back] button'));
+    assert.deepEqual([d.q('[data-novie-box]').value, d.q('[data-novie-took-back]')], ['Two', null]);
+    // Changed: into the box at once.
+    await d.click(d.q('[data-novie-change]'));
+    await stopped(3);
+    assert.deepEqual([d.q('[data-novie-box]').value, d.q('[data-novie-queue]')], ['Three\n\nTwo', null]);
     assert.equal(d.qa('[data-novie-him]').length, 1);
+    // Stop ends only her answer; what waits is read next.
+    await send('Four');
+    await d.act(async () => { m.say({ event: 'accepted', run: 'r_4' }); await tick(); });
+    await d.click(d.q('[data-novie-stop]'));
+    assert.deepEqual(m.asked.filter((a) => a.p === '/stop').at(-1).body, { run: 'r_1' });
+    await d.act(async () => { m.on(1).say({ event: 'reply', run: 'r_1', result: 'stopped', code: null, text: 'On', cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); await tick(20); });
+    assert.deepEqual([tab.snapshot().live.run, waits(tab), d.qa('[data-novie-him]').at(-1).textContent], ['r_4', [], 'Four']);
+    await d.act(async () => { tab.close(); });
   });
 });
 
@@ -1052,6 +1074,27 @@ test('her words go through the safe renderer: no script, no picture from elsewhe
     assert.equal(hers.querySelector('strong').textContent, 'Bold');
     assert.equal(d.q('[data-novie-him]').textContent, '**mine** <b>x</b>');
     assert.match(d.text(), /longer than shown here\. 2 pictures aren’t shown/);
+  });
+});
+
+test('he has scrolled up and sends one that waits: he stays where he is, and sees it above the box', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.messages = Array.from({ length: 30 }, (_, i) => line(`m_${i}`, i % 2 ? 'novie' : 'him', `Line ${i}`));
+    const { tab } = await page(d, m);
+    const el = d.q('.nt-scroll');
+    let top = 100, view = 600;
+    Object.defineProperties(el, { scrollHeight: { get: () => 3000 }, clientHeight: { get: () => view }, scrollTop: { get: () => top, set: (v) => { top = Math.max(0, Math.min(v, 3000 - view)); } } });
+    await d.act(async () => { tab.type('One'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); });
+    assert.equal(top, 2400);
+    await d.act(async () => { el.scrollTop = 100; el.dispatchEvent(new d.w.Event('scroll')); });
+    await d.act(async () => { tab.type('Two'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_2' }); await tick(); });
+    assert.deepEqual([top, d.qa('[data-novie-waits]').length], [100, 1]);
+    // At the end he stays at the end, also when the list takes room from the talk.
+    await d.act(async () => { el.scrollTop = 2400; el.dispatchEvent(new d.w.Event('scroll')); view = 550; });
+    await d.act(async () => { tab.type('Three'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_3' }); await tick(); });
+    assert.equal(top, 2450);
+    await d.act(async () => { tab.close(); });
   });
 });
 

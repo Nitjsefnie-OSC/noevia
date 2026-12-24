@@ -90,4 +90,11 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.failed.silent": "Ze heeft je bericht, maar er is al meer dan een uur geen antwoord gekomen.",
   "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
   "novie.asleep": "Slaapt",
+  "novie.send.later": "Versturen als Novie klaar is",
+  "novie.waits.label": "Wacht op Novie",
+  "novie.waits.head": "Dit wacht tot Novie klaar is. Stoppen beëindigt alleen haar antwoord; daarna leest ze het volgende.",
+  "novie.waits.change": "Wijzigen",
+  "novie.waits.changeThis": "Wijzigen: {text}",
+  "novie.waits.taken": "Teruggenomen. Ze leest het niet.",
+  "novie.waits.toBox": "In het veld zetten",
 };
