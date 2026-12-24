@@ -85,4 +85,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "Mais 1 mensagem sua espera por ela.",
   "novie.waits.more.other": "Mais {count} mensagens suas esperam por ela.",
   "novie.why.full": "Ela já tem cinco mensagens. Esta fica na caixa.",
+  "novie.failed.back": "Ela tem a sua mensagem. A resposta aparece aqui quando ela chegar nela.",
+  "novie.failed.silent": "Ela tem a sua mensagem, mas nenhuma resposta chegou há mais de uma hora.",
+  "novie.foundAsleep": "Dormindo até {time}. Ela tem a sua mensagem, e aí continua.",
 };

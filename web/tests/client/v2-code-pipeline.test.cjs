@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
-const { openProject } = require('./v2-project-world.cjs');
+const { openCode } = require('./v2-project-world.cjs');
 const { task, pipelineTask, PIPELINE_APPROVAL, codeServer } = require('./v2-code-fixtures.cjs');
 
 let server;
@@ -50,7 +50,7 @@ test('words: tests, checks, severity, accept labels and withheld reasons are pla
 
 test('a pipeline task in the Code tab: strip, evidence for the current revision with the test output as text, the plan, the audit with its gaps, and earlier revisions', async () => {
   const c = codeServer({ tasks: [pipelineTask({ status: 'completed', approval: null })] });
-  await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't9', routes: c.routes }, async (d) => {
     const strip = d.q('ol[aria-label="Stages of this task"]');
     assert.ok(strip);
     assert.equal(strip.querySelector('[aria-current="step"]').textContent.replace(/, current.*/, '').trim().startsWith('Being reviewed'), true);
@@ -82,64 +82,53 @@ test('a pipeline task in the Code tab: strip, evidence for the current revision 
   });
 });
 
-test('the accept card of a pipeline task: the reviewer\'s findings by severity, what accepting does, the audit and evidence, and Accept and merge / Decline', async () => {
+test('accepting a pipeline task: the findings by severity, what accepting does, the audit and evidence above the question; Accept and merge or Decline', async () => {
   const c = codeServer({ tasks: [pipelineTask()] });
-  await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
-    const card = d.q('[role="group"][aria-label="Accept the finished change"]');
-    assert.ok(card);
-    assert.match(card.textContent, /Accept the finished change/);
-    const findings = [...card.querySelectorAll('ul[aria-label="What the reviewer found"] li')].map((li) => li.textContent);
-    assert.deepEqual(findings, ['Minor · a.js: Rename x', 'Blocker: Missing test']);
-    assert.match(card.textContent, /Accepting moves main forward to 2222222, the reviewed commit of task\/fix/);
-    assert.match(card.textContent, /Changed files2/);
-    assert.match(card.textContent, /Audit.*Incomplete — Almost there/);
-    assert.match(card.textContent, /Evidencer2 · 2222222 · Passed/);
-    assert.deepEqual([...card.querySelectorAll(':scope > div button')].map((b) => b.textContent), ['Accept and merge into main', 'Decline']);
-    assert.equal(d.byText('button', 'Allow for this task'), undefined, 'no standing answer on an accept card');
-    assert.match(card.textContent, /verdict is advice/);
+  await openCode(server, { flags: FLAGS, task: 't9', routes: c.routes }, async (d) => {
+    const above = d.q('.code-about');
+    assert.deepEqual([...above.querySelectorAll('ul[aria-label="What the reviewer found"] li')].map((li) => li.textContent), ['Minor · a.js: Rename x', 'Blocker: Missing test']);
+    assert.match(above.textContent, /Accepting moves main forward to 2222222, the reviewed commit of task\/fix/);
+    assert.match(above.textContent, /Changed files2/);
+    assert.match(above.textContent, /Audit.*Incomplete — Almost there/);
+    assert.match(above.textContent, /Evidencer2 · 2222222 · Passed/);
+    assert.deepEqual([d.question().title, d.question().answers], ['Accept the finished change?', ['Decline', 'Accept and merge into main']], 'no standing answer');
+    assert.match(d.question().detail, /verdict is advice/);
     await d.click(d.button('Accept and merge into main'));
     await d.settle(150);
     assert.deepEqual(c.decisions, [{ decision: 'approve', approvalId: 'ap9' }]);
   });
 });
 
-test('a withheld merge says why, in words: failing checks are listed when the audit is incomplete; the button becomes Accept without merging', async () => {
+test('a withheld merge says why, in words; the answer becomes Accept without merging', async () => {
   const withheld = PIPELINE_APPROVAL({ merge: null, mergeWithheld: { code: 'audit_incomplete', reason: 'raw server reason' } });
-  const c = codeServer({ tasks: [pipelineTask({ approval: withheld })] });
-  await openProject(server, { flags: FLAGS, tab: 'code', routes: c.routes }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't9', routes: codeServer({ tasks: [pipelineTask({ approval: withheld })] }).routes }, async (d) => {
     const why = d.q('[role="group"][aria-label="Why merging is not offered"]');
     assert.match(why.textContent, /Nothing left unresolved: fail/);
     assert.doesNotMatch(why.textContent, /raw server reason/);
     assert.ok(d.button('Accept without merging'));
-    assert.match(d.q('[role="group"][aria-label="Accept the finished change"]').textContent, /Nothing is merged\./);
+    assert.match(d.text(), /Nothing is merged\./);
   });
   const moved = PIPELINE_APPROVAL({ merge: null, mergeWithheld: { code: 'base_moved', reason: 'ENOENT /srv/x:3' } });
-  await openProject(server, { flags: FLAGS, tab: 'code', routes: codeServer({ tasks: [pipelineTask({ approval: moved })] }).routes }, async (d) => {
+  await openCode(server, { flags: FLAGS, task: 't9', routes: codeServer({ tasks: [pipelineTask({ approval: moved })] }).routes }, async (d) => {
     const why = d.q('[role="group"][aria-label="Why merging is not offered"]');
     assert.match(why.textContent, /base branch has moved on/);
     assert.doesNotMatch(why.textContent, /ENOENT/);
   });
 });
 
-test('an unreviewed change, a task with no commits, and a proposed plan each get their own card', async () => {
+test('an unreviewed change, a task with no commits, and a proposed plan each ask their own question', async () => {
+  const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
   const plain = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null, review: { status: 'failed', reviewer: 'planner', reason: 'The reviewer did not answer.' } };
-  await openProject(server, { flags: FLAGS, tab: 'code', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval: plain })] }).routes }, async (d) => {
-    const card = d.q('[role="group"][aria-label="Accept the finished change"]');
-    assert.match(card.textContent, /Not reviewed: The reviewer did not answer\./);
-    assert.ok(d.button('Accept the change'), 'a reviewed task that is not a pipeline task keeps the plain label');
+  await open(plain, async (d) => {
+    assert.match(d.text(), /Not reviewed: The reviewer did not answer\./);
+    assert.deepEqual(d.question().answers, ['Decline', 'Accept the change']);
   });
-  const none = { ...plain, arguments: { baseSha: 'same', headSha: 'same' }, review: { status: 'failed', reviewer: 'planner', code: 'no_change' } };
-  await openProject(server, { flags: FLAGS, tab: 'code', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval: none })] }).routes }, async (d) => {
-    assert.match(d.text(), /nothing to accept/);
-    assert.deepEqual(d.qa('[role="group"][aria-label="Accept the finished change"] button').map((b) => b.textContent), ['Close']);
+  await open({ ...plain, arguments: { baseSha: 'same', headSha: 'same' }, review: { status: 'failed', reviewer: 'planner', code: 'no_change' } }, async (d) => {
+    assert.deepEqual([d.question().title, d.question().answers], ['There was no change to accept.', ['Close']]);
   });
-  const proposal = { id: 'pl1', action: 'approve_plan', title: 'Plan', kind: 'plan', command: '', paths: [], reason: '', arguments: { goal: 'x' }, diff: null, plan: { goal: 'Ship the fix', steps: [{ do: 'Write a failing test', done_when: 'It fails' }], constraints: ['Keep it small'] } };
-  await openProject(server, { flags: FLAGS, tab: 'code', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval: proposal })] }).routes }, async (d) => {
-    const card = d.q('[role="group"][aria-label="Approve the plan"]');
-    assert.match(card.textContent, /Goal: Ship the fix/);
-    assert.match(card.textContent, /Write a failing test/);
-    assert.match(card.textContent, /Keep it small/);
-    assert.deepEqual([...card.querySelectorAll(':scope > div button')].map((b) => b.textContent), ['Approve the plan', 'Decline']);
+  await open({ id: 'pl1', action: 'approve_plan', title: 'Plan', kind: 'plan', command: '', paths: [], reason: '', arguments: { goal: 'x' }, diff: null, plan: { goal: 'Ship the fix', steps: [{ do: 'Write a failing test', done_when: 'It fails' }], constraints: ['Keep it small'] } }, async (d) => {
+    for (const re of [/Goal: Ship the fix/, /Write a failing test/, /Keep it small/]) assert.match(d.text(), re);
+    assert.deepEqual([d.question().title, d.question().answers], ['Start with this plan?', ['Decline', 'Approve the plan']]);
   });
 });
 

@@ -1223,7 +1223,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-layout="mobile"] .text-display { font-size: var(--fs-h1m); line-height: 1.15 }
 /* The phone's tab bar: flat on the page, no capsule, a short line above the tab you are in (approved drawing, 2026-12-21). --tabbar-h is the whole bar above the
    home indicator; the corner tray (bottom-tabbar) and the message box still clear it. */
-.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
+.tabbar { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: var(--sp-1); flex: none; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); padding: 6px var(--sp-2) calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--bg); box-sizing: border-box }
 .tabbar button { position: relative; display: grid; justify-items: center; align-content: center; gap: 2px; border-radius: var(--radius-lg); font-size: 12px; font-weight: 500; color: var(--text-subtle); -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; transition: transform var(--dur-fast) var(--ease-out), color var(--dur-fast) ease }
 .tabbar button:active { transform: scale(.95) }
 .tabbar button[aria-current="page"], .tabbar button.cur { color: var(--text) }
@@ -2201,6 +2201,30 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
   color: var(--text);
 }
 :root[data-oled] .nv-approval { --surface: #211b12; }
+/* The question in the place of the message box (components/Question.tsx, the only user): the one surface on its page. Like the approval above its colours are
+   its own, solid, and no preset, look or mod reaches them: tests/client/v2-question.test.cjs measures them. */
+.nv-question {
+  --surface: #222221;
+  --text: #f0efec;
+  --text-muted: #c3c2b7;
+  --text-subtle: #a3a199;
+  --hover: #f0efec14;
+  --ask: #e8b45c;
+  --ask-fg: #000000;
+  --danger: #ffa598;
+  background: var(--surface);
+  color: var(--text);
+}
+[data-theme="light"] .nv-question {
+  --surface: #f0eee8;
+  --text: #1d1b16;
+  --text-muted: #4a463c;
+  --text-subtle: #5d594e;
+  --hover: #1d1b1612;
+  --ask: #7a4a00;
+  --ask-fg: #ffffff;
+  --danger: #a81e16;
+}
 [data-theme="light"] .nv-approval {
   --bg: #fffaf0;
   --surface: #fbf0d9;

@@ -36,6 +36,8 @@ interface Props {
   compose?: () => void;
   /** Computer: the page opens with its own large heading and has no controls of its own, so the head would only say its name twice and is not drawn. */
   ownHeading?: boolean;
+  /** Phone: nothing in the bar but the page's name and its own action (a code task, whose bar holds Stop). The engine is under Settings there. */
+  calm?: boolean;
   /** Computer: the column the head lines up with. The reading column (720 px) unless the page is a wide one. */
   headWidth?: 'prose' | 'page';
   children: ReactNode;
@@ -90,7 +92,7 @@ function usePhoneBar(enabled: boolean) {
  * Desktop: the head sits on the page's own column, and the inspector is a resizable panel beside both (no overlay, no z-index).
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
-export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, ownHeading, headWidth = 'prose', children }: Props) {
+export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, ownHeading, headWidth = 'prose', calm, children }: Props) {
   const t = useT();
   const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
   const bar = usePhoneBar(isMobile);
@@ -133,7 +135,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
       <div className="title" title={!isMobile && typeof title === 'string' ? title : undefined}>{title}</div>
       <span className="sp" />
       {center && !isMobile && <div className="row">{center}</div>}
-      {isMobile && <AiBusyPill />}
+      {isMobile && !calm && <AiBusyPill />}
       {actions}
       {inspector && (
         <button
@@ -153,7 +155,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
         </button>
       )}
       {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer its light is on Settings in the slim menu. */}
-      {isMobile && <QuickToggles />}
+      {isMobile && !calm && <QuickToggles />}
     </header>
   );
 

@@ -1222,8 +1222,11 @@ async fn what_he_writes_while_she_answers_waits_for_its_turn() {
         .map(|((e, _), text)| (e["run"].as_str().unwrap(), "behind", text))
         .collect();
     assert_eq!(listed, same);
-    door.set(json!({"older": true}));
-    assert_eq!(him.get("/status").await.json()["waiting"], Value::Null);
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        let status = him.get("/status").await.json();
+        assert_eq!((&status["waiting"], &status["runs"]), (&Value::Null, &runs));
+    }
     door.set(json!({"older": false}));
 
     let (three, mut line) = waiting.remove(1);

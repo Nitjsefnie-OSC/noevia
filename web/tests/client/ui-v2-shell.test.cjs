@@ -220,7 +220,7 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   const chat = read('surfaces', 'Chat.tsx');
   assert.doesNotMatch(chat, /ModeSegment|segmentInTopbar|layout\.modeSwitch/, 'one mode switch only (the top one): Chat has no second Chat | Agent segment');
   assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
-  assert.match(read('shell', 'SurfaceLayout.tsx'), /\{isMobile && <QuickToggles \/>\}/, 'the Engine pill is always drawn, the one way into Engine: in the page bar on a phone');
+  assert.match(read('shell', 'SurfaceLayout.tsx'), /\{isMobile && !calm && <QuickToggles \/>\}/, 'the Engine pill is drawn (not on a code task, whose bar holds Stop alone), the one way into Engine: in the page bar on a phone');
   assert.match(read('shell', 'SlimMenu.tsx'), /data-engine-light/, 'on a computer its light is on Settings');
   assert.doesNotMatch(read('shell', 'SurfaceLayout.tsx'), /quickPills/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);

@@ -25,6 +25,8 @@ export interface NavFacts {
   /** `/api/agents/*` answered (a 404 means the backend is off, or this account is not allowed). */
   agentsAvailable: boolean;
   isAdmin: boolean;
+  /** This person has Code: the server's switch is on and they are an administrator, or the server let them read a task list of their own. */
+  codeAvailable?: boolean;
   diaryEnabled: boolean;
   /** `/api/spaces` answered with its list for this account (a 404 means this server does not have Spaces). Not behind the unfinished switch: it is a real feature. */
   spacesAvailable?: boolean;
@@ -49,7 +51,7 @@ export function surfaceVisible(surface: SurfaceId, f: NavFacts): boolean {
     case 'spaces': return f.spacesAvailable === true;
     case 'assistants': return f.assistantsAvailable === true;
     case 'ai': return f.aiAvailable === true || f.libraryAvailable === true;
-    case 'code':
+    case 'code': return f.codeAvailable === true;
     case 'workflows': return false;
     default: return true;
   }

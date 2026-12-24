@@ -299,6 +299,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.sh.connIntro": "Un connecteur permet à une autre application de lire et d’écrire les fichiers de ton journal. Il ne donne aucun autre accès : ni à tes discussions, projets ou réglages. Tu peux le révoquer ici à tout moment.",
   "diary.sh.loadingConn": "Chargement de tes connecteurs…",
   "diary.sh.noApp": "Aucune application n’est connectée.",
+  "diary.sh.connOff": "Ton journal est désactivé, donc ces applications ne peuvent pas le lire pour l’instant. Elles le pourront de nouveau quand tu l’activeras.",
   "diary.sh.added": "Ajouté le {date}",
   "diary.sh.revokeName": "Révoquer {name}",
   "diary.sh.nameIt": "Nomme ce connecteur",
