@@ -299,10 +299,9 @@ fn unseen(c: char) -> bool {
 fn words(line: &[u8], id: &str) -> Result<String, Why> {
     match serde_json::from_slice(line).map_err(|_| Why::Lost)? {
         // Foreign text: the page shows it as plain text, in a box. Signs that nobody can see stay out of it.
-        Said::Text { v: 1, id: of, text } if of == id => Ok(text
-            .chars()
-            .filter(|c| !unseen(*c))
-            .collect()),
+        Said::Text { v: 1, id: of, text } if of == id => {
+            Ok(text.chars().filter(|c| !unseen(*c)).collect())
+        }
         Said::Error { v: 1, id: of, code } if of.as_deref().is_none_or(|of| of == id) => {
             Err(match code.as_str() {
                 "too_long" => Why::TooLong,
