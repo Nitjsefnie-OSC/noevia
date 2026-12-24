@@ -7,7 +7,7 @@ import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
-import { useNovieTab, type Card, type Code, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -24,6 +24,7 @@ const WHY = {
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled',
 } as const satisfies Record<Code, string>;
+const FAILED = { kept: 'novie.failed.kept', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
@@ -106,11 +107,14 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const atEnd = useRef(true);
   const height = useRef<number | null>(null);
   const asked = useRef<string | null>(null);
+  const followed = useRef<string | null>(null);
+  const top = useRef(0);
   const { lines, live, card } = state;
   const days = useMemo(() => lines.map((_, i) => whenBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
   const newest = last?.id;
-  const asleep = live?.lost ? null : live?.asleepUntil ?? null;
+  /** Asleep before she has begun with it: it is kept for her. */
+  const asleep = live?.lost || live?.began ? null : live?.asleepUntil ?? null;
   // Something new, or a question of hers, that is not in view: said so above the box, with a way there.
   const [below, setBelow] = useState<'question' | 'new' | null>(null);
   const fresh = useRef(false);
@@ -122,10 +126,16 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     // Also without a scroll: an answered question goes and leaves the page shorter.
     if (stillBelow(el) < 48) atEnd.current = true;
     if (atEnd.current) fresh.current = false;
+    top.current = el.scrollTop;
     const ask = el.querySelector('[data-novie-ask]')?.getBoundingClientRect(), view = el.getBoundingClientRect();
     const hidden = !!ask && (ask.top > view.bottom - 48 || ask.bottom < view.top + 48);
     setBelow(hidden ? 'question' : fresh.current ? 'new' : null);
   }, []);
+  // He has moved up and the browser has not said so yet: her next word must not take him back.
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (el && el.scrollTop < top.current - 1 && stillBelow(el) >= 48) atEnd.current = false;
+  });
   // Before the next one, which may move the page: what counts is where he was when it came.
   useLayoutEffect(() => {
     if (started.current && !atEnd.current) fresh.current = true;
@@ -137,14 +147,16 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (!el) return;
     if (height.current !== null) { el.scrollTop += el.scrollHeight - height.current; height.current = null; return; }
     if (card) { // once for each question: he may be reading its end
-      const top = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
+      const ask = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
       asked.current = card.request;
-      if (top && atEnd.current) { el.scrollTop = Math.min(top.offsetTop - 24, el.scrollHeight); atEnd.current = false; }
+      if (ask && atEnd.current) { el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight); atEnd.current = false; }
       return;
     }
-    if (atEnd.current || (last?.kind === 'said' && last.who === 'him' && live && !live.text)) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
+    const justSent = last?.kind === 'said' && last.who === 'him' && !!live && followed.current !== last.id;
+    followed.current = last?.id ?? null;
+    if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
   }, [newest, last, live, card]);
-  useLayoutEffect(lookBelow, [lookBelow, newest, words, card]);
+  useLayoutEffect(lookBelow, [lookBelow, newest, live, card]);
   const goBelow = () => {
     const el = scroll.current;
     if (!el) return;
@@ -161,7 +173,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {!lines.length && !live && <Hello name={name} />}
           {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
-          {!asleep && live?.read && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
+          {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
             <article aria-label="Novie" className="nt-her" data-novie-live="" aria-busy="true">
               {live.aside && <p className="nt-aside">{live.aside}</p>}
@@ -197,11 +209,12 @@ function Doing({ state }: { state: NovieState }) {
   const live = state.live!;
   const words = live.stopping ? t('novie.stopping')
     : live.lost ? t('novie.lostAnswer')
+    : live.asleepUntil ? t('novie.goesOnAt', { time: formatTime(new Date(live.asleepUntil)) })
     : state.card ? t('novie.waitsForYou')
     : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
     : live.run && !live.attached ? t('novie.stillAnswering')
     : live.text ? '' : live.run ? t('novie.thinking') : t('novie.sending');
-  return words ? <p className="nt-doing">{!live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
+  return words ? <p className="nt-doing">{!live.asleepUntil && !live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
 }
 
 const PAUSE = 30 * 60_000;
@@ -232,7 +245,7 @@ const Said = memo(function Said({ line, when }: { line: Line; when: string | nul
           <article aria-label="Novie" className="nt-her" data-novie-said={line.result ?? 'completed'}>
             {line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
-            {line.result === 'failed' && <p className="nt-over" role="alert">{t('novie.failed')}</p>}
+            {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>
         )}
       {more && <p className="nt-over">{more}</p>}

@@ -64,6 +64,26 @@ door reads her answer to the end.
 A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
 again can never say it twice.
 
+## When an answer fails, and what she is doing
+
+`reply` with `result` `failed` carries a `code`:
+
+| `code` | The page |
+|---|---|
+| `kept` | She has the message and answers later. The page never offers to send it again, keeps it in its place and looks every 30 seconds, for an hour, until her answer is in the history |
+| `away` | The line to her broke; she may have it. The page looks into the history first, then for about four minutes. Only after that it says that he can ask again |
+| `limit` | She stopped at her step limit and `text` is her own summary. Shown as her answer; no offer to send again |
+| `model`, `too_long`, `door`, `failed` | Says what happened, and that he can ask again |
+
+A code this version doesn't know, or none (an older door), counts as `failed`. `asleep` in the middle of an
+answer says that she goes on when she wakes.
+
+`step` events say what she is doing. The server passes on `step`, `kind`, `title`, `detail`, `since` and
+`state` and nothing else: `kind` from a closed list (an unknown one becomes `tool`), `title` and `detail` as
+one plain line of at most 40 and 60 characters without invisible signs. A step that can't be read is left out
+and the answer goes on. `status` and `history` have no steps, and the log has none. The page does not show
+them yet.
+
 ## What is kept
 
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every

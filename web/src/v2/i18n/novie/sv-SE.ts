@@ -72,4 +72,10 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.newQuestion": "Novie har en fråga till dig",
   "novie.noLine": "Ingen förbindelse",
   "novie.lostAnswer": "Förbindelsen är borta. Hennes svar visas här när den är tillbaka.",
+  "novie.failed.kept": "Novie startar om. Hon har ditt meddelande och svarar så snart hon är tillbaka.",
+  "novie.failed.away": "Förbindelsen till Novie bröts. Kanske svarar hon fortfarande; då visas det här.",
+  "novie.failed.gone": "Förbindelsen till Novie bröts och inget svar kom. Du kan fråga henne igen.",
+  "novie.failed.model": "Hennes modell gav upp innan hon hann bli klar. Du kan fråga henne igen.",
+  "novie.failed.tooLong": "Det tog mer än tre timmar och stoppades därför. Du kan fråga henne igen, kanske i mindre delar.",
+  "novie.goesOnAt": "Sover till {time}. Då fortsätter hon.",
 };
