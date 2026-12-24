@@ -63,6 +63,14 @@ fn address(reader: &Reader<'_>, public_origin: &str, rp_env: &str) -> Result<Add
     })
 }
 
+/// The site this app's own passkeys are for, now. Blocking (SQLite).
+pub(crate) fn own_rp_id(app: &App) -> Option<String> {
+    let settings = app.config.account.as_ref()?;
+    let store = app.identity.store_blocking().ok()?;
+    let own = store.read(|r| address(r, &settings.public_origin, &settings.webauthn_rp_id));
+    own.ok().map(|own| own.rp_id)
+}
+
 fn related(address: &Address, setup: Option<String>) -> Vec<String> {
     let mut origins = Vec::new();
     let current = if address.origin.is_empty() {

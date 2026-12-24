@@ -270,6 +270,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.soonShort": "Tilbake om {seconds} s",
   "shell.novieComputer.fingers": "Knip for å zoome, hold for høyreklikk, hold og flytt for å dra.",
   "shell.novieComputer.picture": "Direktebilde av maskinen til Novie",
+  "shell.mode.novie": "Novie",
   "shell.novieComputer.takeOver": "Ta over",
   "shell.novieComputer.before": "Programmer på maskinen til Novie kan se det du skriver der, og det går gjennom Cloudflare.",
   "shell.novieComputer.asking": "Ber om tilgangsnøkkelen din…",

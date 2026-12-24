@@ -1,6 +1,7 @@
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useAiAvailable, useLibraryAvailable } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
+import { useFeature } from '../data/features';
 import { useSession } from '../data/session';
 import { useShowUnfinished } from '../lib/unfinished';
 import type { NavFacts } from '../lib/unfinished-model';
@@ -8,7 +9,9 @@ import type { NavFacts } from '../lib/unfinished-model';
 /** What the rail, the mobile tabs and the route fallback need to decide which surfaces to offer. */
 export function useNavFacts(): NavFacts {
   const unfinished = useShowUnfinished();
-  const agentsAvailable = useAgentsAvailable();
+  // Her tab does not need the task runner: with that switched off she is still there.
+  const novie = useFeature('novieTab').on;
+  const agentsAvailable = useAgentsAvailable() || novie;
   const aiAvailable = useAiAvailable();
   const libraryAvailable = useLibraryAvailable();
   const areas = useAreas();
