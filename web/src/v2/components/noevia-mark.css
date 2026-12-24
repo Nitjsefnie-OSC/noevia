@@ -1,33 +1,43 @@
 /* The logo's drawings: style by [data-logo] (on the page, or on one mark), light or dark by [data-theme], and the size by the mark's own box.
    To change a drawing, replace its file (src/v2/assets/logo/README.md). */
 :root, [data-logo="planet"] {
-  --logo-small: url("../assets/logo/planet/small-dark.svg");
-  --logo-middle: url("../assets/logo/planet/middle-dark.svg");
-  --logo-full: url("../assets/logo/planet/full-dark.svg");
+  --logo-16: url("../assets/logo/planet/16-dark.svg");
+  --logo-24: url("../assets/logo/planet/24-dark.svg");
+  --logo-32: url("../assets/logo/planet/32-dark.svg");
+  --logo-48: url("../assets/logo/planet/48-dark.svg");
+  --logo-large: url("../assets/logo/planet/large-dark.svg");
 }
 [data-logo="phases"] {
-  --logo-small: url("../assets/logo/phases/small-dark.svg");
-  --logo-middle: url("../assets/logo/phases/middle-dark.svg");
-  --logo-full: url("../assets/logo/phases/full-dark.svg");
+  --logo-16: url("../assets/logo/phases/16-dark.svg");
+  --logo-24: url("../assets/logo/phases/24-dark.svg");
+  --logo-32: url("../assets/logo/phases/32-dark.svg");
+  --logo-48: url("../assets/logo/phases/48-dark.svg");
+  --logo-large: url("../assets/logo/phases/large-dark.svg");
 }
 [data-theme="light"], [data-theme="light"] [data-logo="planet"] {
-  --logo-small: url("../assets/logo/planet/small-light.svg");
-  --logo-middle: url("../assets/logo/planet/middle-light.svg");
-  --logo-full: url("../assets/logo/planet/full-light.svg");
+  --logo-16: url("../assets/logo/planet/16-light.svg");
+  --logo-24: url("../assets/logo/planet/24-light.svg");
+  --logo-32: url("../assets/logo/planet/32-light.svg");
+  --logo-48: url("../assets/logo/planet/48-light.svg");
+  --logo-large: url("../assets/logo/planet/large-light.svg");
 }
 [data-theme="light"][data-logo="phases"], [data-theme="light"] [data-logo="phases"] {
-  --logo-small: url("../assets/logo/phases/small-light.svg");
-  --logo-middle: url("../assets/logo/phases/middle-light.svg");
-  --logo-full: url("../assets/logo/phases/full-light.svg");
+  --logo-16: url("../assets/logo/phases/16-light.svg");
+  --logo-24: url("../assets/logo/phases/24-light.svg");
+  --logo-32: url("../assets/logo/phases/32-light.svg");
+  --logo-48: url("../assets/logo/phases/48-light.svg");
+  --logo-large: url("../assets/logo/phases/large-light.svg");
 }
 
 .nv-logo { display: block; container: nv-logo / size }
-.nv-logo::before { content: ""; display: block; width: 100%; height: 100%; background: var(--logo-small) center / contain no-repeat }
-@container nv-logo (min-width: 24px) { .nv-logo::before { background-image: var(--logo-middle) } }
-@container nv-logo (min-width: 90px) { .nv-logo::before { background-image: var(--logo-full) } }
+.nv-logo::before { content: ""; display: block; width: 100%; height: 100%; background: var(--logo-16) center / contain no-repeat }
+@container nv-logo (min-width: 20px) { .nv-logo::before { background-image: var(--logo-24) } }
+@container nv-logo (min-width: 28px) { .nv-logo::before { background-image: var(--logo-32) } }
+@container nv-logo (min-width: 40px) { .nv-logo::before { background-image: var(--logo-48) } }
+@container nv-logo (min-width: 90px) { .nv-logo::before { background-image: var(--logo-large) } }
 
 /* In a header the sign is large enough for its grains; the bar's height comes from its buttons and stays. */
-.phone-menu-head a.icon-btn .nv-logo, .nt-head .nv-logo { width: 30px; height: 30px }
+.phone-menu-head a.icon-btn .nv-logo, .nt-head .nv-logo { width: 32px; height: 32px }
 
 /* The choice under Appearance: the signs side by side in one row. */
 .logo-choice { display: flex; gap: var(--sp-1) }

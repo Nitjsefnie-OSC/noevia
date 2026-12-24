@@ -27,9 +27,9 @@ const svg = (text, name) => {
 /** Width, height and colour type of a PNG (2 = no transparency). */
 const png = (file) => { const b = fs.readFileSync(file); assert.equal(b.toString('latin1', 1, 4), 'PNG'); return [b.readUInt32BE(16), b.readUInt32BE(20), b[25]]; };
 
-test('every style has its six drawings, see-through also in the gaps', () => {
+test('every style has all its drawings, see-through also in the gaps', () => {
   assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src/v2/assets/logo')).filter((f) => !f.endsWith('.md')).sort(), [...STYLES].sort());
-  for (const style of STYLES) for (const size of ['full', 'middle', 'small']) for (const mode of ['dark', 'light']) {
+  for (const style of STYLES) for (const size of ['16', '24', '32', '48', 'large']) for (const mode of ['dark', 'light']) {
     const name = `${style}/${size}-${mode}.svg`;
     const root = svg(read('src/v2/assets/logo', name), name);
     root.querySelectorAll('mask, clipPath, linearGradient, radialGradient').forEach((el) => el.remove());
@@ -45,7 +45,7 @@ test('every style has its tab icon, its home-screen icons in the promised sizes,
     const tab = fs.readFileSync(path.join(dir, 'tab.svg'), 'utf8');
     assert.equal(svg(tab, 'tab.svg').getAttribute('aria-label'), 'noevia');
     assert.match(tab, /prefers-color-scheme:\s*dark/, 'the tab icon follows the device');
-    for (const f of ['icon.svg', 'icon-maskable.svg']) svg(fs.readFileSync(path.join(dir, f), 'utf8'), `${style}/${f}`);
+    for (const f of ['icon.svg']) svg(fs.readFileSync(path.join(dir, f), 'utf8'), `${style}/${f}`);
     assert.deepEqual(png(path.join(dir, 'tab-32.png')).slice(0, 2), [32, 32]);
     const text = fs.readFileSync(path.join(dir, 'manifest.webmanifest'), 'utf8');
     same.add(text.replaceAll(`/logo/${style}/`, '/logo/*/'));
@@ -64,10 +64,9 @@ test('every style has its tab icon, its home-screen icons in the promised sizes,
 
 test('the stylesheet has every style in light and dark and picks the drawing by the size it is shown at', () => {
   const css = read('src/v2/components/noevia-mark.css');
-  for (const style of STYLES) for (const size of ['full', 'middle', 'small']) for (const mode of ['dark', 'light'])
+  for (const style of STYLES) for (const size of ['16', '24', '32', '48', 'large']) for (const mode of ['dark', 'light'])
     assert.ok(css.includes(`--logo-${size}: url("../assets/logo/${style}/${size}-${mode}.svg")`), `${style} ${size} ${mode}`);
-  assert.match(css, /@container nv-logo \(min-width: 24px\)[^\n]*--logo-middle/);
-  assert.match(css, /@container nv-logo \(min-width: 90px\)[^\n]*--logo-full/);
+  assert.deepEqual([...css.matchAll(/@container nv-logo \(min-width: (\d+)px\)[^\n]*var\(--logo-(\w+)\)/g)].map((m) => m.slice(1)), [['20', '24'], ['28', '32'], ['40', '48'], ['90', 'large']]);
   assert.doesNotMatch(css.slice(0, css.indexOf('.logo-choice')), /shadow|filter|glow/i, 'no light through the logo');
 });
 

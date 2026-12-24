@@ -30,7 +30,7 @@ const painted = (p) => p.evaluate(async () => Promise.all([...document.querySele
     const all = await painted(p);
     check(all.length > 0, `${where}: a logo is there (${all.map((l) => Math.round(l.width)).join(', ')} px)`);
     for (const l of all) {
-      const size = l.width >= 90 ? 'full' : l.width >= 24 ? 'middle' : 'small';
+      const size = l.width >= 90 ? 'large' : l.width >= 40 ? '48' : l.width >= 28 ? '32' : l.width >= 20 ? '24' : '16';
       const want = fs.readFileSync(path.join(ASSETS, l.look || style, `${size}-${mode}.svg`), 'utf8');
       check(l.width === l.height && bare(l.svg) === bare(want), `${where}: ${Math.round(l.width)} px paints ${l.look || style}/${size}-${mode}`);
     }
@@ -62,7 +62,7 @@ const painted = (p) => p.evaluate(async () => Promise.all([...document.querySele
       }
       if (phone) { await press(p.locator('main [data-menu-button]').first()); await p.locator('[data-brand-home] .nv-logo').waitFor({ timeout: 4000 }); await p.waitForTimeout(400); await right(p, style, mode, `${at} menu`);
         const head = await p.evaluate(() => ({ sign: document.querySelector('[data-brand-home] .nv-logo').getBoundingClientRect().width, bar: document.querySelector('.phone-menu-head').getBoundingClientRect().height, tallest: Math.max(...[...document.querySelectorAll('.phone-menu-head .icon-btn')].map((b) => b.getBoundingClientRect().height)) }));
-        check(head.sign === 30 && head.tallest === 44 && head.bar <= 64, `${at}: the sign in the header is 30 px and doesn't make the bar higher (${JSON.stringify(head)})`); await shot(p, `menu-${at}`); }
+        check(head.sign === 32 && head.tallest === 44 && head.bar <= 64, `${at}: the sign in the header is 32 px and doesn't make the bar higher (${JSON.stringify(head)})`); await shot(p, `menu-${at}`); }
       const links = await p.evaluate(() => [...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"], link[rel="manifest"]')].map((l) => l.href));
       check(links.length === 4 && links.every((l) => l.includes(`/logo/${style}/`) && /\?v=/.test(l)), `${at}: tab icon, home-screen icon and manifest are of this style, with the version`);
       const got = await Promise.all(links.map(async (l) => (await ctx.request.get(l)).status()));
