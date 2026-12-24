@@ -477,6 +477,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "Die Änderungen lassen sich nicht lesen, weil die Aufgabe nicht sauber beendet wurde.",
   "projects.code.changesTooLarge": "Es wurde zu viel geändert, um es hier zu zeigen. Der Branch im Repository enthält alles.",
   "projects.code.changesGone": "Der Server hat die Änderungen dieser Aufgabe nicht mehr.",
+  "projects.code.changesAdmin": "Was sie geändert hat, kann nur ein Administrator sehen.",
   "projects.code.changesFailed": "Die Änderungen konnten nicht geladen werden.",
   "projects.code.paused": "Coding-Aufgaben pausieren, solange Novie dein Tagebuch nutzen darf, damit nichts daraus über sie nach außen gelangt. Schalte das aus, um eine Aufgabe zu starten oder zu beantworten.",
   "projects.code.pausedOpen": "Einstellungen öffnen",

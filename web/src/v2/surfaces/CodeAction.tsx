@@ -68,22 +68,24 @@ export function ActionCode({ approval }: { approval: CodeApproval }) {
   );
 }
 
-export type ChangesRead = { state: 'loading' | 'absent' | 'failed'; changes: null } | { state: 'ready'; changes: CodeChanges };
-/** What a task changed, once it has stopped or waits to be accepted. A server from before this read answers 404: `absent`, and nothing is said. */
-export function useChanges(projectId: string, task: CodeTask | undefined, wanted: boolean): { read: ChangesRead; again: () => void } {
+const refusal = (status: number | undefined): 'denied' | 'absent' | 'failed' => (status === 403 ? 'denied' : status === 404 || status === 405 ? 'absent' : 'failed');
+export type ChangesRead = { state: 'loading' | 'absent' | 'denied' | 'failed'; changes: null } | { state: 'ready'; changes: CodeChanges };
+/** What a task changed, once it has stopped or waits to be accepted. A server from before this read answers 404: `absent`, and nothing is said. It is an
+ *  administrator's to read: a member is told so and nothing is asked. */
+export function useChanges(projectId: string, task: CodeTask | undefined, wanted: boolean, mayRead: boolean): { read: ChangesRead; again: () => void } {
   const [read, setRead] = useState<ChangesRead>({ state: 'loading', changes: null });
   const [n, setN] = useState(0);
   const id = task?.id; const at = task?.updatedAt;
   useEffect(() => {
-    setRead({ state: 'loading', changes: null });
-    if (!wanted || !id) return undefined;
+    setRead({ state: wanted && id && !mayRead ? 'denied' : 'loading', changes: null });
+    if (!wanted || !id || !mayRead) return undefined;
     let live = true;
     fetchChanges(projectId, id).then(
       (changes) => { if (live) setRead({ state: 'ready', changes }); },
-      (e) => { if (live) setRead({ state: [403, 404, 405].includes((e as { status?: number }).status ?? 0) ? 'absent' : 'failed', changes: null }); },
+      (e) => { if (live) setRead({ state: refusal((e as { status?: number }).status), changes: null }); },
     );
     return () => { live = false; };
-  }, [projectId, id, at, wanted, n]);
+  }, [projectId, id, at, wanted, mayRead, n]);
   return { read, again: () => setN((x) => x + 1) };
 }
 
@@ -91,6 +93,7 @@ export function useChanges(projectId: string, task: CodeTask | undefined, wanted
 export function ChangesNote({ read, again }: { read: ChangesRead; again: () => void }) {
   const t = useT();
   if (read.state === 'failed') return <p role="alert" className="code-quiet">{t('projects.code.changesFailed')} <Button size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={again}>{t('common.tryAgain')}</Button></p>;
+  if (read.state === 'denied') return <p className="code-quiet" data-changes="denied">{t('projects.code.changesAdmin')}</p>;
   return read.state === 'ready' && !read.changes.available ? <p className="code-quiet" data-changes={read.changes.code}>{changesMissing(read.changes.code)}</p> : null;
 }
 

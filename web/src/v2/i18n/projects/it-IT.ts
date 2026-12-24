@@ -477,6 +477,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "Le modifiche non si possono leggere, perché l’attività non è terminata correttamente.",
   "projects.code.changesTooLarge": "Ha modificato troppo per mostrarlo qui. Il branch nel repository contiene tutto.",
   "projects.code.changesGone": "Il server non ha più le modifiche di questa attività.",
+  "projects.code.changesAdmin": "Solo un amministratore può vedere cosa ha modificato.",
   "projects.code.changesFailed": "Impossibile caricare le modifiche.",
   "projects.code.paused": "Le attività di codifica sono in pausa finché Novie può usare il tuo diario, così niente può uscirne attraverso di esse. Disattiva l’accesso per avviare un’attività o risponderle.",
   "projects.code.pausedOpen": "Apri impostazioni",

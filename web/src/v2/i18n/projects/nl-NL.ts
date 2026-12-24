@@ -477,6 +477,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "De wijzigingen zijn niet te lezen, omdat de taak niet netjes is afgesloten.",
   "projects.code.changesTooLarge": "Er is te veel gewijzigd om hier te tonen. De branch in de repository bevat alles.",
   "projects.code.changesGone": "De server heeft de wijzigingen van deze taak niet meer.",
+  "projects.code.changesAdmin": "Alleen een beheerder kan zien wat er is gewijzigd.",
   "projects.code.changesFailed": "De wijzigingen konden niet worden geladen.",
   "projects.code.paused": "Codeertaken zijn gepauzeerd zolang Novie je dagboek mag gebruiken, zodat er niets uit naar buiten kan via een taak. Zet dat uit om een taak te starten of te beantwoorden.",
   "projects.code.pausedOpen": "Instellingen openen",

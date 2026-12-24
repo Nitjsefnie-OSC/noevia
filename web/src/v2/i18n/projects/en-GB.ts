@@ -476,6 +476,7 @@ export const EN_GB_PROJECTS = {
   "projects.code.changesLater": "Its changes can't be read, because the task did not end cleanly.",
   "projects.code.changesTooLarge": "It changed too much to show here. The branch in the repository has everything.",
   "projects.code.changesGone": "The server no longer has the changes of this task.",
+  "projects.code.changesAdmin": "What it changed can only be seen by an administrator.",
   "projects.code.changesFailed": "Could not load the changes.",
   "projects.code.paused": "Coding tasks are paused while Novie can use your Diary, so nothing from it can leave through one. Turn that off to start or answer a task.",
   "projects.code.pausedOpen": "Open Settings",

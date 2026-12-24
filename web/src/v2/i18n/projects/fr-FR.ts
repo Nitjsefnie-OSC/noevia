@@ -477,6 +477,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "Les modifications ne peuvent pas être lues, car la tâche ne s’est pas terminée correctement.",
   "projects.code.changesTooLarge": "Il y a trop de modifications pour les afficher ici. La branche du dépôt contient tout.",
   "projects.code.changesGone": "Le serveur n’a plus les modifications de cette tâche.",
+  "projects.code.changesAdmin": "Seul un administrateur peut voir ce qu’elle a modifié.",
   "projects.code.changesFailed": "Impossible de charger les modifications.",
   "projects.code.paused": "Les tâches de codage sont en pause tant que Novie peut utiliser votre journal, pour que rien n’en sorte par leur biais. Désactivez cet accès pour lancer une tâche ou y répondre.",
   "projects.code.pausedOpen": "Ouvrir les réglages",

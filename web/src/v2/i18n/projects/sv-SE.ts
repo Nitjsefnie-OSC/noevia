@@ -477,6 +477,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "Ändringarna kan inte läsas, eftersom uppgiften inte avslutades ordentligt.",
   "projects.code.changesTooLarge": "Den ändrade för mycket för att visas här. Grenen i repositoriet har allt.",
   "projects.code.changesGone": "Servern har inte längre ändringarna från den här uppgiften.",
+  "projects.code.changesAdmin": "Bara en administratör kan se vad den ändrade.",
   "projects.code.changesFailed": "Det gick inte att läsa in ändringarna.",
   "projects.code.paused": "Kodningsuppgifter är pausade så länge Novie kan använda din dagbok, så att inget från den kan komma ut genom dem. Stäng av det för att starta eller svara på en uppgift.",
   "projects.code.pausedOpen": "Öppna inställningar",

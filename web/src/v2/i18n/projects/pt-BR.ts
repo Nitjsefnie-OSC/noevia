@@ -477,6 +477,7 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "As alterações não podem ser lidas, porque a tarefa não terminou direito.",
   "projects.code.changesTooLarge": "Mudou coisa demais para mostrar aqui. A branch no repositório tem tudo.",
   "projects.code.changesGone": "O servidor não tem mais as alterações desta tarefa.",
+  "projects.code.changesAdmin": "Só um administrador pode ver o que ela alterou.",
   "projects.code.changesFailed": "Não foi possível carregar as alterações.",
   "projects.code.paused": "As tarefas de programação ficam pausadas enquanto a Novie pode usar seu diário, para que nada dele saia por meio de uma. Desative isso para iniciar ou responder uma tarefa.",
   "projects.code.pausedOpen": "Abrir configurações",

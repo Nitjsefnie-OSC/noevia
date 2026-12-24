@@ -477,6 +477,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "Endringene kan ikke leses, fordi oppgaven ikke ble avsluttet ordentlig.",
   "projects.code.changesTooLarge": "Den endret for mye til å vises her. Grenen i repositoriet har alt.",
   "projects.code.changesGone": "Serveren har ikke lenger endringene fra denne oppgaven.",
+  "projects.code.changesAdmin": "Bare en administrator kan se hva den endret.",
   "projects.code.changesFailed": "Kunne ikke laste endringene.",
   "projects.code.paused": "Kodeoppgaver er satt på pause så lenge Novie kan bruke dagboken din, slik at ingenting derfra kan komme ut gjennom dem. Slå det av for å starte eller svare på en oppgave.",
   "projects.code.pausedOpen": "Åpne innstillinger",

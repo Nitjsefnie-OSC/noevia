@@ -9,7 +9,7 @@ const MARK = { same: '', add: '+', del: '−', gap: '', note: '' } as const;
 /** A line as it is, with what could mislead made visible: direction marks, and a carriage return, which is otherwise a change nobody can see. */
 const shown = (text: string) => showDirectionControls(text).replace(/\r/g, '␍');
 
-/** Code on the page itself, every line whole: removed ones struck through, added ones in full strength. Long lines wrap, nothing scrolls sideways. */
+/** Code on the page itself, always as plain text: a model wrote it, so nothing in it is ever read as Markdown or HTML, every line whole: removed ones struck through, added ones in full strength. Long lines wrap, nothing scrolls sideways. */
 export function CodeLines({ label, rows, plain = false }: { label: string; rows: readonly DiffRow[]; /** No comparison: every line in full strength. */ plain?: boolean }) {
   const t = useT();
   return (

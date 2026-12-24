@@ -126,7 +126,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const { state, missing, error } = code;
   const [page, beside] = useBeside();
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
-  const { read, again } = useChanges(project.id, task, canAct && !!task && (!isActiveCode(task) || approval?.action === 'review_change'));
+  const { read, again } = useChanges(project.id, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
   const block = approval && hasActionCode(approval) ? <ActionCode approval={approval} /> : changes ? <ChangedCode changes={changes} /> : null;
   const split = beside && !!block;

@@ -477,6 +477,7 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesLater": "No se pueden leer los cambios porque la tarea no terminó correctamente.",
   "projects.code.changesTooLarge": "Cambió demasiado para mostrarlo aquí. La rama del repositorio lo tiene todo.",
   "projects.code.changesGone": "El servidor ya no tiene los cambios de esta tarea.",
+  "projects.code.changesAdmin": "Solo un administrador puede ver qué cambió.",
   "projects.code.changesFailed": "No se pudieron cargar los cambios.",
   "projects.code.paused": "Las tareas de programación están en pausa mientras Novie pueda usar tu diario, para que nada de él salga a través de una. Desactívalo para iniciar o responder una tarea.",
   "projects.code.pausedOpen": "Abrir Ajustes",

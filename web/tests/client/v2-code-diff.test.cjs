@@ -117,3 +117,36 @@ test('no changes to show: said in words by the server\'s reason; a server withou
     assert.match(d.text(), /This task changed no files\./);
   });
 });
+
+const PLANT = '<img src=x onerror="globalThis.planted=1"> **bold** [link](javascript:alert(1)) `tick` </div><script>globalThis.planted=1</script>';
+/** The planted text is on the page letter for letter, and nothing of it became an element. */
+const onlyText = (d, root, times, why) => {
+  assert.equal(root.querySelectorAll('img, script, a, strong, em, code, h1, table').length, 0, `${why}: no element of it`);
+  assert.equal(root.textContent.split(PLANT).length - 1, times, `${why}: whole, as text`);
+  assert.equal(globalThis.planted ?? d.w.planted, undefined, `${why}: nothing ran`);
+};
+test('a patch and its file names are written by a model: markup in them is only ever text', async () => {
+  const patch = `diff --git a/x b/x\n@@ -1 +1 @@\n-${PLANT}\n+# ${PLANT}`;
+  await finished(() => ({ available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: `docs/${PLANT}.md`, patch, truncated: false }] }), async (d) => { onlyText(d, d.q('[data-changes]'), 3, 'a finished change'); });
+});
+test('so is everything an action carries: command, path, both texts and the rest of the call', async () => {
+  const path = `docs/${PLANT}.md`;
+  await open(EDIT({ path, oldText: PLANT, newText: `# ${PLANT}` }, { command: `echo ${PLANT}`, paths: [path], arguments: { note: PLANT } }), async (d) => {
+    onlyText(d, d.q('[data-action-code]'), 5, 'the action');
+    onlyText(d, d.q('[data-question]'), 1, 'the question that names the file');
+  });
+});
+
+test('a member is told that the changes are an administrator\'s, calmly and without asking for them; so is anyone the server refuses', async () => {
+  const c = codeServer({ tasks: [DONE] });
+  let asked = 0;
+  const routes = (rel, method, body) => { if (/\/changes$/.test(rel)) { asked += 1; return json({ error: 'Administrator required' }, 403); } return c.routes(rel, method, body); };
+  for (const role of ['member', 'admin']) {
+    await openCode(server, { role, flags: { codeHarness: true }, task: 't1', routes }, async (d) => {
+      assert.match(d.q('[data-changes="denied"]').textContent, /only be seen by an administrator/, role);
+      assert.equal(d.q('[role="alert"]'), null, role);
+      assert.doesNotMatch(d.text(), /Administrator required/);
+      assert.equal(asked, role === 'member' ? 0 : 1, role);
+    });
+  }
+});
