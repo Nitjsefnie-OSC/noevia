@@ -146,7 +146,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     }
     run.begun = !has('asleep');
     door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: 0 });
-    if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); run.begun = true; }
+    if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); while (has('night') && !run.stopped && door.novie === 'asleep') await wait(stepMs); run.begun = true; }
     if (has('cut')) run.hangUp();
     if (has('silent')) { run.listening = false; run.quiet = true; await wait(3600000); }
     if (has('newer')) say('mood', { colour: 'green', text: MARKER });

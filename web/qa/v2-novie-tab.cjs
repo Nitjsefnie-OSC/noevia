@@ -218,7 +218,7 @@ async function walk(browser, size, scheme) {
 
     // Asleep, and the page opened again.
     await door(base, { novie: 'asleep' });
-    await say('#asleep #slow for tomorrow');
+    await say('#asleep #night #slow for tomorrow'); // however long the reload takes, she still sleeps
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     await page.reload();
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 15000 });
