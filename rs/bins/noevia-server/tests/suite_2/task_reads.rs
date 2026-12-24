@@ -97,6 +97,7 @@ struct Front {
     csrf: String,
     user: String,
     node: Node,
+    app: Arc<noevia_server::App>,
 }
 
 async fn front(with_node: bool) -> Front {
@@ -141,7 +142,7 @@ async fn front_with(with_node: bool, extra: &[(&'static str, &str)]) -> Front {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(serve(
         listener,
-        app,
+        Arc::clone(&app),
         Limits::default(),
         std::future::pending(),
     ));
@@ -175,6 +176,7 @@ async fn front_with(with_node: bool, extra: &[(&'static str, &str)]) -> Front {
         csrf,
         user,
         node,
+        app,
     };
     let home = f.data.join("users").join(&f.user);
     std::fs::create_dir_all(home.join("jobs")).unwrap();
@@ -201,17 +203,21 @@ async fn front_with(with_node: bool, extra: &[(&'static str, &str)]) -> Front {
 
 impl Front {
     fn journal(&self, id: &str, kind: &str, project: &str, events: &[&str]) {
+        self.journal_at(1000, id, kind, project, events);
+    }
+    /// A journal whose task was created at `at`.
+    fn journal_at(&self, at: usize, id: &str, kind: &str, project: &str, events: &[&str]) {
         let mut text = format!(
-            r#"{{"job":"{id}","seq":1,"type":"job.created","at":1000,"data":{{"kind":"{kind}","projectId":"{project}","capabilities":["read_repository"]}}}}"#
+            r#"{{"job":"{id}","seq":1,"type":"job.created","at":{at},"data":{{"kind":"{kind}","projectId":"{project}","capabilities":["read_repository"]}}}}"#
         );
         text.push('\n');
-        text.push_str(&format!(r#"{{"job":"{id}","seq":2,"type":"checkpoint.created","at":1001,"data":{{"task":"Synthetic task","domains":["x.test"]}}}}"#));
+        text.push_str(&format!(r#"{{"job":"{id}","seq":2,"type":"checkpoint.created","at":{},"data":{{"task":"Synthetic task","domains":["x.test"]}}}}"#, at + 1));
         text.push('\n');
         for (i, e) in events.iter().enumerate() {
             text.push_str(&format!(
                 r#"{{"job":"{id}","seq":{},"type":"{e}","at":{},"data":{{}}}}"#,
                 i + 3,
-                1002 + i
+                at + 2 + i
             ));
             text.push('\n');
         }
@@ -814,29 +820,50 @@ async fn the_code_list_has_finished_tasks_of_all_own_projects_and_nothing_else()
     );
 }
 
-/// More than the limit: the total says so, and what is shown is the newest. Every row a member gets is one
-/// their project's own read already gives.
+/// 200 rows of more than 200, with the real total: the newest finished tasks in order, and before them the
+/// unfinished ones, however old, so a long history never pushes out a task that still runs.
 #[tokio::test]
-async fn the_code_list_is_limited_and_says_how_many_there_are() {
+async fn the_code_list_keeps_unfinished_tasks_first_then_the_newest_and_stops_at_200() {
     let f = front(false).await;
+    let done = |n: usize| format!("77777777-7777-4777-8777-{n:012}");
+    let runs = |n: usize| format!("88888888-8888-4888-8888-{n:012}");
+    // The first read recovers what an earlier process left (TASK ends as interrupted). A task journaled after it is
+    // this process's and stays unfinished.
+    assert_eq!(f.call("GET", "/api/code/tasks").await.1["total"], 2);
+    // Created at 10_000, 10_100, ... in an order that is neither the ids' nor its reverse.
+    let when = |n: usize| 10_000 + 100 * ((n * 7) % 205);
     for n in 0..205 {
-        f.journal(
-            &format!("77777777-7777-4777-8777-{n:012}"),
-            "code",
-            "p1",
-            &["job.started", "job.completed"],
-        );
+        f.journal_at(when(n), &done(n), "code", "p1", &["job.started", "job.completed"]);
     }
+    // Older than every one of them.
+    f.journal_at(5_000, &runs(1), "code", "p2", &["job.started"]);
+    f.journal_at(6_000, &runs(2), "code", "p1", &["job.started"]);
     let (s, v) = f.call("GET", "/api/code/tasks").await;
-    assert_eq!(s, 200);
-    let (rows, total) = (ids(&v).len(), v["total"].as_u64().unwrap() as usize);
-    assert_eq!((rows, total), (200, 207));
-    let (_, p1) = f.call("GET", "/api/projects/p1/code").await;
-    let (_, p2) = f.call("GET", "/api/projects/p2/code").await;
-    let mut own = ids(&p1);
-    own.extend(ids(&p2));
-    assert_eq!(total, own.len());
-    assert!(ids(&v).iter().all(|id| own.contains(id)));
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["total"], 209);
+    let mut newest: Vec<usize> = (0..205).collect();
+    newest.sort_by_key(|n| std::cmp::Reverse(when(*n)));
+    let want: Vec<String> = [runs(2), runs(1)]
+        .into_iter()
+        .chain(newest.into_iter().map(done))
+        .take(200)
+        .collect();
+    assert_eq!(ids(&v), want);
+}
+
+/// Two reads of changes at once, one more is refused; the limit is one App's own.
+#[tokio::test]
+async fn a_third_read_of_changes_at_once_is_refused_and_only_there() {
+    let (busy, other) = (front(false).await, front(false).await);
+    let path = format!("/api/projects/p2/code/{DONE}/changes");
+    let one = Arc::clone(&busy.app.code_changes_reads).try_acquire_owned();
+    assert_eq!(busy.call("GET", &path).await.0, 200, "the second");
+    let two = Arc::clone(&busy.app.code_changes_reads).try_acquire_owned();
+    assert!(one.is_ok() && two.is_ok());
+    assert_eq!(busy.call("GET", &path).await.0, 503, "the third");
+    assert_eq!(other.call("GET", &path).await.0, 200, "another App");
+    drop(one);
+    assert_eq!(busy.call("GET", &path).await.0, 200, "free again");
 }
 
 /// Only the lines the task changed: not a file beside them, not a later commit, not a loose file, no path of

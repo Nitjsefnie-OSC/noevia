@@ -865,6 +865,8 @@ pub struct App {
     pub code_egress: Option<Arc<code_egress::Issuer>>,
     /// Code tasks, when the front runs them (code_routes.rs, NOEVIA_CODE_EXECUTOR=rust).
     pub code_service: std::sync::OnceLock<Arc<code_harness::service::Service>>,
+    /// The places for reading what a Code task changed (task_routes.rs `changes`), this App's own.
+    pub code_changes_reads: Arc<tokio::sync::Semaphore>,
     /// Browser tasks, when the front runs them (browser_routes.rs, NOEVIA_RUST_BROWSER=1).
     pub browser_service: std::sync::OnceLock<Arc<browser_task::service::Service>>,
     /// Shared local search sidecar provider (local_search.rs, NOEVIA_FEATURE_LOCAL_SEARCH, default off).
@@ -1146,6 +1148,9 @@ impl App {
             mcp: mcp_broker::Mcp::new(&config).map(Arc::new),
             code_egress: code_egress::Issuer::new(&config),
             code_service: std::sync::OnceLock::new(),
+            code_changes_reads: Arc::new(tokio::sync::Semaphore::new(
+                task_routes::CHANGES_READS,
+            )),
             browser_service: std::sync::OnceLock::new(),
             local_search: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]

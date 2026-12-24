@@ -34,7 +34,7 @@ const FACTS_DEADLINE: Duration = Duration::from_secs(5);
 const ACTIVE_LIMIT: usize = 100;
 const LIST_LIMIT: usize = 200;
 /// At most this many `changes` reads (each one a `git diff`) run at once; one more is refused (503).
-const CHANGES_READS: usize = 2;
+pub(crate) const CHANGES_READS: usize = 2;
 const NODE_UNREACHABLE: &str = "Task status is unavailable right now. Try again shortly.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -422,9 +422,7 @@ async fn changes(
     raw: String,
     task: String,
 ) -> Response<Body> {
-    static LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
-    let limit = LIMIT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(CHANGES_READS)));
-    let Ok(permit) = Arc::clone(limit).try_acquire_owned() else {
+    let Ok(permit) = Arc::clone(&app.code_changes_reads).try_acquire_owned() else {
         return unreachable();
     };
     let service = crate::code_routes::service(app);
