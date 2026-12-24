@@ -330,6 +330,48 @@ pub fn from_env_os_with_writer(
             Some(std::path::PathBuf::from(path))
         }
     };
+    let scheduled_wake = {
+        let token = read("INFERENCE_GATE_SCHEDULED_WAKE_TOKEN");
+        let model = read("INFERENCE_GATE_SCHEDULED_WAKE_MODEL");
+        let claims = read("INFERENCE_GATE_SCHEDULED_WAKE_CLAIMS_FILE");
+        match (token, model, claims) {
+            (None, None, None) => None,
+            (Some(token), Some(model), Some(claims)) => {
+                if !(16..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err("INFERENCE_GATE_SCHEDULED_WAKE_TOKEN must be 16 to 256 printable characters".into());
+                }
+                for other in [
+                    "GATE_ADMIN_TOKEN",
+                    "INFERENCE_GATE_USER_TOKEN",
+                    "INFERENCE_GATE_AGENT_TOKEN",
+                    "INFERENCE_GATE_HERMES_AGENT_TOKEN",
+                ] {
+                    if read(other).as_deref() == Some(token.as_str()) {
+                        return Err(format!(
+                            "INFERENCE_GATE_SCHEDULED_WAKE_TOKEN must differ from {other}"
+                        ));
+                    }
+                }
+                if !inference_admission::config::valid_model_id(&model) {
+                    return Err("INFERENCE_GATE_SCHEDULED_WAKE_MODEL must be a model name".into());
+                }
+                if claims.len() > 4096
+                    || !std::path::Path::new(&claims).is_absolute()
+                    || claims.bytes().any(|b| b < 0x20 || b == 0x7f)
+                {
+                    return Err("INFERENCE_GATE_SCHEDULED_WAKE_CLAIMS_FILE must be an absolute file path".into());
+                }
+                Some(crate::scheduled_wake::ScheduledWake {
+                    token,
+                    model,
+                    claims_file: claims.into(),
+                    timeout: Duration::from_secs(300),
+                })
+            }
+            _ => return Err("INFERENCE_GATE_SCHEDULED_WAKE_TOKEN, INFERENCE_GATE_SCHEDULED_WAKE_MODEL and INFERENCE_GATE_SCHEDULED_WAKE_CLAIMS_FILE go together".into()),
+        }
+    };
     if let Some(slots) = read("GATE_CHAT_SLOTS") {
         if slots != "1" {
             return Err("GATE_CHAT_SLOTS: only one chat slot is supported".into());
@@ -634,6 +676,7 @@ pub fn from_env_os_with_writer(
         upstream,
         admin_token,
         agent_status_file,
+        scheduled_wake,
         identity_key,
         admission,
         max_body_bytes: usize::try_from(max_body_bytes)
@@ -953,6 +996,44 @@ mod tests {
         for bad in ["status.json", "../status.json", "/status/a\u{1}b.json"] {
             let err = from_env(env(&[base, ("GATE_AGENT_STATUS_FILE", bad)])).unwrap_err();
             assert!(err.contains("GATE_AGENT_STATUS_FILE"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_scheduled_wake_needs_all_its_settings() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let token = (
+            "INFERENCE_GATE_SCHEDULED_WAKE_TOKEN",
+            "synthetic-wake-secret",
+        );
+        let model = ("INFERENCE_GATE_SCHEDULED_WAKE_MODEL", "route-code");
+        let file = ("INFERENCE_GATE_SCHEDULED_WAKE_CLAIMS_FILE", "/claims/gpu");
+        assert!(from_env(env(&[base])).unwrap().scheduled_wake.is_none());
+        let wake = from_env(env(&[base, token, model, file]))
+            .unwrap()
+            .scheduled_wake
+            .unwrap();
+        assert_eq!(wake.model, "route-code");
+        assert_eq!(wake.claims_file, std::path::Path::new("/claims/gpu"));
+        for bad in [
+            vec![base, token],
+            vec![base, model, file],
+            vec![base, token, model],
+            vec![base, (token.0, "short"), model, file],
+            vec![base, token, (model.0, "a b\u{1}"), file],
+            vec![base, token, model, (file.0, "claims/gpu")],
+            vec![
+                base,
+                token,
+                model,
+                file,
+                ("INFERENCE_GATE_USER_TOKEN", token.1),
+            ],
+            vec![base, token, model, file, ("GATE_ADMIN_TOKEN", token.1)],
+        ] {
+            let err = from_env(env(&bad)).err().unwrap();
+            assert!(err.contains("SCHEDULED_WAKE"), "{err}");
+            assert!(!err.contains(token.1), "{err}");
         }
     }
 

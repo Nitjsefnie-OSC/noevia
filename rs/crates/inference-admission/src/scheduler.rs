@@ -692,6 +692,19 @@ impl Scheduler {
         self.strictly_loaded_holder().filter(|h| !self.not_chat(h))
     }
 
+    /// Every model of the last listing that takes the chat slot, with its state and whether it is one
+    /// to chat with ([`Config::not_chat`]); embedding and reranking models are left out. `None`:
+    /// nothing is known yet.
+    pub fn slot_rows(&self) -> Option<Vec<(String, crate::RowStatus, bool)>> {
+        let rows = &self.listing.as_ref()?.rows;
+        Some(
+            rows.iter()
+                .filter(|r| !self.exempt(&r.id))
+                .map(|r| (r.id.clone(), r.status, !self.not_chat(&r.id)))
+                .collect(),
+        )
+    }
+
     /// Whether `model` (id or alias) is strictly `RowStatus::Loaded` and ready without a load/wake.
     pub fn is_strictly_loaded(&self, model: &str) -> bool {
         let id = self.canon(model);
