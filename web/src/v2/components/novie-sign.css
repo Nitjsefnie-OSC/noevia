@@ -1,6 +1,19 @@
-/* Her sign (NovieSign.tsx): a touch larger than its neighbours, its row no taller. */
+/* How Novie stands out in the menus, the owner's mix of three (Dec 24, 2026), each a little: a larger sign whose sun is filled while she is known to be awake
+   (NovieSign.tsx), her name in a type of its own, and a wider place. The type is for this one word only. */
+@font-face {
+  font-family: 'Kodchasan';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('../fonts/kodchasan-600-latin.woff2') format('woff2');
+}
 .tabbar .novie-sign { width: 23px; height: 23px; margin-block: -2px -1px }
 .slim-item .novie-sign { width: 25px; height: 25px; margin-block: -2px -1px }
+.novie-sign + span { font-family: 'Kodchasan', var(--ui-font); font-size: 13px; font-weight: 600; line-height: 1.15 }
+/* The rest share what is left; no name is cut. */
+.tabbar:has(.novie-sign) { display: flex }
+.tabbar:has(.novie-sign) > button { flex: 1 1 0; min-width: max-content }
+.tabbar:has(.novie-sign) > button:has(.novie-sign) { flex-grow: 1.3 }
 .novie-sun-lit { fill: var(--accent); stroke: var(--accent) }
 /* In forced colours a fill of its own may vanish. */
 @media (forced-colors: active) { .novie-sun-lit { fill: CanvasText; stroke: CanvasText } }

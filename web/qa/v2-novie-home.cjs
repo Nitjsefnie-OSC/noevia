@@ -89,6 +89,13 @@ async function walk(browser, size, scheme) {
     check(now.join() === (size.phone ? 'diary,classic,agent,code,settings' : 'agent,classic,code,diary,make,settings'), `${at}: the order`, now);
     if (size.phone) check(await page.evaluate(() => { const r = document.querySelector('[data-phone-tab="agent"]').getBoundingClientRect(); return Math.abs(r.x + r.width / 2 - innerWidth / 2) < 14; }), `${at}: she is in the middle`);
     await shot(page, '2-hello');
+    const type = await page.evaluate(async (phone) => {
+      await document.fonts.ready;
+      const item = document.querySelector(phone ? '[data-phone-tab="agent"]' : '[data-slim-menu] [data-mode="agent"]'), next = item.nextElementSibling;
+      const name = item.querySelector('.novie-sign + span'), other = next.querySelector('svg + span');
+      return { own: getComputedStyle(name).fontFamily.includes('Kodchasan') && document.fonts.check('600 13px Kodchasan'), others: getComputedStyle(other).fontFamily.includes('Kodchasan'), sign: item.querySelector('svg').getBoundingClientRect().width - next.querySelector('svg').getBoundingClientRect().width, wide: item.offsetWidth - next.offsetWidth, tall: item.offsetHeight - next.offsetHeight };
+    }, !!size.phone);
+    check(type.own && !type.others && type.sign > 0 && type.sign <= 5 && type.tall === 0 && (!size.phone || type.wide > 0), `${at}: she stands out a little: her sign, her type, her place`, type);
     const box = page.locator('[data-novie-box]');
     if (!size.phone) check(await box.evaluate((e) => e === document.activeElement), `${at}: the box is ready to write in`);
     const say = async (text) => { await box.fill(text); await page.locator('[data-novie-send]').click(); };
