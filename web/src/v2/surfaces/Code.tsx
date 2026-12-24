@@ -48,6 +48,10 @@ export function CodeSurface() {
     asked.current = projectId;
     void refresh().catch(() => undefined).finally(() => setChecked(projectId));
   }, [loaded, projectId, project, refresh]);
+  // An address with only a task: the list knows its project.
+  const { tasks: listed } = useCodeTasks();
+  const known = projectId && !project && !taskId ? listed.find((x) => x.id === projectId) : undefined;
+  useEffect(() => { if (known) window.location.replace(`#/code/${encodeURIComponent(known.projectId)}/${encodeURIComponent(known.id)}`); }, [known]);
   const listOnly = isMobile && !first;
   const code = useCodeProject(listOnly ? '' : project?.id ?? '', canAct);
   const [stopping, setStopping] = useState<CodeTask | null>(null);
@@ -65,13 +69,13 @@ export function CodeSurface() {
   }
   const home = t(canAct ? 'projects.code.newTask' : 'shell.nav.code');
   if (!project) {
-    const waiting = !loaded || (!!projectId && checked !== projectId);
+    const waiting = !loaded || !!known || (!!projectId && checked !== projectId);
     return (
       <SurfaceLayout calm title={t('shell.nav.code')}>
         <div className="code-note" role={waiting ? undefined : 'status'}>
           {waiting ? <p>{t('common.loading')}</p> : <>
-            <p>{t(projectId ? 'projects.code.projectGone' : 'projects.code.noProjects')}</p>
-            {projectId ? <Button variant="secondary" onClick={() => goPath('code', 'new')}>{home}</Button> : <Button variant="secondary" onClick={() => goPath('projects', 'new')}>{t('rail.newProject')}</Button>}
+            <p>{t(projectId ? 'projects.code.nothingHere' : 'projects.code.noProjects')}</p>
+            {projectId ? <Button variant="secondary" onClick={() => goPath('code')}>{t('projects.code.toTasks')}</Button> : <Button variant="secondary" onClick={() => goPath('projects', 'new')}>{t('rail.newProject')}</Button>}
           </>}
         </div>
       </SurfaceLayout>

@@ -136,6 +136,9 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await go('#/projects/garden', '[data-project-code]'); await shot('project');
       check((await p.locator('main [role="tablist"]').count()) === 0, `${at}: a project page without a pill`);
       await p.locator('[data-project-code]').click(); await p.locator('.code-column [data-task-id]').first().waitFor(); await p.waitForTimeout(300); await shot('from-project'); await measure('the tasks of a project');
+      await go('#/code/99999999-9999-4999-8999-999999999999', '.code-note button'); await shot('nowhere');
+      check(await p.locator('.code-note').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && e.innerText.trim().length > 20; }), `${at}: an address that leads nowhere says so in view`);
+      await go('#/code/g2', '[data-changes] .code-lines'); check((await p.evaluate(() => location.hash)) === '#/code/garden/g2', `${at}: a task's address without its project finds it`);
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
       await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('locked');
       check((await p.locator('[role="alert"]').count()) === 0, `${at}: an older server is no error`);

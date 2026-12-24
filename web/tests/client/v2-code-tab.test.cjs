@@ -162,6 +162,22 @@ test('a member has Code once the server lets them read a list, new server or old
   });
 });
 
+test('an address with only a task opens it in its project; one that leads nowhere says so and leads to the tasks', async () => {
+  for (const phone of [false, true]) {
+    await shell({ phone, hash: '#/code/b' }, async (d) => {
+      await d.waitFor(() => d.w.location.hash === '#/code/p2/b', { what: 'the project of the task' });
+    });
+    await shell({ phone, hash: '#/code/99999999-9999-4999-8999-999999999999' }, async (d) => {
+      const note = await d.waitFor(() => d.q('main .code-note[role="status"]'), { what: 'the note' });
+      assert.match(note.textContent, /^There is no task and no project at this address\./);
+      await d.click([...note.querySelectorAll('button')].find((b) => b.textContent === 'To the tasks'));
+      await d.settle(250);
+      assert.equal(d.w.location.hash, '#/code');
+      assert.ok(!d.q('main .code-note'));
+    });
+  }
+});
+
 test('the old address of a project\'s code opens the same project here', async () => {
   await shell({ hash: '#/projects/p2/code', tasks: ROWS }, async (d) => {
     assert.equal(d.w.location.hash, '#/code/p2');
