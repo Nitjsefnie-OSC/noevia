@@ -1309,7 +1309,11 @@ function createChatHandler({
       if (!r.ok) console.warn(`[machines] the Creative role's machine is not answering; this turn keeps the ${routed} role`);
       return r.ok;
     };
-    let model = chatChoice.kind === 'manual' ? chatChoice.model : chatChoice.kind === 'auto' ? null : (project && project.model) || null;
+    // #4501: a project switched to Auto can keep the model it had. Auto never answers with that leftover: with Auto not
+    // set up the loaded model does, as in the native path. Auto exists only on this box, so another provider's project
+    // keeps its model (it has nothing else to answer with).
+    const leftoverModel = project?.routing === 'auto' && (!projectProvider || projectProvider === DEFAULT_PROVIDER_ID);
+    let model = chatChoice.kind === 'manual' ? chatChoice.model : chatChoice.kind === 'auto' || leftoverModel ? null : (project && project.model) || null;
     let routedRole = null;
     let routingDecision = null;
     let classified = null; // the Automatic classification, for the frame's route.source

@@ -168,7 +168,7 @@ async fn run_as(
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    home::sweep_codex_home(&dirs.cli_home).unwrap();
+    home::sweep_codex_home(&dirs.cli_home, None).unwrap();
     Ran {
         events,
         seen,

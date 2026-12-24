@@ -752,8 +752,9 @@ export async function startChatStream(opts: {
       // A card answer the server refused (409, 400, 403) or that never reached it: the turn is taken back out, nothing was saved.
       const code = (err as { code?: unknown } | null)?.code;
       // #342: with no refusal code the connection may have dropped after the server took the answer: read the saved chat first,
-      // and if the answer is in it, show that instead (a retry would only be refused as already answered).
-      const saved = uiAnswerRefusal(code) === null && turn.uiAnswer ? await savedAnswerChat(chatId, turn.uiAnswer.uiId) : null;
+      // and if the answer is in it, show that instead (a retry would only be refused as already answered). #4459: the same when a
+      // retry is refused as answered: the server saved the first try, whose connection was lost, by itself.
+      const saved = (uiAnswerRefusal(code) === null || code === 'uiAnswerUsed') && turn.uiAnswer ? await savedAnswerChat(chatId, turn.uiAnswer.uiId) : null;
       if (isCurrentRun()) {
         settled = true;
         entry.streaming = false;

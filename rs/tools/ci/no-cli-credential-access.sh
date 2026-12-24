@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Subscription sign-in (plan 2026-12-04 §E1): no Noevia code may touch the official CLIs' own
-# credential stores. Fails on any mention, in any file under crates/ or bins/, of a CLI credential
+# credential stores. Fails on any mention, in any file under crates/, bins/ or tools/, of a CLI credential
 # file or store, outside one allowlisted file: bins/cli-runner/src/home.rs, which may only create,
-# chown and remove directories (it is also checked for any file read). Two lines are let through, each only as
+# chown and remove directories (it is also checked for any file read). This script and its fixtures, which
+# have to name them, are left out. Two lines are let through, each only as
 # written below: the Codex home sweep's listing of entry names (`// guard:names-only`) and its open of a directory
 # handle (`// guard:directory-only`, with flags that open nothing but a directory).
 #
@@ -13,6 +14,8 @@ root=${1:-$(cd "$(dirname "$0")/../.." && pwd)}
 [ -d "$root" ] || { echo "no-cli-credential-access: $root is not a directory" >&2; exit 2; }
 cd "$root"
 ALLOW="bins/cli-runner/src/home.rs"
+SELF="tools/ci/no-cli-credential-access.sh"
+FIXTURES="tools/ci/fixtures/no-cli-credential-access/"
 # The CLIs' credential files and stores (case-insensitive). `.credentials` only as a file name, so
 # a method such as `self.credentials()` is not a hit.
 PATTERN='\.credentials(\.json|["'"'"'/\\])|auth\.json|oauth_creds|acp_token|google_accounts|\.claude\.json|keychain|find-generic-password|claudeAiOauth'
@@ -22,10 +25,10 @@ LISTS='let entries = rustix::fs::Dir::read_from\(dir\)\?; // guard:names-only$'
 OPENS='Ok\(rustix::fs::openat\(parent, name, DIRECTORY_ONLY, Mode::empty\(\)\)\?\) // guard:directory-only$'
 FLAGS='const DIRECTORY_ONLY: OFlags = OFlags::DIRECTORY.union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);'
 dirs=()
-for d in crates bins; do [ -d "$d" ] && dirs+=("$d"); done
+for d in crates bins tools; do [ -d "$d" ] && dirs+=("$d"); done
 fail=0
 if [ ${#dirs[@]} -gt 0 ]; then
-  hits=$(grep -rnIiE --exclude-dir=target "$PATTERN" "${dirs[@]}" | grep -v "^$ALLOW:" || true)
+  hits=$(grep -rnIiE --exclude-dir=target "$PATTERN" "${dirs[@]}" | grep -vE "^($ALLOW:|$SELF:|$FIXTURES)" || true)
   if [ -n "$hits" ]; then
     echo "no-cli-credential-access: a CLI credential file or store is named outside $ALLOW:" >&2
     echo "$hits" >&2

@@ -140,8 +140,6 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const messages = useMemo(() => withUiAnswers(rawMessages), [rawMessages]);
   const streamLive = streamSnap ? streamSnap.streaming : false;
   const streaming = streamLive || keptPending;
-  // web#364: a turn sent from another tab: its approval card is still asked for here, as before that turn was followed.
-  const followingElsewhere = keptPending && keptTurnOf(chatId)?.elsewhere === true;
   const saveError = streamSnap ? streamSnap.saveError : saveErrorState;
   const loading = streamSnap ? false : loadingState;
   const historyFailed = streamSnap ? false : historyFailedState;
@@ -303,7 +301,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         if (!now) return;
         lastHistory = history;
         if (keptReplyMissing(history, now)) {
-          if (!now.elsewhere && (!now.unanswered || !now.turn)) { again(); return; }
+          // A turn of this page is asked about by its name, so one a restart ended is not waited for as long as a running one.
+          if (!now.elsewhere && (now.ended || !now.turn)) { again(); return; }
           void chatTurnRunning(chatId, now.turn).then(({ running }) => {
             if (!alive || !keptTurnOf(chatId)) return;
             idleSince = running ? null : idleSince ?? Date.now();
@@ -483,7 +482,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
 
   // C7: a question waiting for an answer after a reload, or in another tab or on another device.
   const approvalsElsewhere = useOpenApprovals({
-    chatId, existing, streaming: streaming && !followingElsewhere, loading, messages: currentMessages,
+    chatId, existing, streaming: streamLive, serverRuns: keptPending, loading, messages: currentMessages,
     adopt: useCallback((history: HistoryEntry[], rev: string | null) => {
       const restored = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
       if (hasChatStream(chatId)) {

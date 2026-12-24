@@ -377,7 +377,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.genui.sendFailed": "Det gick inte att skicka. Försök igen.",
   "chat.genui.answerInvalid": "Assistenten kunde inte ta emot det svaret. Kontrollera det och försök igen.",
   "chat.genui.notAnswered": "Inte besvarad",
-  "chat.genui.answerForm": "{label}: {value}",
+  "chat.genui.answerForm": "”{label}”: {value}",
   "chat.genui.answerFormEmpty": "Skickade formuläret utan svar.",
   "chat.genui.announce.question": "Assistenten lade till en fråga",
   "chat.genui.announce.chart": "Assistenten lade till ett diagram",

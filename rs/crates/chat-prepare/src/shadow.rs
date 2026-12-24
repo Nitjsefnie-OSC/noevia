@@ -659,7 +659,9 @@ fn model_field(
             return Err("roles");
         }
     } else {
-        match project.map(|p| p.get("model")) {
+        // A project on Auto keeps no manual pick: a model left behind in it is not used (noevia#4501).
+        let manual = project.filter(|p| p.get("routing").as_str() != Some("auto"));
+        match manual.map(|p| p.get("model")) {
             Some(model) if model.truthy() => model.clone(),
             // chat.cjs: no project model on the local default provider: `lastLoadedModel()`.
             _ => t.last_loaded.map(JValue::from).ok_or("manual-default")?,

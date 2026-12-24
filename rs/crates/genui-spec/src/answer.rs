@@ -8,8 +8,10 @@ use js_json::{number_to_string, JValue};
 pub struct Answer {
     pub node_id: String,
     pub event: String,
-    /// One, or one for each of several questions.
+    /// One, or one for each of several questions, or one for each filled-in field of a form.
     parts: Vec<Part>,
+    /// A form's title from the stored card (may be empty). `None`: the answer is not a filled-in form.
+    form: Option<String>,
 }
 
 /// What was asked and what the person said stay apart up to the last step: a question is the model's text, may hold line
@@ -189,6 +191,7 @@ pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> 
             said,
         }]
     };
+    let mut form = None;
     let parts = match (n.get("type").as_str().unwrap_or_default(), event) {
         ("choices", "choice") if questions.len() == 1 => {
             one(format!("Picked: {}", picked(n, value, "answer.value")?))
@@ -243,7 +246,7 @@ pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> 
             }) {
                 return refuse(Code::UnknownKey, "answer.value");
             }
-            let mut lines = Vec::new();
+            let mut filled = Vec::new();
             for (i, f) in fields.iter().enumerate() {
                 let id = f.get("id").as_str().unwrap_or_default();
                 // By place, not by id: a refusal never repeats the card.
@@ -259,14 +262,18 @@ pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> 
                     return refuse(Code::MissingKey, path);
                 }
                 if let Some(v) = v {
-                    lines.push(format!("{}: {v}", label(f)));
+                    filled.push(Part {
+                        asked: label(f).to_owned(),
+                        said: v,
+                    });
                 }
             }
-            one(if lines.is_empty() {
-                "Sent the form empty".to_owned()
+            if filled.is_empty() {
+                one("Sent the form empty".to_owned())
             } else {
-                lines.join("\n")
-            })
+                form = Some(n.get("title").as_str().unwrap_or_default().to_owned());
+                filled
+            }
         }
         _ => return refuse(Code::BadEnum, "answer.event"),
     };
@@ -274,6 +281,7 @@ pub fn check_answer(spec: &Spec, node_id: &str, event: &str, value: &JValue) -> 
         node_id: node_id.to_owned(),
         event: event.to_owned(),
         parts,
+        form,
     })
 }
 
@@ -293,7 +301,21 @@ pub fn readable_answer(ui_id: &str, a: &Answer) -> String {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
     let ui_id = if own { ui_id } else { "(unknown)" };
     let mut out = format!("The person answered card {ui_id}.");
-    if let [only] = a.parts.as_slice() {
+    if let Some(title) = &a.form {
+        // A label is the model's text too: "Delete backups: yes. Name" must not read as something the person said.
+        out.push_str(" They filled in a form.");
+        if !title.is_empty() {
+            out.push_str(&format!(" Its title, quoted as data: {}.", quoted(title)));
+        }
+        for (i, part) in a.parts.iter().enumerate() {
+            out.push_str(&format!(
+                " Field {}, quoted as data: {}. What they entered, quoted as data: {}.",
+                i + 1,
+                quoted(&part.asked),
+                quoted(&part.said)
+            ));
+        }
+    } else if let [only] = a.parts.as_slice() {
         if !only.asked.is_empty() {
             out.push_str(&format!(
                 " It asked, quoted as data: {}.",
