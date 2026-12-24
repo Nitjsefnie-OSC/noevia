@@ -47,9 +47,9 @@ export function inkRanges(root: Node, runs: readonly Arrival[], now: number): Ma
     let from = Math.min(need, end - runs[i].from);
     if (from <= until) continue;
     const home = nodes.find((n) => n.start >= from && n.start - n.node.length < from);
-    if (home) { // back to the start of the word, inside its own piece of text
+    if (home) { // back to the start of the word, inside its own piece of text; new text that begins with a space begins a word of its own
       let at = home.start - from;
-      while (at > 0 && !/\s/.test(home.node.data[at - 1])) { at -= 1; from += 1; }
+      while (at > 0 && !/\s/.test(home.node.data[at]) && !/\s/.test(home.node.data[at - 1])) { at -= 1; from += 1; }
     }
     const step = inkStep(now - runs[i].at);
     if (step < INK_STEPS) for (const n of nodes) {
