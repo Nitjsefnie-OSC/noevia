@@ -9,8 +9,8 @@
 )]
 
 use crate::workspace_proxy::{
-    call, front_env, front_x, hermes_standin, hex, seed, token_file, workspace, ws_open, Reply, Seen, A, ADMIN,
-    B, MEMBER, OWN, TOKEN,
+    call, front_env, front_x, hermes_standin, hex, seed, token_file, workspace, ws_open, Reply,
+    Seen, A, ADMIN, B, MEMBER, OWN, TOKEN,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -406,7 +406,10 @@ async fn the_phone_app_works_while_another_key_has_the_diary_lock() {
     let path = format!("/app/hermes/api/ws?token={phone}");
     assert_eq!(ws_open(s.front, &path, &[]).await.0, 101);
     // The signed-in browser too; nobody and a wrong key hear that they are not signed in.
-    assert_eq!(get_with(s.front, "/app/hermes/", "cookie", ADMIN).await.0, 200);
+    assert_eq!(
+        get_with(s.front, "/app/hermes/", "cookie", ADMIN).await.0,
+        200
+    );
     assert_eq!(call(s.front, "GET", "/app/hermes/", &[]).await.0, 401);
     let r = get_with(s.front, STATUS, "x-noevia-proxy-token", "nvs_wrong").await;
     assert_eq!(r.0, 401);
@@ -428,7 +431,12 @@ async fn a_key_with_the_diary_lock_never_reaches_hermes() {
         for with in [vec![key], vec![key, ("cookie", ADMIN)]] {
             for path in [STATUS, "/app/hermes/", "/app/hermes/api/sessions"] {
                 let r = call(s.front, "GET", path, &with).await;
-                assert!(r.0 == 403 && r.2.contains(LOCKED), "{with:?} {path}: {} {}", r.0, r.2);
+                assert!(
+                    r.0 == 403 && r.2.contains(LOCKED),
+                    "{with:?} {path}: {} {}",
+                    r.0,
+                    r.2
+                );
             }
             let r = send(s.front, "POST", "/app/hermes/api/sessions", &with, "{}").await;
             assert_eq!(r.0, 403, "{with:?}");
@@ -453,13 +461,63 @@ async fn a_key_with_the_diary_lock_never_reaches_hermes() {
         "/app/hermesx",
     ] {
         let r = call(s.front, "GET", path, &[]).await;
-        assert!(r.0 == 403 && r.2.contains(LOCKED), "{path}: {} {}", r.0, r.2);
+        assert!(
+            r.0 == 403 && r.2.contains(LOCKED),
+            "{path}: {} {}",
+            r.0,
+            r.2
+        );
     }
     // A lock on the whole account holds the phone and the browser as well.
     diary_lock(s.data.path(), &[], true);
     for app in [("x-noevia-proxy-token", phone.as_str()), ("cookie", ADMIN)] {
         let r = call(s.front, "GET", "/app/hermes/api/sessions", &[app]).await;
-        assert!(r.0 == 403 && r.2.contains(LOCKED), "{app:?}: {} {}", r.0, r.2);
+        assert!(
+            r.0 == 403 && r.2.contains(LOCKED),
+            "{app:?}: {} {}",
+            r.0,
+            r.2
+        );
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "Hermes was never asked");
+}
+
+/// The owner may let jobs without a caller go on beside a lock. The locked key stays shut all the same, also beside the
+/// cookie of another account; and a free key works beside that cookie.
+#[tokio::test]
+async fn another_accounts_cookie_never_hides_whose_key_it_is() {
+    let s = stand_env(None, PER_KEY).await;
+    let (_, phone) = mint(s.front, "phone", &["workspace:hermes"]).await;
+    let (id, reader) = mint(s.front, "reader", &["workspace:hermes"]).await;
+    let sessions = "/app/hermes/api/sessions";
+    diary_lock(s.data.path(), &[&id], false);
+    let free = [("x-noevia-proxy-token", phone.as_str()), ("cookie", MEMBER)];
+    let r = call(s.front, "GET", sessions, &free).await;
+    assert_eq!(r.0, 200, "{}", r.2);
+    s.seen.lock().unwrap().clear();
+
+    let file = s
+        .data
+        .path()
+        .join("users")
+        .join(A)
+        .join("hermes-diary-tainted.json");
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    lock["tokens"][&id]["jobsReleasedAtMs"] = noevia_server::identity::now_ms().into();
+    std::fs::write(&file, lock.to_string()).unwrap();
+    for cookie in [None, Some(ADMIN), Some(MEMBER)] {
+        let mut with = vec![("x-noevia-proxy-token", reader.as_str())];
+        with.extend(cookie.map(|c| ("cookie", c)));
+        let r = call(s.front, "GET", sessions, &with).await;
+        assert!(
+            r.0 == 403 && r.2.contains(LOCKED),
+            "{cookie:?}: {} {}",
+            r.0,
+            r.2
+        );
+        let r = ws_open(s.front, "/app/hermes/api/ws", &with).await;
+        assert_eq!(r.0, 403, "{cookie:?}");
     }
     assert!(s.seen.lock().unwrap().is_empty(), "Hermes was never asked");
 }
