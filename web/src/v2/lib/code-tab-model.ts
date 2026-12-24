@@ -2,7 +2,8 @@
 // tests/client/v2-project-code.test.cjs and v2-code-pipeline.test.cjs.
 import type { CodeAction, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import { plainError } from './errors';
-import { KNOWN_ACTIONS, actionLabel } from './task-model';
+import { actionName } from './task-model';
+export { actionName };
 import { formatSpan } from './pipeline-model';
 import '../i18n/projects';
 import { t, tPlural } from '../i18n';
@@ -21,7 +22,6 @@ export function taskNotAccepted(task: CodeTask): boolean {
 export function taskBadge(task: CodeTask): string {
   return taskBlocked(task) ? t('projects.code.blocked') : taskNotAccepted(task) ? t('projects.code.notAccepted') : statusWord(task.status);
 }
-export const actionName = (id: string): string => (KNOWN_ACTIONS.has(id) ? actionLabel(id as CodeAction) : id.replace(/_/g, ' '));
 
 export function taskOutcome(task: CodeTask): string {
   const startedAgent = (task.stages || []).some((m) => m.to === 'implementing');

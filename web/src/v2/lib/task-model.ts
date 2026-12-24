@@ -9,6 +9,8 @@ export const taskStatus = (s: CodeTask['status'] | 'unreadable'): string => t(`p
 /** What each kind of permission the task asks for means, in the words classic's approval card uses. */
 export const KNOWN_ACTIONS: ReadonlySet<string> = new Set(['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push', 'open_browser', 'external_account', 'none', 'review_change', 'approve_plan']);
 export const actionLabel = (a: CodeAction): string => t(`projects.action.${a}` as const);
+/** An action by its id, also one a newer server has: never the raw word. */
+export const actionName = (id: string): string => (KNOWN_ACTIONS.has(id) ? actionLabel(id as CodeAction) : id.replace(/_/g, ' '));
 
 /** Classic's rule: a delete, a push and a plan are asked every time, so there is no "allow for this task". */
 export const hasStandingAnswer = (a: Pick<CodeApproval, 'action'>): boolean => a.action !== 'delete' && a.action !== 'git_push' && a.action !== 'approve_plan' && a.action !== 'review_change';
