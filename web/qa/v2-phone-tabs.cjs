@@ -156,12 +156,12 @@ async function phone(browser, base, colorScheme) {
   await ctx.close();
 }
 
-/** All four tabs a project can have, in German on the smallest phone and with large text: the row scrolls, the open tab is in view, the card's buttons fit. */
+/** All three tabs a project can have, in German on the smallest phone and with large text: the row scrolls, the open tab is in view, the card's buttons fit. */
 async function wideWords(browser, base) {
   for (const [name, opts, zoom] of [['de-320', { viewport: { width: 320, height: 568 }, locale: 'de-DE' }], ['large-text', { viewport: { width: 390, height: 844 }, locale: 'de-DE' }, true]]) {
     const { ctx, p } = await open(browser, base, { ...IPHONE, colorScheme: 'dark', ...opts });
-    await goTo(p, base, PROJECT, '[role="tab"]:nth-child(4)');
-    if (zoom) { await p.addStyleTag({ content: '[role="tab"] { font-size: 24px !important }' }); await p.setViewportSize({ width: 389, height: 844 }); await p.waitForTimeout(400); }
+    await goTo(p, base, PROJECT, '[role="tab"]:nth-child(3)');
+    if (zoom) { await p.addStyleTag({ content: '[role="tab"] { font-size: 30px !important }' }); await p.setViewportSize({ width: 389, height: 844 }); await p.waitForTimeout(400); }
     await p.locator('[role="tab"]').first().focus();
     await p.keyboard.press('End');
     await p.waitForTimeout(500);
@@ -196,22 +196,23 @@ async function computer(browser, base, colorScheme) {
   await ctx.close();
 }
 
-/** With the Code switch still above the project (it is moving elsewhere): it works and the words survive a visit to Code. */
-async function withCode(browser, base) {
+/** With a second tab above the project: it works and the words survive a visit to it. Code has none here: it is a place of its own. */
+async function withTabs(browser, base) {
   const { ctx, p } = await open(browser, base, { ...IPHONE, colorScheme: 'dark' });
   await config(ctx, base, { name: 'Weeknight dinners', goal: 'Meal ideas and shopping lists', instructions: '' });
   await goTo(p, base, PROJECT, '[data-slot="tabs-list"]');
-  await shot(p, 'phone-dark-project-with-code');
+  await shot(p, 'phone-dark-project-with-tabs');
   if (!ONLY) {
-    flat(await barFacts(p), 'project with Code');
+    flat(await barFacts(p), 'project with tabs');
+    check(await p.locator('[role="tab"]').count() === 2, 'project with tabs: Overview and Research, no Code');
     await p.locator('[data-project-instructions] button[aria-expanded]').tap();
     await p.locator(BOX).fill('Half typed');
     await p.locator('[role="tab"]').nth(1).tap();
     await p.waitForTimeout(500);
-    check(await p.locator(BOX).count() === 0, 'project with Code: the Code tab opens');
+    check(await p.locator(BOX).count() === 0, 'project with tabs: the second tab opens');
     await p.locator('[role="tab"]').first().tap();
     await p.locator(BOX).waitFor();
-    check(await p.locator(BOX).inputValue() === 'Half typed', 'project with Code: a visit to Code keeps the unsaved words');
+    check(await p.locator(BOX).inputValue() === 'Half typed', 'project with tabs: a visit there keeps the unsaved words');
   }
   await ctx.close();
 }
@@ -235,7 +236,7 @@ async function otherSizes(browser, base) {
     try { for (const fn of fns) await fn(`http://127.0.0.1:${port}`).catch((e) => { failed++; console.log(`FAIL: ${e.stack || e.message}`); }); } finally { server.kill(); }
   };
   await run(31871, {}, [(b) => phone(browser, b, 'dark'), (b) => phone(browser, b, 'light'), (b) => computer(browser, b, 'dark'), (b) => computer(browser, b, 'light'), ...(ONLY ? [] : [(b) => otherSizes(browser, b)])]);
-  await run(31872, { QA_CODE: '1' }, [(b) => withCode(browser, b)]);
+  await run(31872, { QA_CODE: '1', QA_RESEARCH: '1' }, [(b) => withTabs(browser, b)]);
   if (!ONLY) await run(31873, { QA_CODE: '1', QA_RESEARCH: '1', QA_BROWSER: '1' }, [(b) => wideWords(browser, b)]);
   await browser.close();
   console.log(failed ? `RESULT: FAIL (${failed})` : 'RESULT: PASS');
