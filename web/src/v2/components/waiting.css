@@ -4,6 +4,8 @@
 [data-shell="phone"] .waiting-line { min-height: calc(44px + env(safe-area-inset-top, 0px)); padding-top: env(safe-area-inset-top, 0px) }
 /* The line has already kept clear of the camera, so the bar under it needs not. */
 [data-shell="phone"] main:has(.waiting-line) .top[data-mobile] { height: var(--topbar-h); padding-top: 0 }
+/* Code's choices open upwards and fill the page: with the line above they get that much less. */
+main:has(.waiting-line) .code-bottom .code-choices { max-height: max(148px, calc(100dvh - 374px)) }
 .waiting-line > span { min-width: 0 }
 .waiting-mark { flex: none; width: 18px; height: 18px; color: var(--warning) }
 .waiting-go { flex: none; width: 16px; height: 16px; margin-inline-start: auto; color: var(--text-subtle) }
@@ -11,7 +13,7 @@
 
 .waiting-page { display: flex; flex-direction: column; gap: var(--sp-4); width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: var(--sp-4) var(--sp-4) var(--sp-6) }
 /* The words stand under the page's name, as in the head. */
-[data-shell="desktop"] .waiting-page { max-width: calc(var(--prose-max) + 2 * var(--sp-6)); padding-inline: var(--sp-6) }
+[data-shell="desktop"] .waiting-page { max-width: none; padding-inline: max(var(--gutter), calc((100% - var(--prose-max)) / 2)) }
 .waiting-page p { margin: 0; color: var(--text-subtle); font-size: 14px; line-height: 21px }
 .waiting-page .waiting-none { padding-top: var(--sp-7); color: var(--text); font-size: 16px; line-height: 24px }
 .waiting-failed button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }

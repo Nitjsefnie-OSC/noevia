@@ -5,7 +5,7 @@ import { useWaiting, WAITING_MS, waitingFrom } from '../data/waiting';
 import { actionName } from '../lib/code-tab-model';
 import { useVisibleInterval } from '../lib/poll';
 import type { WaitingItem } from '../lib/waiting-model';
-import { useModeIntent } from '../shell/mode-intent';
+import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, useModeIntent, type ModeIntent } from '../shell/mode-intent';
 import { useAgentLabel } from '../shell/ModeSwitch';
 import { useNovieHome } from '../shell/novie-home';
 import { parseHash } from '../shell/routes';
@@ -19,7 +19,7 @@ import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import '../components/waiting.css';
 
-const HOME = { agent: '#/agents', classic: '#/chat', code: '#/code', diary: '#/diary' } as const;
+const HOME: Record<ModeIntent, string> = { [AGENT_MODE]: '#/agents', [CLASSIC_MODE]: '#/chat', [CODE_MODE]: '#/code', [DIARY_MODE]: '#/diary' };
 
 /** `#/waiting`: everything that waits for his answer, one row each. A row opens the original card, with all of its text; there is no answer here on purpose. */
 export function WaitingSurface() {
@@ -31,7 +31,7 @@ export function WaitingSurface() {
   useEffect(() => { void readCode(); }, [readCode]);
   useVisibleInterval(true, readCode, WAITING_MS.open);
   const mode = useModeIntent();
-  const back = waitingFrom.get() || HOME[mode ?? 'classic'];
+  const back = waitingFrom.get() || HOME[mode ?? CLASSIC_MODE];
   const came = parseHash(back);
   // Where the tab is Novie, its menu calls the agents' tasks "Earlier tasks". They are not hers, so this list never says that something of Novie's waits.
   const agentLabel = useAgentLabel();

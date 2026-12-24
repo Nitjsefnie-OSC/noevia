@@ -37,7 +37,7 @@ async function shell(w, { role = 'admin', phone = false, hash = '#/chat' } = {},
     return c.routes(rel, method, body);
   };
   return withDom(server, { role, hash, handler }, async (d) => {
-    d.w.DOMRect = globalThis.DOMRect; // the agents' page has a panel that can be dragged wider
+    d.w.DOMRect = globalThis.DOMRect; d.w.ResizeObserver = globalThis.ResizeObserver; // the agents' page has a panel that can be dragged wider
     d.w.matchMedia = (q) => ({ matches: phone && q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} });
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { setModeIntent } = await d.ssr('/src/v2/shell/mode-intent.ts'); setModeIntent('classic');
