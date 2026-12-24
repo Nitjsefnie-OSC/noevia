@@ -102,9 +102,9 @@ test('search looks through titles and projects; All projects narrows to one, on 
     assert.equal(chip().textContent, 'Garage');
     assert.deepEqual(listed(d), [['Waiting for you', 'b'], ['Earlier', 'd']]);
     const { writePref } = await d.ssr('/src/v2/lib/persist.ts');
-    await d.act(async () => { writePref('codeOnly', 'gone'); }); await d.settle(60);
+    writePref('codeOnly', 'gone'); await d.goTo('#/chat'); await d.goTo('#/code');
     assert.deepEqual(listed(d), BY_NEED, 'a project without tasks hides nothing');
-    await d.act(async () => { writePref('codeOnly', ''); });
+    writePref('codeOnly', '');
   });
   await shell({ hash: '#/code', tasks: [ROWS[0]] }, async (d) => assert.ok(!menu(d).querySelector('[data-code-only]'), 'one project is no choice'));
   await shell({ hash: '#/code', tasks: [], active: [] }, async (d) => assert.ok(!menu(d).querySelector('input[type="search"]'), 'nothing to search'));
