@@ -77,7 +77,8 @@ export function buildSearchResults(
 /** The most project files a query lists (#2950). */
 export const FILE_RESULTS_MAX = 20;
 
-export interface ProjectFileHit { id: string; projectId: string; projectName: string; name: string }
+/** `excerpt` (#2953) is the text around the match, on a file the server found by its text. */
+export interface ProjectFileHit { id: string; projectId: string; projectName: string; name: string; excerpt?: string }
 
 /** #2950: the project files whose name holds `text` (case-insensitive), in the projects' order, at most
  *  FILE_RESULTS_MAX. Archived projects are skipped, as in the project lists. Names only: a file's text is not
@@ -98,6 +99,65 @@ export function matchingProjectFiles(
     }
   }
   return hits;
+}
+
+/** #2953: a project file whose text holds the query, as `GET /api/workspace/search` answers it. */
+export interface ProjectFileTextHit { projectId: string; name: string; excerpt: string }
+/** `failed`: the files could not be searched, which is not the same as nothing found. */
+export interface ProjectFileTextSearch { files: ProjectFileTextHit[]; truncated: boolean; failed?: boolean }
+
+/** #2953: the server's answer read strictly. Anything that is not `{ files: [{ projectId, name, excerpt }], truncated }`
+ *  is no hit, so an older server, a proxy's page or a half answer never puts a broken row in the list. */
+export function parseProjectFileTextSearch(raw: unknown): ProjectFileTextSearch {
+  const r = raw && typeof raw === 'object' ? raw as { files?: unknown; truncated?: unknown } : {};
+  const files: ProjectFileTextHit[] = [];
+  for (const f of Array.isArray(r.files) ? r.files : []) {
+    if (!f || typeof f !== 'object') continue;
+    const { projectId, name, excerpt } = f as Record<string, unknown>;
+    if (typeof projectId !== 'string' || typeof name !== 'string' || !projectId || !name) continue;
+    files.push({ projectId, name, excerpt: typeof excerpt === 'string' ? excerpt : '' });
+  }
+  return { files, truncated: r.truncated === true };
+}
+
+/** #2953: asks the server for the project files whose text holds a query. `get` is the app's own fetch. A server
+ *  without the route (an older one, or one with the search switched off) answers 404: it is then not asked again
+ *  (`offered()` turns false) and names are all there is. Any other answer that is not a 200 in the expected shape is no
+ *  match either, and nothing is shown for it. Only a request that could not be made at all rejects. */
+export function createProjectFileTextSearch(get: (url: string) => Promise<{ status: number; json(): Promise<unknown> }>) {
+  let absent = false;
+  return {
+    offered: (): boolean => !absent,
+    async search(text: string): Promise<ProjectFileTextSearch> {
+      if (absent) return { files: [], truncated: false };
+      const res = await get(`/api/workspace/search?q=${encodeURIComponent(text)}`);
+      if (res.status === 404) { absent = true; return { files: [], truncated: false }; }
+      const answer: unknown = res.status === 200 ? await res.json().catch(() => null) : null;
+      return answer === null ? { files: [], truncated: false, failed: true } : parseProjectFileTextSearch(answer);
+    },
+  };
+}
+
+/** #2953: one Files group. The files matched by name come first; the files the server found by their text follow. One
+ *  row per file: a file matched both ways keeps its place among the names and gains the excerpt. A text match in a
+ *  project the person does not see (archived, or gone since) is dropped. At most `max`: whoever shows the list asks for one more, to know that it is cut. */
+export function mergeProjectFileHits(
+  nameHits: readonly ProjectFileHit[],
+  textHits: readonly ProjectFileTextHit[],
+  projects: readonly { id: string; name: string; archived?: boolean }[],
+  max: number = FILE_RESULTS_MAX,
+): ProjectFileHit[] {
+  const live = new Map(projects.filter((p) => !p.archived).map((p) => [p.id, p.name]));
+  const merged = new Map<string, ProjectFileHit>();
+  for (const hit of nameHits) if (!merged.has(hit.id)) merged.set(hit.id, hit);
+  for (const { projectId, name, excerpt } of textHits) {
+    const id = `${projectId}/${name}`;
+    const projectName = live.get(projectId);
+    const known = merged.get(id);
+    if (projectName === undefined || known?.excerpt) continue;
+    merged.set(id, { ...(known ?? { id, projectId, projectName, name }), ...(excerpt ? { excerpt } : {}) });
+  }
+  return [...merged.values()].slice(0, max);
 }
 
 /** Match the label the person can actually see, including the current interface locale. */

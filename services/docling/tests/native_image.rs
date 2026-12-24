@@ -435,7 +435,7 @@ mod tests {
     }
     #[test]
     fn actual_ci_requires_images_omission_probe_and_no_heavy_target() {
-        let workflow = include_str!("../../.github/workflows/ci.yml");
+        let workflow = include_str!("../../../.github/workflows/ci.yml");
         let job = workflow
             .split_once("  docling:\n")
             .and_then(|(_, s)| s.split_once("\n  ocr:\n").map(|(s, _)| s))

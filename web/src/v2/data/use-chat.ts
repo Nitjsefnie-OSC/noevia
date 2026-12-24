@@ -103,6 +103,9 @@ const pinOf = (m: Message): { skill?: SkillPin } => { const pin = storablePin(m.
  *  account's), `invalid` (the server refused the answer itself) or `failed` (it did not get through). */
 export type UiAnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
 
+/** noevia#4499: how many of each chat's oldest messages the server has archived, as last read. */
+const archivedCounts = new Map<string, number>();
+
 /** `modelChoice` (#223) is the model chosen for this chat (a free chat, `perChatModel` on): every turn sends it and the chat's saved record keeps it. Null sends and saves nothing. */
 export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null, modelChoice: ChatModelChoice | null = null) {
   const { upsertChat, patchChat, findChat } = useWorkspace();
@@ -112,6 +115,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const [saveErrorState, setSaveError] = useState<string | null>(null);
   const [historyFailedState, setHistoryFailed] = useState(false);
   const historyFailedRef = useRef(false);
+  const [archived, setArchived] = useState(0);
   const ref = useRef<Message[]>([]);
   const revBox = useRef<{ chatId: string; rev: string | null }>({ chatId, rev: null });
   const saves = useRef<Promise<void>>(Promise.resolve());
@@ -136,8 +140,6 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const messages = useMemo(() => withUiAnswers(rawMessages), [rawMessages]);
   const streamLive = streamSnap ? streamSnap.streaming : false;
   const streaming = streamLive || keptPending;
-  // web#364: a turn sent from another tab: its approval card is still asked for here, as before that turn was followed.
-  const followingElsewhere = keptPending && keptTurnOf(chatId)?.elsewhere === true;
   const saveError = streamSnap ? streamSnap.saveError : saveErrorState;
   const loading = streamSnap ? false : loadingState;
   const historyFailed = streamSnap ? false : historyFailedState;
@@ -174,6 +176,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     historyFailedRef.current = false;
     setHistoryFailed(false);
     setSaveError(null);
+    setArchived(archivedCounts.get(chatId) ?? 0);
     if (hasChatStream(chatId)) {
       setLoading(false);
       setMessages([]);
@@ -203,7 +206,9 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       }).catch(() => undefined);
     };
     fetchChatHistoryRevision(chatId)
-      .then(({ history, revision: rev }) => {
+      .then(({ history, revision: rev, archived: moved }) => {
+        archivedCounts.set(chatId, moved);
+        if (live) setArchived(moved);
         if (!live || hasChatStream(chatId)) return;
         box.rev = rev;
         const loaded = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
@@ -296,7 +301,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         if (!now) return;
         lastHistory = history;
         if (keptReplyMissing(history, now)) {
-          if (!now.elsewhere && (!now.unanswered || !now.turn)) { again(); return; }
+          // A turn of this page is asked about by its name, so one a restart ended is not waited for as long as a running one.
+          if (!now.elsewhere && (now.ended || !now.turn)) { again(); return; }
           void chatTurnRunning(chatId, now.turn).then(({ running }) => {
             if (!alive || !keptTurnOf(chatId)) return;
             idleSince = running ? null : idleSince ?? Date.now();
@@ -476,7 +482,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
 
   // C7: a question waiting for an answer after a reload, or in another tab or on another device.
   const approvalsElsewhere = useOpenApprovals({
-    chatId, existing, streaming: streaming && !followingElsewhere, loading, messages: currentMessages,
+    chatId, existing, streaming: streamLive, serverRuns: keptPending, loading, messages: currentMessages,
     adopt: useCallback((history: HistoryEntry[], rev: string | null) => {
       const restored = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
       if (hasChatStream(chatId)) {
@@ -488,5 +494,5 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }, [chatId, setMessages]),
   });
 
-  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
+  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, archived, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
 }

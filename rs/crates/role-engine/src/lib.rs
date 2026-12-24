@@ -178,27 +178,8 @@ pub fn supports_json_schema(provider: &JValue) -> bool {
     provider.truthy() && provider.get("capabilities").get("jsonSchemaParam") == &JValue::Bool(true)
 }
 
-/// sampling-recommendation.cjs `hasHarmonyReasoning(model)`: the first family matching is
-/// gpt-oss, `/(?:^|[^a-z0-9])gpt[-_. ]?oss(?:\d|[^a-z0-9]|$)/i`.
-pub fn has_harmony_reasoning(model: &str) -> bool {
-    let b = model.as_bytes();
-    let alnum = |i: usize| b.get(i).is_some_and(u8::is_ascii_alphanumeric);
-    let at = |i: usize, w: &[u8]| {
-        b.get(i..i + w.len())
-            .is_some_and(|s| s.eq_ignore_ascii_case(w))
-    };
-    (0..b.len()).any(|i| {
-        if !at(i, b"gpt") || (i > 0 && alnum(i - 1)) {
-            return false;
-        }
-        let j = i + 3;
-        [j, j + 1].into_iter().any(|k| {
-            (k == j || b.get(j).is_some_and(|c| b"-_. ".contains(c)))
-                && at(k, b"oss")
-                && !b.get(k + 3).is_some_and(u8::is_ascii_alphabetic)
-        })
-    })
-}
+/// sampling-recommendation.cjs `hasHarmonyReasoning(model)`.
+pub use model_family::has_harmony_reasoning;
 
 /// What `schemaConstraint` decided: the json_schema fields when applied, `{}` otherwise.
 #[derive(Debug, Clone, PartialEq)]

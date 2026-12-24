@@ -129,6 +129,11 @@ test('a Nextcloud or storage failure is worded from its code, never from the ser
   assert.match(m.savedNote({ warningCode: 'storageUnverified', reason: 'timeout' }, 'Saved.'), /took too long/);
   assert.match(m.savedNote({ warningCode: 'storageThrottled', retryAfter: 60 }, 'Saved.'), /a minute/);
   assert.equal(m.savedNote({}, 'Saved.'), 'Saved.');
+  const unchecked = (kind, folder) => m.savedNote({ kind, warningCode: 'storageUnverified', reason: 'network' }, 'Saved.', folder);
+  assert.match(unchecked('webdav', false), /Try Test connection/, 'the button is right there');
+  for (const [kind, folder] of [['webdav', true], ['nextcloud', true], ['nextcloud', false]]) assert.match(unchecked(kind, folder), /Open “Change folder” to see whether the folder is there/, `${kind} ${folder}`);
+  assert.match(unchecked('s3', true), /Open “Change connection”, then “Test connection”/, 'S3 has no folder list, and its button is behind another');
+  assert.match(unchecked('s3', false), /Try Test connection/);
 });
 
 test('tool choices: a write never gets Allow, groups are searchable, a shared mode is found', async () => {
@@ -552,6 +557,16 @@ test('Storage: an answer that comes after the address or the kind changed is dro
     await d.click(button(d, 'Find my address'));
     await d.settle();
     assert.ok(button(d, 'Looking…').disabled);
+    for (const [box, other, back] of [[() => nameBox(d), 'mira', 'sam'], [() => d.q('input[type="password"]'), 'made-up-78', 'made-up-77']]) {
+      await d.setValue(box(), other);
+      await d.act(async () => { answer({ webDavUrl: SPACE }); });
+      await d.settle();
+      assert.equal(addressBox(d).value, DAV.baseUrl, `asked with another login than ${other}`);
+      assert.doesNotMatch(d.text(), /Address filled in/);
+      await d.setValue(box(), back);
+      await d.click(button(d, 'Find my address'));
+      await d.settle();
+    }
     await d.setValue(addressBox(d), 'https://dav.example.com/typed');
     await d.act(async () => { answer({ webDavUrl: SPACE }); });
     await d.settle();
@@ -580,6 +595,8 @@ test('Storage: what Find my address could not do is said in plain words, and an 
       [() => json({ error: 'the storage server could not be reached' }, 502), /could not be reached\. Check that it is switched on/],
       [() => json({ error: 'the storage server did not answer in time' }, 504), /took too long to answer/],
       [() => json({ error: 'the storage server returned 503' }, 502), /a problem of its own/],
+      [() => json({ error: "The storage server's list of spaces is larger than 64 KiB; keep the address as typed." }, 502), /Your address could not be found/],
+      [() => json({ error: 'Enter a secret to test a different server or storage type.' }, 400), /Your address could not be found/],
       [() => ({}), /Your address could not be found/],
       [() => ({ webDavUrl: 'javascript:alert(1)' }), /Your address could not be found/],
     ]) {
@@ -588,7 +605,16 @@ test('Storage: what Find my address could not do is said in plain words, and an 
       await d.settle();
       assert.match(d.q('[role="alert"]').textContent, words);
       assert.ok(!d.text().includes('raw server words'));
+      assert.doesNotMatch(d.text(), /64 KiB|different server or storage type/);
       assert.equal(addressBox(d).value, DAV.baseUrl);
+    }
+    for (const type of [() => d.setValue(nameBox(d), 'mira'), () => d.setValue(d.q('input[type="password"]'), 'made-up-78')]) {
+      st.space = () => json({ error: 'raw server words', code: 'storageLoginRejected' }, 400);
+      await d.click(button(d, 'Find my address'));
+      await d.settle();
+      assert.match(d.q('[role="alert"]').textContent, /did not accept that username and password/);
+      await type();
+      assert.equal(d.q('[role="alert"]'), null, 'the refusal was about the login that was there before');
     }
   });
 });
@@ -669,6 +695,45 @@ test('Storage: a folder list or a folder save that fails says what went wrong an
   });
 });
 
+test('Storage: a typed folder the storage does not have is said before it is saved, and a second Save uses it all the same', async () => {
+  const { st, handler } = world({ storage: { ...DAV } });
+  await withDom(server, { handler }, async (d) => {
+    await openStorage(d);
+    await d.click(button(d, 'Change folder'));
+    await d.settle();
+    await d.click(button(d, 'Type the folder instead'));
+    const box = () => d.q('[data-storage-folder] input');
+    const type = async (folder) => { await d.setValue(box(), folder); await d.click(button(d, 'Save')); await d.settle(); };
+    st.browseError = 'storage returned 404';
+    await type('Noevia/Dairy');
+    assert.equal(puts(d).length, 0, 'not saved yet');
+    assert.match(d.q('[role="alert"]').textContent, /“Noevia\/Dairy” is not in your storage/);
+    await d.setValue(box(), 'Noevia/Dairies');
+    assert.equal(d.q('[role="alert"]'), null, 'said of the other name only');
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.equal(puts(d).length, 0, 'another name is looked up again');
+    await d.click(button(d, 'Save'));
+    await d.settle();
+    assert.equal(puts(d).length, 1);
+    assert.equal(puts(d)[0].body.corpusRoot, 'Noevia/Dairies');
+  });
+  for (const error of [null, 'storage returned 503', 'the storage server could not be reached']) {
+    const other = world({ storage: { ...DAV } });
+    await withDom(server, { handler: other.handler }, async (d) => {
+      await openStorage(d);
+      await d.click(button(d, 'Change folder'));
+      await d.settle();
+      await d.click(button(d, 'Type the folder instead'));
+      other.st.browseError = error;
+      await d.setValue(d.q('[data-storage-folder] input'), 'Noevia/Pages');
+      await d.click(button(d, 'Save'));
+      await d.settle();
+      assert.equal(puts(d).length, 1, `${error}: saved at once, the save itself says what is wrong`);
+    });
+  }
+});
+
 test('Storage: Change connection keeps the saved password while nothing else changed, and asks for it when something did', async () => {
   const { handler } = world({ storage: { ...DAV } });
   await withDom(server, { handler }, async (d) => {
@@ -702,7 +767,7 @@ test('Storage: Change connection keeps the saved password while nothing else cha
     assert.equal(puts(d).length, 2);
     assert.equal(puts(d)[1].body.secret, 'typed-again-1');
     const pick = (kind) => d.act(async () => { const s = d.q('select'); Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(s, kind); s.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
-    for (const kind of ['s3', 'nextcloud', 'local']) { await pick(kind); assert.match(elsewhere(), /moves nothing/, kind); assert.equal(/forgets the sign-in/.test(elsewhere()), kind === 'local', kind); }
+    for (const kind of ['s3', 'nextcloud', 'local']) { await pick(kind); assert.match(elsewhere(), /moves nothing/, kind); assert.equal(/forgets the sign-in/.test(elsewhere()), kind === 'local', kind); assert.equal(/every copy from a linked folder/.test(d.q('[data-storage-everywhere]')?.textContent ?? ''), kind === 's3', `${kind}: linked copies go`); }
   });
 });
 
@@ -758,6 +823,13 @@ test('the keep-the-password rule and the failure sentences, field by field', asy
   assert.equal(m.leadsElsewhere({ ...DAV, corpusRoot: 'X' }, DAV), false, 'another folder has its own sentence');
   for (const change of [{ username: 'Sam' }, { baseUrl: 'https://dav.example.com' }, { kind: 'local' }]) assert.equal(m.leadsElsewhere({ ...DAV, ...change }, DAV), true, JSON.stringify(change));
   assert.equal(m.leadsElsewhere({ ...s3, bucket: 'other' }, s3), true);
+  // Saving takes the copies out of the projects exactly where the server can't tell the Diary apart (server-projects `Diary::of`).
+  for (const next of [s3, { ...s3, corpusRoot: '' }, { ...DAV, corpusRoot: '' }, { ...DAV, corpusRoot: ' / ' }]) {
+    assert.equal(m.losesDiaryFolder(next, DAV), true, JSON.stringify(next));
+    assert.equal(m.losesDiaryFolder(next, null), true);
+    assert.equal(m.losesDiaryFolder(next, s3), false, 'they went before');
+  }
+  for (const next of [DAV, nc, { ...nc, corpusRoot: '' }, { ...DAV, kind: 'local', corpusRoot: '' }]) assert.equal(m.losesDiaryFolder(next, DAV), false, JSON.stringify(next));
   assert.equal(m.parentFolder('a/b/c'), 'a/b');
   assert.equal(m.parentFolder('a'), '');
 });

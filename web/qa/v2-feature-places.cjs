@@ -26,7 +26,8 @@ const PLACES = { assistant: 'Assistant', layout: 'Layout', engine: 'Engine', pri
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
-  for (const state of ['on', 'off']) {
+  // Each state has its own stub server, so the two walk side by side (one after the other ran past the runner's time limit).
+  await Promise.all(['on', 'off'].map(async (state) => {
     const { child, base } = await start({ QA_ALL_FEATURES: state });
     try {
       for (const [size, opts] of Object.entries(SIZES)) for (const colorScheme of ['light', 'dark']) {
@@ -98,7 +99,7 @@ const PLACES = { assistant: 'Assistant', layout: 'Layout', engine: 'Engine', pri
         await ctx.close();
       }
     } finally { child.kill(); }
-  }
+  }));
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);

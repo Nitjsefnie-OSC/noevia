@@ -901,7 +901,7 @@ impl Deps for FrontDeps {
 
     fn quirks(&self, model: &str) -> Quirks {
         let mut q = Quirks::default();
-        if let Some(f) = super::evidence::family_of(model) {
+        if let Some(f) = super::evidence::family_of(model).and_then(|f| f.sampling.as_ref()) {
             for (k, v) in f.quirks {
                 match (*k, v) {
                     ("harmony", super::evidence::Quirk::Bool(b)) => q.harmony = *b,

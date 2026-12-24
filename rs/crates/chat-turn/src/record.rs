@@ -38,6 +38,10 @@
 //!   fell back keeps that note on its entry, as the web client saves it. Node's recorder never wrote
 //!   it. A failed reply keeps no `failureAction`: the Automatic-roles refusal (409 `auto_roles_stale`)
 //!   comes before any stream, so no turn exists to record, and the client saves that one itself.
+//! - **`warning` and `stats.firstTokenSeconds`** (sbstndalton/noevia#4498): the last note a `warning` event
+//!   gave about the reply, and the seconds to its first word (`telemetry` or `usage` `timeToFirstToken`),
+//!   as the web client saves them, so a reload or a second tab shows both. Node's recorder never wrote
+//!   either. A reply that kept nothing (the Stopped placeholder) has no `warning`.
 //! - **Sparse tool indexes cost nothing.** Node's tool list is a JS array: an `index` near 2^32
 //!   makes its `filter`/`findIndex` walk billions of holes (the turn hangs; the recording keeps
 //!   indexes small for that reason). Here the slots are a map; indexes past the last array index
@@ -155,7 +159,17 @@ impl Slot {
 
 #[derive(Debug, Clone)]
 enum Paused {
-    Declined { applied: f64, declined: Vec<String> },
+    Declined {
+        applied: f64,
+        declined: Vec<String>,
+    },
+    /// #2968: the client had left and the card ran out; the writes that did not run.
+    Unanswered {
+        applied: f64,
+        declined: Vec<String>,
+    },
+    /// #2968: the client had left, the one call its card asked for was approved and has run, and no model round follows.
+    Approved,
     Sensitive(f64),
     Supervision(f64),
 }
@@ -164,6 +178,9 @@ impl Paused {
     fn to_value(&self) -> JValue {
         let (reason, applied) = match self {
             Paused::Declined { applied, .. } => ("declined", applied),
+            Paused::Unanswered { applied, .. } => ("unanswered", applied),
+            // The record counts its own changes ([`TurnRecord::assistant_entry`]).
+            Paused::Approved => ("approved", &0.0),
             Paused::Sensitive(applied) => ("sensitive", applied),
             Paused::Supervision(applied) => ("supervision", applied),
         };
@@ -171,7 +188,7 @@ impl Paused {
             ("reason".to_owned(), reason.into()),
             ("applied".to_owned(), JValue::Num(*applied)),
         ];
-        if let Paused::Declined { declined, .. } = self {
+        if let Paused::Declined { declined, .. } | Paused::Unanswered { declined, .. } = self {
             let names = declined.iter().map(|n| str_value(n)).collect::<Vec<_>>();
             m.push(("declined".into(), JValue::Arr(names)));
         }
@@ -198,6 +215,10 @@ pub struct TurnRecord {
     /// The card this reply shows (`ui`), as the entry keeps it: `{v, uiId, spec, fallback, untrusted?}`.
     card: Option<JValue>,
     stats: Option<JValue>,
+    /// Seconds to the first word, once an event named them (noevia#4498).
+    first_token_seconds: Option<f64>,
+    /// The last `warning` event's text (noevia#4498).
+    warning: Option<String>,
     paused: Option<Paused>,
     failed: bool,
     /// #4160: failure note from a `repetition_loop` error event, so `assistant_entry()` matches
@@ -226,6 +247,8 @@ impl TurnRecord {
             sources: None,
             card: None,
             stats: None,
+            first_token_seconds: None,
+            warning: None,
             paused: None,
             failed: false,
             repetition_failure: None,
@@ -286,7 +309,15 @@ impl TurnRecord {
             }
             "tool_result" => self.tool_result(ev),
             "paused" => self.paused = Some(paused_of(ev)),
+            "warning" => {
+                let text = text_of(ev, "text");
+                if !text.is_empty() {
+                    self.warning = Some(text.to_owned());
+                }
+            }
+            "telemetry" => self.first_token(ev),
             "usage" => {
+                self.first_token(ev);
                 let now = (self.clock)();
                 let mut stats = Vec::new();
                 for key in COUNTS {
@@ -317,6 +348,28 @@ impl TurnRecord {
             }
             _ => {}
         }
+    }
+
+    /// `timeToFirstToken` of an event that knows it; `null` or a missing one keeps what is known.
+    fn first_token(&mut self, ev: &JValue) {
+        if let JValue::Num(n) = ev.get("timeToFirstToken") {
+            if n.is_finite() && *n >= 0.0 {
+                self.first_token_seconds = Some(*n);
+            }
+        }
+    }
+
+    /// The entry's `stats`: the usage figures, then `firstTokenSeconds`.
+    fn saved_stats(&self) -> Option<JValue> {
+        let Some(first) = self.first_token_seconds else {
+            return self.stats.clone();
+        };
+        let mut stats = match &self.stats {
+            Some(JValue::Obj(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        stats.push(("firstTokenSeconds".into(), JValue::Num(first)));
+        Some(JValue::Obj(stats))
     }
 
     fn meta(&mut self, ev: &JValue) {
@@ -490,8 +543,11 @@ impl TurnRecord {
             let list = calls.iter().map(Slot::to_value).collect::<Vec<_>>();
             entry.push(("toolCalls".into(), JValue::Arr(list)));
         }
-        if let Some(stats) = &self.stats {
-            entry.push(("stats".into(), stats.clone()));
+        if let Some(stats) = self.saved_stats() {
+            entry.push(("stats".into(), stats));
+        }
+        if let Some(warning) = &self.warning {
+            entry.push(("warning".into(), str_value(warning)));
         }
         if let Some(sources) = self.sources.as_ref().filter(|s| !s.is_empty()) {
             if !content.is_empty() {
@@ -564,7 +620,7 @@ impl TurnRecord {
                 .collect::<Vec<_>>();
             entry.push(("toolCalls".into(), JValue::Arr(kept)));
             let note = match &self.paused {
-                Some(p @ Paused::Declined { .. }) => p.to_value(),
+                Some(p @ (Paused::Declined { .. } | Paused::Unanswered { .. })) => p.to_value(),
                 _ => stopped_note(),
             };
             entry.push(("paused".into(), note));
@@ -576,6 +632,10 @@ impl TurnRecord {
             js_trim_start(&self.content)
         };
         let note = match &self.paused {
+            Some(Paused::Approved) => Some(JValue::obj([
+                ("reason", JValue::from("approved")),
+                ("applied", JValue::Num(applied as f64)),
+            ])),
             Some(p) => Some(p.to_value()),
             None => (applied > 0).then(stopped_note),
         };
@@ -607,8 +667,11 @@ impl TurnRecord {
             let list = calls.iter().map(Slot::to_value).collect::<Vec<_>>();
             entry.push(("toolCalls".into(), JValue::Arr(list)));
         }
-        if let Some(stats) = &self.stats {
-            entry.push(("stats".into(), stats.clone()));
+        if let Some(stats) = self.saved_stats() {
+            entry.push(("stats".into(), stats));
+        }
+        if let Some(warning) = self.warning.as_ref().filter(|_| !stopped) {
+            entry.push(("warning".into(), str_value(warning)));
         }
         if let Some(sources) = self.sources.as_ref().filter(|s| !s.is_empty()) {
             if !stopped {
@@ -629,6 +692,15 @@ impl TurnRecord {
     /// when no answer was written; a failed reply, or one with nothing at all, is `None`.
     pub fn partial_entry(&self) -> Option<JValue> {
         self.cut_short("interrupted")
+    }
+
+    /// #2968: the reply ended on its card's answer (declined, nobody answered in time, or approved and run after its client left). It is whole as it stands,
+    /// whether or not its client was still there.
+    pub fn ended_on_a_card(&self) -> bool {
+        matches!(
+            self.paused,
+            Some(Paused::Declined { .. } | Paused::Unanswered { .. } | Paused::Approved)
+        )
     }
 
     /// The same reply so far marked `stopped` instead (noevia-rs#974), for a kept turn ended by an explicit Stop
@@ -835,7 +907,7 @@ fn paused_of(ev: &JValue) -> Paused {
         .filter(|x| x.is_finite() && x.fract() == 0.0 && *x >= 0.0)
         .unwrap_or(0.0);
     match ev.get("reason").as_str() {
-        Some("declined") => {
+        Some(reason @ ("declined" | "unanswered")) => {
             let mut declined: Vec<String> = Vec::new();
             let list = match ev.get("declined") {
                 JValue::Arr(items) => items.as_slice(),
@@ -851,8 +923,13 @@ fn paused_of(ev: &JValue) -> Paused {
                 }
             }
             declined.truncate(DECLINED_CAP);
-            Paused::Declined { applied, declined }
+            if reason == "declined" {
+                Paused::Declined { applied, declined }
+            } else {
+                Paused::Unanswered { applied, declined }
+            }
         }
+        Some("approved") => Paused::Approved,
         Some("sensitive-tool-result") => Paused::Sensitive(applied),
         _ => Paused::Supervision(applied),
     }

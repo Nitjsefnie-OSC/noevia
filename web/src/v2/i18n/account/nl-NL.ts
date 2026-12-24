@@ -417,6 +417,8 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.conn.savedRedirect": "Opgeslagen, maar dat adres stuurt mensen ergens anders heen, dus het kon niet worden gecontroleerd. Zorg dat je het adres gebruikt waarmee je het opent.",
   "account.conn.savedTimeout": "Opgeslagen, maar de opslag deed er te lang over om te antwoorden, dus hij kon niet worden gecontroleerd.",
   "account.conn.savedUnverified": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Probeer “Verbinding testen”.",
+  "account.conn.savedUnlisted": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Open “Map wijzigen” om te zien of de map er is.",
+  "account.conn.savedUntested": "Opgeslagen, maar Noevia kon niet controleren of het werkt. Open “Verbinding wijzigen” en dan “Verbinding testen”.",
   "account.conn.storageRejected": "De opslag accepteerde die gebruikersnaam en dat wachtwoord niet. Controleer ze en probeer het opnieuw.",
   "account.conn.storageSaveFailed": "De opslag kon niet worden opgeslagen. Controleer de gegevens en probeer het opnieuw.",
   "account.conn.storageTestFailed": "De test is mislukt. Controleer de gegevens en probeer het opnieuw.",
@@ -771,6 +773,7 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Map wijzigen",
   "account.storage.folderMoves": "Een andere map kiezen verplaatst niets. Wat in de oude map staat, blijft daar en geldt dan als een gewone map: chats met een cloudmodel en agents mogen het lezen.",
   "account.storage.elsewhere": "Opslaan verplaatst niets. Het Dagboek en de projectbestanden blijven waar ze nu zijn, en Noevia zoekt ze daarna op de nieuwe plek.",
+  "account.storage.everywhere": "Hier heeft het Dagboek geen eigen map, dus Noevia kan het niet van je andere bestanden onderscheiden. Bij het opslaan gaan alle kopieën uit gekoppelde mappen uit je projecten, en zolang dat zo is komen er geen nieuwe. De bestanden in je opslag blijven.",
   "account.storage.forgets": "Bij het opslaan wordt de aanmelding voor de opslag van tot nu toe vergeten. Om terug te gaan typ je het wachtwoord opnieuw.",
   "account.conn.stDiaryLock": "De Dagboek-leesvergrendeling staat aan, dus Noevia opent nu geen andere server. Opnieuw proberen helpt pas als de vergrendeling in Instellingen, onder ‘App-sleutels’, is opgeheven.",
   "account.storage.folderTop": "Alle mappen",
@@ -784,4 +787,5 @@ export const NL_NL_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderType": "Typ de map liever zelf",
   "account.storage.folderPick": "Liever uit de lijst kiezen",
   "account.storage.folderSaved": "Opgeslagen. Het dagboek gebruikt nu {name}.",
+  "account.storage.folderNotThere": "“{name}” staat niet in je opslag. Controleer de spelling of druk nog eens op Opslaan om de map toch te gebruiken.",
 };

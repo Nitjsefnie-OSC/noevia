@@ -499,7 +499,7 @@ async function workspaceProject(id) {
 // noevia-rs crates/server-projects config.rs).
 
 test('repeated tool calls in separate inference rounds keep distinct UI identities', async () => {
-  const project = await createTestProject('Multi-round tools', { model: 'test-model' });
+  const project = await createTestProject('Multi-round tools', { model: 'test-model', routing: 'manual' });
   const originalFetch = global.fetch;
   let rounds = 0;
   global.fetch = async () => {

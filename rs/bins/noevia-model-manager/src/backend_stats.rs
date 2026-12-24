@@ -1546,6 +1546,13 @@ impl BackendStats {
     /// `client.containers.get(name).logs(tail=20000, stdout=True, stderr=True,
     /// timestamps=True).decode("utf-8", errors="replace")`.
     pub async fn telemetry_logs(&self, name: &str) -> Logs {
+        self.log_tail(name, 20_000).await
+    }
+
+    /// The last `lines` lines of a container's log with Docker's times. Docker reads outside the
+    /// allowlist ([`crate::docker::allowed_backend_read`]) are refused, so `lines` is 400, 800 or
+    /// 20,000.
+    pub(crate) async fn log_tail(&self, name: &str, lines: usize) -> Logs {
         let docker = self.docker.as_ref();
         let Some(api) = client(docker).await else {
             return Logs::Skip;
@@ -1568,9 +1575,8 @@ impl BackendStats {
             return Logs::Skip;
         }
         let path = format!(
-            "/containers/{}/logs?{}",
-            quote(id),
-            crate::docker::TELEMETRY_LOGS_QUERY
+            "/containers/{}/logs?stderr=1&stdout=1&timestamps=1&follow=0&tail={lines}",
+            quote(id)
         );
         let raw = match docker.get(&path).await {
             Ok(raw) => raw,
