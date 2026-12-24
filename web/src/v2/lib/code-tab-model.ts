@@ -3,7 +3,8 @@
 import type { CodeAction, CodeChanges, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import type { ActiveTask } from '../../shared/code/active-tasks';
 import { plainError } from './errors';
-import { KNOWN_ACTIONS, actionLabel } from './task-model';
+import { actionName } from './task-model';
+export { actionName };
 import { formatSpan } from './pipeline-model';
 import '../i18n/projects';
 import { t, tPlural } from '../i18n';
@@ -12,14 +13,12 @@ import { formatCount } from '../i18n/format';
 export const ACTIVE_CODE = new Set<CodeTask['status']>(['queued', 'running', 'waiting_approval']);
 export const isActiveCode = (task: { status: string }): boolean => ACTIVE_CODE.has(task.status as CodeTask['status']);
 
-export const statusWord = (s: CodeTask['status']): string => t(`projects.code.status.${s}` as const);
 
 /** A pipeline task stopped by one of its own checks is "Blocked"; a finished task whose change nobody accepted must not read as plainly finished. */
 export function taskBlocked(task: CodeTask): boolean { return task.status === 'failed' && task.lifecycle === 'blocked'; }
 export function taskNotAccepted(task: CodeTask): boolean {
   return task.status === 'completed' && task.review?.code !== 'no_change' && (task.result?.review ? !task.result.review.accepted : task.result?.pipeline === true && task.result.accepted === false);
 }
-export const actionName = (id: string): string => (KNOWN_ACTIONS.has(id) ? actionLabel(id as CodeAction) : id.replace(/_/g, ' '));
 
 export function taskOutcome(task: CodeTask): string {
   const startedAgent = (task.stages || []).some((m) => m.to === 'implementing');
