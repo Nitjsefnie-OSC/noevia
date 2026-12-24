@@ -220,9 +220,8 @@ test('the last choices are remembered on this device, per project and account; w
   await at({}, async (d) => {
     await d.open('folder'); await d.press('web');
     await d.open('may'); await d.press('Delete files'); await d.press('Edit files');
-    stored = Object.fromEntries(Object.entries({ ...d.w.localStorage }).filter(([k]) => k.includes('codeChoices')));
-    assert.equal(Object.keys(stored).length, 1);
-    assert.match(Object.keys(stored)[0], /codeChoices\.[^.]+\.p1$/);
+    stored = Object.fromEntries(Object.entries({ ...d.w.localStorage }).filter(([k]) => /codeChoices|codeFolder/.test(k)));
+    assert.deepEqual(Object.keys(stored).map((k) => k.replace('noevia.v2.', '')).sort(), ['codeChoices.u1.p1', 'codeFolder.u1'], 'what it may do per project, the folder for all');
   });
   const seed = (d) => { for (const [k, v] of Object.entries(stored)) d.w.localStorage.setItem(k, v); };
   await at({ seed }, async (d) => {

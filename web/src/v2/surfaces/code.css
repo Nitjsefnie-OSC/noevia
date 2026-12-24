@@ -67,7 +67,8 @@
 [data-shell="phone"] .code-word { min-height: var(--tap); font-size: 15px }
 /* Send keeps its corner. A long folder name gives way first; what the task may do is always read whole. */
 .comp-row > .send { flex: none }
-.comp-row > [data-code-folder-choice] { flex-shrink: 20; min-width: 64px }
+.comp-row > [data-code-folder-choice] { min-width: 64px }
+.comp-row > [data-code-folder-choice] + [data-code-may] { flex-shrink: 0; max-width: calc(100% - 64px - var(--tap) - 4 * var(--sp-2)) }
 .comp-row > [data-code-folder-choice] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
 /* The start: one question, the folder under it. */

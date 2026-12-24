@@ -142,6 +142,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
       check(await approve.isEnabled() && await endAt(), `${at}: at the end of its lines it can`); await shot('finished-end');
       await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
+      const next = await p.evaluate(() => { const may = document.querySelector('[data-code-may]'); const lines = Math.round(may.querySelector('span').getBoundingClientRect().height / parseFloat(getComputedStyle(may).lineHeight)); const row = document.querySelector('[data-code-box] .comp-row').getBoundingClientRect(); const send = document.querySelector('[data-code-box] .send').getBoundingClientRect(); return { lines, right: Math.round(row.right - send.right), below: send.top >= may.getBoundingClientRect().bottom }; });
+      check(next.lines === 1 && next.right <= 12 && !next.below, `${at}: what the next task may do is on one line, Send in its corner (${JSON.stringify(next)})`);
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .code-row'); await shot('list'); check((await p.locator('[data-code-page="list"] .code-row').count()) === 6, `${at}: the list is the first page`); }
       await go('#/code/new', '[data-code-page="new"] [data-code-box]'); await shot('new'); await measure('a new task');
