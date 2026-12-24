@@ -261,6 +261,49 @@ pub enum Mood {
     Away,
 }
 
+/// Why she hasn't read a message yet.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotYet {
+    Asleep,
+    /// Over a restart of hers. Its run is over, so it can't be taken back.
+    Kept,
+    /// Another one is before it. Also every reason this version does not know.
+    #[serde(other)]
+    Behind,
+}
+
+/// A message of his that she has and hasn't read, with his own words.
+#[derive(Serialize, Deserialize)]
+pub struct Waits {
+    run: Id,
+    message_id: Id,
+    since: u64,
+    why: NotYet,
+    text: String,
+    cut: bool,
+}
+
+/// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reads {
+    Step,
+    #[serde(other)]
+    Thought,
+}
+
+/// A hint of his that she has and hasn't read. It belongs to the answer she is giving, so it can't be taken back alone.
+#[derive(Serialize, Deserialize)]
+pub struct Hint {
+    run: Id,
+    message_id: Id,
+    since: u64,
+    at: Reads,
+    text: String,
+    cut: bool,
+}
+
 /// What the door wants signed. Not `Serialize` on purpose: a browser only ever gets [`Options::for_browser`].
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -334,6 +377,8 @@ pub enum Code {
     AlreadySent,
     TooMany,
     Away,
+    /// She was stopped before she read a hint: it went nowhere.
+    NotRead,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -352,6 +397,7 @@ impl Code {
             Code::AlreadySent => "already_sent",
             Code::TooMany => "too_many",
             Code::Away => "away",
+            Code::NotRead => "not_read",
             Code::DoorFailed => "door_failed",
         }
     }
@@ -373,6 +419,17 @@ pub enum Event {
     },
     Locked,
     Accepted {
+        run: Id,
+    },
+    /// A hint: she has it and hasn't read it.
+    Added {
+        run: Id,
+        at: Reads,
+    },
+    /// A hint: she has read it.
+    Read,
+    /// A hint that came too late for its answer: it is her next message now, under this run.
+    Queued {
         run: Id,
     },
     Asleep {
@@ -443,6 +500,14 @@ pub enum Event {
         wakes: Option<Time>,
         #[serde(default)]
         runs: Vec<Id>,
+        /// Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        waiting: Option<Vec<Waits>>,
+        /// Whether she can be told something in the middle of an answer. Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        steer: Option<bool>,
+        #[serde(default, deserialize_with = "if_good")]
+        added: Option<Vec<Hint>>,
         approval: Option<Card>,
     },
     Error {
@@ -463,6 +528,9 @@ impl Event {
     pub fn for_page(&self) -> Option<Value> {
         Some(match self {
             Event::Accepted { run } => json!({"event": "accepted", "run": run}),
+            Event::Added { run, at } => json!({"event": "added", "run": run, "at": at}),
+            Event::Read => json!({"event": "read"}),
+            Event::Queued { run } => json!({"event": "queued", "run": run}),
             Event::Asleep { until } => json!({"event": "asleep", "until": until}),
             Event::Text { add } => json!({"event": "text", "add": add}),
             Event::Aside { text } => json!({"event": "aside", "text": text}),

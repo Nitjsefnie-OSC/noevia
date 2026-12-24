@@ -160,3 +160,10 @@ test('a Diary chat on the Gemini subscription row sends nothing anywhere', async
   }
 });
 
+
+test('a model saved in the project goes with the turn; the row id saved there is the default and is not sent', async (t) => {
+  const seen = await fakeStore(t);
+  await run(t, {}, { project: { model: 'opus' } });
+  await run(t, {}, { project: { model: 'claude-cli' } });
+  assert.deepEqual(seen.map((s) => JSON.parse(s.body).model), ['opus', undefined]);
+});

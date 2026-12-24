@@ -10,6 +10,9 @@
 //!   for that one request (its account, operation, login and contents), good once and for 30 s, signed
 //!   with the key the runner made at its start (`cap.key`, readable by this process only); the runner
 //!   takes the account from that and nothing else.
+//! - The list also says what each sign-in is good for (A57): `uses: {chat, code}`, each `{ok, reason}`, and `models`,
+//!   the names the program takes (`null`: not known, never a guess). `chat.ok` is the rule that lists the account's row
+//!   ([`no_chat`]), and a chat's picked model must be one of `models` ([`picked_model`]).
 //! - Members and administrators alike reach only their own sign-in. There is no account parameter.
 //! - The email is masked here (`server_chatgpt_status::mask_email`) before it leaves the server.
 //! - Error bodies never carry tokens, home paths, CLI stderr or a sign-in URL.
@@ -27,6 +30,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use cli_runner_proto::{
+    models::{documented, Model},
     Answer, Capability, Cli, Event, ExitReason, Facts, Op, Refusal, Request as RunnerRequest,
     RevokeFailure, TurnLine, TurnRequest, MAX_INPUT_BYTES, MAX_TURN_PROMPT,
 };
@@ -291,6 +295,99 @@ fn with_enabled(mut v: Value, off: &server_projects::cli_provider_prefs::Prefs) 
     let enabled = !switchable || !cli.is_some_and(|c| off.is_off(c));
     if let Some(o) = v.as_object_mut() {
         o.insert("enabled".to_owned(), Value::Bool(enabled));
+    }
+    v
+}
+
+/// Why no chat of the account may use `cli`, whatever its sign-in says (`None`: nothing here stops it).
+fn chat_off(
+    app: &App,
+    off: &server_projects::cli_provider_prefs::Prefs,
+    cli: Cli,
+) -> Option<&'static str> {
+    if !app.config.cli_turns {
+        Some("turns_off")
+    } else if off.is_off(cli.as_str()) {
+        Some("switched_off")
+    } else {
+        None
+    }
+}
+
+/// The one rule for whether the account's chats can use a sign-in: `Ok` lists its row and lets it be picked. `Err` is
+/// why not; `Err(None)` when the account is not signed in to it, which `state` already says.
+fn no_chat(
+    app: &App,
+    off: &server_projects::cli_provider_prefs::Prefs,
+    f: &Facts,
+) -> Result<(), Option<&'static str>> {
+    if !f.installed {
+        return Err(Some("not_installed"));
+    }
+    if !has_turns(f.cli) || f.state != "signed_in" {
+        return Err(None);
+    }
+    if let Some(why) = chat_off(app, off, f.cli) {
+        return Err(Some(why));
+    }
+    // A runner image older than codex's and agy's turns cannot run them; claude's turns are as old as the runner.
+    if f.cli != Cli::Claude && !f.turns {
+        return Err(Some("runner_old"));
+    }
+    Ok(())
+}
+
+/// The same for Code: the harness that signs in with this CLI's login (`GET /api/code/harnesses` has it `available`
+/// and `signedIn`).
+fn no_code(
+    app: &App,
+    off: &server_projects::cli_provider_prefs::Prefs,
+    f: &Facts,
+) -> Result<(), Option<&'static str>> {
+    if let Some(why) = crate::code_harness_routes::unavailable_with(app, f.cli) {
+        return Err(Some(why));
+    }
+    if f.state != "signed_in" {
+        return Err(None);
+    }
+    if off.is_off(f.cli.as_str()) {
+        return Err(Some("switched_off"));
+    }
+    Ok(())
+}
+
+/// The models the account's sign-in takes by name: only what the program itself gives or documents for exactly the
+/// version that runs, and only where a picked one reaches it: chats can use the sign-in ([`no_chat`]) and a chat's own
+/// model is read (`perChatModel`). `None` otherwise, so no name is offered that would change nothing.
+fn models_of(
+    app: &App,
+    off: &server_projects::cli_provider_prefs::Prefs,
+    f: &Facts,
+) -> Option<Vec<Model>> {
+    if !app.config.per_chat_model || no_chat(app, off, f).is_err() {
+        return None;
+    }
+    let own = f.models.clone().map(|mut l| {
+        l.retain(Model::is_valid);
+        l
+    });
+    own.filter(|l| !l.is_empty())
+        .or_else(|| documented(f.cli, f.version.as_deref()))
+}
+
+/// One entry of the account's list: the provider object, its switch, what it is good for and its models.
+fn account_row(app: &App, off: &server_projects::cli_provider_prefs::Prefs, f: &Facts) -> Value {
+    let mut v = with_enabled(provider(f), off);
+    let said = |r: Result<(), Option<&'static str>>| match r {
+        Ok(()) => json!({"ok": true, "reason": null}),
+        Err(why) => json!({"ok": false, "reason": why}),
+    };
+    if let Some(o) = v.as_object_mut() {
+        o.insert(
+            "uses".to_owned(),
+            json!({"chat": said(no_chat(app, off, f)), "code": said(no_code(app, off, f))}),
+        );
+        o.insert("models".to_owned(), json!(models_of(app, off, f)));
     }
     v
 }
@@ -618,22 +715,27 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         res
     };
     match target {
-        Target::List => match call(&paths, &user, Op::Status, None, RunnerRequest::default()).await
-        {
-            Ok(c) if c.answer.ok => {
-                let off = switches(app, &user);
-                let list: Vec<Value> = c
-                    .answer
-                    .providers
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|f| with_enabled(provider(f), &off))
-                    .collect();
-                ok_json(StatusCode::OK, json!({ "providers": list }))
+        Target::List => {
+            let (mine, installed) = tokio::join!(
+                call(&paths, &user, Op::Status, None, RunnerRequest::default()),
+                installed_facts(&paths, None),
+            );
+            match mine {
+                Ok(c) if c.answer.ok => {
+                    let off = switches(app, &user);
+                    let list: Vec<Value> = c
+                        .answer
+                        .providers
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|f| account_row(app, &off, &as_installed(f, &installed)))
+                        .collect();
+                    ok_json(StatusCode::OK, json!({ "providers": list }))
+                }
+                Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
+                Err(e) => call_failed(e),
             }
-            Ok(c) => refused(c.answer.refusal.unwrap_or(Refusal::Internal)),
-            Err(e) => call_failed(e),
-        },
+        }
         Target::Refresh(cli) | Target::Logout(cli) => {
             if let Err(res) = json_body(body).await {
                 return *res;
@@ -657,7 +759,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 Ok(c) if c.answer.ok => {
                     match c.answer.providers.as_deref().and_then(<[Facts]>::first) {
                         Some(f) => {
-                            let mut v = with_enabled(provider(f), &switches(app, &user));
+                            let mut v = account_row(app, &switches(app, &user), f);
                             if is_logout {
                                 apply_logout_revoke(&mut v, cli, &c.answer);
                             }
@@ -795,7 +897,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
                 let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
                 cap_cli_effort(id.user.role, t.effort, &max_effort)
             };
-            let turn = TurnRequest {
+            let mut turn = TurnRequest {
                 prompt: t.prompt,
                 model: t.model,
                 effort: capped_effort,
@@ -806,6 +908,10 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             if switches(app, &user).is_off(cli.as_str()) {
                 return switched_off();
             }
+            turn.model = match picked_model(app, &user, cli, turn.model.take()).await {
+                Ok(m) => m,
+                Err(res) => return *res,
+            };
             turn_stream(&paths, &user, cli, turn).await
         }
         // Answered above, before the runner is needed.
@@ -1154,7 +1260,7 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
         let max_effort = crate::reasoning_settings_routes::read_member_max_effort(app);
         cap_cli_effort(role, b.effort, &max_effort)
     };
-    let turn = TurnRequest {
+    let mut turn = TurnRequest {
         prompt: b.prompt,
         model: b.model,
         effort: capped_effort,
@@ -1165,6 +1271,10 @@ pub async fn internal_turn(app: &App, headers: &HeaderMap, raw: &[u8]) -> Respon
     if switches(app, &b.user_id).is_off(cli.as_str()) {
         return switched_off();
     }
+    turn.model = match picked_model(app, &b.user_id, cli, turn.model.take()).await {
+        Ok(m) => m,
+        Err(res) => return *res,
+    };
     let ctx = crate::egress::EgressContext::for_source_with_scope(
         std::sync::Arc::clone(&app.egress_source),
         Some(b.user_id.clone()),
@@ -1262,21 +1372,57 @@ const BROWSER_TURN_PATH: &str = "/api/cli-providers/claude/turn";
 /// How long the provider listing waits for the runner's answer about Claude (a slow or down runner hides the row).
 const LISTING_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Whether `user` may see `cli`'s subscription row (sign-in slice 3c): `cliSignIn` and `cliTurns` on, a runner
-/// configured, and the runner says this account is signed in to that CLI and, for codex and agy, that it can run its
-/// turns (a runner image older than their turns cannot). Anything else, the runner down or slow included, is `false`.
-pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
-    if !app.config.cli_sign_in || !app.config.cli_turns {
-        return false;
+/// An account id nobody has (accounts are UUIDs).
+const NOBODY: &str = "noevia-installed-versions";
+
+/// What the runner says about the programs themselves: for an account it never saw it answers with the version it read
+/// when it started, and keeps nothing about it. For a real account a runner may answer with the version saved at that
+/// account's last status read, which can be older than the program that runs now. Empty when it does not answer.
+async fn installed_facts(paths: &RunnerPaths, cli: Option<Cli>) -> Vec<Facts> {
+    let asked = call_within(
+        LISTING_TIMEOUT,
+        paths,
+        NOBODY,
+        Op::Status,
+        cli,
+        RunnerRequest::default(),
+    )
+    .await;
+    match asked {
+        Ok(c) if c.answer.ok => c.answer.providers.unwrap_or_default(),
+        _ => Vec::new(),
     }
-    // Switched off by the account: not listed, not pickable (the sign-in itself stays).
-    if switches(app, user).is_off(cli.as_str()) {
-        return false;
+}
+
+/// `f` with the version installed now, where `installed` knows it.
+fn as_installed(mut f: Facts, installed: &[Facts]) -> Facts {
+    let now = installed.iter().find(|i| i.cli == f.cli);
+    if let Some(version) = now.and_then(|i| i.version.clone()) {
+        f.version = Some(version);
     }
-    let Some(paths) = app.config.cli_runner.as_ref() else {
-        return false;
+    f
+}
+
+/// The 409 of a turn on a sign-in that has ended, in the words a chat on it already uses (core cli-turn-client.cjs
+/// `STOPPED.not_signed_in`).
+fn signed_out(cli: Cli) -> Response<Body> {
+    let name = match cli {
+        Cli::Claude => "Claude",
+        Cli::Codex => "ChatGPT",
+        Cli::Agy => "Gemini",
+        Cli::Freebuff => "Freebuff",
     };
-    match call_within(
+    coded(
+        StatusCode::CONFLICT,
+        &format!("{name} is signed out. Sign in again in Settings \u{2192} Providers."),
+        "not_signed_in",
+    )
+}
+
+/// What the runner says about `user`'s sign-in to `cli`; `None` when it is down, slow or not set up.
+async fn facts_of(app: &App, user: &str, cli: Cli) -> Option<Facts> {
+    let paths = app.config.cli_runner.as_ref()?;
+    let asked = call_within(
         LISTING_TIMEOUT,
         paths,
         user,
@@ -1284,16 +1430,93 @@ pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
         Some(cli),
         RunnerRequest::default(),
     )
-    .await
-    {
+    .await;
+    match asked {
         Ok(c) if c.answer.ok => c
             .answer
             .providers
             .unwrap_or_default()
-            .iter()
-            .any(|f| f.cli == cli && f.state == "signed_in" && (cli == Cli::Claude || f.turns)),
-        _ => false,
+            .into_iter()
+            .find(|f| f.cli == cli),
+        _ => None,
     }
+}
+
+/// Whether `user` may see `cli`'s subscription row (sign-in slice 3c): `cliSignIn` on, a runner that answers, and
+/// [`no_chat`] has nothing against it. The runner down or slow is `false`.
+pub(crate) async fn turns_signed_in(app: &App, user: &str, cli: Cli) -> bool {
+    let off = switches(app, user);
+    // What needs no runner first: a slow one is not waited for then.
+    if !app.config.cli_sign_in || chat_off(app, &off, cli).is_some() {
+        return false;
+    }
+    facts_of(app, user, cli)
+        .await
+        .is_some_and(|f| no_chat(app, &off, &f).is_ok())
+}
+
+/// The model a chat's turn on `cli` runs with: none, or the row's own id (`claude-cli`), is the program's own default;
+/// anything else must be one of the account's models ([`models_of`]), or the turn is refused as any unknown model is
+/// (409 `chat_model_unavailable`), never run on another one. An account whose sign-in has ended has no models, and is
+/// told that instead (409 `not_signed_in`). Every turn path asks here.
+async fn picked_model(
+    app: &App,
+    user: &str,
+    cli: Cli,
+    model: Option<String>,
+) -> Result<Option<String>, Box<Response<Body>>> {
+    let Some(model) = model else {
+        return Ok(None);
+    };
+    if crate::provider_routes::cli_row_id(cli) == Some(model.as_str()) {
+        return Ok(None);
+    }
+    let Some(paths) = app.config.cli_runner.as_ref() else {
+        return Err(Box::new(unavailable()));
+    };
+    let one = Some(cli);
+    let (facts, installed) = tokio::join!(facts_of(app, user, cli), installed_facts(paths, one));
+    let Some(facts) = facts.map(|f| as_installed(f, &installed)) else {
+        return Err(Box::new(unavailable()));
+    };
+    match facts.state.as_str() {
+        "signed_in" => {}
+        // `unknown`: agy, never signed in here.
+        "signed_out" | "needs_attention" | "unknown" => return Err(Box::new(signed_out(cli))),
+        "not_installed" => return Err(Box::new(refused(Refusal::NotInstalled))),
+        // Being read, or it could not be read: not known to have ended.
+        _ => return Err(Box::new(unavailable())),
+    }
+    if models_of(app, &switches(app, user), &facts).is_some_and(|l| l.iter().any(|m| m.id == model))
+    {
+        Ok(Some(model))
+    } else {
+        Err(Box::new(crate::chat_model::held_response(
+            crate::chat_prepare_native::HeldPick::Gone,
+        )))
+    }
+}
+
+/// The refusal of a chat turn whose pick names a model its subscription does not have, before anything is relayed;
+/// `None` leaves the turn to core and [`internal_turn`], which checks again. Only for a turn that could run at all: a
+/// switched-off or missing row keeps its own answer.
+pub(crate) async fn refused_pick(
+    app: &App,
+    user: &str,
+    row: &str,
+    model: &str,
+) -> Option<Response<Body>> {
+    if !app.config.cli_sign_in || !app.config.cli_turns {
+        return None;
+    }
+    let cli = crate::provider_routes::cli_of_row(row)?;
+    if switches(app, user).is_off(cli.as_str()) {
+        return None;
+    }
+    picked_model(app, user, cli, Some(model.to_owned()))
+        .await
+        .err()
+        .map(|r| *r)
 }
 
 /// The CLIs `user` is signed in to, by the runner's own status for each (the CLI's own status command in the
@@ -1556,6 +1779,7 @@ mod tests {
             checked_at: Some(1),
             login_id: None,
             turns: false,
+            models: None,
         };
         let p = provider(&f);
         assert_eq!(p["email"], "s\u{2026}@example.com");
@@ -1610,6 +1834,7 @@ mod tests {
             checked_at: Some(1),
             login_id: None,
             turns: true,
+            models: None,
         };
         // Confirmed -> revokeConfirmed=true, no warning/failure keys.
         let mut ok_v = provider(&facts);

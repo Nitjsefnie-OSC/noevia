@@ -267,7 +267,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 11);
+    assert_eq!(words.len(), 12);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
