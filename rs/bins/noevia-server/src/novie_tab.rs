@@ -749,7 +749,17 @@ async fn carry(
     // Her door says where to go on: a transfer that broke off isn't begun again.
     let (id, mut have) = match answer.next(door::SHORT).await? {
         Event::File { file, have } if have <= size => (file, have),
-        Event::Error { code, retry_after, run } => return Err(Refusal::Door { code, retry_after, run }),
+        Event::Error {
+            code,
+            retry_after,
+            run,
+        } => {
+            return Err(Refusal::Door {
+                code,
+                retry_after,
+                run,
+            })
+        }
         _ => return Err(Refusal::Odd),
     };
     let mut held: Vec<u8> = Vec::with_capacity(door::PIECE);
@@ -767,7 +777,11 @@ async fn carry(
             return Err(bad_request());
         }
         // What her door has already is passed over.
-        let over = if held.is_empty() { have.saturating_sub(from) } else { 0 };
+        let over = if held.is_empty() {
+            have.saturating_sub(from)
+        } else {
+            0
+        };
         let over = usize::try_from(over).unwrap_or(usize::MAX);
         held.extend_from_slice(data.get(over..).unwrap_or_default());
         while held.len() >= door::PIECE || (*read == size && !held.is_empty()) {
@@ -776,14 +790,32 @@ async fn carry(
             have += piece.len() as u64;
             match answer.next(door::SHORT).await? {
                 Event::File { file, have: there } if file == id && there == have => said?,
-                Event::Error { code, retry_after, run } => return Err(Refusal::Door { code, retry_after, run }),
+                Event::Error {
+                    code,
+                    retry_after,
+                    run,
+                } => {
+                    return Err(Refusal::Door {
+                        code,
+                        retry_after,
+                        run,
+                    })
+                }
                 _ => return Err(Refusal::Odd),
             }
         }
     }
     match answer.next(door::SHORT).await? {
         Event::End => Ok(id),
-        Event::Error { code, retry_after, run } => Err(Refusal::Door { code, retry_after, run }),
+        Event::Error {
+            code,
+            retry_after,
+            run,
+        } => Err(Refusal::Door {
+            code,
+            retry_after,
+            run,
+        }),
         _ => Err(Refusal::Odd),
     }
 }
@@ -962,7 +994,11 @@ async fn send(
         text,
         files,
     } = body_of(body).await?;
-    let twice = (1..files.len()).any(|i| files.get(i).is_some_and(|f| files.iter().take(i).any(|g| g == f)));
+    let twice = (1..files.len()).any(|i| {
+        files
+            .get(i)
+            .is_some_and(|f| files.iter().take(i).any(|g| g == f))
+    });
     let empty = text.trim().is_empty() && files.is_empty();
     if !is_uuid(&message_id) || empty || text.contains('\0') || twice || files.len() > FILES {
         return Err(bad_request());

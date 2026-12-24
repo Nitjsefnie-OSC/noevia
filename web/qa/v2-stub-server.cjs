@@ -738,7 +738,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 function body(req) {
   return new Promise((resolve) => {
     let raw = '';
-    req.on('data', (c) => { raw += c; });
+    req.on('data', (c) => { raw += c; (req.qaBytes ??= []).push(Buffer.from(c)); });
     req.on('end', () => { try { resolve(raw ? JSON.parse(raw) : {}); } catch { resolve({}); } });
   });
 }

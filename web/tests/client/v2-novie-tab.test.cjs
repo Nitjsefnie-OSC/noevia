@@ -25,6 +25,15 @@ function madeUp() {
   const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, doing: null, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
+  // Files: `files.sent` is every try; a test lets each one end with `good` or `bad`, or all by themselves.
+  const files = { sent: [], heic: true, by: (t) => t.good(`f_${files.sent.length}`), deps: {
+    upload: (blob, said, progress, stop) => new Promise((good, bad) => { const t = { said: Object.fromEntries(new URLSearchParams(said)), blob, progress, stop, good, bad: (code) => bad(Object.assign(new Error(code), { code })) }; files.sent.push(t); files.by?.(t); }),
+    toJpeg: async (blob) => { if (!files.heic) throw new Error('no'); return new Blob([await blob.text(), ' as jpeg'], { type: 'image/jpeg' }); },
+    preview: async () => 'data:image/jpeg;base64,AAAA',
+    sha256: async (blob) => `sha of ${await blob.text()}`,
+    uuid: (() => { let n = 0; return () => `k-${n += 1}`; })(),
+    rest: async () => {},
+  } };
   const deps = {
     fetch: async (url, init = {}) => {
       const p = url.replace('/api/novie-tab', ''), body = init.body ? JSON.parse(init.body) : undefined;
@@ -52,12 +61,13 @@ function madeUp() {
     now: () => Date.now(),
     later: (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; },
     visible: () => true,
+    files: files.deps,
   };
   const speak = (l, events) => l.enqueue(new TextEncoder().encode(frames(...events)));
   const say = (...events) => speak(line, events);
   const on = (n) => ({ say: (...events) => speak(lines[n - 1], events), cut: () => lines[n - 1].close() });
   const waiting = () => waits.filter((w) => !w.off).map((w) => w.ms);
-  return { she, asked, touches, deps, waits, waiting, say, on, cut: () => line.close(), next: async (ms) => { const w = waits.filter((x) => !x.off && x.ms === ms).pop(); assert.ok(w, `nothing waits ${ms} ms`); w.off = true; await w.fn(); await tick(); } };
+  return { she, asked, touches, deps, files, waits, waiting, say, on, cut: () => line.close(), next: async (ms) => { const w = waits.filter((x) => !x.off && x.ms === ms).pop(); assert.ok(w, `nothing waits ${ms} ms`); w.off = true; await w.fn(); await tick(); } };
 }
 const tick = async (n = 8) => { for (let i = 0; i < n; i += 1) await new Promise((r) => { setImmediate(r); }); };
 const line = (id, who, text) => ({ message: id, at: soon(), who, text, cut: false, pictures: 0 });
@@ -435,6 +445,135 @@ test('after a reload the page shows what waits in his own words, and what she ke
     assert.equal(d.q('[data-novie-take-back]'), null);
     await tab.takeBack('id-2');
     assert.ok(!m.asked.some((a) => a.p === '/stop'));
+  });
+});
+
+const aFile = (name, text, type = '') => Object.assign(new Blob([text], { type }), { name });
+const attached = (tab) => tab.snapshot().files.map((f) => [f.name, f.id, f.why].filter(Boolean).join(' '));
+
+test('files leave when he picks them and go with the next message; HEIC becomes a JPEG, and what breaks off goes on by itself', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d), m = madeUp(), tab = new NovieTab('u1', m.deps);
+    m.she.waiting = [];
+    await tab.open();
+    assert.equal(tab.snapshot().takesFiles, true);
+    m.files.by = null;
+    assert.equal(tab.files.add([aFile('IMG_1.HEIC', 'photo'), aFile('list.pdf', 'pages')]), true);
+    await tick(20);
+    // One after the other.
+    assert.deepEqual(m.files.sent.map((t) => t.said), [{ name: 'IMG_1.jpg', size: '14', sha256: 'sha of photo as jpeg' }]);
+    m.files.sent[0].progress(0.5);
+    assert.deepEqual([tab.snapshot().files[0].part, tab.snapshot().files[0].preview], [0.5, 'data:image/jpeg;base64,AAAA']);
+    tab.type('Look');
+    await tab.send();
+    assert.equal(sent(m).length, 0, 'not before they are with her');
+    m.files.sent[0].bad('lost'); await tick(20);
+    m.files.sent[1].good('f_photo'); await tick(20);
+    m.files.sent[2].bad('file_broken'); await tick(20);
+    m.files.sent[3].good('f_list'); await tick(20);
+    assert.deepEqual([m.files.sent.map((t) => t.said.name), attached(tab)], [['IMG_1.jpg', 'IMG_1.jpg', 'list.pdf', 'list.pdf'], ['IMG_1.jpg f_photo', 'list.pdf f_list']]);
+    void tab.send(); await tick();
+    assert.deepEqual([sent(m)[0], attached(tab)], [{ message_id: 'id-1', text: 'Look', files: ['f_photo', 'f_list'] }, []]);
+    const mine = tab.snapshot().lines.at(-1);
+    assert.deepEqual([mine.files, mine.previews.length], [['list.pdf'], 1]);
+    // Without a word it goes too.
+    m.say({ event: 'accepted', run: 'r_1' }, { event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Nice.', cut: false, pictures: 0 }, { event: 'end' }); m.cut(); await tick(20);
+    m.files.by = (t) => t.good('f_3');
+    tab.files.add([aFile('a.txt', 'a')]); await tick(20);
+    void tab.send(); await tick();
+    assert.deepEqual(sent(m)[1], { message_id: 'id-2', text: '', files: ['f_3'] });
+    tab.close();
+  });
+});
+
+test('a file that does not go says why, and the message waits for him to decide; one that came back brings its files', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    let m = madeUp(), tab = new NovieTab('u1', m.deps);
+    m.she.waiting = [];
+    await tab.open();
+    m.files.heic = false;
+    m.files.by = (t) => t.bad(t.said.name);
+    const large = Object.defineProperty(aFile('large.zip', 'x'), 'size', { value: 26 * 1024 * 1024 });
+    tab.files.add([aFile('photo.heic', 'p'), large, aFile('empty', ''), aFile('no_room', 'x'), aFile('no_folder', 'x'), aFile('bad_request', 'x'), aFile('lost', 'x'), aFile('moonstruck', 'x')]);
+    await tick(60);
+    assert.deepEqual(tab.snapshot().files.map((f) => f.why), ['heic', 'too_large', 'empty', 'no_room', 'no_folder', 'too_old', 'lost', 'wrong']);
+    assert.equal(m.files.sent.filter((t) => t.said.name === 'lost').length, 4, 'a broken line is tried again, not for ever');
+    assert.equal(tab.files.add([aFile('9', 'x'), aFile('10', 'x'), aFile('11', 'x')]), false);
+    assert.equal(tab.snapshot().files.length, 10);
+    tab.type('Hello'); await tab.send();
+    assert.equal(sent(m).length, 0);
+    for (const f of tab.snapshot().files) tab.files.remove(f.key);
+    void tab.send(); await tick();
+    assert.deepEqual(sent(m), [{ message_id: 'id-1', text: 'Hello' }]);
+
+    // Not taken: her door still has them, and the same message keeps its number.
+    m = madeUp(); tab = new NovieTab('u1', m.deps);
+    m.she.waiting = [];
+    await tab.open();
+    m.files.by = (t) => t.good(`f_${m.files.sent.length}`);
+    tab.files.add([aFile('a.txt', 'a')]); await tick(20);
+    m.she.send = () => refuse('away', 503);
+    tab.type('Look'); await tab.send();
+    assert.deepEqual([tab.snapshot().draft, attached(tab)], ['Look', ['a.txt f_1']]);
+    // Her door was restarted and no longer has them: they go once more by themselves, and he sends again.
+    m.she.send = () => refuse('not_found');
+    await tab.send(); await tick(20);
+    assert.deepEqual([attached(tab), tab.snapshot().draft, tab.snapshot().note.code], [['a.txt f_2'], 'Look', 'not_found']);
+    m.she.send = null;
+    void tab.send(); await tick();
+    assert.deepEqual(sent(m).map((b) => [b.message_id, b.files[0]]), [['id-1', 'f_1'], ['id-1', 'f_1'], ['id-2', 'f_2']]);
+
+    // A sign-out calls off what is on its way, and nothing of it stays.
+    m = madeUp(); tab = new NovieTab('u1', m.deps);
+    m.she.waiting = [];
+    await tab.open();
+    m.files.by = null;
+    tab.files.add([aFile('a.txt', 'Hello'), aFile('b.txt', 'b')]); await tick(20);
+    tab.close(); await tick();
+    assert.equal(m.files.sent[0].stop.aborted, true);
+    m.files.sent[0].bad('lost'); await tick(20);
+    assert.deepEqual([m.files.sent.length, tab.snapshot().files], [1, []]);
+  });
+});
+
+test('pictures are fetched from this app by their id, one that is gone is said, and an older door has no plus', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.waiting = [];
+    const shown = [{ picture: 'p_1', type: 'image/png', size: 7 }];
+    m.she.messages = [{ ...line('m_1', 'him', 'Look'), files: ['a\u202egpj.exe'], shown: [{ ...shown[0], picture: 'p_0' }], pictures: 1 }, { ...line('m_2', 'novie', 'Two for you.'), files: [], shown, pictures: 2 }];
+    const { tab } = await page(d, m);
+    assert.deepEqual(d.qa('[data-novie-picture] img').map((i) => i.getAttribute('src')), ['/api/novie-tab/picture?picture=p_0', '/api/novie-tab/picture?picture=p_1']);
+    assert.equal(d.q('[data-novie-went] bdi').textContent, 'a<U+202E>gpj.exe');
+    assert.match(d.text(), /1 picture isn\u2019t shown/);
+    const before = m.asked.length;
+    await d.act(async () => { d.qa('[data-novie-picture] img')[1].dispatchEvent(new d.w.Event('error')); await tick(20); });
+    assert.match(d.q('[data-novie-picture="gone"]').textContent, /There was a picture here/);
+    assert.equal(m.asked.slice(before).filter((a) => a.p.startsWith('/history')).length, 1, 'the history is asked once for its new name');
+    await d.act(async () => { tab.pictureGone('p_1'); await tick(20); });
+    assert.equal(m.asked.slice(before).filter((a) => a.p.startsWith('/history')).length, 1);
+
+    // The chips: progress in numbers, a reason, and a way out.
+    m.files.by = null;
+    await d.act(async () => { tab.files.add([aFile('list.pdf', 'pages')]); await tick(20); m.files.sent[0].progress(0.4); });
+    assert.match(d.q('[data-novie-file]').textContent, /list\.pdfOn its way, 40 %/);
+    assert.equal(d.q('[data-novie-send]').disabled, true);
+    await d.act(async () => { m.files.sent[0].good('f_1'); await tick(20); });
+    assert.match(d.q('[data-novie-file="there"]').textContent, /goes with your message/);
+    assert.equal(d.q('[data-novie-send]').disabled, false);
+    await d.click(d.q('[data-novie-file-remove]'));
+    assert.equal(d.q('[data-novie-file]'), null);
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(); // the door that was installed first: no list of what waits, no files, no pictures by id
+    m.she.messages = [line('m_1', 'him', 'Look'), { ...line('m_2', 'novie', 'Here.'), pictures: 1 }];
+    const { tab } = await page(d, m);
+    assert.deepEqual([tab.snapshot().takesFiles, d.q('[data-novie-plus]'), d.q('[data-novie-picture]'), d.q('[data-novie-went]')], [false, null, null, null]);
+    assert.match(d.text(), /1 picture isn\u2019t shown/);
+    await d.setValue(d.q('[data-novie-box]'), 'Hello');
+    await d.click(d.q('[data-novie-send]'));
+    assert.deepEqual(sent(m).map((b) => Object.keys(b)), [['message_id', 'text']]);
   });
 });
 

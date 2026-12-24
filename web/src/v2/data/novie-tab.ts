@@ -15,6 +15,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
+import { NovieFiles, realFileDeps, type Attached, type FileDeps, type Held } from './novie-files';
 import { registerNovieClearer } from './streaming-state';
 
 const BASE = '/api/novie-tab';
@@ -33,7 +34,7 @@ const PAGE = 50;
 
 /** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed. */
 export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
-  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'full';
+  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'full' | 'unfinished';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 /** Why an answer of hers failed. `kept`: she has the message and answers later, so it is never to be sent again; the page makes `back` of it once she is there
  *  again, and `silent` when nothing has come for an hour. `away`: she may have it and still answer; `gone` is what becomes of that when nothing has come. */
@@ -41,8 +42,9 @@ export type Failed = 'kept' | 'back' | 'silent' | 'away' | 'gone' | 'model' | 't
 export type Outcome = 'once' | 'deny' | 'expired' | 'stopped';
 
 export interface Card { run: string; request: string; generation: number; command: string; reason: string; choices: ('once' | 'deny')[]; expires: string }
+export interface Shown { picture: string; type: string; size: number }
 export type Line =
-  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed }
+  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** The names of what went with it, pictures left out. */ files: string[]; /** Pictures that can be fetched. */ shown: Shown[]; /** His own pictures, small, until the history has them. */ previews?: string[] }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
@@ -58,7 +60,7 @@ export interface Day { day: string; messages: number; before: string | null }
 export interface Past { day: string; lines: Line[]; older: string | null }
 
 /** A message of his that she hasn't begun on. `run` is there once she has it; from then on it can be taken back. */
-export interface Waiting { id: string; text: string; run: string | null; taking: boolean; /** Her door gave only its beginning, so it can't come back into the box whole. */ cut: boolean }
+export interface Waiting { id: string; text: string; run: string | null; taking: boolean; files: string[]; previews: string[]; /** Her door gave only its beginning, so it can't come back into the box whole. */ cut: boolean }
 
 export interface NovieState {
   at: 'checking' | 'locked' | 'open' | 'unreachable';
@@ -69,6 +71,9 @@ export interface NovieState {
   older: string | null;
   loadingOlder: boolean;
   live: Live | null;
+  /** What goes with his next message, and whether her door takes files at all. */
+  files: Attached[];
+  takesFiles: boolean;
   doing: Doing | null;
   /** Her door can stop everything of hers. An older one can't, and then there is no button for it. */
   stopsAll: boolean;
@@ -102,6 +107,7 @@ export interface Deps {
   now: () => number;
   later: (fn: () => void, ms: number) => () => void;
   visible: () => boolean;
+  files: FileDeps;
 }
 
 const realDeps: Deps = {
@@ -111,13 +117,14 @@ const realDeps: Deps = {
   now: () => Date.now(),
   later: (fn, ms) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); },
   visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  files: realFileDeps,
 };
 
 class Refused extends Error {
   constructor(readonly code: Code, readonly retryAfter: number | null = null, readonly run: string | null = null) { super(code); }
 }
 
-const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update']);
+const CODES = new Set<string>(['bad_request', 'too_large', 'locked', 'touch_refused', 'challenge_over', 'not_found', 'approval_over', 'already_sent', 'too_many', 'away', 'door_failed', 'lost', 'update', 'unfinished']);
 const refusedBy = (body: unknown): Refused => {
   const b = (body ?? {}) as { code?: unknown; retry_after?: unknown; run?: unknown };
   return new Refused(typeof b.code === 'string' && CODES.has(b.code) ? b.code as Code : 'door_failed', typeof b.retry_after === 'number' ? b.retry_after : null, typeof b.run === 'string' ? b.run : null);
@@ -129,7 +136,7 @@ interface Owed { mine: Said; line: Said; since: number; looks: number; kept: boo
 
 /** One message of his and the line her answer comes on. */
 interface Talk {
-  id: string; text: string; cut: boolean; line: Said; since: number;
+  id: string; text: string; cut: boolean; line: Said; since: number; files: Held[];
   run: string | null;
   /** It has left this page, whether or not it arrived. */ posted: boolean;
   /** It is about to leave or its line is open. */ busy: boolean;
@@ -145,7 +152,7 @@ interface Talk {
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, doing: null, stopsAll: false, days: null, moreDays: false, past: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, sent: null, files: [], takesFiles: false, doing: null, stopsAll: false, days: null, moreDays: false, past: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -165,7 +172,8 @@ export class NovieTab {
   private readonly listeners = new Set<() => void>();
   private closed = false;
   /** A message that may or may not have reached her. The same words keep the same id. */
-  private kept: { id: string; text: string } | null = null;
+  private kept: { id: string; text: string; files?: string } | null = null;
+  readonly files: NovieFiles;
   private now: Talk | null = null;
   private talks: Talk[] = [];
   /** Until the message before has arrived. */
@@ -187,8 +195,10 @@ export class NovieTab {
   /** The server's clock minus this device's. */
   private skew = 0;
   private readonly answered = new Set<string>();
+  private readonly gone = new Set<string>();
 
   constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null) {
+    this.files = new NovieFiles((files) => this.set({ files }), deps.files);
     if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; }
   }
 
@@ -209,7 +219,7 @@ export class NovieTab {
   }
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; for (const t of this.going()) t.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; }
+  close(): void { this.closed = true; this.files.close(); for (const t of this.going()) t.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -279,7 +289,7 @@ export class NovieTab {
       const mood = status.novie ?? 'awake', wakes = status.wakes ?? null;
       const before = this.state.lines;
       this.sort(runs);
-      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, stopsAll: status.waiting != null, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.withMine(this.withOwed(page.messages.map(said), !!page.older, mood !== 'away')), older: page.older } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, doing: status.doing ?? null, stopsAll: status.waiting != null, takesFiles: status.waiting != null, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.withMine(this.withOwed(page.messages.map(said), !!page.older, mood !== 'away')), older: page.older } : {}) });
       if (page) { this.gap = false; this.settle(before, !!run); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
@@ -343,7 +353,7 @@ export class NovieTab {
     this.set({ more: Math.max(0, runs.length - (run ? 1 : 0) - mine) });
     this.tellWaiting();
   }
-  private tellWaiting(): void { this.set({ waiting: this.talks.map(({ id, text, run, taking, cut }) => ({ id, text, run, taking, cut })) }); }
+  private tellWaiting(): void { this.set({ waiting: this.talks.map(({ id, text, run, taking, cut, line }) => ({ id, text, run, taking, cut, files: line.files, previews: line.previews ?? [] })) }); }
   /** The message she is at, when the history doesn't have it yet. */
   private withMine(lines: Line[]): Line[] {
     const { now } = this, last = [...lines].reverse().find((l) => l.kind === 'said' && l.who === 'him');
@@ -500,19 +510,22 @@ export class NovieTab {
 
   async send(): Promise<void> {
     if (this.closed) return;
-    if (this.state.live?.lost && this.state.draft.trim()) {
+    if (this.state.live?.lost && (this.state.draft.trim() || this.files.count)) {
       // First what became of the answer that broke off; then his next words, in their order. If she is still at it, they wait in the box.
       await this.refresh(true);
       if (this.state.live?.lost) { this.set({ note: { code: 'lost', cameBack: false, retryAfter: null } }); return; }
     }
     const text = this.state.draft.trim();
-    if (!text || this.state.at !== 'open') return;
+    if ((!text && !this.files.count) || !this.files.ready || this.state.at !== 'open') return;
     const { live, more } = this.state;
     const first = !live && !this.now && !this.talks.length;
     if ((this.now || live ? 1 : 0) + this.talks.length + more >= MOST) { this.set({ note: { code: 'full', cameBack: false, retryAfter: null } }); return; }
-    const id = this.kept?.text === text ? this.kept.id : this.deps.uuid();
+    const files = this.files.take(), same = files.map((f) => f.id).join();
+    const id = this.kept?.text === text && (this.kept.files ?? '') === same ? this.kept.id : this.deps.uuid();
     const at = this.deps.now();
-    const talk = aTalk(id, text, at, at + this.skew);
+    const talk = { ...aTalk(id, text, at, at + this.skew), files };
+    talk.line.files = files.filter((f) => !f.preview).map((f) => f.name);
+    talk.line.previews = files.flatMap((f) => f.preview ?? []);
     this.wanted = null;
     this.set({ draft: '', note: null, past: null }); // what he writes is said now
     if (first) {
@@ -521,7 +534,7 @@ export class NovieTab {
       this.unknown = null;
       this.hush();
       this.lastHeard = at;
-      this.kept = { id, text };
+      this.kept = { id, text, files: same };
       this.begin(talk);
     } else { this.talks.push(talk); this.tellWaiting(); }
     this.set({ sent: id });
@@ -548,7 +561,7 @@ export class NovieTab {
     const stream = talk.stream = new AbortController();
     let failure: Refused | null = null, ended = false;
     try {
-      const res = await this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: talk.id, text: talk.text }), signal: stream.signal });
+      const res = await this.deps.fetch(`${BASE}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message_id: talk.id, text: talk.text, ...(talk.files.length ? { files: talk.files.map((f) => f.id) } : {}) }), signal: stream.signal });
       this.setClock(res);
       if (!res.ok || !res.body) throw refusedBy(await res.json().catch(() => null));
       await this.read(res.body, stream, (e) => {
@@ -657,12 +670,14 @@ export class NovieTab {
 
   /** His words go back into the box, before anything he has typed since, and with them what would have followed and hasn't left yet. */
   private giveBack(mine: { id: string; text: string }, code: Code, retryAfter: number | null = null): void {
+    const back = [...this.going().filter((t) => t.id === mine.id), ...this.talks.filter((t) => !t.posted && t.id !== mine.id)].flatMap((t) => t.files);
     const { draft, lines } = this.state;
     const first = !this.now || this.now.id === mine.id;
     const words = [mine.text, ...this.talks.filter((t) => !t.posted && t.id !== mine.id).map((t) => t.text), draft];
     this.talks = this.talks.filter((t) => t.posted && t.id !== mine.id);
     if (first) this.now = null;
-    this.kept = { id: mine.id, text: mine.text };
+    this.files.giveBack(back, code === 'not_found' || code === 'unfinished');
+    this.kept = { id: mine.id, text: mine.text, files: back.map((f) => f.id).join() };
     if (this.unknown) this.unknown.back = true;
     this.set({ ...(first ? { live: null, card: null } : {}), lines: lines.filter((l) => l.id !== mine.id), draft: joined(words), note: { code, cameBack: true, retryAfter } });
     this.tellWaiting();
@@ -702,6 +717,7 @@ export class NovieTab {
   }
   private dropTo(talk: Talk, box: boolean): void {
     this.talks = this.talks.filter((t) => t !== talk);
+    if (box) this.files.giveBack(talk.files, talk.posted);
     if (box) this.set({ draft: joined([talk.text, this.state.draft]) }); // sent again it is a new message: her door remembers the number of this one
     this.tellWaiting();
   }
@@ -776,6 +792,13 @@ export class NovieTab {
     } catch (e) { return codeOf(e).code; }
   }
 
+  /** A picture that can't be fetched any more: her door may have been restarted, and the history then has new names for them. Once for each. */
+  pictureGone(picture: string): void {
+    if (this.gone.has(picture) || this.now?.stream) return;
+    this.gone.add(picture);
+    void this.refresh(true);
+  }
+
   // ── Her question ──────────────────────────────────────────────────────────────────────────
 
   private show(card: Card | null): void {
@@ -818,7 +841,7 @@ export class NovieTab {
 
 interface Status { unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; doing?: Doing | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean }[] | null }
-interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number }[]; older: string | null }
+interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'novie'; text: string; cut: boolean; pictures: number; files?: string[]; shown?: Shown[] }[]; older: string | null }
 /** Several messages of his in a row and then at least as many answers: she has read them all before the first answer was written down. */
 function allAnswered(history: Said[], at: number): boolean {
   let from = at, to = at, hers = 0;
@@ -832,20 +855,20 @@ const FAILED = new Set<unknown>(['kept', 'away', 'model', 'too_long', 'door']);
 const failedBy = (code: unknown): Failed => (FAILED.has(code) ? code as Failed : 'failed');
 /** `at` on this device's clock, `since` on the server's. */
 const aTalk = (id: string, text: string, at: number, since: number): Talk => ({
-  id, text, cut: false, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0 }, since,
+  id, text, cut: false, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0, files: [], shown: [] }, since, files: [],
   run: null, posted: false, busy: false, stream: null, early: [], over: false, taking: false, unread: false, fresh: false, asked: false,
 });
 /** Her whole answer as a line. At her step limit she stopped by herself and summed up: that is her answer, not a fault. */
 function replyOf(e: Record<string, unknown>, now: number): Said {
   const limit = e.result === 'failed' && e.code === 'limit';
   const result = !limit ? e.result as 'completed' | 'stopped' | 'failed' : String(e.text).trim() ? 'completed' : 'stopped';
-  return { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(now).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, result, why: result === 'failed' ? failedBy(e.code) : undefined };
+  return { kind: 'said', id: `reply-${String(e.run)}`, who: 'novie', at: new Date(now).toISOString(), text: String(e.text), cut: e.cut === true, pictures: Number(e.pictures) || 0, files: [], shown: Array.isArray(e.shown) ? e.shown as Shown[] : [], result, why: result === 'failed' ? failedBy(e.code) : undefined };
 }
 /** Whether a line is this message of his. The history has its own id for it, and its clock is another one, so a minute is allowed for. */
 const isIt = (l: Line, mine: { id: string; text: string; since: number }): boolean =>
   l.id === mine.id || (l.kind === 'said' && l.who === 'him' && l.text.trim() === mine.text.trim() && Date.parse(l.at) > mine.since - 60_000);
 const joined = (words: string[]): string => words.filter((w) => w.trim()).join('\n\n');
-const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures });
+const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures, files: m.files ?? [], shown: m.shown ?? [] });
 
 let current: NovieTab | null = null;
 /** What he had written when his session ran out, until he is signed in again: in this page's memory only, and for him only. */

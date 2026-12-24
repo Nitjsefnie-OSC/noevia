@@ -522,15 +522,19 @@ fn something_that_is_left_is_never_kept_quiet() {
     let read = |v: Value| serde_json::from_value::<Event>(v);
     let left = |places: &[&str]| {
         let left: Vec<Value> = places.iter().map(|p| json!({"where": p})).collect();
-        let Event::Stopping { left: Some(left), .. } =
-            read(json!({"event": "stopping", "runs": 1, "left": left})).unwrap()
+        let Event::Stopping {
+            left: Some(left), ..
+        } = read(json!({"event": "stopping", "runs": 1, "left": left})).unwrap()
         else {
             unreachable!()
         };
         json!(left)
     };
     assert_eq!(left(&[]), json!([]));
-    assert_eq!(left(&["t3", "night", "job", "moon"]), json!([{"where": "t3"}, {"where": "night"}, {"where": "job"}, {"where": "unknown"}]));
+    assert_eq!(
+        left(&["t3", "night", "job", "moon"]),
+        json!([{"where": "t3"}, {"where": "night"}, {"where": "job"}, {"where": "unknown"}])
+    );
     assert!(read(json!({"event": "stopping", "runs": 1, "left": "none"})).is_err());
 
     // What she is up to: one word from a closed list, and her own words as one plain line.
@@ -543,10 +547,17 @@ fn something_that_is_left_is_never_kept_quiet() {
         json!(doing)
     };
     assert_eq!(
-        doing(json!({"kind": "own", "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "what": "MARKER"})),
+        doing(
+            json!({"kind": "own", "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "what": "MARKER"})
+        ),
         json!({"kind": "own", "words": "Sorting your photos", "done": 214, "of": 380, "since": 7})
     );
-    for none in [json!(null), json!({"kind": "own_time"}), json!("own"), json!({"kind": "own", "done": "many"})] {
+    for none in [
+        json!(null),
+        json!({"kind": "own_time"}),
+        json!("own"),
+        json!({"kind": "own", "done": "many"}),
+    ] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
     }
 }
@@ -558,7 +569,13 @@ fn a_picture_is_what_its_first_bytes_say() {
     assert_eq!(of(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
     assert_eq!(of(b"GIF89a"), Some("image/gif"));
     assert_eq!(of(b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some("image/webp"));
-    for none in [b"".as_slice(), b"<svg onload=x>", b"RIFF\x01\x02\x03\x04WAVE", b"<html>GIF89a", b"\0\0\0\x18ftypheic"] {
+    for none in [
+        b"".as_slice(),
+        b"<svg onload=x>",
+        b"RIFF\x01\x02\x03\x04WAVE",
+        b"<html>GIF89a",
+        b"\0\0\0\x18ftypheic",
+    ] {
         assert_eq!(of(none), None);
     }
 }
@@ -590,16 +607,38 @@ fn a_file_is_named_once_and_whole() {
 
 #[test]
 fn a_zone_is_a_name_and_a_day_is_a_day() {
-    for good in ["UTC", "America/New_York", "America/Argentina/Buenos_Aires", "Etc/GMT+5"] {
+    for good in [
+        "UTC",
+        "America/New_York",
+        "America/Argentina/Buenos_Aires",
+        "Etc/GMT+5",
+    ] {
         assert!(is_zone(good), "{good}");
     }
     let long = "A".repeat(65);
-    for bad in ["", "/etc/passwd", "../x", "America//X", "A/", "New York", "Ä", "a\0", long.as_str()] {
+    for bad in [
+        "",
+        "/etc/passwd",
+        "../x",
+        "America//X",
+        "A/",
+        "New York",
+        "Ä",
+        "a\0",
+        long.as_str(),
+    ] {
         assert!(!is_zone(bad), "{bad}");
     }
     let day = |v: &str| door::Date::try_from(v.to_owned()).is_ok();
     assert!(day("2026-12-24") && day("2028-02-29"));
-    for bad in ["2026-02-30", "2026-1-1", "24.12.2026", "2026-12-24T", "", "<b>2026-12"] {
+    for bad in [
+        "2026-02-30",
+        "2026-1-1",
+        "24.12.2026",
+        "2026-12-24T",
+        "",
+        "<b>2026-12",
+    ] {
         assert!(!day(bad), "{bad}");
     }
 }

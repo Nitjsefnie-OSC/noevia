@@ -68,6 +68,20 @@ other and never two together. Her door takes five at once: the one she is at and
   very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
   door has no such list; then the page says how many wait.
 
+## Files and pictures
+
+`POST /file` takes one file as raw bytes. What it is called, how long it is and its SHA-256 stand in the header
+`x-novie-file` (`name=&size=&sha256=`), not in the address, because addresses end up in logs. The server passes it
+to her door in pieces of 256 KB, waits for the door's word after each, and keeps none of it, on no disk and not in
+memory as a whole. A transfer that broke off goes on where the door says. At most 25 MB a file and 10 files a message;
+`POST /send` names them in `files`.
+
+`GET /picture?picture=` answers a picture of this chat by the id from `shown`. What it is, its first bytes say (PNG,
+JPEG, WebP, GIF); anything else is refused. Opened by itself it runs and loads nothing.
+
+The page turns HEIC photos into JPEG where the browser can read them (Safari can) and says so where it can't. With a
+door from before this there is no plus, and the page says that there was a picture.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:

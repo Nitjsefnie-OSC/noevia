@@ -10,7 +10,7 @@ const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 4
 
 module.exports = (on, port) => {
   if (!on) return { flag: {}, serve: () => false };
-  const { makeDoor, signed } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+  const { makeDoor, signed, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   let gone = false;
   /** The door's lines for one request, without what belongs to the line itself. */
@@ -45,6 +45,27 @@ module.exports = (on, port) => {
     if (route === 'GET /days') { if (!pass) locked(); else await one({ do: 'days', pass, zone: query.get('zone') }, (x) => said(200, x)); return; }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
+    if (route === 'POST /file') {
+      if (!pass) { locked(); return; }
+      const f = new URLSearchParams(String(req.headers['x-novie-file'])), bytes = Buffer.concat(req.qaBytes ?? []);
+      const lines = [];
+      await new Promise((r) => {
+        const line = door.handle(JSON.stringify({ v: 1, id: crypto.randomUUID(), do: 'file', pass, name: f.get('name'), size: Number(f.get('size')), sha256: f.get('sha256') }), (x) => lines.push(JSON.parse(x)), r);
+        for (let at = lines[0]?.have ?? 0; line?.more && at < bytes.length; at += PIECE) line.more(JSON.stringify({ data: bytes.subarray(at, at + PIECE).toString('base64') }));
+      });
+      const end = lines.at(-1);
+      if (end.event === 'error') refuse({ event: 'error', code: end.code, retry_after: end.retry_after }); else said(200, { file: lines[0].file });
+      return;
+    }
+    if (route === 'GET /picture') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'picture', pass, picture: query.get('picture') });
+      if (lines[0].event === 'error') { refuse(lines[0]); return; }
+      const bytes = Buffer.concat(lines.filter((l) => l.event === 'piece').map((l) => Buffer.from(l.data, 'base64')));
+      res.writeHead(200, { 'content-type': bytes[0] === 0x47 ? 'image/gif' : bytes[0] === 0x89 ? 'image/png' : 'image/jpeg', 'cache-control': 'no-store' });
+      res.end(bytes);
+      return;
+    }
     if (route === 'POST /stop_all') { await one({ do: 'stop_all' }, (x) => said(200, x)); return; }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }

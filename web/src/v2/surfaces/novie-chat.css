@@ -50,6 +50,21 @@
 .nt-waits button { min-height: 28px; padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text); text-decoration: underline; text-underline-offset: 3px }
 .nt-waits button:disabled { opacity: .5 }
 .nt-more-wait { text-align: end }
+/* Files: on their way above the box, and in the talk. */
+.nt-files { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: 0 0 var(--sp-2); max-height: 40dvh; overflow-y: auto }
+.nt-file { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; max-width: 100%; padding: var(--sp-2); border: 1px solid var(--border); border-radius: var(--radius-md); font-size: 14px }
+.nt-file img { width: 40px; height: 40px; object-fit: cover; border-radius: var(--radius-sm) }
+.nt-file-name { display: grid; min-width: 0; max-width: 26ch }
+.nt-file-name bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nt-file-name small { color: var(--text-muted); font-size: 13px }
+.nt-file-name progress { width: 100%; height: 4px }
+.nt-file button, .nt-plus { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-full); color: var(--text-muted) }
+.nt-plus { width: 44px; height: 44px }
+.nt-plus:disabled { opacity: .5 }
+.nt-went { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); align-self: flex-end; max-width: 80% }
+.nt-pictures { display: flex; flex-wrap: wrap; gap: var(--sp-2) }
+.nt-went img, .nt-pictures img { display: block; max-width: 100%; max-height: 320px; border-radius: var(--radius-md) }
+.nt-went > img { max-height: 160px }
 .nt-below { position: relative; flex: none; height: 0 }
 .nt-below button { position: absolute; bottom: var(--sp-2); left: 50%; display: flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 14px; font-weight: 600; white-space: nowrap; transform: translateX(-50%) }
 .nt-below button[data-novie-below="question"] { background: var(--warning) }
@@ -67,7 +82,7 @@
 .nt-box .composer { display: flex; align-items: flex-end; gap: var(--sp-2); padding: var(--sp-2) }
 .nt-box .composer > textarea { flex: 1; width: auto; min-width: 0; min-height: 44px; padding-block: 10px }
 .nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
-@media (pointer: coarse) { .nt-more, .nt-below button, .nt-waits button { min-height: 44px } }
+@media (pointer: coarse) { .nt-more, .nt-below button, .nt-waits button { min-height: 44px } .nt-file button { width: 44px; height: 44px } }
 /* A phone on its side: the words need the height. */
 @media (max-height: 480px) { .nt-head { min-height: 32px } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) } .nt-middle > svg { display: none }
   /* Her question needs it too: one row of answers, and the message box waits. */

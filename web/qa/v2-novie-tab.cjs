@@ -22,6 +22,8 @@ const SIZES = [
   { name: '820x1180', width: 820, height: 1180, touch: true },
 ];
 const WORD = 'MARKERword';
+/** A made-up picture: 2 by 2, green. */
+const LEAF = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGPQ6w4HIgYIBQAdKgRBwvFrKQAAAABJRU5ErkJggg==', 'base64');
 let failed = 0, passed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
 
@@ -271,6 +273,22 @@ async function walk(browser, size, scheme) {
     const all = (await door(base)).history.map((h) => h.text);
     check(/Bertha, of course\./.test(await page.locator('[data-novie-said]').last().innerText()) && !all.includes('this one not'), `${at}: the next one has its answer, and she never read the one taken back`);
 
+    // Files and pictures: the plus, how far they are, and both kinds in the talk.
+    await page.locator('[data-novie-files]').setInputFiles([{ name: 'leaf.png', mimeType: 'image/png', buffer: LEAF }, { name: 'list.txt', mimeType: 'text/plain', buffer: Buffer.alloc(700000, 'made up ') }]);
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-file="there"]').length === 2, null, { timeout: 15000 });
+    await fits('files');
+    await shot('20-files');
+    await say('#draw me one like this');
+    await answered(17);
+    await page.waitForFunction(() => { const i = document.querySelectorAll('[data-novie-picture] img'); return i.length && [...i].at(-1).naturalWidth > 0; }, null, { timeout: 8000 });
+    check(await page.locator('[data-novie-went]').last().locator('img, bdi').count() === 2, `${at}: his picture and his file stand in the talk`);
+    await page.reload();
+    await answered(17);
+    await page.waitForFunction(() => { const i = [...document.querySelectorAll('[data-novie-picture] img')]; return i.length === 2 && i.every((x) => x.naturalWidth > 0); }, null, { timeout: 15000 });
+    check(/list\.txt/.test(await page.locator('[data-novie-went]').last().innerText()), `${at}: after a reload both pictures and the file's name are there`);
+    await fits('pictures');
+    await shot('21-pictures');
+
     // Her question while he reads further up.
     await say('#command while I read');
     await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = 0; });
@@ -283,7 +301,7 @@ async function walk(browser, size, scheme) {
     await pill.waitFor({ state: 'detached', timeout: 5000 });
     check(await ask.evaluate((c) => { const r = c.getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return r.top < v.bottom - 40 && r.bottom > v.top + 40; }), `${at}: one press and it is there`);
     await page.locator('[data-novie-deny]').click();
-    await answered(17);
+    await answered(18);
 
     await door(base, { gone: true });
     await page.reload();
@@ -293,7 +311,7 @@ async function walk(browser, size, scheme) {
     await shot('11-unreachable');
     await door(base, { gone: false });
     await page.locator('[data-novie-retry]').click();
-    await answered(17);
+    await answered(18);
     await door(base, { approvalMs: 2500 });
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });
