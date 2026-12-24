@@ -12,8 +12,8 @@
 
 use code_engine_relay::bind::{self, Bind};
 use code_engine_relay::{
-    BodyFail, BodySource, Chunk, Forward, Machines, Options, Ready, Relay, Reply, Request, Target,
-    Upstream,
+    BodyFail, BodySource, Chunk, Forward, Machines, NotNow, Options, Ready, Relay, Reply, Request,
+    Target, Upstream,
 };
 use js_json::{wtf16, JValue};
 use std::collections::HashMap;
@@ -43,6 +43,7 @@ struct Up {
     content_type: Option<String>,
     rx: mpsc::UnboundedReceiver<Result<Vec<u8>, ()>>,
     dropped: Arc<AtomicBool>,
+    not_now: Option<NotNow>,
 }
 
 impl Drop for Up {
@@ -57,6 +58,9 @@ impl Upstream for Up {
     }
     fn content_type(&self) -> Option<String> {
         self.content_type.clone()
+    }
+    fn not_now(&self) -> Option<NotNow> {
+        self.not_now.clone()
     }
     async fn next(&mut self) -> Option<Result<Vec<u8>, ()>> {
         self.rx.recv().await
@@ -74,6 +78,8 @@ struct Fake {
     /// Each answer's channel: its first chunk is sent, then the stream stays open until dropped.
     senders: Mutex<Vec<Sender>>,
     dropped: Mutex<Vec<Arc<AtomicBool>>>,
+    /// This many requests are answered "not now" first (the gate's 409), one every two seconds.
+    busy: AtomicUsize,
     /// `begin_turn` fails (a running measurement on the machine did not leave in time).
     refuse_turn: AtomicBool,
     turns: AtomicUsize,
@@ -114,11 +120,19 @@ impl Machines for Fake {
         self.senders.lock().unwrap().push(tx);
         let dropped = Arc::new(AtomicBool::new(false));
         self.dropped.lock().unwrap().push(Arc::clone(&dropped));
+        let busy = self
+            .busy
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
         Ok(Up {
-            status: 200,
+            status: if busy { 409 } else { 200 },
             content_type: Some("text/event-stream".into()),
             rx,
             dropped,
+            not_now: busy.then(|| NotNow {
+                code: "engine_busy".into(),
+                wait: Duration::from_secs(2),
+            }),
         })
     }
     fn connect_error(&self, t: &Target, e: Option<&String>) -> String {
@@ -323,7 +337,9 @@ async fn a_live_task_token_only_two_paths_only_the_model_forced_and_nothing_afte
         json(r.relay.handle(req("POST", CHAT, Some(&token), body)).await),
         refused
     );
-    let log = events(&r);
+    // Refused requests have lines of their own (tested below).
+    let mut log = events(&r);
+    log.retain(|e| !e.contains("relay.refused"));
     assert_eq!(
         log,
         [
@@ -547,12 +563,12 @@ async fn every_request_rechecks_the_role_and_the_machine() {
         events(&r),
         [
             r#"{"event":"relay.opened","taskId":"recheck-1","machine":"qa-m"}"#,
-            r#"{"event":"relay.refused","taskId":"recheck-1","code":"machineUnreachable"}"#,
-            r#"{"event":"relay.refused","taskId":"recheck-1"}"#,
-            r#"{"event":"relay.refused","taskId":"recheck-1","code":"machineWrongModel"}"#,
-            r#"{"event":"relay.unreachable","taskId":"recheck-1"}"#,
-            r#"{"event":"relay.refused","taskId":"recheck-1","code":"model_mismatch"}"#,
-            r#"{"event":"relay.refused","taskId":"recheck-1","code":"model_mismatch"}"#,
+            r#"{"event":"relay.refused","taskId":"recheck-1","status":502,"code":"machineUnreachable"}"#,
+            r#"{"event":"relay.refused","taskId":"recheck-1","status":502}"#,
+            r#"{"event":"relay.refused","taskId":"recheck-1","status":502,"code":"machineWrongModel"}"#,
+            r#"{"event":"relay.unreachable","taskId":"recheck-1","status":502,"code":"machineUnreachable"}"#,
+            r#"{"event":"relay.refused","taskId":"recheck-1","status":409,"code":"model_mismatch"}"#,
+            r#"{"event":"relay.refused","taskId":"recheck-1","status":409,"code":"model_mismatch"}"#,
         ]
     );
 }
@@ -1199,7 +1215,7 @@ async fn a_machine_turn_refusal_answers_503_and_does_not_forward() {
         events(&r),
         vec![
             r#"{"event":"relay.opened","taskId":"turn-refused","machine":"qa-m"}"#,
-            r#"{"event":"relay.refused","taskId":"turn-refused","code":"machinesUnavailable"}"#,
+            r#"{"event":"relay.refused","taskId":"turn-refused","status":503,"code":"machinesUnavailable"}"#,
             r#"{"event":"relay.closed","taskId":"turn-refused"}"#,
         ]
     );
@@ -1212,7 +1228,14 @@ const ENGINE_KEY: &str = "qa-synthetic-router-key";
 
 fn local(r: &Rig, key: Option<&str>) -> code_engine_relay::Opened {
     r.relay
-        .open_local("qa-owner", "local-1", Some(ENGINE), Some(MODEL), key, None)
+        .open_local(
+            "qa-owner",
+            "local-1",
+            Some(ENGINE),
+            Some(MODEL),
+            key,
+            None,
+        )
         .unwrap()
 }
 
@@ -1343,7 +1366,14 @@ fn a_local_lease_is_refused_without_a_relay_a_model_or_an_address() {
     let r = rig();
     let open = |engine, model| {
         r.relay
-            .open_local("qa-owner", "local-2", engine, model, Some(ENGINE_KEY), None)
+            .open_local(
+                "qa-owner",
+                "local-2",
+                engine,
+                model,
+                Some(ENGINE_KEY),
+                None,
+            )
             .map(|_| ())
             .map_err(|e| e.code)
     };
@@ -1450,4 +1480,98 @@ async fn a_local_lease_expires_after_ttl_and_logs_expired() {
                 && l.contains(r#""taskId":"local-ttl-1""#)),
         "expected relay.expired for local lease: {recorded:?}"
     );
+}
+
+// ── the engine is taken (noevia#4659) ──
+
+#[tokio::test(start_paused = true)]
+async fn a_busy_engine_is_waited_for_and_the_task_gets_its_answer() {
+    let r = rig();
+    let lease = local(&r, Some(ENGINE_KEY));
+    // Six minutes of "not now", longer than any default first-byte limit on the way.
+    r.fake.busy.store(180, Ordering::SeqCst);
+    let began = tokio::time::Instant::now();
+    let reply = r
+        .relay
+        .handle(req("POST", CHAT, Some(&lease.token), "{}"))
+        .await;
+    let Reply::Stream(mut s) = reply else {
+        panic!("not relayed: {reply:?}");
+    };
+    assert_eq!(s.status(), 200);
+    assert!(matches!(s.next().await, Chunk::Data(_)));
+    assert!(began.elapsed() >= Duration::from_secs(360));
+    assert_eq!(r.fake.sent.lock().unwrap().len(), 181);
+    assert_eq!(
+        events(&r)[1..],
+        [r#"{"event":"relay.waiting","taskId":"local-1","status":503,"code":"engine_busy"}"#],
+        "one line, not one for every try"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_engine_that_stays_busy_is_a_plain_refusal_and_a_closed_lease_ends_the_wait() {
+    let r = rig();
+    let lease = local(&r, Some(ENGINE_KEY));
+    r.fake.busy.store(usize::MAX, Ordering::SeqCst);
+    let began = tokio::time::Instant::now();
+    assert_eq!(
+        json(
+            r.relay
+                .handle(req("POST", CHAT, Some(&lease.token), "{}"))
+                .await
+        ),
+        error(409, code_engine_relay::LOCAL_BUSY, Some("engineBusy"))
+    );
+    assert!(began.elapsed() <= code_engine_relay::REQUEST_TIMEOUT);
+    assert_eq!(
+        events(&r)[2..],
+        [r#"{"event":"relay.refused","taskId":"local-1","status":409,"code":"engine_busy"}"#]
+    );
+    let waiting = r.relay.handle(req("POST", CHAT, Some(&lease.token), "{}"));
+    let stop = async {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        lease.close();
+    };
+    let (reply, ()) = tokio::join!(waiting, stop);
+    assert!(matches!(reply, Reply::Cut), "{reply:?}");
+}
+
+#[tokio::test]
+async fn each_refused_or_failed_request_is_one_line_without_words_of_the_prompt_or_the_token() {
+    let r = rig();
+    let lease = local(&r, Some(ENGINE_KEY));
+    let t = Some(lease.token.as_str());
+    let _ = r
+        .relay
+        .handle(req("POST", CHAT, t, "qa private words"))
+        .await;
+    let _ = r
+        .relay
+        .handle(req("GET", "/slots", t, "qa private words"))
+        .await;
+    r.fake.refuse_connect.store(true, Ordering::SeqCst);
+    let _ = r
+        .relay
+        .handle(req("POST", CHAT, t, r#"{"messages":["qa private words"]}"#))
+        .await;
+    r.fake.refuse_connect.store(false, Ordering::SeqCst);
+    let Reply::Stream(mut s) = r.relay.handle(req("POST", CHAT, t, "{}")).await else {
+        panic!("not relayed");
+    };
+    assert!(matches!(s.next().await, Chunk::Data(_)));
+    r.fake.senders.lock().unwrap()[0].send(Err(())).unwrap();
+    assert_eq!(s.next().await, Chunk::End);
+    let got = events(&r);
+    assert_eq!(
+        got[1..],
+        [
+            r#"{"event":"relay.refused","taskId":"local-1","status":400,"code":"notJson"}"#,
+            r#"{"event":"relay.refused","taskId":"local-1","status":404,"code":"notRelayed"}"#,
+            r#"{"event":"relay.unreachable","taskId":"local-1","status":502,"code":"engineUnreachable"}"#,
+            r#"{"event":"relay.failed","taskId":"local-1","status":200,"code":"answerCut"}"#,
+        ]
+    );
+    let all = got.join("\n");
+    assert!(!all.contains("private") && !all.contains(&lease.token) && !all.contains(ENGINE_KEY));
 }

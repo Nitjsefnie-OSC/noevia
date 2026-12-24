@@ -102,6 +102,22 @@ impl Upstream for MachineAnswer {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string)
     }
+    /// The inference gate's own refusals only (it marks each one), and of those the ones it says to try
+    /// again: `retry-after` is there exactly then. An engine's 503 is an answer like any other.
+    fn not_now(&self) -> Option<code_engine_relay::NotNow> {
+        if !matches!(self.status(), 409 | 429 | 503) {
+            return None;
+        }
+        let text = |name: &str| self.0.headers().get(name)?.to_str().ok();
+        let code = text("x-noevia-gate-refusal").filter(|c| {
+            (1..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })?;
+        let wait: u64 = text("retry-after")?.trim().parse().ok()?;
+        Some(code_engine_relay::NotNow {
+            code: code.to_string(),
+            wait: Duration::from_secs(wait.clamp(1, 60)),
+        })
+    }
     async fn next(&mut self) -> Option<Result<Vec<u8>, ()>> {
         match self.0.chunk().await {
             Ok(Some(b)) => Some(Ok(b.to_vec())),

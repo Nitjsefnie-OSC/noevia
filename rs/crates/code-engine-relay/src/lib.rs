@@ -139,10 +139,27 @@ const LOCAL_NAME: &str = "this machine";
 /// The 502 when this machine's engine does not answer: no address, nothing of the error.
 pub const LOCAL_UNREACHABLE: &str = "The model engine on this machine did not answer.";
 
+/// [`Upstream::not_now`]: the engine is taken; ask again after `wait`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotNow {
+    pub code: String,
+    pub wait: Duration,
+}
+
+/// The 409 when this machine's engine stayed taken for the whole [`REQUEST_TIMEOUT`] (a harness tries a 503
+/// again by itself, and this one has waited long enough).
+pub const LOCAL_BUSY: &str =
+    "The model on this machine was busy the whole time. Start the task again later.";
+
 /// The machine's answer, its body read chunk by chunk.
 pub trait Upstream: Send + 'static {
     fn status(&self) -> u16;
     fn content_type(&self) -> Option<String>;
+    /// The answer is a refusal that says "not now" (the inference gate, busy with somebody else): its
+    /// code, and how long to wait before the same request is sent again. `None`: any other answer.
+    fn not_now(&self) -> Option<NotNow> {
+        None
+    }
     /// The next chunk; `None` at the end; `Some(Err(()))` when the machine hung up.
     fn next(&mut self) -> impl Future<Output = Option<Result<Vec<u8>, ()>>> + Send;
 }
@@ -324,6 +341,16 @@ fn mint() -> Option<String> {
     ))
 }
 
+/// The log entry of a request without a model's answer ([`Relay::note`]).
+fn note(name: &str, task_id: &str, status: u16, code: Option<&str>) -> JValue {
+    let mut e = event(name, task_id);
+    e.push(("status".into(), JValue::Num(f64::from(status))));
+    if let Some(code) = code {
+        e.push(("code".into(), JValue::Str(code.into())));
+    }
+    JValue::Obj(e)
+}
+
 fn event(name: &str, task_id: &str) -> Vec<(String, JValue)> {
     vec![
         ("event".into(), JValue::Str(name.into())),
@@ -475,7 +502,8 @@ pub struct Relayed<U> {
     upstream: Option<U>,
     cancel: CancellationToken,
     deadline: Instant,
-    _slot: Slot,
+    table: Arc<Table>,
+    slot: Slot,
 }
 
 impl<U: Upstream> Relayed<U> {
@@ -503,7 +531,16 @@ impl<U: Upstream> Relayed<U> {
         };
         match got {
             Some(Ok(data)) => Chunk::Data(data),
-            _ => {
+            other => {
+                // Not its end: it broke off, or its time ran out.
+                if other.is_some() || Instant::now() >= self.deadline {
+                    self.table.record(note(
+                        "relay.failed",
+                        &self.slot.lease.task_id,
+                        self.status,
+                        Some("answerCut"),
+                    ));
+                }
                 self.upstream = None;
                 Chunk::End
             }
@@ -857,12 +894,15 @@ impl<M: Machines> Relay<M> {
         Some(lease)
     }
 
-    fn refused(&self, lease: &Lease, code: Option<&str>) {
-        let mut e = event("relay.refused", &lease.task_id);
-        if let Some(code) = code {
-            e.push(("code".into(), JValue::Str(code.into())));
-        }
-        self.table.record(JValue::Obj(e));
+    /// One line for one request that got no answer from a model: which task, the status the harness was
+    /// given and a code. Never words of the prompt, of the engine or of the token.
+    fn note(&self, name: &str, lease: &Lease, status: u16, code: Option<&str>) {
+        self.table.record(note(name, &lease.task_id, status, code));
+    }
+
+    fn refused<U>(&self, lease: &Lease, status: u16, message: &str, code: &str) -> Reply<U> {
+        self.note("relay.refused", lease, status, Some(code));
+        error_reply(status, message, None)
     }
 
     /// The relay's request handler.
@@ -886,14 +926,20 @@ impl<M: Machines> Relay<M> {
             };
         }
         if req.method != "POST" || (path != "/v1/chat/completions" && path != "/chat/completions") {
-            return error_reply(404, "Only chat completions are relayed.", None);
+            return self.refused(
+                &lease,
+                404,
+                "Only chat completions are relayed.",
+                "notRelayed",
+            );
         }
         let mut slot = {
             let Ok(mut n) = lease.active.lock() else {
-                return error_reply(500, "The relay failed.", None);
+                return self.refused(&lease, 500, "The relay failed.", "relayFailed");
             };
             if *n >= self.max_concurrent {
-                return error_reply(429, "Too many model requests from this task at once.", None);
+                let words = "Too many model requests from this task at once.";
+                return self.refused(&lease, 429, words, "tooMany");
             }
             *n += 1;
             Slot {
@@ -914,15 +960,19 @@ impl<M: Machines> Relay<M> {
         }
         let raw = match or_cut!(req.body.read(self.body_cap)) {
             Ok(raw) => raw,
-            Err(BodyFail::TooLarge) => return error_reply(413, "The request is too large.", None),
-            Err(BodyFail::Failed) => return error_reply(400, "The request is not JSON.", None),
+            Err(BodyFail::TooLarge) => {
+                return self.refused(&lease, 413, "The request is too large.", "tooLarge")
+            }
+            Err(BodyFail::Failed) => {
+                return self.refused(&lease, 400, "The request is not JSON.", "notJson")
+            }
             Err(BodyFail::TimedOut) => return Reply::Cut,
         };
         let Ok(payload) = wtf16::parse(&String::from_utf8_lossy(&raw)) else {
-            return error_reply(400, "The request is not JSON.", None);
+            return self.refused(&lease, 400, "The request is not JSON.", "notJson");
         };
         let JValue::Obj(mut items) = payload else {
-            return error_reply(400, "The request is not a JSON object.", None);
+            return self.refused(&lease, 400, "The request is not a JSON object.", "notJson");
         };
         // This machine's engine: the destination was fixed at open; there is no machine to re-check.
         let t = if lease.local.is_some() {
@@ -931,7 +981,7 @@ impl<M: Machines> Relay<M> {
             let t = match or_cut!(self.current(&lease.owner)) {
                 Some(t) if target_key(Some(&t)) == lease.key => t,
                 _ => {
-                    self.refused(&lease, Some("model_mismatch"));
+                    self.note("relay.refused", &lease, 409, Some("model_mismatch"));
                     return error_reply(
                         409,
                         "The Code role moved to another machine or model during this task; one task runs on one model.",
@@ -941,14 +991,14 @@ impl<M: Machines> Relay<M> {
             };
             let ready = or_cut!(self.machines.ready(&t));
             if !ready.ok {
-                self.refused(&lease, ready.code.as_deref());
+                self.note("relay.refused", &lease, 502, ready.code.as_deref());
                 return error_body(502, ready.error.as_deref(), ready.code.as_deref());
             }
             // #1880: each forwarded request counts as a turn on the machine until its answer has been relayed.
             slot.turn = match or_cut!(self.machines.begin_turn(&t.machine_id)) {
                 Ok(turn) => turn,
                 Err(()) => {
-                    self.refused(&lease, Some("machinesUnavailable"));
+                    self.note("relay.refused", &lease, 503, Some("machinesUnavailable"));
                     return error_reply(
                         503,
                         "Inference machines are unavailable.",
@@ -974,16 +1024,51 @@ impl<M: Machines> Relay<M> {
             body: stringify(&JValue::Obj(items)),
             local: lease.local.clone(),
         };
-        let deadline = Instant::now() + self.request_timeout;
-        let fetched = or_cut!(tokio::time::timeout_at(
-            deadline,
-            self.machines.fetch(forward)
-        ));
+        let mut deadline = Instant::now() + self.request_timeout;
+        let mut waiting = false;
+        let fetched = loop {
+            let fetched = or_cut!(tokio::time::timeout_at(
+                deadline,
+                self.machines.fetch(forward.clone())
+            ));
+            // This machine's engine is shared with everybody's chats. "Not now" is no answer to a task:
+            // the request waits here and is sent again, until its time is up (noevia#4659).
+            let busy = match &fetched {
+                Ok(Ok(up)) if lease.local.is_some() => up.not_now(),
+                _ => None,
+            };
+            let Some(NotNow { code, wait }) = busy else {
+                break fetched;
+            };
+            drop(fetched);
+            if Instant::now() + wait >= deadline {
+                self.note("relay.refused", &lease, 409, Some(&code));
+                return error_reply(409, LOCAL_BUSY, Some("engineBusy"));
+            }
+            if !waiting {
+                waiting = true;
+                self.note("relay.waiting", &lease, 503, Some(&code));
+            }
+            or_cut!(tokio::time::sleep(wait));
+        };
         let upstream = match fetched {
-            Ok(Ok(up)) => up,
+            Ok(Ok(up)) => {
+                // The wait for a place is over: the answer has its own time.
+                if lease.local.is_some() {
+                    deadline = Instant::now() + self.request_timeout;
+                }
+                if up.status() >= 400 {
+                    self.note("relay.failed", &lease, up.status(), Some("engineError"));
+                }
+                up
+            }
             failed => {
-                self.table
-                    .record(JValue::Obj(event("relay.unreachable", &lease.task_id)));
+                let code = if lease.local.is_some() {
+                    "engineUnreachable"
+                } else {
+                    "machineUnreachable"
+                };
+                self.note("relay.unreachable", &lease, 502, Some(code));
                 if lease.local.is_some() {
                     return error_reply(502, LOCAL_UNREACHABLE, Some("engineUnreachable"));
                 }
@@ -1003,7 +1088,8 @@ impl<M: Machines> Relay<M> {
             upstream: Some(upstream),
             cancel,
             deadline,
-            _slot: slot,
+            table: Arc::clone(&self.table),
+            slot,
         })
     }
 }
