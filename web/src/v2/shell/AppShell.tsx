@@ -527,7 +527,7 @@ export function AppShell() {
                   <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
                     <Icon className="i" strokeWidth={1.6} />
                     <span>{m.label ? t(m.label) : surfaceLabel(t, m.surface)}</span>
-                    {m.mode === CODE_MODE && activeTasks.needsYou > 0 && <><span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span><span className="sr-only">{t('rail.waiting', { count: activeTasks.needsYou })}</span></>}
+                    {m.mode === CODE_MODE && activeTasks.needsYou > 0 && <span className="sr-only">{t('rail.waiting', { count: activeTasks.needsYou })}</span>}
                   </button>
                 );
               })}

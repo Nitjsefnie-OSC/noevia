@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { cancelTask, decideTask, fetchCode, startTask, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
 import { useActivePoll } from '../lib/poll';
 import { cancelFailed, codePaused, decisionFailed, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
 import { plainError } from '../lib/errors';
+import { HeldHash } from '../shell/routes';
 import { refreshCodeTasks } from './code-tasks';
 
 export type Decision = 'approve' | 'approve_all' | 'deny';
@@ -56,6 +57,16 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
   const tasks = mine.state?.tasks ?? [];
   const running = tasks.some(isActiveCode);
   useActivePoll(running, load, tasks.some((x) => x.status === 'waiting_approval'));
+  // Coming back to the page (another tab, or Settings, where an assistant may have been set up meanwhile) reads it once; while something runs the poll does.
+  const under = useContext(HeldHash) !== null;
+  const wasUnder = useRef(false);
+  useEffect(() => { if (wasUnder.current && !under) void load(); wasUnder.current = under; }, [under, load]);
+  useEffect(() => {
+    if (running) return undefined;
+    const back = () => { if (document.visibilityState === 'visible') void load(); };
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
+  }, [running, load]);
   // The menu follows a task that ended or asks while its page is open.
   const states = tasks.map((x) => x.status).join();
   const known = useRef('');

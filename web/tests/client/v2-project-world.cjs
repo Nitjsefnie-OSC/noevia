@@ -47,6 +47,7 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
   return withDom(server, { role, hash: hash ?? `#/code/p1${task ? `/${task}` : ''}`, handler }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });
+    const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
     const { CodeSurface } = await d.ssr('/src/v2/surfaces/Code.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(CodeSurface)));
@@ -56,7 +57,9 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     const optionsButton = button('Options');
     if (options && optionsButton) { await d.click(optionsButton); await d.settle(30); }
     const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); }); await d.settle(200); };
-    return fn({ ...d, world, button, dialogButton, goTo });
+    /** The question in the box's place: its words and its answers. */
+    const question = () => { const q = d.q('[data-question]'); return q && { el: q, title: q.querySelector('p').textContent, detail: q.querySelectorAll('p')[1]?.textContent ?? '', answers: [...q.querySelectorAll('button')].map((b) => b.textContent) }; };
+    return fn({ ...d, world, button, dialogButton, goTo, question });
   });
 }
 const count = (requests, re, method) => requests.filter((r) => re.test(r.url) && (!method || r.method === method)).length;

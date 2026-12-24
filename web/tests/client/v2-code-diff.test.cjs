@@ -1,6 +1,5 @@
 'use strict';
-// Removed and added lines (src/v2/lib/code-diff.ts) and how an approval shows them: nothing left out, and where the old text cannot be trusted to be
-// whole the card shows what it always did. The page parts run in jsdom through Vite SSR; synthetic data.
+// Removed and added lines (src/v2/lib/code-diff.ts) and how Code shows them: nothing left out. What may be allowed: v2-question.test.cjs. The page parts run in jsdom through Vite SSR; synthetic data.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer } = require('./v2-dom-harness.cjs');
@@ -50,41 +49,30 @@ test('git\'s own form: counts decide what is a line, parts are kept apart, a bin
   assert.deepEqual(patchRows('diff --git a/x b/x\nold mode 100644\nnew mode 100755'), []);
 });
 
-const EDIT = (diff) => task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'edit_file', title: 'Write notes.md', kind: 'write', command: '', arguments: {}, paths: ['notes.md'], diff: { path: 'notes.md', ...diff } } });
-const open = (diff, fn) => openCode(server, { flags: { codeHarness: true }, task: 't1', routes: codeServer({ tasks: [EDIT(diff)] }).routes }, fn);
-const CARD = '[role="group"][aria-label="The task is asking permission"]';
+const EDIT = (diff, over = {}) => task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'edit_file', title: 'Write notes.md', kind: 'write', command: '', arguments: null, paths: ['notes.md'], diff: { path: 'notes.md', ...diff }, ...over } });
+const open = (t, fn) => openCode(server, { flags: { codeHarness: true }, task: 't1', routes: codeServer({ tasks: [t] }).routes }, fn);
+const lines = (d) => d.qa('[role="group"][aria-label="Changes to notes.md"] > [data-line]').map((x) => [x.dataset.line, x.querySelector('.code-text').textContent]);
 
-test('an edit that waits for an answer shows removed and added lines; words, buttons and the rest of the card stay', async () => {
-  await open({ oldText: 'keep\nold line\nend', newText: 'keep\nnew line\nend' }, async (d) => {
-    const card = d.q(CARD);
-    const view = card.querySelector('[role="group"][aria-label="Changes to notes.md"]');
-    assert.deepEqual([...view.querySelectorAll('[data-line]')].map((x) => [x.dataset.line, x.querySelector('.diff-text').textContent]), [['same', 'keep'], ['del', 'old line'], ['add', 'new line'], ['same', 'end']]);
-    assert.match(view.textContent, /Removed: old line/, 'said, not only coloured');
-    assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Allow once', 'Decline', 'Allow for this task']);
-    assert.match(card.textContent, /Edit files — Write notes\.md/);
+test('an edit that waits shows every line, removed and added ones said and not only coloured; the question counts them', async () => {
+  await open(EDIT({ oldText: 'keep\nold line\nend', newText: 'keep\nnew line\nend' }), async (d) => {
+    assert.deepEqual(lines(d), [['same', 'keep'], ['del', 'old line'], ['add', 'new line'], ['same', 'end']]);
+    assert.match(d.q('[data-line="del"]').textContent, /Removed: old line/);
+    assert.deepEqual([d.question().title, d.question().detail, d.question().answers], ['Change notes.md?', '1 lines added, 1 removed', ['Decline', 'Allow for this task', 'Allow once']]);
   });
 });
 
-test('without an old text, or where either text may have been cut by the server, the card shows the new text as before', async () => {
-  for (const [why, diff] of [['no old text', { oldText: null, newText: 'hello' }], ['old text at the server\'s limit', { oldText: 'x'.repeat(4000), newText: 'hello' }], ['new text at the limit', { oldText: 'a', newText: 'y'.repeat(4000) }]]) {
-    await open(diff, async (d) => {
-      assert.equal(d.q(`${CARD} [data-diff]`), null, why);
-      assert.equal(d.q(`${CARD} pre[aria-label="Changes to notes.md"]`).textContent, diff.newText, why);
-    });
-  }
+test('a long edit is there to its last line, with nothing to press first; signs that mislead are visible', async () => {
+  const long = Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n');
+  await open(EDIT({ oldText: 'x', newText: `${long}\ncut\u202Eoff\r` }), async (d) => {
+    assert.equal(lines(d).length, 302);
+    assert.match(lines(d).at(-1)[1], /cut<U\+202E>off␍/);
+  });
 });
 
-test('a long edit says that the rest is not shown and shows it on request; signs that mislead are visible', async () => {
-  const long = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\n');
-  await open({ oldText: 'x', newText: `${long}\ncut\u202Eoff\r` }, async (d) => {
-    const lines = () => d.qa(`${CARD} [data-line]`).length;
-    assert.equal(d.q(`${CARD} [data-diff]`).dataset.diff, 'part');
-    assert.equal(lines(), 80);
-    assert.match(d.q(CARD).textContent, /The rest is not shown\./);
-    await d.click(d.q(`${CARD} [data-diff-show-all]`));
-    assert.equal(lines(), 122);
-    assert.equal(d.q(`${CARD} [data-diff]`).dataset.diff, 'whole');
-    assert.match(d.q(CARD).textContent, /cut<U\+202E>off␍/);
+test('no old text: the new text as it came, said to be that', async () => {
+  await open(EDIT({ oldText: null, newText: 'hello\nyou' }), async (d) => {
+    assert.deepEqual(lines(d), [['same', 'hello'], ['same', 'you']]);
+    assert.match(d.question().detail, /new text\. What was there before isn.t known/);
   });
 });
 
@@ -95,16 +83,17 @@ const finished = (changes, fn) => {
   return openCode(server, { flags: { codeHarness: true }, task: 't1', routes: (rel, method, body) => (rel === '/api/projects/p1/code/t1/changes' ? changes() : c.routes(rel, method, body)) }, fn);
 };
 
-test('a finished task shows what it changed, file by file; what the server left out is said', async () => {
+test('a finished task shows what it changed, file by file; what the server left out is said; a file can be closed', async () => {
   await finished(() => ({ available: true, baseSha: 'a', headSha: 'b', truncated: true, files: [{ path: 'a.js', patch: PATCH, truncated: false }, { path: 'big.js', patch: PATCH, truncated: true }] }), async (d) => {
     const box = d.q('[data-changes]');
-    assert.match(box.textContent, /2 files changed/);
     assert.match(box.textContent, /More files changed than are listed here\./);
-    const files = [...box.querySelectorAll('details')];
-    assert.match(files[0].querySelector('summary').textContent, /a\.js\+1−11 lines added, 1 removed/);
-    await d.act(async () => { files[1].open = true; files[1].dispatchEvent(new d.w.Event('toggle')); });
-    assert.match(files[1].textContent, /too long to show here/);
-    assert.deepEqual([...files[1].querySelectorAll('.diff-text')].map((x) => x.textContent), ['old', 'new']);
+    const files = [...box.querySelectorAll('button.code-file')];
+    assert.deepEqual(files.map((f) => [f.querySelector('.code-head > span').textContent, f.getAttribute('aria-expanded')]), [['a.js', 'true'], ['big.js', 'true']]);
+    assert.match(files[0].textContent, /\+1 −11 lines added, 1 removed/);
+    assert.deepEqual([...box.querySelectorAll('.code-text')].map((x) => x.textContent), ['old', 'new', 'old', 'new']);
+    assert.match(box.textContent, /too long to show here/);
+    await d.click(files[0]);
+    assert.equal(box.querySelectorAll('.code-text').length, 2);
   });
 });
 

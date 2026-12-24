@@ -1119,7 +1119,7 @@ export function RailPrimary({ mode, collapsed, onNavigate }: { mode: RailMode; c
   const surface = useSurface();
   if (mode === 'diary') return null;
   // Only an administrator starts a task.
-  if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && !parts[0]} onClick={() => { go('code'); onNavigate?.(); }} />;
+  if (mode === 'code') return admin && <RailRow icon={SquarePen} label={t('projects.code.newTask')} collapsed={collapsed} primary active={surface === 'code' && (!parts[0] || parts[0] === 'new')} onClick={() => { goPath('code', 'new'); onNavigate?.(); }} />;
   const agents = mode === 'agents';
   const onEverything = agents && surface === 'agents' && parts[0] !== 'tasks' && parts[0] !== 'workflows' && parts[0] !== 'channels';
   return (

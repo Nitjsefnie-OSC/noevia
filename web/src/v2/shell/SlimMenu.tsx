@@ -66,7 +66,7 @@ export function SlimMenu({ modes, pending, current, onPage, menuOpen, needsYou, 
     <nav className="slim-menu print:hidden" aria-label={t('shell.mode.label')} data-slim-menu="">
       {/* Until the server says whether Agents is on for this person its place is kept, empty, so the others do not move. */}
       {pending && !modes.includes('agent') && <span className="slim-item" data-waiting="" aria-hidden="true" />}
-      {modes.map((m) => item(m, m === 'code' && needsYou > 0 ? <><span className="slim-badge" aria-hidden="true">{needsYou}</span><span className="sr-only">{t('rail.waiting', { count: needsYou })}</span></> : undefined))}
+      {modes.map((m) => item(m, m === 'code' && needsYou > 0 ? <span className="sr-only">{t('rail.waiting', { count: needsYou })}</span> : undefined))}
       {item('make')}
       <span className="sp" />
       {waiting > 0 && (

@@ -6,7 +6,7 @@ export type DiffKind = 'same' | 'add' | 'del' | 'gap' | 'note';
 export interface DiffRow { kind: DiffKind; text: string; before: number | null; after: number | null }
 
 /** The server keeps at most this many characters of either text (code-harness session.rs `MAX_TEXT`) and does not say that it cut one. */
-const SERVER_TEXT = 4000;
+export const SERVER_TEXT = 4000;
 const MAX_CELLS = 1_000_000;
 
 /** Every line of `before` and `after`, in order. Nothing is left out: unchanged lines are rows too. */
@@ -46,6 +46,9 @@ export function approvalRows(diff: CodeApproval['diff']): DiffRow[] | null {
   if (diff.oldText.length >= SERVER_TEXT || diff.newText.length >= SERVER_TEXT) return null;
   return lineDiff(diff.oldText, diff.newText);
 }
+
+/** A text with nothing to compare it with, line by line. */
+export const plainRows = (text: string): DiffRow[] => text.split('\n').map((line, i) => ({ kind: 'same', text: line, before: null, after: i + 1 }));
 
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 /** One file's part of `git diff`. The counts of each `@@` line say where it ends, so a removed line that reads `-- x` stays a line. */

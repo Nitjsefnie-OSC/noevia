@@ -38,25 +38,17 @@ test('#4040: no duplicate Coding assistant label, accurate sandbox network copy,
     // 1. Never duplicate "Coding assistant: Coding assistant".
     assert.doesNotMatch(text, /Coding assistant:\s*Coding assistant/, 'harness label must not duplicate Coding assistant');
 
-    // 2. Without network sites listed, sandbox summary must not reference a non-existent list below.
-    assert.match(text, /sandbox: no passwords or keys, and no network at all\./);
-    assert.doesNotMatch(text, /except the sites listed below/);
-
-    // 3. Approval card: command shown once directly, raw JSON tucked inside a closed <details>.
-    const card = d.q('[role="group"][aria-label="The task is asking permission"]');
-    assert.ok(card, 'approval card is rendered');
-    const heading = card.querySelector('p');
-    assert.doesNotMatch(heading.textContent, /ls -la/, 'heading does not repeat the command when title equals command');
-    const commandPre = card.querySelector('pre[aria-label="Command"]');
-    assert.equal(commandPre?.textContent, cmd);
-    const details = card.querySelector('details:not([data-approval-scope])');
-    assert.ok(details, 'raw JSON arguments live inside a collapsible <details>');
-    assert.equal(details.open, false, 'raw JSON details start collapsed');
+    // 3. The command is shown once, whole; the question does not repeat it, nor do the call's own details.
+    assert.equal(text.split(cmd).length - 1, 1, text);
+    assert.equal(d.q('[role="group"][aria-label="Command"] .code-text').textContent, cmd);
+    assert.equal(d.question().title, 'Run this command?');
+    assert.equal(d.qa('[data-action-rest]').length, 0);
   });
 });
 
 test('#4040: the sandbox line follows the sites a task may reach', async () => {
   await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
+    assert.match(d.text(), /sandbox: no passwords or keys, and no network at all\./);
     // Enabling network + listing a domain switches to "except the sites listed below".
     await d.click(box(d, 'Reach the network'));
     await d.settle(50);

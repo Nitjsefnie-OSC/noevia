@@ -120,9 +120,9 @@ export function activeRow(task: ActiveTask): string {
   return task.stage || (task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.status.running'));
 }
 
-/** How a task stands, in the one word its row shows: the colour of the dot beside it, and the words. */
-export function rowTone(status: CodeTask['status']): 'waits' | 'works' | 'failed' | 'done' {
-  return status === 'waiting_approval' ? 'waits' : status === 'queued' || status === 'running' ? 'works' : status === 'failed' || status === 'interrupted' ? 'failed' : 'done';
+/** What a task that did not simply finish says on its row, in place of the project. */
+export function rowEnd(status: CodeTask['status'], project: string): string {
+  return status === 'failed' ? t('projects.code.rowFailed') : status === 'interrupted' ? t('projects.code.rowInterrupted') : status === 'cancelled' ? t('projects.code.rowStopped') : project;
 }
 /** The server keeps the first 120 characters of a message as the task's name, and nothing more of it. */
 export const isMessageStart = (task: Pick<CodeTask, 'task'>): boolean => (task.task?.length ?? 0) >= 120;

@@ -48,7 +48,8 @@ async function shell({ role = 'admin', phone = false, flags = { codeHarness: tru
 const slim = (d) => d.qa('[data-slim-menu] a').map((a) => a.dataset.mode);
 const bar = (d) => d.qa('[data-phone-tabs] button').map((b) => b.dataset.phoneTab);
 const menu = (d) => d.q('[data-rail-list="code"]');
-const listed = (d) => [...menu(d).querySelectorAll('section')].map((s) => [s.getAttribute('aria-label'), [...s.querySelectorAll('[data-task-id]')].map((x) => x.dataset.taskId).join('')]);
+const rowsIn = (el) => [...el.querySelectorAll('section')].map((s) => [s.getAttribute('aria-label'), [...s.querySelectorAll('[data-task-id]')].map((x) => x.dataset.taskId).join('')]);
+const listed = (d) => rowsIn(menu(d));
 
 test('Code sits between Chat and Diary, on both screens; without the server\'s switch it is not there and nothing is asked', async () => {
   await shell({}, async (d) => { assert.deepEqual(slim(d), ['classic', 'code', 'diary', 'make', 'settings']); });
@@ -64,11 +65,12 @@ test('Code sits between Chat and Diary, on both screens; without the server\'s s
   }
 });
 
-test('the menu lists the tasks of all projects, newest first, under their project, with how each stands; one opens as its own page', async () => {
+const BY_NEED = [['Waiting for you', 'b'], ['Working', 'c'], ['Earlier', 'ad']];
+test('the menu lists the tasks of all projects by what they need, the newest first; the end of a row is its project, or how it ended', async () => {
   await shell({ hash: '#/code' }, async (d) => {
-    assert.deepEqual(listed(d), [['Garage', 'bd'], ['Kitchen', 'ca']]);
-    const state = (id) => { const r = menu(d).querySelector(`[data-task-id="${id}"]`); return [r.dataset.tone, r.querySelector('.code-row-state > span').textContent]; };
-    assert.deepEqual(['b', 'c', 'a', 'd'].map(state), [['waits', 'Waiting for you'], ['works', 'Running'], ['done', 'Finished'], ['failed', 'Stopped with an error']]);
+    assert.deepEqual(listed(d), BY_NEED);
+    const end = (id) => menu(d).querySelector(`[data-task-id="${id}"] .end`).textContent;
+    assert.deepEqual(['b', 'c', 'a', 'd'].map(end), ['Garage', 'Kitchen', 'Kitchen', 'failed']);
     assert.equal(d.q('[data-rail-mode="code"] .side-top button').textContent, 'New task');
     await d.click(menu(d).querySelector('[data-task-id="b"]'));
     assert.equal(d.w.location.hash, '#/code/p2/b');
@@ -77,18 +79,25 @@ test('the menu lists the tasks of all projects, newest first, under their projec
   });
 });
 
-test('a project with many tasks shows its five newest and the rest on request; the open one is always there', async () => {
-  const many = Array.from({ length: 9 }, (_, i) => row(`m${i}`, 'p1', 'completed', i + 1));
-  await shell({ hash: '#/code/p1/m8', tasks: many }, async (d) => {
-    const ids = () => [...menu(d).querySelectorAll('[data-task-id]')].map((x) => x.dataset.taskId);
-    assert.deepEqual(ids(), ['m0', 'm1', 'm2', 'm3', 'm4', 'm8']);
-    await d.click(d.byText('button', 'Show all 9'));
-    assert.equal(ids().length, 9);
+test('many earlier tasks: thirty, and the rest on request; the open one is always there', async () => {
+  const many = Array.from({ length: 40 }, (_, i) => row(`m${i}`, 'p1', 'completed', i + 1));
+  await shell({ hash: '#/code/p1/m39', tasks: many }, async (d) => {
+    const n = () => menu(d).querySelectorAll('[data-task-id]').length;
+    assert.equal(n(), 31);
+    assert.ok(menu(d).querySelector('[data-task-id="m39"][aria-current="page"]'));
+    await d.click(d.byText('button', 'Show all 40'));
+    assert.equal(n(), 40);
   });
 });
 
-test('on a phone the lit tab opens the menu, and choosing a task closes it and goes there', async () => {
+test('on a phone Code opens on the list; New task and a task are pages, whose menu holds the same list', async () => {
   await shell({ phone: true, hash: '#/code' }, async (d) => {
+    const page = d.q('main [data-code-page="list"]');
+    assert.deepEqual(rowsIn(page), BY_NEED);
+    await d.click(d.byText('button', 'New task'));
+    await d.settle(200);
+    assert.equal(d.w.location.hash, '#/code/new');
+    assert.ok(d.q('main [data-code-box]'));
     await d.click(d.q('[data-phone-tab="code"]'));
     await d.waitFor(() => d.q('[role="dialog"][data-phone-menu="code"] [data-task-id="c"]'), { what: 'the menu' });
     await d.click(d.q('[data-phone-menu="code"] [data-task-id="c"]'));
@@ -98,21 +107,21 @@ test('on a phone the lit tab opens the menu, and choosing a task closes it and g
   });
 });
 
-test('the count on Code is of tasks that wait for him, not of those that work; Agents carries none of them', async () => {
+test('Code says how many tasks wait for him, not how many work, and without a badge; Agents says nothing of them', async () => {
   for (const phone of [false, true]) {
+    const entry = (d, code = true) => d.q(phone ? `[data-phone-tab="${code ? 'code' : 'agent'}"]` : `[data-slim-menu] [data-mode="${code ? 'code' : 'agent'}"]`);
     await shell({ phone }, async (d) => {
-      const entry = d.q(phone ? '[data-phone-tab="code"]' : '[data-slim-menu] [data-mode="code"]');
-      assert.match(entry.textContent, /^Code11 waiting for you$/);
-      assert.equal(d.qa('.slim-badge, .tbadge').length, 1);
+      assert.match(entry(d).textContent, /^Code1 waiting for you$/);
+      assert.equal(d.qa('.slim-badge, .tbadge').length, 0);
     });
-    await shell({ phone, active: [ROWS[2]] }, async (d) => { assert.equal(d.qa('.slim-badge, .tbadge').length, 0, 'one works, none waits'); });
+    await shell({ phone, active: [ROWS[2]] }, async (d) => { assert.equal(entry(d).textContent, 'Code', 'one works, none waits'); });
   }
 });
 
 test('a server without the list: an administrator gets the unfinished tasks, told so, and no error', async () => {
   for (const status of [404, 405]) {
     await shell({ hash: '#/code', tasks: () => json({ error: 'x' }, status) }, async (d) => {
-      assert.deepEqual(listed(d), [['Garage', 'b'], ['Kitchen', 'c']]);
+      assert.deepEqual(listed(d), [['Waiting for you', 'b'], ['Working', 'c']]);
       assert.match(menu(d).textContent, /Only unfinished tasks are listed here/);
       assert.equal(menu(d).querySelector('[role="alert"]'), null);
       assert.equal(count(d.requests, /\/api\/code\/tasks$/), 1, 'not asked again');
@@ -128,7 +137,7 @@ test('a list that fails says so, keeps what was shown, and can be asked again; i
     fail = false;
     await d.click(menu(d).querySelector('[role="alert"] button'));
     await d.settle(100);
-    assert.equal(listed(d).length, 2);
+    assert.deepEqual(listed(d), BY_NEED);
   });
 });
 
@@ -138,14 +147,14 @@ test('a member has Code once the server lets them read a list, new server or old
     assert.ok(slim(d).includes('code'));
     assert.equal(count(d.requests, /\/api\/code\/active/), 0);
     await d.goTo('#/code');
-    assert.deepEqual(listed(d), [['Kitchen', 'a']]);
+    assert.deepEqual(listed(d), [['Earlier', 'a']]);
     assert.equal(d.byText('button', 'New task'), undefined, 'only an administrator starts one');
   });
   const old = { role: 'member', tasks: missing };
   await shell({ ...old, routes: (rel, m, b) => (rel === '/api/projects/p1/code' ? mine.routes(rel, m, b) : rel === '/api/projects/p2/code' ? missing() : undefined) }, async (d) => {
     assert.ok(slim(d).includes('code'));
     await d.goTo('#/code');
-    assert.deepEqual(listed(d), [['Kitchen', 'm1']]);
+    assert.deepEqual(listed(d), [['Earlier', 'm1']]);
   });
   await shell({ ...old, routes: (rel) => (/^\/api\/projects\/p\d\/code$/.test(rel) ? json({ error: 'Administrator required' }, 403) : undefined) }, async (d) => {
     assert.ok(!slim(d).includes('code'));
@@ -210,7 +219,7 @@ test('the project is chosen in the box and kept for the next task; from a finish
     await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(pick, 'p2'); pick.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
     await d.settle(100);
     assert.equal(d.w.location.hash, '#/code/p2');
-    await d.goTo('#/code');
+    await d.goTo('#/code/new');
     assert.equal(d.q('select[aria-label="Project"]').value, 'p2');
   });
 });

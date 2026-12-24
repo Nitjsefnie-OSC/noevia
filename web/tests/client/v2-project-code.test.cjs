@@ -68,9 +68,10 @@ test('start: the repository, request, allowed things, harness and site list are 
     await d.settle(100);
     assert.deepEqual(c.starts, [{ repository: 'web', prompt: 'Fix the failing test', capabilities: ['read_repository', 'edit_file', 'execute_command', 'network'], harness: 'pi', promptPreparation: 'direct', domains: ['registry.npmjs.org', 'pypi.org'] }]);
     assert.match(d.q('[data-task-id="t1"]').textContent, /Fix the failing test/);
-    assert.match(d.q('[data-task-id="t1"]').textContent, /Running/);
+    assert.match(d.q('[data-task-id="t1"]').textContent, /Working/);
     assert.equal(d.w.location.hash, '#/code/p1/t1', 'the task opens as a conversation');
-    assert.equal(d.q('textarea[aria-label="What the task should do"]'), null, 'one task at a time');
+    assert.equal(d.button('Start task').disabled, true, 'one task at a time');
+    assert.match(d.text(), /A task is working\. One task runs per project at a time\./);
     assert.ok(d.button('Stop this task…'));
     const reads = count(d.requests, /\/code$/, 'GET');
     await d.settle(200);
@@ -153,64 +154,49 @@ test('a failed start is a fixed sentence, never a route or a status line; 403 an
   });
 });
 
-test('a permission question has the three answers, shows the command, and an answer sends the id of the card shown; a failed answer keeps its message', async () => {
+test('a permission question has the three answers, the command stands whole above it, and an answer sends the id of the one shown; a failed answer keeps it', async () => {
   const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })], fail: { decide: 500 } });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
-    const card = d.q('[role="group"][aria-label="The task is asking permission"]');
-    assert.match(card.textContent, /Run commands — Run the tests/);
-    assert.match(card.textContent, /npm test/);
-    assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Allow once', 'Decline', 'Allow for this task']);
+    assert.deepEqual([d.question().title, d.question().answers], ['Run this command?', ['Decline', 'Allow for this task', 'Allow once']]);
+    assert.equal(d.q('[role="group"][aria-label="Command"] .code-text').textContent, 'npm test');
+    assert.match(d.text(), /Run the tests/, 'the server\'s own title');
+    assert.match(d.text(), /To check the change/);
+    assert.equal(d.q('[role="group"][aria-label="cwd"] .code-text').textContent, '/repo', 'what else the call carries');
     await d.click(d.button('Allow once'));
     await d.settle(200);
     assert.match(d.q('[role="alert"]').textContent, /Your answer did not go through\. Try again\./);
-    assert.ok(d.q('[role="group"][aria-label="The task is asking permission"]'), 'the question is still there');
+    assert.ok(d.question(), 'the question is still there');
     c.fail.decide = 0;
     await d.click(d.button('Allow once'));
     await d.settle(200);
     assert.deepEqual(c.decisions.map((x) => x.approvalId), ['a1', 'a1']);
+    assert.equal(d.question(), null);
     assert.match(d.text(), /Finished/);
   });
 });
 
-test('a delete or a push is asked every time: no "Allow for this task"', async () => {
-  const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'delete', title: 'Remove notes.md', command: '' } })] });
+test('a delete or a push is asked every time: no "Allow for this task", in the answers or in what they do', async () => {
+  const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'delete', title: 'Remove notes.md', command: '', arguments: null, paths: ['notes.md'] } })] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
-    assert.equal(d.byText('button', 'Allow for this task'), undefined);
-    assert.match(d.text(), /asked every time/);
+    assert.deepEqual([d.question().title, d.question().answers], ['Delete notes.md?', ['Decline', 'Allow once']]);
+    assert.match(d.question().detail, /asked every time/);
+    assert.deepEqual([...d.q('details[data-approval-scope]').querySelectorAll('dt')].map((x) => x.textContent), ['Allow once', 'Decline']);
+    assert.deepEqual(d.qa('[data-approval-files] li').map((li) => li.textContent), ['notes.md']);
   });
 });
 
-test('approval details (07a): the files the action targets are listed (first five and a count), and a closed "What each answer does" states each answer and the no-answer rule', async () => {
+test('every file it touches is listed, not the first five; "What each answer does" states each answer and the no-answer rule', async () => {
   const paths = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts', 'src/g.ts'];
   const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'edit_file', title: 'Tidy the helpers', command: '', paths } })] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
-    const card = d.q('[role="group"][aria-label="The task is asking permission"]');
-    const files = card.querySelector('[data-approval-files]');
-    assert.ok(files, 'the target files are on the card');
-    assert.deepEqual([...files.querySelectorAll('li')].map((li) => li.textContent), paths.slice(0, 5));
-    assert.match(files.textContent, /and 2 more/);
-    const scope = card.querySelector('details[data-approval-scope]');
-    assert.ok(scope && !scope.open, 'the answer rules are folded away by default');
+    assert.equal(d.question().title, 'Change 7 files?');
+    assert.deepEqual(d.qa('[data-approval-files] li').map((li) => li.textContent), paths);
+    const scope = d.q('details[data-approval-scope]');
+    assert.ok(scope && !scope.open, 'folded until he asks');
     assert.equal(scope.querySelector('summary').textContent, 'What each answer does');
-    assert.deepEqual([...scope.querySelectorAll('dt')].map((x) => x.textContent), ['Allow once', 'Allow for this task', 'Decline']);
     assert.match(scope.textContent, /Later actions of the same kind in this task run without asking, until the task ends\./);
     assert.match(scope.textContent, /If nobody answers in time, the action is not run\./);
-    assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Allow once', 'Decline', 'Allow for this task'], 'the three answers are unchanged');
-    assert.doesNotMatch(card.textContent, /expire|until \d/i, 'no expiry is invented');
-  });
-});
-
-test('approval details (07a): a delete has no "Allow for this task" rule; a command with no paths shows no file list', async () => {
-  const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: { ...APPROVAL, action: 'delete', title: 'Remove notes.md', command: '', paths: ['notes.md'] } })] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
-    const scope = d.q('details[data-approval-scope]');
-    assert.deepEqual([...scope.querySelectorAll('dt')].map((x) => x.textContent), ['Allow once', 'Decline']);
-    assert.deepEqual([...d.q('[data-approval-files]').querySelectorAll('li')].map((li) => li.textContent), ['notes.md']);
-  });
-  const c2 = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })] });
-  await openCode(server, { flags: FLAGS, task: 't1', routes: c2.routes }, async (d) => {
-    assert.equal(d.q('[data-approval-files]'), null);
-    assert.ok(d.q('details[data-approval-scope]'));
+    assert.doesNotMatch(d.text(), /expire|until \d/i, 'no expiry is invented');
   });
 });
 
@@ -231,6 +217,7 @@ test('stopping a task is confirmed first, with what stays and what is lost; Keep
     await d.settle(150);
     assert.equal(c.cancels, 1);
     assert.match(d.q('[data-task-id="t1"]').textContent, /Stopped by you/);
+    assert.equal(d.button('Stop this task…'), undefined);
   });
 });
 
@@ -240,20 +227,13 @@ test('outcome words: blocked, not accepted, interrupted and an unreadable record
     task({ id: 'n', status: 'completed', result: { pipeline: true, accepted: false, tools: 1 }, pipeline: { maxLoops: 1, merge: false, plan: null, evidence: [], audit: null } }),
     task({ id: 'i', status: 'interrupted' }), { id: 'u', status: 'unreadable' }] });
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
-    const words = { b: /Blocked/, n: /Not accepted/, i: /Interrupted/, u: /record can.t be read/ };
-    for (const [id, re] of Object.entries(words)) assert.match(d.q(`[data-task-id="${id}"]`).textContent, re, `row ${id}`);
-    assert.match(d.text(), /Some need a look/);
-    await d.goTo('#/code/p1/b');
-    assert.match(d.q('[data-task-id="b"]').textContent, /Blocked/);
-    assert.match(d.q('[data-task-id="b"]').textContent, /Blocked before the coding assistant started/);
-    assert.match(d.q('[data-task-id="b"]').textContent, /The task stopped with an error\./);
-    assert.doesNotMatch(d.text(), /ECONNRESET/);
-    await d.goTo('#/code/p1/n');
-    assert.match(d.text(), /Not accepted/);
-    await d.goTo('#/code/p1/i');
-    assert.match(d.q('[data-task-id="i"]').textContent, /Interrupted before it finished/);
-    await d.goTo('#/code/p1/u');
-    assert.match(d.q('[data-task-id="u"]').textContent, /record can.t be read/);
+    assert.match(d.q('[data-task-id="u"]').textContent, /record can.t be read/, 'the list cannot hold it, so New task says it');
+    const said = { b: [/Blocked before the coding assistant started/, /The task stopped with an error\./], n: [/the change was not accepted/], i: [/Interrupted before it finished/], u: [/record can.t be read/] };
+    for (const [id, words] of Object.entries(said)) {
+      await d.goTo(`#/code/p1/${id}`);
+      for (const re of words) assert.match(d.q(`[data-task-id="${id}"]`).textContent, re, id);
+      assert.doesNotMatch(d.text(), /ECONNRESET/);
+    }
   });
 });
 

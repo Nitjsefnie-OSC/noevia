@@ -40,15 +40,14 @@ test('a member whose own project the server answers reads it: the repository, th
   const c = memberServer();
   await openMember(c, '', async (d) => {
     assert.match(d.text(), /Repository\s+api, web/);
-    assert.match(d.text(), /Tidy the readme/);
-    assert.match(d.text(), /Rename the helper/);
     assert.equal(d.text().split(LINE).length - 1, 1, 'the one line, once');
     assert.equal(d.byText('p', LINE).tagName, 'P', 'a plain paragraph');
     await d.goTo('#/code/p1/t3');
     assert.match(d.text(), /Finished after 3 tool calls/);
     await d.goTo('#/code/p1/t2');
-    assert.ok(d.q('pre[aria-label="Changes to notes.md"]'), 'the edit is shown');
-    assert.match(d.q('[data-task-id="t2"]').textContent, /Write notes\.md/, 'the pending card says what the task asks to do');
+    assert.match(d.q('[role="group"][aria-label="Changes to notes.md"]').textContent, /hello from the task/, 'the edit is shown');
+    assert.match(d.q('[data-task-id="t2"]').textContent, /Write notes\.md/, 'what the task asks to do');
+    assert.equal(d.question(), null, 'nothing to answer');
     assert.equal(count(d.requests, /\/changes$/), 0, 'the finished change is an administrator\'s: not asked for');
   });
 });
@@ -85,9 +84,11 @@ test('an administrator has every control and no read-only line', async () => {
   const a = codeServer({ tasks: [EDIT] });
   await openCode(server, { flags: FLAGS, task: 't2', routes: a.routes }, async (d) => {
     assert.equal(d.text().includes(LINE), false);
-    assert.ok(d.q('select[aria-label="Repository"]') && d.q('select[aria-label="Coding assistant"]') && d.button('Stop this task…'));
+    assert.ok(d.button('Stop this task…') && d.button('Allow once') && d.button('Decline'), 'the answers');
+    await d.goTo('#/code/p1');
+    await d.click(d.button('Options'));
+    assert.ok(d.q('select[aria-label="Repository"]') && d.q('select[aria-label="Coding assistant"]'));
     assert.ok(d.byText('legend', 'What this task may do'), 'the capability boxes');
-    assert.ok(d.button('Allow once') && d.button('Decline'), 'the answer buttons');
   });
 });
 

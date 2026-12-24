@@ -123,13 +123,13 @@ test("Chat's menu: Search with the close button on the same row, New chat, Proje
   });
 });
 
-test('decisions that wait for you are counted on Code in the slim menu, where they show with every second menu away', async () => {
+test('decisions that wait for you are said on Code in the slim menu, without a badge; the line above every other page shows them', async () => {
   const base = handlerWith(CHATS);
   await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/features' ? { flags: { agents: true, codeHarness: true }, features: [] } : rel.startsWith('/api/code/active') ? { tasks: ['t1', 't2'].map((id) => ({ id, projectId: 'p1', projectName: 'Weekend trips', title: 'A made-up task', status: 'waiting_approval', stage: 'edit', updatedAt: now, approvalAction: 'write file' })) } : base(rel)) }, async (d) => {
     await mountShell(d);
-    const badge = await d.waitFor(() => entry(d, 'code')?.querySelector('.slim-badge'), { what: 'the count', timeout: 4000 });
-    assert.equal(badge.textContent, '2');
-    assert.equal(entry(d, 'agent').querySelector('.slim-badge'), null, 'counted once');
+    await d.waitFor(() => /2/.test(entry(d, 'code')?.querySelector('.sr-only')?.textContent ?? ''), { what: 'the count', timeout: 4000 });
+    assert.equal(d.q('[data-slim-menu] .slim-badge'), null);
+    assert.match(d.text(), /2 code tasks need your decision/);
     assert.ok(entry(d, 'code').querySelector('.sr-only').textContent, 'and in words');
   });
 });

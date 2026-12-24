@@ -1,0 +1,64 @@
+import { useState } from 'react';
+import type { CodeTask } from '../../shared/code/api';
+import { MarkdownPreview } from '../../shared/markdown-preview';
+import { PipelineDetails, PipelineStrip, ReviewVerdict } from '../components/PipelineCards';
+import { shortAge } from '../data/workspace';
+import { capabilityLine, elapsedText, isActiveCode, isMessageStart, metaLine, networkLines, resultLine, reviewDecision, taskOutcome, taskProblem, taskTitle } from '../lib/code-tab-model';
+import '../i18n/common';
+import '../i18n/projects';
+import { useT } from '../i18n';
+
+const STEPS = 6;
+
+/** A task as talk: his message, what the assistant said, what it did as quiet lines, how it stands. What is only looked up now and then is under Details. */
+export function CodeTalk({ task }: { task: CodeTask }) {
+  const t = useT();
+  const [allSteps, setAllSteps] = useState(false);
+  const active = isActiveCode(task);
+  const problem = taskProblem(task);
+  const output = task.assistantOutput?.text?.trim();
+  const steps = task.steps ?? [];
+  const net = !active && task.result?.network ? networkLines(task.result.network) : null;
+  return (
+    <>
+      <div className="code-said"><div dir="auto">{taskTitle(task)}</div>{isMessageStart(task) && <p>{t('projects.code.messageStart')}</p>}</div>
+      <PipelineStrip task={task} />
+      {output && (
+        <section aria-label={t('projects.code.assistantSaid')} className="code-answer" dir="auto">
+          <MarkdownPreview text={output} autolink />
+          {task.assistantOutput?.truncated && <p className="code-quiet">{t('projects.code.answerShortened')}</p>}
+        </section>
+      )}
+      {(steps.length > 0 || active) && (
+        <div className="code-did">
+          {steps.length > STEPS && <button type="button" aria-expanded={allSteps} onClick={() => setAllSteps(!allSteps)}>{allSteps ? t('projects.code.showFewer') : t('projects.code.earlierSteps', { count: steps.length - STEPS })}</button>}
+          {steps.length > 0 && <ol aria-label={t(active ? 'projects.task.latestSteps' : 'projects.code.steps')}>{(allSteps ? steps : steps.slice(-STEPS)).map((s) => <li key={s.id} data-status={s.status}>{s.title}{s.status === 'failed' ? ` · ${t('projects.code.rowFailed')}` : ''}</li>)}</ol>}
+        </div>
+      )}
+      {problem && <p role="alert" className="code-problem">{problem}</p>}
+      {net && !net.none && net.refused && <p className="code-problem">{t('projects.code.netRefused', { hosts: net.refused })}</p>}
+      {!active && task.review && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task) && <p>{reviewDecision(task)}</p>}</section>}
+      <details className="code-fold" data-code-details="">
+        <summary>{taskOutcome(task)} · {elapsedText(task)}</summary>
+        <div>
+          <p>{t('projects.code.updated', { when: shortAge(task.updatedAt) })}</p>
+          <p>{capabilityLine(task)}</p>
+          {task.plan && task.plan.status !== 'skipped' && task.plan.subQuestions.length > 0 && (
+            <div><p>{t('projects.code.planReported')}</p>
+              <ul>{task.plan.subQuestions.map((p, i) => <li key={i}>{p}</li>)}</ul>
+              {task.plan.truncated && <p>{t('projects.code.planShortened')}</p>}</div>
+          )}
+          <PipelineDetails task={task} />
+          {!active && task.result && <p>{resultLine(task)}</p>}
+          {net && (net.none ? <p>{t('projects.code.netNone')}</p> : net.reached && <p>{t('projects.code.netReached', { hosts: net.reached })}</p>)}
+          {!active && task.meta && (
+            <>
+              {metaLine(task.meta) && <p>{metaLine(task.meta)}</p>}
+              {task.meta.limitations.length > 0 && <div><p>{t('projects.code.notReported', { count: task.meta.limitations.length })}</p><ul>{task.meta.limitations.map((l) => <li key={l}>{l}</li>)}</ul></div>}
+            </>
+          )}
+        </div>
+      </details>
+    </>
+  );
+}

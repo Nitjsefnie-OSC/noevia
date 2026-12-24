@@ -112,13 +112,10 @@ export function useCodeTasksFeed(open: boolean): void {
   useVisibleInterval(ready && open, () => asker(), tasks.some(isActiveCode) ? 5_000 : 20_000);
 }
 
-/** The rows under their projects: the project with the newest task first, and in it the newest task first. */
-export function groupTasks(tasks: readonly CodeTaskRow[]): { id: string; name: string; tasks: CodeTaskRow[] }[] {
-  const groups = new Map<string, { id: string; name: string; tasks: CodeTaskRow[] }>();
-  for (const task of [...tasks].sort((a, b) => b.updatedAt - a.updatedAt)) {
-    const group = groups.get(task.projectId) ?? { id: task.projectId, name: task.projectName, tasks: [] };
-    group.tasks.push(task);
-    groups.set(task.projectId, group);
-  }
-  return [...groups.values()];
+export type Need = 'waiting' | 'working' | 'earlier';
+/** The rows by what they need from him: an answer, nothing yet, nothing any more. The newest first in each. */
+export function needGroups(tasks: readonly CodeTaskRow[]): { need: Need; tasks: CodeTaskRow[] }[] {
+  const of = (x: CodeTaskRow): Need => (x.status === 'waiting_approval' ? 'waiting' : isActiveCode(x) ? 'working' : 'earlier');
+  const newest = [...tasks].sort((a, b) => b.updatedAt - a.updatedAt);
+  return (['waiting', 'working', 'earlier'] as const).map((need) => ({ need, tasks: newest.filter((x) => of(x) === need) })).filter((g) => g.tasks.length > 0);
 }
