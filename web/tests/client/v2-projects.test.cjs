@@ -48,7 +48,12 @@ async function withDom(fn, { projects = [project()], onRequest } = {}) {
     const rel = u.replace(/^https?:\/\/[^/]+/, '');
     let m;
     if (rel === '/api/workspace') return json({ projects: world.projects, freeChats: [] });
-    if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(rel))) { Object.assign(world.projects.find((p) => p.id === m[1]), body); return json({ ok: true }); }
+    if ((m = /^\/api\/projects\/([^/]+)\/config$/.exec(rel))) {
+      const p = world.projects.find((x) => x.id === m[1]), { was, ...patch } = body;
+      // As the server does (rs/crates/server-projects config.rs): instructions are never written over unseen.
+      if (was && was.instructions !== (p.instructions || '') && patch.instructions !== p.instructions) return json({ error: 'Project changed; retry.', changed: 'instructions', now: p.instructions || '' }, 409);
+      Object.assign(p, patch); return json({ ok: true });
+    }
     if ((m = /^\/api\/projects\/([^/]+)\/files$/.exec(rel)) && method === 'DELETE') {
       const p = world.projects.find((x) => x.id === m[1]); p.files = p.files.filter((f) => f.name !== body.path); return json({ ok: true });
     }
@@ -121,7 +126,7 @@ test('instructions: editable, Save is off until something changes, save sends th
     await click(byText('button', 'Save instructions'));
     await settle();
     const post = world.requests.find((r) => r.method === 'POST' && r.url.endsWith('/api/projects/p1/config'));
-    assert.deepEqual(post.body, { instructions: 'Answer briefly.' });
+    assert.deepEqual(post.body, { instructions: 'Answer briefly.', was: { instructions: '' } });
     assert.equal(world.projects[0].instructions, 'Answer briefly.');
     assert.equal(q('textarea[aria-label="Project instructions"]').value, 'Answer briefly.');
     assert.equal(q('[role=status]').textContent, 'Saved.');
@@ -230,7 +235,7 @@ test('instructions: unsaved words come back beside newer instructions from anoth
   });
 });
 
-test('instructions: Save looks first; newer text from another device this page has not read yet is not written over, and "Keep mine" then saves', async () => {
+test('instructions: newer text from another device this page has not read yet is not written over, and "Keep mine" then saves', async () => {
   await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
     const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
     world.projects[0].instructions = 'Old text';
@@ -240,13 +245,14 @@ test('instructions: Save looks first; newer text from another device this page h
     world.projects[0].instructions = '';
     await click(byText('button', 'Save instructions'));
     await settle();
-    assert.equal(configs(world).length, 0);
+    assert.equal(world.projects[0].instructions, '', 'nothing was written over');
     assert.match(choice(q).textContent, /removed somewhere else since you started/);
     await click(byText('button', 'Keep mine'));
     assert.equal(!!choice(q), false);
     await click(byText('button', 'Save instructions'));
     await settle();
-    assert.deepEqual(configs(world).map((r) => r.body), [{ instructions: 'Mine' }]);
+    assert.deepEqual(configs(world).map((r) => r.body), [{ instructions: 'Mine', was: { instructions: 'Old text' } }, { instructions: 'Mine', was: { instructions: '' } }]);
+    assert.equal(world.projects[0].instructions, 'Mine');
     assert.equal(q('[role=status]').textContent, 'Saved.');
   });
 });
@@ -326,7 +332,7 @@ test('instructions: saved here, then the old text is put back on another device:
 test('instructions: the box ends where the server does', async () => {
   const fs = require('node:fs');
   const rust = fs.readFileSync(path.join(ROOT, '..', 'rs', 'crates', 'server-projects', 'src', 'config.rs'), 'utf8');
-  const kept = Number(/"instructions",\s*JValue::Str\(wtf16::slice\(text, (\d+)\)\)/.exec(rust)[1]);
+  const kept = Number(/const INSTRUCTIONS_MAX: usize = (\d+);/.exec(rust)[1]);
   await withDom(async ({ React, load, mount, live, settle, q }) => {
     const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
     await mount(React.createElement(live(InstructionsCard)));
@@ -358,7 +364,7 @@ test('instructions: a save that fails after he left and came back is said on the
 });
 
 test('instructions: when Save finds newer text and the page cannot be read again, the question is asked all the same', async () => {
-  let reads = 0, checking = false;
+  let checking = false;
   await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
     const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
     world.projects[0].instructions = 'Old text';
@@ -369,16 +375,55 @@ test('instructions: when Save finds newer text and the page cannot be read again
     checking = true;
     await click(byText('button', 'Save instructions'));
     await settle();
-    assert.equal(configs(world).length, 0);
+    assert.equal(world.projects[0].instructions, 'From the other device', 'nothing was written over');
     assert.match(choice(q)?.textContent ?? '', /changed somewhere else.*From the other device/);
     checking = false;
     await click(byText('button', 'Use the new text'));
     assert.equal(q('textarea').value, 'From the other device');
   }, { onRequest: (u, method) => {
-    // The look before the save is answered; the read of the whole page after it is not.
-    if (checking && method === 'GET' && u.endsWith('/api/workspace') && ++reads > 1) return json({ error: 'HTTP 500' }, 500);
+    if (checking && method === 'GET' && u.endsWith('/api/workspace')) return json({ error: 'HTTP 500' }, 500);
     return undefined;
   } });
+});
+
+test('instructions: a save whose answer never came was his own; saving more words after it asks nothing', async () => {
+  let lose = true;
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    world.projects[0].instructions = 'Old text';
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'One');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.match(q('[role=alert]')?.textContent ?? '', /./, 'it could not know');
+    await setValue(q('textarea'), 'One and two');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.equal(!!choice(q), false);
+    assert.equal(world.projects[0].instructions, 'One and two');
+    assert.equal(q('[role=status]').textContent, 'Saved.');
+  }, { onRequest: (u, method, body, world) => {
+    if (!lose || method !== 'POST' || !u.endsWith('/config')) return undefined;
+    lose = false;
+    world.projects[0].instructions = body.instructions;
+    return Promise.reject(new TypeError('Failed to fetch'));
+  } });
+});
+
+test('instructions: another 409 is a failure like any other, not a change from elsewhere', async () => {
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'Mine');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.equal(!!choice(q), false);
+    assert.equal(!!q('[role=alert]'), true);
+    assert.equal(q('textarea').value, 'Mine');
+    await click(byText('button', 'Discard'));
+  }, { onRequest: (u, method) => (method === 'POST' && u.endsWith('/config') ? json({ error: 'busy' }, 409) : undefined) });
 });
 
 test('instructions on a phone: a save that fails after the row was closed is said on the closed row, and still when the page is opened again', async () => {

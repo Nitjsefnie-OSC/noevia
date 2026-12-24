@@ -531,6 +531,18 @@ export function saveProjectConfig(
   return postJson(`/api/projects/${encodeURIComponent(projectId)}/config`, patch);
 }
 
+/** Saves a project's instructions unless they changed since `was`, the text the writing started from. The server compares and saves in one go, so nothing fits in
+ *  between. `now` is the text that is there instead; then nothing was saved. */
+export async function saveInstructions(projectId: string, instructions: string, was: string): Promise<{ saved: true } | { saved: false; now: string }> {
+  const res = await postApiJson(`/api/projects/${encodeURIComponent(projectId)}/config`, { instructions, was: { instructions: was } });
+  if (res.status === 409) {
+    const body = await res.clone().json().catch(() => null) as { changed?: unknown; now?: unknown } | null;
+    if (body?.changed === 'instructions' && typeof body.now === 'string') return { saved: false, now: body.now };
+  }
+  await readApiJson(res);
+  return { saved: true };
+}
+
 /** Decide a pending write tool call. 'approve_all' also stops asking for the
  *  rest of this chat; there is deliberately no global "never ask". */
 export function decideToolApproval(

@@ -18,6 +18,12 @@
 //! again, #1919, #1914). The documents and originals of a source that left are pruned once the
 //! list without it is on disk.
 //!
+//! `was: {"instructions": "<the text the writing started from>"}` beside new instructions makes them a save
+//! that writes over nothing unseen: when the project holds another text by now, the answer is 409
+//! `{ error, changed: "instructions", now: "<that text>" }` and nothing of the patch is saved. The look and the
+//! save happen under the store's one lock, so no other save fits between them. A client that sends no `was`
+//! is served as before.
+//!
 //! What the route needs of the outside is passed in [`Env`]: core's published catalogue (the project
 //! icons, the toolbox ids), whether a provider is registered, and whether the engine can serve a
 //! model as a chat model.
@@ -36,6 +42,8 @@ use std::path::Path;
 pub const BODY_LIMIT: usize = 1024 * 1024;
 /// contracts/project-limits.json `nameMaxLength`.
 const NAME_MAX: usize = lifecycle::NAME_MAX;
+/// The longest instructions, in UTF-16 units; the page's box ends there too (web ProjectCards.tsx).
+const INSTRUCTIONS_MAX: usize = 8000;
 /// reasoning-effort.cjs EFFORTS.
 const EFFORTS: [&str; 3] = ["default", "low", "high"];
 /// routing-modes.cjs MODES / WHEN_SENSITIVE.
@@ -378,6 +386,35 @@ fn same_text(dir: &Path, project: &str, a: &JValue, b: &JValue) -> bool {
     read(a) == read(b)
 }
 
+/// The refusal of a save that would write over instructions its writer has not seen; `None` lets it go on.
+/// What the project already holds is no change, whoever saved it. Anything but the one known field is
+/// refused: a client must never believe that something was compared when it was not.
+fn unseen(stored: &JValue, patch: &JValue) -> Option<Reply> {
+    if !lifecycle::has_own(patch, "was") {
+        return None;
+    }
+    let was = match patch.get("was") {
+        JValue::Obj(items) if items.len() == 1 => typed_str(patch.get("was").get("instructions")),
+        _ => None,
+    };
+    let (Some(was), Some(text)) = (was, typed_str(patch.get("instructions"))) else {
+        return Some(Reply::error(
+            400,
+            "was may only hold the instructions, beside new ones",
+        ));
+    };
+    let now = typed_str(stored.get("instructions")).unwrap_or("");
+    if now == was || now == wtf16::slice(text, INSTRUCTIONS_MAX) {
+        return None;
+    }
+    let body = JValue::obj([
+        ("error", JValue::from("Project changed; retry.")),
+        ("changed", JValue::from("instructions")),
+        ("now", JValue::from(now)),
+    ]);
+    Some(wtf16::stringify(&body).map_or_else(Reply::internal, |text| Reply::json(409, text)))
+}
+
 /// The patch applied to the (healed) stored project, in Node's order. `Err` is the answer to send.
 fn patch_project(
     dir: &Path,
@@ -389,6 +426,9 @@ fn patch_project(
     // projectAppearance (`Object.hasOwn(patch, ...)`, a null patch is the TypeError).
     if matches!(patch, JValue::Null) {
         return Err(Reply::internal());
+    }
+    if let Some(reply) = unseen(stored, patch) {
+        return Err(reply);
     }
     let wants_icon = lifecycle::has_own(patch, "icon");
     let look = if wants_icon || lifecycle::has_own(patch, "color") {
@@ -431,7 +471,7 @@ fn patch_project(
         put(
             &mut project,
             "instructions",
-            JValue::Str(wtf16::slice(text, 8000)),
+            JValue::Str(wtf16::slice(text, INSTRUCTIONS_MAX)),
         );
     }
     let model = typed_str(patch.get("model")).filter(|m| !m.is_empty());
@@ -968,6 +1008,110 @@ mod tests {
         // A blank name leaves the name.
         run(&f, r#"{"name":"   "}"#);
         assert_eq!(f.project().get("name").as_str().map(wtf16::len), Some(120));
+    }
+
+    /// Two devices start from the same text. The second save is told so, with the text it had not seen.
+    #[test]
+    fn instructions_are_not_written_over_unseen() {
+        let f = Fixture::new(BASE);
+        let ok = |(status, _): (u16, String)| assert_eq!(status, 200);
+        let mine = r#"{"instructions":"mine","name":"Renamed","was":{"instructions":"i"}}"#;
+        ok(run(
+            &f,
+            r#"{"instructions":"theirs \"é\" 🌳","was":{"instructions":"i"}}"#,
+        ));
+        let before = f.raw();
+        let (status, body) = run(&f, mine);
+        let said = wtf16::parse(&body).unwrap();
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(said.get("changed").as_str(), Some("instructions"));
+        assert_eq!(said.get("now").as_str(), Some("theirs \"é\" 🌳"));
+        assert_eq!(f.raw(), before, "not the name either");
+        // Now it has seen it.
+        ok(run(
+            &f,
+            r#"{"instructions":"mine","was":{"instructions":"theirs \"é\" 🌳"}}"#,
+        ));
+        assert!(!f.raw().contains("\"was\""), "a question, not a field");
+        // The same save again, its first answer lost on the way: there already.
+        let (status, body) = run(&f, mine.replace(r#""name":"Renamed","#, "").as_str());
+        assert_eq!(
+            (status, body.as_str()),
+            (200, r#"{"ok":true,"unchanged":true}"#)
+        );
+        // Emptied elsewhere is a change as well.
+        ok(run(&f, r#"{"instructions":""}"#));
+        let (status, body) = run(
+            &f,
+            r#"{"instructions":"more","was":{"instructions":"mine"}}"#,
+        );
+        assert_eq!(
+            (status, wtf16::parse(&body).unwrap().get("now").as_str()),
+            (409, Some(""))
+        );
+        // Another field moving is none of its business, and without `was` it goes as it always did.
+        ok(run(&f, r#"{"goal":"another"}"#));
+        ok(run(
+            &f,
+            r#"{"instructions":"more","was":{"instructions":""}}"#,
+        ));
+        ok(run(&f, r#"{"instructions":"as before"}"#));
+        // A project that never had any.
+        let f = Fixture::new(&BASE.replace(r#""instructions":"i","#, ""));
+        ok(run(
+            &f,
+            r#"{"instructions":"first","was":{"instructions":""}}"#,
+        ));
+        assert_eq!(f.project().get("instructions").as_str(), Some("first"));
+    }
+
+    #[test]
+    fn a_comparison_that_is_not_made_is_refused() {
+        let f = Fixture::new(BASE);
+        let before = f.raw();
+        for patch in [
+            r#"{"instructions":"x","was":null}"#,
+            r#"{"instructions":"x","was":"i"}"#,
+            r#"{"instructions":"x","was":{}}"#,
+            r#"{"instructions":"x","was":{"instructions":null}}"#,
+            r#"{"instructions":"x","was":{"instructions":"i","goal":"g"}}"#,
+            r#"{"goal":"x","was":{"goal":"g"}}"#,
+            r#"{"goal":"x","was":{"instructions":"i"}}"#,
+        ] {
+            assert_eq!(run(&f, patch).0, 400, "{patch}");
+        }
+        assert_eq!(f.raw(), before);
+    }
+
+    /// Many devices at once, all from the same text: one gets through, and every other hears of it.
+    #[test]
+    fn of_saves_at_the_same_moment_one_gets_through() {
+        let f = Fixture::new(BASE);
+        let answers: Vec<(u16, String)> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..8)
+                .map(|n| {
+                    let f = &f;
+                    s.spawn(move || {
+                        run(
+                            f,
+                            &format!(
+                                r#"{{"instructions":"from {n}","was":{{"instructions":"i"}}}}"#
+                            ),
+                        )
+                    })
+                })
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(answers.iter().filter(|(s, _)| *s == 200).count(), 1);
+        let kept = f.project().get("instructions").as_str().unwrap().to_owned();
+        for (_, body) in answers.iter().filter(|(s, _)| *s == 409) {
+            assert_eq!(
+                wtf16::parse(body).unwrap().get("now").as_str(),
+                Some(kept.as_str())
+            );
+        }
+        assert_eq!(answers.iter().filter(|(s, _)| *s == 409).count(), 7);
     }
 
     #[test]

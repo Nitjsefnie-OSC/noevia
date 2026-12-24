@@ -13,8 +13,7 @@ import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
-import { WORKSPACE_KEY, fetchWorkspace, saveProjectConfig } from '../../shared/api';
-import { invalidateCached } from '../../shared/request-cache';
+import { saveInstructions, saveProjectConfig } from '../../shared/api';
 import type { Project } from '../../shared/types';
 import '../i18n/common';
 import '../i18n/projects';
@@ -28,12 +27,13 @@ export function useProjectSave(firstError: string | null = null) {
   const { refresh } = useWorkspace();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(firstError);
-  /** `ahead` is asked right before the save and can call it off (the workspace is then only read again); `failed` hears of a failure even when the card is gone. */
-  const run = async (projectId: string, patch: Parameters<typeof saveProjectConfig>[1], fallback: string, { ahead, failed }: { ahead?: () => Promise<boolean>; failed?: (message: string) => void } = {}): Promise<boolean> => {
+  /** `write` takes the place of the plain save and says whether it saved; `failed` hears of a failure even when the card is gone. */
+  const run = async (projectId: string, patch: Parameters<typeof saveProjectConfig>[1], fallback: string, { write, failed }: { write?: () => Promise<boolean>; failed?: (message: string) => void } = {}): Promise<boolean> => {
     setBusy(true); setError(null);
     try {
-      if (ahead && !(await ahead())) { await refresh(); return false; }
-      await saveProjectConfig(projectId, patch); await refresh(); return true;
+      let saved = true;
+      if (write) saved = await write(); else await saveProjectConfig(projectId, patch);
+      await refresh(); return saved;
     } catch (e) { const message = plainError(e, fallback); setError(message); failed?.(message); return false; }
     finally { setBusy(false); }
   };
@@ -48,13 +48,6 @@ const unsaved = new Map<string, Unsaved>();
 const onFailed = new Set<(key: string, message: string) => void>();
 /** What the server keeps of instructions, counted as it counts (UTF-16 units). More could be typed but not saved, so the box ends here. */
 const INSTRUCTIONS_MAX = 8000;
-
-/** What the server holds for a project right now, not what this page last read. */
-async function instructionsNow(projectId: string): Promise<string | null> {
-  invalidateCached(WORKSPACE_KEY);
-  const found = (await fetchWorkspace()).projects?.find((p) => p.id === projectId);
-  return found ? found.instructions || '' : null;
-}
 
 /**
  * A text box for a value saved on the project. Follows the saved value until the person starts typing. When the saved value then changes elsewhere (another
@@ -121,15 +114,18 @@ function Instructions({ project }: { project: Project }) {
     if (!dirty || busy || changed) return;
     const text = draft.replace(/\s+$/, '');
     const done = await run(project.id, { instructions: text }, t('projects.cards.instrSaveFailed'), {
-      // This page may have read the project a while ago: newer instructions are never written over without asking.
-      ahead: async () => {
-        const now = await instructionsNow(project.id);
-        if (now !== null && isDirty(base, now) && isDirty(text, now)) { setLearnt(now); return false; }
+      // This page may have read the project a while ago, and another device can save in this very moment: the server compares.
+      write: async () => {
+        const before = sent.current;
         sending(text);
         // Kept with the words: a card that takes this one's place must know that the text is his own.
         const mine = unsaved.get(key);
         if (mine) unsaved.set(key, { ...mine, sent: text });
-        return true;
+        let answer = await saveInstructions(project.id, text, base);
+        // His own last save, whose answer never came: that is no change from elsewhere.
+        if (!answer.saved && before !== null && answer.now === before) answer = await saveInstructions(project.id, text, before);
+        if (!answer.saved) setLearnt(answer.now);
+        return answer.saved;
       },
       failed: (message) => {
         const mine = unsaved.get(key);
