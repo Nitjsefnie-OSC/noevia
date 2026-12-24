@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronDown, Lock, Pencil, Trash2 } from 'lucide-react';
 import { plainError } from '../lib/errors';
 import { archivePatch, isDirty, memoryText, memoryWithout, parseMemory } from '../lib/projects-model';
@@ -13,7 +13,8 @@ import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
 import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
-import { saveProjectConfig } from '../../shared/api';
+import { WORKSPACE_KEY, fetchWorkspace, saveProjectConfig } from '../../shared/api';
+import { invalidateCached } from '../../shared/request-cache';
 import type { Project } from '../../shared/types';
 import '../i18n/common';
 import '../i18n/projects';
@@ -23,34 +24,52 @@ import { t as tNow, useT } from '../i18n';
 const BOX = 'min-h-24 max-h-72 overflow-y-auto rounded-md px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-brand bg-field';
 
 /** Saves one change to a project and re-reads the workspace so every screen shows what the server holds. */
-export function useProjectSave() {
+export function useProjectSave(firstError: string | null = null) {
   const { refresh } = useWorkspace();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = async (projectId: string, patch: Parameters<typeof saveProjectConfig>[1], fallback: string): Promise<boolean> => {
+  const [error, setError] = useState<string | null>(firstError);
+  /** `ahead` is asked right before the save and can call it off (the workspace is then only read again); `failed` hears of a failure even when the card is gone. */
+  const run = async (projectId: string, patch: Parameters<typeof saveProjectConfig>[1], fallback: string, { ahead, failed }: { ahead?: () => Promise<boolean>; failed?: (message: string) => void } = {}): Promise<boolean> => {
     setBusy(true); setError(null);
-    try { await saveProjectConfig(projectId, patch); await refresh(); return true; }
-    catch (e) { setError(plainError(e, fallback)); return false; }
+    try {
+      if (ahead && !(await ahead())) { await refresh(); return false; }
+      await saveProjectConfig(projectId, patch); await refresh(); return true;
+    } catch (e) { const message = plainError(e, fallback); setError(message); failed?.(message); return false; }
     finally { setBusy(false); }
   };
   return { busy, error, run, clearError: () => setError(null) };
 }
 
-/** Typing that is not saved yet, by person and project, for as long as the page is open: opening another tab or chat takes the card down, not the words. */
-const unsaved = new Map<string, string>();
+/** Typing that is not saved yet, by person and project, for as long as the page is open: opening another tab or chat takes the card down, not the words. `base` is the
+ *  saved text the typing started from, `error` why the last try to save it failed. */
+interface Unsaved { draft: string; base: string; error: string | null }
+const unsaved = new Map<string, Unsaved>();
 
-/** A text box for a value saved on the project. Follows the saved value until the person starts typing. */
-function useDraft(saved: string, key: string) {
-  const [draft, setDraft] = useState(() => unsaved.get(key) ?? saved);
-  const base = useRef(saved);
-  useEffect(() => {
-    if (base.current === saved) return;
-    // A change from elsewhere (another tab, the assistant) shows up unless the person has unsaved typing.
-    if (!isDirty(base.current, draft)) setDraft(saved);
-    base.current = saved;
+/** What the server holds for a project right now, not what this page last read. */
+async function instructionsNow(projectId: string): Promise<string | null> {
+  invalidateCached(WORKSPACE_KEY);
+  const found = (await fetchWorkspace()).projects?.find((p) => p.id === projectId);
+  return found ? found.instructions || '' : null;
+}
+
+/**
+ * A text box for a value saved on the project. Follows the saved value until the person starts typing. When the saved value then changes elsewhere (another
+ * device), `changed` says so until the person has chosen: `keepMine`, or taking the new text with setDraft. `sending` names a text this card is about to save,
+ * so that its own save is not taken for somebody else's change.
+ */
+function useDraft(saved: string, kept: Unsaved | undefined) {
+  const [draft, setDraft] = useState(kept?.draft ?? saved);
+  const [base, setBase] = useState(kept?.base ?? saved);
+  const sent = useRef<string | null>(null);
+  const own = sent.current !== null && !isDirty(sent.current, saved);
+  // Before the page is drawn, so nothing is claimed for a moment that is not so.
+  useLayoutEffect(() => {
+    if (!isDirty(base, draft)) setDraft(saved);
+    if (!isDirty(base, draft) || own) { sent.current = null; setBase(saved); }
   }, [saved]);
-  useEffect(() => { if (isDirty(saved, draft)) unsaved.set(key, draft); else unsaved.delete(key); }, [key, saved, draft]);
-  return [draft, setDraft] as const;
+  const dirty = isDirty(saved, draft);
+  useLayoutEffect(() => { if (!dirty) setBase(saved); }, [dirty, saved]);
+  return { draft, setDraft, base, dirty, changed: dirty && !own && isDirty(base, saved), keepMine: () => setBase(saved), sending: (text: string) => { sent.current = text; } };
 }
 
 /**
@@ -67,10 +86,12 @@ function Instructions({ project }: { project: Project }) {
   const phone = useIsMobile();
   const userId = useContext(SessionContext)?.user.id ?? '';
   const saved = project.instructions || '';
-  const [draft, setDraft] = useDraft(saved, `${userId}/${project.id}`);
-  const { busy, error, run, clearError } = useProjectSave();
+  const key = `${userId}/${project.id}`;
+  const [kept] = useState(() => unsaved.get(key));
+  const { draft, setDraft, base, dirty, changed, keepMine, sending } = useDraft(saved, kept);
+  const { busy, error, run, clearError } = useProjectSave(kept?.error);
+  useEffect(() => { if (dirty) unsaved.set(key, { draft, base, error }); else unsaved.delete(key); }, [key, dirty, draft, base, error]);
   const [justSaved, setJustSaved] = useState(false);
-  const dirty = isDirty(saved, draft);
   const [open, setOpen] = useState(dirty);
   const bodyId = useId();
   const row = useRef<HTMLButtonElement>(null);
@@ -79,8 +100,19 @@ function Instructions({ project }: { project: Project }) {
   // Save and Discard go away once used on a phone: a keyboard or screen reader carries on from the row, not from the top of the page.
   const leaveActions = () => { if (phone && document.activeElement !== box.current) row.current?.focus({ preventScroll: true }); };
   const save = async () => {
-    if (!dirty || busy) return;
-    if (await run(project.id, { instructions: draft.replace(/\s+$/, '') }, t('projects.cards.instrSaveFailed'))) { setJustSaved(true); leaveActions(); }
+    if (!dirty || busy || changed) return;
+    const text = draft.replace(/\s+$/, '');
+    const done = await run(project.id, { instructions: text }, t('projects.cards.instrSaveFailed'), {
+      // This page may have read the project a while ago: newer instructions are never written over without asking.
+      ahead: async () => {
+        const now = await instructionsNow(project.id);
+        if (now !== null && isDirty(base, now) && isDirty(text, now)) return false;
+        sending(text);
+        return true;
+      },
+      failed: (message) => { const mine = unsaved.get(key); if (mine) unsaved.set(key, { ...mine, error: message }); },
+    });
+    if (done) { setJustSaved(true); leaveActions(); }
   };
   // Phone: Save appears under the box while the on-screen keyboard is up, so bring it above the keyboard, now and when the keyboard changes the room there is.
   useEffect(() => {
@@ -89,9 +121,9 @@ function Instructions({ project }: { project: Project }) {
     reveal();
     window.addEventListener('noevia:viewport', reveal);
     return () => window.removeEventListener('noevia:viewport', reveal);
-  }, [phone, open, dirty]);
+  }, [phone, open, dirty, changed]);
   const first = draft.trim().slice(0, 160).replace(/\s+/g, ' ');
-  const status = dirty ? t('projects.cards.unsaved') : justSaved ? t('projects.cards.saved') : '';
+  const status = changed ? '' : dirty ? t('projects.cards.unsaved') : justSaved ? t('projects.cards.saved') : '';
   return (
     <Card data-project-instructions="">
       {phone ? (
@@ -99,12 +131,13 @@ function Instructions({ project }: { project: Project }) {
           <span className="flex min-w-0 flex-1 flex-col gap-1">
             <span data-slot="card-title" className="text-sm font-medium text-fg">{t('projects.cards.instructions')}</span>
             {!open && first && <span data-instructions-preview="" className="line-clamp-2 break-words text-sm text-fg-muted">{first}</span>}
-            {!open && dirty && <span className="text-xs text-fg-subtle">{t('projects.cards.unsaved')}</span>}
+            {!open && dirty && <span className="text-xs text-fg-subtle">{changed ? t('projects.cards.instrChangedShort') : t('projects.cards.unsaved')}</span>}
           </span>
           {!open && !first && <span className="text-sm text-fg-subtle">{t('projects.cards.instrNone')}</span>}
           <ChevronDown aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-sm ease-standard motion-reduce:transition-none', open && 'rotate-180')} />
         </button>
       ) : <CardHeader><CardTitle>{t('projects.cards.instructions')}</CardTitle></CardHeader>}
+      {phone && !open && error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {(!phone || open) && (
         <div id={bodyId} className="flex flex-col gap-3">
           <p className="text-xs text-fg-subtle">{t('projects.cards.instrHint')}</p>
@@ -119,9 +152,19 @@ function Instructions({ project }: { project: Project }) {
             className={BOX}
           />
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-          <div ref={actions} className={cn('flex items-center justify-between gap-2', phone && 'scroll-mb-4 flex-wrap', phone && status === '' && 'sr-only')}>
+          {changed && (
+            <div ref={actions} role="group" aria-label={t('projects.cards.instrChangedShort')} data-instructions-changed="" className="flex scroll-mb-4 flex-col gap-2">
+              <p role="alert" className="text-sm text-fg">{t(saved ? 'projects.cards.instrChanged' : 'projects.cards.instrRemoved')}</p>
+              {saved && <p tabIndex={0} role="region" aria-label={t('projects.cards.instrNewText')} className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words rounded-md bg-bg px-3 py-2 text-sm text-fg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{saved}</p>}
+              <span className="flex flex-wrap justify-end gap-2">
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setDraft(saved); clearError(); leaveActions(); }}>{t('projects.cards.instrUseNew')}</Button>
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => { keepMine(); leaveActions(); }}>{t('projects.cards.instrKeepMine')}</Button>
+              </span>
+            </div>
+          )}
+          <div ref={changed ? undefined : actions} className={cn('flex items-center justify-between gap-2', phone && 'scroll-mb-4 flex-wrap', (phone || changed) && status === '' && 'sr-only')}>
             <span role="status" className={cn('text-xs text-fg-subtle', phone && 'w-full')}>{status}</span>
-            {(!phone || dirty) && (
+            {!changed && (!phone || dirty) && (
               <span className={cn('flex gap-2', phone && 'w-full flex-wrap justify-end')}>
                 {dirty && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(saved); clearError(); leaveActions(); }}>{t('projects.cards.discard')}</Button>}
                 <Button size="sm" variant="brand" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveInstr')}</Button>
