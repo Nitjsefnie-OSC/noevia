@@ -4,6 +4,12 @@
 .question-words p { margin: 0; color: var(--text-subtle); font-size: 13px; line-height: 19px; overflow-wrap: anywhere }
 .question-words p:first-child { color: var(--text); font-size: 16px; font-weight: 600; line-height: 24px }
 .question-words p.question-warn { color: var(--text); font-size: 14px }
+.nv-question:focus { outline: 0 }
+.nv-question:focus-visible { outline: 2px solid var(--text); outline-offset: -2px }
+.question-more { grid-column: 2; display: flex; align-items: center; gap: var(--sp-2); justify-self: start; min-height: 32px; margin-top: var(--sp-1); color: var(--text); font-size: 14px; text-align: start; text-decoration: underline; text-underline-offset: 3px }
+.question-more svg { flex: none; width: 15px; height: 15px }
+.question-more:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: var(--radius-sm) }
+@media (pointer: coarse) { .question-more { min-height: 44px; margin-top: 0 } }
 .question-answers { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; margin: var(--sp-2) 0 0 calc(-1 * var(--sp-2)) }
 .question-answers button { min-height: 44px; padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; font-weight: 500; text-align: start }
 .question-answers button[data-answer="approve"] { min-height: 44px; margin-inline-start: auto; padding: var(--sp-1) var(--sp-4); background: var(--ask); color: var(--ask-fg); font-weight: 600 }

@@ -21,7 +21,7 @@ import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHa
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
-import { AgentsOff, AgentsUnreachable, CodeRouteOff, WorkflowsRouteOff } from '../surfaces/AgentsOff';
+import { AgentsOff, AgentsUnreachable, CodeRouteOff, CodeUnreachable, WorkflowsRouteOff } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
@@ -107,6 +107,7 @@ export function WorkflowsRoute() {
 function CodeRoute() {
   const access = useCodeAccess();
   if (access === 'checking') return null;
+  if (access === 'failed') return <CodeUnreachable />;
   return access === 'allowed' ? <CodeSurface /> : <CodeRouteOff />;
 }
 

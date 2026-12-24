@@ -19,6 +19,7 @@ const model = () => server.ssrLoadModule('/src/v2/lib/question-model.ts');
 const ask = (over = {}) => ({ ...APPROVAL, ...over });
 const edit = (diff, over = {}) => ask({ action: 'edit_file', title: 'Edit a.js', command: '', arguments: null, paths: ['a.js'], diff: { path: 'a.js', ...diff }, ...over });
 const FLAGS = { codeHarness: true };
+const waiting = task({ status: 'waiting_approval', approval: APPROVAL });
 const box = (d) => d.q('textarea[aria-label="What the task should do"]');
 
 test('its colours are its own and readable, dark and light', () => {
@@ -40,17 +41,88 @@ test('only Question.tsx draws it, and nothing the model writes can', () => {
   for (const f of walk(path.join(V2, 'genui'))) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /components\/Question|nv-question/, path.basename(f));
 });
 
-test('without the whole action there is no Allow, of either kind; Decline is always there', async () => {
-  const { questionWords } = await model();
-  const long = 'x'.repeat(4000);
-  const cannot = { 'new text cut by the server': edit({ oldText: 'a', newText: long }), 'old text cut': edit({ oldText: long, newText: 'a' }), 'an edit with no text': edit({}, { diff: null }), 'a command nobody handed over': ask({ command: '', arguments: null }), 'a plan with nothing in it': ask({ action: 'approve_plan', plan: null, arguments: null }) };
-  for (const [why, a] of Object.entries(cannot)) {
-    const w = questionWords(a);
-    assert.deepEqual([w.approve, w.standing, w.decline, w.whole], [null, null, 'Decline', false], why);
-    assert.match(w.detail, /can.t be shown, so it can.t be allowed here/, why);
-  }
-  const can = { 'a whole edit': edit({ oldText: 'a', newText: 'b' }), 'a new file': edit({ oldText: null, newText: 'b' }), 'cut, but the call itself holds the whole text': edit({ oldText: 'a', newText: long }, { arguments: { path: 'a.js', content: `${long}and more` } }), 'a command': ask() };
-  for (const [why, a] of Object.entries(can)) assert.deepEqual([questionWords(a).approve, questionWords(a).whole], ['Allow once', true], why);
+// Security's cases (review of #4606, whole.mjs). The first list is what the first rule let through or could have.
+const L = 'x'.repeat(4000);
+const two = { oldText: 'a', newText: 'b' };
+const CANNOT = {
+  'both texts cut, the call holds only the old one whole, both begin alike': edit({ oldText: L, newText: L }, { arguments: { old: `${L}end` } }),
+  'both texts cut, the call holds only the old one whole': edit({ oldText: L, newText: 'y'.repeat(4000) }, { arguments: { old: `${L}end` } }),
+  'new text cut, the call holds some other long text': edit({ oldText: 'a', newText: L }, { arguments: { note: 'z'.repeat(5000) } }),
+  'an edit without its text, the call says only the path': edit({}, { diff: null, arguments: { path: 'a.js' } }),
+  'two files, only the first change came, no call': edit(two, { paths: ['a.js', 'b.js'] }),
+  'two files, only the first change came, the call names a mode': edit(two, { paths: ['a.js', 'b.js'], arguments: { mode: 'x' } }),
+  'two files, the call only names them': edit(two, { paths: ['a.js', 'b.js'], arguments: { files: ['a.js', 'b.js'], old: 'a', new: 'b' } }),
+  'a command action, the call holds no command': ask({ command: '', arguments: { cwd: '/repo' } }),
+  'an install, the call holds no command': ask({ action: 'install_dependency', command: '', arguments: { cwd: '/repo' } }),
+  'a delete without a file, the call says something else': ask({ action: 'delete', command: '', arguments: { force: true } }),
+  'a delete with only a title': ask({ action: 'delete', command: '', arguments: null }),
+  'new text cut, no call': edit({ oldText: 'a', newText: L }),
+  'old text cut, no call': edit({ oldText: L, newText: 'a' }),
+  'an edit with nothing at all': edit({}, { diff: null }),
+  'a command nobody handed over': ask({ command: '', arguments: null }),
+  'a plan with nothing in it': ask({ action: 'approve_plan', plan: null, arguments: null }),
+};
+const CAN = {
+  'the text is exactly 4000 long and the call says so': edit({ oldText: null, newText: L }, { arguments: { content: L } }),
+  'two files, the call holds both': edit(two, { paths: ['a.js', 'b.js'], arguments: { patch: '*** a.js\n-a\n+b\n*** b.js\n-c\n+d' } }),
+  'cut, nested in a list of edits': edit({ oldText: L, newText: L }, { arguments: { edits: [{ old: `${L}1`, new: `${L}2` }] } }),
+  'cut, the call holds the new text whole, the old is short': edit({ oldText: 'a', newText: L }, { arguments: { content: `${L}end` } }),
+  'a command': ask({ arguments: null }),
+  'a new file': edit({ oldText: null, newText: 'b' }),
+  'a delete with its file': ask({ action: 'delete', command: '', arguments: null, paths: ['a.js'] }),
+  'a whole edit': edit(two),
+};
+for (const [why, a] of Object.entries(CANNOT)) {
+  test(`no Allow of either kind, only Decline and a plain reason: ${why}`, async () => {
+    const w = (await model()).questionWords(a);
+    assert.deepEqual([w.approve, w.standing, w.decline, w.whole], [null, null, 'Decline', false]);
+    assert.match(w.detail, /can.t be shown in full, so you can only decline it; the assistant then carries on and can try smaller steps/);
+  });
+}
+for (const [why, a] of Object.entries(CAN)) {
+  test(`Allow once, for: ${why}`, async () => { const w = (await model()).questionWords(a); assert.deepEqual([w.approve, w.whole], ['Allow once', true]); });
+}
+
+test('until the end of a long command was in view only Decline works; a line says how far it goes on and leads there', async () => {
+  const command = Array.from({ length: 161 }, (_, i) => `echo ${i}`).join('\n');
+  const c = codeServer({ tasks: [task({ status: 'waiting_approval', approval: ask({ command, arguments: null }) })] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, inView: false }, async (d) => {
+    const on = () => ['Decline', 'Allow for this task', 'Allow once'].map((b) => !d.button(b).disabled);
+    assert.deepEqual(on(), [true, false, false]);
+    const more = d.q('[data-question-more]');
+    assert.equal(more.textContent, 'It goes on below: 161 lines in all');
+    assert.equal(d.button('Allow once').getAttribute('aria-describedby'), more.id, 'said with the button that does not work yet');
+    let led = 0;
+    d.w.HTMLElement.prototype.scrollIntoView = function () { if (this.hasAttribute('data-action-end')) led += 1; };
+    more.focus();
+    await d.click(more);
+    assert.equal(led, 1, 'by keyboard too: it is a button');
+    assert.equal(d.w.document.activeElement, d.q('[data-question]'), 'the focus stays with the question, not on an answer');
+    assert.deepEqual(on(), [true, false, false], 'being led there is not being there');
+    await d.reveal();
+    assert.deepEqual(on(), [true, true, true]);
+    assert.equal(d.q('[data-question-more]'), null);
+    await d.click(d.button('Allow once'));
+    await d.settle(60);
+    assert.deepEqual(c.decisions, [{ decision: 'approve', approvalId: 'a1' }]);
+  });
+  const again = codeServer({ tasks: [task({ status: 'waiting_approval', approval: ask({ command }) })] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: again.routes, inView: false }, async (d) => {
+    await d.click(d.button('Decline'));
+    await d.settle(60);
+    assert.deepEqual(again.decisions.map((x) => x.decision), ['deny'], 'Decline needs no reading');
+  });
+});
+
+test('having read one question is not having read the next', async () => {
+  const c = codeServer({ tasks: [waiting] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, inView: false }, async (d) => {
+    await d.reveal();
+    assert.equal(d.button('Allow once').disabled, false);
+    c.tasks = [task({ status: 'waiting_approval', approval: ask({ id: 'a2', command: 'npm publish' }) })];
+    await d.waitFor(() => d.q('[data-question="a2"]'), { what: 'the next question' });
+    assert.equal(d.button('Allow once').disabled, true);
+  });
 });
 
 test('nothing of the call is lost: what is not a repetition of what is shown is shown', async () => {
@@ -74,7 +146,6 @@ test('"Allow for this task" only where today\'s card offers it', async () => {
   }
 });
 
-const waiting = task({ status: 'waiting_approval', approval: APPROVAL });
 test('the question stands in the place of the box, is announced, and leaves the focus where it is', async () => {
   const c = codeServer({ tasks: [task()] });
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {

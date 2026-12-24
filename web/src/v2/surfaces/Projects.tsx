@@ -27,6 +27,7 @@ import { ArchiveDialog, InstructionsCard, MemoryCard, useSetArchived } from './P
 import { FilesCard } from './ProjectFiles';
 import { SkillsCard } from './ProjectSkills';
 import { ProjectTabsHost } from './ProjectTabs';
+import { ProjectCodeLine } from './ProjectCodeLine';
 import { pinPatch, splitProjects, type ProjectSort } from '../lib/projects-model';
 import '../i18n/common';
 import '../i18n/shell';
@@ -357,6 +358,7 @@ export function ProjectHome({ project }: { project: Project }) {
           <div className="min-w-0">
             <h1 className="break-words font-display text-display">{project.name}</h1>
             <p className="break-words text-sm text-fg-muted">{project.goal || t('projects.lib.noDescription')}</p>
+            <ProjectCodeLine projectId={project.id} />
           </div>
           {!project.archived && (
             <DropdownMenu>

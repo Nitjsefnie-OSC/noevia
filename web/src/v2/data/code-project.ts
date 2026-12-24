@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { cancelTask, decideTask, fetchCode, startTask, type CodeState, type CodeTask, type StartTask } from '../../shared/code/api';
 import { isDecisionStale } from '../../shared/code/decision-guard';
-import { useActivePoll } from '../lib/poll';
+import { AGAIN, useActivePoll, useVisibleInterval } from '../lib/poll';
 import { cancelFailed, codePaused, decisionFailed, isActiveCode, isPausedRefusal, readFailed, staleDecision, startFailure } from '../lib/code-tab-model';
 import { plainError } from '../lib/errors';
 import { HeldHash } from '../shell/routes';
@@ -45,7 +45,8 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
     if (!projectId) return;
     try {
       const state = await fetchCode(projectId);
-      if (here()) { setRead({ id: projectId, state, missing: null }); setReadError(''); }
+      // A read that works says that the pause is over, and what was said because of it goes too.
+      if (here()) { setRead({ id: projectId, state, missing: null }); setReadError(''); setPaused(false); setActionError((e) => (e === codePaused() ? '' : e)); }
     } catch (e) {
       if (!here()) return;
       if (isPausedRefusal(e)) { setPaused(true); if (!now.current.state) setRead({ id: projectId, state: null, missing: 'paused' }); return; }
@@ -57,6 +58,7 @@ export function useCodeProject(projectId: string, canAct: boolean): CodeProject 
   const tasks = mine.state?.tasks ?? [];
   const running = tasks.some(isActiveCode);
   useActivePoll(running, load, tasks.some((x) => x.status === 'waiting_approval'));
+  useVisibleInterval(paused && !running, load, AGAIN.ms);
   // Coming back to the page (another tab, or Settings, where an assistant may have been set up meanwhile) reads it once; while something runs the poll does.
   const under = useContext(HeldHash) !== null;
   const wasUnder = useRef(false);

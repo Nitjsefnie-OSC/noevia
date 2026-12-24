@@ -203,6 +203,106 @@ test('instructions on a phone: closing the row, or taking the card down, keeps w
   });
 });
 
+const choice = (q) => q('[data-instructions-changed]');
+const configs = (world) => world.requests.filter((r) => r.method === 'POST' && r.url.endsWith('/config'));
+
+test('instructions: unsaved words come back beside newer instructions from another device, and only a choice goes on', async () => {
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world, w }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    world.projects[0].instructions = 'Old text';
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'Mine');
+    assert.equal(!!choice(q), false, 'nothing changed elsewhere yet');
+    await mount(React.createElement('p', null, 'another page'));
+    world.projects[0].instructions = 'From the other device';
+    w.dispatchEvent(new w.Event('noevia:workspace-changed'));
+    await settle();
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    assert.equal(q('textarea').value, 'Mine');
+    assert.match(choice(q).textContent, /changed somewhere else since you started.*From the other device/);
+    assert.equal(!!byText('button', 'Save instructions'), false, 'no way past the question');
+    await click(byText('button', 'Use the new text'));
+    assert.equal(q('textarea').value, 'From the other device');
+    assert.equal(!!choice(q), false);
+    assert.equal(configs(world).length, 0, 'nothing was written over');
+  });
+});
+
+test('instructions: Save looks first; newer text from another device this page has not read yet is not written over, and "Keep mine" then saves', async () => {
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    world.projects[0].instructions = 'Old text';
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'Mine');
+    world.projects[0].instructions = '';
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.equal(configs(world).length, 0);
+    assert.match(choice(q).textContent, /removed somewhere else since you started/);
+    await click(byText('button', 'Keep mine'));
+    assert.equal(!!choice(q), false);
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.deepEqual(configs(world).map((r) => r.body), [{ instructions: 'Mine' }]);
+    assert.equal(q('[role=status]').textContent, 'Saved.');
+  });
+});
+
+test('instructions: typing on while the save is under way is not taken for a change from elsewhere', async () => {
+  let answer;
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'One');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    await setValue(q('textarea'), 'One and two');
+    world.projects[0].instructions = 'One';
+    answer(json({ ok: true }));
+    await settle();
+    assert.equal(!!choice(q), false);
+    assert.equal(q('textarea').value, 'One and two');
+    assert.equal(byText('button', 'Save instructions').disabled, false);
+    await click(byText('button', 'Discard'));
+  }, { onRequest: (u, method) => (method === 'POST' && u.endsWith('/config') ? new Promise((r) => { answer = r; }) : undefined) });
+});
+
+test('instructions on a phone: a save that fails after the row was closed is said on the closed row, and still when the page is opened again', async () => {
+  let answer;
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, w }) => {
+    onPhone(w);
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await click(instrRow(q));
+    await setValue(q('textarea'), 'Half an hour at most');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    await click(instrRow(q));
+    assert.equal(!!q('[role=alert]'), false);
+    answer(json({ error: 'HTTP 500 /api/x' }, 500));
+    await settle();
+    assert.equal(!!q('textarea'), false, 'still closed');
+    assert.match(q('[role=alert]').textContent, /Could not save the instructions/);
+    // The same with the page left before the answer comes.
+    await click(instrRow(q));
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    await mount(React.createElement('p', null, 'another page'));
+    answer(json({ error: 'HTTP 500 /api/x' }, 500));
+    await settle();
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    assert.match(q('[role=alert]').textContent, /Could not save the instructions/);
+    assert.equal(q('textarea').value, 'Half an hour at most');
+    await click(byText('button', 'Discard'));
+  }, { onRequest: (u, method) => (method === 'POST' && u.endsWith('/config') ? new Promise((r) => { answer = r; }) : undefined) });
+});
+
 test('instructions: Discard puts the saved text back; an outside change shows unless there is unsaved typing', async () => {
   await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world, w }) => {
     const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');

@@ -38,7 +38,8 @@ export function lineDiff(before: string, after: string): DiffRow[] {
   while (i < a.length && j < b.length) same();
   // Both texts end with a line break: that is the end of the last line, not one more line.
   const last = rows.at(-1);
-  if (last?.kind === 'same' && last.text === '' && before.endsWith('\n') && after.endsWith('\n')) rows.pop();
+  const ends = (t: string) => t === '' || t.endsWith('\n');
+  if (last?.text === '' && before !== after && ends(before) && ends(after)) rows.pop();
   return rows;
 }
 

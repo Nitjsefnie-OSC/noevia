@@ -3,12 +3,14 @@ import { Bot, Code2, TriangleAlert, Workflow } from 'lucide-react';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useNavFacts } from '../shell/nav-facts';
 import { useAgentsProbeError } from '../data/agents-availability';
+import { refreshCodeTasks } from '../data/code-tasks';
 import { go } from '../shell/routes';
 import { openSettingsPage } from '../shell/settings-nav';
 import { Button } from '../components/ui/button';
 import { useT } from '../i18n';
 import '../i18n/agents';
 import '../i18n/common';
+import '../i18n/projects';
 import '../i18n/shell';
 
 /** Agents is shown only when the server confirms it is on for this account (L38-063). A link or bookmark to it from an account where it is off lands here:
@@ -64,6 +66,20 @@ export function CodeRouteOff() {
           {isAdmin && <Button variant="outline" onClick={() => openSettingsPage('Assistant')}>{t('common.settings')}</Button>}
           <Button onClick={() => go('chat')}>{t('agents.off.chat')}</Button>
         </div>
+      </div>
+    </SurfaceLayout>
+  );
+}
+
+/** A member whose list gave no answer: Code may be there, so this says so. It is asked again by itself, and at once with the button. */
+export function CodeUnreachable() {
+  const t = useT();
+  return (
+    <SurfaceLayout title={t('shell.nav.code')}>
+      <div role="alert" data-code-unreachable="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+        <TriangleAlert className="size-8 text-fg-subtle" strokeWidth={1.5} aria-hidden />
+        <p className="text-sm text-fg-muted">{t('projects.task.readFailed')}</p>
+        <Button onClick={() => void refreshCodeTasks()}>{t('common.tryAgain')}</Button>
       </div>
     </SurfaceLayout>
   );

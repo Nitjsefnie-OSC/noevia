@@ -180,7 +180,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.devices.othersBusy": "Déconnexion…",
   "settings.devices.othersAsk": "Déconnecter tous les autres appareils ?",
   "settings.devices.othersBody": "Ils devront se reconnecter, pas celui-ci.",
-  "settings.devices.othersKeeps": "Clés, mots de passe d’application et apps approuvées restent.",
+  "settings.devices.othersKeeps": "Les clés, mots de passe d’application et apps approuvées continuent de fonctionner.",
   "settings.devices.othersLost": "Appareil perdu ? Retirez sa clé d’accès dans {account} et son mot de passe d’application ou son app dans {devices}.",
   "settings.devices.othersConfirm": "Déconnecter les autres",
   "settings.devices.othersDone": "Tous les autres appareils sont déconnectés.",
