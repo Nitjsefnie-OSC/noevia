@@ -19,8 +19,7 @@ export function FeatureRows({ place, from }: { place: FeaturePlace; from: Server
   const shown = switchesFor(place, from.list, kept.current);
   const held = fixedFor(place, from.list);
   if (shown.length === 0 && held.length === 0) return null;
-  // Some names end in "(Code mode)", for a list of everything; on the Code page that says nothing.
-  const nameOf = (f: (typeof shown)[number]) => (place === 'Code' ? switchName(f).replace(/\s*\([^)]*\)$/, '') : switchName(f));
+  const nameOf = (f: (typeof shown)[number]) => switchName(f);
   const problem = from.problem && shown.some((f) => f.name === from.problem?.name) ? from.problem.text : '';
   return (
     <div data-feature-rows={place} data-settings-section={switchSection(place)}>

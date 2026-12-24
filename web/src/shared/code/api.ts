@@ -69,6 +69,8 @@ export interface CodeTask {
   id: string; status: 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
   stage: string | null; error: string | null; needsReconcile?: boolean; createdAt: number; updatedAt: number;
   task: string | null; branch: string | null;
+  /** The folder it works in, from a server that says it. */
+  folder?: { id: string; name: string } | null;
   capabilities: CodeAction[]; steps: { id: string; title: string; status: string }[];
   /** Latest plan event reported by the harness; entries have no completion state. */
   plan: { status: 'proposed' | 'edited' | 'skipped'; subQuestions: string[]; truncated: boolean } | null;

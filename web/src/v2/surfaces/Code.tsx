@@ -15,7 +15,7 @@ import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
 import { patchRows } from '../lib/code-diff';
-import { isActiveCode, rowEnd, taskBadge, taskTitle } from '../lib/code-tab-model';
+import { isActiveCode, rowEnd, taskTitle } from '../lib/code-tab-model';
 import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
 import { goPath, useHashParts } from '../shell/routes';
@@ -28,6 +28,7 @@ import '../i18n/shell';
 import { useT } from '../i18n';
 import { ActionWords, AnswersMean, ChangedCode, ChangesNote, linesHere, useChanges, type LinesHere } from './CodeAction';
 import { CodeBox, PausedNotice } from './CodeBox';
+import { FolderChoice } from './CodeChoices';
 import { CodeTalk, TaskDetails } from './CodeTalk';
 import './code.css';
 
@@ -64,8 +65,8 @@ export function CodeSurface() {
     return (
       <SurfaceLayout calm title={t('shell.nav.code')}>
         <div className="code-home" data-code-page="list">
-          {canAct && <button type="button" className="nav-i primary" onClick={() => goPath('code', 'new')}><SquarePen className="i" strokeWidth={1.6} aria-hidden /><span>{t('projects.code.newTask')}</span></button>}
           <CodeList surface="code" />
+          {canAct && <button type="button" data-code-new="" className="code-new" aria-label={t('projects.code.newTask')} onClick={() => goPath('code', 'new')}><SquarePen strokeWidth={1.75} aria-hidden /></button>}
         </div>
       </SurfaceLayout>
     );
@@ -89,10 +90,17 @@ export function CodeSurface() {
   const title = !taskId ? home : task ? taskTitle(task) : t('projects.code.task');
   const stop = task && canAct && isActiveCode(task)
     ? <button type="button" className="code-stop" aria-label={t('projects.code.stopThis')} disabled={!!code.busy} onClick={() => setStopping(task)}>{t('projects.code.stop')}</button> : null;
+  if (!taskId && canAct && code.state) {
+    return (
+      <SurfaceLayout bare calm ownHeading title={home}>
+        <StartPage key={project.id} project={project} projects={open} code={code} state={code.state} wide={wide} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
+      </SurfaceLayout>
+    );
+  }
   return (
     <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
       <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
-        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} own={!!projectId} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
+        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -125,9 +133,8 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
   return [ref, room && !isMobile];
 }
 
-function CodePage({ head, project, projects, code, canAct, taskId, found, task, own, onProject }: {
-  /** The address names this project. */
-  own: boolean; head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
+function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject }: {
+  head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
 }) {
   const t = useT();
   const { state, missing, error } = code;
@@ -182,7 +189,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {approval && !inCode && !lined && endMark}
             {!split && block}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
-            {state && !taskId && <NewTask project={project} state={state} canAct={canAct} own={own} />}
+            {state && !taskId && <MemberStart state={state} />}
           </div>
         </div>
         <div className="code-bottom">
@@ -210,6 +217,7 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
   const t = useT();
   const form = useCodeForm(project.id, state, code, (id) => goPath('code', project.id, id));
   const [writing, setWriting] = useState(false);
+  const [choosing, setChoosing] = useState(false);
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
   const asks = approval ? questionWords(approval) : null;
   const without = asks?.approve && (lines === 'cut' || lines === 'none') ? lines : '';
@@ -236,32 +244,68 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
             again={without === 'none' ? { label: t('common.tryAgain'), onAnswer: onReadLines } : undefined}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}
             approve={words.approve ? { label: words.approve, onAnswer: answer('approve') } : undefined} />
-        : <CodeBox project={project} projects={projects} state={state} form={form} busy={code.busy} onProject={onProject} onWriting={setWriting}
-            placeholder={task ? t('projects.code.nextIn', { project: project.name }) : t('projects.code.whatPlaceholder')}
-            note={later ? <p className="code-box-busy">{words.title} <button type="button" onClick={() => setWriting(false)}>{t('projects.code.answerNow')}</button></p>
-              : live ? <p className="code-box-busy">{t(live.status === 'waiting_approval' ? 'projects.code.boxWaits' : 'projects.code.boxWorks')} {elsewhere ? <button type="button" onClick={() => goPath('code', project.id, live.id)}>{t('projects.code.openTask')}</button> : t('projects.code.onePerProject')}</p> : undefined} />}
+        : <CodeBox state={state} form={form} busy={code.busy} onWriting={setWriting} onNoFolder={() => setChoosing(true)}
+            folder={<FolderChoice state={state} form={form} project={project} projects={projects} onProject={onProject} open={choosing} onOpen={setChoosing} />}
+            placeholder={t('projects.code.nextIn', { project: form.repository || project.name })}
+            note={later && words ? <p className="code-box-busy">{words.title} <button type="button" onClick={() => setWriting(false)}>{t('projects.code.answerNow')}</button></p>
+              : live ? <AtWork live={live} projectId={project.id} here={!elsewhere} /> : undefined} />}
     </div>
   );
 }
 
-/** Before a task there is only the box. A project's own address also lists the tasks it has, as its page and old links promise, and so does a server without the full
- *  list. What the list cannot hold, a record nobody can read, is said here. A member reads which repositories there are. */
-function NewTask({ project, state, canAct, own }: { project: Project; state: CodeState; canAct: boolean; own: boolean }) {
+/** A task of this project is at work: which one, and the way to it. */
+function AtWork({ live, projectId, here }: { live: CodeTask; projectId: string; here: boolean }) {
   const t = useT();
+  return <p className="code-box-busy">{t(live.status === 'waiting_approval' ? 'projects.code.boxWaits' : 'projects.code.boxWorks')} {here ? t('projects.code.onePerProject') : <button type="button" onClick={() => goPath('code', projectId, live.id)}>{t('projects.code.openTask')}</button>}</p>;
+}
+
+/** A new task: one question, under it the folder, the box at the bottom, and nothing else. What the list cannot hold is said over the box: a record nobody can read, and on a
+ *  server without the full list this project's finished tasks. */
+function StartPage({ project, projects, code, state, wide, onProject }: { project: Project; projects: Project[]; code: CodeProject; state: CodeState; wide: boolean; onProject: (id: string) => void }) {
+  const t = useT();
+  const form = useCodeForm(project.id, state, code, (id) => goPath('code', project.id, id));
+  const [choosing, setChoosing] = useState(false);
   const { unfinishedOnly } = useCodeTasks();
-  const damaged = state.tasks.filter(isUnreadableTask);
-  const rows = own || unfinishedOnly ? state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && (own || !isActiveCode(x))) : [];
+  const live = state.tasks.find((x): x is CodeTask => !isUnreadableTask(x) && isActiveCode(x));
+  const rows = unfinishedOnly ? state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && !isActiveCode(x)) : [];
+  return (
+    <div className="code-page" data-code-page="new" data-code-wide={wide ? '' : undefined}>
+      <div className="code-side">
+        <div tabIndex={-1} className="code-scroll">
+          <div className="code-column">
+            <div className="code-start">
+              <h1>{t('projects.code.start.title')}</h1>
+              <FolderChoice big state={state} form={form} project={project} projects={projects} onProject={onProject} open={choosing} onOpen={setChoosing} />
+            </div>
+            {rows.length > 0 && (
+              <section aria-label={t('projects.code.tasksOf', { project: project.name })} className="code-older">
+                <h2>{t('projects.code.tasksOf', { project: project.name })}</h2>
+                {rows.map((x) => <button key={x.id} type="button" data-task-id={x.id} onClick={() => goPath('code', project.id, x.id)}><span dir="auto">{taskTitle(x)}</span><span>{rowEnd(x.status, shortAge(x.updatedAt))}</span></button>)}
+              </section>
+            )}
+            {state.tasks.filter(isUnreadableTask).map((x) => <p key={x.id} data-task-id={x.id} className="code-quiet">{t('projects.code.unreadable')}</p>)}
+          </div>
+        </div>
+        <div className="code-bottom">
+          {code.error && <p role="alert" className="code-problem">{code.error}</p>}
+          <div className="code-act">
+            <CodeBox state={state} form={form} busy={code.busy} onWriting={() => undefined} onNoFolder={() => setChoosing(true)} placeholder={t('projects.code.whatPlaceholder')}
+              note={live ? <AtWork live={live} projectId={project.id} here={false} /> : undefined} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A member starts nothing: which folders there are, and that no task is there yet. */
+function MemberStart({ state }: { state: CodeState }) {
+  const t = useT();
   return (
     <>
-      {!canAct && state.repositories.length > 0 && <p className="code-quiet">{t('projects.code.repository')} {state.repositories.map((r) => r.id).join(', ')}</p>}
-      {!canAct && state.tasks.length === 0 && <p data-code-empty="" className="code-quiet">{t('projects.code.noTasksMember')}</p>}
-      {rows.length > 0 && (
-        <section aria-label={t('projects.code.tasksOf', { project: project.name })} className="code-choices">
-          <h2>{t('projects.code.tasksOf', { project: project.name })}</h2>
-          {rows.map((x) => <button key={x.id} type="button" data-task-id={x.id} onClick={() => goPath('code', project.id, x.id)}><span dir="auto">{taskTitle(x)}</span><span>{isActiveCode(x) ? taskBadge(x) : rowEnd(x.status, shortAge(x.updatedAt))}</span></button>)}
-        </section>
-      )}
-      {damaged.map((x) => <p key={x.id} data-task-id={x.id} className="code-quiet">{t('projects.code.unreadable')}</p>)}
+      {state.repositories.length > 0 && <p className="code-quiet">{t('projects.code.repository')} {state.repositories.map((r) => r.id).join(', ')}</p>}
+      {state.tasks.length === 0 && <p data-code-empty="" className="code-quiet">{t('projects.code.noTasksMember')}</p>}
+      {state.tasks.filter(isUnreadableTask).map((x) => <p key={x.id} data-task-id={x.id} className="code-quiet">{t('projects.code.unreadable')}</p>)}
     </>
   );
 }

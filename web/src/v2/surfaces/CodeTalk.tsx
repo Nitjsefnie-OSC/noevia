@@ -1,7 +1,9 @@
 import { useState } from 'react';
+import { Folder } from 'lucide-react';
 import type { CodeTask } from '../../shared/code/api';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { PipelineDetails, PipelineStrip, ReviewVerdict } from '../components/PipelineCards';
+import { folderOf } from '../data/code-folder';
 import { shortAge } from '../data/workspace';
 import { capabilityLine, elapsedText, isActiveCode, isMessageStart, metaLine, networkLines, resultLine, reviewDecision, taskOutcome, taskProblem, taskTitle } from '../lib/code-tab-model';
 import '../i18n/common';
@@ -21,8 +23,10 @@ export function CodeTalk({ task }: { task: CodeTask }) {
   const output = task.assistantOutput?.text?.trim();
   const steps = task.steps ?? [];
   const net = refusedSites(task);
+  const folder = folderOf(task);
   return (
     <>
+      {folder && <p data-code-folder="" className="code-quiet code-in"><Folder aria-hidden strokeWidth={1.6} /><span dir="auto">{t('projects.code.worksIn', { folder })}</span></p>}
       <div className="code-said"><div dir="auto">{taskTitle(task)}</div>{isMessageStart(task) && <p>{t('projects.code.messageStart')}</p>}</div>
       <PipelineStrip task={task} />
       {output && (

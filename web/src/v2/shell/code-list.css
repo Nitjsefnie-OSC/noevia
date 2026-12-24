@@ -1,4 +1,24 @@
-/* Code's list (CodeList.tsx) uses the rows of the other menus. Only its ends, its notes, and the phone's first page are its own. */
+/* Code's list (CodeList.tsx): the project's mark, the task and its project, how it stands. */
+.code-row { display: flex; align-items: flex-start; gap: var(--sp-2); width: 100%; min-height: 44px; padding: var(--sp-2); border-radius: var(--radius-md); color: var(--text); text-align: start }
+.code-row[aria-current] { background: var(--selected) }
+.code-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+@media (hover: hover) and (pointer: fine) { .code-row:hover { background: var(--hover) } }
+.code-mark-of { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--elevated); color: var(--text-muted); font-size: 11px; font-weight: 600 }
+.code-row-words { display: flex; flex: 1; flex-direction: column; min-width: 0; line-height: 20px }
+.code-row-words > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.code-row-words > span + span, .code-row-end { color: var(--text-subtle); font-size: 13px }
+.code-row-end { flex: none; line-height: 20px }
+.code-row-end[data-stands="waiting"] { color: var(--warning); font-weight: 600 }
+.code-row-end[data-stands="working"] { color: var(--text); font-weight: 600 }
+.code-find { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) var(--sp-2) }
+.code-find > label { display: flex; flex: 1 1 140px; align-items: center; gap: var(--sp-2); min-width: 0; min-height: 36px; padding-inline: var(--sp-3); border-radius: var(--radius-lg); background: var(--elevated); color: var(--text-subtle) }
+.code-find > label:focus-within { outline: 2px solid var(--accent); outline-offset: -2px }
+.code-find > label > svg { flex: none; width: 16px; height: 16px }
+.code-find input { flex: 1; min-width: 0; background: transparent; color: var(--text); font-size: 14px; outline: 0 }
+.code-only { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; min-height: 36px; padding-inline: var(--sp-3); border-radius: var(--radius-lg); background: var(--elevated); color: var(--text-muted); font-size: 14px }
+.code-only > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.code-only > svg { flex: none; width: 14px; height: 14px }
+.code-only:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 .recent > .code-end { max-width: 45%; overflow: hidden; color: var(--text-subtle); text-overflow: ellipsis }
 .code-list-note { margin: 0; padding: var(--sp-2) var(--sp-3); color: var(--text-subtle); font-size: 13px; line-height: 19px }
 .code-list-note > button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
@@ -6,9 +26,16 @@
 /* The tab is black from edge to edge: its menu too. */
 .side[data-rail-mode="code"], .side[data-rail-mode="code"] .side-label { background: var(--bg) }
 
-.code-home { display: flex; flex-direction: column; padding: var(--sp-1) var(--sp-1) var(--sp-6) }
-.code-home :is(.nav-i, .recent) { min-height: 48px; gap: var(--sp-3); padding-inline: var(--sp-3); border-radius: var(--radius-lg); color: var(--text); font-size: 16px; text-align: start; -webkit-tap-highlight-color: transparent }
-.code-home .nav-i > .i { width: 20px; height: 20px }
-.code-home :is(.nav-i, .recent):active { background: var(--selected) }
+.code-home { display: flex; flex-direction: column; padding: var(--sp-1) var(--sp-1) calc(56px + var(--sp-8)) }
+[data-shell="phone"] :is(.code-find > label, .code-only) { min-height: 44px }
+[data-shell="phone"] .code-find input { font-size: 16px }
+[data-shell="phone"] .code-row { gap: var(--sp-3); min-height: 60px; padding: var(--sp-3); font-size: 16px }
+[data-shell="phone"] .code-mark-of { width: 26px; height: 26px }
+.code-home :is(.recent) { min-height: 48px; padding-inline: var(--sp-3); font-size: 16px }
+.code-new { position: fixed; inset-inline-end: var(--sp-4); bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + var(--sp-4)); z-index: 5; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: var(--accent-fg) }
+.code-new > svg { width: 24px; height: 24px }
+.code-new:active { filter: brightness(.92) }
+.code-new:focus-visible { outline: 2px solid var(--text); outline-offset: 2px }
+[data-shell="phone"] .code-row:active { background: var(--selected) }
 .code-home .side-label { min-height: 28px; margin-top: var(--sp-4); padding-inline: var(--sp-3); font-size: 13px }
 .code-home .code-end { font-size: 13px }

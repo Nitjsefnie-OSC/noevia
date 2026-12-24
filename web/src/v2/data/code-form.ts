@@ -4,6 +4,7 @@ import { effectivePreparationId, offeredPreparations } from '../../shared/code-p
 import { domainList, needsDomains, needsNetwork } from '../lib/code-tab-model';
 import { readPref, writePref } from '../lib/persist';
 import { useDraft } from './chat-draft';
+import { rememberFolder } from './code-folder';
 import type { CodeProject } from './code-project';
 import { SessionContext } from './session';
 
@@ -34,23 +35,27 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const readPlan = choices.readPlan ?? true;
   const domains = choices.domains ?? '';
   const capabilities = (choices.capabilities ?? state.defaultCapabilities ?? []).filter((a) => state.capabilities.includes(a));
-  const repository = state.repositories.some((r) => r.id === choices.repository) ? choices.repository! : state.repositories[0]?.id ?? '';
+  // One folder needs no choice. Of several, none is taken for him: he sees which one it is before anything starts.
+  const repository = state.repositories.some((r) => r.id === choices.repository) ? choices.repository! : state.repositories.length === 1 ? state.repositories[0].id : '';
   const harness = state.harnesses.some((h) => h.id === choices.harness) ? choices.harness! : state.harnesses[0]?.id ?? '';
   const asksSites = needsDomains(state, capabilities);
   const sites = asksSites ? domainList(domains) : [];
   // While a task is at work the next one can be written and set up, not started. Only a start that is on its way holds the choices.
   const held = code.busy === 'start';
-  const ready = !!draft.text.trim() && !!repository && !!harness && !code.running && !code.busy;
+  const could = !!draft.text.trim() && !!harness && !code.running && !code.busy;
+  const ready = could && !!repository;
   const start = async () => {
     if (!ready) return;
     const id = await code.start({
       repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: preparation,
       ...(preparation === PLANNER_PREPARATION && readPlan ? { approvePlan: true } : {}), domains: sites,
     });
-    if (id) { draft.clear(); setChoices(forOneTask); onStarted(id); }
+    if (id) { rememberFolder(id, repository); draft.clear(); setChoices(forOneTask); onStarted(id); }
   };
   return {
     text: draft.text, setText: draft.setText, choose, repository, harness, preparation, readPlan, capabilities, domains, online, offered, held, ready, start,
+    /** Everything is there but the folder, and there is one to choose. */
+    needsFolder: could && !repository && state.repositories.length > 0,
     toggle: (a: CodeAction) => choose({ capabilities: capabilities.includes(a) ? capabilities.filter((x) => x !== a) : [...capabilities, a] }),
     paused: code.paused, noRepositories: state.repositories.length === 0, noHarnesses: state.harnesses.length === 0, asksSites, sites,
     /** The next task has a way out: chosen, or open through the sites an installation needs. */
