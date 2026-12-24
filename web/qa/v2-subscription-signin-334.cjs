@@ -71,9 +71,22 @@ async function runPage(p, opts) {
   await p.goto(`${BASE}/ui-v2.html#/settings/accounts-ai`);
   await p.reload({ waitUntil: 'domcontentloaded' });
   await p.locator('[data-cli-row="claude"]').waitFor({ timeout: 15000 });
-  const rows = await p.locator('[data-cli-row] [data-cli-title]').allInnerTexts();
+  // S4b: a wide Settings > Providers is a list with one account's card beside it; a phone still stacks every card.
+  const open = async (cli) => {
+    if (phone) return;
+    await p.locator(`[data-pm-row="cli:${cli}"] button`).first().click();
+    await p.locator(`[data-cli-row="${cli}"]`).waitFor({ timeout: 5000 });
+  };
+  const rows = [];
+  if (phone) rows.push(...await p.locator('[data-cli-row] [data-cli-title]').allInnerTexts());
+  else {
+    const listed = await p.locator('[data-pm-row^="cli:"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-pm-row').slice(4)));
+    for (const cli of listed) { await open(cli); rows.push(...await p.locator('[data-cli-row] [data-cli-title]').allInnerTexts()); }
+  }
   check(rows.join('|') === 'Claude (your subscription)|Gemini (your Google account)|ChatGPT (your subscription)|Freebuff', `${tag}: three cards and Freebuff (${rows.join('|')})`);
+  await open('agy');
   check((await p.locator('[data-cli-row="agy"] [data-cli-status]').innerText()) === 'Not checked yet', `${tag}: agy reads "Not checked yet"`);
+  await open('claude');
   check((await p.locator('[data-cli-row="claude"] code').innerText()) === '2.1.40', `${tag}: version in <code>`);
   await p.locator('[data-cli-cards]').scrollIntoViewIfNeeded();
   await shot(p, `334-rows-${tag}`);
@@ -128,6 +141,8 @@ async function runPage(p, opts) {
   await tap(p.locator('[data-cli-close]'));
 
   // Freebuff: status only.
+  await open('freebuff');
+  await p.locator('[data-cli-other-tools] [data-cli-row="freebuff"]').waitFor({ timeout: 5000 });
   check((await p.locator('[data-cli-other-tools] [data-cli-row="freebuff"] [data-cli-signin]').count()) === 0, `${tag}: Freebuff has no Sign in`);
 }
 

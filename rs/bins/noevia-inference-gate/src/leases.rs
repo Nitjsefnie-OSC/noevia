@@ -75,6 +75,9 @@ pub(crate) async fn gate_endpoint(gate: Arc<Gate>, request: Request) -> Response
         (Method::GET, crate::agent_status::PATH) => {
             crate::agent_status::serve(&gate, request.headers()).await
         }
+        (Method::POST, crate::scheduled_wake::PATH) => {
+            crate::scheduled_wake::serve(gate, request).await
+        }
         (Method::GET, "/gate/v1/metrics") => metrics(&gate),
         (Method::POST, "/gate/v1/leases") => acquire(gate, request).await,
         (Method::DELETE, p) if p.starts_with("/gate/v1/leases/") => {
@@ -686,6 +689,32 @@ async fn take_hold(gate: Arc<Gate>, request: Request) -> Response {
             }
         }
     }
+}
+
+/// A maintenance hold for the gate's own work, under the same rules as [`take_hold`], without waiting.
+pub(crate) fn take_own_hold(
+    gate: &Arc<Gate>,
+    idle: Duration,
+    reason: &str,
+) -> Result<(HoldKey, String), Refusal> {
+    let idle_ms = u64::try_from(idle.as_millis()).unwrap_or(u64::MAX);
+    let key = gate.with(|inner, now| inner.sched.begin_hold(now, idle_ms, reason))?;
+    let Some(token) = issue_hold_token(gate, key) else {
+        end_own_hold(gate, key);
+        return Err(Refusal::GateBusy);
+    };
+    Ok((key, token))
+}
+
+/// Ends the hold `key` if it is still the one that is held.
+pub(crate) fn end_own_hold(gate: &Arc<Gate>, key: HoldKey) {
+    gate.with(|inner, _| {
+        if inner.sched.end_hold(key) {
+            inner.hold = None;
+        }
+    });
+    gate.hold_ended.notify_waiters();
+    gate.kick();
 }
 
 fn issue_hold_token(gate: &Arc<Gate>, key: HoldKey) -> Option<String> {

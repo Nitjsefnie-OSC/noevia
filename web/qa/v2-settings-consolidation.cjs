@@ -118,14 +118,26 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
       check(pageCount === 3 && headings === 6, `desktop 1440: six groups, the open one with its pages (${pageCount} pages, ${headings} groups)`);
       const h1 = (await p.locator('[data-settings-page] h1').innerText()).trim();
       check(h1 === 'Providers', `desktop 1440: default landing page is Providers (${h1})`);
-      const cardIds = await p.locator('[data-cli-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-cli-card')));
-      check(JSON.stringify(cardIds) === JSON.stringify(['claude', 'agy', 'codex']), `desktop 1440: all 3 subscription cards (Claude, Gemini, ChatGPT) at top (${cardIds.join(',')})`);
-      const marks = await p.locator('[data-cli-mark]').evaluateAll((els) => els.map((e) => e.textContent.trim()));
+      // S4b: the page is a list with one account's card beside it, so each subscription is opened from its row.
+      await p.locator('[data-pm-row="cli:claude"]').waitFor({ timeout: 15000 });
+      const listed = await p.locator('[data-pm-row^="cli:"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-pm-row').slice(4)));
+      check(JSON.stringify(listed) === JSON.stringify(['claude', 'agy', 'codex', 'freebuff']), `desktop 1440: all 3 subscriptions (Claude, Gemini, ChatGPT) listed, then Freebuff (${listed.join(',')})`);
+      const cardIds = [], marks = [];
+      let agyHasSignOut = -1;
+      for (const cli of ['claude', 'agy', 'codex']) {
+        await p.locator(`[data-pm-row="cli:${cli}"] button`).first().click();
+        await p.locator(`[data-cli-card="${cli}"]`).waitFor({ timeout: 5000 });
+        cardIds.push(...await p.locator('[data-cli-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-cli-card'))));
+        marks.push((await p.locator(`[data-pm-row="cli:${cli}"] [data-cli-mark]`).textContent()).trim());
+        if (cli === 'agy') agyHasSignOut = await p.locator('[data-cli-card="agy"] [data-cli-signout]').count();
+      }
+      check(JSON.stringify(cardIds) === JSON.stringify(['claude', 'agy', 'codex']), `desktop 1440: each row opens its own subscription card (${cardIds.join(',')})`);
       check(JSON.stringify(marks) === JSON.stringify(['C', 'G', 'GPT']), `desktop 1440: distinct provider marks (${marks.join(',')})`);
-      const agyHasSignOut = await p.locator('[data-cli-card="agy"] [data-cli-signout]').count();
       check(agyHasSignOut === 0, 'desktop 1440: Gemini unknown state hides Sign out (#4200)');
+      await p.locator('[data-pm-row="cli:freebuff"] button').first().click();
       const otherToolsVisible = await p.locator('[data-cli-other-tools] [data-cli-row="freebuff"]').isVisible();
-      check(otherToolsVisible, 'desktop 1440: Freebuff moved below into quiet Other tools row');
+      check(otherToolsVisible, 'desktop 1440: Freebuff under its own quiet Other tools card');
+      await p.locator('[data-pm-row="cli:claude"] button').first().click();
       const searchVisible = await p.locator('[data-settings-search]').isVisible();
       check(searchVisible, 'desktop 1440: top search bar is visible');
       check((await overflow(p)) <= 1, `desktop 1440: zero horizontal overflow (${await overflow(p)})`);

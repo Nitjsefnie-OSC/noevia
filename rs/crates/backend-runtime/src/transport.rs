@@ -39,10 +39,11 @@ impl Endpoint {
         }
         let mut headers = HeaderMap::new();
         if let Some(token) = bearer {
-            headers.insert(
-                reqwest::header::AUTHORIZATION,
-                HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Fault::Invalid)?,
-            );
+            let mut value =
+                HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| Fault::Invalid)?;
+            // Left out of `Debug` output and header compression.
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
         }
         Ok(Self { url, headers })
     }
@@ -184,5 +185,23 @@ impl Transport {
             control.check()?;
             tokio::select! { result=&mut exchange=>return result, _=tokio::time::sleep(control.remaining()?.min(Duration::from_millis(50)))=>{} }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod bearer_tests {
+    use super::*;
+
+    #[test]
+    fn an_endpoint_s_key_is_marked_sensitive() {
+        let allowed = ["https://engine.example".to_owned()];
+        let at = |key| Endpoint::new("https://engine.example/v1", &allowed, Some(key));
+        let endpoint = at("qa-synthetic-key").unwrap();
+        let value = endpoint.headers.get("authorization").unwrap();
+        assert_eq!(value, "Bearer qa-synthetic-key");
+        assert!(value.is_sensitive());
+        assert!(!format!("{:?}", endpoint.headers).contains("qa-synthetic-key"));
+        assert!(at("bad\nkey").is_err());
     }
 }

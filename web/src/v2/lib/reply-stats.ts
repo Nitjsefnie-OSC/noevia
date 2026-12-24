@@ -45,11 +45,13 @@ export function replyExtrasFromUsage(ev: Usage): Message['replyExtras'] | null {
 export function statsLine(m: Pick<Message, 'stats' | 'replyExtras'>): string {
   const s = m.stats;
   const x = m.replyExtras;
+  // A reply watched here has the first word's time in its extras; a loaded one has it in its saved figures (noevia#4498).
+  const first = x?.firstTokenSeconds ?? (finite(s?.firstTokenSeconds) && s.firstTokenSeconds >= 0 ? s.firstTokenSeconds : null);
   return [
     s?.tokensPerSecond ? t('chat.stats.tokensPerSecond', { value: formatFixed(s.tokensPerSecond, 1) }) : null,
     s?.completionTokens ? t('chat.stats.tokens', { count: formatCount(s.completionTokens, undefined, 0) }) : null,
     s?.elapsedMs ? t('chat.stats.seconds', { value: formatFixed(s.elapsedMs / 1000, 1) }) : null,
-    x?.firstTokenSeconds != null ? t('chat.stats.firstWord', { value: formatFixed(x.firstTokenSeconds, x.firstTokenSeconds < 10 ? 2 : 1) }) : null,
+    first != null ? t('chat.stats.firstWord', { value: formatFixed(first, first < 10 ? 2 : 1) }) : null,
     x?.mtpRate != null ? t('chat.stats.speedUp', { percent: formatPct(Math.round(x.mtpRate * 100)) }) : null,
   ].filter(Boolean).join(' · ');
 }

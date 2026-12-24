@@ -9,10 +9,9 @@
 //! two processes remember separately (one more warning at most).
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use js_json::JValue;
-use regex::Regex;
+use model_family::{thinking_control, Thinking};
 
 use crate::js;
 
@@ -87,27 +86,15 @@ pub fn budget_field(provider: &Provider) -> &'static str {
     }
 }
 
-fn qwen3() -> Option<&'static Regex> {
-    static RE: OnceLock<Option<Regex>> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]").ok())
-        .as_ref()
-}
-
-fn mistral5_effort() -> Option<&'static Regex> {
-    static RE: OnceLock<Option<Regex>> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[/_-])(?:nemochonk|mistral[-_]?5)").ok())
-        .as_ref()
-}
-
 /// The local engine's documented Qwen3 templates (machines are not native-executor turns yet).
 pub fn native_thinking(provider: &Provider, model: &str) -> bool {
-    provider.local_engine && qwen3().is_some_and(|re| re.is_match(model))
+    provider.local_engine && thinking_control(model) == Some(Thinking::TemplateSwitch)
 }
 
 /// Local llama.cpp templates that natively accept top-level `reasoning_effort` (e.g. Mistral 5 /
 /// NemoChonk), so Noevia's Low/High choices send a real parameter instead of a prompt hint.
 pub fn native_reasoning_effort(provider: &Provider, model: &str) -> bool {
-    provider.local_engine && mistral5_effort().is_some_and(|re| re.is_match(model))
+    provider.local_engine && thinking_control(model) == Some(Thinking::EffortParam)
 }
 
 pub fn mode_for(provider: &Provider, model: &str, effort: &str, rejected: &Rejected) -> Mode {

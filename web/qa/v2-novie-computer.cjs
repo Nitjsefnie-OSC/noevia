@@ -215,6 +215,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
       } else {
         await page.goto(`${on.base}/#/agents`);
         const row = page.getByRole('button', { name: "Novie's computer" });
+        await row.waitFor({ timeout: 4000 }).catch(() => {});
         if (!(await row.isVisible().catch(() => false))) await page.locator('.slim-item', { hasText: 'Agents' }).first().click();
         await row.waitFor();
         await page.waitForTimeout(700);
@@ -282,12 +283,33 @@ async function takeOver(page, ctx, on, size, at, shot) {
       for (const [code, words] of [['4001', "Her computer isn't answering"], ['4002', "Her computer didn't let Noevia in"], ['4004', 'Already open in three places']]) {
         await say(on.base, code);
         await page.locator('.her-screen-off b', { hasText: words }).waitFor({ timeout: 20000 });
-        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await shot('silent'); }
+        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await page.waitForTimeout(400); await shot('silent');
+          // What is really on the glass, not what the page thinks: the pale last picture around the words has many colours, an empty frame has one.
+          const clip = await page.locator('.her-screen-frame').boundingBox();
+          const png = (await page.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } })).toString('base64');
+          const glass = await ctx.newPage();
+          const tones = await glass.evaluate(async (b64) => { const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode(); const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); const d = g.getImageData(0, Math.floor(img.height * 0.08), img.width, Math.floor(img.height * 0.15)).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4) seen.add(`${d[i] >> 2},${d[i + 1] >> 2},${d[i + 2] >> 2}`); return seen.size; }, png);
+          await glass.close();
+          check(tones > 8, `${at}: the last picture can be seen under the words`, tones); }
+        // A break keeps the last picture under the words; somebody who isn't let in sees nothing of it.
+        const kept = await page.evaluate(() => { const c = document.querySelector('.her-screen-picture canvas[data-still]'); if (!c) return 0; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4004) seen.add(`${d[i]},${d[i + 1]},${d[i + 2]}`); return seen.size; });
+        check(code === '4001' ? kept > 12 : kept === 0, `${at}: ${code}: ${code === '4001' ? 'the last picture stays' : 'no old picture'}`, kept);
         check(true, `${at}: ${words}`);
       }
       await say(on.base, 'live');
       await live(page).catch(() => {});
       check(await page.locator('[data-novie-computer="live"]').count() === 1, `${at}: comes back by itself`);
+      await page.locator('.her-screen-picture canvas[data-still]').waitFor({ state: 'detached', timeout: 5000 });
+      const back = await look(page);
+      check(back && back.colours > 12, `${at}: a moving picture again, nothing lies over it`, back && back.colours);
+      // The app is left and opened again, as a phone does it: the picture stays, and it goes on by itself.
+      const turn = (to) => page.evaluate((v) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }, to);
+      await turn('hidden');
+      await page.waitForTimeout(300);
+      check(await page.locator('[data-novie-computer="connecting"] canvas[data-still]').count() === 1, `${at}: left: the last picture, and it doesn't say live`);
+      await turn('visible');
+      await live(page);
+      check(await page.locator('.her-screen-picture canvas:not([data-still])').count() === 1, `${at}: back: live again`);
       check(wrong.length === 0, `${at}: no errors, nothing asked elsewhere`, wrong.slice(0, 4));
       await ctx.close();
     } } finally { on.child.kill(); } }));

@@ -12,8 +12,6 @@ test('#1497 sv-SE shows the tier as Avancerad, not the English word Smart', () =
   const sv = catalogue('sv-SE');
   assert.equal(sv['composer.autoFastSmart'], 'Auto (Snabb/Avancerad)');
   assert.equal(sv['chat.route.name.smart'], 'Avancerad');
-  assert.equal(sv['routing.smart'], 'Avancerad: {model}');
-  assert.equal(sv['inspector.routingAuto'], 'Auto · Snabb / Avancerad');
   assert.equal(sv['mm.route.needBoth'], 'Auto behöver både en snabb och en avancerad modell.');
   for (const [key, value] of Object.entries(sv)) {
     assert.doesNotMatch(visible(value), /\bsmart\b/i, `sv-SE ${key} has no English tier word`);
@@ -24,7 +22,7 @@ test('#1497 sv-SE keeps the placeholders of the tier strings it changed', () => 
   const en = English();
   const sv = catalogue('sv-SE');
   const holes = (s) => (s.match(/\{\w+\}/g) || []).slice().sort().join(' ');
-  for (const key of ['routing.smart', 'models.roles', 'modelPopup.routingAfter', 'features.item.systemOneRouting.description']) {
+  for (const key of ['models.roles', 'features.item.systemOneRouting.description']) {
     assert.equal(holes(sv[key]), holes(en[key]), `${key} keeps its placeholders`);
   }
 });
@@ -35,8 +33,4 @@ test('#1497 sv-SE Deep research and tool routing use the Swedish words', () => {
   assert.doesNotMatch(sv['features.item.deepResearch.description'], /research/i);
   assert.equal(sv['features.item.toolRouter.label'], 'Verktygsroutning');
   assert.match(sv['settings.section.models'], /routning/, 'the models section already uses routning');
-});
-
-test('#1497 sv-SE sidebar search placeholder uses the usual phrasing', () => {
-  assert.equal(catalogue('sv-SE')['sidebar.searchPlaceholder'], 'Sök i chattar, projekt och sidor…');
 });

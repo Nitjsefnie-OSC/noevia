@@ -251,9 +251,9 @@ test('flags default OFF and only enable on exact "1"', () => {
     assert.equal(prefix.stableToolSchemaEnabled(env), false);
   }
   assert.equal(prefix.stableSystemPrefixEnabled({ NOEVIA_STABLE_SYSTEM_PREFIX: '1' }), true);
-  assert.equal(prefix.stableSystemPrefixEnabled({ NOEVIA_STABLE_SYSTEM_PREFIX: ' 1 ' }), true);
+  for (const near of [' 1', '1 ', ' 1 ']) assert.equal(prefix.stableSystemPrefixEnabled({ NOEVIA_STABLE_SYSTEM_PREFIX: near }), false, JSON.stringify(near));
   assert.equal(prefix.stableToolSchemaEnabled({ NOEVIA_STABLE_TOOL_SCHEMA: '1' }), true);
-  assert.equal(prefix.stableToolSchemaEnabled({ NOEVIA_STABLE_TOOL_SCHEMA: ' 1 ' }), true);
+  for (const near of [' 1', '1 ', ' 1 ']) assert.equal(prefix.stableToolSchemaEnabled({ NOEVIA_STABLE_TOOL_SCHEMA: near }), false, JSON.stringify(near));
 });
 
 test('attachDynamicContext preserves priority lead, string/array user content, and falls back when no trailing user message', () => {
@@ -712,4 +712,45 @@ test('multi-round agent session harness: flags ON keep 100% byte-exact prefix ac
       offFinalPassTokensMatched: offR2ToFp.shared,
     }),
   );
+});
+
+test('#4425: a cycle through an array is refused, a repeated array is not a cycle', () => {
+  const cycle = [];
+  cycle.push(cycle);
+  assert.throws(() => prefix.canonicalizeValue(cycle), TypeError);
+  const obj = { list: [] };
+  obj.list.push(obj);
+  assert.throws(() => prefix.canonicalizeValue(obj), TypeError);
+  const shared = ['a'];
+  assert.deepEqual(prefix.canonicalizeValue({ x: shared, y: shared }), { x: ['a'], y: ['a'] });
+});
+
+test('#4425: stripping the only block after the trimmed fallback leaves no lead behind', () => {
+  const userMessage = '  hello there  ';
+  const { messages, attached } = prefix.attachDynamicContext([{ role: 'user', content: 'hello there\n' }], ['BLOCK'], userMessage);
+  assert.equal(attached, true);
+  const out = prefix.stripDynamicPart(messages, 'BLOCK', { userMessage });
+  assert.equal(out[0].content, 'hello there\n');
+});
+
+test('#4425: with stable off the tools keep the order they came in', () => {
+  const tools = [{ type: 'function', function: { name: 'zeta' } }, { type: 'function', function: { name: 'alpha' } }];
+  const { outgoingTools, fields } = prefix.roundToolFields({ activeTools: tools, stable: false });
+  assert.deepEqual(outgoingTools.map((t) => t.function.name), ['zeta', 'alpha']);
+  assert.equal(fields.tools, tools);
+});
+
+test('#4425: tasks that differ only by id are ordered by id', () => {
+  const task = (id) => ({ id, updatedAt: 5, branch: 'b', task: 't', status: 's' });
+  assert.deepEqual(prefix.sortTasksDeterministic([task('b'), task('c'), task('a')]).map((t) => t.id), ['a', 'b', 'c']);
+});
+
+test('#4425: an edit to a message reaches text parts too, and nothing else', () => {
+  const drop = (t) => t.replace('HINT', '');
+  const image = { type: 'image_url', image_url: { url: 'data:HINT' } };
+  assert.equal(prefix.mapMessageText({ role: 'user', content: 'aHINTb' }, drop).content, 'ab');
+  assert.deepEqual(prefix.mapMessageText({ role: 'user', content: [{ type: 'text', text: 'aHINT' }, image] }, drop).content,
+    [{ type: 'text', text: 'a' }, image]);
+  const call = { role: 'assistant', content: null };
+  assert.equal(prefix.mapMessageText(call, drop), call);
 });

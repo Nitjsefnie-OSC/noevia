@@ -4,6 +4,7 @@ import { useT } from '../i18n';
 import { formatFixed } from '../i18n/format';
 import '../i18n/engine';
 import { useReducedMotion } from './LayerStrip';
+import { EngineSlots } from './EngineSlots';
 
 // "Right now" on the Engine page's Live section: what each model is doing, as the server's `activity` list says it, and the motion that goes with it.
 // Nothing here moves unless the server said a model is busy AND the reading is current; an old or failed reading is still shown,
@@ -71,6 +72,7 @@ export function EngineNow({ available, loading, activity, live, placementMissing
                       </span>
                     </span>
                     {working && <Flow />}
+                    <EngineSlots activity={a} className="pt-1" />
                   </li>
                 );
               })}

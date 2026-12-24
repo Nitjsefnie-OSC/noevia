@@ -44,6 +44,7 @@ const GATE_HEADERS: &[&str] = &[
     "x-noevia-class",
     "x-noevia-class-token",
     "x-noevia-ticket",
+    "x-noevia-wake-token",
 ];
 
 enum Outgoing {

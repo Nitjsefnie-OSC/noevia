@@ -65,6 +65,17 @@ impl Phase {
     }
 }
 
+/// The engine process that serves a loaded model, as the router started it: what is needed to find
+/// its slots in the engine's log (`engine_devices_routes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Process {
+    pub port: u16,
+    /// `--parallel`: how many slots it has.
+    pub slots: Option<u32>,
+    /// `--ctx-size`, when `--kv-unified` lets every slot use all of it.
+    pub shared_context: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Activity {
     pub model: String,
@@ -76,6 +87,8 @@ pub struct Activity {
     /// `tokens_predicted_live_total` while generating), falling back to the speed of replies that
     /// finished since the previous read; `None` when unavailable.
     pub tokens_per_second: Option<f64>,
+    /// `None` for a model that is not loaded, or when the router does not say how it was started.
+    pub process: Option<Process>,
 }
 
 impl Activity {
@@ -85,6 +98,7 @@ impl Activity {
             state,
             phase: None,
             tokens_per_second: None,
+            process: None,
         }
     }
 }
@@ -245,6 +259,7 @@ pub fn from_metrics(
         state,
         phase,
         tokens_per_second,
+        process: None,
     })
 }
 
@@ -254,6 +269,28 @@ async fn counters(engine: &Engine, id: &Value, name: &str, meter: &Meter) -> Opt
     let body = ok_body(engine, format!("/metrics?model={query}&autoload=false")).await?;
     let metrics = parse_metrics(&js::to_string(Some(&body)).ok()?);
     from_metrics(name, &metrics, meter, Instant::now())
+}
+
+/// The arguments the router started a model with (`status.args`).
+fn process_of(entry: &Value) -> Option<Process> {
+    let Some(Value::Arr(args)) = field(field(entry, "status")?, "args") else {
+        return None;
+    };
+    let args: Vec<String> = args.iter().map(|a| text(a).unwrap_or_default()).collect();
+    // The last one counts, as it does for the engine.
+    let value = |flag: &str| {
+        let at = args.iter().rposition(|a| a == flag)?;
+        args.get(at + 1)
+    };
+    Some(Process {
+        port: value("--port")?.parse().ok()?,
+        slots: value("--parallel").and_then(|n| n.parse().ok()),
+        shared_context: args
+            .iter()
+            .any(|a| a == "--kv-unified")
+            .then(|| value("--ctx-size")?.parse().ok())
+            .flatten(),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -279,7 +316,7 @@ pub async fn read(engine: &Engine, meter: &Meter) -> Vec<Activity> {
     let Some(Value::Arr(entries)) = listing.as_ref().and_then(|l| field(l, "data")) else {
         return meter.unknown();
     };
-    let models: Vec<(&Value, String, Listed)> = entries
+    let models: Vec<(&Value, String, Listed, Option<Process>)> = entries
         .iter()
         .filter_map(|entry| {
             let id = field(entry, "id")?;
@@ -289,22 +326,26 @@ pub async fn read(engine: &Engine, meter: &Meter) -> Vec<Activity> {
                 "loaded" => Listed::Loaded,
                 _ => return None,
             };
-            Some((id, text(id)?, listed))
+            Some((id, text(id)?, listed, process_of(entry)))
         })
         .take(MAX_MODELS)
         .collect();
-    meter.remember(models.iter().map(|(_, name, _)| name.clone()).collect());
-    futures_join(models.iter().map(|(id, name, listed)| async move {
+    meter.remember(models.iter().map(|(_, name, ..)| name.clone()).collect());
+    futures_join(models.iter().map(|(id, name, listed, process)| async move {
         match listed {
             Listed::Sleeping => return Activity::of(name, State::Idle),
             Listed::Loading => return Activity::of(name, State::Loading),
             Listed::Loaded => {}
         }
-        tokio::time::timeout_at(deadline, counters(engine, id, name, meter))
+        let activity = tokio::time::timeout_at(deadline, counters(engine, id, name, meter))
             .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| Activity::of(name, State::Unknown))
+            .unwrap_or_else(|| Activity::of(name, State::Unknown));
+        Activity {
+            process: *process,
+            ..activity
+        }
     }))
     .await
 }

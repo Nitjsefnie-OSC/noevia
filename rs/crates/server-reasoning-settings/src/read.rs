@@ -27,6 +27,7 @@
 //! range, a character of the lone-surrogate range, nesting past 128) in either provider file.
 
 use js_json::{to_js_string, wtf16, JValue};
+use model_family::{thinking_control, Thinking};
 
 /// index.cjs's environment-derived default provider and reasoning-effort.cjs's raw reads.
 #[derive(Debug, Clone, PartialEq)]
@@ -394,40 +395,6 @@ fn local_engine(provider: &JValue, defaults: &Defaults) -> bool {
     }
 }
 
-/// `/(?:^|[/_])qwen[3-9](?:\.\d+)?[-_]/i.test(model)`.
-fn qwen3(model: &str) -> bool {
-    let chars: Vec<char> = model.chars().collect();
-    let at = |i: usize, lower: char| {
-        chars
-            .get(i)
-            .is_some_and(|c| c.to_ascii_lowercase() == lower)
-    };
-    (0..chars.len()).any(|start| {
-        let boundary = start == 0 || matches!(chars.get(start - 1), Some('/' | '_'));
-        if !boundary || !"qwen".chars().enumerate().all(|(k, c)| at(start + k, c)) {
-            return false;
-        }
-        let Some(&major) = chars.get(start + 4) else {
-            return false;
-        };
-        if !('3'..='9').contains(&major) {
-            return false;
-        }
-        let mut after = start + 5;
-        if chars.get(after) == Some(&'.') {
-            let mut j = after + 1;
-            while chars.get(j).is_some_and(char::is_ascii_digit) {
-                j += 1;
-            }
-            if j == after + 1 {
-                return false;
-            }
-            after = j;
-        }
-        matches!(chars.get(after), Some('-' | '_'))
-    })
-}
-
 /// Where Node's code throws a TypeError (its request handler answers 500).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thrown;
@@ -441,11 +408,26 @@ fn native_thinking(
 ) -> Result<bool, Thrown> {
     let Some(p) = provider else { return Ok(false) };
     let local = if local_engine(p, defaults) {
-        qwen3(&to_js_string(model).map_err(|_| Thrown)?)
+        thinking_control(&to_js_string(model).map_err(|_| Thrown)?)
+            == Some(Thinking::TemplateSwitch)
     } else {
         false
     };
     Ok(local || p.get("machine").get("thinkingSwitch") == &JValue::Bool(true))
+}
+
+/// reasoning-effort.cjs `nativeReasoningEffort(provider, model)`: `String(model || '')`, on the local
+/// engine only.
+fn native_reasoning_effort(
+    provider: Option<&JValue>,
+    model: &JValue,
+    defaults: &Defaults,
+) -> Result<bool, Thrown> {
+    if !provider.is_some_and(|p| local_engine(p, defaults)) || !model.truthy() {
+        return Ok(false);
+    }
+    let name = to_js_string(model).map_err(|_| Thrown)?;
+    Ok(thinking_control(&name) == Some(Thinking::EffortParam))
 }
 
 /// Whether reasoning-effort.cjs `capabilityKey(provider, model)` returns: `[baseUrl, id, model,
@@ -474,7 +456,10 @@ pub fn mode_for(
     if effort == "default" {
         return Ok("off");
     }
-    if !(documented(provider, model) || native_thinking(provider, model, defaults)?) {
+    if !(documented(provider, model)
+        || native_thinking(provider, model, defaults)?
+        || native_reasoning_effort(provider, model, defaults)?)
+    {
         return Ok("hint");
     }
     match provider {
@@ -535,6 +520,42 @@ pub fn answer_with_max(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn qwen3(model: &str) -> bool {
+        thinking_control(model) == Some(Thinking::TemplateSwitch)
+    }
+
+    #[test]
+    fn nemochonk_on_the_local_engine_is_a_real_control_as_the_chat_sends_it() {
+        let defaults = Defaults::from_lookup(|k| match k {
+            "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+            "INFERENCE_BASE_URL" => Some("http://qa-engine:1".into()),
+            _ => None,
+        });
+        let local = JValue::obj([
+            ("id", JValue::from("default")),
+            ("baseUrl", JValue::from("http://qa-engine:1")),
+        ]);
+        let other = JValue::obj([
+            ("id", JValue::from("cloud")),
+            ("baseUrl", JValue::from("http://qa-cloud:1")),
+        ]);
+        for (model, want) in [
+            ("NemoChonk-12B", "real"),
+            ("mistral-5", "real"),
+            ("qa-model", "hint"),
+        ] {
+            let model = JValue::from(model);
+            assert_eq!(
+                mode_for(Some(&local), &model, "high", &defaults).ok(),
+                Some(want)
+            );
+            assert_eq!(
+                mode_for(Some(&other), &model, "high", &defaults).ok(),
+                Some("hint")
+            );
+        }
+    }
 
     #[test]
     fn qwen3_pattern() {
