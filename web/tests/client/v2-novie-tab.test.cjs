@@ -487,12 +487,83 @@ test('told, and it went nowhere: his words are in the box again with the reason,
   });
 });
 
+test('stopped in the middle of a step: what he had told her stands in the talk, she has it with his next message, and the page says so', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { steer: true, added: [], waiting: [] });
+    const { tab } = await page(d, m);
+    const act = (fn) => d.act(async () => { fn(); await tick(20); });
+    const under = () => d.q('[data-novie-next]')?.textContent ?? null;
+    const reply = (text, result = 'stopped') => ({ event: 'reply', run: 'r_1', result, text, cut: false, pictures: 0 });
+    const NEXT = 'Novie has this for your next message.';
+    await d.setValue(d.q('[data-novie-box]'), 'One'); await d.click(d.q('[data-novie-send]'));
+    await act(() => m.on(1).say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Hm. ' }, { event: 'tool', name: 'terminal', state: 'started' }));
+    await d.setValue(d.q('[data-novie-box]'), 'Look left'); await d.click(d.q('[data-novie-tell]'));
+    await act(() => m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }));
+    await d.click(d.q('[data-novie-stop]'));
+    await act(() => { m.on(2).say({ event: 'read' }, { event: 'end' }); m.on(2).cut(); });
+    assert.equal(d.q('[data-novie-told]').nextElementSibling.textContent, NEXT, 'also before her line has ended');
+    await act(() => { m.on(1).say(reply('Hm.'), { event: 'end' }); m.on(1).cut(); });
+    assert.deepEqual([texts(tab), told(tab), under(), tab.snapshot().draft], [['him One', 'novie Hm.', 'him Look left'], [], NEXT, '']);
+    // Back on the page: the history has it at the same place, and it is still true.
+    m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'novie', 'Hm.'), line('m_3', 'him', 'Look left')];
+    await act(() => { void tab.open(); });
+    assert.deepEqual([texts(tab), under()], [['him One', 'novie Hm.', 'him Look left'], NEXT]);
+    // His next message goes: now she has it.
+    await d.setValue(d.q('[data-novie-box]'), 'Go on'); await d.click(d.q('[data-novie-send]'));
+    await act(() => m.on(3).say({ event: 'accepted', run: 'r_2' }));
+    assert.equal(under(), null);
+    await d.act(async () => { tab.close(); });
+  });
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    const next = (tab) => tab.snapshot().lines.filter((l) => l.next).map((l) => l.text);
+    const stopped = (m, text = 'Hm.') => { m.on(1).say({ event: 'reply', run: 'r_1', result: 'stopped', text, cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); };
+    // The word that she has it comes after the end of her line.
+    let { m, tab } = await busy(NovieTab);
+    tab.type('Look left'); void tab.tellNow(); await tick();
+    m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); await tick();
+    stopped(m); await tick(20);
+    m.on(2).say({ event: 'read' }, { event: 'end' }); m.on(2).cut(); await tick(20);
+    assert.deepEqual([texts(tab), next(tab)], [['him One', 'novie Hm.', 'him Look left'], ['Look left']]);
+    tab.close();
+    // She had gone on with it before he stopped her, or she was never stopped.
+    for (const how of ['stopped', 'completed']) {
+      ({ m, tab } = await busy(NovieTab));
+      tab.type('Look left'); void tab.tellNow(); await tick();
+      m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }, { event: 'read' }, { event: 'end' }); m.on(2).cut(); await tick();
+      if (how === 'stopped') { m.on(1).say({ event: 'text', add: 'Left, then. ' }); await tick(); stopped(m, 'Hm. Left, then.'); await tick(20); } else await whole(m.on(1), 'r_1', 'Found it.');
+      assert.deepEqual([texts(tab).slice(0, 2), next(tab)], [['him One', 'him Look left'], []], how);
+      tab.close();
+    }
+    // Her line is gone: he stops her, and the history says the rest. Meanwhile his first message is there once.
+    ({ m, tab } = await busy(NovieTab));
+    m.she.runs = ['r_1'];
+    tab.type('Look left'); void tab.tellNow(); await tick();
+    m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); await tick();
+    m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left')];
+    m.on(1).cut(); m.on(2).cut(); await tick(30);
+    assert.deepEqual(texts(tab), ['him One', 'him Look left'], 'nothing twice while she goes on');
+    tab.close();
+    ({ m, tab } = await busy(NovieTab));
+    m.she.runs = ['r_1']; m.she.messages = [line('m_1', 'him', 'One')];
+    m.she.added = [{ run: 'r_1', message_id: 'id-2', since: Date.now(), at: 'step', text: 'Look left', cut: false }];
+    tab.type('Look left'); void tab.tellNow(); await tick();
+    m.on(1).cut(); m.on(2).cut(); await tick(30);
+    assert.deepEqual(told(tab), ['Look left step']);
+    Object.assign(m.she, { runs: [], added: [], messages: [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left')] });
+    await tab.stop(); await tick(30);
+    assert.deepEqual([texts(tab), next(tab), told(tab), tab.snapshot().draft], [['him One', 'him Look left'], ['Look left'], [], '']);
+    tab.close();
+  });
+});
+
 test('told, and the line breaks: the words stay in sight while it is found out, and end in exactly one place', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
     const after = {
       'she has it': [(m) => { m.she.added = [{ run: 'r_1', message_id: 'id-2', since: Date.now(), at: 'step', text: 'Look left', cut: false }]; }, 'told'],
-      'she has read it': [(m) => { m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left')]; }, null],
+      'she has read it': [(m) => { m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left')]; }, 'told'],
       'it waits now': [(m) => { m.she.runs = ['r_1', 'r_2']; m.she.waiting = [{ run: 'r_2', message_id: 'id-2', since: Date.now(), why: 'behind', text: 'Look left', cut: false }]; }, 'waits'],
       'it never came': [() => {}, 'box'],
     };
@@ -508,7 +579,8 @@ test('told, and the line breaks: the words stay in sight while it is found out, 
       await m.next(5000); await tick(10);
       if (where === 'box') { assert.deepEqual(places(tab, 'Look left'), ['told'], 'one look is not enough'); await m.next(2000); await tick(10); }
       assert.deepEqual([places(tab, 'Look left'), tab.snapshot().live.text], [where ? [where] : [], 'Hm. '], `${what}: her own line goes on`);
-      if (what === 'she has it') { m.she.added = []; m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left')]; await m.next(5000); await tick(10); assert.deepEqual(told(tab), [], 'and then it is in the history'); }
+      if (what === 'she has it') { m.she.added = []; m.she.messages = [line('m_1', 'him', 'One'), line('m_2', 'him', 'Look left')]; await m.next(5000); await tick(10); assert.deepEqual(told(tab), ['Look left read'], 'and then she has read it'); }
+      if (/read|has it/.test(what)) { await whole(m.on(1), 'r_1', 'Found it.'); assert.deepEqual([texts(tab), told(tab)], [['him One', 'him Look left', 'novie Found it.'], []], `${what}: before the answer it went into`); }
       if (where === 'box') assert.deepEqual([tab.snapshot().note.code, tab.snapshot().note.cameBack], ['lost', true]);
       tab.close();
     }

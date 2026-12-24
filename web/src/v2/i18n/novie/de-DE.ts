@@ -101,6 +101,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.told.step": "Novie liest das beim nächsten Schritt.",
   "novie.told.thought": "Novie ist mitten in einem langen Gedanken. Das wartet bis zum nächsten Schritt oder bis zum Ende.",
   "novie.told.read": "Novie hat das gelesen.",
+  "novie.told.next": "Novie hat das für deine nächste Nachricht.",
   "novie.told.asking": "Die Verbindung ist abgebrochen. Es wird geprüft, ob Novie das hat.",
   "novie.why.notRead": "Novie wurde gestoppt, bevor sie das gelesen hat.",
 };

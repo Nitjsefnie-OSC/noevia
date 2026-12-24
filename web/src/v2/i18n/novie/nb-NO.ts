@@ -101,6 +101,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.told.step": "Novie leser dette ved neste steg.",
   "novie.told.thought": "Novie er midt i en lang tanke. Dette venter til neste steg eller til slutten.",
   "novie.told.read": "Novie har lest dette.",
+  "novie.told.next": "Novie har dette til din neste melding.",
   "novie.told.asking": "Forbindelsen ble brutt. Det sjekkes om Novie har dette.",
   "novie.why.notRead": "Novie ble stoppet før hun leste dette.",
 };

@@ -25,7 +25,7 @@ const WHY = {
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey', not_now: 'novie.why.cancelled', full: 'novie.why.full', not_read: 'novie.why.notRead',
 } as const satisfies Record<Code, string>;
 const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
-const TOLD = { going: 'novie.sending', step: 'novie.told.step', thought: 'novie.told.thought', read: 'novie.told.read', asking: 'novie.told.asking' } as const;
+const TOLD = { going: 'novie.sending', step: 'novie.told.step', thought: 'novie.told.thought', read: 'novie.told.read', next: 'novie.told.next', asking: 'novie.told.asking' } as const;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
@@ -173,7 +173,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
         <div className="nt-col">
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={older}>{t('novie.older')}</Button>}
           {!lines.length && !live && <Hello name={name} />}
-          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} />)}
+          {lines.map((l, i) => <Said key={l.id} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} />)}
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -186,7 +186,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {told.map((h) => (
             <Fragment key={h.id}>
               <div dir="auto" data-novie-told={h.how} className="msg-u forced-outline whitespace-pre-wrap break-words">{h.text}</div>
-              <p className="nt-under" role="status">{t(TOLD[h.how])}</p>
+              <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}</p>
             </Fragment>
           ))}
           {card && <Ask key={card.request} card={card} state={state} tab={tab} scroller={scroll} />}
@@ -260,6 +260,7 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
   );
 }
 
+const isNext = (l: Line): boolean => l.kind === 'said' && !!l.next;
 const PAUSE = 30 * 60_000;
 /** "Yesterday, 7:50 PM", where a new day or a longer pause begins. */
 function whenBefore(lines: Line[], i: number): string | null {
@@ -275,7 +276,7 @@ function whenBefore(lines: Line[], i: number): string | null {
 }
 
 /** Drawn once: a long talk is not drawn again for every letter he types or every piece of her answer. */
-const Said = memo(function Said({ line, when }: { line: Line; when: string | null }) {
+const Said = memo(function Said({ line, when, next }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const more = [line.cut && t('novie.cut'), line.pictures > 0 && t.plural('novie.pictures', line.pictures)].filter(Boolean).join(' ');
@@ -291,6 +292,7 @@ const Said = memo(function Said({ line, when }: { line: Line; when: string | nul
             {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>
         )}
+      {next && <p className="nt-under" role="status" data-novie-next="">{t(TOLD.next)}</p>}
       {more && <p className="nt-over">{more}</p>}
     </>
   );

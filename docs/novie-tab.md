@@ -92,7 +92,7 @@ its own. She reads it after the step she is at; nothing is broken off. Its line 
 | Event | The page |
 |---|---|
 | `added`, `at` `step` or `thought` | It stands in the talk: she reads it at the next step, or she is in one long thought and it waits for the next step or the end |
-| `read` | She has read it. It stands before the answer it went into |
+| `read` | She has read it. It stands before the answer it went into. Stopped in the middle of a step, she has it but hasn't gone on: it stands behind the stopped answer, and the page says that she has it for his next message |
 | `queued` | That answer was over before she read it. Her door has sent it as the next message, once; the line goes on with its answer |
 | `error` `not_read` | She was stopped before she read it. The words are back in the box |
 

@@ -267,6 +267,17 @@ async function walk(browser, size, scheme) {
     await answered(15);
     const talk = await page.locator('[data-novie-him], [data-novie-said]').allInnerTexts();
     check(/that helped: Look in the left folder/.test(talk.at(-1)) && /Look in the left folder/.test(talk.at(-2)) && /#steps/.test(talk.at(-3)), `${at}: his hint stands before the answer it went into`, talk.slice(-3));
+    // Stopped in the middle of a step: she has it with his next message.
+    await say('#longstep and stop');
+    await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
+    await box.fill('And in the right one');
+    if (size.phone || size.touch) await page.locator('[data-novie-tell]').tap(); else await page.locator('[data-novie-tell]').click();
+    await page.locator('[data-novie-told="step"]').waitFor({ timeout: 8000 });
+    await page.locator('[data-novie-stop]').click();
+    await page.locator('[data-novie-next]').waitFor({ timeout: 15000 });
+    check(await page.locator('[data-novie-next]').innerText() === 'Novie has this for your next message.' && await box.inputValue() === '', `${at}: stopped in the middle of a step, she has his hint for his next message`);
+    await fits('stopped, with a hint');
+    await shot('26-next');
     await door(base, { older: 'waiting' });
     await page.reload();
     await answered(15);

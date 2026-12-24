@@ -125,12 +125,12 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     const began = Date.now();
     let steps = 0;
     /** One thing she does, as both forms of it: `tool`, which goes some day, and `step`. */
-    const uses = async (name, kind, title, detail) => {
+    const uses = async (name, kind, title, detail, ms = stepMs * 10) => {
       const step = { step: id('s'), kind, title, detail, since: Date.now() };
       steps += 1;
       say('tool', { name, state: 'started' }); say('step', { ...step, state: 'started' });
       run.isAt('step');
-      await wait(stepMs * 10);
+      for (const end = Date.now() + ms; Date.now() < end && !run.stopped;) await wait(stepMs);
       say('tool', { name, state: 'completed' }); say('step', { ...step, state: 'done' });
       // What he has told her meanwhile she reads now, one after the other: a message of its own, after the step.
       const h = run.hints.shift();
@@ -160,6 +160,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (has('tool')) { say('aside', { text: 'Let me look that up.' }); await uses('memory', 'memory', 'Remembering', null); }
     if (has('thinks')) await wait(stepMs * 25); // one long thought, and then the steps
     if (has('steps')) for (let i = 0; i < 6 && !run.stopped; i += 1) await uses('search_files', 'searching', 'Searching', `folder ${i + 1}`);
+    if (has('longstep')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // until he stops it
     if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
     if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
     if (has('dozes')) { await words('Let me think. '); say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 40); }
@@ -179,7 +180,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     const all = run.said.trim();
     const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: 0 });
     if (result !== 'failed') code = null;
-    if (!code || code === 'limit') hers(all);
+    if (all && (!code || code === 'limit')) hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
     if (code === 'kept') { const i = door.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = door.history.splice(i, 1); const it = waits(run, 'kept'); door.kept.push(it); setTimeout(() => { door.kept = door.kept.filter((k) => k !== it); door.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
     if (code === 'away' && !has('never')) setTimeout(() => hers('I had it after all.'), stepMs * 60);

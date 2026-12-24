@@ -100,6 +100,7 @@ export const EN_GB_NOVIE = {
   "novie.told.step": "Novie reads this at the next step.",
   "novie.told.thought": "Novie is in the middle of one long thought. This waits until the next step or the end.",
   "novie.told.read": "Novie has read this.",
+  "novie.told.next": "Novie has this for your next message.",
   "novie.told.asking": "The line broke. Finding out whether Novie has this.",
   "novie.why.notRead": "Novie was stopped before she read this.",
 };

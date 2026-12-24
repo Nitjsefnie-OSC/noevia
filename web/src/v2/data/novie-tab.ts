@@ -62,7 +62,7 @@ export type Outcome = 'once' | 'deny' | 'expired' | 'stopped';
 
 export interface Card { run: string; request: string; generation: number; command: string; reason: string; choices: ('once' | 'deny')[]; expires: string }
 export type Line =
-  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed }
+  | { kind: 'said'; id: string; who: 'him' | 'novie'; at: string; text: string; cut: boolean; pictures: number; result?: 'completed' | 'stopped' | 'failed'; why?: Failed; /** A hint she read when she was stopped: she has it with his next message. */ next?: boolean }
   | { kind: 'answered'; id: string; outcome: Outcome };
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** Whether she had started on it, so she goes on rather than begins when she wakes. null: found again, and nobody says. */ began: boolean | null; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
@@ -72,7 +72,7 @@ export interface Waiting { id: string; text: string; run: string | null; taking:
 
 /** Something he has told her in the middle of an answer. `step`: she reads it after the step she is at. `thought`: she is in one long thought, so it waits for the next
  *  step or the end. `asking`: the line broke, and it is being found out whether she has it. */
-export interface Told { id: string; text: string; how: 'going' | 'step' | 'thought' | 'read' | 'asking' }
+export interface Told { id: string; text: string; how: 'going' | 'step' | 'thought' | 'read' | 'asking'; /** She has gone on since she read it. */ used: boolean }
 
 export interface NovieState {
   at: 'checking' | 'locked' | 'open' | 'unreachable';
@@ -159,7 +159,7 @@ interface Talk {
 }
 
 /** One hint of his and the line on which it is said what became of it. */
-interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number; /** From what this device kept: another tab of his may be sending it this very moment. */ kept?: boolean }
+interface Hint { id: string; text: string; line: Said; since: number; run: string; how: Told['how']; stream: AbortController | null; /** How often it was looked for and was nowhere. */ missed: number; used?: boolean; next?: boolean; /** From what this device kept: another tab of his may be sending it this very moment. */ kept?: boolean }
 
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
@@ -188,6 +188,10 @@ export class NovieTab {
   private now: Talk | null = null;
   private talks: Talk[] = [];
   private told: Hint[] = [];
+  /** The hints she has read since his last message: in the talk they are lines like any other. */
+  private had: Hint[] = [];
+  /** The answer he stopped last. */
+  private stopped: string | null = null;
   private hintWait: (() => void) | null = null;
   private hintTries = 0;
   /** Until the message before has arrived. */
@@ -249,7 +253,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.told = []; this.hintWait = null; this.tell(); }
+  close(): void { this.closed = true; for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.talks = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -328,7 +332,7 @@ export class NovieTab {
       const mood = status.novie ?? 'awake', wakes = status.wakes ?? null;
       const before = this.state.lines;
       this.sort(runs);
-      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.withMine(this.withOwed(page.messages.map(said), !!page.older, mood !== 'away')), older: page.older } : {}) });
+      this.set({ at: 'open', why: null, mood, wakes, steers: status.steer === true, ...(this.state.note?.cameBack ? {} : { note: null }), ...(page ? { lines: this.marked(this.withMine(this.withOwed(page.messages.map(said), !!page.older, mood !== 'away'))), older: page.older } : {}) });
       if (page) { this.gap = false; this.settle(before, !!run); this.sortHints(status, page.messages.map(said)); }
       this.show(status.approval ?? null);
       const now = this.now as Talk | null; // `sort` may have found it
@@ -337,7 +341,7 @@ export class NovieTab {
       const began = status.waiting ? !status.waiting.some((w) => w.run === run) : same?.began || same?.asleepUntil ? same.began : null;
       this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, tool: null, asleepUntil: mood === 'asleep' ? wakes : null } : null });
       // Her last words can take a moment to reach the history.
-      const missing = followed && this.state.lines.at(-1)?.kind === 'said' && (this.state.lines.at(-1) as { who: string }).who === 'him';
+      const missing = followed && this.state.lines.at(-1)?.kind === 'said' && (this.state.lines.at(-1) as Said).who === 'him' && !(this.state.lines.at(-1) as Said).next;
       if (missing) this.gap = true;
       if (now?.stream || now?.over) { await this.catchUp(now); return; }
       if (!run && await this.next()) return;
@@ -395,8 +399,13 @@ export class NovieTab {
   private tellWaiting(): void { this.set({ waiting: this.talks.map(({ id, text, run, taking, cut }) => ({ id, text, run, taking, cut })) }); }
   /** The message she is at, when the history doesn't have it yet. */
   private withMine(lines: Line[]): Line[] {
-    const { now } = this, last = [...lines].reverse().find((l) => l.kind === 'said' && l.who === 'him');
+    const { now } = this, hints = [...this.told, ...this.had];
+    const last = [...lines].reverse().find((l) => l.kind === 'said' && l.who === 'him' && !hints.some((h) => isIt(l, h)));
     return !now || (last && isIt(last, now)) ? lines : [...lines, now.line];
+  }
+
+  private marked(lines: Line[]): Line[] {
+    return lines.map((l) => (l.kind === 'said' && !l.next && this.had.some((h) => h.next && isIt(l, h)) ? { ...l, next: true } : l));
   }
 
   /** When to ask next: soon while she is at it, when she wakes, now and then while she is not there, and otherwise not at all. */
@@ -604,7 +613,7 @@ export class NovieTab {
   }
   /** No longer on its way to her: read, a message of its own, or back in his box. */
   private letGo(hint: Hint): void { this.told = this.told.filter((h) => h !== hint); dropHint(this.userId, hint.id); }
-  private tellHints(): void { this.set({ told: this.told.map(({ id, text, how }) => ({ id, text, how })) }); }
+  private tellHints(): void { this.set({ told: this.told.map(({ id, text, how, used }) => ({ id, text, how, used: !!used })) }); }
   /** She was done before she read it, and her door has sent it on as the next message. */
   private tooLate(hint: Hint, run: string): Talk {
     this.letGo(hint);
@@ -622,13 +631,22 @@ export class NovieTab {
     if (code === 'bad_request') this.set({ steers: false }); // her door can't, whatever it said before
     this.set({ draft: joined([hint.text, this.state.draft]), note: { code, cameBack: true, retryAfter } });
   }
-  /** What she has read stands in the talk before the answer it went into, once that is there. */
+  /** What she has read stands in the talk before the answer it went into, once that is there. Stopped before she went on, it stands behind: she has it with his next message. */
   private place(hint: Hint): void {
-    const { lines } = this.state, at = lines.findIndex((l) => l.id === `reply-${hint.run}`);
-    if (at === -1) return;
+    const { lines } = this.state, at = lines.findIndex((l) => l.id === `reply-${hint.run}`), reply = lines[at];
+    if (reply?.kind !== 'said') return;
     this.letGo(hint);
-    this.set({ lines: [...lines.slice(0, at), hint.line, ...lines.slice(at)] });
+    hint.next = reply.result === 'stopped' && !hint.used;
+    this.had.push(hint);
+    const to = hint.next ? at + 1 : at;
+    this.set({ lines: this.marked([...lines.slice(0, to), hint.line, ...lines.slice(to)]) });
     this.tellHints();
+  }
+  /** She goes on, so she goes on with what she has read. */
+  private goesOn(): void {
+    const read = this.told.filter((h) => h.how === 'read' && !h.used && h.run === this.state.live?.run);
+    for (const h of read) h.used = true;
+    if (read.length) this.tellHints();
   }
   /** What her door and the history say of hints whose line is gone, and of those another page has sent. */
   private sortHints(status: Status, history: Said[]): void {
@@ -638,12 +656,22 @@ export class NovieTab {
       if (!mine) this.told.push({ id, text, line: aTalk(id, text, since - this.skew, since).line, since, run, how, stream: null, missed: 0 }); else if (!mine.stream) Object.assign(mine, { how, missed: 0 });
     }
     for (const hint of this.told.filter((h) => !h.stream && !added.some((a) => a.message_id === h.id))) {
-      // It is her next message by now, or she has read it: either way it is on the page from there.
-      if (this.going().some((t) => t.id === hint.id) || history.some((l) => isIt(l, hint))) this.letGo(hint);
+      const at = history.findIndex((l) => isIt(l, hint));
+      if (this.going().some((t) => t.id === hint.id)) this.letGo(hint); // her next message by now
+      else if (at !== -1) {
+        // She has read it. While her answer is still being read here, the page doesn't have the history's lines, and it stays in sight as it is.
+        hint.how = 'read';
+        dropHint(this.userId, hint.id);
+        if (!this.state.lines.some((l) => isIt(l, hint))) { this.place(hint); continue; }
+        this.letGo(hint);
+        hint.next = this.stopped === hint.run && !history.slice(at + 1).some((l) => l.who === 'novie');
+        this.had.push(hint);
+      }
       // Nowhere, twice: it could have been on its way from one place to the other. Back into the box, and never sent on by the page itself.
       else if (hint.how !== 'read') { if (!hint.kept || this.deps.now() + this.skew - hint.since > 10_000) hint.missed += 1; hint.how = 'asking'; if (hint.missed > 1) this.hintBack(hint, 'lost'); }
     }
     this.tellHints();
+    if (this.had.some((h) => h.next)) this.set({ lines: this.marked(this.state.lines) });
     if (this.told.some((h) => !h.stream && h.how !== 'read')) this.lookAfterHints(this.told.some((h) => h.how === 'asking') ? 2000 : 5000);
   }
   /** Also while her answer is still being read: `refresh` doesn't ask then. */
@@ -663,6 +691,7 @@ export class NovieTab {
         this.adopt(status.waiting ?? []);
         this.tellWaiting();
         this.sortHints(status, messages.map(said));
+        if (!this.now?.stream && this.told.some((h) => !h.stream && h.how === 'read')) await this.refresh(true); // it stands in the history, so it comes from there
       } catch (e) {
         if (codeOf(e).code === 'locked') { this.lock(); return; }
         this.lookAfterHints(RETRY_MS[Math.min(this.hintTries, RETRY_MS.length - 1)]!);
@@ -675,6 +704,7 @@ export class NovieTab {
   /** Her turn to read this one. */
   private begin(talk: Talk): void {
     this.now = talk;
+    this.had = [];
     this.set({ live: newLive({ run: talk.run }), card: null, lines: [...this.state.lines, talk.line], ...(talk.run ? { mood: 'answering' as const } : {}) });
   }
 
@@ -878,6 +908,7 @@ export class NovieTab {
 
   private hear(e: Record<string, unknown>): void {
     const live = this.state.live ?? newLive();
+    if (e.event === 'text' || e.event === 'aside' || e.event === 'approval' || (e.event === 'tool' && e.state === 'started')) this.goesOn();
     switch (e.event) {
       case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run) } }); return;
       case 'asleep': this.set({ mood: 'asleep', wakes: String(e.until), live: { ...live, asleepUntil: String(e.until) } }); return;
@@ -891,11 +922,13 @@ export class NovieTab {
         const mine = [...this.state.lines].reverse().find((l): l is Said => l.kind === 'said' && l.who === 'him');
         if (mine) this.owe(mine, line);
         const read = this.told.filter((h) => h.how === 'read' && h.run === String(e.run));
+        for (const h of read) h.next = line.result === 'stopped' && !h.used;
+        this.had.push(...read);
         if (read.length) { this.told = this.told.filter((h) => !read.includes(h)); this.tellHints(); }
         // The history can have been quicker.
         const last = this.state.lines.at(-1);
         const seen = last?.kind === 'said' && last.who === 'novie' && !last.result && last.text.trim() === line.text.trim() ? this.state.lines.slice(0, -1) : this.state.lines;
-        this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', live: null, card: null, lines: [...seen, ...read.map((h) => h.line), line] });
+        this.set({ mood: line.why === 'kept' || line.why === 'away' ? 'away' : 'awake', live: null, card: null, lines: this.marked([...seen, ...read.filter((h) => !h.next).map((h) => h.line), line, ...read.filter((h) => h.next).map((h) => h.line)]) });
         return;
       }
       default: // `alive`, or something newer than this page
@@ -919,7 +952,7 @@ export class NovieTab {
   }
   private async askStop(live: Live, run: string): Promise<boolean> {
     this.set({ live: { ...live, stopping: true }, note: null });
-    try { await this.ask('POST', '/stop', { run }); if (!this.now?.stream) await this.refresh(false); return true; } catch (e) {
+    try { await this.ask('POST', '/stop', { run }); this.stopped = run; if (!this.now?.stream) await this.refresh(false); return true; } catch (e) {
       const { code, retryAfter } = codeOf(e);
       if (!this.state.live) return true;
       if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.now?.stream) await this.refresh(true); return true; }
