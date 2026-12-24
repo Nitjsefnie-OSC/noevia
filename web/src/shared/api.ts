@@ -736,14 +736,16 @@ export const searchProjectFileText = (text: string): Promise<ProjectFileTextSear
 /** For tests: ask the server afresh. */
 export const resetProjectFileTextSearch = (): void => { projectFileText = undefined; };
 
-export function fetchChatHistoryRevision(chatId: string): Promise<{ history: HistoryEntry[]; revision: string | null }> {
+export function fetchChatHistoryRevision(chatId: string): Promise<{ history: HistoryEntry[]; revision: string | null; archived: number }> {
   // #1507: core sends a reply it kept partway as `partial` beside `history` (already marked interrupted);
   // it is added here as the chat's last turn, so the rest of the client reads one transcript.
-  return getJson<{ history: HistoryEntry[]; revision?: string; partial?: HistoryEntry }>(
+  // noevia#4499: `archived` is how many of the chat's oldest messages the server moved to its archive; an older server sends none.
+  return getJson<{ history: HistoryEntry[]; revision?: string; partial?: HistoryEntry; archived?: number }>(
     `/api/chats/${encodeURIComponent(chatId)}/history`,
   ).then((r) => ({
     history: withPartialTurn(Array.isArray(r.history) ? r.history : [], r.partial),
     revision: typeof r.revision === 'string' ? r.revision : null,
+    archived: typeof r.archived === 'number' && Number.isSafeInteger(r.archived) && r.archived > 0 ? r.archived : 0,
   }));
 }
 

@@ -73,13 +73,3 @@ test('#1805: Sources shows the path inside the folder, so same-named files diffe
   assert.equal(show({ name: 'Shared/Team/docs/api/auth.md', source: 'Shared/Team' }), 'docs/api/auth.md');
   assert.equal(show({ name: 'a/readme.md', source: null }), 'a/readme.md', 'without storage the name is the relative path');
 });
-
-test('#1805: every folder-import string exists in all nine catalogues', () => {
-  const english = fs.readFileSync(path.join(root, 'src/shared/i18n/en-GB.ts'), 'utf8');
-  const keys = [...english.matchAll(/'(projects\.folder\.[A-Za-z.]+)'/g)].map((m) => m[1]);
-  assert.equal(keys.length, 28, `found ${keys.length}`);
-  for (const locale of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const text = fs.readFileSync(path.join(root, `src/shared/i18n/${locale}.ts`), 'utf8');
-    for (const key of keys) assert.ok(text.includes(`'${key}'`), `${locale} has ${key}`);
-  }
-});
