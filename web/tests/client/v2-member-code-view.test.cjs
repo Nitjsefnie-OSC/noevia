@@ -46,7 +46,7 @@ test('a member whose own project the server answers reads it: the repository, th
     assert.match(d.text(), /Finished after 3 tool calls/);
     await d.goTo('#/code/p1/t2');
     assert.match(d.q('[role="group"][aria-label="Changes to notes.md"]').textContent, /hello from the task/, 'the edit is shown');
-    assert.match(d.q('[data-task-id="t2"]').textContent, /Write notes\.md/, 'what the task asks to do');
+    assert.match(d.q('[data-task-id="t2"]').textContent, /Change notes\.md\?.*To save its notes/, 'what the task asks to do');
     assert.equal(d.question(), null, 'nothing to answer');
     assert.equal(count(d.requests, /\/changes$/), 0, 'the finished change is an administrator\'s: not asked for');
   });

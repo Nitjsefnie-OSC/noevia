@@ -15,7 +15,7 @@
 .code-column { display: flex; flex-direction: column; gap: var(--sp-5); padding-block: var(--sp-5) var(--sp-6); font-size: 16px; line-height: 24px }
 .code-column > * { min-width: 0 }
 .code-column p { margin: 0 }
-.code-bottom { flex: none; padding-bottom: var(--sp-2) }
+.code-bottom { flex: none; padding-block: var(--sp-2) }
 [data-code-wide] .code-bottom { padding-bottom: var(--sp-5) }
 [data-code-split] .code-bottom { padding-inline: var(--sp-5) }
 
@@ -40,7 +40,7 @@
 
 /* Two quiet words under the talk that open: no marks, a small arrow after each. */
 .code-foot { display: flex; flex-wrap: wrap; column-gap: var(--sp-5); color: var(--text-subtle); font-size: 14px; line-height: 21px }
-.code-foot > details { font-size: inherit }
+.code-foot > details { font-size: inherit; line-height: inherit }
 .code-foot > details[open] { flex-basis: 100% }
 .code-foot > details > summary { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 32px; padding: 0; color: inherit; cursor: pointer; list-style: none }
 .code-foot > details > summary::-webkit-details-marker { display: none }
@@ -59,7 +59,7 @@
 
 .code-act { display: flex; flex-direction: column; gap: var(--sp-2) }
 .code-act .composer textarea { font-size: 16px }
-.code-box-note { margin: 0; padding-inline: var(--sp-2); color: var(--text-muted); font-size: 14px; line-height: 21px }
+.code-box-note { margin: 0; color: var(--text-muted); font-size: 14px; line-height: 21px }
 .code-box-note[data-warn] { color: var(--danger) }
 :is(.code-box-note, .code-box-busy) :is(a, button) { color: var(--text); text-decoration: underline; text-underline-offset: 3px }
 .code-box-busy { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--sp-2); margin: 0 0 var(--sp-1); padding-inline: var(--sp-2); color: var(--text-subtle); font-size: 14px; line-height: 21px }
@@ -74,11 +74,12 @@
 :is(.code-pick select, .code-word):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 @media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-pick:has(select:enabled)):hover { color: var(--text) } .code-rows button:hover { color: var(--text-muted) } }
 [data-shell="phone"] :is(.code-pick, .code-word) { height: var(--tap) }
+[data-shell="phone"] .code-word { font-size: 16px }
 
-.code-options { display: flex; flex-direction: column; gap: var(--sp-4); max-height: 46dvh; margin-bottom: var(--sp-3); overflow: hidden auto; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-1) var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text); font-size: 14px; line-height: 21px }
+.code-options { display: flex; flex-direction: column; gap: var(--sp-4); max-height: max(120px, min(46dvh, calc(100dvh - 380px))); margin-bottom: var(--sp-3); overflow: hidden auto; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-1) var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text); font-size: 14px; line-height: 21px }
 .code-options :is(p, label > span:not(.sr-only)) { margin: 0 }
 .code-options p { color: var(--text-subtle); font-size: 13px; line-height: 19px }
-.code-options div > label + p { margin-top: var(--sp-2) }
+.code-options :is(div, fieldset) > label:not(.sr-only) + p { margin-top: var(--sp-2) }
 .code-options label { display: flex; flex-direction: column; gap: var(--sp-1) }
 .code-options select { width: 100%; height: var(--control-h); padding-inline: var(--sp-2); border-radius: var(--radius-md); background: var(--field); color: var(--text) }
 .code-options option { background: var(--elevated) }
@@ -92,5 +93,5 @@
 @media (pointer: coarse) {
   .code-options .code-check, .code-foot > details > summary, .code-did > button, .code-file { min-height: 44px }
   :is(.code-box-note, .code-box-busy) button { min-height: 44px }
-  .code-box-busy button { margin-block: -10px }
+  :is(.code-box-note, .code-box-busy) button { margin-block: -12px }
 }

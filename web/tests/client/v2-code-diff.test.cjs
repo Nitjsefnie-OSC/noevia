@@ -131,7 +131,7 @@ test('a patch and its file names are written by a model: markup in them is only 
 });
 test('so is everything an action carries: command, path, both texts and the rest of the call', async () => {
   const path = `docs/${PLANT}.md`;
-  await open(EDIT({ path, oldText: PLANT, newText: `# ${PLANT}` }, { command: `echo ${PLANT}`, paths: [path], arguments: { note: PLANT } }), async (d) => {
+  await open(EDIT({ path, oldText: PLANT, newText: `# ${PLANT}` }, { command: `echo ${PLANT}`, paths: [path], arguments: { note: `see ${PLANT}` } }), async (d) => {
     onlyText(d, d.q('[data-action-code]'), 5, 'the action');
     onlyText(d, d.q('[data-question]'), 1, 'the question that names the file');
   });

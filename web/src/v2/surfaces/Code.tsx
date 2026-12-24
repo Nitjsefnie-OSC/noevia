@@ -150,6 +150,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {found && !task && <p>{t('projects.code.unreadable')}</p>}
             {task && <CodeTalk task={task} />}
             {task && <ChangesNote read={read} again={again} />}
+            {approval && !canAct && <p className="code-about">{questionWords(approval).title}</p>}
             {approval && <ActionWords approval={approval} />}
             {!split && block}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}

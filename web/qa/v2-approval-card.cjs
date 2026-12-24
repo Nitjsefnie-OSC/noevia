@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Playwright check + pictures of the approval card (components/ApprovalCard.tsx) where people meet it: a chat, the Agents page, a project's code task.
+// Playwright check + pictures of the approval card (components/ApprovalCard.tsx) where people meet it: a chat and the Agents page. (Code asks
+// with its own question, in the place of the box: v2-code-tab.cjs.)
 // Synthetic data. 1280x800, 390x844 touch and 844x390 touch; dark, true black and light. Checks: the amber look is there, the action is whole and
 // uncovered, Approve and Deny are in view with it, 44 px on a phone, nothing sideways, and a preset cannot recolour it.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-approval-card.cjs
@@ -84,7 +85,6 @@ const ONCE = [
       pending = ONCE;
       await p.goto(`${BASE}/ui-v2.html#/chat/qa-c2`); await look('chat, asked every time', CHAT, 'chat-once');
       await p.goto(`${BASE}/ui-v2.html#/agents`); await look('agents', { now: '[data-approval="open"]', before: '[data-feed-card="approval"], .needs-row-approval' }, 'agents');
-      await p.goto(`${BASE}/ui-v2.html#/code/proj-qa1/qa-t1`); await look('code task', { now: '[data-approval="open"]', before: '[role="group"][aria-label="The task is asking permission"]' }, 'code');
       await ctx.close();
     }
   } catch (e) { failed++; console.log(`FAIL: ${e && e.message}`); } finally { await browser.close(); server.kill(); }
