@@ -83,6 +83,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.hear.inUse": "De microfoon wordt door iets anders gebruikt.",
   "novie.hear.cannot": "Deze browser kan hier niet luisteren.",
   "novie.hear.nothing": "Er waren geen woorden te horen.",
+  "novie.hear.tooLong": "Dat was langer dan twee minuten. Wat je zei is niet bewaard.",
   "novie.hear.busy": "Er wordt nu iets anders opgeschreven. Wat je zei is niet bewaard; probeer het zo nog eens.",
   "novie.hear.noRoom": "De computer die luistert heeft zijn geheugen voor iets anders nodig. Wat je zei is niet bewaard; probeer het later nog eens.",
   "novie.hear.away": "De computer die luistert is niet bereikbaar. Wat je zei is niet bewaard.",

@@ -671,7 +671,7 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
         // This front has no answer for a device here; the others get the ordinary list.
         assert!(f.status == 200 || name == "Authorization", "{}", f.body);
         let said = f.body.to_lowercase();
-        for word in ["noviecomputer", "noviehand", "novietab"] {
+        for word in ["noviecomputer", "noviehand", "novietab", "noviehears"] {
             assert!(!said.contains(word), "{value}: {word}");
         }
     }

@@ -9,7 +9,7 @@
 import { LONGEST_S, RATE, plainSound } from '../lib/plain-sound';
 
 /** Why nothing was written down. The first five happen before a word was heard. */
-export type HearWhy = 'refused' | 'reload' | 'none' | 'in_use' | 'cannot' | 'nothing' | 'busy' | 'no_room' | 'away' | 'broken';
+export type HearWhy = 'refused' | 'reload' | 'none' | 'in_use' | 'cannot' | 'nothing' | 'too_long' | 'busy' | 'no_room' | 'away' | 'broken';
 export interface HearState { at: 'off' | 'asking' | 'listening' | 'writing'; seconds: number; why: HearWhy | null }
 
 /** A microphone that is open. */
@@ -84,6 +84,9 @@ export class Hearing {
       if (turn === this.turn) this.set({ ...OFF, why: e instanceof NoEar ? e.why : 'cannot' });
     }
   }
+
+  /** The page is out of sight: what was heard is written down, and a microphone the browser is still asking about stays shut. */
+  hidden(): void { if (this.state.at === 'asking') this.cancel(); else void this.finish(); }
 
   /** The second press: the microphone is let go, and what was heard is written down. */
   async finish(): Promise<void> {

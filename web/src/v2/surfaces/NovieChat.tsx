@@ -29,7 +29,7 @@ const WHY = {
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey',
 } as const satisfies Record<Code, string>;
 const HEAR_WHY = {
-  refused: 'novie.hear.refused', reload: 'novie.hear.reload', none: 'novie.hear.none', in_use: 'novie.hear.inUse', cannot: 'novie.hear.cannot', nothing: 'novie.hear.nothing',
+  refused: 'novie.hear.refused', reload: 'novie.hear.reload', none: 'novie.hear.none', in_use: 'novie.hear.inUse', cannot: 'novie.hear.cannot', nothing: 'novie.hear.nothing', too_long: 'novie.hear.tooLong',
   busy: 'novie.hear.busy', no_room: 'novie.hear.noRoom', away: 'novie.hear.away', broken: 'novie.hear.broken',
 } as const satisfies Record<HearWhy, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
@@ -307,7 +307,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, g
   }));
   const state = useSyncExternalStore(hearing.subscribe, hearing.snapshot, hearing.snapshot);
   useEffect(() => {
-    const hidden = () => { if (document.visibilityState === 'hidden') void hearing.finish(); };
+    const hidden = () => { if (document.visibilityState === 'hidden') hearing.hidden(); };
     const gone = () => hearing.cancel();
     document.addEventListener('visibilitychange', hidden);
     window.addEventListener('pagehide', gone);

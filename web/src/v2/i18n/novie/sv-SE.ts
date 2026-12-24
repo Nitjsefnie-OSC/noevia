@@ -83,6 +83,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.hear.inUse": "Mikrofonen används av något annat.",
   "novie.hear.cannot": "Den här webbläsaren kan inte lyssna här.",
   "novie.hear.nothing": "Inga ord hördes.",
+  "novie.hear.tooLong": "Det var längre än två minuter. Det du sa sparades inte.",
   "novie.hear.busy": "Något annat skrivs ner just nu. Det du sa sparades inte; försök igen om en stund.",
   "novie.hear.noRoom": "Datorn som lyssnar behöver sitt minne till något annat. Det du sa sparades inte; försök igen senare.",
   "novie.hear.away": "Datorn som lyssnar går inte att nå. Det du sa sparades inte.",

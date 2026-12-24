@@ -83,6 +83,7 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.hear.inUse": "Mikrofonen er i bruk av noe annet.",
   "novie.hear.cannot": "Denne nettleseren kan ikke lytte her.",
   "novie.hear.nothing": "Ingen ord ble hørt.",
+  "novie.hear.tooLong": "Det var lengre enn to minutter. Det du sa, ble ikke beholdt.",
   "novie.hear.busy": "Noe annet skrives ned akkurat nå. Det du sa, ble ikke beholdt; prøv igjen om et øyeblikk.",
   "novie.hear.noRoom": "Datamaskinen som lytter, trenger minnet til noe annet. Det du sa, ble ikke beholdt; prøv igjen senere.",
   "novie.hear.away": "Datamaskinen som lytter, kan ikke nås. Det du sa, ble ikke beholdt.",

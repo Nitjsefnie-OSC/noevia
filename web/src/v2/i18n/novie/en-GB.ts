@@ -82,6 +82,7 @@ export const EN_GB_NOVIE = {
   "novie.hear.inUse": "The microphone is in use by something else.",
   "novie.hear.cannot": "This browser can’t listen here.",
   "novie.hear.nothing": "No words were heard.",
+  "novie.hear.tooLong": "That was longer than two minutes. What you said wasn’t kept.",
   "novie.hear.busy": "Something else is being written down right now. What you said wasn’t kept; try again in a moment.",
   "novie.hear.noRoom": "The computer that listens needs its memory for something else. What you said wasn’t kept; try again later.",
   "novie.hear.away": "The computer that listens can’t be reached. What you said wasn’t kept.",

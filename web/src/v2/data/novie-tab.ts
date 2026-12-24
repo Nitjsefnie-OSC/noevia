@@ -22,9 +22,9 @@ export const QUIET_MS = 60_000;
 const RETRY_MS = [2000, 5000, 10_000, 30_000] as const;
 const AWAY_MS = 30_000;
 const HEARD = 'noevia.v2.novieTab.heard.';
-/** The server gives up on the listening service after a minute. */
-const HEAR_MS = 70_000;
-const HEAR_WHY: Record<string, HearWhy> = { busy: 'busy', no_room: 'no_room', lost: 'away' };
+/** Two minutes of sound are 4 MB, and a phone on the road is slow. The server itself waits 20 seconds at most for the words. */
+const HEAR_MS = 120_000;
+const HEAR_WHY: Record<string, HearWhy> = { too_long: 'too_long', bad_request: 'broken', busy: 'busy', no_room: 'no_room', broken: 'broken' };
 const PAGE = 50;
 
 /** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed. */
@@ -445,7 +445,7 @@ export class NovieTab {
       if (this.closed || signal.aborted) return null;
       if (res.ok && typeof answer?.text === 'string') return { text: answer.text };
       if (answer?.code === 'locked') { this.lock(); return null; }
-      return { why: HEAR_WHY[String(answer?.code)] ?? 'broken' };
+      return { why: HEAR_WHY[String(answer?.code)] ?? 'away' };
     } catch { return this.closed || signal.aborted ? null : { why: 'away' }; } finally { quiet(); }
   }
 

@@ -83,6 +83,7 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.hear.inUse": "O microfone está sendo usado por outra coisa.",
   "novie.hear.cannot": "Este navegador não consegue ouvir aqui.",
   "novie.hear.nothing": "Nenhuma palavra foi ouvida.",
+  "novie.hear.tooLong": "Durou mais de dois minutos. O que você disse não foi guardado.",
   "novie.hear.busy": "Outra coisa está sendo escrita agora. O que você disse não foi guardado; tente de novo em um instante.",
   "novie.hear.noRoom": "O computador que ouve precisa da memória para outra coisa. O que você disse não foi guardado; tente mais tarde.",
   "novie.hear.away": "Não foi possível acessar o computador que ouve. O que você disse não foi guardado.",

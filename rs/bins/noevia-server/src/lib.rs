@@ -2466,12 +2466,16 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         Some(routes::Native::Static) if static_files::canonical(&path) => {
             let statics = app.statics.clone();
             let (method, headers) = (req.method().clone(), req.headers().clone());
+            let creds = novie_tab::creds(&method, &headers);
             // File reads and first-time compression are blocking work.
-            tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
-                .await
-                .unwrap_or_else(|_| {
-                    reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
-                })
+            let mut res =
+                tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
+                    .await
+                    .unwrap_or_else(|_| {
+                        reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
+                    });
+            novie_tab::page_may_hear(&app, &creds, &mut res).await;
+            res
         }
         // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node
         // answered with its 404 or 405 after its gate, is answered here, after the same gate. Last,

@@ -83,8 +83,35 @@ On her side the key's line in `authorized_keys` starts with `restrict,command="<
 start and names the setting. To turn it off, set `NOEVIA_NOVIE_TAB=0` and recreate `web`; removing the
 line in `authorized_keys` cuts it at once.
 
+## Speaking
+
+Off by default, and only for the same account in its open chat. A microphone stands in the box while the box is empty. One press listens, the next one stops; what
+was said comes back as text **in the box**, where it can be changed. Nothing is sent by itself.
+
+- **Sound.** The page makes plain samples itself (16 kHz, one channel, 16 bit, no header; `web/src/v2/lib/plain-sound.ts`), two minutes at most, so no program on
+  a server ever has to decode a sound format that came from a browser. The browser's own speech recognition is never used: it can send the sound to its maker.
+- **The way.** `POST /api/novie-tab/hear` with the samples as the body. The server asks her door whether the chat is still open, then starts one `ssh` with the same
+  fixed arguments as for her door, but with **a key, a user and a pinned host key of its own**: one JSON line, the sound, one JSON line back. The format is that of the
+  listening service (`integrations/dictation/README.md` in the novie repository).
+- **The microphone** opens with a press only. It is let go with the second press, after two minutes, when the page is hidden, with Cancel, at a lock, a sign-out, or
+  when the page is left. The last four throw away what was heard. Words that come after a sign-out are dropped by the server and by the page.
+- **The header.** Every answer of the app carries `Permissions-Policy: microphone=()`. Only the app's own page, for that one account and with this switch on, gets
+  `microphone=(self)`. After signing in on a page that was loaded before, it takes one reload; the page says so.
+- **What is kept.** Nothing: no sound, no text, no length of a text, in no file, storage or log. A log line is `[novie-tab] hear`, one word for how it went, and
+  milliseconds.
+
+| Setting of `web` | Value |
+|---|---|
+| `NOEVIA_NOVIE_HEAR` | `1`. Unset, empty or `0` is off. Needs `NOEVIA_NOVIE_TAB=1` |
+| `NOEVIA_NOVIE_HEAR_AT` | `<user>@<private address>:<port>` of the listening service; not the user of her door |
+| `NOEVIA_NOVIE_HEAR_KEY_FILE` | Its private key, for example `/run/novie-hear/key`; not the key of her door |
+| `NOEVIA_NOVIE_HEAR_HOST_KEY_FILE` | A file with one line: `novie-hear ssh-ed25519 <host key>` |
+
+Codes when there is no text: `too_long`, `bad_request`, `busy`, `no_room`, `broken`, and `lost` when the service isn't there, breaks off, doesn't answer in time (20
+seconds after nine quiet minutes, otherwise 10) or says something this version doesn't know.
+
 ## Tests
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser check (`web/qa/v2-novie-tab.cjs`). It connects to nothing.
+browser check (`web/qa/v2-novie-tab.cjs`). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

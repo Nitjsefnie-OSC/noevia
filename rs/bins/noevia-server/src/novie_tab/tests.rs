@@ -145,6 +145,75 @@ fn ssh_gets_no_command_no_forwarding_and_one_host_key() {
     assert_eq!(args.last().map(String::as_str), Some("127.0.0.1"));
 }
 
+fn speaking(dir: &Path) -> HashMap<&'static str, String> {
+    let mut env = good(dir);
+    env.extend([
+        (hear::ENABLE_ENV, "1".into()),
+        (hear::AT_ENV, "novie-hear@127.0.0.1:22".into()),
+        (hear::KEY_FILE_ENV, file(dir, "ear", RIGHT_KEY, 0o400)),
+        (
+            hear::HOST_KEY_FILE_ENV,
+            file(
+                dir,
+                "ear-host",
+                &RIGHT_HOST.replace("novie-door", "novie-hear"),
+                0o444,
+            ),
+        ),
+    ]);
+    env
+}
+
+#[test]
+fn speaking_is_off_by_default_and_has_a_key_and_an_account_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!read(&good(dir.path())).unwrap().unwrap().hears());
+    let env = speaking(dir.path());
+    assert!(read(&env).unwrap().unwrap().hears());
+    for off in ["", "0", " "] {
+        let mut env = env.clone();
+        env.insert(hear::ENABLE_ENV, off.into());
+        assert!(!read(&env).unwrap().unwrap().hears());
+    }
+    for (name, wrong) in [
+        (hear::ENABLE_ENV, "yes".to_owned()),
+        (hear::AT_ENV, String::new()),
+        (hear::AT_ENV, "novie-hear@listener.example:22".into()),
+        (hear::AT_ENV, "novie-hear@8.8.8.8:22".into()),
+        // Her door's account, her door's key, her door's name for the host.
+        (hear::AT_ENV, env[DOOR_ENV].clone()),
+        (hear::KEY_FILE_ENV, env[KEY_FILE_ENV].clone()),
+        (hear::KEY_FILE_ENV, String::new()),
+        (hear::HOST_KEY_FILE_ENV, env[HOST_KEY_FILE_ENV].clone()),
+        (hear::WAIT_ENV, "60001".into()),
+    ] {
+        let mut env = env.clone();
+        env.insert(name, wrong.clone());
+        let why = read(&env).unwrap_err();
+        assert!(why.starts_with(name), "{name}={wrong}: {why}");
+        assert!(!why.contains("BEGIN"), "{why}");
+    }
+    // Without her tab there is no box to speak into.
+    let mut env = env;
+    env.insert(ENABLE_ENV, "0".into());
+    assert!(read(&env).unwrap().is_none());
+}
+
+#[test]
+fn the_line_to_the_listening_service_is_as_narrow_as_hers() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = speaking(dir.path());
+    let s = read(&env).unwrap().unwrap();
+    let hers = ssh_arguments(&s).join(" ");
+    let ear = s.hear.as_ref().unwrap().arguments().join(" ");
+    let same = ear
+        .replace(&env[hear::HOST_KEY_FILE_ENV], &env[HOST_KEY_FILE_ENV])
+        .replace(&env[hear::KEY_FILE_ENV], &env[KEY_FILE_ENV])
+        .replace("HostKeyAlias=novie-hear", "HostKeyAlias=novie-door")
+        .replace("-l novie-hear ", "-l novie ");
+    assert_eq!(same, hers);
+}
+
 fn lines(id: &str, text: &str) -> Lines<&'static [u8]> {
     Lines::new(
         Box::leak(text.to_owned().into_boxed_str()).as_bytes(),
