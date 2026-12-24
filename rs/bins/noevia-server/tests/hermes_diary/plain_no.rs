@@ -62,7 +62,10 @@ async fn locked_only_the_exact_no_of_each_question_goes_through() {
     ask(&b, "qa-route", Kind::Route);
     lock(&b, d.path(), OWNER_A);
     let long = format!(r#"{{"decision":"deny"{}}}"#, " ".repeat(5_000));
+    // Whole and right as far as anybody reads it, and still too much.
+    let trailing = format!("{DENY}{}", " ".repeat(5_000));
     for body in [
+        &trailing,
         r#"{"decision":"approve"}"#,
         r#"{"decision":"approve_all"}"#,
         r#"{"decision":"cloud"}"#,
@@ -212,15 +215,19 @@ async fn only_the_one_who_was_asked_in_their_own_browser() {
     )
     .unwrap();
     let b = boot(d.path(), None, None).await;
-    ask(&b, "qa-write", Kind::Write);
-    lock(&b, d.path(), OWNER_A);
-    lock(&b, d.path(), OWNER_B);
     let bearer = |t: &str| {
         vec![
             format!("Authorization: Bearer {t}"),
             "Content-Type: application/json".into(),
         ]
     };
+    // The phone's token is a good one: not locked, it answers.
+    ask(&b, "qa-before", Kind::Write);
+    let r = answer(&b, "qa-before", &bearer(DEVICE), DENY).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    ask(&b, "qa-write", Kind::Write);
+    lock(&b, d.path(), OWNER_A);
+    lock(&b, d.path(), OWNER_B);
     for key in [
         SVC_A_LOCAL,
         SVC_B_CHAT,

@@ -154,8 +154,78 @@ pub async fn admit(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::Question::{Agent, Chat, Task};
+    use super::{is_door, Method};
+
+    /// The gate alone: the routes behind it refuse most of these too, which would hide a gap here.
+    #[test]
+    fn the_gate_knows_eight_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = |on: &str| {
+            let get = |k: &str| match k {
+                "UI_DATA_DIR" => Some(dir.path().display().to_string()),
+                "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".to_owned()),
+                "NOEVIA_AGENTS_FEED" | "NOEVIA_RUST_BROWSER" => Some(on.to_owned()),
+                _ => None,
+            };
+            crate::App::new(crate::config::Config::from_lookup(get).unwrap())
+        };
+        let (on, off) = (app("1"), app("0"));
+        let task = "0000000f-0000-4000-8000-00000000ffff";
+        let run = "0123456789abcdef0123456789abcdef";
+        let always = [
+            "/api/tool-approvals/qa".to_owned(),
+            format!("/api/projects/qa/code/{task}/approve"),
+            format!("/api/projects/qa/code/{task}/cancel"),
+        ];
+        let switched = [
+            format!("/api/projects/qa/browser/{task}/approve"),
+            format!("/api/projects/qa/browser/{task}/cancel"),
+            format!("/api/agents/approvals/{run}"),
+            format!("/api/agents/runs/{run}/cancel"),
+            "/api/agents/stop".to_owned(),
+        ];
+        for path in always.iter().chain(&switched) {
+            assert!(is_door(&on, &Method::POST, path), "{path}");
+            for method in [Method::GET, Method::PUT, Method::DELETE, Method::HEAD] {
+                assert!(!is_door(&on, &method, path), "{method} {path}");
+            }
+            for not in [
+                format!("{path}/"),
+                format!("{path}/x"),
+                format!("/{path}"),
+                path.replace("/api/", "/api/./"),
+                path.replace('a', "%61"),
+            ] {
+                assert!(!is_door(&on, &Method::POST, &not), "{not}");
+            }
+        }
+        assert!(always.iter().all(|p| is_door(&off, &Method::POST, p)));
+        assert!(!switched.iter().any(|p| is_door(&off, &Method::POST, p)));
+        let hidden = server_projects::store::SPECIALIST_PREFIX;
+        for not in [
+            "/api/tool-approvals".to_owned(),
+            "/api/tool-approvals/".to_owned(),
+            "/api/projects/qa/code".to_owned(),
+            "/api/projects/qa/code/approve".to_owned(),
+            "/api/projects/qa/code/cancel".to_owned(),
+            format!("/api/projects/qa/code/{task}"),
+            "/api/projects/qa/code/qa-task/approve".to_owned(),
+            format!("/api/projects/{hidden}qa/code/{task}/approve"),
+            "/api/projects/qa/browser/cancel".to_owned(),
+            format!("/api/projects/qa/browser/{task}/act"),
+            format!("/api/projects/qa/browser/{task}/finish"),
+            "/api/agents/approvals/qa".to_owned(),
+            format!("/api/agents/runs/{run}"),
+            format!("/api/agents/runs/{run}/steer"),
+            "/api/admin/agents/stop".to_owned(),
+            "/api/chat/stop".to_owned(),
+        ] {
+            assert!(!is_door(&on, &Method::POST, &not), "{not}");
+        }
+    }
 
     #[test]
     fn each_question_has_its_own_no_and_only_that() {
