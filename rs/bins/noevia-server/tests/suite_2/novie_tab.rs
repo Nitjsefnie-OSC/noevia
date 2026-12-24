@@ -1208,28 +1208,56 @@ async fn earlier_days_open_where_they_end() {
         .iter()
         .map(|d| (d["day"].as_str().unwrap(), d["messages"].as_u64().unwrap()))
         .collect();
-    assert_eq!(seen, [("2026-12-24", 1), ("2026-12-23", 1), ("2026-12-22", 2)]);
+    assert_eq!(
+        seen,
+        [("2026-12-24", 1), ("2026-12-23", 1), ("2026-12-22", 2)]
+    );
     assert_eq!(days[0]["before"], Value::Null);
     let before = days[2]["before"].as_str().unwrap();
     let page = him.get(&format!("/history?before={before}")).await.json();
-    assert_eq!(page["messages"].as_array().unwrap().last().unwrap()["text"], "b");
+    assert_eq!(
+        page["messages"].as_array().unwrap().last().unwrap()["text"],
+        "b"
+    );
     // Another zone, another cut.
     let utc = him.get("/days?zone=UTC").await.json();
     assert_eq!(utc["days"][1]["messages"], 2);
 
     let heard = door.heard().len();
-    for bad in ["/days", "/days?zone=", "/days?zone=../x", "/days?zone=UTC&limit=1", "/days?zone=UTC&zone=UTC"] {
-        assert_eq!(code(&him.get(bad).await), (400, "bad_request".into()), "{bad}");
+    for bad in [
+        "/days",
+        "/days?zone=",
+        "/days?zone=../x",
+        "/days?zone=UTC&limit=1",
+        "/days?zone=UTC&zone=UTC",
+    ] {
+        assert_eq!(
+            code(&him.get(bad).await),
+            (400, "bad_request".into()),
+            "{bad}"
+        );
     }
     assert_eq!(door.heard().len(), heard, "none of it reached the door");
-    assert_eq!(code(&him.get("/days?zone=Moon/Crater").await), (400, "bad_request".into()));
-    assert_eq!(code(&Him::new(him.at).get("/days?zone=UTC").await), (423, "locked".into()));
+    assert_eq!(
+        code(&him.get("/days?zone=Moon/Crater").await),
+        (400, "bad_request".into())
+    );
+    assert_eq!(
+        code(&Him::new(him.at).get("/days?zone=UTC").await),
+        (423, "locked".into())
+    );
     door.set(json!({"forgetPages": true}));
-    assert_eq!(code(&him.get(&format!("/history?before={before}")).await), (409, "not_found".into()));
+    assert_eq!(
+        code(&him.get(&format!("/history?before={before}")).await),
+        (409, "not_found".into())
+    );
     door.set(json!({"older": "days"}));
     assert_eq!(him.get("/days?zone=UTC").await.status, 200);
     door.set(json!({"older": true}));
-    assert_eq!(code(&him.get("/days?zone=UTC").await), (400, "bad_request".into()));
+    assert_eq!(
+        code(&him.get("/days?zone=UTC").await),
+        (400, "bad_request".into())
+    );
 }
 
 /// He writes while she answers: five at once and no more, one after the other in their order, and what still waits can be
