@@ -104,13 +104,13 @@ async function openPicker(d, { project = null, choice = null, onChoose = () => {
 }
 
 /** The thinking slider: where it stands, what may be chosen, and a choice with the keyboard. */
-const LEVELS = ['low', 'default', 'high'];
+const LEVELS = ['default', 'low', 'high'];
 const levelNow = (slider) => LEVELS[Number(slider.getAttribute('aria-valuenow'))];
-const mayPick = (slider, id) => slider.getAttribute('aria-disabled') === null && LEVELS.indexOf(id) <= Number(slider.getAttribute('aria-valuemax'));
+const mayPick = (slider, id) => slider.getAttribute('aria-disabled') === null && !slider.querySelector(`[data-step="${id}"]`).hasAttribute('data-barred');
 async function pickLevel(d, id) {
   const press = (key) => d.act(async () => { d.q('[data-step-slider]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
   await press('Home');
-  for (let i = 0; i < LEVELS.indexOf(id); i += 1) await press('ArrowRight');
+  for (let i = 0; i < LEVELS.length && levelNow(d.q('[data-step-slider]')) !== id; i += 1) await press('ArrowRight');
   await d.settle(550);
 }
 
@@ -248,7 +248,8 @@ test('contextual thinking-level column shows for reasoning models and hides for 
     const col = d.q('[data-effort-column]');
     assert.ok(col, 'effort column shown for reasoning-capable local model');
     assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'high');
-    assert.deepEqual([...col.querySelectorAll('[data-step]')].map((e) => e.dataset.step), LEVELS, 'a dot for each level, from little to much');
+    assert.deepEqual([...col.querySelectorAll('[data-step]')].map((e) => e.dataset.step), LEVELS, 'a dot for each level, Auto first');
+    assert.ok(col.querySelector('.step-apart'), 'and apart: it is no amount between Low and High');
     assert.match(col.querySelector('[data-effort-level]').textContent, /High/, 'the level in words beside the slider');
     await pickLevel(d, 'low');
     await d.settle(150);
@@ -1578,9 +1579,8 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Auto/);
     await d.act(async () => { col.querySelector('[data-step-slider]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
     await d.settle(550);
-    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'default', 'End stops at the maximum');
+    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'low', 'End stops at the last one that is allowed');
     assert.equal(col.querySelector('[data-step="high"]').hasAttribute('data-barred'), true, 'the closed level stays in sight');
-    await pickLevel(d, 'low');
     await d.settle(80);
     assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'member pick updates per-chat choice');
     assert.equal(wCapAuto.puts.length, 0, 'member pick never calls PUT /api/reasoning-settings');
@@ -1642,7 +1642,7 @@ test('the thinking slider: a level chosen with the keys is not lost when the men
   await withDom(server, { hash: '#/chat', handler: w.handler }, async (d) => {
     await openPicker(d, { choice: { routing: 'manual', model: 'Synth-Think-35B' } });
     const press = (el, key) => d.act(async () => { el.dispatchEvent(new d.w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
-    await press(d.q('[data-step-slider]'), 'ArrowRight');
+    await press(d.q('[data-step-slider]'), 'End');
     assert.deepEqual(w.puts, [], 'not before the short wait');
     await press(d.q('[data-step-slider]'), 'Escape');
     await d.waitFor(() => !d.q('[data-step-slider]'), { what: 'the menu closed' });

@@ -6,11 +6,16 @@ import './step-slider.css';
 
 export interface Step { id: string; name: string }
 
+/** The knob with its room, and how far the track begins to the right when the first step stands apart. The same numbers as in step-slider.css. */
+const KNOB = 48, APART = 54;
+
 /** One wide pill with a dot for each step. The knob follows the finger and rests on a step; nothing is chosen before it is let go. */
-export function StepSlider({ title, steps, now, most, busy: held = false, disabled = false, describedBy, onStep, onOver }: {
+export function StepSlider({ title, steps, now, apart = false, closed = [], busy: held = false, disabled = false, describedBy, onStep, onOver }: {
   title: string; steps: readonly Step[]; now: string;
-  /** The highest step that may be chosen, by its place in `steps`. The dots after it stay in sight, and the knob stops here. */
-  most?: number;
+  /** The first step is no amount ("Auto": the model does what it does by itself). It gets a round place of its own, and the track begins after it. */
+  apart?: boolean;
+  /** Steps that may not be chosen. They stay in sight, and the knob doesn't go there. */
+  closed?: readonly string[];
   busy?: boolean; disabled?: boolean; describedBy?: string;
   /** A promise: what was chosen stays under the knob until it is settled. Then `now` counts, also when it is the old step. */
   onStep: (id: string) => unknown;
@@ -18,10 +23,12 @@ export function StepSlider({ title, steps, now, most, busy: held = false, disabl
   onOver?: (id: string | null) => void;
 }) {
   const last = steps.length - 1;
-  const end = Math.max(0, Math.min(last, most ?? last));
+  const open = steps.flatMap((s, i) => (closed.includes(s.id) ? [] : [i]));
+  const least = open[0] ?? 0, most = open.at(-1) ?? 0;
   const at = Math.max(0, steps.findIndex((s) => s.id === now));
   const track = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<number | null>(null);
+  /** While it slides: how far the knob is from the left, and the step it would rest on. */
+  const [drag, setDrag] = useState<{ x: number; to: number } | null>(null);
   const [want, setWant] = useState<number | null>(null);
   const later = useRef<number | undefined>(undefined);
   const [sent, setSent] = useState(false);
@@ -31,43 +38,49 @@ export function StepSlider({ title, steps, now, most, busy: held = false, disabl
   useEffect(() => () => { window.clearTimeout(later.current); owed.current?.(); owed.current = null; }, []);
   // The list can get shorter while a choice is on its way.
   const stands = Math.min(last, want ?? at);
-  const p = drag ?? stands / Math.max(1, last);
-  const nearest = (v: number) => Math.min(end, Math.round(v * last));
+  const shown = drag?.to ?? stands;
+  const first = apart ? 1 : 0, base = apart ? APART : 0;
+  /** Where a step is: 0 to 1 on the track. */
+  const part = (i: number) => Math.max(0, i - first) / Math.max(1, last - first);
+  const alone = (i: number) => apart && i === 0;
   const choose = (i: number) => {
     if (i === at) { setWant(null); onOver?.(null); return; }
     setWant(i); setSent(true);
     void Promise.resolve(onStep(steps[i]!.id)).catch(() => undefined).then(() => { setSent(false); setWant(null); onOver?.(null); });
   };
   const where = (e: PointerEvent) => {
-    const r = track.current!.getBoundingClientRect(), knob = 24;
-    const v = Math.min(1, Math.max(0, (e.clientX - r.left - knob) / Math.max(1, r.width - 2 * knob)));
-    return Math.min(end / last, getComputedStyle(track.current!).direction === 'rtl' ? 1 - v : v);
+    const r = track.current!.getBoundingClientRect(), room = Math.max(1, r.width - KNOB);
+    const left = (i: number) => (alone(i) ? 0 : base + part(i) * Math.max(0, room - base));
+    const x = getComputedStyle(track.current!).direction === 'rtl' ? r.right - e.clientX : e.clientX - r.left;
+    const knob = Math.min(left(most), Math.max(left(least), x - KNOB / 2));
+    return { x: knob, to: open.reduce((best, i) => (Math.abs(left(i) - knob) < Math.abs(left(best) - knob) ? i : best), least) };
   };
   const key = (e: KeyboardEvent) => {
-    const to = { ArrowRight: stands + 1, ArrowUp: stands + 1, ArrowLeft: stands - 1, ArrowDown: stands - 1, Home: 0, End: end }[e.key];
+    const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    const to = e.key === 'Home' ? least : e.key === 'End' ? most : by === undefined ? undefined : open.filter((i) => (i - stands) * by > 0).at(by > 0 ? 0 : -1) ?? stands;
     if (to === undefined || busy) return;
     e.preventDefault(); e.stopPropagation();
-    const i = Math.min(end, Math.max(0, to));
-    setWant(i);
-    onOver?.(steps[i]!.id);
+    setWant(to);
+    onOver?.(steps[to]!.id);
     // Several presses are one choice.
     window.clearTimeout(later.current);
-    owed.current = i === at ? null : () => { void onStep(steps[i]!.id); };
-    later.current = window.setTimeout(() => { owed.current = null; choose(i); }, 450);
+    owed.current = to === at ? null : () => { void onStep(steps[to]!.id); };
+    later.current = window.setTimeout(() => { owed.current = null; choose(to); }, 450);
   };
-  const shown = drag === null ? stands : nearest(drag);
+  const style = { '--base': `${base}px`, '--from': drag ? `${drag.x}px` : alone(stands) ? '0px' : 'var(--base)', '--p': drag || alone(stands) ? 0 : part(stands), '--much': alone(shown) ? 0 : part(shown) } as CSSProperties;
   return (
     <div
-      ref={track} role="slider" tabIndex={0} data-own-swipe="" data-vaul-no-drag="" data-step-slider="" data-dragging={drag === null ? undefined : ''} className="step-slider" style={{ '--p': p } as CSSProperties}
-      aria-label={title} aria-valuemin={0} aria-valuemax={end} aria-valuenow={shown} aria-valuetext={steps[shown]!.name} aria-disabled={busy || undefined} aria-describedby={describedBy} data-off={disabled ? '' : undefined}
+      ref={track} role="slider" tabIndex={0} data-own-swipe="" data-vaul-no-drag="" data-step-slider="" data-dragging={drag ? '' : undefined} className="step-slider" style={style}
+      aria-label={title} aria-valuemin={least} aria-valuemax={most} aria-valuenow={shown} aria-valuetext={steps[shown]!.name} aria-disabled={busy || undefined} aria-describedby={describedBy} data-off={disabled ? '' : undefined}
       onKeyDown={key}
-      onPointerDown={(e) => { if (busy || e.button !== 0) return; e.currentTarget.setPointerCapture?.(e.pointerId); const v = where(e); setDrag(v); onOver?.(steps[nearest(v)]!.id); }}
-      onPointerMove={(e) => { if (drag === null) return; const v = where(e); setDrag(v); onOver?.(steps[nearest(v)]!.id); }}
-      onPointerUp={(e) => { if (drag === null) return; const i = nearest(where(e)); setDrag(null); choose(i); }}
+      onPointerDown={(e) => { if (busy || e.button !== 0) return; e.currentTarget.setPointerCapture?.(e.pointerId); const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
+      onPointerMove={(e) => { if (!drag) return; const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
+      onPointerUp={(e) => { if (!drag) return; const { to } = where(e); setDrag(null); choose(to); }}
       onPointerCancel={() => { setDrag(null); onOver?.(null); }}
     >
-      <span aria-hidden className="step-fill" />
-      {steps.map((s, i) => <span key={s.id} aria-hidden data-step={s.id} data-barred={i > end ? '' : undefined} data-under={i / last <= p + 0.001 ? '' : undefined} className="step-dot" style={{ '--at': i / last } as CSSProperties} />)}
+      {apart && <span aria-hidden data-on={shown === 0 ? '' : undefined} className="step-apart" />}
+      <span aria-hidden className="step-track"><span className="step-fill" /></span>
+      {steps.map((s, i) => <span key={s.id} aria-hidden data-step={s.id} data-barred={open.includes(i) ? undefined : ''} data-under={!alone(i) && !alone(shown) && i <= shown ? '' : undefined} className="step-dot" style={{ '--base': alone(i) ? '0px' : undefined, '--at': part(i) } as CSSProperties} />)}
       <span aria-hidden className="step-knob" />
     </div>
   );

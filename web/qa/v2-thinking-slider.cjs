@@ -102,6 +102,7 @@ async function walk(browser, size, scheme) {
     await p.locator(chip).click(); await p.locator(slider).waitFor({ timeout: 8000 }); await p.waitForTimeout(700);
     const words = p.locator(size.phone ? '[data-mobile-effort-trigger]' : '[data-effort-level]');
     check(await p.locator('[data-step]').count() === 3 && auto.test(await words.innerText()), `${at}: a dot for each of the three levels, and Auto is set`);
+    check(await p.evaluate(() => { const a = document.querySelector('.step-apart').getBoundingClientRect(), k = document.querySelector('.step-knob').getBoundingClientRect(), t = document.querySelector('.step-track').getBoundingClientRect(), f = document.querySelector('.step-fill').getBoundingClientRect(); return t.left - a.right >= 4 && k.left >= a.left && k.right <= a.right && f.right <= t.left; }), `${at}: Auto stands apart, and the track is empty while it is set`);
     check(await p.locator('[data-model-picker] [data-provider-rail]').count() === 1 && await p.locator('[data-model-picker] input[type="search"]').count() === 1 && await p.locator('[data-model-picker] [data-star-toggle]').count() > 0, `${at}: the rail, the favourites and the search are there as before`);
     const fits = async (what) => {
       const l = await p.evaluate(() => {
@@ -111,8 +112,8 @@ async function walk(browser, size, scheme) {
       check(l.over <= 0 && l.in && l.h >= 44 && !l.cut.length, `${at}: ${what}: whole, in its place, big enough (${JSON.stringify(l)})`);
     };
     await fits('open'); await shot(p, `slider-${size.name}-${scheme}-1-open`);
-    const r = await p.locator(slider).boundingBox(), y = r.y + r.height / 2, x = (v) => r.x + 24 + v * (r.width - 48);
-    await p.mouse.move(x(0.5), y); await p.mouse.down(); await p.mouse.move(x(0.7), y, { steps: 4 }); await p.mouse.move(x(0.86), y, { steps: 4 });
+    const r = await p.locator(slider).boundingBox(), y = r.y + r.height / 2, own = r.x + 24, x = (v) => r.x + 78 + v * (r.width - 102); // Auto's own place, and the track
+    await p.mouse.move(own, y); await p.mouse.down(); await p.mouse.move(x(0.4), y, { steps: 4 }); await p.mouse.move(x(0.86), y, { steps: 4 });
     check(puts.length === 0 && high.test(await words.innerText()), `${at}: while it slides the menu says where it would rest, and nothing is set`);
     await shot(p, `slider-${size.name}-${scheme}-2-sliding`);
     await p.mouse.up(); await p.waitForTimeout(500);
@@ -122,12 +123,12 @@ async function walk(browser, size, scheme) {
     await p.mouse.click(x(0), y); await p.waitForTimeout(500);
     check(puts.at(-1) === 'low' && low.test(await words.innerText()), `${at}: a press on a dot goes there`);
     await shot(p, `slider-${size.name}-${scheme}-4-low`);
-    await p.locator(slider).focus(); await p.keyboard.press('End'); await p.keyboard.press('ArrowLeft'); await p.waitForTimeout(800);
-    check(puts.length === 3 && puts.at(-1) === 'default' && auto.test(await p.locator(slider).getAttribute('aria-valuetext')), `${at}: keys: two presses are one choice, and a screen reader hears its name (${JSON.stringify(puts)})`);
+    await p.locator(slider).focus(); await p.keyboard.press('Home'); await p.keyboard.press('End'); await p.waitForTimeout(800);
+    check(puts.length === 3 && puts.at(-1) === 'high' && high.test(await p.locator(slider).getAttribute('aria-valuetext')), `${at}: keys: two presses are one choice, and a screen reader hears its name (${JSON.stringify(puts)})`);
     await shot(p, `slider-${size.name}-${scheme}-5-focus`);
     await p.route('**/api/reasoning-settings', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 503, body: '{}' }) : route.continue()));
-    await p.mouse.click(x(1), y); await p.locator('[data-model-picker] [role="alert"]').waitFor({ timeout: 5000 }); await p.waitForTimeout(300);
-    check(Math.abs(await knob() - x(0.5)) <= 1.5 && auto.test(await words.innerText()), `${at}: refused: it says so, and the knob is back at what is set`);
+    await p.mouse.click(own, y); await p.locator('[data-model-picker] [role="alert"]').waitFor({ timeout: 5000 }); await p.waitForTimeout(300);
+    check(Math.abs(await knob() - x(1)) <= 1.5 && high.test(await words.innerText()), `${at}: refused: it says so, and the knob is back at what is set`);
     await p.keyboard.press('Escape'); await p.waitForTimeout(700);
     check(await p.locator(slider).count() === 0, `${at}: Escape closes the menu`);
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await shot(p, `slider-${size.name}-${scheme}-broken`).catch(() => {}); } finally { await ctx.close(); await stopStub(child); }
@@ -150,11 +151,11 @@ async function film(browser) {
     const w = await p.locator(chip).boundingBox();
     await rest(500); await p.mouse.move(w.x + w.width / 2, w.y + w.height / 2); await p.mouse.down(); await rest(110); await p.mouse.up();
     await p.locator(slider).waitFor({ timeout: 5000 }); await rest(1100);
-    const r = await p.locator(slider).boundingBox(), y = r.y + r.height / 2, x = (p) => r.x + 24 + p * (r.width - 48);
+    const r = await p.locator(slider).boundingBox(), y = r.y + r.height / 2, own = r.x + 24, x = (v) => r.x + 78 + v * (r.width - 102);
     const slide = async (from, to, ms) => { const n = Math.round(ms / 16); for (let i = 1; i <= n; i += 1) { const k = i / n, e = k * k * (3 - 2 * k); await p.mouse.move(x(from + (to - from) * e), y); await rest(12); } };
-    await p.mouse.move(x(0.5), y); await p.mouse.down(); await rest(140); await slide(0.5, 0.84, 700); await rest(60); await p.mouse.up(); await rest(750);
+    await p.mouse.move(own, y); await p.mouse.down(); await rest(140); await slide((own - x(0)) / (r.width - 102), 0.84, 800); await rest(60); await p.mouse.up(); await rest(750);
     await p.screenshot({ path: path.join(OUT, 'still-chat.png') });
-    await p.mouse.move(x(1), y); await p.mouse.down(); await rest(80); await slide(1, 0.12, 800); await p.mouse.up(); await rest(700);
+    await p.mouse.move(x(1), y); await p.mouse.down(); await rest(80); await slide(1, 0.12, 700); await p.mouse.up(); await rest(700);
     await p.mouse.move(190, 60); await p.mouse.down(); await rest(80); await p.mouse.up(); await rest(1000);
     check(await p.locator(slider).count() === 0, `film: closed at the end`);
     await cdp.send('Page.stopScreencast');

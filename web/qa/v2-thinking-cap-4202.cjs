@@ -128,7 +128,7 @@ const VIEWPORTS = [
 
       const slider = effortCol.locator('[data-step-slider]');
       const most = Number(await slider.getAttribute('aria-valuemax')), open = (await slider.getAttribute('aria-disabled')) === null;
-      const lowEnabled = open, autoEnabled = open && most >= 1, highDisabled = most < 2 && (await effortCol.locator('[data-step="high"][data-barred]').count()) === 1;
+      const lowEnabled = open && most === 1, autoEnabled = open && (await slider.getAttribute('aria-valuemin')) === '0', highDisabled = most < 2 && (await effortCol.locator('[data-step="high"][data-barred]').count()) === 1;
       const text = await effortCol.innerText();
       const hasAdminLock = /Only an administrator can change the default effort/.test(text);
       const overflow = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -147,10 +147,10 @@ const VIEWPORTS = [
         const b = await slider.boundingBox();
         await p.mouse.click(b.x + b.width - 24, b.y + b.height / 2);
         await p.waitForTimeout(400);
-        check((await slider.getAttribute('aria-valuenow')) === '1', `${vp.name}: a press on the closed level stops at Auto`);
+        check((await slider.getAttribute('aria-valuenow')) === '1', `${vp.name}: a press on the closed level rests on Low, the last open one`);
         await p.mouse.click(b.x + 24, b.y + b.height / 2);
         await p.waitForTimeout(400);
-        check((await slider.getAttribute('aria-valuenow')) === '0' && b.height >= 44, `${vp.name}: Low is one press`);
+        check((await slider.getAttribute('aria-valuenow')) === '0' && b.height >= 44, `${vp.name}: Auto is one press`);
         check(!putCalled, `${vp.name}: member per-chat effort never calls PUT /api/reasoning-settings`);
       }
 

@@ -54,14 +54,15 @@ import { formatCount, formatSizeGB } from '../i18n/format';
 // desktop (3-column popover with right Thinking level column) and mobile (2-column bottom sheet
 // with docked Options card and thumb-zone bottom search pill).
 
-// From little to much, as `effortRank` has them: the slider's dots.
+// Auto first and apart on the slider: with it nothing is sent, and the model does what it does by itself. For some that is as much as High, so it has no place
+// between Low and High.
 const EFFORTS = [
-  { id: 'low', label: 'chat.model.effort.low', hint: 'chat.model.effort.lowHint' },
   { id: 'default', label: 'chat.model.effort.auto', hint: 'chat.model.effort.autoHint' },
+  { id: 'low', label: 'chat.model.effort.low', hint: 'chat.model.effort.lowHint' },
   { id: 'high', label: 'chat.model.effort.high', hint: 'chat.model.effort.highHint' },
 ] as const satisfies readonly { id: string; label: V2Key; hint: V2Key }[];
 type Effort = (typeof EFFORTS)[number]['id'];
-const AUTO_EFFORT = EFFORTS[1];
+const AUTO_EFFORT = EFFORTS[0];
 
 const MARK_ICONS: Record<string, LucideIcon> = {
   cpu: Cpu,
@@ -516,7 +517,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const effortSlider = (noteId: string) => (
     <StepSlider
       title={t('chat.model.thinkingLevel')} steps={EFFORTS.map((e) => ({ id: e.id, name: t(e.label) }))} now={displayedEffortValue}
-      most={effort && !effort.admin ? EFFORTS.findIndex((e) => e.id === memberMaxEffort) : undefined} disabled={!canEffort} describedBy={showCapNote ? noteId : undefined}
+      apart closed={effort && !effort.admin ? EFFORTS.filter((e) => !effortAllowed(e.id, memberMaxEffort)).map((e) => e.id) : undefined} disabled={!canEffort} describedBy={showCapNote ? noteId : undefined}
       onStep={(id) => pickEffort(id as Effort)} onOver={(id) => setEffortOver(id as Effort | null)}
     />
   );
