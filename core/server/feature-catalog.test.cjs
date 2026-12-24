@@ -10,7 +10,7 @@ test('the generated mirror is the ordered production registry metadata', () => {
   const catalog = loadCatalog();
   const { REGISTRY } = require('./features.cjs');
   assert.equal(catalog.version, 1);
-  assert.equal(catalog.features.length, 27);
+  assert.equal(catalog.features.length, 26);
   assert.deepEqual(Object.keys(REGISTRY), catalog.features.map(row => row.id));
   for (const row of catalog.features) {
     const spec = REGISTRY[row.id];
@@ -32,7 +32,7 @@ test('a changed mirror refuses before any feature can be enabled', (t) => {
   const lockFile = path.join(dir, 'lock.json');
   fs.copyFileSync(path.join(__dirname, 'feature-catalog.json'), mirror);
   fs.copyFileSync(path.join(__dirname, 'feature-catalog.lock.json'), lockFile);
-  assert.equal(loadCatalog({ mirror, lockFile }).features.length, 27);
+  assert.equal(loadCatalog({ mirror, lockFile }).features.length, 26);
   fs.appendFileSync(mirror, ' ');
   assert.throws(() => loadCatalog({ mirror, lockFile }), /does not match its canonical lock/);
   fs.copyFileSync(path.join(__dirname, 'feature-catalog.json'), mirror);

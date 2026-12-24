@@ -64,7 +64,7 @@ async function main(){
    assert.equal(db.prepare("SELECT value FROM settings WHERE key='feature:astraReview'").get().value,'true');note('native startup migration+OFF cleanup+audits precede actual Core ready/listener');
    const epoch=()=>db.prepare("SELECT value FROM settings WHERE key='native:feature-runtime:incarnation'").get().value;
    const firstEpoch=epoch();
-   const flags=await call(front,'GET','/api/features',admin.headers(origin));assert.equal(flags.status,200);const ids=require('../../server/feature-catalog.cjs').loadCatalog().features.map(f=>f.id);assert.equal(ids.length,27);for(const id of ids)assert.equal(typeof flags.json.flags[id],'boolean',id);assert.equal(flags.json.flags.plannerReview,true);
+   const flags=await call(front,'GET','/api/features',admin.headers(origin));assert.equal(flags.status,200);const ids=require('../../server/feature-catalog.cjs').loadCatalog().features.map(f=>f.id);assert.equal(ids.length,26);for(const id of ids)assert.equal(typeof flags.json.flags[id],'boolean',id);assert.equal(flags.json.flags.plannerReview,true);
    const member=seedAccount(dir,{username:'pair-member',role:'member',publicOrigin:origin});
    assert.equal((await call(front,'GET','/api/features',member.headers(origin))).status,200);
    assert.equal((await call(front,'GET','/api/admin/features',member.headers(origin))).status,403);

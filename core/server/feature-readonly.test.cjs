@@ -44,11 +44,11 @@ test('construction exposes ONLY two actual boot values/warnings; all execution r
   assert.equal(f.construction.kiwix, true);
   assert.deepEqual(Object.keys(f.construction).sort(), ['diaryMcpWrite', 'kiwix', 'startupWarnings']);
   assert.ok(Object.isFrozen(f.construction) && Object.isFrozen(f.bootFacts) && Object.isFrozen(f.bootFacts.env));
-  assert.equal(f.bootFacts.env.length, 27);
+  assert.equal(f.bootFacts.env.length, 26);
   assert.equal(typeof f.features.set, 'undefined');
   for (const read of [() => f.features.enabled('kiwix'), () => f.features.flags(), () => f.features.describe()]) assert.throws(read, { status: 503 });
   await f.runtime.ready();
-  assert.equal(Object.keys(f.features.flags()).length, 27);
+  assert.equal(Object.keys(f.features.flags()).length, 26);
   assert.equal(f.features.enabled('kiwix'), f.construction.kiwix);
   f.setTime(15000);
   assert.throws(() => f.features.enabled('kiwix'), { status: 503 });

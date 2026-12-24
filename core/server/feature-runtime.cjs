@@ -63,7 +63,7 @@ function exact(object, keys) {
 }
 function immutableFacts(input) {
   if (!exact(input, ['env', 'restart', 'browser', 'code', 'trustProxy'])
-    || !Array.isArray(input.env) || input.env.length !== 27 || ![...input.env].every(v => v === null || typeof v === 'boolean')
+    || !Array.isArray(input.env) || input.env.length !== 26 || ![...input.env].every(v => v === null || typeof v === 'boolean')
     || !Array.isArray(input.restart) || input.restart.length !== 2 || ![...input.restart].every(v => typeof v === 'boolean')
     || !['available', 'playwright', 'chromium'].includes(input.browser)
     || typeof input.code !== 'boolean' || typeof input.trustProxy !== 'boolean') throw unavailable();
