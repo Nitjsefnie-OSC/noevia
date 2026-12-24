@@ -272,7 +272,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         return;
       }
       if (!hasChatStream(chatId)) {
-        setMessages((prev) => (kept?.unanswered || (kept && !kept.elsewhere && !kept.ended)
+        setMessages((prev) => (kept?.unanswered
           ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
           : prev.filter((m) => !m.keptRunning)));
         // web#364: a turn followed from another tab was already saved there, so this tab has nothing unsaved to report.
