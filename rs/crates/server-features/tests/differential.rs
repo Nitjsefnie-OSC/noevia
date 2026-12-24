@@ -41,9 +41,9 @@ fn complete_catalog_and_evaluation_match_selected_core() {
     );
     let definitions = fixture["definitions"].as_array().expect("definitions");
     let catalog = contract["features"].as_array().expect("catalog features");
-    assert_eq!(definitions.len(), 27);
-    assert_eq!(catalog.len(), 27);
-    assert_eq!(Feature::ALL.len(), 27);
+    assert_eq!(definitions.len(), 26);
+    assert_eq!(catalog.len(), 26);
+    assert_eq!(Feature::ALL.len(), 26);
     for (i, (definition, canonical)) in definitions.iter().zip(catalog).enumerate() {
         let name = input(definition, "name");
         let feature = Feature::from_name(name).expect("known exact feature name");
@@ -73,7 +73,7 @@ fn complete_catalog_and_evaluation_match_selected_core() {
         assert_eq!(canonical["description"], definition["description"]);
     }
     let cases = fixture["cases"].as_array().expect("oracle cases");
-    assert_eq!(cases.len(), 5292);
+    assert_eq!(cases.len(), 5096);
     for case in cases {
         let feature = Feature::from_name(input(case, "name")).expect("known feature");
         let expected = &case["expected"];
@@ -98,7 +98,7 @@ fn complete_catalog_and_evaluation_match_selected_core() {
         assert_evaluation(result, expected, case);
     }
     let transitions = fixture["transitions"].as_array().expect("transitions");
-    assert_eq!(transitions.len(), 108);
+    assert_eq!(transitions.len(), 104);
     for case in transitions {
         let feature = Feature::from_name(input(case, "name")).expect("known feature");
         let next = case["next"].as_bool().expect("new value");

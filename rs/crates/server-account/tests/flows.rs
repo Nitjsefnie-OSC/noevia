@@ -72,7 +72,7 @@ fn world_with(native: bool, dav: server_account::DavEnv) -> World {
         source_fingerprint, startup, BootFacts, BrowserFact, Cancellation, ContextSource, Control,
         Controller, FeatureRuntime, Registration, Snapshot,
     };
-    let mut env = [None; 27];
+    let mut env = [None; 26];
     let native_index = server_features::Feature::ALL
         .iter()
         .position(|f| *f == server_features::Feature::NativeClientAuth)

@@ -194,8 +194,6 @@ url = "2.5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 # Agents S1 (agents_runner.rs, agents_routes.rs; NOEVIA_AGENTS_FEED): the feed/run/audit store.
 server-agents = { path = "../../crates/server-agents" }
-# Native workflows (flows.rs), NOEVIA_FEATURE_NATIVE_WORKFLOWS.
-server-workflows = { path = "../../crates/server-workflows" }
 server-store = { path = "../../crates/server-store" }
 server-projects = { path = "../../crates/server-projects" }
 server-specialists = { path = "../../crates/server-specialists" }

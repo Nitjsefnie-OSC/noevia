@@ -206,7 +206,7 @@ async fn the_kiwix_box_follows_cores_registered_construction_value() {
         json!({"op": "register", "request": "00000000-0000-4000-8000-000000000004", "start": START,
             "incarnation": hello["incarnation"], "boot": "00000000-0000-4000-8000-000000000002",
             "session": "00000000-0000-4000-8000-000000000003", "sequence": 0,
-            "facts": {"env": vec![Option::<bool>::None; 27], "restart": [false, true], "browser": "available", "code": false, "trustProxy": false},
+            "facts": {"env": vec![Option::<bool>::None; 26], "restart": [false, true], "browser": "available", "code": false, "trustProxy": false},
             "snapshot": snapshot}),
     )
     .await;

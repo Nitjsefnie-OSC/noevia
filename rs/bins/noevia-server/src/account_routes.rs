@@ -159,8 +159,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // matching workspace_proxy.rs (`gate_embedded_blocking` + Role::Admin, noevia#3777).
     let mut viewer_may_open_workspaces = false;
     let mut viewer_id: Option<String> = None;
-    // Who `/api/missions` answers: only they are told the switch exists.
-    let mut viewer_may_use_missions = false;
     // Who may watch Novie's screen: nobody else is told that it exists.
     let mut viewer_may_watch_novie = false;
     // Whose Agents tab is Novie: the same.
@@ -175,9 +173,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             Ok(Ok(identity)) => {
                 viewer_may_open_workspaces = identity.user.role == server_auth::Role::Admin
                     && matches!(identity.credential, server_auth::Credential::Session { .. });
-                viewer_may_use_missions = viewer_may_open_workspaces
-                    && identity.account_role == server_auth::Role::Admin
-                    && app.config.missions_owner.as_deref() == Some(identity.user.id.as_str());
                 viewer_may_watch_novie = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.novie_screen.as_ref())
@@ -357,14 +352,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 crate::novie_hand::FLAG,
                 r,
             );
-            // Noevia's own workflows are admin only, so the page is offered to the same viewers.
-            let r = crate::chat_model::with_flag_named(
-                viewer_may_open_workspaces && app.config.native_workflows,
-                &request.method,
-                &request.path,
-                "nativeWorkflows",
-                r,
-            );
             let r = crate::chat_model::with_flag_named(
                 app.config.ai_providers,
                 &request.method,
@@ -403,11 +390,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "cliSignIn",
                 r,
             );
-            let r = if viewer_may_use_missions {
-                r
-            } else {
-                crate::chat_model::drop_flag(&request.method, &request.path, "agentMissions", r)
-            };
             let signed_out = r.status == 200;
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
@@ -566,7 +548,7 @@ mod tests {
             })
         })?;
         let facts = BootFacts {
-            env: [None; 27],
+            env: [None; 26],
             restart: [false, false],
             browser: BrowserFact::Available,
             code: false,
@@ -859,22 +841,16 @@ mod tests {
                 now + 60_000,
             ),
         )?;
+        // What an older version saved and set for the parts that are gone changes nothing here.
         db.execute(
             "INSERT INTO settings(key,value) VALUES('feature:agentMissions','true')",
             [],
         )?;
-        // A second data folder for a second front: two cannot share one.
-        let second = tempfile::tempdir()?;
-        let copy = db_path(second.path());
-        db.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
-        Connection::open(&copy)?.pragma_update(None, "journal_mode", "WAL")?;
         // n8n configured, hermes NOT configured (mirrors production).
-        let owner = std::cell::Cell::new(uid);
-        let data = std::cell::Cell::new(dir.path());
         let lookup = |key: &str| match key {
-            "NOEVIA_MISSIONS_OWNER" => Some(owner.get().to_owned()),
+            "NOEVIA_MISSIONS_OWNER" => Some(uid.to_owned()),
             "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
-            "UI_DATA_DIR" => Some(data.get().to_string_lossy().into_owned()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
             "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
             "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
             "TRUST_PROXY" => Some("true".into()),
@@ -884,10 +860,6 @@ mod tests {
         };
         let app = App::new(crate::config::Config::from_lookup(lookup)?);
         let _controller = register(&app)?;
-        owner.set("00000000-0000-4000-8000-000000000002");
-        data.set(second.path());
-        let other = App::new(crate::config::Config::from_lookup(lookup)?);
-        let _other_controller = register(&other)?;
 
         async fn fetch_flags(app: &Arc<App>) -> Result<serde_json::Value, Error> {
             let req = Request::get("/api/features")
@@ -928,40 +900,14 @@ mod tests {
             "{admin_flags}"
         );
 
-        assert_eq!(
-            admin_flags
-                .get("nativeWorkflows")
-                .and_then(serde_json::Value::as_bool),
-            Some(true),
-            "{admin_flags}"
-        );
-
-        assert_eq!(
-            admin_flags
-                .get("agentMissions")
-                .and_then(serde_json::Value::as_bool),
-            Some(true),
-            "{admin_flags}"
-        );
-
-        // Another administrator than the sandbox's owner is not told either.
-        let flags = fetch_flags(&other).await?;
-        assert!(flags.get("workspaceN8n").is_some(), "{flags}");
-        assert!(flags.get("agentMissions").is_none(), "{flags}");
+        for gone in ["nativeWorkflows", "agentMissions"] {
+            assert!(admin_flags.get(gone).is_none(), "{gone}: {admin_flags}");
+        }
 
         // 2. Member browser session: neither workspace is offered (even though n8n is configured).
         db.execute("UPDATE users SET role='member'", [])?;
         let member_flags = fetch_flags(&app).await?;
         assert!(member_flags.get("workspaceN8n").is_none(), "{member_flags}");
-        // `/api/missions` answers a member 404, so the switch is not listed to them either.
-        assert!(
-            member_flags.get("agentMissions").is_none(),
-            "{member_flags}"
-        );
-        assert!(
-            member_flags.get("nativeWorkflows").is_none(),
-            "{member_flags}"
-        );
         assert!(
             member_flags.get("workspaceHermes").is_none(),
             "{member_flags}"

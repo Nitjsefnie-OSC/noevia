@@ -3,7 +3,7 @@
 // backend ON and the n8n workspace configured. Checks: one page with the real task composer (no tabs, no activity heatmap, no channels, no layout menu, no
 // "UTC" text); a task starts with no project (no projectId in the request) and the approval sent is the one shown; the schedule is ONE line read from the
 // stored zone (the browser is put in Asia/Kolkata, the stored schedule is 08:00 UTC, so the line must say 13:30, and nothing is ever written back);
-// a Recent row opens the run detail; the Personas and Workflows cards open their pages. Screenshots when QA_SHOTS is set.
+// a Recent row opens the run detail; the Personas card opens its page. Screenshots when QA_SHOTS is set.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-agents-home-l38-f1.cjs
 'use strict';
 const path = require('node:path');
@@ -87,12 +87,11 @@ async function runViewport(browser, opts) {
   check(line === 'Daily brief · 13:30 your time', `${tag}: the schedule line reads the stored UTC time on the viewer's clock (${line})`);
   check(await p.locator('[data-briefing-hour], [data-briefing-save], [data-briefing-enabled]').count() === 0, `${tag}: no edit control on the schedule`);
 
-  // ── The + menu holds approval, Personas and Workflows ──
+  // ── The + menu holds approval and Personas ──
   await tap(p.locator('[data-bare-plus]'));
   await p.locator('[data-bare-menu]').waitFor({ state: 'visible', timeout: 5000 });
   const approval = (await p.locator('[data-draft-approval]').innerText()).trim();
   check(await p.locator('[data-agent-card="personas"]').count() === 1, `${tag}: Personas shortcut in + menu`);
-  check(await p.locator('[data-agent-card="workflows"]').count() === 1, `${tag}: Workflows shortcut in + menu`);
   await tap(p.locator('[data-bare-plus]'));
   await shot(p, `fix-f1-agents-home-${tag}`);
 
@@ -142,14 +141,7 @@ async function runViewport(browser, opts) {
     fail(`${tag}: the stub shows no brief link in the feed`);
   }
 
-  // ── The + menu shortcuts open their pages ──
-  await tap(p.locator('[data-bare-plus]'));
-  await p.locator('[data-agent-card="workflows"]').waitFor({ state: 'visible', timeout: 10000 });
-  await tap(p.locator('[data-agent-card="workflows"]'));
-  await p.waitForTimeout(400);
-  check(await p.evaluate(() => window.location.hash) === '#/agents/workflows', `${tag}: the Workflows shortcut opens Workflows`);
-  await p.goto(`${BASE}/ui-v2.html#/agents`);
-  await p.locator('[data-bare-plus]').waitFor({ state: 'visible', timeout: 10000 });
+  // ── The + menu shortcut opens its page ──
   await tap(p.locator('[data-bare-plus]'));
   await p.locator('[data-agent-card="personas"]').waitFor({ state: 'visible', timeout: 10000 });
   await tap(p.locator('[data-agent-card="personas"]'));

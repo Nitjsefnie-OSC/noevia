@@ -1588,7 +1588,6 @@ fn bare_spawn_daemon_allowlist() -> HashSet<&'static str> {
         // Dedicated test-only modules compiled under #[cfg(test)] from their parent mod.rs
         "agents_runner/tests.rs",
         "chat_provider_tests.rs",
-        "flows/tests.rs",
         "model_maint/budget_watch/tests.rs",
         "model_maint/load_refusal_tests.rs",
         "model_maint/machine_turns_tests.rs",

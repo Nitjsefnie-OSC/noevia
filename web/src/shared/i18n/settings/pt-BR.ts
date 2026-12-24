@@ -914,8 +914,6 @@ export const PT_BR_SETTINGS: SettingsCatalogue = {
   'features.item.routingModes.description': "Cada conta escolhe para onde o Auto envia seus chats: apenas modelos locais, um provedor em nuvem que ela indicar, ou híbrido. No híbrido, uma mensagem que parece sensível (conteúdo do Diário, senhas, números de conta ou de cartão, ou considerada privada pelo roteador) nunca vai para a nuvem sem perguntar: você escolhe Enviar para a nuvem ou Manter local, e um chat pode ser definido como Forçar local. Um modelo que você escolhe manualmente é usado como antes, e o texto do Diário e as imagens de projeto continuam nunca indo para um provedor em nuvem.",
   'features.item.engineView.label': "Visão do motor",
   'features.item.engineView.description': "Adiciona uma seção Ao vivo à página Motor que mostra como o motor e cada máquina estão agora. Só lê e não altera nada. Desativada até você ativá-la.",
-  'features.item.agentMissions.label': "Missões dos agentes",
-  'features.item.agentMissions.description': "Mostra o que os agentes criaram, consertaram ou desfizeram nas ferramentas isoladas, com desfazer em um clique. Somente administradores. Desativada até você ativá-la.",
   'features.item.enginePlacementApply.label': "Mover modelos (Visão do motor)",
   'features.item.enginePlacementApply.description': "Permite que administradores mudem onde um modelo roda, na Visão do motor. A mudança é salva nas configurações do modelo. Exige que a Visão do motor esteja ativada. Desativada até você ativá-la.",
   'features.item.perChatModel.label': "Modelo por chat",

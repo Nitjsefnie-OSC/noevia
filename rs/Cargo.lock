@@ -2994,7 +2994,6 @@ dependencies = [
  "server-storage-reads",
  "server-store",
  "server-usage",
- "server-workflows",
  "sha2",
  "ssrf-policy",
  "storage-path",
@@ -4595,19 +4594,6 @@ dependencies = [
  "serde_json",
  "server-store",
  "tempfile",
-]
-
-[[package]]
-name = "server-workflows"
-version = "0.1.0"
-dependencies = [
- "rand_core 0.6.4",
- "rusqlite",
- "serde",
- "serde_json",
- "ssrf-policy",
- "tempfile",
- "tokio",
 ]
 
 [[package]]

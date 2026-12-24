@@ -192,7 +192,7 @@ async fn a_job_without_a_proof_stays_blocked_and_a_whole_account_lock_stops_them
     assert!(egress::scope_app(&b.app, external_allowed()).await);
     read_marked_day(&b).await;
     assert!(egress::scope_job(&b.app, job, external_allowed()).await);
-    // The off-site copy, scheduled agents and workflows run like these three.
+    // The off-site copy and scheduled agents run like these three.
     assert!(!egress::scope_app(&b.app, external_allowed()).await);
     assert!(!egress::scope_tenant(&b.app, OWNER_A, external_allowed()).await);
     assert!(!external_allowed().await);

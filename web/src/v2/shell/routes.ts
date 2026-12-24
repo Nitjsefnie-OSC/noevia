@@ -143,8 +143,20 @@ export function modelsModalHash(hash: string): string | null {
   return part ? `#/settings/engine#${part}` : '#/settings/engine';
 }
 
+/** Pages that were taken out of Agents: an old bookmark of one opens Agents instead of an empty page. Null: not one of those addresses. */
+export function goneHash(hash: string): string | null {
+  const { surface, rest } = parseHash(hash);
+  const gone = surface === 'workflows' || (surface === 'agents' && (rest[0] === 'workflows' || rest[0] === 'missions'));
+  return gone ? '#/agents' : null;
+}
+
 /** Links, bookmarks and typed addresses that name the old pages: rewritten in place, ahead of every hash subscriber (capture), so none reads them. */
 export function redirectModelsHash(event?: HashChangeEvent): void {
+  const gone = goneHash(window.location.hash);
+  if (gone) {
+    window.history.replaceState(window.history.state, '', gone);
+    return;
+  }
   if (isPhoneNow()) return;
   const modal = modelsModalHash(window.location.hash);
   if (!modal) return;

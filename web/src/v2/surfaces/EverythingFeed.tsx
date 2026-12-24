@@ -8,7 +8,6 @@ import {
   CornerDownRight,
   FileText,
   Hash,
-  History,
   ListChecks,
   Paperclip,
   Pause,
@@ -20,7 +19,6 @@ import {
   ShieldCheck,
   TriangleAlert,
   Users,
-  Workflow,
   Wrench,
   X,
 } from 'lucide-react';
@@ -97,8 +95,6 @@ export interface EverythingFeedProps {
   onTask: (id: string) => void;
   renderDiff: (diff: AgentHomeDiff) => ReactNode;
   personasAvailable?: boolean;
-  workflowsAvailable?: boolean;
-  missionsAvailable?: boolean;
   /** When set, strictly scopes this feed, session turns, and composer to the isolated `#channel`. */
   activeChannel?: AgentChannel | null;
   /** Known user channels so `Everything` can render clickable inline `#channel` links. */
@@ -467,8 +463,6 @@ export function EverythingFeed({
   onTask,
   renderDiff,
   personasAvailable = false,
-  workflowsAvailable = false,
-  missionsAvailable = false,
   activeChannel = null,
   channels = [],
 }: EverythingFeedProps) {
@@ -912,11 +906,6 @@ export function EverythingFeed({
                   <NoeviaMark data-agent-mark="" className="size-6 text-fg" />
                   <h1 className="sr-only">{t('agents.title')}</h1>
                   <BriefingScheduleLine />
-                  {missionsAvailable && (
-                    <Button type="button" size="sm" variant="ghost" data-missions-link="" onClick={() => go('agents', 'missions')}>
-                      <History className="size-3.5" aria-hidden /> {t('agents.missions.title')}
-                    </Button>
-                  )}
                 </header>
               )}
 
@@ -1243,28 +1232,6 @@ export function EverythingFeed({
                     >
                       <Users className="size-4 text-fg-muted" aria-hidden />
                       <span>{surfaceLabel(t, 'assistants')}</span>
-                    </button>
-                  )}
-                  {missionsAvailable && (
-                    <button
-                      type="button"
-                      data-agent-card="missions"
-                      onClick={() => { setPlusOpen(false); go('agents', 'missions'); }}
-                      className="flex min-h-8 phone:min-h-touch items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg hover:bg-hover"
-                    >
-                      <History className="size-4 text-fg-muted" aria-hidden />
-                      <span>{t('agents.missions.title')}</span>
-                    </button>
-                  )}
-                  {workflowsAvailable && (
-                    <button
-                      type="button"
-                      data-agent-card="workflows"
-                      onClick={() => { setPlusOpen(false); go('agents', 'workflows'); }}
-                      className="flex min-h-8 phone:min-h-touch items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg hover:bg-hover"
-                    >
-                      <Workflow className="size-4 text-fg-muted" aria-hidden />
-                      <span>{t('agents.workflows.title')}</span>
                     </button>
                   )}
                   <button

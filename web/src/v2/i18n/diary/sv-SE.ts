@@ -425,7 +425,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.novie.needsKey": "Novie behöver först en appåtkomstnyckel.",
   "diary.novie.confirm": "Novie kan läsa din dagbok tills du stänger av det här. Åtkomsten sparas på hennes dator.",
   "diary.novie.code": "Koden för hennes dator: {code}",
-  "diary.novie.pauses": "När hon läser den pausas schemalagda agenter, sammanfattningar, sökindexering och agentkörningar som återupptagits efter en omstart, om de använder externa tjänster, tills du stänger av det här. Arbetsflöden startar fortfarande, men ett steg som behöver en extern tjänst misslyckas. Säkerhetskopior fortsätter. Missade eller misslyckade körningar upprepas inte.",
+  "diary.novie.pauses": "När hon läser den pausas schemalagda agenter, sammanfattningar, sökindexering och agentkörningar som återupptagits efter en omstart, om de använder externa tjänster, tills du stänger av det här. Säkerhetskopior fortsätter. Missade eller misslyckade körningar upprepas inte.",
   "diary.novie.paused": "Jobb som använder externa tjänster är pausade.",
   "diary.novie.which": "Vilken nyckel använder Novie?",
   "diary.novie.turnOn": "Slå på",

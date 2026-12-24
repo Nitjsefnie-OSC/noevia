@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, Workflow, X } from 'lucide-react';
+import { ChevronRight, Pause, Play, RotateCw, TriangleAlert, Users, X } from 'lucide-react';
 import { NoeviaMark } from '../components/NoeviaMark';
 import { AgentApprovalArgs, ApprovalOutcome, splitApprovalDetail } from '../components/AgentApprovalArgs';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -80,8 +80,6 @@ export interface AgentHomeProps {
   renderCodeApproval: (task: { id: string; projectId: string }, onDone: () => void) => ReactNode;
   /** Personas (the Assistants page) is offered to this account. */
   personasAvailable?: boolean;
-  /** The n8n workspace is switched on for this account, so Workflows has something behind it. */
-  workflowsAvailable?: boolean;
 }
 
 const STATE_KEY = {
@@ -180,7 +178,6 @@ export function AgentHome({
   renderDiff,
   renderCodeApproval,
   personasAvailable = false,
-  workflowsAvailable = false,
 }: AgentHomeProps) {
   const t = useT();
   const isMobile = useIsMobile();
@@ -791,26 +788,15 @@ export function AgentHome({
         </Collapsible>
       )}
 
-      {(personasAvailable || workflowsAvailable) && (
+      {personasAvailable && (
         <section data-agent-cards="" aria-label={t('agents.home.navAria')} className="mt-6 grid gap-3 sm:grid-cols-2">
-          {personasAvailable && (
-            <button type="button" data-agent-card="personas" onClick={() => go('assistants')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
-              <Users className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
-              <span className="min-w-0">
-                <span className="block text-sm font-medium">{surfaceLabel(t, 'assistants')}</span>
-                <span className="block text-xs text-fg-subtle">{t('agents.home.personasBody')}</span>
-              </span>
-            </button>
-          )}
-          {workflowsAvailable && (
-            <button type="button" data-agent-card="workflows" onClick={() => go('agents', 'workflows')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
-              <Workflow className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
-              <span className="min-w-0">
-                <span className="block text-sm font-medium">{t('agents.workflows.title')}</span>
-                <span className="block text-xs text-fg-subtle">{t('agents.home.workflowsBody')}</span>
-              </span>
-            </button>
-          )}
+          <button type="button" data-agent-card="personas" onClick={() => go('assistants')} className="flex items-start gap-3 rounded-lg bg-surface p-3 text-left hover:bg-hover">
+            <Users className="mt-0.5 size-4 shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
+            <span className="min-w-0">
+              <span className="block text-sm font-medium">{surfaceLabel(t, 'assistants')}</span>
+              <span className="block text-xs text-fg-subtle">{t('agents.home.personasBody')}</span>
+            </span>
+          </button>
         </section>
       )}
 

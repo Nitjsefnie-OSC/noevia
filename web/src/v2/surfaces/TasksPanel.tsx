@@ -3,12 +3,9 @@ import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
-  CalendarClock,
-  Check,
   ChevronRight,
   Clock,
   CornerDownLeft,
-  LayoutTemplate,
   ListFilter,
   Minus,
   MoreHorizontal,
@@ -19,7 +16,6 @@ import {
   Search,
   Sparkles,
   Trash2,
-  Workflow,
   X,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -41,11 +37,6 @@ import {
   type AgentSchedule,
   type ScheduleProposal,
 } from '../data/agents-schedules-api';
-import { useFeature } from '../data/features';
-import { flowStarters, type FlowStarter } from '../data/flow-starters';
-import { FlowsApiError, listFlows, setFlowEnabled, type Flow } from '../data/flows-api';
-import { FlowStarterScheduleDialog } from './NativeWorkflowStarters';
-import { describeCron, FlowTriggers } from './NativeWorkflowTriggers';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import { shortAge } from '../data/workspace';
 import type { AgentTask } from '../data/agents-types';
@@ -273,7 +264,6 @@ export function TasksPanel({
 }: TasksPanelProps) {
   const t = useT();
   const liveCode = useActiveTasks();
-  const { on: nativeWorkflows } = useFeature('nativeWorkflows');
   const [tab, setTab] = useState<TasksPanelTab>('all');
   const [filterOpen, setFilterOpen] = useState(false);
   const [filter, setFilter] = useState<TasksPanelFilter>('all');
@@ -302,15 +292,6 @@ export function TasksPanel({
   const [scheduleActionError, setScheduleActionError] = useState<string | null>(null);
   const [scheduleRowBusy, setScheduleRowBusy] = useState<string | null>(null);
 
-  const [flows, setFlows] = useState<Flow[] | null>(null);
-  const [flowsAvailable, setFlowsAvailable] = useState(true);
-  const [flowsLoading, setFlowsLoading] = useState(false);
-  const [flowsError, setFlowsError] = useState<string | null>(null);
-  const [flowRowBusy, setFlowRowBusy] = useState<string | null>(null);
-  const [flowNotice, setFlowNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
-  const [timingFlowId, setTimingFlowId] = useState<string | null>(null);
-  const [addingStarter, setAddingStarter] = useState<FlowStarter | null>(null);
-
   const loadSchedules = useCallback(async () => {
     setSchedulesLoading(true);
     setSchedulesError(null);
@@ -330,37 +311,11 @@ export function TasksPanel({
     }
   }, [t]);
 
-  const loadFlows = useCallback(async () => {
-    if (!nativeWorkflows) return;
-    setFlowsLoading(true);
-    setFlowsError(null);
-    try {
-      const list = await listFlows();
-      setFlowsAvailable(true);
-      setFlows(list);
-    } catch (e) {
-      if (e instanceof FlowsApiError && (e.status === 401 || e.status === 403 || e.status === 404)) {
-        setFlowsAvailable(false);
-        setFlows([]);
-      } else {
-        setFlowsError(e instanceof Error ? e.message : t('agents.tasksPanel.workflowLoadError'));
-      }
-    } finally {
-      setFlowsLoading(false);
-    }
-  }, [nativeWorkflows, t]);
-
   useEffect(() => {
     if (tab === 'scheduled' && schedules === null && !schedulesLoading && !schedulesError) {
       void loadSchedules();
     }
   }, [tab, schedules, schedulesLoading, schedulesError, loadSchedules]);
-
-  useEffect(() => {
-    if (tab === 'scheduled' && nativeWorkflows && flows === null && !flowsLoading && !flowsError) {
-      void loadFlows();
-    }
-  }, [tab, nativeWorkflows, flows, flowsLoading, flowsError, loadFlows]);
 
   const scopedRuns = useMemo(
     () => (channelName ? runs.filter((r) => r.channel === channelName) : runs),
@@ -389,39 +344,6 @@ export function TasksPanel({
         || s.prompt.toLowerCase().includes(needle),
     );
   }, [schedules, query]);
-
-  const scheduledFlows = useMemo(() => {
-    if (!nativeWorkflows || !flowsAvailable) return [];
-    const list = (flows ?? []).filter((f) => f.schedule !== null);
-    const needle = query.trim().toLowerCase();
-    if (!needle) return list;
-    return list.filter(
-      (f) => f.name.toLowerCase().includes(needle)
-        || f.description.toLowerCase().includes(needle)
-        || (f.schedule ? describeCron(f.schedule.cron).toLowerCase().includes(needle) : false),
-    );
-  }, [nativeWorkflows, flowsAvailable, flows, query]);
-
-  const visibleTemplates = useMemo(() => {
-    if (!nativeWorkflows || !flowsAvailable) return [];
-    const list = flowStarters();
-    const needle = query.trim().toLowerCase();
-    if (!needle) return list;
-    return list.filter(
-      (st) => st.definition.name.toLowerCase().includes(needle)
-        || st.definition.description.toLowerCase().includes(needle),
-    );
-  }, [nativeWorkflows, flowsAvailable, query]);
-
-  const existingFlowNames = useMemo(
-    () => new Set((flows ?? []).map((f) => f.name)),
-    [flows],
-  );
-
-  const timingFlow = useMemo(
-    () => (timingFlowId ? (flows ?? []).find((f) => f.id === timingFlowId) ?? null : null),
-    [timingFlowId, flows],
-  );
 
   const submitQuickTask = async (e: FormEvent) => {
     e.preventDefault();
@@ -553,28 +475,6 @@ export function TasksPanel({
     } finally {
       setScheduleRowBusy(null);
     }
-  };
-
-  const handleToggleFlow = async (flow: Flow) => {
-    setFlowRowBusy(flow.id);
-    setFlowNotice(null);
-    try {
-      const removed = await setFlowEnabled(flow.id, !flow.enabled);
-      if (removed) {
-        setFlowNotice({ tone: 'error', text: t('agents.flows.auto.removed', { name: flow.name }) });
-      }
-      await loadFlows();
-    } catch (err) {
-      setFlowNotice({ tone: 'error', text: err instanceof Error ? err.message : t('agents.tasksPanel.scheduleUpdateError') });
-    } finally {
-      setFlowRowBusy(null);
-    }
-  };
-
-  const formatFlowNext = (flow: Flow): string | null => {
-    if (!flow.enabled || !flow.schedule?.nextRunAt) return null;
-    const dt = new Date(flow.schedule.nextRunAt);
-    return `${formatMonthDay(dt, t.locale)} ${formatClock(dt, t.locale)}`;
   };
 
   const formatScheduleNext = (s: AgentSchedule): string | null => {
@@ -960,21 +860,15 @@ export function TasksPanel({
               </Button>
             </div>
           )}
-          {!schedulesLoading && !schedulesError && !schedulesAvailable && !(nativeWorkflows && flowsAvailable) && (
+          {!schedulesLoading && !schedulesError && !schedulesAvailable && (
             <p data-schedules-unavailable="" className="px-1 py-3 text-xs text-fg-subtle">
               {t('agents.tasksPanel.scheduleUnavailable')}
             </p>
           )}
-          {!schedulesLoading && !schedulesError && schedulesAvailable && filteredSchedules.length === 0 && scheduledFlows.length === 0 && (
-            (!query.trim() || visibleTemplates.length === 0) && (
-              <p data-schedules-empty="" className="px-1 py-2 text-xs text-fg-subtle">
-                {query.trim()
-                  ? t('agents.tasksPanel.emptySearch')
-                  : nativeWorkflows && flowsAvailable
-                    ? t('agents.tasksPanel.scheduleEmptyWithTemplates')
-                    : t('agents.tasksPanel.scheduleEmpty')}
-              </p>
-            )
+          {!schedulesLoading && !schedulesError && schedulesAvailable && filteredSchedules.length === 0 && (
+            <p data-schedules-empty="" className="px-1 py-2 text-xs text-fg-subtle">
+              {query.trim() ? t('agents.tasksPanel.emptySearch') : t('agents.tasksPanel.scheduleEmpty')}
+            </p>
           )}
           {schedulesAvailable && filteredSchedules.length > 0 && (
             <ul aria-label={t('agents.tasksPanel.tabScheduled')} className="flex flex-col divide-y divide-border/50">
@@ -1036,227 +930,6 @@ export function TasksPanel({
                 );
               })}
             </ul>
-          )}
-
-          {nativeWorkflows && flowsAvailable && (
-            <>
-              <div
-                data-scheduled-workflows=""
-                className={cn(
-                  'flex flex-col gap-2',
-                  (scheduledFlows.length > 0 || flowsError || flowNotice || flowsLoading) && filteredSchedules.length > 0 && 'border-t border-border pt-2.5',
-                )}
-              >
-                {(scheduledFlows.length > 0 || flowsError || flowNotice || flowsLoading || visibleTemplates.length === 0) && (
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-fg-muted">
-                      <Workflow className="size-3.5 shrink-0" aria-hidden />
-                      <span className="truncate">{t('agents.workflows.title')}</span>
-                      {scheduledFlows.length > 0 && (
-                        <span className="text-fg-subtle tabular-nums">· {scheduledFlows.length}</span>
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      data-scheduled-open-workflows=""
-                      onClick={() => go('agents', 'workflows')}
-                      className="inline-flex min-h-7 phone:min-h-touch shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <span>{t('agents.tasksPanel.manageWorkflows')}</span>
-                      <ArrowUpRight className="size-3" aria-hidden />
-                    </button>
-                  </div>
-                )}
-
-                {flowNotice && (
-                  <div
-                    role={flowNotice.tone === 'error' ? 'alert' : 'status'}
-                    data-scheduled-flow-notice={flowNotice.tone}
-                    className={cn(
-                      'flex items-start gap-2 rounded-md bg-field px-2.5 py-2 text-xs',
-                      flowNotice.tone === 'error' ? 'text-danger' : 'text-fg-muted',
-                    )}
-                  >
-                    {flowNotice.tone === 'info' && <Check className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden />}
-                    <span className="min-w-0 flex-1">{flowNotice.text}</span>
-                    <button
-                      type="button"
-                      aria-label={t('common.close')}
-                      onClick={() => setFlowNotice(null)}
-                      className="shrink-0 rounded-sm p-0.5 text-fg-subtle hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <X className="size-3" aria-hidden />
-                    </button>
-                  </div>
-                )}
-
-                {flowsError && (
-                  <div role="alert" data-scheduled-flows-error="" className="flex items-center justify-between gap-2 rounded-md bg-field p-2.5 text-xs text-danger">
-                    <span>{flowsError}</span>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => void loadFlows()}>
-                      <RotateCw className="size-3.5" aria-hidden /> {t('common.tryAgain')}
-                    </Button>
-                  </div>
-                )}
-
-                {flowsLoading && flows === null && (
-                  <p role="status" className="px-1 py-1 text-xs text-fg-subtle">{t('agents.workflows.loading')}</p>
-                )}
-
-                {scheduledFlows.length > 0 && (
-                  <ul aria-label={t('agents.workflows.title')} className="flex flex-col divide-y divide-border/50">
-                    {scheduledFlows.map((flow) => {
-                      const nextWhen = formatFlowNext(flow);
-                      const isBusy = flowRowBusy === flow.id;
-                      return (
-                        <li key={flow.id} data-scheduled-flow-row={flow.id} className="flex items-start gap-2.5 py-2">
-                          <CalendarClock className={cn('mt-0.5 size-4 shrink-0', flow.enabled ? 'text-success' : 'text-fg-subtle')} aria-hidden />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => go('agents', 'workflows')}
-                                className="min-w-0 truncate text-left text-sm font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              >
-                                {flow.name}
-                              </button>
-                              <span className="shrink-0 rounded-full bg-field px-1.5 py-0.5 text-xs text-fg-muted">
-                                {t('agents.tasksPanel.workflowBadge')}
-                              </span>
-                            </div>
-                            {flow.schedule && (
-                              <p className="text-xs text-fg-muted">{describeCron(flow.schedule.cron)}</p>
-                            )}
-                            <p className="mt-0.5 text-xs text-fg-subtle">
-                              {flow.enabled && nextWhen
-                                ? t('agents.tasksPanel.scheduleNext', { when: nextWhen })
-                                : t('agents.tasksPanel.schedulePaused')}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <Button
-                              type="button"
-                              size="icon-sm"
-                              variant="ghost"
-                              disabled={isBusy}
-                              data-scheduled-flow-toggle={flow.id}
-                              aria-label={flow.enabled ? t('agents.tasksPanel.schedulePause') : t('agents.tasksPanel.scheduleResume')}
-                              title={flow.enabled ? t('agents.tasksPanel.schedulePause') : t('agents.tasksPanel.scheduleResume')}
-                              onClick={() => void handleToggleFlow(flow)}
-                            >
-                              {flow.enabled ? <Pause className="size-3.5" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="icon-sm"
-                              variant="ghost"
-                              disabled={isBusy}
-                              data-scheduled-flow-timing={flow.id}
-                              aria-label={t('agents.tasksPanel.workflowEditSchedule', { name: flow.name })}
-                              title={t('agents.tasksPanel.workflowEditSchedule', { name: flow.name })}
-                              onClick={() => setTimingFlowId(flow.id)}
-                            >
-                              <CalendarClock className="size-3.5" aria-hidden />
-                            </Button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-
-              {visibleTemplates.length > 0 && (
-                <div data-scheduled-templates="" className="flex flex-col gap-2 border-t border-border pt-2.5">
-                  <div className="flex flex-col gap-0.5 px-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-fg-muted">
-                        <LayoutTemplate className="size-3.5 shrink-0" aria-hidden />
-                        <span>{t('agents.flows.starter.title')}</span>
-                      </span>
-                      {!(scheduledFlows.length > 0 || flowsError || flowNotice || flowsLoading) && (
-                        <button
-                          type="button"
-                          data-scheduled-open-workflows=""
-                          onClick={() => go('agents', 'workflows')}
-                          className="inline-flex min-h-7 phone:min-h-touch shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs font-medium text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          <span>{t('agents.tasksPanel.manageWorkflows')}</span>
-                          <ArrowUpRight className="size-3" aria-hidden />
-                        </button>
-                      )}
-                    </div>
-                    <p className="text-xs text-fg-subtle">{t('agents.tasksPanel.templatesHint')}</p>
-                  </div>
-                  <ul aria-label={t('agents.flows.starter.title')} className="flex flex-col gap-1.5">
-                    {visibleTemplates.map((starter) => {
-                      const have = existingFlowNames.has(starter.definition.name);
-                      return (
-                        <li
-                          key={starter.id}
-                          data-scheduled-template={starter.id}
-                          className="flex items-start gap-2 rounded-lg bg-field px-2.5 py-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="text-xs font-medium text-fg break-words">
-                              {starter.definition.name}
-                              {have && (
-                                <span
-                                  className="ml-1.5 inline-flex items-center gap-0.5 align-middle text-xs font-normal text-fg-subtle"
-                                  data-scheduled-template-have={starter.id}
-                                >
-                                  <Check className="size-3" aria-hidden />{t('agents.flows.starter.have')}
-                                </span>
-                              )}
-                            </p>
-                            <p className="mt-0.5 line-clamp-2 text-xs text-fg-subtle">{starter.definition.description}</p>
-                          </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={have ? 'ghost' : 'secondary'}
-                            className={cn('min-w-12 shrink-0 justify-center phone:min-h-touch', have && 'text-fg-muted')}
-                            data-scheduled-template-add={starter.id}
-                            aria-label={t('agents.flows.starter.addAria', { name: starter.definition.name })}
-                            onClick={() => setAddingStarter(starter)}
-                          >
-                            {t('agents.flows.starter.add')}
-                          </Button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              )}
-
-              {timingFlow && (
-                <FlowTriggers
-                  key={timingFlow.id}
-                  flow={timingFlow}
-                  onClose={() => setTimingFlowId(null)}
-                  onChanged={() => void loadFlows()}
-                />
-              )}
-
-              {addingStarter && (
-                <FlowStarterScheduleDialog
-                  key={addingStarter.id}
-                  starter={addingStarter}
-                  defaultPreset="daily"
-                  onClose={() => setAddingStarter(null)}
-                  onAdded={(name, cron) => {
-                    setAddingStarter(null);
-                    setFlowNotice({
-                      tone: 'info',
-                      text: cron
-                        ? t('agents.flows.starter.addedScheduled', { name, when: describeCron(cron) })
-                        : t('agents.flows.starter.added', { name }),
-                    });
-                    void loadFlows();
-                  }}
-                />
-              )}
-            </>
           )}
         </section>
       )}

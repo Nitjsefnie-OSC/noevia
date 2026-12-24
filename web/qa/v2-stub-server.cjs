@@ -115,75 +115,6 @@ const MEMORY_SETTINGS = process.env.QA_MEMORY_SETTINGS === '1';
 const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
 // Opt-in synthetic states, fixed at startup. No request can enable them; no inference or external action.
 const AGENT_STATES = process.env.QA_AGENT_STATES === '1' && process.env.AGENTS_BACKEND === '1';
-// QA_MISSIONS=1 turns the `agentMissions` switch on and serves the Missions and tools contract (src/v2/data/missions-api.ts) with synthetic
-// sandbox tools: letters, commit timelines, diffs and replies, undo (a new commit; 409 head_moved / revert_conflict / already_reverted). Unset: the routes 404.
-const MISSIONS = process.env.QA_MISSIONS === '1';
-const missions = (() => {
-  const sha = (label) => require('node:crypto').createHash('sha1').update(label).digest('hex');
-  const t0 = Date.parse('2026-12-16T05:00:00Z');
-  const commit = (label, mins, message, extra = {}) => ({ sha: sha(label), at: t0 + mins * 60000, author: 'Hermes', message, test: 'pass', files: 1, reverts: null, revertable: true, revertedBy: null, ...extra });
-  const tools = {
-    'disk-report': { agent: 'Hermes', lastGood: sha('dr3'), commits: [
-      commit('dr3', 30, 'Skip drives that are asleep instead of waking them'),
-      commit('dr2', 20, 'Show free space in GB'),
-      commit('dr1', 10, 'First version of the disk report', { revertable: false }),
-    ] },
-    'backup-check': { agent: 'Hermes', lastGood: sha('bc3'), commits: [
-      commit('bc3', 40, 'Undo: check every archive on each run', { reverts: sha('bc2') }),
-      commit('bc2', 35, 'Check every archive on each run', { test: 'fail', revertedBy: sha('bc3') }),
-      commit('bc1', 5, 'First version of the backup check', { revertable: false }),
-    ] },
-  };
-  const files = {
-    [sha('dr3')]: [{ path: 'report.py', status: 'modified', additions: 2, deletions: 1, truncated: false, patch: '@@ -12,3 +12,4 @@\n for drive in drives:\n-    read(drive)\n+    if not drive.asleep:\n+        read(drive)' }],
-    [sha('dr2')]: [{ path: 'report.py', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -20 +20 @@\n-print(free)\n+print(f"{free / 1e9:.1f} GB")' }],
-    [sha('dr1')]: [{ path: 'report.py', status: 'added', additions: 2, deletions: 0, truncated: false, patch: '@@ -0,0 +1,2 @@\n+import shutil\n+print("<b>not markup</b>")' }],
-    [sha('bc3')]: [{ path: 'check.sh', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -3 +3 @@\n-check_all\n+check_latest' }],
-    [sha('bc2')]: [{ path: 'check.sh', status: 'modified', additions: 1, deletions: 1, truncated: false, patch: '@@ -3 +3 @@\n-check_latest\n+check_all' }],
-    [sha('bc1')]: [{ path: 'check.sh', status: 'added', additions: 3, deletions: 0, truncated: false, patch: '@@ -0,0 +1,3 @@\n+#!/bin/sh\n+set -e\n+check_latest' }],
-  };
-  const letter = (id, mins, tool, verb, summary, label, canReply) => ({ id, at: t0 + mins * 60000, agent: 'Hermes', tool, verb, summary, sha: label ? sha(label) : null, canReply });
-  const letters = [
-    letter('l4', 41, 'backup-check', 'reverted', 'Checking every archive timed out, so I went back to the last version that passed.', 'bc3', true),
-    letter('l3', 30, 'disk-report', 'repaired', 'It no longer wakes sleeping drives.', 'dr3', true),
-    letter('l2', 12, 'disk-report', 'failed', 'I could not read one enclosure, so nothing was saved.', null, false),
-    letter('l1', 10, 'disk-report', 'built', 'A short report of free space per drive.', 'dr1', false),
-  ];
-  let undos = 0;
-  const done = new Map(); // key -> the answer that already succeeded
-  const fail = (status, code) => ({ status, body: { error: `stub: ${code}`, code } });
-  const once = (key, run) => {
-    if (!/^[A-Za-z0-9-]{8,64}$/.test(key || '')) return fail(400, 'bad_request');
-    if (done.has(key)) return done.get(key);
-    const out = run();
-    if (out.status < 300) done.set(key, out);
-    return out;
-  };
-  return { tools, files, letters, sha, reply(id, text, key) { return once(key, () => {
-    const l = letters.find((x) => x.id === id);
-    if (!l) return fail(404, 'not_found');
-    if (!l.canReply) return fail(409, 'not_repliable');
-    if (!String(text || '').trim()) return fail(400, 'bad_request');
-    return { status: 202, body: { delivered: 'task', runId: `r_mission_${done.size + 1}` } };
-  }); }, revert(name, target, expectHead, key) { return once(key, () => {
-    const tool = tools[name];
-    const at = tool.commits.findIndex((c) => c.sha === target);
-    if (at < 0) return fail(404, 'not_found');
-    if (!tool.commits[at].revertable) return fail(409, 'not_revertable');
-    if (tool.commits[at].revertedBy) return fail(409, 'already_reverted');
-    if (tool.commits[0].sha !== expectHead) return fail(409, 'head_moved');
-    const touched = new Set(files[target].map((f) => f.path));
-    const undone = new Set(tool.commits.map((c) => c.reverts).filter(Boolean));
-    if (tool.commits.slice(0, at).some((c) => !c.reverts && !undone.has(c.sha) && files[c.sha].some((f) => touched.has(f.path)))) return fail(409, 'revert_conflict');
-    const made = sha(`undo-${++undos}-${target}`);
-    const message = `Undo: ${tool.commits[at].message}`;
-    tool.commits[at].revertedBy = made;
-    tool.commits.unshift({ sha: made, at: Date.now(), author: 'You', message, test: 'none', files: files[target].length, reverts: target, revertable: true, revertedBy: null });
-    files[made] = files[target].map((f) => ({ ...f, additions: f.deletions, deletions: f.additions, patch: f.patch.replace(/^([+-])/gm, (c) => (c === '+' ? '-' : '+')) }));
-    letters.unshift({ id: `l-undo-${undos}`, at: Date.now(), agent: 'Hermes', tool: name, verb: 'reverted', summary: message, sha: made, canReply: false });
-    return { status: 200, body: { head: made, revertSha: made } };
-  }); } };
-})();
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
 /** What a saved chat keeps of a model choice (noevia-rs B2): `routing` only auto or manual, `model` only a string (at most 400 characters) beside manual; a key sent as null clears it. Without the feature neither field is kept. */
 const keepModelChoice = (incoming, stored) => {
@@ -1209,19 +1140,6 @@ const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((
 const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
 const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]));
-const qaWorkflows = {
-  mode: process.env.QA_WORKFLOWS || (workspaces.has('n8n') ? 'ok' : 'unconfigured'),
-  nextExec: 100,
-  workflows: [
-    { id: 'wf-1', name: 'Morning Brief', active: true, hasWebhook: true, createdAt: '2026-12-10T08:00:00Z', updatedAt: '2026-12-13T09:00:00Z', nodesCount: 4 },
-    { id: 'wf-2', name: 'Nightly Digest', active: false, hasWebhook: false, createdAt: '2026-12-11T08:00:00Z', updatedAt: '2026-12-12T18:30:00Z', nodesCount: 2 },
-  ],
-  executions: [
-    { id: 'exec-1', workflowId: 'wf-1', status: 'success', finished: true, startedAt: '2026-12-13T09:00:00Z', stoppedAt: '2026-12-13T09:00:03Z', error: null },
-    { id: 'exec-2', workflowId: 'wf-2', status: 'error', finished: true, startedAt: '2026-12-13T08:00:00Z', stoppedAt: '2026-12-13T08:00:04Z', error: 'Synthetic timeout on webhook step' },
-  ],
-};
-
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
 const HOSTILE_TEST_HTML = `<!doctype html><html><body><p>safe</p><script>window.__pwned=1;</script><img src="https://evil.invalid/x.png" onerror="window.__pwned=2;"></body></html>`;
@@ -1374,55 +1292,6 @@ http.createServer(async (req, res) => {
     for (const k of ['ageSeconds', 'parts', 'hiddenBytes', 'stylesDropped', 'covered']) if (typeof b[k] === 'number') noviesPlace[k] = b[k];
     return json(noviesPlace);
   }
-  if (p === '/api/qa-workflows' && req.method === 'POST') {
-    if (typeof b.mode === 'string') qaWorkflows.mode = b.mode;
-    return json({ mode: qaWorkflows.mode });
-  }
-  if (p === '/api/workflows' || p === '/api/workflows/executions' || /^\/api\/workflows\/[^/]+\/(active|run)$/.test(p)) {
-    if (qaWorkflows.mode === 'unauth' || !state.signedIn) return json({ error: 'Authentication required.' }, 401);
-    if (qaWorkflows.mode === 'forbidden' || USER.role !== 'admin') return json({ error: 'Administrator access required.' }, 403);
-    if (qaWorkflows.mode === 'unconfigured') return json({ error: 'Workflows integration is not configured.' }, 404);
-    if (qaWorkflows.mode === 'key_missing') return json({ error: 'n8n API key is not configured.', code: 'N8N_KEY_MISSING', editorUrl: '/app/n8n/' }, 503);
-    if (qaWorkflows.mode === 'fail') return json({ error: 'n8n is unreachable' }, 502);
-    if (p === '/api/workflows' && req.method === 'GET') {
-      return json({ workflows: qaWorkflows.workflows.map(({ hasWebhook, ...w }) => ({ ...w, canRun: Boolean(w.active && hasWebhook) })), editorUrl: '/app/n8n/' });
-    }
-    if (p === '/api/workflows/executions' && req.method === 'GET') {
-      const wfFilter = url.searchParams.get('workflowId') || '';
-      const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 25)));
-      const list = qaWorkflows.executions.filter((e) => !wfFilter || e.workflowId === wfFilter).slice(0, limit);
-      return json({ executions: list });
-    }
-    const actM = p.match(/^\/api\/workflows\/([^/]+)\/active$/);
-    if (actM && req.method === 'POST') {
-      const wf = qaWorkflows.workflows.find((w) => w.id === actM[1]);
-      if (!wf) return json({ error: 'workflow not found' }, 404);
-      if (typeof b.active !== 'boolean') return json({ error: 'active boolean required' }, 400);
-      wf.active = b.active;
-      wf.updatedAt = new Date().toISOString();
-      return json({ id: wf.id, name: wf.name, active: wf.active, updatedAt: wf.updatedAt });
-    }
-    const runM = p.match(/^\/api\/workflows\/([^/]+)\/run$/);
-    if (runM && req.method === 'POST') {
-      const wf = qaWorkflows.workflows.find((w) => w.id === runM[1]);
-      if (!wf) return json({ error: 'workflow not found' }, 404);
-      if (!wf.hasWebhook) return json({ error: 'Manual run is unavailable via n8n public API v1 for workflows without a Webhook trigger. Open the n8n editor to run manually.', code: 'RUN_UNAVAILABLE', editorUrl: '/app/n8n/' }, 501);
-      if (!wf.active) return json({ error: 'Activate this workflow before running its webhook trigger.', code: 'WORKFLOW_INACTIVE', editorUrl: '/app/n8n/' }, 409);
-      const execId = `exec-${++qaWorkflows.nextExec}`;
-      qaWorkflows.executions.unshift({
-        id: execId,
-        workflowId: wf.id,
-        status: 'running',
-        finished: false,
-        startedAt: new Date().toISOString(),
-        stoppedAt: null,
-        error: null,
-      });
-      return json({ executionId: execId, workflowId: wf.id, status: 'triggered', mode: 'webhook' });
-    }
-    return json({ error: 'method not allowed' }, 405);
-  }
-
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);
   if (p === '/api/auth/login/password') {
     if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return json({ user: USER }); }
@@ -1484,7 +1353,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...novieTab.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', ...(process.env.QA_FLOWS === '1' ? { nativeWorkflows: true } : {}), engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(MISSIONS ? { agentMissions: true } : {}), ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...novieTab.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }
@@ -1844,24 +1713,6 @@ http.createServer(async (req, res) => {
     if (typeof b.activeRunId === 'string' && b.activeRunId) steerQueueState.activeRuns.set(sid, b.activeRunId);
     else if (b.activeRunId === null) steerQueueState.activeRuns.delete(sid);
     return json({ session_id: sid, active_run_id: steerQueueState.activeRuns.get(sid) || null });
-  }
-  if (MISSIONS && p.startsWith('/api/missions/')) {
-    if (!state.signedIn) return json({ error: 'unauthorized' }, 401);
-    const replying = /^\/api\/missions\/letters\/([^/]+)\/reply$/.exec(p);
-    if (replying && req.method === 'POST') { const out = missions.reply(replying[1], b.text, b.key); return json(out.body, out.status); }
-    const head = (name) => missions.tools[name].commits[0];
-    if (p === '/api/missions/letters') return json({ letters: missions.letters, next: null });
-    if (p === '/api/missions/tools') return json({ tools: Object.keys(missions.tools).map((name) => ({ name, agent: missions.tools[name].agent, head: head(name).sha, lastGood: missions.tools[name].lastGood, updatedAt: head(name).at })) });
-    const m = /^\/api\/missions\/tools\/([^/]+)\/(commits(?:\/([0-9a-f]{40}))?|revert)$/.exec(p);
-    const tool = m && Object.prototype.hasOwnProperty.call(missions.tools, m[1]) ? missions.tools[m[1]] : null;
-    if (!tool) return json({ error: 'not_found' }, 404);
-    if (m[2] === 'revert') {
-      if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
-      const out = missions.revert(m[1], b.sha, b.expectHead, b.key);
-      return json(out.body, out.status);
-    }
-    if (m[3]) return tool.commits.some((c) => c.sha === m[3]) ? json({ sha: m[3], files: missions.files[m[3]] }) : json({ error: 'not_found' }, 404);
-    return json({ tool: m[1], head: tool.commits[0].sha, lastGood: tool.lastGood, commits: tool.commits, next: null });
   }
   if (p.startsWith('/hermes/api/sessions/')) {
     if (!STEER_QUEUE) return json({ error: 'not_found', code: 'not_found' }, 404);
@@ -2651,15 +2502,6 @@ http.createServer(async (req, res) => {
   const providerView = (r) => (USER.role === 'admin' || !(r.isDefault || r.shared) ? r : (({ baseUrl, apiKeyMasked, ...rest }) => rest)(r));
   // Like the server: a signed-in subscription adds its own row, so a project can be answered by it.
   if (p === '/api/providers') return json({ providers: [...(process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers), ...(CLI_RUNNER && cliRows(USER.username).claude.state === 'signed_in' ? [{ id: 'claude-cli', label: 'Claude', baseUrl: '', kind: 'claude-cli' }] : [])].map(providerView) });
-  // QA_FLOWS=1: Noevia's own workflows, enough to list, add and see them.
-  if (process.env.QA_FLOWS === '1' && p === '/api/flows/runs') return json({ runs: [] });
-  if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'GET') return json({ flows: state.flows || [] });
-  if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'POST') {
-    const d = b.definition || {}; const id = String((state.flows || []).length + 1).padStart(32, 'a');
-    state.flows = [...(state.flows || []), { id, name: d.name || 'Workflow', description: d.description || '', enabled: true, inputs: d.inputs || [], steps: (d.steps || []).map((x) => ({ id: x.id, name: x.name, kind: x.kind })), lastRun: null, schedule: null, hasHook: false }];
-    return json({ id }, 201);
-  }
-  if (process.env.QA_FLOWS === '1' && /^\/api\/flows\/[^/]+\/schedule$/.test(p)) { const f = (state.flows || []).find((x) => p.includes(x.id)); if (f) f.schedule = b.cron ? { cron: b.cron, timezone: b.timezone, nextRunAt: Date.now() + 3600000 } : null; return json({ ok: true }); }
   // ── H1 Spaces and H2 Assistants (QA_SPACES / QA_ASSISTANTS: off = 404 like an older server, fail = 500) ──────────────────────────────────────────────
   const SP = state.spaces, CW = state.specialists;
   const pageRow = (pg) => ({ id: pg.id, title: pg.title, version: pg.version, bytes: Buffer.byteLength(pg.content), createdAt: pg.createdAt, updatedAt: pg.updatedAt, savedBy: pg.savedBy });

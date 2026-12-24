@@ -204,32 +204,6 @@ pub fn set_flag(
     }
 }
 
-/// Removes `flags.<name>` from a 200 `GET /api/features` reply.
-pub fn drop_flag(
-    method: &str,
-    path: &str,
-    name: &str,
-    reply: server_account::Reply,
-) -> server_account::Reply {
-    if method != "GET" || path != "/api/features" || reply.status != 200 {
-        return reply;
-    }
-    let Ok(mut doc) = wtf16::parse(&reply.body) else {
-        return reply;
-    };
-    let JValue::Obj(top) = &mut doc else {
-        return reply;
-    };
-    let Some((_, JValue::Obj(flags))) = top.iter_mut().find(|(k, _)| k == "flags") else {
-        return reply;
-    };
-    flags.retain(|(k, _)| k != name);
-    match wtf16::stringify(&doc) {
-        Some(body) => server_account::Reply { body, ..reply },
-        None => reply,
-    }
-}
-
 fn coded(status: StatusCode, error: &str, code: &str) -> Response<Body> {
     let body = wtf16::stringify(&JValue::obj([
         ("error", JValue::from(error)),

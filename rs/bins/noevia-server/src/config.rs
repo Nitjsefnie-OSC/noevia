@@ -31,8 +31,6 @@ pub const MEMORY_SETTINGS: &str = "NOEVIA_FEATURE_MEMORY_SETTINGS";
 /// pinned 23-flag catalog (that catalog and the front/core feature wire are fixed to noevia-core's
 /// registry), so like `aiProviders` it is this operator switch only.
 pub const CLI_SIGN_IN: &str = "NOEVIA_FEATURE_CLI_SIGN_IN";
-/// Native workflows (see [`Config::native_workflows`]). An operator switch only, default off.
-pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 /// The `cliTurns` flag (sign-in slice 3b, see [`Config::cli_turns`]): owner-started turns through the account's own
 /// signed-in CLI. An operator switch only, default off; it needs `cliSignIn` too.
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
@@ -205,8 +203,6 @@ pub struct Config {
     /// `NOEVIA_FEATURE_CLI_SIGN_IN` (the `cliSignIn` flag, default off): `/api/cli-providers/*`
     /// (cli_provider_routes.rs); off, every method there is 404 after the session gate.
     pub cli_sign_in: bool,
-    /// `NOEVIA_FEATURE_NATIVE_WORKFLOWS`, default off: `/api/flows/*` (flows.rs); off, they are 404.
-    pub native_workflows: bool,
     /// `NOEVIA_FEATURE_CLI_TURNS` (the `cliTurns` flag, default off): `POST /api/cli-providers/claude/turn` and
     /// `…/turn/cancel`; off (or `cliSignIn` off), both are 404 after the session gate.
     pub cli_turns: bool,
@@ -229,8 +225,6 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
     /// behind `/app/n8n/` (workspace_proxy.rs). Unset, the subpath is not proxied. A bad value refuses startup.
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
-    /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
-    pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
     /// Optional `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` (absolute path, 0600 JSON file holding n8n's owner
     /// `{"email":"...","password":"..."}`): signs the authenticated Noevia administrator in to n8n
     /// automatically server-side (workspace_proxy.rs). Neither the password nor n8n's session cookie
@@ -263,12 +257,6 @@ pub struct Config {
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
-    /// The sandbox-keeper behind `/api/missions/*` (`NOEVIA_MISSIONS_KEEPER_URL`,
-    /// `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; 503 unless both are set): missions_routes.rs.
-    pub missions: Option<std::sync::Arc<crate::missions_routes::Keeper>>,
-    /// The one account `/api/missions/*` answers (`NOEVIA_MISSIONS_OWNER`, a user id). Unset:
-    /// nobody.
-    pub missions_owner: Option<String>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -299,7 +287,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 27],
+    pub feature_context_env: [Option<bool>; 26],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -871,7 +859,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 27];
+        let mut feature_context_env = [None; 26];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)
@@ -1292,9 +1280,6 @@ impl Config {
         let cli_sign_in = server_features::parse_env(get(CLI_SIGN_IN).as_deref())
             .map_err(|e| format!("{CLI_SIGN_IN}: {e}"))?
             .unwrap_or(false);
-        let native_workflows = server_features::parse_env(get(NATIVE_WORKFLOWS).as_deref())
-            .map_err(|e| format!("{NATIVE_WORKFLOWS}: {e}"))?
-            .unwrap_or(false);
         let cli_turns = server_features::parse_env(get(CLI_TURNS).as_deref())
             .map_err(|e| format!("{CLI_TURNS}: {e}"))?
             .unwrap_or(false);
@@ -1325,10 +1310,6 @@ impl Config {
             None => None,
             Some(v) => Some(crate::workspace_proxy::Target::parse(&v)?),
         };
-        let n8n_api_key = get("NOEVIA_N8N_API_KEY")
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-            .map(zeroize::Zeroizing::new);
         let workspace_n8n_login = match get(crate::workspace_proxy::N8N_LOGIN_FILE_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -1430,22 +1411,7 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
-        let missions = crate::missions_routes::Keeper::from_env(
-            get(crate::missions_routes::URL_ENV),
-            get(crate::missions_routes::TOKEN_FILE_ENV),
-        );
-        let missions_owner = get(crate::missions_routes::OWNER_ENV)
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
-        if missions.is_some() && missions_owner.is_none() {
-            eprintln!(
-                "missions: {} is not set, so no account can use it",
-                crate::missions_routes::OWNER_ENV
-            );
-        }
         Ok(Config {
-            missions,
-            missions_owner,
             quota_hub,
             system_one_deadline_ms,
             front_only,
@@ -1463,7 +1429,6 @@ impl Config {
             gateway_total_s,
             gateway_idle_s,
             cli_sign_in,
-            native_workflows,
             cli_turns,
             hermes_diary_bridge,
             diary_persistent_grant,
@@ -1473,7 +1438,6 @@ impl Config {
             default_provider_row,
             cli_runner,
             workspace_n8n,
-            n8n_api_key,
             workspace_n8n_login,
             workspace_hermes,
             workspace_hermes_token,

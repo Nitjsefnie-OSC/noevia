@@ -425,7 +425,7 @@ export const EN_GB_DIARY = {
   "diary.novie.needsKey": "Novie needs an app access key first.",
   "diary.novie.confirm": "Novie can read your Diary until you turn this off. The access is kept on her computer.",
   "diary.novie.code": "Code of her computer: {code}",
-  "diary.novie.pauses": "Once she reads it, scheduled agents, briefs, search indexing and agent runs resumed after a restart pause if they use outside services, until you turn this off. Workflows still start, but a step that needs an outside service fails. Backups keep running. Missed or failed runs aren't repeated.",
+  "diary.novie.pauses": "Once she reads it, scheduled agents, briefs, search indexing and agent runs resumed after a restart pause if they use outside services, until you turn this off. Backups keep running. Missed or failed runs aren't repeated.",
   "diary.novie.paused": "Jobs that use outside services are paused.",
   "diary.novie.which": "Which key does Novie use?",
   "diary.novie.turnOn": "Turn on",

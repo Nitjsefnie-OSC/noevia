@@ -425,7 +425,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.novie.needsKey": "Novie trenger en apptilgangsnøkkel først.",
   "diary.novie.confirm": "Novie kan lese dagboken din til du slår dette av. Tilgangen lagres på datamaskinen hennes.",
   "diary.novie.code": "Koden til datamaskinen hennes: {code}",
-  "diary.novie.pauses": "Når hun leser den, settes planlagte agenter, oppsummeringer, søkeindeksering og agentkjøringer gjenopptatt etter en omstart som bruker eksterne tjenester på pause til du slår dette av. Arbeidsflyter starter fortsatt, men et trinn som trenger en ekstern tjeneste, mislykkes. Sikkerhetskopier fortsetter. Tapte eller mislykkede kjøringer gjentas ikke.",
+  "diary.novie.pauses": "Når hun leser den, settes planlagte agenter, oppsummeringer, søkeindeksering og agentkjøringer gjenopptatt etter en omstart som bruker eksterne tjenester på pause til du slår dette av. Sikkerhetskopier fortsetter. Tapte eller mislykkede kjøringer gjentas ikke.",
   "diary.novie.paused": "Jobber som bruker eksterne tjenester er satt på pause.",
   "diary.novie.which": "Hvilken nøkkel bruker Novie?",
   "diary.novie.turnOn": "Slå på",

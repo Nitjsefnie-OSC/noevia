@@ -560,8 +560,8 @@ async fn novie_reads_as_often_as_she_likes_and_other_grants_keep_their_limit() {
     assert_eq!(codes, [200, 200, 200, 200, 200, 429]);
 }
 
-/// The checks the paused jobs really make, all without a caller: scheduled agents and workflows (and
-/// those a webhook starts), the external search index and server-wide work.
+/// The checks the paused jobs really make, all without a caller: scheduled agents, the external search
+/// index and server-wide work.
 async fn jobs_run(b: &Booted) -> Vec<bool> {
     let src = Arc::clone(&b.app.egress_source);
     let user = Some(OWNER_A.to_owned());

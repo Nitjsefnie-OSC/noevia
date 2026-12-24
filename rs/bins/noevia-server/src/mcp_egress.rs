@@ -178,22 +178,6 @@ impl Egress {
         Some(Arc::new(egress))
     }
 
-    /// Tests: any address passes the address guard and names go to `resolver`; the Diary lock still
-    /// applies, as on every client.
-    #[cfg(test)]
-    #[allow(clippy::unwrap_used)]
-    pub(crate) fn with_resolver<R: reqwest::dns::Resolve + 'static>(
-        resolver: Arc<R>,
-    ) -> Arc<Egress> {
-        let mut egress = Egress::new_inner(false, true, false).unwrap();
-        egress.client = crate::egress::Client::builder()
-            .no_redirects()
-            .dns_resolver(resolver)
-            .build()
-            .unwrap();
-        Arc::new(egress)
-    }
-
     fn new_inner(qa_loopback: bool, unrestricted: bool, guarded: bool) -> Option<Egress> {
         let mut builder = crate::egress::Client::builder()
             .no_proxy()

@@ -125,7 +125,7 @@ mod tests {
     }
     fn facts() -> BootFacts {
         BootFacts {
-            env: [None; 27],
+            env: [None; 26],
             restart: [false; 2],
             browser: BrowserFact::Available,
             code: false,
@@ -265,7 +265,7 @@ mod tests {
         grant(&db)?;
         db.execute_batch("INSERT INTO settings VALUES('feature:astraReview','true'); CREATE TRIGGER fail_register_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'synthetic'); END;")?;
         let runtime = Arc::new(FeatureRuntime::new()?);
-        let controller = Controller::new(Arc::clone(&runtime), [None; 27]);
+        let controller = Controller::new(Arc::clone(&runtime), [None; 26]);
         let start = "1".repeat(32);
         let request = Uuid::new_v4();
         let snapshot=writer.read(|r|Ok(json!({"sources":{"decision":source_fingerprint(r,ContextSource::Decision)?,"machines":source_fingerprint(r,ContextSource::InferenceMachines)?},"availability":{"stepSupervision":null,"toolGate":null,"chatFraming":null,"framingReasoner":null,"systemOneRouting":null}})))?;

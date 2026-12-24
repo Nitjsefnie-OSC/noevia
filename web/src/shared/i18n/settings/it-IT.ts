@@ -914,8 +914,6 @@ export const IT_IT_SETTINGS: SettingsCatalogue = {
   'features.item.routingModes.description': "Ogni account sceglie dove Auto invia le chat: solo modelli locali, un provider cloud indicato, o ibrida. In ibrida un messaggio che sembra sensibile (contenuto del Diario, password, numeri di conto o di carta, o giudicato privato dal router) non viene mai inviato al cloud senza chiedere: scegli Invia al cloud o Mantieni locale, e una chat può essere impostata su Forza locale. Un modello scelto a mano viene usato come prima, e il testo del Diario e le immagini di progetto continuano a non andare mai a un provider cloud.",
   'features.item.engineView.label': "Vista del motore",
   'features.item.engineView.description': "Aggiunge una sezione In diretta alla pagina Motore che mostra come stanno andando in questo momento il motore e ogni macchina. Legge soltanto e non modifica nulla. Disattivata finché non la attivi.",
-  'features.item.agentMissions.label': "Missioni degli agenti",
-  'features.item.agentMissions.description': "Mostra cosa gli agenti hanno creato, corretto o annullato nei loro strumenti isolati, con annullamento in un clic. Solo per amministratori. Disattivata finché non la attivi.",
   'features.item.enginePlacementApply.label': "Sposta i modelli (Vista del motore)",
   'features.item.enginePlacementApply.description': "Permette agli amministratori di cambiare dove gira un modello, nella Vista del motore. La modifica viene salvata nelle impostazioni del modello. Richiede che la Vista del motore sia attiva. Disattivata finché non la attivi.",
   'features.item.perChatModel.label': "Modello per chat",

@@ -23,12 +23,6 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
 const button = (name) => async (p) => p.getByRole('button', { name, exact: typeof name === 'string' }).filter({ visible: true }).first().click();
 const menu = (trigger, item) => async (p) => { await button(trigger)(p); await p.getByRole('menuitem', { name: item }).click(); };
 
-// Noevia's own workflows are off on the test server: the page is told they are on, with none saved yet.
-const withWorkflows = async (p) => {
-  await p.route('**/api/features', async (r) => { const res = await r.fetch(); const j = await res.json(); await r.fulfill({ response: res, json: { ...j, flags: { ...j.flags, nativeWorkflows: true } } }); });
-  await p.route(/\/api\/flows([/?]|$)/, (r) => r.fulfill({ json: r.request().url().includes('/runs') ? { runs: [] } : { flows: [] } }));
-};
-
 const PHONES = [[568, 320], [390, 844]];
 const DESKTOPS = [[1280, 720], [1440, 900]];
 const DIALOG_SIZES = [...PHONES, [820, 1180], ...DESKTOPS];
@@ -44,7 +38,6 @@ const CASES = [
   ['new assistant', '#/assistants', button(/New assistant/), 'dialog'],
   ['new space', '#/spaces', button(/New Space/), 'dialog'],
   ['file preview', '#/projects/proj-qa1', async (p) => p.locator('[data-file-preview]').filter({ visible: true }).first().click(), 'dialog'],
-  ['workflow templates', '#/agents/workflows', async (p) => p.locator('[data-flows-starters-open]').click(), 'dialog', undefined, withWorkflows],
   ['settings modal', '#/settings', async () => {}, 'dialog', [[820, 1180], ...DESKTOPS]],
   ['run panel sheet', '#/agents', button(/^Show /), 'sheet', [[900, 320], [820, 1180]]],
   ['engine sheet', '#/chat', async (p) => openEngine(p), 'sheet', DESKTOPS],

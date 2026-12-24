@@ -107,8 +107,6 @@ pub mod export_routes;
 pub mod extraction;
 pub mod feature_context;
 pub mod feature_context_native;
-pub mod flows;
-pub mod flows_routes;
 pub mod framing_settings_routes;
 pub mod gdrive;
 pub mod gdrive_tools;
@@ -158,7 +156,6 @@ pub mod mcp_manifest;
 pub mod mcp_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod mcp_tools;
-pub mod missions_routes;
 pub mod model_assignments;
 pub mod model_assignments_native;
 pub mod model_decider;
@@ -303,7 +300,6 @@ pub mod usage_writes;
 pub mod web_address_routes;
 pub mod web_chip_turns;
 pub mod web_search_routes;
-pub mod workflows_routes;
 pub mod write_fence;
 
 use axum::body::Body;
@@ -935,8 +931,6 @@ pub struct App {
     pub turn_log: Arc<turn_log::TurnLog>,
     /// Agents S1 (agents_runner.rs, agents_routes.rs): only with `NOEVIA_AGENTS_FEED=1`; `None` otherwise.
     pub agents: Option<Arc<agents_runner::Service>>,
-    /// Native workflows (flows.rs): only with `NOEVIA_FEATURE_NATIVE_WORKFLOWS`; `None` otherwise.
-    pub flows: Option<Arc<flows::Service>>,
     pub reasoning_settings: Arc<tokio::sync::Semaphore>,
     pub sampling_settings: Arc<tokio::sync::Semaphore>,
     pub routing_mode: Arc<tokio::sync::Semaphore>,
@@ -1084,7 +1078,6 @@ impl App {
             })
         });
         let agents = agents_runner::Service::from_config(&config);
-        let flows = flows::Service::from_config(&config, agents.clone(), Arc::clone(&identity));
         let hermes_diary_bridge = Arc::new(
             hermes_diary_bridge::BridgeState::new_with_policy(
                 config.diary_taint_scope,
@@ -1188,7 +1181,6 @@ impl App {
             )),
             activity: chat_activity::Activity::new(config.data_dir.clone()),
             turn_log: turn_log::TurnLog::new(config.data_dir.clone()),
-            flows,
             agents,
             reasoning_settings: Arc::new(tokio::sync::Semaphore::new(4)),
             sampling_settings: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -1235,9 +1227,6 @@ impl App {
             egress_source,
             config,
         });
-        if let Some(flows) = app.flows.as_ref() {
-            flows.set_egress_source(Arc::clone(&app.egress_source));
-        }
         if let Some(agents) = app.agents.as_ref() {
             agents.set_egress_source(Arc::clone(&app.egress_source));
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
@@ -1574,9 +1563,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         || (top_raw_path.starts_with("/api/diary/")
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
                 == Some(routes::Native::Diary))
-        || (req.method() == Method::POST
-            && app.flows.is_some()
-            && flows_routes::hook_id(top_raw_path).is_some())
         || (app.config.workspace_novies_place.is_some()
             && matches!(
                 top_raw_path,
@@ -1732,8 +1718,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                     | routes::Native::Projects
                     | routes::Native::WebAddress
                     | routes::Native::Usage
-                    | routes::Native::Workflows
-                    | routes::Native::Flows
                     | routes::Native::Constitution
                     | routes::Native::SamplingSettings
                     | routes::Native::ReasoningSettings
@@ -1877,14 +1861,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     {
         return secrets_rotate_routes::serve(&app, req).await;
     }
-    // Agent missions (missions_routes.rs, no routes-file row): Node has no such route.
-    if native.is_none() {
-        let asked = whatwg.as_deref().unwrap_or(&path);
-        if missions_routes::owns(asked) {
-            let asked = asked.to_owned();
-            return missions_routes::serve(&app, req, asked).await;
-        }
-    }
     let served_bundle = match native {
         Some(routes::Native::Ready) => true,
         Some(routes::Native::Static) => static_files::canonical(&path),
@@ -1893,8 +1869,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             | routes::Native::Projects
             | routes::Native::WebAddress
             | routes::Native::Usage
-            | routes::Native::Workflows
-            | routes::Native::Flows
             | routes::Native::SamplingSettings
             | routes::Native::ReasoningSettings
             | routes::Native::StorageMetadata
@@ -2095,18 +2069,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             usage_routes::serve(&app, conn, req, p).await
-        }
-        Some(routes::Native::Workflows) => {
-            let Some(p) = whatwg else {
-                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
-            };
-            workflows_routes::serve(&app, conn, req, p).await
-        }
-        Some(routes::Native::Flows) => {
-            let Some(p) = whatwg else {
-                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
-            };
-            flows_routes::serve(&app, conn, req, p).await
         }
         Some(routes::Native::Constitution) => {
             let Some(p) = whatwg else {

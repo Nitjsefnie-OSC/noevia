@@ -425,7 +425,7 @@ export const FR_FR_DIARY: Record<DiaryKey, string> = {
   "diary.novie.needsKey": "Novie a d'abord besoin d'une clé d'accès d'application.",
   "diary.novie.confirm": "Novie pourra lire ton journal jusqu'à ce que tu le désactives. L'accès est conservé sur son ordinateur.",
   "diary.novie.code": "Code de son ordinateur : {code}",
-  "diary.novie.pauses": "Dès qu'elle le lit, les agents programmés, les briefings, l'indexation de recherche et les exécutions d'agents reprises après un redémarrage qui utilisent des services externes sont en pause jusqu'à ce que tu le désactives. Les workflows démarrent toujours, mais une étape qui a besoin d'un service externe échoue. Les sauvegardes continuent. Les exécutions manquées ou échouées ne sont pas rejouées.",
+  "diary.novie.pauses": "Dès qu'elle le lit, les agents programmés, les briefings, l'indexation de recherche et les exécutions d'agents reprises après un redémarrage qui utilisent des services externes sont en pause jusqu'à ce que tu le désactives. Les sauvegardes continuent. Les exécutions manquées ou échouées ne sont pas rejouées.",
   "diary.novie.paused": "Les tâches qui utilisent des services externes sont en pause.",
   "diary.novie.which": "Quelle clé Novie utilise-t-elle ?",
   "diary.novie.turnOn": "Activer",

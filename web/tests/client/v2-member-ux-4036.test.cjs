@@ -1,6 +1,6 @@
 "use strict";
 // Regression tests for sbstndalton/noevia#4036:
-// 1. #/code and #/workflows show a plain-language explanation instead of silently redirecting to #/chat.
+// 1. #/code shows a plain-language explanation instead of silently redirecting to #/chat.
 // 2. #/make with 0 Spaces shows "Create a Space above to start adding pages." instead of "Create a page above".
 // 3. Password sign-in <label> associates strictly with <input type="password"> (does not wrap the Show password button).
 if (!globalThis.DOMRect) {
@@ -26,16 +26,12 @@ function ensureDomShims(d) {
   if (!d.w.ResizeObserver) d.w.ResizeObserver = globalThis.ResizeObserver;
 }
 
-test("#4036: #/code and #/workflows are recognized routes that do not silently redirect to #/chat", async () => {
+test("#4036: #/code is a recognized route that does not silently redirect to #/chat", async () => {
   await withDom(server, { role: "member", hash: "#/code", handler: () => undefined }, async (d) => {
     const routes = await d.ssr("/src/v2/shell/routes.ts");
     assert.equal(routes.parseHash("#/code").known, true, "#/code must be a recognized route");
     assert.equal(routes.parseHash("#/code").surface, "code");
-    assert.equal(routes.parseHash("#/workflows").known, true, "#/workflows must be a recognized route");
-    assert.equal(routes.parseHash("#/workflows").surface, "workflows");
     assert.equal(routes.hashIsUnknownSurface(), false, "#/code must not be treated as an unknown surface");
-    d.w.location.hash = "#/workflows";
-    assert.equal(routes.hashIsUnknownSurface(), false, "#/workflows must not be treated as an unknown surface");
   });
 });
 
@@ -116,10 +112,10 @@ test("#4036: SignIn password <label> strictly labels the password input without 
   });
 });
 
-test("#4036: CodeRouteOff and WorkflowsRouteOff render plain-language explanations with Back to Chat", async () => {
+test("#4036: CodeRouteOff renders a plain-language explanation with Back to Chat", async () => {
   await withDom(server, { role: "member", hash: "#/code", handler: () => undefined }, async (d) => {
     ensureDomShims(d);
-    const { CodeRouteOff, WorkflowsRouteOff } = await d.ssr("/src/v2/surfaces/AgentsOff.tsx");
+    const { CodeRouteOff } = await d.ssr("/src/v2/surfaces/AgentsOff.tsx");
     const { SessionContext } = await d.ssr("/src/v2/data/session.tsx");
     const { AreasProvider } = await d.ssr("/src/v2/data/areas.tsx");
     const { UnfinishedProvider } = await d.ssr("/src/v2/lib/unfinished.tsx");
@@ -132,10 +128,5 @@ test("#4036: CodeRouteOff and WorkflowsRouteOff render plain-language explanatio
     await d.waitFor(() => d.q("[data-code-off]"), { what: "CodeRouteOff panel" });
     assert.match(d.q("[data-code-off]").textContent, /Code tab|administrators/i);
     assert.match(d.q("[data-code-off]").textContent, /Back to Chat/i);
-
-    await d.mount(wrap(h(WorkflowsRouteOff)));
-    await d.waitFor(() => d.q("[data-workflows-off]"), { what: "WorkflowsRouteOff panel" });
-    assert.match(d.q("[data-workflows-off]").textContent, /Workflows/i);
-    assert.match(d.q("[data-workflows-off]").textContent, /Back to Chat/i);
   });
 });

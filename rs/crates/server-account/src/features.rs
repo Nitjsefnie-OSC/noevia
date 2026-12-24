@@ -397,7 +397,7 @@ mod tests {
             dav_available: false,
             dav: crate::DavEnv::default(),
         };
-        let mut env = [None; 27];
+        let mut env = [None; 26];
         for (slot, feature) in env.iter_mut().zip(Feature::ALL) {
             *slot = server_features::parse_env(
                 input
@@ -516,7 +516,7 @@ mod tests {
         }
     }
     #[test]
-    fn frozen_original_routes_cover_all_172_cases_with_explicit_native_deltas() -> Result<(), Error>
+    fn frozen_original_routes_cover_all_169_cases_with_explicit_native_deltas() -> Result<(), Error>
     {
         let corpus: serde_json::Value = serde_json::from_str(include_str!(
             "../../server-features/tests/fixtures/core-feature-http-v1.json"
@@ -525,7 +525,7 @@ mod tests {
             .get("cases")
             .and_then(serde_json::Value::as_array)
             .ok_or("cases")?;
-        assert_eq!(cases.len(), 172);
+        assert_eq!(cases.len(), 169);
         for case in cases {
             let input = case.get("input").ok_or("input")?;
             if case.get("id").and_then(serde_json::Value::as_str) == Some("invalid-startup-env") {
@@ -623,7 +623,7 @@ mod tests {
             .get("features")
             .and_then(serde_json::Value::as_array)
             .ok_or("no rows")?;
-        assert_eq!(rows.len(), 27);
+        assert_eq!(rows.len(), 26);
         let by = |name: &str| rows.iter().find(|r| r["name"] == name).ok_or("missing");
         assert_eq!(by("kiwix")?["pendingRestart"], true);
         assert_eq!(by("stepSupervision")?["unavailableId"], "decisionSetup");
@@ -637,7 +637,7 @@ mod tests {
                 .and_then(serde_json::Value::as_object)
                 .ok_or("flags")?
                 .len(),
-            27
+            26
         );
         assert_eq!(
             flags

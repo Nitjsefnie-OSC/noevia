@@ -38,7 +38,7 @@ test('off by default; turning it on asks once, then waits for her computer', asy
     await click(d, sw(d));
     assert.deepEqual(posts(d), [], 'nothing is sent before the answer');
     assert.match(d.q('[data-novie-diary-confirm]').textContent, /^Novie can read your Diary until you turn this off\..*kept on her computer/);
-    assert.match(d.q('[data-novie-diary-pauses]').textContent, /^Once she reads it, scheduled agents.*agent runs resumed after a restart pause if they use outside services, until you turn this off\. Workflows still start, but a step that needs an outside service fails\. Backups keep running\. Missed or failed runs aren't repeated\.$/, 'what pauses is said before turning it on');
+    assert.match(d.q('[data-novie-diary-pauses]').textContent, /^Once she reads it, scheduled agents.*agent runs resumed after a restart pause if they use outside services, until you turn this off\. Backups keep running\. Missed or failed runs aren't repeated\.$/, 'what pauses is said before turning it on');
     await click(d, d.byText('button', 'Turn on'));
     assert.deepEqual(posts(d), [['/enable', { confirmed: true }]]);
     assert.equal(sw(d).getAttribute('aria-checked'), 'true');

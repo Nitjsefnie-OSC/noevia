@@ -96,14 +96,9 @@ if (require.main === module) {
       check(login.status() === 200, size + " member sign-in status=" + login.status());
       const flags = (await (await ctx.request.get(B + "/api/features")).json()).flags || {};
       check(
-        flags.cliSignIn === true && !flags.nativeWorkflows && !flags.localSearch && !("agentMissions" in flags),
-        size + " member /api/features cliSignIn=" + flags.cliSignIn + " nativeWorkflows=" + flags.nativeWorkflows + " localSearch=" + flags.localSearch + " agentMissions=" + flags.agentMissions
+        flags.cliSignIn === true && !flags.localSearch,
+        size + " member /api/features cliSignIn=" + flags.cliSignIn + " localSearch=" + flags.localSearch
       );
-      // Missions hides itself from members (404). Workflows refuses any non-administrator (403) before reading the switch.
-      for (const [p, want] of [["/api/missions", 404], ["/api/flows", 403]]) {
-        const st = (await ctx.request.get(B + p)).status();
-        check(st === want, size + " member GET " + p + " = " + st);
-      }
       const page = await ctx.newPage();
       page.on("pageerror", (e) => errors.push(size + ": " + String(e)));
       for (const [name, hash, sel] of [

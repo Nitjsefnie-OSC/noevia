@@ -68,7 +68,7 @@ async function signIn(p) {
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: off at first`); await fits('off'); await shot(p, `off-${w}-${scheme}`);
       await press(sw);
       const ask = p.locator('[data-novie-diary-confirm]'); await ask.waitFor({ state: 'visible' });
-      check((await sw.getAttribute('aria-checked')) === 'false', `${at}: still off while it asks`); await ask.scrollIntoViewIfNeeded(); check(/pause if they use outside services, until you turn this off\. Workflows still start, .*\. Backups keep running\./.test(await ask.innerText()), `${at}: says what pauses before it is turned on`); await fits('the question'); await shot(p, `asks-${w}-${scheme}`);
+      check((await sw.getAttribute('aria-checked')) === 'false', `${at}: still off while it asks`); await ask.scrollIntoViewIfNeeded(); check(/pause if they use outside services, until you turn this off\. Backups keep running\./.test(await ask.innerText()), `${at}: says what pauses before it is turned on`); await fits('the question'); await shot(p, `asks-${w}-${scheme}`);
       await press(ask.getByRole('button', { name: 'Turn on' }));
       const alert = row.getByRole('alert'); await alert.waitFor({ timeout: 5000 });
       check((await sw.getAttribute('aria-checked')) === 'false', `${at}: a failed turn-on says so and stays off`); await fits('the failure'); await shot(p, `failed-${w}-${scheme}`);

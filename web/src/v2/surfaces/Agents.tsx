@@ -1,5 +1,5 @@
 import { apiFetch } from '../../shared/api';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArrowLeft,
@@ -11,7 +11,6 @@ import {
   Monitor,
   MoreHorizontal,
   RotateCw,
-  Workflow,
   Wrench,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -36,17 +35,12 @@ import { AgentHome } from './AgentHome';
 import { TasksPanel } from './TasksPanel';
 import { EverythingFeed } from './EverythingFeed';
 
-import { WorkflowsSurface } from './Workflows';
-import { MissionsPage } from './Missions';
-import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
 
 import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
 import { useAgentsAvailable } from '../data/agents-availability';
 import { useAgentChannels } from '../data/agents-channels';
-import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
-import { SessionContext } from '../data/session';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
@@ -756,30 +750,13 @@ export function AgentsSurface() {
   const channelState = useAgentChannels();
   // The Remote browser is offered only while the server reports it switched on.
   const remoteBrowser = useRemoteBrowserEnabled(useAgentsAvailable()) === true;
-  const { flags, settled: flagsSettled } = useFeatureFlagState();
-  // Missions and tools: dark until the server lists the switch (data/missions-api.ts holds the contract).
-  // Administrators only, as the routes are.
-  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
-  const missionsAvailable = isAdmin && flagsSettled && flags.agentMissions === true;
   const personasAvailable = useAreas().assistants;
-  const nativeWorkflows = flags.nativeWorkflows === true;
-  const workflowsAvailable = nativeWorkflows || flags.workspaceN8n === true;
   const liveRuns = useMemo(() => backend.runs.map((r) => ({ ...apiRunToUiTask(r), reason: backend.queuedReasons[r.id] ?? r.reason })), [backend.runs, backend.queuedReasons]);
   const liveFeedItems = useMemo(() => backend.feed.map(apiFeedToUiFeed), [backend.feed]);
 
   // The address names the run (#/agents/tasks/<run>), so a reload or a shared link opens the same run.
   const onTask = (id: string) => goPath('agents', 'tasks', id);
   const inspector = <Inspector tab={inspectorTab} onTab={setInspectorTab} runs={liveRuns} onSelectRun={onTask} remoteBrowser={remoteBrowser} />;
-
-  if (sub === 'workflows') {
-    return (
-      <SurfaceLayout title={t('agents.workflows.title')}>
-        {nativeWorkflows ? (flagsSettled ? <NativeWorkflowsSurface /> : null) : <WorkflowsSurface />}
-      </SurfaceLayout>
-    );
-  }
-
-  if (sub === 'missions' && missionsAvailable) return <MissionsPage tool={hashParts[1]} sha={hashParts[2]} />;
 
   // #/agents/tasks/<run>: that run in full (every point of a brief, the whole result, its links, its timeline).
   const openRunId = sub === 'tasks' ? hashParts[1] : undefined;
@@ -798,14 +775,7 @@ export function AgentsSurface() {
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
             <ArrowLeft /> {t('agents.home.backHome')}
           </Button>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
-            {sub === 'tasks' && nativeWorkflows && flagsSettled && (
-              <Button variant="ghost" size="sm" data-tasks-open-workflows="" onClick={() => go('agents', 'workflows')}>
-                <Workflow className="size-4" aria-hidden /> {t('agents.workflows.title')}
-              </Button>
-            )}
-          </div>
+          <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab
@@ -902,8 +872,6 @@ export function AgentsSurface() {
           onTask={onTask}
           renderDiff={(diff) => <WholeDiff {...diff} />}
           personasAvailable={personasAvailable}
-          workflowsAvailable={workflowsAvailable}
-          missionsAvailable={missionsAvailable}
           activeChannel={activeChannel}
           channels={channelState.channels}
         />
@@ -918,7 +886,6 @@ export function AgentsSurface() {
           renderDiff={(diff) => <WholeDiff {...diff} />}
           renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
           personasAvailable={personasAvailable}
-          workflowsAvailable={workflowsAvailable}
         />
       )}
     </SurfaceLayout>

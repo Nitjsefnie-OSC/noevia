@@ -1,6 +1,6 @@
 'use strict';
 // L38 PR 5 "Agents easy home": one page. The real task composer (project optional, the approval really sent), Needs you, Running, Recent, and a
-// Personas card and a Workflows card. No tabs, no activity heatmap, no channels, no Briefing hub menu. The schedule is one line that reads the
+// Personas card. No tabs, no activity heatmap, no channels, no Briefing hub menu. The schedule is one line that reads the
 // stored time zone and never writes it back (L38-003: the old card swapped the stored UTC for the browser zone, so any Save moved the brief).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -386,23 +386,17 @@ test('a schedule that is not every day says which days ("Weekdays · 13:30 your 
   }
 });
 
-// ── Personas and Workflows shortcuts inside + menu ─────────────────────────────────────────────────
+// ── The Personas shortcut inside + menu ─────────────────────────────────────────────────
 
-test('Personas and Workflows shortcuts show inside + menu only where the server has them, and open their pages', async () => {
+test('the Personas shortcut shows inside + menu only where the server has it, and opens its page', async () => {
   {
     const { handler } = makeServer({ assistants: true, flags: { agents: true, workspaceN8n: true } });
     await withDom(server, { role: 'admin', hash: '#/agents', handler }, async (d) => {
       await mountAgents(d);
       await d.click(await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu' }));
       await d.waitFor(() => d.q('[data-agent-card="personas"]'), { what: 'the Personas item' });
-      const workflows = await d.waitFor(() => d.q('[data-agent-card="workflows"]'), { what: 'the Workflows item' });
-      await d.click(workflows);
-      await d.settle(30);
-      assert.equal(d.w.location.hash, '#/agents/workflows');
-      d.w.location.hash = '#/agents';
-      await d.settle(80);
-      await d.click(await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu again' }));
-      await d.click(await d.waitFor(() => d.q('[data-agent-card="personas"]'), { what: 'the Personas item again' }));
+      assert.equal(d.qa('[data-agent-card]').length, 1, 'and nothing else, also with the n8n app switched on');
+      await d.click(d.q('[data-agent-card="personas"]'));
       await d.settle(30);
       assert.equal(d.w.location.hash, '#/assistants');
     });
@@ -413,7 +407,7 @@ test('Personas and Workflows shortcuts show inside + menu only where the server 
       await mountAgents(d);
       await d.click(await d.waitFor(() => d.q('[data-bare-plus]'), { what: 'composer + menu' }));
       await d.waitFor(() => d.q('[data-bare-menu]'), { what: 'menu open' });
-      assert.equal(d.qa('[data-agent-card]').length, 0, 'neither item is offered without the server saying so');
+      assert.equal(d.qa('[data-agent-card]').length, 0, 'not offered without the server saying so');
     });
   }
 });
