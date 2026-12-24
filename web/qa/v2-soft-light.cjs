@@ -23,7 +23,7 @@ const TALK = [
 const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'write_file', targetKind: 'drive', target: 'Home/balcony.md', args: JSON.stringify({ path: 'Home/balcony.md', content: '# Balcony\n\nTwo ferns, one ivy.' }) } }];
 
 (async () => {
-  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST }, stdio: 'ignore' });
+  const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_LONG_REPLY: Array(6).fill('Plenty. Ferns love it, ivy doesn\'t mind, and mint will try to take over the place. Start with two ferns in the corner by the wall, in a pot that is wider than deep.').join(' ') }, stdio: 'ignore' });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   try {
     for (let i = 0; i < 100; i++) { try { if ((await fetch(`${BASE}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
@@ -42,6 +42,8 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
 
         await p.goto(`${BASE}/ui-v2.html#/chat/qa-c1`);
         await p.getByText('Start with two ferns').waitFor({ timeout: 15000 });
+        await p.locator('.composer textarea').fill(''); // the draft of the theme before
+        await p.waitForTimeout(100);
         check(!(await light('.composer')), `${at}: dark while there is nothing to send`);
         await p.locator('.composer textarea').fill('And in winter?');
         await p.waitForTimeout(350);
@@ -69,10 +71,11 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
             await box.press(phone ? 'Control+Enter' : 'Enter');
             if (!(await p.locator('[data-role="assistant"]').count())) await p.locator('.composer [data-control="send"]').click({ timeout: 2000 }).catch(() => undefined);
             await p.locator('.nv-streaming-prose').first().waitFor({ timeout: 15000 });
-            await p.waitForTimeout(900);
+            await p.waitForTimeout(2600);
             const ink = await p.evaluate(() => window.qaInk);
             check(calm ? ink === 0 : ink > 0, `${at}: ${calm ? 'no ink with less motion' : `the newest words are lit (${ink} tones at once)`}`);
             if (!calm) {
+              await p.evaluate(() => { for (const el of document.querySelectorAll('.msg-u, .top .title')) { const w = document.createTreeWalker(el, 4); for (let n = w.nextNode(); n; n = w.nextNode()) if (/longreply/.test(n.data)) n.data = 'Is there life on a balcony?'; } });
               await shot(p, `ink-${at}`);
               check((await p.locator('.nv-streaming-prose span[class*="ink"], .nv-streaming-prose mark').count()) === 0, `${at}: the text itself is plain`);
               await p.locator('.composer .send.stop').click();

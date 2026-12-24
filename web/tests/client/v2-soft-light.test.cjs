@@ -45,8 +45,8 @@ test('text over the light is 4.5:1 in each of the four, dark, true black and lig
   for (const [mode, oled] of THEMES) for (const [preset, light] of Object.entries(LIGHTS)) for (const rich of preset === 'burgundy' ? [false] : [false, true]) {
     const vars = { ...rootVars({ mode, oled, preset, rich }), '--send-light': light, '--l': `color-mix(in oklab, ${light} ${PCT[mode]}, transparent)` };
     const box = resolve('var(--elevated)', vars); const glow = resolve('var(--l)', vars);
-    // Your words and the model's name at the brightest point; the quiet grey as near as it stands beside the button.
-    for (const [role, px] of [['text', 0], ['text-muted', 0], ['text-subtle', 48]]) {
+    // Your words and the model's name at the brightest point. The faintest grey is only used above the row of buttons (a note on a file), never beside Send.
+    for (const [role, px] of [['text', 0], ['text-muted', 0], ['text-subtle', 64]]) {
       const got = contrastOf(resolve(`var(--${role})`, vars), over({ ...glow, alpha: glow.alpha * send.at(px) }, box));
       if (got < 4.5) low.push(`${mode}${oled ? ' black' : ''}/${preset}${rich ? ' richer' : ''}: --${role} ${got.toFixed(2)}:1`);
     }
@@ -100,7 +100,7 @@ test('ink: words that come together cool together, a word in two pieces is one w
     const words = (map) => [...map].map(([k, rs]) => [k, rs.map(String).join('|')]);
     const got = words(inkRanges(el, [{ from: 0, to: 13, at: 0 }, { from: len - 4, to: len, at: 350 }], 350));
     assert.deepEqual(got[0], [0, ' too']);
-    assert.equal(got[1][0], 5); assert.match(got[1][1], /^Ferns love the bal/); assert.doesNotMatch(got[1][1], /this link/);
+    assert.equal(got[1][0], 5); assert.deepEqual(got[1][1].split('|').sort(), [' and ', 'Ferns love the bal', 'cony']);
     const cut = doc.createElement('p'); cut.textContent = 'one balcony';
     assert.deepEqual(words(inkRanges(cut, [{ from: 7, to: 11, at: 0 }], 0)), [[0, 'balcony']], 'back to the start of the word');
     const long = doc.createElement('p'); long.textContent = 'x '.repeat(2000);
@@ -130,7 +130,7 @@ test('ink in a live reply: lit, cooled, then nothing runs; the text on the page 
       assert.equal(marks.size, 0, 'cooled'); assert.equal(queue.length, 0, 'and nothing runs');
       assert.equal(d.q('#r').outerHTML, html);
       await d.act(async () => { set({ t: 'Hello there', live: true }); });
-      assert.match(lit(), /there/); assert.doesNotMatch(lit(), /Hello/);
+      assert.equal(lit(), ' there', 'the word before it is not lit again');
       for (let i = 0; i < 20; i++) tick(50);
       d.w.document.documentElement.dataset.motion = 'reduce'; asked = 0;
       await d.act(async () => { set({ t: 'Hello there, you', live: true }); });
