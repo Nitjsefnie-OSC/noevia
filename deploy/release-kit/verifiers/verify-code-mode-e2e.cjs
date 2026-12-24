@@ -48,6 +48,24 @@ function parseArgs(argv) {
   return opts;
 }
 
+// What a finished smoke task must show. "completed" alone proves nothing: a task whose model never answered
+// ended as completed, empty, and this check passed it twice (noevia#4659). `changes` is the answer of
+// GET .../code/{task}/changes. Returns what is missing; empty = good.
+function emptyTaskProblems(task, changes, file) {
+  const meta = task?.result?.meta || task?.meta || {};
+  const n = (v) => (Number.isFinite(v) ? v : 0);
+  const out = [];
+  if (n(meta.messageChunks) < 1) out.push("no message from the model");
+  if (n(meta.commands) - n(meta.failedCommands) < 1) out.push("no command ran successfully");
+  const files = changes?.available === true && Array.isArray(changes.files) ? changes.files : [];
+  if (!files.some((f) => f?.path === file && typeof f.patch === "string" && /^[+-](?![+-]{2} )/m.test(f.patch))) out.push(`no real change of ${file}`);
+  return out;
+}
+
+const SMOKE_FILE = "qa_code_mode_smoke.py";
+// The task may wait for the engine while somebody else is being answered: 15 minutes.
+const TASK_POLLS = 300;
+
 if (require.main === module) {
   let opts;
   try {
@@ -138,7 +156,7 @@ if (require.main === module) {
       harness: opts.harness,
       capabilities: wantedCaps,
       domains: [opts.domain],
-      prompt: "Create or update qa_code_mode_smoke.py with `def add(a, b): return a + b`. Then run `python3 -c \"import qa_code_mode_smoke; assert qa_code_mode_smoke.add(2, 3) == 5; print(\x27QA_CODE_MODE_OK\x27)\"` in the repo and reply with QA_CODE_MODE_OK.",
+      prompt: "Create or update qa_code_mode_smoke.py with `def add(a, b): return a + b` and, as its last line, the comment `# smoke " + Date.now() + "`. Then run `python3 -c \"import qa_code_mode_smoke; assert qa_code_mode_smoke.add(2, 3) == 5; print(\x27QA_CODE_MODE_OK\x27)\"` in the repo and reply with QA_CODE_MODE_OK.",
     }, 60000);
     check(
       (start.st === 200 || start.st === 202) && start.j?.taskId,
@@ -151,7 +169,7 @@ if (require.main === module) {
     let approved = 0;
     let lastStatus = "";
     const seenApprovals = new Set();
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < TASK_POLLS; i++) {
       await new Promise((r) => setTimeout(r, 3000));
       const st = await call("GET", `/api/projects/${PID}/code/${encodeURIComponent(tid)}`);
       const task = st.j;
@@ -190,6 +208,9 @@ if (require.main === module) {
       ["completed", "done", "succeeded"].includes(finalTask.status),
       `Code task completed cleanly (status=${finalTask.status}, err=${finalTask.error || "none"})`
     );
+    const ch = await call("GET", `/api/projects/${PID}/code/${encodeURIComponent(tid)}/changes`);
+    const problems = emptyTaskProblems(finalTask, ch.st === 200 ? ch.j : null, SMOKE_FILE);
+    check(problems.length === 0, `Code task did its work (changes st=${ch.st})${problems.length ? ": " + problems.join("; ") : ""}`);
     console.log("VERIFY_CODE_MODE_E2E_PASS");
   })().catch((e) => {
     console.error("FAIL:", e.message || e);
@@ -197,4 +218,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs };
+module.exports = { parseArgs, emptyTaskProblems };

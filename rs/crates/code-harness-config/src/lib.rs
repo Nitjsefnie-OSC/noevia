@@ -108,6 +108,11 @@ pub const DSH_DISABLED: [&str; 12] = [
 pub const DEFAULT_CONTEXT_TOKENS: f64 = 32768.0;
 pub const DEFAULT_OUTPUT_TOKENS: f64 = 4096.0;
 
+/// How long pi waits for the first byte of an answer, and between two (`PI_IDLE_MS`; its own default is 5
+/// minutes). A request may stand in the engine's queue, and the Code relay gives up after 30 minutes
+/// (`code_engine_relay::REQUEST_TIMEOUT`): pi must wait longer than that (noevia#4659).
+pub const PI_IDLE_MS: f64 = 31.0 * 60.0 * 1000.0;
+
 /// The status Node attaches to every refusal here.
 pub const CONFLICT: u16 = 409;
 
@@ -801,6 +806,7 @@ pub fn pin_files_for(o: &PinOptions<'_>) -> Result<Pinned, Refusal> {
                 ("defaultModel", JValue::from(name.as_str())),
                 ("defaultProjectTrust", JValue::from("never")),
                 ("enableInstallTelemetry", JValue::Bool(false)),
+                ("httpIdleTimeoutMs", JValue::Num(PI_IDLE_MS)),
             ]);
             Ok(Pinned {
                 harness: "pi",

@@ -37,6 +37,8 @@ struct Seen {
     /// The chat requests as they came.
     bodies: Vec<Value>,
     headers: Vec<hyper::HeaderMap>,
+    /// How long it takes to say what it can do.
+    props_ms: u64,
 }
 
 struct Engine {
@@ -133,7 +135,11 @@ async fn answer(seen: Arc<Mutex<Seen>>, req: Request<Incoming>) -> Result<Answer
             200,
             &json!({ "data": [{ "id": MODEL, "status": { "value": status, "args": [] } }] }),
         )),
-        "/props" => Ok(whole(200, &json!({ "total_slots": 2 }))),
+        "/props" => {
+            let ms = seen.lock().unwrap().props_ms;
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(whole(200, &json!({ "total_slots": 2 })))
+        }
         "/v1/chat/completions" => {
             let request: Value = serde_json::from_slice(&body).unwrap();
             {
@@ -154,6 +160,21 @@ async fn answer(seen: Arc<Mutex<Seen>>, req: Request<Incoming>) -> Result<Answer
                             u16::try_from(first[1].as_u64().unwrap()).unwrap(),
                             &first[2],
                         ))
+                    }
+                    "full" => {
+                        let text = &first[if request["return_progress"] == true {
+                            2
+                        } else {
+                            1
+                        }];
+                        let mut r = Response::new(
+                            Full::new(Bytes::from(text.as_str().unwrap().to_owned()))
+                                .map_err(|never| match never {})
+                                .boxed(),
+                        );
+                        r.headers_mut()
+                            .insert("content-type", "text/event-stream".parse().unwrap());
+                        return Ok(r);
                     }
                     "hangup" => return Err(std::io::Error::other("gone")),
                     _ => break,
@@ -214,13 +235,18 @@ fn limits() -> LiveStatus {
 
 async fn setup(status: &str, change: impl FnOnce(&mut GateConfig)) -> (Engine, Arc<GateHandle>) {
     let engine = engine(status).await;
+    let gate = gate_on(&engine, change).await;
+    (engine, gate)
+}
+
+async fn gate_on(engine: &Engine, change: impl FnOnce(&mut GateConfig)) -> Arc<GateHandle> {
     let mut cfg = test_config(engine.url.clone());
     cfg.user_token = Some(USER.into());
     cfg.agent_token = Some(AGENT.into());
     cfg.hermes_agent_token = Some(HERMES.into());
     cfg.live_status = Some(limits());
     change(&mut cfg);
-    (engine, Arc::new(start_gate(cfg).await))
+    Arc::new(start_gate(cfg).await)
 }
 
 struct Ask<'a> {
@@ -632,7 +658,7 @@ async fn a_model_that_sleeps_is_loading_and_what_it_reads_anew_is_because_it_sle
         json!({ "position": 0, "behind": "model", "leftS": null })
     );
     let _next = start(&gate, "t2", json!([["say", "x"], ["done"]]));
-    let line = until(&gate, "t2", |e| e["state"] == "waiting").await;
+    let line = until(&gate, "t2", |e| e["wait"]["position"] == 1).await;
     assert_eq!(line["wait"]["behind"], "model");
     let state = json_of(general(&gate, HERMES).await).await;
     assert_eq!(
@@ -1037,7 +1063,7 @@ async fn waiting_for_a_lease() {
         let gate = Arc::clone(&gate);
         tokio::spawn(async move { granted(&gate, "t2").await })
     };
-    let shown = until(&gate, "t2", |e| e["state"] == "waiting").await;
+    let shown = until(&gate, "t2", |e| e["wait"]["position"] == 1).await;
     assert_eq!(
         (&shown["call"], &shown["wait"]["behind"]),
         (&json!(0), &json!("chat"))
@@ -1423,7 +1449,7 @@ async fn the_general_state_for_any_credential() {
     let _one = start(&gate, "t1", json!([["wait", 500], ["say", "x"], ["done"]]));
     until(&gate, "t1", |e| e["state"] == "reading").await;
     let two = start(&gate, "t2", json!([["say", "x"], ["done"]]));
-    until(&gate, "t2", |e| e["state"] == "waiting").await;
+    until(&gate, "t2", |e| e["wait"]["position"] == 1).await;
     let busy = json_of(general(&gate, USER).await).await;
     assert_eq!((&busy["running"], &busy["waiting"]), (&json!(1), &json!(1)));
     two.await.unwrap();
@@ -1455,4 +1481,215 @@ async fn the_general_state_for_any_credential() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(now["model"], "down");
+}
+
+// ---- what the feed must not say ----
+
+/// It is in no line yet, and nothing else runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_that_only_arrives_is_behind_nobody() {
+    let engine = engine("loaded").await;
+    engine.seen.lock().unwrap().props_ms = 600;
+    let gate = gate_on(&engine, |cfg| cfg.policy.reserve_user_slot = true).await;
+    let mine = start(&gate, "t1", normal());
+    let shown = until(&gate, "t1", |e| e["state"] == "waiting").await;
+    assert_eq!(
+        shown["wait"],
+        json!({ "position": 0, "behind": null, "leftS": null })
+    );
+    mine.await.unwrap();
+    assert_eq!(once(&gate, "t1").await["end"]["why"], "finished");
+}
+
+/// The engine is kept free for a moment after a chat: background work waits, but behind no chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn while_the_engine_is_kept_free_nobody_is_named() {
+    let (_engine, gate) = setup("loaded", |cfg| cfg.admission.owner_hold_ms = 1_500).await;
+    start(&gate, "t1", normal()).await.unwrap();
+    let work = {
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move {
+            let how = Ask {
+                class: "background",
+                ..with("t2")
+            };
+            ask(&gate, &how, normal()).await.text().await.unwrap()
+        })
+    };
+    let shown = until(&gate, "t2", |e| e["wait"]["position"] == 1).await;
+    assert_eq!(shown["wait"]["behind"], Value::Null);
+    work.await.unwrap();
+    assert_eq!(once(&gate, "t2").await["state"], "done");
+}
+
+/// A request that may not load the model is sent on uncounted. The feed says what the engine made of
+/// it, and nothing before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_sent_on_uncounted_ends_as_its_answer_does() {
+    let refusal = json!({ "error": { "code": 400, "message": "model is not loaded" } });
+    let words = json!([["load", 300], ["say", "x"], ["wait", 200], ["done"]]);
+    let cut = json!([["load", 300], ["say", "x"], ["wait", 50], ["break"]]);
+    for (script, status, state, why, retry) in [
+        (
+            json!([["load", 300], ["status", 400, refusal]]),
+            400,
+            "failed",
+            "engine_error",
+            false,
+        ),
+        (words, 200, "done", "finished", false),
+        (cut, 200, "failed", "engine_restarted", true),
+    ] {
+        let (_engine, gate) = setup("unloaded", |_| {}).await;
+        let mine = {
+            let gate = Arc::clone(&gate);
+            tokio::spawn(async move {
+                let response = client()
+                    .post(gate.url("/v1/chat/completions?autoload=false"))
+                    .header("content-type", "application/json")
+                    .header("x-noevia-class", "user")
+                    .header("x-noevia-class-token", USER)
+                    .header("x-noevia-ticket", "t1")
+                    .body(json!({ "model": MODEL, "stream": true, "script": script }).to_string())
+                    .send()
+                    .await
+                    .unwrap();
+                let status = response.status().as_u16();
+                let _ = response.text().await;
+                status
+            })
+        };
+        let before = until(&gate, "t1", |e| e["state"] == "reading").await;
+        assert_eq!(
+            (&before["end"], &before["read"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(mine.await.unwrap(), status);
+        let last = until(&gate, "t1", |e| e["final"] == true).await;
+        assert_eq!(
+            (&last["state"], &last["end"]["why"], &last["end"]["retry"]),
+            (&json!(state), &json!(why), &json!(retry))
+        );
+    }
+}
+
+// ---- the same answer, at the same moment ----
+
+/// Everything a client gets: status, header names, (ms, bytes) of each piece, whether it broke off.
+async fn got(response: reqwest::Response) -> (u16, Vec<String>, Vec<(u128, Vec<u8>)>, bool) {
+    let status = response.status().as_u16();
+    let mut names: Vec<String> = response.headers().keys().map(|k| k.to_string()).collect();
+    names.sort();
+    let begin = Instant::now();
+    let mut stream = response.bytes_stream();
+    let (mut out, mut broke) = (Vec::new(), false);
+    while let Some(piece) = stream.next().await {
+        match piece {
+            Ok(b) => out.push((begin.elapsed().as_millis(), b.to_vec())),
+            Err(_) => broke = true,
+        }
+    }
+    (status, names, out, broke)
+}
+
+fn joined(pieces: &[(u128, Vec<u8>)]) -> Vec<u8> {
+    pieces.iter().flat_map(|p| p.1.clone()).collect()
+}
+
+fn agent(ticket: Option<&str>) -> Ask<'_> {
+    Ask {
+        token: AGENT,
+        class: "agent",
+        ticket,
+        ..ASK
+    }
+}
+
+/// An answer with a content-length: progress is taken out of it, and a half line at its very end stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_with_a_length() {
+    let (_engine, gate) = setup("loaded", |_| {}).await;
+    let event = "data: {\"choices\":[],\"prompt_progress\":{\"total\":3,\"cache\":0,\"processed\":3,\"time_ms\":1}}\n\n";
+    for text in [
+        "data: {\"a\":1}\n\ndata: [DONE]\n\n",
+        "data: {\"a\":1}\n\ndata: the en",
+        "",
+    ] {
+        let script = json!([["full", text, format!("{event}{text}")]]);
+        let plain = got(ask(&gate, &ASK, script.clone()).await).await;
+        let followed = got(ask(&gate, &with("t1"), script).await).await;
+        assert_eq!(joined(&plain.2), text.as_bytes());
+        assert_eq!(
+            (joined(&followed.2), followed.3),
+            (text.as_bytes().to_vec(), false),
+            "{text:?}"
+        );
+    }
+}
+
+/// The gate ends an answer for a person who waits: same bytes, also in the middle of a line and while it reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn preempted_in_the_middle_of_a_line() {
+    for (n, script) in [
+        json!([
+            ["read", 9, 0, 9],
+            ["say", "a"],
+            ["say", "b"],
+            ["raw", "data: {\"choices\":[{\"delta\":{\"content\":\"ha"],
+            ["wait", 6000]
+        ]),
+        json!([["read", 9000, 0, 0], ["wait", 6000]]),
+        json!([["say", "a"], ["raw", "data: {\"x\":1}\n"], ["wait", 6000]]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut both = Vec::new();
+        for ticket in [None, Some("t1")] {
+            let (_engine, gate) = setup("loaded", |cfg| {
+                cfg.policy.slots = 1;
+                cfg.user_queued_decode_budget_secs = 1;
+                cfg.user_queued_decode_budget_tokens = 1000;
+                cfg.user_queued_tool_grace_secs = 0;
+            })
+            .await;
+            let gate2 = Arc::clone(&gate);
+            let script = script.clone();
+            let task =
+                tokio::spawn(async move { got(ask(&gate2, &agent(ticket), script).await).await });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            start(&gate, "t2", normal()).await.unwrap();
+            both.push(task.await.unwrap());
+        }
+        let (a, b) = (joined(&both[0].2), joined(&both[1].2));
+        assert!(
+            a.ends_with(b"data: [DONE]\n\n") && String::from_utf8_lossy(&a).contains("gate-yield")
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&a),
+            String::from_utf8_lossy(&b),
+            "case {n}"
+        );
+        assert_eq!(both[0].3, both[1].3);
+    }
+}
+
+/// Nothing waits for what comes after it: each word is there while the engine is silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_word_waits_for_the_next() {
+    let (_engine, gate) = setup("loaded", |_| {}).await;
+    let mut script = vec![json!(["read", 9000, 0, 0]), json!(["read", 9000, 0, 9000])];
+    for _ in 0..8 {
+        script.push(json!(["say", "x"]));
+        script.push(json!(["wait", 250]));
+    }
+    script.push(json!(["done"]));
+    for ticket in [None, Some("t1")] {
+        let r = got(ask(&gate, &Ask { ticket, ..ASK }, json!(script)).await).await;
+        let at: Vec<u128> = r.2.iter().map(|p| p.0).collect();
+        assert_eq!(r.2.len(), 9);
+        for (i, ms) in at.iter().enumerate() {
+            assert!(*ms < i as u128 * 250 + 150, "piece {i} at {ms}");
+        }
+    }
 }

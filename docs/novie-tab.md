@@ -65,6 +65,43 @@ door reads her answer to the end.
 A message whose fate is unknown goes back into the box under the same `message_id`, so sending it
 again can never say it twice.
 
+## Writing while she answers
+
+He can go on writing; what he sends leaves at once. Her service takes the messages of this chat one after the
+other and never two together. Her door takes five at once: the one she is at and four that wait.
+
+- The messages leave the page one by one, each after the one before has arrived, so they can't change places.
+  When one is refused, its words and those that would have followed are back in the box.
+- While she is at something, the button says "Send when Novie is done". What waits stands above the box in its order,
+  with a line that says what Stop does: it ends only her answer, then she reads the next one. "Change" and "Take back"
+  both stop the run of a message that waits, so she never reads it. "Change" puts the words into the box; after
+  "Take back" one press still does. Sent again they are a new message, because the door remembers the number of the
+  old one. If she had begun on it in that very moment, the message stays.
+- A message that may not have arrived when the network went is sent once more under the same number. The door
+  says a number twice only as "already sent", with its run.
+- A page that is opened later, or on another device, gets what waits from `status`: `waiting` with the run, the
+  number, his own words and why (`behind`, `asleep`, `kept`). What she keeps over a restart can't be taken back. Of a
+  very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
+  door has no such list; then the page says how many wait.
+
+## Telling her something in the middle of an answer
+
+`POST /send` with `"while":"steer"` and the `run` of the answer she is giving is a hint for that answer, not a message of
+its own. She reads it after the step she is at; nothing is broken off. Its line says what became of it:
+
+| Event | The page |
+|---|---|
+| `added`, `at` `step` or `thought` | It stands in the talk: she reads it at the next step, or she is in one long thought and it waits for the next step or the end |
+| `read` | She has read it. It stands before the answer it went into. Stopped in the middle of a step, she has it but hasn't gone on: it stands behind the stopped answer, and the page says that she has it for his next message |
+| `queued` | That answer was over before she read it. Her door has sent it as the next message, once; the line goes on with its answer |
+| `error` `not_read` | She was stopped before she read it. The words are back in the box |
+
+Any other refusal puts the words back into the box too. When the line breaks, the page looks into `added`, `waiting` and the
+history; until then the words stay in sight. A hint can't be taken back by itself, because it belongs to her whole answer.
+A hint has at most 4 KB, because `added` tells other devices no more than that: over it there is no "Tell Novie now", the page
+says so while he writes, and it can wait as a message. One that something else has sent and that is known only in part says so.
+`steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
+
 ## When an answer fails, and what she is doing
 
 `reply` with `result` `failed` carries a `code`:
@@ -90,7 +127,9 @@ them yet.
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
-the passkey was read, and when unlocking last came to nothing. A sign-out, a session that is gone or another account in the browser
+the passkey was read, when unlocking last came to nothing, and one thing he says: a hint in the middle of an answer
+(`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It is there for this account alone and goes
+as soon as she has read it, it has become a message of its own, or it is back in the box, and with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel
