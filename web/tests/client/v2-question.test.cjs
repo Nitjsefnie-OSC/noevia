@@ -117,8 +117,9 @@ test('until the end of a long command was in view only Decline works; a line say
 test('a long action is met at its start once: at its end he is left there while the page reads again; the next question starts at its own start', async () => {
   const long = (id) => task({ status: 'waiting_approval', approval: ask({ id, command: Array.from({ length: 161 }, (_, i) => `echo ${id} ${i}`).join('\n'), arguments: null }) });
   const c = codeServer({ tasks: [long('a1')] });
-  // The heights jsdom has not got: a page of 600, 4000 long, whose action starts at 500.
+  // The sizes jsdom has not got: a page with no room for the code beside the talk, 600 high and 4000 long, whose action starts at 500.
   const seed = (d) => {
+    globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.cb([{ target: el, contentRect: { width: 600, height: 600 } }]); } unobserve() {} disconnect() {} };
     const el = d.w.HTMLElement.prototype; const scroller = () => d.q('.code-scroll');
     Object.defineProperty(el, 'scrollHeight', { configurable: true, get() { return this === scroller() ? 4000 : 0; } });
     Object.defineProperty(el, 'clientHeight', { configurable: true, get() { return this === scroller() ? 600 : 0; } });
@@ -126,7 +127,8 @@ test('a long action is met at its start once: at its end he is left there while 
   };
   await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, seed }, async (d) => {
     const el = d.q('.code-scroll');
-    assert.equal(el.scrollTop, 488, 'met at its start');
+    assert.equal(d.q('.code-paper'), null, 'the code stands under the talk');
+    await d.waitFor(() => el.scrollTop === 488, { what: 'its start' });
     await d.act(async () => { el.scrollTop = 3400; el.dispatchEvent(new d.w.Event('scroll')); });
     const reads = () => d.requests.filter((r) => /\/projects\/p1\/code$/.test(r.url)).length;
     const was = reads();
