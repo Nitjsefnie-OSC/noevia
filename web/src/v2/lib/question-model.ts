@@ -49,6 +49,29 @@ const notesOf = (a: CodeApproval): { text: string; cut: boolean }[] => {
   return (Array.isArray(a.notes) ? a.notes as unknown[] : [a.notes]).map((v) => { const n = record(v); return typeof n?.text === 'string' ? { text: n.text, cut: n.cut !== false } : { text: written(v), cut: true }; });
 };
 
+/** An edit that stands only in the call itself, as pi 0.87 sends every one (core/code-sandbox/pi-acp-bridge.cjs `toolCallFor`: no change is described, the texts are in
+ *  `arguments`): `{path, edits: [{oldText, newText}]}`, or `{path, content}` for a whole file. `keys`: what of the call is drawn as lines. Another shape is shown as it came. */
+interface CallEdit { path: string; keys: string[]; edits: { oldText: string; newText: string }[] | null; content: string }
+function editInCall(a: CodeApproval): CallEdit | null {
+  const described = saysAll(a) ? listOf(a).length > 0 || a.changesTotal !== 0 || !Array.isArray(a.changes) : !!a.diff;
+  const args = record(a.arguments);
+  if (a.action !== 'edit_file' || described || !args) return null;
+  const paths = (Array.isArray(a.paths) ? a.paths : []).filter((p) => typeof p === 'string' && p !== '');
+  const path = paths.length === 1 ? paths[0] : paths.length === 0 && typeof args.path === 'string' ? args.path : '';
+  if (!path) return null;
+  const pair = (v: unknown) => { const e = record(v); return e && typeof e.oldText === 'string' && typeof e.newText === 'string' && Object.keys(e).length === 2 ? { oldText: e.oldText, newText: e.newText } : null; };
+  if (Array.isArray(args.edits) && !('content' in args)) {
+    const edits = args.edits.map(pair);
+    return edits.length > 0 && edits.every((e) => e !== null) ? { path, keys: ['edits'], edits, content: '' } : null;
+  }
+  return typeof args.content === 'string' && args.content !== '' && !('edits' in args) ? { path, keys: ['content'], edits: null, content: args.content } : null;
+}
+/** A list of edits in the call of which one lacks a text: nobody can say what it would do. */
+const editsLackText = (a: CodeApproval): boolean => {
+  const edits = record(a.arguments)?.edits;
+  return a.action === 'edit_file' && Array.isArray(edits) && (edits.length === 0 || edits.some((v) => { const e = record(v); return typeof e?.oldText !== 'string' || typeof e.newText !== 'string'; }));
+};
+
 /** The same question is read several times for one drawing; comparing long texts once is enough. */
 const seen = new WeakMap<CodeApproval, ShownChange[]>();
 function shownChanges(a: CodeApproval): ShownChange[] {
@@ -59,6 +82,12 @@ function shownChanges(a: CodeApproval): ShownChange[] {
   return now;
 }
 function compare(a: CodeApproval): ShownChange[] {
+  const own = editInCall(a);
+  if (own) {
+    if (!own.edits) return [{ path: own.path, rows: plainRows(own.content), known: false, cut: false }];
+    // Pieces of a file: where in it they stand is not known, so they have no line numbers.
+    return own.edits.map((e) => ({ path: own.path, rows: lineDiff(e.oldText, e.newText).map((r) => ({ ...r, before: null, after: null })), known: true, cut: false }));
+  }
   if (!saysAll(a)) {
     if (!a.diff) return [];
     const rows = approvalRows(a.diff);
@@ -80,7 +109,9 @@ export function actionParts(a: CodeApproval): ActionParts {
     : a.diff ? [a.diff.path, ...(maybeCut(a.diff) ? [] : [a.diff.oldText, a.diff.newText])] : [];
   const said = new Set([a.command, ...texts].filter((x): x is string => typeof x === 'string' && x !== ''));
   const args = record(a.arguments);
-  const rest: [string, string][] = args ? Object.entries(args).filter(([, v]) => !(typeof v === 'string' && said.has(v))).map(([k, v]) => [k, written(v)])
+  const own = editInCall(a);
+  if (own) said.add(own.path);
+  const rest: [string, string][] = args ? Object.entries(args).filter(([k, v]) => !own?.keys.includes(k) && !(typeof v === 'string' && said.has(v))).map(([k, v]) => [k, written(v)])
     : a.arguments === null || a.arguments === undefined || a.arguments === '' ? [] : [[t('projects.approval.details'), written(a.arguments)]];
   return {
     command: a.command || '', notes: notesOf(a),
@@ -102,6 +133,7 @@ export function isWhole(a: CodeApproval): boolean {
   if (a.action === 'review_change') return true; // the change is named by its commits, and shown beside it
   if (a.action === 'approve_plan') return isPlan(a.plan); // all of it is drawn (planParts); the call beside it names only a part
   if (notesOf(a).some((n) => n.cut)) return false;
+  if (editsLackText(a)) return false;
   const texts = textsOf(a.arguments);
   const paths = (Array.isArray(a.paths) ? a.paths : []).filter((p) => typeof p === 'string' && p !== '');
   if (saysAll(a)) {

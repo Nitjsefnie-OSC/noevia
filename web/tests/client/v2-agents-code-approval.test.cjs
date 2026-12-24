@@ -107,6 +107,16 @@ test('a second change to the same file stands on the card too, or nothing allows
   });
 });
 
+test('an edit as pi sends it, only in the call: both pieces stand on the card as lines; without its texts it can only be declined', async () => {
+  const pi = (args) => ask({ ...EDIT, title: 'edit', diff: null, changes: [], changesTotal: 0, arguments: { path: 'a.js', ...args } });
+  await page(pi({ edits: [{ oldText: 'one\n', newText: '1\n' }, { oldText: 'two\n', newText: 'SECOND\n' }] }), async (d, w, { card, answers }) => {
+    assert.deepEqual([...card().querySelectorAll('[data-action-change] [data-line]')].map((x) => [x.dataset.line, x.querySelector('.code-text').textContent]), [['del', 'one'], ['add', '1'], ['del', 'two'], ['add', 'SECOND']]);
+    assert.doesNotMatch(card().textContent, /oldText|\\n/);
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+  });
+  await page(pi({}), async (d, w, { answers }) => assert.deepEqual(answers(), ['Decline', 'Open in Code']));
+});
+
 test('the list says that the task has moved: it is read again, and the next question is there; a reading that fails takes away none that waits', async () => {
   await page(null, async (d, w, { card }) => {
     const moved = async (by) => { w.row = { ...ROW, updatedAt: ROW.updatedAt + by }; await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.settle(80); };

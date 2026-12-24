@@ -18,6 +18,7 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
 const base = { id: 'ap', kind: 'edit', command: '', paths: [], reason: '', arguments: null, diff: null };
 const CASES = {
   edit: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], reason: 'The short names are hard to read.', arguments: { replace_all: true }, diff: { path: 'src/units.ts', oldText: "export const G = 'g';\nexport const ML = 'ml';\n", newText: "export const G = 'gram';\nexport const ML = 'millilitre';\n" } },
+  pi: { ...base, action: 'edit_file', title: 'edit', paths: ['src/units.ts'], changes: [], changesTotal: 0, arguments: { path: 'src/units.ts', edits: [{ oldText: "export const G = 'g';\n", newText: "export const G = 'gram';\n" }, { oldText: "export const ML = 'ml';\n", newText: "export const ML = 'millilitre';\n" }] } },
   twice: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }, { path: 'src/units.ts', oldText: 'three\n', newText: 'four\n', oldCut: false, newCut: false }] },
   hidden: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }] },
   long: { ...base, action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') },
@@ -75,6 +76,8 @@ const CASES = {
       await open('plan'); await end(); await shot('plan');
       check((await card.locator('[data-plan-field]').count()) === 10 && (await allows.count()) === 1 && await allows.first().isEnabled(), `${at} plan: ten fields, and it can be approved`);
 
+      await open('pi'); await end(); await shot('pi');
+      check((await card.locator('[data-action-change]').count()) === 2 && (await card.locator('[data-line="del"]').count()) === 2 && (await card.locator('[data-line="add"]').count()) === 2 && (await allows.count()) === 2 && !/oldText/.test(await card.innerText()), `${at} pi: an edit that stands only in the call is read as lines, both pieces`);
       await open('twice'); await end(); await shot('twice');
       check((await card.locator('[data-action-change]').count()) === 2 && (await allows.count()) === 2 && await allows.first().isEnabled(), `${at} twice: both changes to the one file are there`);
       await open('hidden'); await end(); await shot('hidden');

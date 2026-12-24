@@ -152,6 +152,58 @@ test('every change listed: the question names the files and counts the lines of 
   assert.deepEqual(cut.rest, [['content', 'part']], 'a cut text never counts as shown');
 });
 
+// What pi 0.87.0 really sends, through core/code-sandbox/pi-acp-bridge.cjs and code-harness: no change is described, everything stands in the call.
+const piCall = (toolName, input) => ({ toolCallId: 'c1', title: toolName === 'bash' ? input.command : toolName, kind: toolName === 'bash' ? 'execute' : 'edit', rawInput: input, ...(input.path ? { locations: [{ path: input.path }] } : {}) });
+const fromPi = (toolName, input) => {
+  const c = piCall(toolName, input);
+  return ask({ action: toolName === 'bash' ? 'execute_command' : 'edit_file', title: c.title, kind: c.kind, command: toolName === 'bash' ? input.command : '', paths: (c.locations ?? []).map((l) => l.path), arguments: c.rawInput, diff: null, changes: [], changesTotal: 0 });
+};
+const TWO = { path: 'src/units.ts', edits: [{ oldText: "const G = 'g';\n", newText: "const G = 'gram';\n" }, { oldText: 'last\n', newText: 'last\nSECOND\n' }] };
+
+test('pi: a command keeps Allow; an edit is read from the call, every piece with its old and new lines, never as raw JSON and never as no change', async () => {
+  const { questionWords, actionParts, actionLines } = await model();
+  const words = (a) => { const w = questionWords(a); return [w.title, w.detail, w.approve, w.whole]; };
+  assert.deepEqual(words(fromPi('bash', { command: 'npm test' })), ['Run this command?', '', 'Allow once', true]);
+  const edit = fromPi('edit', TWO);
+  assert.deepEqual(words(edit), ['Change src/units.ts?', '2 lines added, 1 removed', 'Allow once', true]);
+  const parts = actionParts(edit);
+  assert.deepEqual(parts.changes.map((c) => [c.path, c.known, c.rows.map((r) => [r.kind, r.text, r.before, r.after])]), [
+    ['src/units.ts', true, [['del', "const G = 'g';", null, null], ['add', "const G = 'gram';", null, null]]],
+    ['src/units.ts', true, [['same', 'last', null, null], ['add', 'SECOND', null, null]]],
+  ]);
+  assert.deepEqual([parts.paths, parts.rest, actionLines(edit)], [[], [], 4], 'nothing twice');
+  // The whole file, written: the new text, not called new, no count.
+  const write = fromPi('write', { path: 'a.md', content: 'one\ntwo' });
+  assert.deepEqual([questionWords(write).title, questionWords(write).approve, actionParts(write).changes[0].rows.length, actionParts(write).rest], ['Change a.md?', 'Allow once', 2, []]);
+  assert.match(questionWords(write).detail, /^This is the new text\. What was there before isn.t known/);
+  // An older server without the two fields: the same page.
+  const { changes: _c, changesTotal: _n, ...old } = edit;
+  assert.deepEqual(words(old), words(edit));
+  // Whatever else the call says stays beside it.
+  assert.deepEqual(actionParts(fromPi('edit', { ...TWO, mode: 'x' })).rest, [['mode', 'x']]);
+});
+
+// The release image holds no core/ beside web/: compared where the whole repo is.
+const BRIDGE = require('node:path').join(__dirname, '..', '..', '..', 'core', 'code-sandbox', 'pi-acp-bridge.cjs');
+test('pi: the shapes above are the ones its bridge sends', { skip: !require('node:fs').existsSync(BRIDGE) && 'no core/ beside web/' }, () => {
+  const { toolCallFor } = require(BRIDGE);
+  for (const [toolName, input] of [['bash', { command: 'npm test' }], ['edit', TWO], ['write', { path: 'a.md', content: 'one' }], ['edit', {}]]) assert.deepEqual(toolCallFor({ toolName, toolCallId: 'c1', input }), piCall(toolName, input));
+});
+
+test('pi: an edit without its texts, all or one, has no Allow; what it did send is on the page', async () => {
+  const { questionWords, actionParts } = await model();
+  for (const input of [{ path: 'a.js' }, { path: 'a.js', edits: [] }, { path: 'a.js', edits: [{ oldText: 'a' }] }, { path: 'a.js', edits: [TWO.edits[0], { newText: 'b' }] }, { path: 'a.js', edits: [TWO.edits[0], null] }, { path: 'a.js', content: '' }]) {
+    const w = questionWords(fromPi('edit', input));
+    assert.deepEqual([w.approve, w.standing, w.whole], [null, null, false], JSON.stringify(input));
+    assert.doesNotMatch(w.detail, /0 lines/);
+  }
+  // A piece with more in it than the two texts is shown as it came, whole.
+  const odd = fromPi('edit', { path: 'a.js', edits: [{ oldText: 'a', newText: 'b', all: true }] });
+  assert.deepEqual(actionParts(odd).changes, []);
+  assert.match(JSON.stringify(actionParts(odd).rest), /all/);
+  assert.equal(questionWords(odd).approve, 'Allow once');
+});
+
 test('how far a plan goes on is counted by its own lines, not by the call beside it', async () => {
   const { actionLines } = await model();
   const plan = { goal: 'One\ntwo', steps: [{ n: 1, do: 'a', done_when: 'b' }, { n: 2, do: 'c' }], non_goals: ['d'] };
