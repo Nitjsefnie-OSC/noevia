@@ -29,6 +29,7 @@ export const DE_DE_COMMON: Record<CommonKey, string> = {
   "common.preview": "Vorschau.",
   "common.approvalNeeded": "Zustimmung nötig",
   "common.restNotShown": "Der Rest wird nicht angezeigt.",
+  "common.foldedFirst": "Ein Teil des Textes wird noch nicht angezeigt. Zuerst alles anzeigen.",
   "common.showAll": "Alles anzeigen",
   "common.details": "Details",
 };

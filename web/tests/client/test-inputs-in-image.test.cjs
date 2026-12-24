@@ -22,7 +22,7 @@ function climbs(source) {
   // One step above web/ by a helper that starts there: `const ROOT = path.join(__dirname, '..', '..')`, then read('../X') or path.join(ROOT, '..', 'X') (#4633).
   if (/=\s*path\.(?:join|resolve)\(__dirname,\s*(?:(['"])\.\.\1\s*,\s*(['"])\.\.\2|(['"])\.\.\/\.\.\/?\3)\s*\)/.test(source)) {
     for (const m of source.matchAll(/\b(?!require\b)\w+\(\s*(?:[A-Z_]+\s*,\s*)?(['"`])\.\.\/(?!\.\.)([^'"`]+)\1/g)) found.push(`../../../${m[2]}`);
-    for (const m of source.matchAll(/\(\s*[A-Z_]+\s*,\s*(['"])\.\.\1\s*,\s*(['"])([^'"]+)\2/g)) found.push(`../../../${m[3]}`);
+    for (const m of source.matchAll(/\(\s*[A-Z_]+\s*,\s*(['"])\.\.\1((?:\s*,\s*(['"])[^'"]+\3)+)/g)) found.push(`../../../${m[2].replace(/['"\s]/g, '').split(',').filter(Boolean).join('/')}`);
   }
   return found.map((p) => path.posix.normalize(path.posix.join('web/tests/client', p))).map((p) => (p === '.' ? '' : p)).filter((p) => !/^(web|core)(\/|$)/.test(p));
 }
@@ -42,7 +42,7 @@ test('the check finds what it is for', () => {
   assert.deepEqual(climbs(`require('../../../rs/a.json'); path.join(__dirname, '..', '..', '..', 'docs', 'b.md'); path.resolve(__dirname, "../../..")`), ['rs/a.json', '', 'docs/b.md']);
   assert.deepEqual(climbs(`require('../../src/x.ts'); require('../../../core/server/y.cjs'); path.join(__dirname, '..', '..', 'src')`), []);
   const root = `const ROOT = path.join(__dirname, '..', '..'); const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');`;
-  assert.deepEqual(climbs(`${root} read('../NOTICES.md'); read('src/a.css'); path.join(ROOT, '..', 'docs/c.md'); read('../core/x.cjs')`), ['NOTICES.md', 'docs/c.md']);
+  assert.deepEqual(climbs(`${root} read('../NOTICES.md'); read('src/a.css'); path.join(ROOT, '..', 'docs/c.md'); path.join(ROOT, '..', 'rs', 'crates', 'd.rs'); read('../core/x.cjs')`), ['NOTICES.md', 'docs/c.md', 'rs/crates/d.rs']);
   assert.deepEqual(climbs(`read('../fixtures/a.json'); require('../stub.cjs')`), [], 'without such a root one step up stays inside web/');
   assert.deepEqual(copied('FROM node AS build\nCOPY noevia/NOTICES.md /NOTICES.md\nCOPY noevia/b.md /c.md\n'), ['NOTICES.md']);
   assert.deepEqual(shutOut('COPY noevia/a.md /a.md\nCOPY noevia/b.sh /app/b.sh\nCOPY --from=x /y /z\n', "printf 'noevia\\n!noevia/a.md\\nservices\\n'"), ['noevia/b.sh']);

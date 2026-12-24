@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31901);
+const PORT = Number(process.env.QA_PORT || 31941);
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -37,6 +37,19 @@ const TASKS = {
       approval: { id: 'ap-r3', action: 'execute_command', title: 'Run the search tests', kind: 'execute', command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', paths: [], reason: 'To see what works today', arguments: { command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', cwd: 'packages/search' }, diff: null } },
     { ...base, id: 'r4', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Sort the old recipes', steps: [], assistantOutput: { text: 'I move them into folders by season.', truncated: false },
       approval: { id: 'ap-r4', action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') + '\nls recipes', paths: [], reason: '', arguments: null, diff: null } },
+    // Every change of the call (noevia#4626): three files whole; and one with parts missing.
+    { ...base, id: 'r5', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Name the units in full', steps: [], assistantOutput: { text: 'Three places use the short names.', truncated: false },
+      approval: { id: 'ap-r5', action: 'edit_file', title: 'Name the units in full', kind: 'edit', command: '', paths: ['src/units.ts', 'src/format.ts', 'docs/units.md'], reason: '', arguments: null, diff: null, changesTotal: 3, changes: [
+        { path: 'src/units.ts', oldText: "export const G = 'g';\nexport const ML = 'ml';\n", newText: "export const G = 'gram';\nexport const ML = 'millilitre';\n", oldCut: false, newCut: false },
+        { path: 'src/format.ts', oldText: 'return `${n}${unit}`;\n', newText: 'return `${n} ${unit}`;\n', oldCut: false, newCut: false },
+        { path: 'docs/units.md', oldText: null, newText: '# Units\n\nAll units are written in full.\n', oldCut: false, newCut: false }] } },
+    { ...base, id: 'r6', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Write the seed recipes anew', steps: [], assistantOutput: { text: 'I write the file anew.', truncated: false },
+      approval: { id: 'ap-r6', action: 'edit_file', title: 'Write the seed recipes anew', kind: 'edit', command: '', paths: ['seed/recipes.json'], reason: '', arguments: null, diff: null, changesTotal: 3, changes: [
+        { path: 'seed/recipes.json', oldText: null, newText: '[\n  { "name": "Lentil soup" },\n  { "name": "Flat', oldCut: false, newCut: true }] } },
+    // An edit as pi sends it: no change described, both pieces only in the call.
+    { ...base, id: 'r9', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Write the units out', steps: [], assistantOutput: { text: 'The short names stand in one file.', truncated: false },
+      approval: { id: 'ap-r9', action: 'edit_file', title: 'edit', kind: 'edit', command: '', paths: ['src/units.ts'], reason: '', diff: null, changes: [], changesTotal: 0, arguments: { path: 'src/units.ts', edits: [
+        { oldText: "export const G = 'g';\n", newText: "export const G = 'gram';\n" }, { oldText: "export const short = (n, unit) => `${n}${unit}`;\n", newText: "export const short = (n, unit) => {\n  return `${n} ${unit}`;\n};\n" }] } } },
     { ...base, id: 'r7', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Plan the search', steps: [], assistantOutput: null,
       approval: { id: 'ap-r7', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: 'Approving lets the coding agent start on it; every write it makes still asks.', arguments: { planHash: 'h', goal: 'x', steps: ['x'] }, diff: null,
         plan: { goal: 'Find recipes by what is in the kitchen', context: ['Recipes are stored as text files'], constraints: ['Keep the old search working'], investigation: ['How ingredients are written today'], steps: [{ n: 1, do: 'Read the ingredients of every recipe', done_when: 'A list per recipe exists' }, { n: 2, do: 'Add a search by ingredient', done_when: 'Typing "leek" finds the soup' }], capabilities: ['read_repository', 'edit_file'], approval_boundaries: ['Installing a new library'], verification: ['The search tests pass'], completion: 'The search box finds recipes by ingredient', non_goals: ['Shopping lists'] } } },
@@ -47,7 +60,7 @@ const TASKS = {
   bikes: [{ ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
-const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4', 'r7', 'r8'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
+const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
 const STATE = (id) => ({ repositories: [{ id: `${id}-app` }, { id: `${id}-notes` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
   promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
 
@@ -125,6 +138,13 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       const endAt = () => p.evaluate(() => { const y = document.querySelector('[data-action-end]').getBoundingClientRect().top; return y > 0 && y < window.innerHeight; });
       const there = await endAt(); await p.waitForTimeout(2600);
       check(there && await endAt(), `${at}: he is still at its end after the page has read again`);
+      await go('#/code/recipes/r5', '[data-question]'); await shot('three-files'); await measure('three files');
+      check((await p.locator('[data-action-change]').count()) === 3 && await p.locator('[data-answer="approve"]').count() === 1, `${at}: every file of the call stands above the question`);
+      check((await p.locator('[data-action-before]').count()) === 1 && (await p.locator('[data-action-change] .code-count').count()) === 2, `${at}: the text without an old one is not called new, and has no count`);
+      await go('#/code/recipes/r9', '[data-question]'); await shot('pi-edit'); await measure('an edit as pi sends it');
+      check((await p.locator('[data-action-change]').count()) === 2 && (await p.locator('[data-action-code] [data-line="del"]').count()) === 2 && (await p.locator('[data-action-code] [data-line="add"]').count()) === 4 && await p.locator('[data-answer="approve"]').count() === 1, `${at}: an edit that stands only in the call is read as lines, both pieces, and can be allowed`);
+      await go('#/code/recipes/r6', '[data-question]'); await shot('missing'); await measure('parts missing');
+      check((await p.locator('[data-action-cut]').count()) === 2 && await p.locator('[data-answer="approve"]').count() === 0, `${at}: what is missing is said twice, and there is no Allow`);
       const approve = p.locator('[data-answer="approve"]');
       await go('#/code/recipes/r7', '[data-question]'); await shot('plan'); await measure('a plan');
       check((await p.locator('[data-plan-field]').count()) === 10, `${at}: all ten fields of the plan are there`);
