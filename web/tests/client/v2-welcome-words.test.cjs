@@ -4,20 +4,41 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
 let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-test('hello: "back" only to somebody who has been here, "still up" only at night', async () => {
+test('hello: "back" only to somebody who has been here; "me too" only while a chat model is awake; not known is not said', async () => {
   await withDom(server, {}, async (d) => {
     const { greeting } = await d.ssr('/src/v2/surfaces/Chat.tsx'); const { t } = await d.ssr('/src/v2/i18n/index.ts'); await d.ssr('/src/v2/i18n/chat/index.ts');
-    assert.deepEqual(greeting(t, 'Mira', true, true, 9), { hello: 'Hey Mira.', more: 'Good to have you back.' });
+    assert.deepEqual(greeting(t, 'Mira', true, null, 9), { hello: 'Hey Mira.', more: 'Good to have you back.' });
     assert.deepEqual(greeting(t, 'Mira', false, true, 9), { hello: 'Hey Mira.', more: '' }, 'the first time');
-    assert.equal(greeting(t, 'Mira', false, false, 9).more, '\u00a0', 'room is kept until the chats are known, so nothing moves');
+    assert.equal(greeting(t, 'Mira', null, true, 9).more, '\u00a0', 'room is kept until the chats are known, so nothing moves');
     assert.deepEqual(greeting(t, 'Mira', true, true, 1), { hello: 'Still up, Mira?', more: 'Me too.' });
-    assert.equal(greeting(t, 'Mira', true, true, 5).hello, 'Hey Mira.');
-    assert.equal(greeting(t, 'Mira', true, true, 23).hello, 'Hey Mira.');
+    assert.deepEqual(greeting(t, 'Mira', true, false, 1), { hello: 'Still up, Mira?', more: '' }, 'asleep or not reachable');
+    assert.equal(greeting(t, 'Mira', true, null, 1).more, '\u00a0');
+    for (const h of [5, 23]) assert.equal(greeting(t, 'Mira', true, true, h).hello, 'Hey Mira.');
+  });
+});
+
+for (const [name, rows, want] of [
+  ['a chat model in memory', [{ name: 'a', labels: [], loaded: true, chatCapable: true }], true],
+  ['one that was put to sleep', [{ name: 'a', labels: [], loaded: true, status: 'sleeping', chatCapable: true }], false],
+  ['only one that is not for chats', [{ name: 'a', labels: [], loaded: true, chatCapable: false }], false],
+  ['a list that cannot be read', null, false],
+]) test(`on the page at 1 AM: ${name}: ${want ? 'Me too' : 'nothing more'}`, async () => {
+  const real = Date.prototype.getHours;
+  await withDom(server, { hash: '#/chat', handler: (rel) => (rel === '/api/models/installed' ? (rows ?? json({ error: 'no' }, 500)) : rel === '/api/workspace' ? { projects: [], freeChats: [] } : json({}, 404)) }, async (d) => {
+    Date.prototype.getHours = () => 1;
+    try {
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      const { ChatSurface } = await d.ssr('/src/v2/surfaces/Chat.tsx');
+      const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+      await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface))); await d.settle(120);
+      assert.match(d.q('.greet h1').textContent, /^Still up/);
+      assert.equal((d.q('[data-greet-more]')?.textContent ?? '').trim(), want ? 'Me too.' : '');
+    } finally { Date.prototype.getHours = real; }
   });
 });
 
@@ -33,17 +54,34 @@ test('waiting: who is before you, and a time only when there is one', async () =
   });
 });
 
-test('broken off or stopped: "safe" and "stays here" only once it is saved, "halfway" only when there is a half', async () => {
+test('broken off or stopped: "safe" and "stays here" only when the server\'s own copy has it, "halfway" only when there is a half', async () => {
   await withDom(server, {}, async (d) => {
-    const { AssistantMessage } = await d.ssr('/src/v2/surfaces/Chat.tsx');
-    const show = async (m, chat) => { await d.mount(d.React.createElement(AssistantMessage, { m: { id: 'a', role: 'assistant', content: '', ...m }, last: true, chat: { streaming: false, saving: false, saveError: null, approvalsElsewhere: { cards: [] }, retry() {}, continueReply() {}, ...chat } })); return d.text(); };
-    const half = { content: 'Ferns love it', interrupted: true };
-    assert.match(await show(half, {}), /That answer broke off halfway\. Your message and this half are safe\./);
-    for (const chat of [{ saving: true }, { saveError: 'Could not save.' }]) { const said = await show(half, chat); assert.match(said, /broke off halfway\./); assert.doesNotMatch(said, /safe/); }
-    const none = await show({ interrupted: true }, {});
+    const { AssistantMessage } = await d.ssr('/src/v2/surfaces/Chat.tsx'); const { rememberServerCopy } = await d.ssr('/src/v2/data/server-copy.ts');
+    const prev = { id: 'u', role: 'user', content: 'Balcony?' };
+    const show = async (m, chatId) => { await d.mount(d.React.createElement(AssistantMessage, { m: { id: 'a', role: 'assistant', content: '', ...m }, prev, last: true, chat: { chatId, streaming: false, saveError: null, approvalsElsewhere: { cards: [] }, retry() {}, continueReply() {} } })); return d.text(); };
+    const half = { content: 'Ferns love it', interrupted: true }; const stopped = { content: 'Ferns', stopped: true };
+    const row = (role, content) => ({ role, content });
+    rememberServerCopy('has', [row('user', 'Balcony?'), row('assistant', 'Ferns love it')]);
+    rememberServerCopy('has-stopped', [row('user', 'Balcony?'), row('assistant', 'Ferns')]);
+    rememberServerCopy('shorter', [row('user', 'Balcony?'), row('assistant', 'Ferns lo')]);
+    rememberServerCopy('question', [row('user', 'Balcony?')]);
+    assert.match(await show(half, 'has'), /That answer broke off halfway\. Your message and this half are safe\./);
+    for (const id of ['never-heard-of', 'shorter', 'question']) { const said = await show(half, id); assert.match(said, /broke off halfway\./, id); assert.doesNotMatch(said, /safe/, id); }
+    const none = await show({ interrupted: true }, 'question');
     assert.match(none, /broke off before it began\./); assert.doesNotMatch(none, /safe|halfway/);
-    assert.match(await show({ content: 'Ferns', stopped: true }, {}), /Stopped\. This much stays here\./);
-    assert.doesNotMatch(await show({ content: 'Ferns', stopped: true }, { saveError: 'x' }), /stays here/);
+    assert.match(await show(stopped, 'has-stopped'), /Stopped\. This much stays here\./);
+    assert.doesNotMatch(await show(stopped, 'question'), /stays here/);
+  });
+});
+
+test('the server\'s copy is what it sent or accepted: a refused save proves nothing', async () => {
+  let ok = false; const saves = [];
+  await withDom(server, { handler: (rel, method, body) => { if (/\/history$/.test(rel) && method !== 'GET') { saves.push(body); return ok ? { ok: true, revision: 'r2' } : json({ error: 'no' }, 500); } return json({}, 404); } }, async (d) => {
+    const { runTranscriptSave } = await d.ssr('/src/v2/data/chat-streams.ts'); const { serverHas } = await d.ssr('/src/v2/data/server-copy.ts');
+    const user = { id: 'u', role: 'user', content: 'Q' }; const reply = { id: 'a', role: 'assistant', content: 'A half', interrupted: true };
+    const save = () => runTranscriptSave({ chatId: 'c9', messages: [user, reply], getRevision: () => null, setRevision() {}, onMerged() {}, onError() {} }).catch(() => undefined);
+    await save(); assert.equal(serverHas('c9', user, reply), false);
+    ok = true; await save(); assert.ok(saves.length >= 2); assert.equal(serverHas('c9', user, reply), true);
   });
 });
 

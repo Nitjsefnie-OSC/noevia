@@ -35,6 +35,7 @@ import { metaFields, requestFields, type ChatModelChoice } from '../lib/chat-mod
 import { loopDepthRequest } from '../../shared/loop-adapter';
 import { clientTimeFields } from '../../shared/turn-time';
 import { loopDepthForTurn } from './loop-depth';
+import { rememberServerCopy } from './server-copy';
 import { markChatStreaming, registerChatStreamClearer, resetStreamingState } from './streaming-state';
 import type { ChatRow } from './workspace';
 
@@ -116,8 +117,6 @@ export interface ChatStreamSnapshot {
   messages: Message[];
   streaming: boolean;
   saveError: string | null;
-  /** The transcript is on its way to the server: nothing of it may be called safe yet. */
-  saving: boolean;
 }
 
 /** web#301: one chat turn as the server answered it. `kept` (the stream's 'detach' event) means the server runs the turn to
@@ -298,7 +297,6 @@ function emitEntry(entry: ChatStreamEntry): void {
     messages: entry.messages,
     streaming: entry.streaming,
     saveError: entry.saveError,
-    saving: entry.pendingSaves > 0,
   });
   notifyListeners(entry.chatId);
 }
@@ -412,7 +410,7 @@ export async function runTranscriptSave(opts: {
     if (opts.isCancelled?.() || tooLong.has(opts.chatId)) return;
     const result = await saveChatHistory(opts.chatId, next, opts.getRevision());
     if (opts.isCancelled?.()) return;
-    if (result.ok) { opts.setRevision(result.revision); opts.onError(null); return; }
+    if (result.ok) { rememberServerCopy(opts.chatId, next); opts.setRevision(result.revision); opts.onError(null); return; }
     if ('tooLong' in result) { opts.onError(null); markTooLong(opts.chatId); return; }
     // Another device saved first: merge (nothing either side wrote is dropped) and save that.
     opts.setRevision(result.conflict.revision);
@@ -429,7 +427,6 @@ export async function runTranscriptSave(opts: {
 function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
   if (entries.get(entry.chatId) !== entry) return;
   entry.pendingSaves += 1;
-  if (entry.pendingSaves === 1) emitEntry(entry);
   entry.saveQueue = entry.saveQueue
     .then(() => {
       if (entries.get(entry.chatId) !== entry) return;
@@ -460,7 +457,7 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
     })
     .finally(() => {
       entry.pendingSaves -= 1;
-      if (entry.pendingSaves === 0) emitEntry(entry);
+      if (entry.pendingSaves === 0) emitEntry(entry); // the page may now say what is saved (data/server-copy.ts)
       maybeDropEntry(entry.chatId, entry);
     });
 }
@@ -804,6 +801,7 @@ export async function startChatStream(opts: {
 async function savedAnswerChat(chatId: string, uiId: string): Promise<{ messages: Message[]; revision: string | null } | null> {
   try {
     const { history, revision } = await fetchChatHistoryRevision(chatId);
+    rememberServerCopy(chatId, history);
     if (!history.some((h) => h.role === 'user' && readUiAnswer(h.uiAnswer)?.uiId === uiId)) return null;
     return { messages: withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid), revision };
   } catch {

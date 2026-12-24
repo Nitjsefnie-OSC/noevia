@@ -62,6 +62,9 @@ import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { useFreshInk } from '../lib/fresh-ink';
+import { serverHas } from '../data/server-copy';
+import { isResident } from '../../shared/model-residency';
+import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
 import { validateSpec } from '../genui/schema';
@@ -86,10 +89,12 @@ export const STARTERS = [
   { id: 's3', icon: 'week', text: 'chat.starter.week' },
 ] as const;
 
-/** The hello of a new chat, and the line under it. "Back" is only said to somebody who has been here; `known` is false until that is known. */
-export function greeting(t: Translate, name: string, been: boolean, known = true, hour = new Date().getHours()): { hello: string; more: string } {
-  if (hour < 5) return { hello: t('chat.greeting.night', { name }), more: t('chat.greeting.nightMore') };
-  return { hello: t('chat.greeting.hey', { name }), more: been ? t('chat.greeting.back') : known ? '' : '\u00a0' };
+/** The hello of a new chat, and the line under it. "Back" is only said to somebody who has been here, "Me too" only while a chat model really is in memory.
+ *  null is not known yet: room is kept for the line and nothing is said. */
+export function greeting(t: Translate, name: string, been: boolean | null, awake: boolean | null, hour = new Date().getHours()): { hello: string; more: string } {
+  const say = (is: boolean | null, line: 'chat.greeting.nightMore' | 'chat.greeting.back') => (is ? t(line) : is === null ? '\u00a0' : '');
+  if (hour < 5) return { hello: t('chat.greeting.night', { name }), more: say(awake, 'chat.greeting.nightMore') };
+  return { hello: t('chat.greeting.hey', { name }), more: say(been, 'chat.greeting.back') };
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -398,8 +403,8 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
             {/* Round 1 bug 5: a reply stopped before any text says so plainly instead of leaving an empty bubble. */}
             <span>
               {m.stopped ? t(m.content ? 'chat.stoppedByYou' : 'chat.stoppedBeforeAnswer') : t(m.content ? 'chat.interrupted.note' : 'chat.interrupted.noteEmpty')}
-              {/* Only once the server has it. */}
-              {m.content && !chat.saving && !chat.saveError && <> <span data-kept-safe="">{t(m.stopped ? 'chat.stoppedKept' : 'chat.interrupted.safe')}</span></>}
+              {/* Only when the server's own copy has your message and this answer. */}
+              {serverHas(chat.chatId, prev, m) && <> <span data-kept-safe="">{t(m.stopped ? 'chat.stoppedKept' : 'chat.interrupted.safe')}</span></>}
             </span>
           </span>
           <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.interrupted.retry')}</Button>
@@ -552,7 +557,6 @@ function ChatScreen() {
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
   const draftKey = sub || 'new-chat';
   const row = chats.find((c) => c.id === chatId) ?? null;
-  const hello = greeting(t, user.displayName || user.username, chats.some((c) => c.id !== chatId), loaded);
   // A chat started from a project page is filed in that project from its first message. Looked up for the chat open now
   // (this surface stays mounted when another chat opens, so a value kept from the first render would belong to an earlier chat).
   const started = peekProjectChat(chatId);
@@ -755,10 +759,12 @@ function ChatScreen() {
 
   // C31: a server with no model installed says why a first reply cannot start, once and plainly (a failed read says nothing).
   const [noModel, setNoModel] = useState(false);
+  const [awake, setAwake] = useState<boolean | null>(null);
+  const hello = greeting(t, user.displayName || user.username, chats.some((c) => c.id !== chatId) || (loaded ? false : null), awake);
   useEffect(() => {
     if (!empty) return;
     let live = true;
-    fetchInstalledModels().then((rows) => { if (live) setNoModel(Array.isArray(rows) && rows.length === 0); }).catch(() => { if (live) setNoModel(false); });
+    fetchInstalledModels().then((rows) => { if (!live) return; setNoModel(Array.isArray(rows) && rows.length === 0); setAwake(rows.some((m) => isResident(m) && m.chatCapable !== false && !isSystemModel(m.name))); }).catch(() => { if (live) { setNoModel(false); setAwake(false); } });
     return () => { live = false; };
   }, [empty]);
   // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
