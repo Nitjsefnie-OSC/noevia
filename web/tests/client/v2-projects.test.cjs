@@ -145,7 +145,7 @@ test('instructions: a failed save keeps the typed text, says so in plain words, 
     await click(byText('button', 'Save instructions'));
     await settle();
     assert.equal(world.projects[0].instructions, 'Always show commands.');
-    assert.equal(q('[role=alert]'), null);
+    assert.equal(!!q('[role=alert]'), false);
   });
 });
 
@@ -158,20 +158,20 @@ test('instructions on a phone: one row while there are none; it opens in place, 
     const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
     await mount(React.createElement(live(InstructionsCard)));
     await settle();
-    assert.equal(q('textarea'), null, 'no empty box');
+    assert.equal(!!q('textarea'), false, 'no empty box');
     assert.equal(instrRow(q).textContent, 'InstructionsNone yet');
     assert.equal(instrRow(q).getAttribute('aria-expanded'), 'false');
     await click(instrRow(q));
     assert.equal(instrRow(q).getAttribute('aria-expanded'), 'true');
     assert.ok(q('textarea[aria-label="Project instructions"]').closest(`[id="${instrRow(q).getAttribute('aria-controls')}"]`), 'the row names what it opened');
-    assert.equal(byText('button', 'Save instructions'), undefined, 'nothing to save, no Save');
+    assert.equal(!!byText('button', 'Save instructions'), false, 'nothing to save, no Save');
     await setValue(q('textarea'), 'Answer briefly.');
     byText('button', 'Save instructions').focus();
     await click(byText('button', 'Save instructions'));
     await settle();
     assert.equal(world.projects[0].instructions, 'Answer briefly.');
     assert.equal(q('[role=status]').textContent, 'Saved.');
-    assert.equal(byText('button', 'Save instructions'), undefined);
+    assert.equal(!!byText('button', 'Save instructions'), false);
     assert.equal(w.document.activeElement, instrRow(q), 'the focus is not dropped with the button');
     await click(instrRow(q));
     assert.equal(q('[data-instructions-preview]').textContent, 'Answer briefly.');
@@ -187,7 +187,7 @@ test('instructions on a phone: closing the row, or taking the card down, keeps w
     await click(instrRow(q));
     await setValue(q('textarea'), 'Half typed');
     await click(instrRow(q));
-    assert.equal(q('textarea'), null);
+    assert.equal(!!q('textarea'), false);
     assert.match(instrRow(q).textContent, /Half typed.*not saved yet/);
     await mount(React.createElement('p', null, 'another tab'));
     await mount(React.createElement(live(InstructionsCard)));
@@ -271,6 +271,116 @@ test('instructions: typing on while the save is under way is not taken for a cha
   }, { onRequest: (u, method) => (method === 'POST' && u.endsWith('/config') ? new Promise((r) => { answer = r; }) : undefined) });
 });
 
+/** Holds the answer to every config save until the test gives it. */
+const held = () => {
+  const h = { answer: null };
+  h.onRequest = (u, method) => (method === 'POST' && u.endsWith('/config') ? new Promise((done) => { h.answer = done; }) : undefined);
+  return h;
+};
+
+test('instructions: his own save is never called a change from elsewhere, also when he types on, leaves and comes back', async () => {
+  for (const back of ['after the answer', 'before the answer']) {
+    const save = held();
+    await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
+      const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+      world.projects[0].instructions = 'Old text';
+      const here = () => mount(React.createElement(live(InstructionsCard)));
+      const arrives = async () => { world.projects[0].instructions = 'One'; save.answer(json({ ok: true })); await settle(); };
+      await here();
+      await settle();
+      await setValue(q('textarea'), 'One');
+      await click(byText('button', 'Save instructions'));
+      await settle();
+      if (back === 'after the answer') await setValue(q('textarea'), 'One and two');
+      await mount(React.createElement('p', null, 'another page'));
+      if (back === 'after the answer') await arrives();
+      await here();
+      await settle();
+      if (back === 'before the answer') { await setValue(q('textarea'), 'One and two'); await arrives(); }
+      assert.equal(!!choice(q), false, back);
+      assert.equal(q('textarea').value, 'One and two', back);
+      assert.equal(byText('button', 'Save instructions').disabled, false, back);
+      await click(byText('button', 'Discard'));
+      assert.equal(q('textarea').value, 'One', back);
+    }, { onRequest: save.onRequest });
+  }
+});
+
+test('instructions: saved here, then the old text is put back on another device: the card shows the old text', async () => {
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world, w }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    world.projects[0].instructions = 'Old text';
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'New text');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.equal(q('[role=status]').textContent, 'Saved.');
+    world.projects[0].instructions = 'Old text';
+    w.dispatchEvent(new w.Event('noevia:workspace-changed'));
+    await settle();
+    assert.equal(q('textarea').value, 'Old text');
+  });
+});
+
+test('instructions: the box ends where the server does', async () => {
+  const fs = require('node:fs');
+  const rust = fs.readFileSync(path.join(ROOT, '..', 'rs', 'crates', 'server-projects', 'src', 'config.rs'), 'utf8');
+  const kept = Number(/"instructions",\s*JValue::Str\(wtf16::slice\(text, (\d+)\)\)/.exec(rust)[1]);
+  await withDom(async ({ React, load, mount, live, settle, q }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    assert.equal(q('textarea').maxLength, kept);
+  });
+});
+
+test('instructions: a save that fails after he left and came back is said on the card in front of him', async () => {
+  const save = held();
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'Mine');
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    await mount(React.createElement('p', null, 'another page'));
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    assert.equal(!!q('[role=alert]'), false);
+    save.answer(json({ error: 'HTTP 500 /api/x' }, 500));
+    await settle();
+    assert.match(q('[role=alert]')?.textContent ?? '', /Could not save the instructions/);
+    assert.equal(q('textarea').value, 'Mine');
+    await click(byText('button', 'Discard'));
+    assert.equal(!!q('[role=alert]'), false);
+  }, { onRequest: save.onRequest });
+});
+
+test('instructions: when Save finds newer text and the page cannot be read again, the question is asked all the same', async () => {
+  let reads = 0, checking = false;
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    world.projects[0].instructions = 'Old text';
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await setValue(q('textarea'), 'Mine');
+    world.projects[0].instructions = 'From the other device';
+    checking = true;
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.equal(configs(world).length, 0);
+    assert.match(choice(q)?.textContent ?? '', /changed somewhere else.*From the other device/);
+    checking = false;
+    await click(byText('button', 'Use the new text'));
+    assert.equal(q('textarea').value, 'From the other device');
+  }, { onRequest: (u, method) => {
+    // The look before the save is answered; the read of the whole page after it is not.
+    if (checking && method === 'GET' && u.endsWith('/api/workspace') && ++reads > 1) return json({ error: 'HTTP 500' }, 500);
+    return undefined;
+  } });
+});
+
 test('instructions on a phone: a save that fails after the row was closed is said on the closed row, and still when the page is opened again', async () => {
   let answer;
   await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, w }) => {
@@ -313,7 +423,7 @@ test('instructions: Discard puts the saved text back; an outside change shows un
     await setValue(q('textarea'), 'Half typed');
     await click(byText('button', 'Discard'));
     assert.equal(q('textarea').value, 'Saved text');
-    assert.equal(byText('button', 'Discard'), undefined, 'Discard only appears with changes');
+    assert.equal(!!byText('button', 'Discard'), false, 'Discard only appears with changes');
     // Another tab changes it: with no unsaved typing the box follows.
     world.projects[0].instructions = 'Changed elsewhere';
     w.dispatchEvent(new w.Event('noevia:workspace-changed'));
@@ -357,7 +467,7 @@ test('memory: facts are listed, editable as text, forgotten one at a time behind
     await click(byText('[role=alertdialog] button', 'Forget'));
     await settle();
     assert.deepEqual(world.projects[0].memories, ['Prefers short answers', 'Cooks for four']);
-    assert.equal(q('button[aria-label="Forget: Allergic to nuts"]'), null);
+    assert.equal(!!q('button[aria-label="Forget: Allergic to nuts"]'), false);
     // Edit as text: fix a fact and add one.
     await click(q('button[aria-label="Edit memory"]'));
     const box = q('textarea[aria-label^="Project memory"]');
@@ -367,7 +477,7 @@ test('memory: facts are listed, editable as text, forgotten one at a time behind
     await click(byText('button', 'Save memory'));
     await settle();
     assert.deepEqual(world.projects[0].memories, ['Prefers short answers', 'Cooks for five', 'Vegetarian on Fridays']);
-    assert.equal(q('textarea'), null, 'back to the list');
+    assert.equal(!!q('textarea'), false, 'back to the list');
     // Forget everything.
     await click(byText('button', 'Forget everything'));
     assert.match(q('[role=alertdialog]').textContent, /3 facts/);
@@ -475,7 +585,7 @@ test('archived project page says so and offers Restore; an active one offers Arc
     await mount(React.createElement(Home));
     await settle();
     assert.match(q('body').textContent, /This project is archived/);
-    assert.equal(q('button[aria-label="Project actions"]'), null, 'no Archive for an archived project');
+    assert.equal(!!q('button[aria-label="Project actions"]'), false, 'no Archive for an archived project');
     await click(byText('button', 'Restore project'));
     await settle();
     assert.equal(world.projects[0].archived, false);
@@ -657,7 +767,7 @@ test('files card: Delete asks first; deleting a stored file removes it from stor
     assert.match(del.url, /\/api\/projects\/p1\/files$/);
     assert.equal(del.body.path, 'Noevia/Projects/Kitchen/Text/menu.md');
     assert.deepEqual(world.projects[0].files.map((f) => f.name), ['pasted.txt']);
-    assert.equal(q('button[aria-label="Delete menu.md"]'), null);
+    assert.equal(!!q('button[aria-label="Delete menu.md"]'), false);
     // A pasted file is removed from the project by a settings change.
     await click(q('button[aria-label="Remove pasted.txt"]'));
     assert.match(q('[role=alertdialog]').textContent, /Nothing else is deleted/);
@@ -685,7 +795,7 @@ test('files card: a failed delete says so in plain words and the file stays list
     await settle();
     assert.match(q('[role=alert]').textContent, /Could not/);
     assert.equal(world.projects[0].files.length, 1);
-    assert.equal(q('[role=alertdialog]'), null, 'the dialog closes and the error stays on the card');
+    assert.equal(!!q('[role=alertdialog]'), false, 'the dialog closes and the error stays on the card');
   });
 });
 
@@ -718,12 +828,12 @@ test('composer: no Add menu anywhere; on a project page the paperclip adds files
     // A free chat composer: nothing to put a file in, so no paperclip, and no + menu.
     await mount(React.createElement(Composer, { project: null, showModel: false }));
     await settle();
-    assert.equal(q('button[aria-label="Add"]'), null, 'no + menu');
-    assert.equal(q('button[data-control="attach"]'), null, 'nowhere to put a file, so no paperclip');
+    assert.equal(!!q('button[aria-label="Add"]'), false, 'no + menu');
+    assert.equal(!!q('button[data-control="attach"]'), false, 'nowhere to put a file, so no paperclip');
     // A project's own page (no chat files): the paperclip adds to the project.
     await mount(React.createElement(Composer, { project: world.projects[0], showModel: false }));
     await settle();
-    assert.equal(q('button[aria-label="Add"]'), null, 'no + menu');
+    assert.equal(!!q('button[aria-label="Add"]'), false, 'no + menu');
     assert.equal(q('button[data-control="attach"]').getAttribute('aria-label'), 'Add files to this project');
     // The paperclip opens the file picker.
     const picker = q('input[aria-label="Choose files to add to this project"]');
