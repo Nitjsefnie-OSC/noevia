@@ -572,6 +572,13 @@ test('stopped in the middle of a step: what he had told her stands in the talk, 
       assert.deepEqual([texts(tab).slice(0, 2), next(tab)], [['him One', 'him Look left'], []], how);
       tab.close();
     }
+    // Read, and then only the end of her answer: it was not stopped, so nothing is promised.
+    ({ m, tab } = await busy(NovieTab));
+    tab.type('Look left'); void tab.tellNow(); await tick();
+    m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }, { event: 'read' }, { event: 'end' }); m.on(2).cut(); await tick();
+    m.on(1).say({ event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Hm.', cut: false, pictures: 0 }, { event: 'end' }); m.on(1).cut(); await tick(20);
+    assert.deepEqual([texts(tab), next(tab)], [['him One', 'him Look left', 'novie Hm.'], []]);
+    tab.close();
     // Her line is gone: he stops her, and the history says the rest. Meanwhile his first message is there once.
     ({ m, tab } = await busy(NovieTab));
     m.she.runs = ['r_1'];
@@ -1184,6 +1191,7 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
       'her answer is being read': async (m, tab) => { await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); },
       'more of his messages wait': async (m, tab) => { await tab.open(); for (const [n, text] of ['Hello', 'Hello again'].entries()) { tab.type(text); void tab.send(); await tick(); m.say({ event: 'accepted', run: `r_${n}` }); await tick(); } },
       'a hint of his is with her': async (m, tab) => { m.she.steer = true; m.she.added = []; await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); tab.type('Hello, look left'); void tab.tellNow(); await tick(); m.on(2).cut(); m.she.down = true; await tick(20); m.on(1).cut(); await tick(20); m.she.down = false; m.she.runs = ['r_1']; m.she.added = [{ run: 'r_1', message_id: 'id-2', since: Date.now(), at: 'step', text: 'Hello, look left', cut: false }]; await tab.open(); },
+      'a hint of his is on its own line with her': async (m, tab) => { m.she.steer = true; await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); tab.type('Hello, look left'); void tab.tellNow(); await tick(); m.on(2).say({ event: 'added', run: 'r_1', at: 'step' }); },
       'she keeps his message': async (m, tab) => { await tab.open(); await ends(m, tab, 'kept'); },
       'she may still answer': async (m, tab) => { await tab.open(); await ends(m, tab, 'away'); },
       'the line broke in mid-answer': async (m, tab) => { await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); m.she.down = true; m.cut(); },

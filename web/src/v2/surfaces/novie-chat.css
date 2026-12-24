@@ -87,7 +87,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-box .composer[data-novie-composer="waits"] > textarea { flex: 1 0 100% }
 .nt-box .composer[data-novie-composer="waits"] > .comp-row { flex: 1 0 100%; display: flex; align-items: center; gap: var(--sp-2) }
 /* The buttons of the box, in one group that goes into a second line when it gets tight; words are never cut. */
-.nt-box .nt-acts { flex: 1; justify-content: flex-end; gap: var(--sp-2) }
+.nt-box .comp-row .nt-acts { flex: 1; justify-content: flex-end; gap: var(--sp-2) }
 .nt-send-now, .nt-send-later { min-height: 44px; padding-inline: var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 15px; font-weight: 600; text-wrap: balance }
 .nt-send-now { border: 1px solid var(--border-strong, var(--text-muted)); background: transparent; color: var(--text) }
 @media (pointer: coarse) { .nt-more, .nt-below button, .nt-queue button, .nt-stop .nav-i { min-height: 44px } }

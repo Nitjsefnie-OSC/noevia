@@ -396,6 +396,10 @@ async function narrow(browser) {
         const seen = await page.evaluate(() => [...document.querySelectorAll('.nt-box .nt-acts button, .nt-queue button, .nt-queue p')].map((b) => { const r = b.getBoundingClientRect(); return { what: b.textContent.trim() || b.getAttribute('aria-label'), cut: b.scrollWidth > b.clientWidth + 1 || b.scrollHeight > b.clientHeight + 1, out: r.left < 0 || r.right > innerWidth + 0.5, h: Math.round(r.height), button: b.tagName === 'BUTTON' }; }));
         check(seen.length >= 6 && seen.every((x) => !x.cut && !x.out && (!x.button || x.h >= 44)), `${locale} at ${width}: every word of the buttons is there`, seen);
         check(locale === 'en-GB' || seen.some((x) => x.what === 'Novie jetzt sagen'), `${locale} at ${width}: in his language`, seen.map((x) => x.what));
+        const l = await layout(page);
+        check(l.lies === 0, `${locale} at ${width}: nothing lies over his words`);
+        const near = await page.evaluate(() => { const b = [...document.querySelectorAll('.nt-box .nt-acts button')].map((x) => x.getBoundingClientRect()); return b.some((x, i) => b.slice(i + 1).some((y) => Math.max(y.left - x.right, x.left - y.right, y.top - x.bottom, x.top - y.bottom) < 7)); });
+        check(!near, `${locale} at ${width}: the buttons don't touch`);
         await page.screenshot({ path: path.join(OUT, `narrow-${width}-${locale}.png`) });
       }
     } catch (e) { check(false, `${locale}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `narrow-${locale}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
