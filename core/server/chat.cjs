@@ -1548,7 +1548,7 @@ function createChatHandler({
         .replace(require('./rag.cjs').READ_FILE_HINT, '')
         .replace(require('./source-coverage.cjs').READ_FILE_HINT, '') : text);
       sys = dropReader(sys);
-      wire = wire.map((m) => (typeof m.content === 'string' ? { ...m, content: dropReader(m.content) } : m));
+      wire = wire.map((m) => promptPrefix.mapMessageText(m, dropReader));
     }
     automaticAdded = automaticAdded.filter((id) => selectedBoxes.includes(id));
     if (automaticAdded.length) console.log(`[tools] Automatic added ${automaticAdded.join(', ')} for this message`);

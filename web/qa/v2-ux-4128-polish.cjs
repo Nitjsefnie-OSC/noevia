@@ -278,7 +278,7 @@ async function main() {
     console.error('LAYOUT/CHECK FAILURES:\n' + failures.map((f) => '  - ' + f).join('\n'));
     process.exit(1);
   }
-  console.log('ALL 5 VIEWPORTS PASSED');
+  console.log('PASS: all 5 viewports passed');
 }
 
 main().catch((e) => {
