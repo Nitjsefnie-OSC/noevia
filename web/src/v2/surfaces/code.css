@@ -107,3 +107,7 @@
   :is(.code-box-note, .code-box-busy) button { min-height: 44px }
   :is(.code-box-note, .code-box-busy) button { margin-block: -12px }
 }
+
+/* The assistant's own words beside a command, and what the server could not hand over whole. */
+.code-words { margin: 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere }
+.code-missing { margin: var(--sp-2) 0 0; color: var(--text); font-weight: 500 }

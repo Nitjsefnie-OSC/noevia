@@ -37,12 +37,21 @@ const TASKS = {
       approval: { id: 'ap-r3', action: 'execute_command', title: 'Run the search tests', kind: 'execute', command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', paths: [], reason: 'To see what works today', arguments: { command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', cwd: 'packages/search' }, diff: null } },
     { ...base, id: 'r4', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Sort the old recipes', steps: [], assistantOutput: { text: 'I move them into folders by season.', truncated: false },
       approval: { id: 'ap-r4', action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') + '\nls recipes', paths: [], reason: '', arguments: null, diff: null } },
+    // Every change of the call (noevia#4626): three files whole; and one with parts missing.
+    { ...base, id: 'r5', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Name the units in full', steps: [], assistantOutput: { text: 'Three places use the short names.', truncated: false },
+      approval: { id: 'ap-r5', action: 'edit_file', title: 'Name the units in full', kind: 'edit', command: '', paths: ['src/units.ts', 'src/format.ts', 'docs/units.md'], reason: '', arguments: null, diff: null, changesTotal: 3, changes: [
+        { path: 'src/units.ts', oldText: "export const G = 'g';\nexport const ML = 'ml';\n", newText: "export const G = 'gram';\nexport const ML = 'millilitre';\n", oldCut: false, newCut: false },
+        { path: 'src/format.ts', oldText: 'return `${n}${unit}`;\n', newText: 'return `${n} ${unit}`;\n', oldCut: false, newCut: false },
+        { path: 'docs/units.md', oldText: null, newText: '# Units\n\nAll units are written in full.\n', oldCut: false, newCut: false }] } },
+    { ...base, id: 'r6', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Write the seed recipes anew', steps: [], assistantOutput: { text: 'I write the file anew.', truncated: false },
+      approval: { id: 'ap-r6', action: 'edit_file', title: 'Write the seed recipes anew', kind: 'edit', command: '', paths: ['seed/recipes.json'], reason: '', arguments: null, diff: null, changesTotal: 3, changes: [
+        { path: 'seed/recipes.json', oldText: null, newText: '[\n  { "name": "Lentil soup" },\n  { "name": "Flat', oldCut: false, newCut: true }] } },
     { ...base, id: 'r2', status: 'failed', createdAt: now - 1700 * min, updatedAt: now - 1650 * min, task: 'Print one recipe on one page', steps: [], assistantOutput: null },
   ],
   bikes: [{ ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
-const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
+const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4', 'r5', 'r6'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
 const STATE = (id) => ({ repositories: [{ id: `${id}-app` }, { id: `${id}-notes` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
   promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
 
@@ -116,6 +125,10 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       const endAt = () => p.evaluate(() => { const y = document.querySelector('[data-action-end]').getBoundingClientRect().top; return y > 0 && y < window.innerHeight; });
       const there = await endAt(); await p.waitForTimeout(2600);
       check(there && await endAt(), `${at}: he is still at its end after the page has read again`);
+      await go('#/code/recipes/r5', '[data-question]'); await shot('three-files'); await measure('three files');
+      check((await p.locator('[data-action-change]').count()) === 3 && await p.locator('[data-answer="approve"]').count() === 1, `${at}: every file of the call stands above the question`);
+      await go('#/code/recipes/r6', '[data-question]'); await shot('missing'); await measure('parts missing');
+      check((await p.locator('[data-action-cut]').count()) === 2 && await p.locator('[data-answer="approve"]').count() === 0, `${at}: what is missing is said twice, and there is no Allow`);
       await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .recent'); await shot('list'); check((await p.locator('[data-code-page="list"] .recent').count()) === 6, `${at}: the list is the first page`); }
