@@ -313,6 +313,9 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     ("approval_left", "leave_inflight"),
     // noevia-rs#566: an older core that hands off no turn fence: the late approval runs nothing.
     ("approval_left", "leave_unfenced"),
+    // The turn started before its own message was saved, so it never knew its place in the chat: no card stays open for a yes
+    // that would run nothing, and the reply says that nothing was changed.
+    ("approval_left", "leave_unplaced"),
     // #2446: approve_all on the coworker page save's once card approves that call only, no grant is stored.
     ("page_save_approved", "approve_all"),
 ];
@@ -638,6 +641,7 @@ async fn a_detached_turns_card_outlives_its_client(
         "leave_detached",
         "leave_detached_approve",
         "leave_detached_stop",
+        "leave_detached_unplaced",
     ] {
         run_case(fixture, &case, current, Some(how), false, false)
             .await
@@ -1926,6 +1930,7 @@ async fn chat(
         leaving.gone.notify_waiters();
         return (200, String::new(), Vec::new(), false);
     }
+    let sent_body = wtf16::parse(body).unwrap_or(JValue::Null);
     let res = send.send_request(req).await.unwrap();
     let status = res.status().as_u16();
     let kept_header = res.headers().get("x-noevia-detached").is_some();
@@ -1977,6 +1982,9 @@ async fn chat(
                 if event.get("type").as_str() == Some("tool_pending")
                     && !decided.iter().any(|(d, _)| *d == id)
                 {
+                    if decision.ends_with("_unplaced") {
+                        save_own_message(f, &sent_body);
+                    }
                     let status = if decision.starts_with("leave") {
                         leaving.leave.notify_one();
                         0
@@ -2001,6 +2009,24 @@ async fn chat(
         decided,
         kept_header,
     )
+}
+
+/// The turn's own message, saved by its client only once the turn runs.
+fn save_own_message(f: &Front, body: &JValue) {
+    let mut history = arr(body.get("history"));
+    history.push(js::obj([
+        ("role", js::s("user")),
+        ("content", body.get("message").clone()),
+    ]));
+    server_projects::transcript::write(
+        &f.data,
+        &f.user,
+        body.get("chatId").as_str().unwrap(),
+        &history,
+        &server_projects::transcript::Base::Any,
+        None,
+    )
+    .unwrap();
 }
 
 /// POST /api/chat/stop for `chat` (noevia-rs#918): the status and whether a turn was stopped.
@@ -2655,7 +2681,8 @@ async fn run_case(
     let body = input.get("body").clone();
     let chat_id = body.get("chatId").as_str().map(str::to_string);
     if let Some(chat) = &chat_id {
-        if input.get("appendOutcome").as_str().is_none() {
+        let placed = !decide.is_some_and(|d| d.ends_with("_unplaced"));
+        if input.get("appendOutcome").as_str().is_none() && placed {
             let mut history = arr(body.get("history"));
             history.push(js::obj([
                 ("role", js::s("user")),
@@ -2758,6 +2785,9 @@ async fn run_case(
                 ));
             }
             let chat = chat_id.as_deref().ok_or("no chat")?;
+            if decision == "leave_detached_unplaced" {
+                return withdrawn_after_leaving(&f, &script, &decided, chat).await;
+            }
             let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
             while !model_lease_released(&script.lock().unwrap()) {
                 if tokio::time::Instant::now() >= deadline {
@@ -2793,6 +2823,10 @@ async fn run_case(
                 }
                 _ => declined_after_leaving(&f, &script, &decided, chat).await,
             };
+        }
+        if decision == "leave_unplaced" {
+            let chat = chat_id.as_deref().ok_or("no chat")?;
+            return withdrawn_after_leaving(&f, &script, &decided, chat).await;
         }
         if decision == "leave_resent" {
             return approved_after_resend(&f, &script, &decided, chat_id.as_deref()).await;
@@ -3285,6 +3319,40 @@ async fn declined_after_leaving(
             sc.executions,
             sc.errors,
             sc.engine_bodies.len()
+        ));
+    }
+    Ok(())
+}
+
+/// The client left, and the turn doesn't know its place in the chat: the reply is there at once, says that nothing was changed,
+/// and there is no card left to press.
+async fn withdrawn_after_leaving(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: &str,
+) -> Result<(), String> {
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let kept = kept_reply(f, chat).await?;
+    let paused = kept.get("paused");
+    if paused.get("reason").as_str() != Some("withdrawn")
+        || js::stringify(paused.get("declined")) != r#"["drive_trash_file"]"#
+        || kept.get("interrupted") != &JValue::Undefined
+    {
+        return Err(format!("the kept reply: {}", js::stringify(&kept)));
+    }
+    let open = f
+        .approvals
+        .open_in(&f.user, chat)
+        .map_err(|e| format!("{e:?}"))?;
+    let late = decide_card(f, id, "approve").await;
+    let sc = script.lock().unwrap();
+    if !open.is_empty() || late != 404 || !sc.executions.is_empty() || !sc.errors.is_empty() {
+        return Err(format!(
+            "open {open:?}, a late yes {late}, ran {:?}, errors {:?}",
+            sc.executions, sc.errors
         ));
     }
     Ok(())
