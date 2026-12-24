@@ -28,10 +28,10 @@ test('every bidi embedding, override, isolate and direction mark becomes a visib
   // Ordinary text, including accents and right-to-left letters themselves, is untouched.
   for (const s of ['notes.md', 'résumé.md', 'ملاحظات.md', 'noevia projects/QA 648/Text/qa.md', '']) assert.equal(showDirectionControls(s), s);
   // Signs that cannot be seen: shown, too, except where they are part of the writing.
-  for (const c of ['\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF', '\u00AD', '\u061C', '\u3164', '\u{E0061}']) {
+  for (const c of ['\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF', '\u00AD', '\u061C', '\u3164', '\u{E0061}', '\u0000', '\u0008', '\u001B', '\u007F', '\u009B', '\u2028', '\u2800', '\uFE00', '\uFE0E', '\uFE0F', '\u{E0100}']) {
     assert.equal(showDirectionControls(`a${c}b`), `a<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}>b`);
   }
-  for (const s of ['\u{1F469}\u200D\u{1F4BB} done', '\u{1F469}\u{1F3FD}\u200D\u{1F4BB}', '\u2764\uFE0F\u200D\u{1F525}', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645', '\u{1F600}']) assert.equal(showDirectionControls(s), s);
+  for (const s of ['\u{1F469}\u200D\u{1F4BB} done', '\u{1F469}\u{1F3FD}\u200D\u{1F4BB}', '\u2764\uFE0F\u200D\u{1F525}', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645', '\u{1F600}', '\u2764\uFE0F', '1\uFE0F\u20E3', '\u845B\u{E0100}', 'a\tb\nc']) assert.equal(showDirectionControls(s), s);
   const all = showDirectionControls(CONTROLS.join(''));
   assert.doesNotMatch(all, /[‎‏‪-‮⁦-⁩]/);
 });
