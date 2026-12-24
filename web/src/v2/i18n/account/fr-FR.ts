@@ -773,6 +773,7 @@ export const FR_FR_ACCOUNT: Record<AccountKey, string> = {
   "account.storage.folderChange": "Changer de dossier",
   "account.storage.folderMoves": "Choisir un autre dossier ne déplace rien. Le contenu de l’ancien dossier y reste et est alors traité comme n’importe quel autre dossier : les discussions avec un modèle cloud et les agents peuvent le lire.",
   "account.storage.elsewhere": "L’enregistrement ne déplace rien. Le Journal et les fichiers des projets restent où ils sont, et Noevia les cherche ensuite au nouvel endroit.",
+  "account.storage.everywhere": "Ici, le Journal n’a pas de dossier à lui, et Noevia ne peut donc pas le distinguer de vos autres fichiers. L’enregistrement retire de vos projets toutes les copies venant de dossiers liés, et aucune n’est refaite tant que c’est le cas. Les fichiers de votre stockage restent.",
   "account.storage.forgets": "L’enregistrement oublie la connexion au stockage utilisé jusqu’ici. Pour y revenir, vous devrez saisir à nouveau son mot de passe.",
   "account.conn.stDiaryLock": "Le verrou de lecture du Journal est actif : Noevia n’ouvre aucun autre serveur pour le moment. Réessayer ne servira à rien tant que le verrou n’est pas levé dans les Réglages, sous « Clés pour les apps ».",
   "account.storage.folderTop": "Tous les dossiers",

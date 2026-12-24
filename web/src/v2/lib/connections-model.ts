@@ -107,6 +107,13 @@ export function leadsElsewhere(next: StorageConnection, saved: StorageConnection
   return bare(next.baseUrl) !== bare(saved.baseUrl) || next.username !== saved.username || (next.kind === 's3' && bare(next.bucket) !== bare(saved.bucket));
 }
 
+/** Would saving this form leave the Diary without a folder of its own, where it has one now (or nothing is connected)? The server then takes every
+ *  copy from a linked folder out of the projects (server-projects `Diary::of`). Nextcloud's sign-in fills in a folder itself. */
+export function losesDiaryFolder(next: StorageConnection, saved: StorageConnection | null): boolean {
+  const none = (c: StorageConnection) => c.kind === 's3' || (c.kind === 'webdav' && !c.corpusRoot.replace(/\//g, '').trim());
+  return none(next) && !(saved && none(saved));
+}
+
 /** What is still missing before a WebDAV or S3 connection can be tested or saved, or null. */
 export function storageMissing(next: StorageConnection, secret: string, saved: StorageConnection | null): string | null {
   if (next.kind === 'local' || secret || keepsSavedSecret(next, saved)) return next.kind === 'local' || (next.baseUrl.trim() && next.username) ? null : t('account.conn.stNeedDetails');

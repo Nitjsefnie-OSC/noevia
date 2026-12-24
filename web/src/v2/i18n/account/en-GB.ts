@@ -772,6 +772,7 @@ export const EN_GB_ACCOUNT = {
   "account.storage.folderChange": "Change folder",
   "account.storage.folderMoves": "Choosing another folder moves nothing. What is in the old folder stays there and is then treated like any other folder: chats with a cloud model and agents may read it.",
   "account.storage.elsewhere": "Saving this moves nothing. The Diary and project files stay where they are now, and Noevia looks for them in the new place from then on.",
+  "account.storage.everywhere": "Here the Diary has no folder of its own, so Noevia can’t tell it apart from your other files. Saving takes every copy from a linked folder out of your projects, and none are made again while that is so. The files in your storage stay.",
   "account.storage.forgets": "Saving forgets the sign-in for the storage used until now. To go back to it, you type its password again.",
   "account.conn.stDiaryLock": "The Diary read lock is on, so Noevia opens no other server right now. Trying again won't help until the lock is cleared in Settings, under App access keys.",
   "account.storage.folderTop": "All folders",
