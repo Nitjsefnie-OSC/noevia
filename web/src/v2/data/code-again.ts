@@ -1,6 +1,7 @@
 import type { CodeState, CodeTask, StartTask } from '../../shared/code/api';
 import { isMessageStart } from '../lib/code-tab-model';
 import { keepFolder, rememberFolder } from './code-folder';
+import { keepStart, keptStart } from './code-kept-starts';
 
 // What a task was started with, so that one that ended can be tried again with one press. The server keeps only the first 120 characters of the message.
 // The whole start, with its way out to the network, lives as long as the page is open.
@@ -11,6 +12,7 @@ export function rememberStart(user: string, id: string, body: StartTask): void {
   rememberFolder(user, id, body.repository);
   keepFolder(user, body.repository);
   started.set(id, { user, body });
+  keepStart(user, id, body);
 }
 
 /** Whether this server still offers all that the task was started with. */
@@ -21,6 +23,8 @@ const offered = (b: StartTask, state: CodeState): boolean => state.repositories.
 export function startAgain(user: string, task: CodeTask, state: CodeState): { body: StartTask } | { words: string } | null {
   const here = started.get(task.id);
   if (here && here.user === user) return offered(here.body, state) ? { body: here.body } : { words: here.body.prompt };
+  const kept = keptStart(user, task.id);
+  if (kept) return kept.whole && offered(kept.body, state) ? { body: kept.body } : { words: kept.body.prompt };
   return task.task && !isMessageStart(task) ? { words: task.task } : null;
 }
 /** For tests: the page was loaded anew. */

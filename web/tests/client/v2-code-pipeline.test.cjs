@@ -254,6 +254,35 @@ test('Try again: a way out is named on the button and never kept on the device; 
   await openCode(server, { role: 'member', flags: FLAGS, routes: bare({ task: 'Short words' }), task: 'other' }, async (d) => assert.ok(!d.q('[data-again]'), 'a member starts nothing'));
 });
 
+test('Try again after the page was loaded anew: the last five starts are kept for the account, the words with the drafts; another account and a sign-out leave nothing of them', async () => {
+  const WHAT = 'textarea[aria-label="What the task should do"]';
+  const long = `Plan the beds. ${'Mind the frost. '.repeat(20)}`.trim();
+  const { forgetStarts } = await server.ssrLoadModule('/src/v2/data/code-again.ts');
+  const { keepStart, keptStart } = await server.ssrLoadModule('/src/v2/data/code-kept-starts.ts');
+  const { clearAllDrafts } = await server.ssrLoadModule('/src/shared/chat-drafts.ts');
+  const c = codeServer();
+  let kept;
+  await openCode(server, { flags: FLAGS, routes: c.routes, folder: 'web' }, async (d) => {
+    await d.open('may'); await d.press('Run commands'); await d.shut('may');
+    await d.setValue(d.q(WHAT), long); await d.click(d.button('Start task')); await d.settle(100);
+    c.tasks = [{ ...c.tasks[0], ...NOTHING, task: long.slice(0, 120), status: 'failed', error: SAID }];
+    kept = { ...d.w.localStorage };
+  });
+  forgetStarts();
+  const seed = (d) => { for (const [k, v] of Object.entries(kept)) d.w.localStorage.setItem(k, v); };
+  await openCode(server, { flags: FLAGS, routes: c.routes, folder: '', seed, task: 't1' }, async (d) => {
+    await d.click(d.q('[data-again="start"] button')); await d.settle(150);
+    assert.deepEqual(c.starts[1], c.starts[0]);
+    const body = { repository: 'api', prompt: 'words', capabilities: ['read_repository'], domains: [] };
+    for (let i = 0; i < 6; i++) keepStart('u1', `k${i}`, { ...body, prompt: `words ${i}` });
+    assert.deepEqual([0, 1, 5].map((i) => keptStart('u1', `k${i}`)?.body.prompt), [undefined, 'words 1', 'words 5'], 'five, no more');
+    assert.doesNotMatch(d.w.localStorage.getItem('noevia:chat-drafts'), /words 0|Plan the beds/, 'the words of an older one go too');
+    assert.equal(keptStart('someone-else', 'k5'), null);
+    clearAllDrafts();
+    assert.equal(keptStart('u1', 'k5'), null, 'signed out');
+  });
+});
+
 test('an unreviewed change, a task with no commits, and a proposed plan each ask their own question', async () => {
   const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })], changes: LINES }).routes }, fn);
   const plain = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null, review: { status: 'failed', reviewer: 'planner', reason: 'The reviewer did not answer.' } };
