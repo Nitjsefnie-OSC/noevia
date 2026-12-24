@@ -102,9 +102,10 @@ async function run(browser, { width, height, scheme }) {
   let c = await card(NOW, 'codex');
   check(await words(c.locator('[data-cli-gives]')) === 'Its standard model: in Chat', `${tag}: today: where, and no number`);
   await p.locator('[data-old-used]').waitFor();
-  check(await words(p.locator('[data-old-used]')) === '5 projects still use the old connection.', `${tag}: five projects named`);
+  check(await words(p.locator('[data-old-used]')) === '5 projects use the old connection.', `${tag}: five projects named`);
   check(await p.locator('[data-old-project]').count() === 5 && await p.locator('[data-old-remove]').count() === 0, `${tag}: no Remove while projects use it`);
-  await p.locator('[data-old-chatgpt]').scrollIntoViewIfNeeded();
+  check(/only the message you type now, not what was said before/.test(await words(p.locator('[data-old-loses]'))), `${tag}: what moving takes away is said above the button`);
+  await p.locator('[data-old-move]').scrollIntoViewIfNeeded();
   await fits('the ChatGPT card today');
   await touch('[data-old-move], [data-cli-gives] button', 'the ChatGPT card');
   await shot('1-today-chatgpt');
@@ -116,14 +117,14 @@ async function run(browser, { width, height, scheme }) {
   // The default for cloud models points at the old one too: named beside the projects, with its own way out.
   c = await card({ ...NOW, cloudDefault: 'qa-old-gpt', routingMode: 'hybrid' }, 'codex');
   await p.locator('[data-old-clear]').waitFor({ timeout: 8000 });
-  check(await words(p.locator('[data-old-used]')) === '5 projects and your default for cloud models still use the old connection.', `${tag}: projects and default named together`);
+  check(await words(p.locator('[data-old-used]')) === '5 projects and your default for cloud models use the old connection.', `${tag}: projects and default named together`);
   await p.locator('[data-old-clear]').scrollIntoViewIfNeeded();
   await touch('[data-old-clear], [data-old-move]', 'both ways');
   await fits('projects and default');
   await shot('14-default-and-projects');
   await tap(p.locator('[data-old-clear]'));
   await p.locator('[data-old-clear]').waitFor({ state: 'detached', timeout: 8000 });
-  check(await words(p.locator('[data-old-used]')) === '5 projects still use the old connection.', `${tag}: the default is cleared, the projects stay his`);
+  check(await words(p.locator('[data-old-used]')) === '5 projects use the old connection.', `${tag}: the default is cleared, the projects stay his`);
 
   // With the server's list of models.
   c = await card(NAMED, 'claude');

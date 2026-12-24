@@ -216,10 +216,15 @@ test('old connection: names the projects, moves them on one press, each to the s
     await d.waitFor(() => d.q('[data-old-used]'), { what: 'the old connection' });
     assert.equal(d.qa('[data-old-chatgpt]').length, 1);
     assert.ok(d.q('[data-cli-card="codex"] [data-old-chatgpt]'), 'a line on the ChatGPT card, not a card');
-    assert.equal(d.q('[data-old-used]').textContent, '2 projects still use the old connection.');
+    assert.equal(d.q('[data-old-used]').textContent, '2 projects use the old connection.');
     assert.deepEqual(d.qa('[data-old-project]').map((e) => e.getAttribute('data-old-project')), ['p1', 'p2']);
     assert.equal(d.q('[data-old-remove]'), null);
     assert.deepEqual(st.puts, [], 'nothing moves by itself');
+    // What moving takes away stands right above the button, before he presses.
+    const loses = d.q('[data-old-loses]');
+    assert.equal(loses.nextElementSibling, d.q('[data-old-move]'));
+    assert.match(loses.textContent, /only the message you type now, not what was said before, and not the project's files and instructions\. The old connection sends the whole conversation\./);
+    assert.equal(d.q('[data-old-chatgpt] [class*="warning"]'), null, 'both ways work: nothing pushes');
     st.refuse = 'p2';
     await d.click(d.q('[data-old-move]'));
     await d.waitFor(() => d.q('[data-old-error]'), { what: 'the one that did not move' });
@@ -313,7 +318,7 @@ test('old connection: with only the default left there is a way out, from Hybrid
     await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
       await cards(d, '[data-old-chatgpt]');
       await d.waitFor(() => d.q('[data-old-clear]'), { what: `the way out in ${mode}` });
-      assert.equal(d.q('[data-old-used]').textContent, 'Your default for cloud models still uses the old connection.');
+      assert.equal(d.q('[data-old-used]').textContent, 'Your default for cloud models uses the old connection.');
       assert.match(d.q('[data-old-default]').textContent, says, 'what happens is said before he presses');
       assert.equal(d.q('[data-old-remove]'), null);
       assert.equal(st.saved, undefined, 'nothing is cleared by itself');
@@ -333,13 +338,13 @@ test('old connection: the default and projects are both named, and each has its 
   await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
     await cards(d, '[data-old-chatgpt]');
     await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default' });
-    assert.equal(d.q('[data-old-used]').textContent, '2 projects and your default for cloud models still use the old connection.');
+    assert.equal(d.q('[data-old-used]').textContent, '2 projects and your default for cloud models use the old connection.');
     assert.match(d.q('[data-old-cloud-only]').textContent, /Project p3/, 'a project that answers only through the cloud is named first');
     await d.click(d.q('[data-old-move]'));
     await d.waitFor(() => !d.q('[data-old-project]'), { what: 'the projects moved' });
     assert.equal(st.saved, undefined, 'the default is his own press');
     assert.equal(d.q('[data-old-remove]'), null);
-    assert.equal(d.q('[data-old-used]').textContent, 'Your default for cloud models still uses the old connection.');
+    assert.equal(d.q('[data-old-used]').textContent, 'Your default for cloud models uses the old connection.');
     await d.click(d.q('[data-old-clear]'));
     await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove' });
   });
@@ -390,4 +395,15 @@ test('old connection: Remove looks once more first, a failed read says so, and w
     assert.match(d.text(), /ChatGPT is not signed in here any more after that/);
     assert.doesNotMatch(d.text(), /The new sign-in stays as it is/);
   });
+});
+
+test('what moving takes away is said in all nine languages, and no language says "still"', async () => {
+  const seen = new Set();
+  for (const [locale, still] of [['en-GB', /\bstill\b/], ['de-DE', /\bnoch\b/], ['es-ES', /\baún\b/], ['fr-FR', /\bencore\b/], ['it-IT', /\bancora\b/], ['nb-NO', /\bfortsatt\b/], ['nl-NL', /\bnog\b/], ['pt-BR', /\bainda\b/], ['sv-SE', /\bfortfarande\b/]]) {
+    const words = Object.values(await server.ssrLoadModule(`/src/v2/i18n/engine/${locale}.ts`)).find((v) => v && typeof v === 'object' && 'ai.cli.old.moveLoses' in v);
+    assert.ok(words, locale);
+    assert.match(words['ai.cli.old.moveLoses'], /ChatGPT/); seen.add(words['ai.cli.old.moveLoses']);
+    for (const k of ['projects.one', 'projects.other', 'both.one', 'both.other', 'defaultOnly']) assert.doesNotMatch(words[`ai.cli.old.${k}`], still, `${locale} ${k}`);
+  }
+  assert.equal(seen.size, 9);
 });

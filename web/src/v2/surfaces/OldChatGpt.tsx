@@ -115,6 +115,8 @@ export function OldChatGpt({ rows, gives, signedIn, onChanged }: { rows: readonl
           {usable ? (
             <>
               {!gives?.models && <p className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.noNames')}</p>}
+              {/* Moving takes something away: a turn on the new sign-in carries only the typed message (cli-turn-client.cjs). Goes when the server sends more. */}
+              <p data-old-loses="" className="max-w-prose text-xs text-fg-muted">{t('ai.cli.old.moveLoses')}</p>
               <Button size="sm" variant="secondary" data-old-move="" className="self-start max-md:min-h-touch" disabled={busy || !ready} onClick={() => void move()}>
                 {t.plural('ai.cli.old.move', projects.length)}
               </Button>
