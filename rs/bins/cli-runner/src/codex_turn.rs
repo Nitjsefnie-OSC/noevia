@@ -136,6 +136,22 @@ pub trait Conversation {
     }
 }
 
+/// Lent to [`run`], so that what the turn learned can be read afterwards.
+impl<T: Conversation> Conversation for &mut T {
+    fn hello(&self) -> Value {
+        (**self).hello()
+    }
+    fn on(&mut self, m: &Value) -> Step {
+        (**self).on(m)
+    }
+    fn failed(&self) -> Value {
+        (**self).failed()
+    }
+    fn hurry(&self) -> Option<(Duration, Value)> {
+        (**self).hurry()
+    }
+}
+
 /// What one line from codex means: messages to send back, events to relay, and whether the turn is over.
 #[derive(Default, Debug)]
 pub struct Step {

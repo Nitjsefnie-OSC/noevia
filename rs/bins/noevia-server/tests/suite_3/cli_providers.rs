@@ -2526,3 +2526,31 @@ async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay(
     let r = call(on, "POST", "/api/chat", MEMBER, &chat("provider:p-1", "gpt-6-sol")).await;
     assert_eq!(r.status, 502, "{}", r.body);
 }
+
+/// Gemini's models are the ones agy named in the account's last turn: not known before it, picked by name after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn gemini_s_models_are_known_after_its_first_turn() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let on = front_with(&w, true, true).await;
+    let router = store_router(&w, true);
+    let ask = |model: &str| {
+        serde_json::json!({"userId": B, "prompt": "hi", "cli": "agy", "model": model}).to_string()
+    };
+    let (login, _) = sign_in(on, MEMBER, "agy", "good-code").await;
+    let path = events_path("agy", &login);
+    let (_, done) = sse(on, &path, MEMBER, "", "\"t\":\"status\"", 15).await;
+    assert!(done.contains("\"state\":\"signed_in\""), "{done}");
+    let agy = entry(&cli_list(on, MEMBER).await, "agy");
+    assert_eq!(agy["uses"]["chat"]["ok"], true, "{agy}");
+    assert_eq!(agy["models"], Value::Null, "{agy}");
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("fake-pro")).await;
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("gemini-cli")).await;
+    assert_eq!(status, 200, "the default still answers: {body}");
+    let agy = entry(&cli_list(on, MEMBER).await, "agy");
+    assert_eq!(ids(&agy["models"]), ["fake-model", "fake-pro"], "{agy}");
+    assert_eq!(agy["models"][1]["name"], "Fake Pro");
+    let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("fake-other")).await;
+    assert_eq!(status, 409, "{body}");
+}

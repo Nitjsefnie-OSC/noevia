@@ -66,7 +66,7 @@ if [ "$turn" = 1 ]; then
     sleep 30
     exit 0
   fi
-  echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"model","currentValue":"fake-model"}]}}'
+  echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"model","currentValue":"fake-model","options":[{"value":"fake-model","name":"Fake Model"},{"value":"fake-pro","name":"Fake Pro"}]}]}}'
   read -r line
   printf '%s' "$line" > "$out/agy.prompt"
   case "$line" in

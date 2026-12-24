@@ -2200,6 +2200,37 @@ fn an_owner_started_gemini_turn_is_text_only_and_leaves_nothing() {
     assert!(!t.path().join("homes/20002/agy.args").exists());
 }
 
+/// The models agy names in a turn's session are the account's own from then on: kept over a restart and a status read,
+/// nobody else's, and gone with the sign-in.
+#[test]
+fn the_models_agy_offers_are_reported_after_a_turn_until_the_sign_out() {
+    let t = tempfile::tempdir().unwrap();
+    let models = |r: &Runner, user: &str| {
+        let (a, _, raw) = r.call(&r.req(user, Op::Status, Some(Cli::Agy)));
+        assert!(a.ok, "{raw}");
+        let mut facts = a.providers.unwrap();
+        let ids = facts.remove(0).models;
+        ids.map(|l| l.into_iter().map(|m| m.id).collect::<Vec<_>>())
+    };
+    let offered = Some(vec!["fake-model".to_owned(), "fake-pro".to_owned()]);
+    {
+        let r = codex_runner(t.path());
+        agy_sign_in(&r, A);
+        assert_eq!(models(&r, A), None, "nothing said yet");
+        let (a, _, ended) = turn(&r, A, Cli::Agy, prompt("hi"));
+        assert!(a.ok && ended, "{a:?} {}", r.log_text());
+        assert_eq!(models(&r, A), offered);
+        assert_eq!(models(&r, B), None);
+    }
+    let r = codex_runner(t.path());
+    assert!(r.call(&r.req(A, Op::Refresh, Some(Cli::Agy))).0.ok);
+    assert_eq!(models(&r, A), offered);
+    assert!(r.call(&r.req(A, Op::Logout, Some(Cli::Agy))).0.ok);
+    assert_eq!(models(&r, A), None);
+    agy_sign_in(&r, A);
+    assert_eq!(models(&r, A), None, "a new sign-in has not said yet");
+}
+
 /// A permission request (the hook did not refuse) is answered "cancelled" and stops the turn, as does a tool call that
 /// completed: agy is killed both times.
 #[test]

@@ -362,7 +362,12 @@ fn models_of(f: &Facts) -> Option<Vec<Model>> {
     if f.state != "signed_in" {
         return None;
     }
-    documented(f.cli, f.version.as_deref())
+    let own = f.models.clone().map(|mut l| {
+        l.retain(Model::is_valid);
+        l
+    });
+    own.filter(|l| !l.is_empty())
+        .or_else(|| documented(f.cli, f.version.as_deref()))
 }
 
 /// One entry of the account's list: the provider object, its switch, what it is good for and its models.
@@ -1702,6 +1707,7 @@ mod tests {
             checked_at: Some(1),
             login_id: None,
             turns: false,
+            models: None,
         };
         let p = provider(&f);
         assert_eq!(p["email"], "s\u{2026}@example.com");
@@ -1756,6 +1762,7 @@ mod tests {
             checked_at: Some(1),
             login_id: None,
             turns: true,
+            models: None,
         };
         // Confirmed -> revokeConfirmed=true, no warning/failure keys.
         let mut ok_v = provider(&facts);
