@@ -34,7 +34,7 @@ async function openProject(server, { role = 'admin', flags = {}, tab = '', proje
 }
 /** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `options` opens the box's Options, where most of what a task may do is set.
  *  `button` finds a button by its words or by its name: the box's Start and Stop are pictures. */
-async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, options = true, hash, projects = [PROJECT] } = {}, fn) {
+async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, options = true, inView = true, hash, projects = [PROJECT] } = {}, fn) {
   const world = { flags };
   const handler = (rel, method, body, requests) => {
     if (rel === '/api/features') return { flags: world.flags };
@@ -48,6 +48,11 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });
     const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
+    // jsdom has no layout: everything observed is in view at once, unless the test holds it back (`inView: false`, then `d.reveal()`).
+    const watching = new Set();
+    const before = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); setTimeout(() => { if (watching.has(this)) void d.act(async () => this.cb([{ isIntersecting: inView, target: el }])); }, 0); } unobserve() {} disconnect() { watching.delete(this); } };
+    const reveal = () => d.act(async () => { for (const o of [...watching]) if (o.el.hasAttribute('data-action-end')) o.cb([{ isIntersecting: true, target: o.el }]); });
     const { CodeSurface } = await d.ssr('/src/v2/surfaces/Code.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(CodeSurface)));
@@ -59,7 +64,7 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); }); await d.settle(200); };
     /** The question in the box's place: its words and its answers. */
     const question = () => { const q = d.q('[data-question]'); return q && { el: q, title: q.querySelector('p').textContent, detail: q.querySelectorAll('p')[1]?.textContent ?? '', answers: [...q.querySelectorAll('button')].map((b) => b.textContent) }; };
-    return fn({ ...d, world, button, dialogButton, goTo, question });
+    try { return await fn({ ...d, world, button, dialogButton, goTo, question, reveal }); } finally { globalThis.IntersectionObserver = before; }
   });
 }
 const count = (requests, re, method) => requests.filter((r) => re.test(r.url) && (!method || r.method === method)).length;

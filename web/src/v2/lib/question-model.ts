@@ -42,17 +42,36 @@ export function actionParts(a: CodeApproval): ActionParts {
   };
 }
 
-/** Whether everything the answer would allow is on the screen. An edit with neither its whole text nor the call it came from is not, nor is a command nobody
- *  handed over: then there is no Allow. */
+/** Every text anywhere in the call. */
+const textsOf = (v: unknown): string[] => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(textsOf) : []);
+
+/** Whether everything the answer would allow is on the screen; if not, there is no Allow. The server hands over the call itself (`arguments`) uncut, but it cuts the
+ *  two texts of an edit without saying so, and of several changes it names only the first. The rule is Security's (review of #4606). */
 export function isWhole(a: CodeApproval): boolean {
   if (a.action === 'review_change') return true; // the change is named by its commits, and shown beside it
   if (a.action === 'approve_plan') return !!(planView(a.plan) ?? planView(a.arguments));
-  const args = record(a.arguments);
-  const hasCall = args ? Object.keys(args).length > 0 : !!a.arguments;
-  if (hasCall) return !a.diff || !maybeCut(a.diff) || Object.values(args ?? {}).some((v) => (typeof v === 'string' ? v : JSON.stringify(v) ?? '').length >= SERVER_TEXT);
-  if (a.action === 'edit_file') return !!a.diff && !maybeCut(a.diff) && typeof a.diff.newText === 'string';
-  if (a.action === 'execute_command' || a.action === 'install_dependency') return !!a.command;
-  return !(a.diff && maybeCut(a.diff)) && !!(a.command || a.diff || a.paths?.length || a.title);
+  const { diff } = a;
+  const texts = textsOf(a.arguments);
+  const paths = (Array.isArray(a.paths) ? a.paths : []).filter((p) => typeof p === 'string' && p !== '');
+  // Each text that may be cut must stand in the call from its first character on, not just any long text. Old and new often begin alike: then each needs its own.
+  const cut = [diff?.oldText, diff?.newText].filter((x): x is string => typeof x === 'string' && x.length >= SERVER_TEXT);
+  if (!cut.every((x) => texts.filter((v) => v.startsWith(x)).length >= cut.filter((y) => y === x).length)) return false;
+  // Another file than the first change's: the call must name it, and hold more than names and that first change.
+  const others = diff ? paths.filter((p) => p !== diff.path) : [];
+  if (others.length > 0 && !(others.every((p) => texts.some((v) => v.includes(p))) && texts.some((v) => v !== '' && !paths.includes(v) && v !== diff?.oldText && v !== diff?.newText))) return false;
+  switch (a.action) {
+    case 'edit_file': return typeof diff?.newText === 'string' || texts.some((v) => v !== '' && v !== diff?.path && !paths.includes(v));
+    case 'execute_command': case 'install_dependency': return !!a.command;
+    case 'delete': return !!(a.command || paths.length || diff);
+    default: return !!(a.command || diff || paths.length || texts.length || a.title);
+  }
+}
+
+/** How many lines the action has on the page. */
+export function actionLines(a: CodeApproval): number {
+  const p = actionParts(a);
+  const lines = (text: string) => (text ? text.split('\n').length : 0);
+  return lines(p.command) + (p.change?.rows.length ?? 0) + p.paths.length + p.rest.reduce((n, [, text]) => n + lines(text), 0);
 }
 
 export interface QuestionWords {

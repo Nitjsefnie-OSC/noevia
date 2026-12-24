@@ -35,12 +35,14 @@ const TASKS = {
     { ...base, id: 'r1', status: 'running', createdAt: now - 9 * min, updatedAt: now - 5 * min, task: 'Search recipes by ingredient', steps: [{ id: '1', title: 'Read the project', status: 'done' }, { id: '2', title: 'Run the tests', status: 'running' }], assistantOutput: { text: 'I start with the tests, to see what the search does today.', truncated: false } },
     { ...base, id: 'r3', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Update the search library', steps: [{ id: '1', title: 'Read the project', status: 'done' }], assistantOutput: { text: 'The search library has a newer version. I run its tests before I change anything.', truncated: false },
       approval: { id: 'ap-r3', action: 'execute_command', title: 'Run the search tests', kind: 'execute', command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', paths: [], reason: 'To see what works today', arguments: { command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', cwd: 'packages/search' }, diff: null } },
+    { ...base, id: 'r4', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Sort the old recipes', steps: [], assistantOutput: { text: 'I move them into folders by season.', truncated: false },
+      approval: { id: 'ap-r4', action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') + '\nls recipes', paths: [], reason: '', arguments: null, diff: null } },
     { ...base, id: 'r2', status: 'failed', createdAt: now - 1700 * min, updatedAt: now - 1650 * min, task: 'Print one recipe on one page', steps: [], assistantOutput: null },
   ],
   bikes: [{ ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
-const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => t.id !== 'r3').map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
+const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
 const STATE = (id) => ({ repositories: [{ id: `${id}-app` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
   promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
 
@@ -105,6 +107,12 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
         await p.locator('[data-phone-tab="code"]').tap(); await p.locator('[data-phone-menu="code"] .recent').first().waitFor({ state: 'visible' }); await p.waitForTimeout(500); await shot('menu');
       } else check((await p.locator('[data-rail-list="code"] .recent').count()) === 6, `${at}: all six tasks are in the menu`);
       await go('#/code/recipes/r3', '[data-question]'); await shot('command'); await measure('a command');
+      await go('#/code/recipes/r4', '[data-question-more]'); await shot('long'); await measure('a long command');
+      const allow = p.locator('[data-answer="approve"]');
+      const top = await p.locator('[data-action-code] [data-line]').first().boundingBox();
+      check(top && top.y > 0 && top.y < h && await allow.isDisabled() && await p.locator('[data-answer="deny"]').isEnabled(), `${at}: a long command is met at its start, and only Decline works`);
+      await p.locator('[data-question-more]').focus(); await p.keyboard.press('Enter'); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
+      check(await allow.isEnabled(), `${at}: after its end was in view, reached with the keyboard, it can be allowed`); await shot('long-end');
       await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .recent'); await shot('list'); check((await p.locator('[data-code-page="list"] .recent').count()) === 6, `${at}: the list is the first page`); }

@@ -13,7 +13,7 @@ import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
 import { isActiveCode, taskTitle } from '../lib/code-tab-model';
-import { questionWords } from '../lib/question-model';
+import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
@@ -119,6 +119,21 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
   return [ref, room && !isMobile];
 }
 
+/** Whether the end of the action `id` has been in view, wherever it stands and scrolls: not known in the first moment, then `below` or `seen`. Without a way to tell it
+ *  stays `below`. */
+function useSeen(id: string, end: React.RefObject<HTMLElement | null>, split: boolean): 'unknown' | 'below' | 'seen' {
+  const [seen, setSeen] = useState('');
+  const [below, setBelow] = useState('');
+  useEffect(() => {
+    if (!id || seen === id || !end.current) return undefined;
+    if (typeof IntersectionObserver === 'undefined') { setBelow(id); return undefined; }
+    const look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting)) setSeen(id); else setBelow(id); });
+    look.observe(end.current);
+    return () => look.disconnect();
+  }, [id, seen, end, split]);
+  return seen === id ? 'seen' : below === id ? 'below' : 'unknown';
+}
+
 function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject }: {
   head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
 }) {
@@ -128,12 +143,23 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
   const { read, again } = useChanges(project.id, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
-  const block = approval && hasActionCode(approval) ? <ActionCode approval={approval} /> : changes ? <ChangedCode changes={changes} /> : null;
+  const start = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLSpanElement>(null);
+  const endMark = <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />;
+  const inCode = !!approval && hasActionCode(approval);
+  const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <ChangedCode changes={changes} /> : null;
   const split = beside && !!block;
+  const seen = useSeen(approval?.id ?? '', end, split);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes. Someone who has scrolled up to read is not moved.
+  // An action that is longer than the page is met at its start: he reads down to its end, and can then allow it.
   const atEnd = useRef(true);
-  useEffect(() => { const el = scroller.current; if (el && task && atEnd.current) el.scrollTop = el.scrollHeight; }, [task, read]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !task || !atEnd.current) return;
+    const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
+    el.scrollTop = from !== null && el.scrollHeight - from > el.clientHeight ? from - 12 : el.scrollHeight;
+  }, [task, read]);
   return (
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
@@ -152,6 +178,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {task && <ChangesNote read={read} again={again} />}
             {approval && !canAct && <p className="code-about">{questionWords(approval).title}</p>}
             {approval && <ActionWords approval={approval} />}
+            {approval && !inCode && endMark}
             {!split && block}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <NewTask project={project} state={state} canAct={canAct} />}
@@ -159,7 +186,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} onProject={onProject} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -170,8 +197,10 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 
 /** The one place he acts in: the message box, or the question that waits, in its place. The question never takes the focus. While he is in the middle of writing it
  *  only says that it is there, and comes when he stops; what he wrote is kept and is back after his answer. */
-function Bottom({ project, projects, code, state, task, scroller, onProject }: {
-  project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>; onProject: (id: string) => void;
+function Bottom({ project, projects, code, state, task, scroller, seen, onRead, onProject }: {
+  project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
+  /** Whether the end of the action has been in view. */
+  seen: 'unknown' | 'below' | 'seen'; onRead: () => void; onProject: (id: string) => void;
 }) {
   const t = useT();
   const form = useCodeForm(project.id, state, code, (id) => goPath('code', project.id, id));
@@ -195,6 +224,7 @@ function Bottom({ project, projects, code, state, task, scroller, onProject }: {
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
       {words && approval && !later
         ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
+            unread={seen !== 'seen' && words.approve ? { label: seen === 'below' ? t.plural('projects.code.q.goesOn', actionLines(approval)) : '', onRead } : undefined}
             decline={{ label: words.decline, onAnswer: answer('deny') }}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}
             approve={words.approve ? { label: words.approve, onAnswer: answer('approve') } : undefined} />
