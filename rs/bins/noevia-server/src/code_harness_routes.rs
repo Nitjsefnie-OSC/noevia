@@ -53,16 +53,34 @@ pub(crate) fn installed(app: &App) -> (String, String) {
         .unwrap_or_default()
 }
 
+/// Why this deployment cannot run the harness (`None`: it runs it). `running` is the id of the one it runs.
+fn unavailable(e: &Entry, running: &str) -> Option<&'static str> {
+    if !e.pinnable {
+        Some(CANNOT_PIN)
+    } else if e.id == running {
+        None
+    } else {
+        Some(NOT_INSTALLED)
+    }
+}
+
+/// Why Code cannot run the harness that signs in with `cli`'s own login (`None`: it can). A CLI no harness signs in
+/// with, and every one while Code itself is off, is not installed for Code.
+pub(crate) fn unavailable_with(app: &App, cli: Cli) -> Option<&'static str> {
+    if !crate::code_routes::feature(app, server_features::Feature::CodeHarness) {
+        return Some(NOT_INSTALLED);
+    }
+    REGISTRY
+        .iter()
+        .find(|e| e.cli.and_then(Cli::parse) == Some(cli))
+        .map_or(Some(NOT_INSTALLED), |e| unavailable(e, &installed(app).0))
+}
+
 /// One registry row as the route answers it.
 fn row(e: &Entry, running: &(String, String), signed_in: &[Cli]) -> Value {
     let is_running = e.id == running.0;
-    let (available, reason) = if !e.pinnable {
-        (false, Some(CANNOT_PIN))
-    } else if is_running {
-        (true, None)
-    } else {
-        (false, Some(NOT_INSTALLED))
-    };
+    let reason = unavailable(e, &running.0);
+    let available = reason.is_none();
     let signed = e
         .cli
         .and_then(Cli::parse)

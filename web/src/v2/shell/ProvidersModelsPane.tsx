@@ -22,6 +22,7 @@ import '../i18n/common';
 import '../i18n/engine';
 import '../i18n/settings';
 import { cliStatusLine } from '../lib/cli-provider-status';
+import { givesLine } from '../lib/sign-in-gives';
 import { machineName } from '../lib/engine-machines';
 import { plainError } from '../lib/errors';
 import { cn } from '../lib/utils';
@@ -289,10 +290,12 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
 
   const cliStatus = (p: CliProvider): { dot: Dot; text: string } => {
     if (!p.enabled) return { dot: 'idle', text: t('common.off') };
-    if (p.state === 'signed_in' && p.email) return { dot: 'ok', text: t('ai.cli.status.signedInAs', { email: p.email }) };
+    const given = cli.gives.of(p);
+    if (given) return { dot: given.verdict === 'gives' ? 'ok' : given.verdict === 'none' ? 'warn' : 'idle', text: givesLine(t, given) };
+    if (p.state === 'signed_in' && p.email) return { dot: 'idle', text: t('ai.cli.status.signedInAs', { email: p.email }) };
     if (p.state === 'unknown' && p.checkedAt == null) return { dot: 'idle', text: t('ai.cli.status.notChecked') };
     const line = cliStatusLine(p);
-    return { dot: p.state === 'signed_in' ? 'ok' : line.dot === 'error' ? 'err' : line.dot === 'warning' ? 'warn' : 'idle', text: t(line.key, line.params) };
+    return { dot: line.dot === 'error' ? 'err' : line.dot === 'warning' ? 'warn' : 'idle', text: t(line.key, line.params) };
   };
   const machineStatus = (m: Machine): { dot: Dot; text: string } => {
     if (m.enabled === false) return { dot: 'idle', text: t('common.off') };
@@ -334,7 +337,7 @@ export function ProvidersModelsPane({ targetSection = null, targetNonce = 0 }: {
     const switchable = SWITCHABLE_CLI.includes(selCli.cli);
     detail = (
       <div data-pm-detail={effective} className="flex min-w-0 flex-col gap-4">
-        <CliProviderCards only={selCli.cli} providers={cli.providers} onProvider={cli.update} reload={cli.reload} onGone={() => cli.hide()} triggerSignIn={signInFor} onTriggerHandled={() => setSignInFor(null)} />
+        <CliProviderCards only={selCli.cli} providers={cli.providers} gives={cli.gives} onProvider={cli.update} reload={cli.reload} onGone={() => cli.hide()} triggerSignIn={signInFor} onTriggerHandled={() => setSignInFor(null)} />
         {switchable && (
           <SettingCard>
             <SettingRow label={t('settings.pm.useInChat')} hint={t('settings.pm.useInChatHint')}>

@@ -912,6 +912,7 @@ impl Inner {
             checked_at: None,
             login_id,
             turns: installed && matches!(cli, Cli::Claude | Cli::Codex | Cli::Agy),
+            models: None,
         };
         if !installed {
             f.version = None;
@@ -921,10 +922,12 @@ impl Inner {
         match uid.and_then(|u| self.known(u, cli)) {
             Some(k) => {
                 f.state = k.state;
-                f.version = k.version.or(f.version);
+                // The program that runs now, not the one of the account's last status read.
+                f.version = f.version.or(k.version);
                 f.plan = k.plan;
                 f.email = k.email;
                 f.checked_at = k.checked_at;
+                f.models = k.models;
             }
             None => {
                 f.state = match (cli, uid) {
@@ -1443,6 +1446,8 @@ impl Inner {
             let mut k = self.known(l.uid, l.cli).unwrap_or_default();
             k.state = "signed_in".into();
             k.checked_at = Some(now_ms());
+            // Another Google account may be offered others.
+            k.models = None;
             self.set_known(l.uid, l.cli, k);
         } else if matches!(l.cli, Cli::Claude | Cli::Codex) {
             let _ = self.refresh(l.uid, l.cli).await;
@@ -1610,7 +1615,14 @@ impl Inner {
         } else if cli == Cli::Agy {
             let args = agy_turn::args(&dirs.cli_home);
             let command = spawn::command(&self.cfg, cli, uid, &dirs.cli_home, &args, false);
-            self.agy_run(w, command, turn, &guard.cancel).await;
+            let models = self.agy_run(w, command, turn, &guard.cancel).await;
+            // Still under the turn's guard: a sign-out waits for it, so this never outlives the sign-in.
+            if let (Some(models), Some(mut k)) = (models, self.known(uid, cli)) {
+                if k.models.as_ref() != Some(&models) {
+                    k.models = Some(models);
+                    self.set_known(uid, cli, k);
+                }
+            }
         } else {
             let args: Vec<OsString> = codex_turn::args(&dirs.scratch)
                 .into_iter()
@@ -1637,22 +1649,24 @@ impl Inner {
         write_line(w, &cli_runner_proto::TurnLine::End).await;
     }
 
-    /// agy's turn runs in the runner's own directory, which holds the hook that refuses its tools.
+    /// agy's turn runs in the runner's own directory, which holds the hook that refuses its tools. Answers the models
+    /// agy offered the account in it.
     async fn agy_run(
         &self,
         w: &mut (impl AsyncWriteExt + Unpin),
         mut command: std::process::Command,
         turn: cli_runner_proto::TurnRequest,
         cancel: &Notify,
-    ) {
+    ) -> Option<Vec<cli_runner_proto::models::Model>> {
         let Ok(workspace) = agy_turn::workspace(&self.cfg.homes) else {
             let ev = codex_turn::Conversation::failed(&agy_turn::Turn::new(turn, &self.cfg.homes));
             write_line(w, &cli_runner_proto::TurnLine::Turn { ev }).await;
-            return;
+            return None;
         };
         command.current_dir(&workspace);
-        let turn = agy_turn::Turn::new(turn, &workspace);
-        codex_turn::run(w, command, turn, cancel).await;
+        let mut turn = agy_turn::Turn::new(turn, &workspace);
+        codex_turn::run(w, command, &mut turn, cancel).await;
+        turn.take_models()
     }
 
     /// Stops the account's turn on `cli` (`None`: on any), if one runs, and waits until it is gone: its home is about
@@ -1807,6 +1821,7 @@ impl Inner {
             k.state = "signed_out".into();
             k.plan = None;
             k.email = None;
+            k.models = None;
             k.checked_at = Some(now_ms());
             if let Ok(mut removals) = self.removals.lock() {
                 *removals.entry((uid, cli)).or_insert(0) += 1;
@@ -2269,6 +2284,29 @@ mod tests {
             serde_json::to_string(&Refusal::Starting).unwrap(),
             "\"starting\""
         );
+        runner.shutdown();
+    }
+
+    /// After a new image the account's saved version is the old program's: the one read at start is reported.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_version_reported_is_the_installed_one() {
+        let t = tempfile::tempdir().unwrap();
+        let runner = start(test_config(t.path())).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        assert!(inner.probed_within(Duration::from_secs(30)).await);
+        let uid = inner.uid_for("h").unwrap();
+        inner.set_known(
+            uid,
+            Cli::Claude,
+            Known {
+                state: "signed_in".into(),
+                version: Some("0.0.1".into()),
+                checked_at: Some(now_ms()),
+                ..Known::default()
+            },
+        );
+        let version = inner.facts("h", Cli::Claude).version;
+        assert_eq!(version.as_deref(), Some("9.9.9"));
         runner.shutdown();
     }
 

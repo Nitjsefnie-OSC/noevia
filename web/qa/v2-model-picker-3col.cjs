@@ -512,7 +512,7 @@ async function runComputerUseWalkthrough(browser, base) {
   check(effortHeadLines > 0 && effortHeadLines <= 22, `CU walkthrough project chat: Thinking level label stays single-line (${effortHeadLines}px <= 22px)`);
   await p.getByRole('radio', { name: /Set as project default/i }).click();
   await p.waitForTimeout(150);
-  await p.getByRole('option', { name: /Claude.*Each message starts fresh/i }).first().click();
+  await p.getByRole('option', { name: /Claude.*Starts fresh with every message/i }).first().click();
   await p.waitForTimeout(300);
   check(projSaves.some((s) => s?.provider === 'claude-cli' && s?.model === 'claude-cli'), `CU walkthrough project chat: Set as project default saved Claude (${JSON.stringify(projSaves)})`);
   check(errors.length === 0, `CU walkthrough: no pageerrors (${errors.join('; ')})`);

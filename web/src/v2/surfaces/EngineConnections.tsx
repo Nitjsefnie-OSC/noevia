@@ -507,6 +507,8 @@ function WhoAnswers({ machines, roles, models, routing, providers, failed, onCha
 export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles, addRequest = 0, children }: { isAdmin: boolean; models: InstalledModel[] | null; roles: AutoRoles | null; onMachines?: (v: MachinesView) => void; onChangeRoles?: () => void; addRequest?: number; children?: ReactNode }) {
   const t = useT();
   const gpt = useFeature('chatgptOAuth');
+  // One way per provider: where accounts sign in through their own program, ChatGPT does too (its card names the old connection).
+  const signIns = useFeature('cliSignIn');
   const [machinesFailed, setMachinesFailed] = useState(false);
   // One read of the saved providers and the routing for the account cards and the role table; the services list below reads its own and
   // re-reads when either side changes, so a provider moving between a card and the list shows in both.
@@ -530,7 +532,7 @@ export function Connections({ isAdmin, models, roles, onMachines, onChangeRoles,
       </div>
       {children}
       <div data-engine-section="connections" className="flex scroll-mt-14 flex-col gap-8 max-sm:gap-6">
-        <Subscriptions extra={isAdmin && gpt.on ? <ul><ChatGptAccount /></ul> : undefined} />
+        <Subscriptions extra={isAdmin && gpt.on && signIns.known && !signIns.on ? <ul><ChatGptAccount /></ul> : undefined} />
         <Accounts admin={isAdmin} providers={providers} routing={routing} error={error} onRetry={reload} onChanged={reload} />
         <div data-engine-section="machines" className="flex scroll-mt-14 flex-col gap-6 border-t border-border pt-6">
           <ProvidersSection

@@ -164,6 +164,17 @@ test('a plain chat on a stub subscription sends only the typed message to the in
   }
 });
 
+test('a model picked from a subscription goes to the internal turn path; its row id is the default and is not sent', async (t) => {
+  const seen = await fakeStore(t);
+  for (const [row, model, sent] of [['claude-cli', 'opus', { model: 'opus' }], ['codex-cli', 'gpt-6-sol', { cli: 'codex', model: 'gpt-6-sol' }], ['claude-cli', 'claude-cli', {}]]) {
+    seen.length = 0;
+    const r = await send(t, { source: `cli:${row}`, model, body: { effort: 'high' } });
+    assert.equal(r.refusal, undefined, JSON.stringify(r.refusal));
+    assert.equal(seen.length, 1);
+    assert.deepEqual(seen[0].body, { userId: 'alice', prompt: 'What I typed', ...sent }, `${row} ${model}`);
+  }
+});
+
 test('a signed-out account is refused: the runner for a subscription, the sign-in for ChatGPT', async (t) => {
   const seen = await fakeStore(t, { events: [{ type: 'error', kind: 'not_signed_in' }] });
   const claude = await send(t, { source: 'cli:claude-cli', model: 'claude-cli' });
@@ -284,6 +295,16 @@ test('Cloud routing keeps a chat that read the Diary on this box, and a Diary ch
     assert.ok(r.sse.includes('"routing":{"route":"local","reason":"sensitive-rule"}'), `${label}: held local by the Diary rule: ${r.sse.slice(0, 300)}`);
     assert.ok(!where(r).includes('ext.invalid'), `${label}: stays on this box, went to ${where(r)}`);
   }
+});
+
+test('Cloud routing to a subscription row hands on no name, never the leftover one of the project', async (t) => {
+  const seen = await fakeStore(t);
+  const routingModes = { enabled: () => true, settings: () => ({ mode: 'cloud', whenSensitive: 'local', cloud: { providerId: 'claude-cli', fast: 'cloud-fast', smart: 'cloud-smart' } }),
+    sensitivity: async () => ({ flagged: false }), chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'cloud' }), setChatFlags() {} };
+  const project = { id: 'p-auto', name: 'Auto', files: [], chats: [], routing: 'auto', model: 'leftover-local-model' };
+  const r = await send(t, { roles: { fast: 'synthetic-fast', smart: 'synthetic-smart' }, deps: { routingModes, getProject: (id) => (id === 'p-auto' ? project : null) }, body: { projectId: 'p-auto', routing: undefined } });
+  assert.equal(r.refusal, undefined, JSON.stringify(r.replies).slice(0, 600));
+  assert.deepEqual(seen.map((s) => s.body), [{ userId: 'alice', prompt: 'What I typed' }]);
 });
 
 test('a Diary chat context is refused as a Diary scope: by its chat id, or by naming its context project', async (t) => {
