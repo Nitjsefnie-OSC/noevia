@@ -929,7 +929,10 @@ async fn another_account_sees_none_of_it() {
     let f = front(false).await;
     f.changed(DONE, "released");
     let jar = f.another_account();
-    let home = f.data.join("users").join("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+    let home = f
+        .data
+        .join("users")
+        .join("cccccccc-cccc-4ccc-8ccc-cccccccccccc");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::copy(
         f.data.join("users").join(&f.user).join("projects.json"),
