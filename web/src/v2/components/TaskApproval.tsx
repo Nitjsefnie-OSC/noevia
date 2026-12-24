@@ -7,7 +7,7 @@ import { KNOWN_ACTIONS, actionLabel, hasStandingAnswer, isNoChange } from '../li
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
-import { acceptLabel, isPipelineCard, planView } from '../lib/pipeline-model';
+import { isPipelineCard, planView } from '../lib/pipeline-model';
 import { actionLines, isWhole } from '../lib/question-model';
 import { ActionCode } from './ActionCode';
 import { AcceptSummary, AcceptWhat, ReviewVerdict } from './PipelineCards';
@@ -64,23 +64,24 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
   const noChange = review && isNoChange(approval);
   const pipeline = review && isPipelineCard(approval);
   const permission = !review && !plan;
-  const whole = isWhole(approval);
+  // A finished change is named here by its commits; its lines stand only in Code, so only there it is accepted (Security, #4628). A plan stands here whole.
+  const allow = isWhole(approval) && !review;
   const end = useRef<HTMLSpanElement>(null);
   const seen = useSeen(noChange ? '' : id, end);
   const shut = busy || seen !== 'seen';
   const more = approval.title && approval.title !== label && (!approval.command || approval.title.trim() !== approval.command.trim()) && !review && !plan;
   const standing = hasStandingAnswer(approval);
-  const note = !onDecide || noChange ? null : !whole ? t('projects.code.q.notWhole') : review ? t('projects.approval.advice') : !plan && !standing ? t('projects.approval.everyTime') : null;
+  const note = !onDecide || noChange ? null : review ? t('projects.approval.acceptInCode') : !allow ? t('projects.code.q.notWhole') : !plan && !standing ? t('projects.approval.everyTime') : null;
   return (
     <ApprovalCard role="group" aria-label={review ? t('projects.action.review_change') : plan ? t('projects.action.approve_plan') : t('projects.approval.asking')}
       open={!noChange} title={<>{label}{more ? ` — ${showDirectionControls(approval.title)}` : ''}</>} note={note}
       actions={!onDecide ? null : noChange
         ? <Button size="sm" variant="brand" disabled={busy} onClick={() => onDecide('deny', id)}>{t('common.close')}</Button>
         : <>
-            {whole && <ApproveButton disabled={shut} onClick={() => onDecide('approve', id)}>{review ? acceptLabel(approval) : plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce')}</ApproveButton>}
+            {allow && <ApproveButton disabled={shut} onClick={() => onDecide('approve', id)}>{plan ? t('projects.action.approve_plan') : t('projects.approval.allowOnce')}</ApproveButton>}
             <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
-            {whole && standing && <AllowMoreButton disabled={shut} onClick={() => onDecide('approve_all', id)}>{t('projects.approval.allowTask')}</AllowMoreButton>}
-            {onOpen && (!whole || review) && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={onOpen}>{t('projects.code.openInCode')}</Button>}
+            {allow && standing && <AllowMoreButton disabled={shut} onClick={() => onDecide('approve_all', id)}>{t('projects.approval.allowTask')}</AllowMoreButton>}
+            {onOpen && !allow && <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" onClick={onOpen}>{t('projects.code.openInCode')}</Button>}
           </>}>
       {review && !noChange && approval.review && <ReviewVerdict review={approval.review} />}
       {review && !noChange && !approval.review && !pipeline && <p className="text-fg-muted">{t('projects.pipe.notReviewed')}</p>}
@@ -97,8 +98,8 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
       </>}
       {noChange && <p className="text-fg-muted">{t('projects.approval.noChange')}</p>}
       {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
-      {onDecide && permission && whole && <AnswerScope standing={standing} />}
-      {onDecide && !noChange && whole && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="self-start pointer-coarse:min-h-touch" onClick={() => end.current?.scrollIntoView({ block: 'center' })}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
+      {onDecide && permission && allow && <AnswerScope standing={standing} />}
+      {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="self-start pointer-coarse:min-h-touch" onClick={() => end.current?.scrollIntoView({ block: 'center' })}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
     </ApprovalCard>
   );
 }

@@ -147,6 +147,23 @@ test('a server that lists every change: the card shows them all and allows them;
   await asked({ arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'It on', cut: true }] }, async (d, w, { card, answers }) => { assert.match(card.textContent, /The rest of this note is missing/); assert.deepEqual(answers(), ['Decline']); });
 });
 
+test('a finished change is not accepted in chat, reviewed or not: its lines are not on the card; a plan stands there whole and can be approved', async () => {
+  const REVIEW = { action: 'review_change', title: 'Accept', kind: 'review', command: '', reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null };
+  for (const review of [undefined, { status: 'completed', reviewer: 'planner', verdict: 'approve', summary: 'Good', findings: [] }]) {
+    await asked({ ...REVIEW, review }, async (d, w, { card }) => {
+      assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Decline', 'Open in Code']);
+      await d.click(d.byText('button', 'Decline')); await d.settle(100);
+      assert.deepEqual(w.decisions, [{ decision: 'deny', approvalId: 'a1' }]);
+    });
+  }
+  await asked({ action: 'approve_plan', title: 'Plan', command: '', reason: '', arguments: { goal: 'x' }, plan: { goal: 'Ship the fix', steps: [{ do: 'Write a failing test', done_when: 'It fails' }] } }, async (d, w, { card }) => {
+    assert.match(card.textContent, /Write a failing test/);
+    assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Approve the plan', 'Decline']);
+    await d.click(d.byText('button', 'Approve the plan')); await d.settle(100);
+    assert.deepEqual(w.decisions, [{ decision: 'approve', approvalId: 'a1' }]);
+  });
+});
+
 test('until the end of a long command was in view the card only takes a Decline, and says how far it goes on', async () => {
   const command = Array.from({ length: 161 }, (_, i) => `echo ${i}`).join('\n');
   await asked({ command, arguments: null }, async (d, w, { reveal, card, answers }) => {
