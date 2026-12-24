@@ -3,6 +3,7 @@
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step; job-level concurrency is dropped):
+#   - rs-clippy
 #   - gate-tests [WARNING: source workflow does not run on pull_request/push (on: workflow_dispatch)]
 # Ungated (not emitted; needs edges dropped, needs.<job>.outputs.* in if: read as 'true'): changes
 # DELIBERATELY EXCLUDED (loud):
@@ -12,7 +13,6 @@
 #   - core-server-tests: not in the keep list
 #   - code-sandbox-tests: not in the keep list
 #   - repo-split: not in the keep list
-#   - rs-clippy: not in the keep list
 #   - rs-tests: not in the keep list
 #   - codex-pin: not in the keep list
 #   - ci-required: not in the keep list
@@ -30,6 +30,46 @@ on:
 permissions:
   contents: read
 jobs:
+  rs-clippy:
+    name: Rust clippy (rs/)
+    runs-on: ubuntu-latest
+    env:
+      RUN_JOB: 'true'
+    defaults:
+      run:
+        working-directory: rs
+    steps:
+    - name: Skip (no relevant changes)
+      if: env.RUN_JOB != 'true'
+      working-directory: .
+      run: echo "No rs/ changes; skipping."
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      if: env.RUN_JOB == 'true'
+      with:
+        ref: ${{ inputs.target_ref }}
+        persist-credentials: false
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        checked_out_sha="$(git rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a 40-character commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+      if: env.RUN_JOB == 'true'
+    - uses: dtolnay/rust-toolchain@70dec6087f2cb6bab9fbac4da23160afbe848e91
+      if: env.RUN_JOB == 'true'
+      with:
+        components: clippy
+    - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+      if: env.RUN_JOB == 'true'
+      with:
+        workspaces: rs
+    - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      if: env.RUN_JOB == 'true'
   gate-tests:
     name: Inference gate tests
     runs-on: ubuntu-latest
