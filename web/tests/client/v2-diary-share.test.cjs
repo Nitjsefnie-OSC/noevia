@@ -505,3 +505,21 @@ test('the Diary on, in own storage: Devices still offers Add, and its words do n
     assert.doesNotMatch(d.text(), /Settings › System › Devices/);
   });
 });
+
+test('the Diary switched off: a line above the list says that the apps cannot read it now, only while there are any and only while it is off', async () => {
+  const line = (d) => d.q('[data-diary-off]')?.textContent ?? '';
+  await withDom(server, { role: 'member', handler: withApp().handler }, async (d) => {
+    await devicesList(d, false);
+    assert.equal(line(d), 'Your Diary is off, so these apps can’t read it now. They can again when you switch it on.');
+    assert.equal(d.q('[data-diary-off]').nextElementSibling.tagName, 'UL', 'right above the list');
+    await d.click(d.q(REVOKE));
+    await d.click(d.qa('[role=alertdialog] button').at(-1));
+    await d.settle(100);
+    assert.equal(line(d), '', 'the last app is gone, so is the line');
+  });
+  await withDom(server, { role: 'member', handler: withApp().handler }, async (d) => {
+    await devicesList(d, true);
+    assert.equal(!!d.q(REVOKE), true);
+    assert.equal(line(d), '');
+  });
+});

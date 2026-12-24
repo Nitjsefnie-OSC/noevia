@@ -299,6 +299,7 @@ export const DE_DE_DIARY: Record<DiaryKey, string> = {
   "diary.sh.connIntro": "Ein Anschluss lässt genau eine andere App deine Tagebuchdateien lesen und schreiben. Er hat keinen weiteren Zugriff: nicht auf deine Chats, Projekte oder Einstellungen. Du kannst ihn hier jederzeit widerrufen.",
   "diary.sh.loadingConn": "Deine Anschlüsse werden geladen …",
   "diary.sh.noApp": "Keine App ist verbunden.",
+  "diary.sh.connOff": "Dein Tagebuch ist aus, deshalb können diese Apps es gerade nicht lesen. Sobald du es einschaltest, können sie es wieder.",
   "diary.sh.added": "Hinzugefügt am {date}",
   "diary.sh.revokeName": "{name} widerrufen",
   "diary.sh.nameIt": "Diesen Anschluss benennen",
