@@ -43,8 +43,6 @@ export const IT_IT_AGENTS: Record<AgentsKey, string> = {
   "agents.code.sendFailed": "Impossibile inviare la tua risposta.",
   "agents.code.loading": "Caricamento della richiesta…",
   "agents.code.notWaiting": "Questa attività non è più in attesa di una richiesta.",
-  "agents.code.fileRemoved": "(file rimosso)",
-  "agents.code.allowTask": "Consenti per questa attività",
   "agents.code.cancelFailed": "Impossibile annullare l’attività.",
   "agents.code.title": "Attività di codice",
   "agents.code.running": "{running} in corso",
