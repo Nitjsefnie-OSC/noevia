@@ -88,7 +88,7 @@ def phone_app(check, req, anon, admin, jar, base):
     status_path = "/app/hermes/api/status"
     csrf = {"X-CSRF-Token": next((urllib.parse.unquote(c.value) for c in jar if c.name == "cowork_csrf"), "")}
     st, _, txt = req(admin, "POST", "/api/admin/service-tokens",
-                     {"label": "qa release check", "scopes": ["workspace:hermes"]}, headers=csrf)
+                     {"label": "qa-release-check", "scopes": ["workspace:hermes"]}, headers=csrf)
     if not check(st == 201, f"phone app: QA admin makes an app key -> {st}"):
         return
     made = json.loads(txt)
