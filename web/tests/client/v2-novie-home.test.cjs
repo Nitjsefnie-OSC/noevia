@@ -108,7 +108,9 @@ test('until the server has answered nothing is hers and the old page is not draw
   // He goes somewhere while the server is asked: that is where he stays.
   let say;
   await app({ flags: new Promise((r) => { say = r; }), store: { [key]: 'novie' } }, async (d) => {
-    await d.act(async () => { d.w.location.hash = '#/diary'; });
+    await d.click(d.q('[data-phone-tab="classic"]'));
+    await d.waitFor(() => d.q('main textarea'), { what: 'Chat, while the server says nothing' });
+    await d.click(d.q('[data-phone-tab="diary"]'));
     await d.settle(100);
     say({ agents: true, novieTab: true });
     await d.waitFor(() => bar(d).includes('agent'), { what: 'her tab' });

@@ -82,7 +82,7 @@ const PHONE_TABS = [
 function NotLoaded() {
   const t = useT();
   return (
-    <SurfaceLayout title="Noevia">
+    <SurfaceLayout calm title="Noevia">
       <div role="alert" data-not-loaded="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
         <p className="text-sm text-fg-muted">{t('shell.notLoaded')}</p>
         <Button className="pointer-coarse:min-h-touch" onClick={() => window.dispatchEvent(new Event(FEATURES_CHANGED))}>{t('common.tryAgain')}</Button>

@@ -58,6 +58,8 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
       const hash = window.location.hash;
       const route = parseHash(hash);
       // Commands, unknown addresses and embedded apps have their own return rules.
+      // He went somewhere while the server was still being asked: the page follows at once.
+      if (hash) { bare.current = false; setLanding(false); }
       if (!hash) last.current.classic = '#/chat';
       const mode = route.known ? modeOfRoute(route.surface, null) : null;
       if (mode) last.current[mode] = hash;
