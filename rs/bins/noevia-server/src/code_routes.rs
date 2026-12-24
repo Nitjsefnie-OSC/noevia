@@ -1264,6 +1264,9 @@ pub async fn serve(
     let Some(project_id) = server_projects::js::decode_uri_component(action.project()) else {
         return failed();
     };
+    if task_routes::no_code_for(&project_id) {
+        return reply::error(StatusCode::NOT_FOUND, "project not found", true);
+    }
     let record = {
         let (data_dir, user, id) = (data_dir.clone(), user.clone(), project_id.clone());
         let switch = app.config.rust_projects;
@@ -1433,6 +1436,12 @@ pub async fn cowork(
     }
     let body = wtf16::parse(&String::from_utf8_lossy(bytes)).ok()?;
     let project_id = body.get("projectId").as_str()?.to_string();
+    if task_routes::no_code_for(&project_id) {
+        return Some(cowork_answer(
+            StatusCode::NOT_FOUND,
+            JValue::obj([("error", JValue::Str("project not found".into()))]),
+        ));
+    }
     let failed = || {
         cowork_answer(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -2086,6 +2086,74 @@ async fn a_client_that_leaves_mid_cowork_start_leaves_its_task_on_the_code_panel
     .await;
 }
 
+/// The projects the app keeps for itself, and one whose id names the Diary.
+const NOT_FOR_CODE: [&str; 4] = [
+    "cowork-diary-extras",
+    "cowork-chat-context-qa",
+    "specialist-qa",
+    "diary-qa",
+];
+
+/// Code knows none of them, whoever asks and by whichever way: 404, and nothing is read, asked or begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_answers_for_an_internal_project_as_for_none() {
+    within(async {
+        let r = rig(cowork_rig()).await;
+        let file = r.data.join("users").join(OWNER).join("projects.json");
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for id in NOT_FOR_CODE {
+            let mut p = doc["projects"][0].clone();
+            p["id"] = json!(id);
+            p["sharedContext"] = json!({"code": true});
+            doc["projects"].as_array_mut().unwrap().push(p);
+        }
+        std::fs::write(&file, doc.to_string()).unwrap();
+        let stored = std::fs::read(&file).unwrap();
+
+        let start = json!({"repository": "qa-repo", "prompt": RUN});
+        let no = json!({"decision": "deny", "approvalId": "qa"});
+        let task = "0000000f-0000-4000-8000-00000000ffff";
+        for id in NOT_FOR_CODE {
+            for spelled in [id.to_owned(), id.replace('-', "%2D")] {
+                let code = format!("/api/projects/{spelled}/code");
+                for (method, path, body) in [
+                    ("POST", code.clone(), Some(start.clone())),
+                    ("POST", format!("{code}/{task}/approve"), Some(no.clone())),
+                    ("POST", format!("{code}/{task}/cancel"), None),
+                    ("GET", code.clone(), None),
+                    ("GET", format!("{code}/{task}"), None),
+                    ("GET", format!("{code}/{task}/changes"), None),
+                ] {
+                    let (status, v) = r.call(OWNER, method, &path, body).await;
+                    assert_eq!(status, 404, "{method} {path}: {v}");
+                    // A coworker's project is refused before Code is reached, in other words.
+                    let words = if id.starts_with("specialist-") {
+                        "no such project"
+                    } else {
+                        "project not found"
+                    };
+                    assert_eq!(v, json!({"error": words}), "{method} {path}");
+                }
+            }
+            assert_eq!(
+                r.chat(cowork(id, json!("qa-repo"), json!(RUN))).await,
+                (404, json!({"error": "project not found", "mode": "cowork"})),
+                "{id}"
+            );
+        }
+        assert_eq!(r.engine_asked(), 0, "the engine was asked nothing");
+        assert_eq!(r.sandbox.lock().unwrap().prompts, 0);
+        let home = r.data.join("users").join(OWNER);
+        assert!(!home.join("jobs").exists(), "a journal was made");
+        assert_eq!(std::fs::read(&file).unwrap(), stored);
+        // His own project works as before.
+        let (status, v) = r.call(OWNER, "GET", &r.code(""), None).await;
+        assert_eq!(status, 200, "{v}");
+    })
+    .await;
+}
+
 /// A project only the other account has.
 const THEIRS: &str = "qa-other-only";
 
