@@ -299,6 +299,7 @@ export const NB_NO_DIARY: Record<DiaryKey, string> = {
   "diary.sh.connIntro": "En kobling lar én annen app lese og skrive dagbokfilene dine. Den gir ingen annen tilgang: ikke til chattene, prosjektene eller innstillingene dine. Du kan tilbakekalle den her når som helst.",
   "diary.sh.loadingConn": "Laster koblingene dine …",
   "diary.sh.noApp": "Ingen app er koblet til.",
+  "diary.sh.connOff": "Dagboken din er av, så disse appene kan ikke lese den nå. De kan det igjen når du slår den på.",
   "diary.sh.added": "Lagt til {date}",
   "diary.sh.revokeName": "Tilbakekall {name}",
   "diary.sh.nameIt": "Gi denne koblingen et navn",

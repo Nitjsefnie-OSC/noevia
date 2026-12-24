@@ -324,6 +324,10 @@ pub enum Place {
     Tab,
     Beat,
     Elsewhere,
+    /// These four are only named, not ended: a scheduled job, a helper, a program of hers, a step of her night.
+    Job,
+    Helper,
+    Program,
     Night,
     /// Nobody could say. Also every place this version does not know: something is left, and that is never kept quiet.
     #[serde(other)]
@@ -683,7 +687,7 @@ impl Refusal {
     }
 }
 
-/// One of the eight requests. `fields` is put together by this app, never taken over from a page.
+/// One of the ten requests. `fields` is put together by this app, never taken over from a page.
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,

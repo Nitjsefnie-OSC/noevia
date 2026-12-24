@@ -36,9 +36,9 @@
   {"v":1,"id":"1f2e3d4c-3333-4b5a-8d7c-6b5a4f3e2d05","n":1,"event":"end"}
  ]},
 {"name":"stop everything",
- "request":{"v":1,"id":"1f2e3d4c-3434-4b5a-8d7c-6b5a4f3e2d05","do":"stop_all"},
+ "request":{"v":1,"id":"1f2e3d4c-3434-4b5a-8d7c-6b5a4f3e2d05","do":"stop_all","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
  "answer":[
-  {"v":1,"id":"1f2e3d4c-3434-4b5a-8d7c-6b5a4f3e2d05","n":0,"event":"stopping","runs":2,"left":[{"where":"t3"}]},
+  {"v":1,"id":"1f2e3d4c-3434-4b5a-8d7c-6b5a4f3e2d05","n":0,"event":"stopping","runs":2,"left":[{"where":"job"}]},
   {"v":1,"id":"1f2e3d4c-3434-4b5a-8d7c-6b5a4f3e2d05","n":1,"event":"end"}
  ]},
 {"name":"approval deny",

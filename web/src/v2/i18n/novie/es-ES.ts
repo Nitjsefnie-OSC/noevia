@@ -88,4 +88,7 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.doing.elsewhere": "Ocupada en otro chat",
   "novie.doing.own": "Haciendo algo suyo",
   "novie.doing.counted": "{words}, {done} de {of}",
+  "novie.failed.back": "Tiene tu mensaje. Su respuesta aparecerá aquí cuando llegue a él.",
+  "novie.failed.silent": "Tiene tu mensaje, pero no ha llegado ninguna respuesta en más de una hora.",
+  "novie.foundAsleep": "Duerme hasta las {time}. Tiene tu mensaje, y entonces continúa.",
 };

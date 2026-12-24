@@ -299,6 +299,7 @@ export const NL_NL_DIARY: Record<DiaryKey, string> = {
   "diary.sh.connIntro": "Een koppeling laat één andere app je dagboekbestanden lezen en schrijven. Hij geeft geen andere toegang: niet tot je chats, projecten of instellingen. Je kunt hem hier altijd intrekken.",
   "diary.sh.loadingConn": "Je koppelingen worden geladen…",
   "diary.sh.noApp": "Er is geen app gekoppeld.",
+  "diary.sh.connOff": "Je dagboek staat uit, dus deze apps kunnen het nu niet lezen. Zodra je het aanzet, kunnen ze dat weer.",
   "diary.sh.added": "Toegevoegd op {date}",
   "diary.sh.revokeName": "{name} intrekken",
   "diary.sh.nameIt": "Geef deze koppeling een naam",

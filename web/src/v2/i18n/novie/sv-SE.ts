@@ -88,4 +88,7 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.doing.elsewhere": "Upptagen i en annan chatt",
   "novie.doing.own": "Gör något eget",
   "novie.doing.counted": "{words}, {done} av {of}",
+  "novie.failed.back": "Hon har ditt meddelande. Hennes svar visas här när hon kommer till det.",
+  "novie.failed.silent": "Hon har ditt meddelande, men inget svar har kommit på över en timme.",
+  "novie.foundAsleep": "Sover till {time}. Hon har ditt meddelande, och då går det vidare.",
 };

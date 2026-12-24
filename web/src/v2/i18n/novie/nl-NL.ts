@@ -88,4 +88,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.doing.elsewhere": "Bezig in een andere chat",
   "novie.doing.own": "Doet iets voor zichzelf",
   "novie.doing.counted": "{words}, {done} van {of}",
+  "novie.failed.back": "Ze heeft je bericht. Haar antwoord verschijnt hier zodra ze eraan toekomt.",
+  "novie.failed.silent": "Ze heeft je bericht, maar er is al meer dan een uur geen antwoord gekomen.",
+  "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
 };

@@ -426,7 +426,7 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
-        ("POST", "/stop_all") => ("stop_all", stop_all(&settings, body).await),
+        ("POST", "/stop_all") => ("stop_all", stop_all(&settings, pass, body).await),
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
         ("POST", "/send") => match send(&settings, pass, body).await {
             Ok(stream) => return stream,
@@ -712,14 +712,16 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
 }
 
 /// Everything of hers that runs, here and in her other chats. Like Stop it works without an unlock: it only ends things.
-async fn stop_all(settings: &Settings, body: Body) -> Reply {
+/// With one her door says more, how many ran and what still does, and doesn't count how often.
+async fn stop_all(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     let Nothing {} = body_of(body).await?;
+    let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let _place = place(&settings.urgent).await?;
-    match only(door::once(settings, Ask::new("stop_all", json!({}))).await?)? {
+    match only(door::once(settings, Ask::new("stop_all", fields)).await?)? {
         Event::Stopping {
-            runs: Some(runs),
+            run: None,
+            runs,
             left: Some(left),
-            ..
         } => ok(json!({"runs": runs, "left": left})),
         _ => Err(Refusal::Odd),
     }

@@ -299,6 +299,7 @@ export const IT_IT_DIARY: Record<DiaryKey, string> = {
   "diary.sh.connIntro": "Un connettore permette a un’altra app di leggere e scrivere i file del tuo diario. Non dà nessun altro accesso: né alle tue chat, né ai progetti o alle impostazioni. Puoi revocarlo qui in qualsiasi momento.",
   "diary.sh.loadingConn": "Caricamento dei tuoi connettori…",
   "diary.sh.noApp": "Nessuna app è collegata.",
+  "diary.sh.connOff": "Il tuo diario è disattivato, quindi queste app ora non possono leggerlo. Potranno farlo di nuovo quando lo attivi.",
   "diary.sh.added": "Aggiunto il {date}",
   "diary.sh.revokeName": "Revoca {name}",
   "diary.sh.nameIt": "Dai un nome a questo connettore",

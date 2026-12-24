@@ -527,7 +527,7 @@ fn something_that_is_left_is_never_kept_quiet() {
         json!(left)
     };
     assert_eq!(left(&[]), json!([]));
-    assert_eq!(left(&["t3", "night", "moon"]), json!([{"where": "t3"}, {"where": "night"}, {"where": "unknown"}]));
+    assert_eq!(left(&["t3", "night", "job", "moon"]), json!([{"where": "t3"}, {"where": "night"}, {"where": "job"}, {"where": "unknown"}]));
     assert!(read(json!({"event": "stopping", "runs": 1, "left": "none"})).is_err());
 
     // What she is up to: one word from a closed list, and her own words as one plain line.

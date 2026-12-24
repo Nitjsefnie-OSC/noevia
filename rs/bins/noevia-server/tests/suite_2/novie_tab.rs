@@ -1158,12 +1158,17 @@ async fn stop_everything_says_what_it_could_not_stop() {
     assert_eq!(doing["kind"], "here");
     let locked = Him::new(him.at);
     door.set(json!({"left_after": [{"where": "t3"}, {"where": "somewhere new"}]}));
+    // Without an unlock everything stops too, and nothing is told but that something is left.
     assert_eq!(
         locked.post("/stop_all", json!({})).await.json(),
-        json!({"runs": 2, "left": [{"where": "t3"}, {"where": "unknown"}]})
+        json!({"runs": null, "left": [{"where": "unknown"}]})
     );
     assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
     assert_eq!(until(&mut behind, "reply").await["result"], "stopped");
+    assert_eq!(
+        him.post("/stop_all", json!({})).await.json(),
+        json!({"runs": 0, "left": [{"where": "t3"}, {"where": "unknown"}]})
+    );
     door.set(json!({"left_after": [], "doing": {"kind": "own", "words": null, "done": null, "of": null, "since": null}}));
     assert_eq!(
         him.post("/stop_all", json!({})).await.json(),
@@ -1175,10 +1180,14 @@ async fn stop_everything_says_what_it_could_not_stop() {
     let more = him.post("/stop_all", json!({"where": "t3"})).await;
     assert_eq!(code(&more), (400, "bad_request".into()));
     assert_eq!(door.heard().len(), heard);
-    door.set(json!({"older": true}));
-    let older = him.post("/stop_all", json!({})).await;
-    assert_eq!(code(&older), (400, "bad_request".into()));
-    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+    // The door that was installed first, and one from before it, have none of this; everything else goes on.
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        let said = him.post("/stop_all", json!({})).await;
+        assert_eq!(code(&said), (400, "bad_request".into()));
+        assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
 }
 
 /// The days that have messages, in his own zone, each with the way to its page of history.
@@ -1217,6 +1226,8 @@ async fn earlier_days_open_where_they_end() {
     assert_eq!(code(&Him::new(him.at).get("/days?zone=UTC").await), (423, "locked".into()));
     door.set(json!({"forgetPages": true}));
     assert_eq!(code(&him.get(&format!("/history?before={before}")).await), (409, "not_found".into()));
+    door.set(json!({"older": "days"}));
+    assert_eq!(him.get("/days?zone=UTC").await.status, 200);
     door.set(json!({"older": true}));
     assert_eq!(code(&him.get("/days?zone=UTC").await), (400, "bad_request".into()));
 }
@@ -1255,8 +1266,11 @@ async fn what_he_writes_while_she_answers_waits_for_its_turn() {
         .map(|((e, _), text)| (e["run"].as_str().unwrap(), "behind", text))
         .collect();
     assert_eq!(listed, same);
-    door.set(json!({"older": true}));
-    assert_eq!(him.get("/status").await.json()["waiting"], Value::Null);
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        let status = him.get("/status").await.json();
+        assert_eq!((&status["waiting"], &status["runs"]), (&Value::Null, &runs));
+    }
     door.set(json!({"older": false}));
 
     let (three, mut line) = waiting.remove(1);
