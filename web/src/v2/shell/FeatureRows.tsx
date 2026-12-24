@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { useSession } from '../data/session';
-import { switchName, useServerSwitches, worded, type ServerSwitches } from '../data/server-switches';
+import { switchName, worded, type ServerSwitches } from '../data/server-switches';
 import { FEATURE_HOMES, featureHome, fixedFor, switchSection, switchesFor, type FeaturePlace } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
 import { SettingCard, SettingRow } from './settings-ui';
