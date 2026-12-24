@@ -12,5 +12,5 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, split = 
     look.observe(end.current);
     return () => look.disconnect();
   }, [id, seen, end, split]);
-  return seen === id ? 'seen' : below === id ? 'below' : 'unknown';
+  return id && seen === id ? 'seen' : below === id ? 'below' : 'unknown';
 }

@@ -14,6 +14,7 @@ import { shortAge, useWorkspace } from '../data/workspace';
 import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
+import { patchRows } from '../lib/code-diff';
 import { isActiveCode, rowEnd, taskBadge, taskTitle } from '../lib/code-tab-model';
 import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
@@ -138,9 +139,13 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const end = useRef<HTMLSpanElement>(null);
   const endMark = <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />;
   const inCode = !!approval && hasActionCode(approval);
-  const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <ChangedCode changes={changes} /> : null;
+  // A finished change: its end is the end of its lines, once they are there.
+  const review = approval?.action === 'review_change';
+  const lined = review && !!changes;
+  const block = approval && inCode ? <div ref={start}><ActionCode approval={approval} />{endMark}</div> : changes ? <div><ChangedCode changes={changes} waiting={review} />{lined && endMark}</div> : null;
   const split = beside && !!block;
-  const seen = useSeen(approval?.id ?? '', end, split);
+  const seen = useSeen(approval && (!review || lined) ? approval.id : '', end, split);
+  const length = !approval || approval.action === 'approve_plan' ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
   const scroller = useRef<HTMLDivElement>(null);
   // A task opens at its end, where the question or the result is, and stays there as more comes. Someone who has scrolled up to read is not moved.
   // An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
@@ -173,8 +178,8 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {task && <CodeTalk task={task} />}
             {task && <ChangesNote read={read} again={again} />}
             {approval && !canAct && <p className="code-about">{questionWords(approval).title}</p>}
-            {approval && <ActionWords approval={approval} />}
-            {approval && !inCode && endMark}
+            {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}><ActionWords approval={approval} /></div>)}
+            {approval && !inCode && !lined && endMark}
             {!split && block}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
             {state && !taskId && <NewTask project={project} state={state} canAct={canAct} own={own} />}
@@ -182,7 +187,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -193,10 +198,12 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 
 /** The one place he acts in: the message box, or the question that waits, in its place. The question never takes the focus. While he is in the middle of writing it
  *  only says that it is there, and comes when he stops; what he wrote is kept and is back after his answer. */
-function Bottom({ project, projects, code, state, task, scroller, seen, lines, onReadLines, onRead, onProject }: {
+function Bottom({ project, projects, code, state, task, scroller, seen, length, lines, onReadLines, onRead, onProject }: {
   project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
   /** Whether the end of the action has been in view. */
   seen: 'unknown' | 'below' | 'seen';
+  /** How many lines he is asked about. */
+  length: number;
   /** For a finished change: whether its lines are on the page. Without them there is no Accept (Security, #4628). */
   lines: LinesHere; onReadLines: () => void; onRead: () => void; onProject: (id: string) => void;
 }) {
@@ -224,7 +231,7 @@ function Bottom({ project, projects, code, state, task, scroller, seen, lines, o
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
       {words && approval && !later
         ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
-            unread={(seen !== 'seen' || lines === 'reading') && words.approve ? { label: seen === 'below' && lines !== 'reading' ? t.plural('projects.code.q.goesOn', actionLines(approval)) : '', onRead } : undefined}
+            unread={(seen !== 'seen' || lines === 'reading') && words.approve ? { label: seen === 'below' && lines !== 'reading' ? t.plural('projects.code.q.goesOn', length) : '', onRead } : undefined}
             decline={{ label: words.decline, onAnswer: answer('deny') }}
             again={without === 'none' ? { label: t('common.tryAgain'), onAnswer: onReadLines } : undefined}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}
