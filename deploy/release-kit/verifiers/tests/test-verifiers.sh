@@ -106,6 +106,18 @@ const lm = require(path.join(dir, "live-member.cjs"));
 assert.strictEqual(lm.parseArgs(["--shots-dir", "/tmp/s", "--base-url", "https://example.invalid/", "--accounts-env", "/tmp/a.env"]).baseUrl, "https://example.invalid");
 const cm = require(path.join(dir, "verify-code-mode-e2e.cjs"));
 assert.strictEqual(cm.parseArgs(["--base-url", "https://example.invalid", "--accounts-env", "/tmp/a.env", "--project-id", "p1"]).projectId, "p1");
+// noevia#4659: a completed task that did nothing is not a pass.
+const smoke = "qa_code_mode_smoke.py";
+const task = (m) => ({ status: "completed", result: { meta: { messageChunks: 2, commands: 1, failedCommands: 0, ...m } } });
+const diff = { available: true, files: [{ path: smoke, patch: "--- /dev/null\n+++ b/" + smoke + "\n@@ -0,0 +1 @@\n+def add(a, b): return a + b\n" }] };
+assert.deepStrictEqual(cm.emptyTaskProblems(task({}), diff, smoke), []);
+assert.strictEqual(cm.emptyTaskProblems({ status: "completed", result: { meta: { messageChunks: 0, commands: 0 } } }, { available: true, files: [] }, smoke).length, 3);
+assert.deepStrictEqual(cm.emptyTaskProblems(task({ messageChunks: 0 }), diff, smoke), ["no message from the model"]);
+assert.deepStrictEqual(cm.emptyTaskProblems(task({ commands: 0 }), diff, smoke), ["no command ran successfully"]);
+assert.deepStrictEqual(cm.emptyTaskProblems(task({ failedCommands: 1 }), diff, smoke), ["no command ran successfully"]);
+for (const none of [null, { available: false }, { available: true, files: [] }, { available: true, files: [{ path: smoke, patch: "--- a/x\n+++ b/x\n" }] }, { available: true, files: [{ path: "other.py", patch: "+x" }] }]) {
+  assert.deepStrictEqual(cm.emptyTaskProblems(task({}), none, smoke), ["no real change of " + smoke]);
+}
 const npu = require(path.join(dir, "verify-npu-tool-gate.cjs"));
 const eq = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) { console.error("FAIL: npu newest " + what + " got " + JSON.stringify(got)); process.exit(1); } };
 const full = Array.from({ length: 200 }, (_, i) => i);

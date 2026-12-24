@@ -17,6 +17,9 @@
 #   CODE_WORKSPACE_ROOT=/workspaces/trees         # worktrees on the SHARED volume, not tenant state
 #   CODE_HARNESS_USER=1000:1000                   # who the sandbox runs as
 #   CODE_HARNESS_NAME=opencode|pi|claude-code|qwen-code|deepseek  # web: the harness noevia pins config for
+#     claude-code: not before the server sends `notes` with a question (follow-up of #4626). It puts a
+#     sentence beside each command, today that counts as a cut change, and the person is offered only
+#     Decline.
 #
 # Those last two are not optional, and staging this on Apphost is what proved it:
 #   * noevia creates the worktree and sends its absolute path; the supervisor resolves that same

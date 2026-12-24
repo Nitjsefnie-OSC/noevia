@@ -107,7 +107,7 @@ test('pi: one local provider and model, no install telemetry, and a gate that fa
   assert.equal(models.providers.noevia.models[0].contextWindow, 16384);
   const settings = JSON.parse(fileOf(pinned, '.pi/agent/settings.json').content);
   assert.deepEqual(settings, { defaultProvider: 'noevia', defaultModel: base.model,
-    defaultProjectTrust: 'never', enableInstallTelemetry: false });
+    defaultProjectTrust: 'never', enableInstallTelemetry: false, httpIdleTimeoutMs: 1_860_000 });
 });
 
 test('pi gate: reads pass, everything else asks with full input, and no channel or an error blocks', async () => {
