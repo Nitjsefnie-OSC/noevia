@@ -1947,7 +1947,7 @@ pub fn write_row(
     let now = identity::now_ms();
     let detail = js_json::stringify(&JValue::obj([("kind", JValue::Str(row.kind.into()))]))
         .unwrap_or_default();
-    app.writes.writer()?.write(|tx| {
+    let saved = app.writes.writer()?.write(|tx| {
         if when == When::Local {
             let kind: Option<String> = tx.reader().row(
                 "SELECT kind FROM storage_connections WHERE user_id=?1",
@@ -1978,7 +1978,13 @@ pub fn write_row(
             server_store::rusqlite::params![user, detail, now],
         )?;
         Ok(true)
-    })
+    })?;
+    if saved {
+        // Projects may hold copies of what is the Diary folder from now on.
+        let diary = server_projects::diary_folder::Diary::of(row.kind, &row.corpus_root);
+        crate::source_startup::drop_diary_copies(app, user, &diary);
+    }
+    Ok(saved)
 }
 
 /// core auth.cjs `saveStorage(userId, {kind:'nextcloud', baseUrl, username, secret, corpusRoot})`

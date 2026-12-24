@@ -51,7 +51,7 @@ export function savedNote(saved: StorageSaveResult, ok: string, folder = false):
   if (saved.warningCode === 'storageUnverified') {
     if (saved.reason === 'redirect') return t('account.conn.savedRedirect');
     if (saved.reason === 'timeout') return t('account.conn.savedTimeout');
-    return t(saved.kind === 'nextcloud' || (folder && saved.kind !== 's3') ? 'account.conn.savedUnlisted' : 'account.conn.savedUnverified');
+    return t(folder && saved.kind === 's3' ? 'account.conn.savedUntested' : saved.kind === 'nextcloud' || folder ? 'account.conn.savedUnlisted' : 'account.conn.savedUnverified');
   }
   return ok;
 }
@@ -105,6 +105,13 @@ export function leadsElsewhere(next: StorageConnection, saved: StorageConnection
   if (next.kind === 'local') return false;
   if (next.kind === 'nextcloud') return !!signIn.trim() && bare(signIn.trim()) !== nextcloudSignInAddress(saved.baseUrl);
   return bare(next.baseUrl) !== bare(saved.baseUrl) || next.username !== saved.username || (next.kind === 's3' && bare(next.bucket) !== bare(saved.bucket));
+}
+
+/** Would saving this form leave the Diary without a folder of its own, where it has one now (or nothing is connected)? The server then takes every
+ *  copy from a linked folder out of the projects (server-projects `Diary::of`). Nextcloud's sign-in fills in a folder itself. */
+export function losesDiaryFolder(next: StorageConnection, saved: StorageConnection | null): boolean {
+  const none = (c: StorageConnection) => c.kind === 's3' || (c.kind === 'webdav' && !c.corpusRoot.replace(/\//g, '').trim());
+  return none(next) && !(saved && none(saved));
 }
 
 /** What is still missing before a WebDAV or S3 connection can be tested or saved, or null. */

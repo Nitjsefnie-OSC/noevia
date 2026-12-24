@@ -20,8 +20,8 @@ use axum::body::Body;
 use axum::http::{header, HeaderName, HeaderValue, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use server_projects::{
-    assets, chat_delete, chat_move, chats, context, context_window, file_search::Diary, free_chats,
-    history, lifecycle, originals, retention, workspace, Ctx, Reply,
+    assets, chat_delete, chat_move, chats, context, context_window, diary_folder::Diary,
+    free_chats, history, lifecycle, originals, retention, workspace, Ctx, Reply,
 };
 use std::sync::Arc;
 
@@ -952,7 +952,9 @@ pub async fn serve(
                 (Route::Workspace, _) => workspace::get(ctx),
                 (Route::ChatSearch, _) => workspace::search(ctx, &search),
                 (Route::FileSearch, _) => {
-                    let diary = search_app.map_or(Diary::Unknown, |app| diary_folder(&app, &user));
+                    let diary = search_app
+                        .and_then(|app| diary_folder(&app, &user))
+                        .unwrap_or(Diary::Unknown);
                     server_projects::file_search::search(ctx, &search, &diary)
                 }
                 (Route::ChatExport { chat }, _) => chat_export(ctx, &chat),
@@ -1257,10 +1259,11 @@ fn sweep_queued(app: &Arc<App>, authn: &server_auth::Identity, data_dir: &std::p
     }
 }
 
-/// Where the account's Diary is in its storage, for the file text search. No row, or one that cannot
-/// be read, is [`Diary::Unknown`]: files from linked folders are then left out. Reads no secret.
-fn diary_folder(app: &App, user: &str) -> Diary {
-    app.identity
+/// Where the account's Diary is in its storage, for the file text search, a refresh of linked folders and
+/// the clean-up of copies. No row is [`Diary::Unknown`]; `None`: it could not be read. Reads no secret.
+pub(crate) fn diary_folder(app: &App, user: &str) -> Option<Diary> {
+    let row = app
+        .identity
         .store_blocking()
         .and_then(|store| {
             store.read(|r| {
@@ -1271,9 +1274,8 @@ fn diary_folder(app: &App, user: &str) -> Diary {
                 )
             })
         })
-        .ok()
-        .flatten()
-        .map_or(Diary::Unknown, |(kind, folder)| Diary::of(&kind, &folder))
+        .ok()?;
+    Some(row.map_or(Diary::Unknown, |(kind, folder)| Diary::of(&kind, &folder)))
 }
 
 /// The user's storage kind as core's createProject reads it (`authService.getStorage(userId, true)`

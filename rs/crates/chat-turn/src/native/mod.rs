@@ -1610,9 +1610,16 @@ impl<H: Host> Turn<'_, H> {
                     return self.failed_end();
                 }
             }
-            if p.decline_ends_reply && !gate.declined.is_empty() && !self.skills.is_revoked() {
+            // The gate names a declined write only when its decline ends the reply (#666, #2968).
+            if !gate.declined.is_empty() && !self.skills.is_revoked() {
                 s.paused = true;
-                self.declined(&gate.declined, s.applied.len());
+                self.not_approved("declined", &gate.declined, s.applied.len());
+                s.last = current;
+                break;
+            }
+            if !gate.unanswered.is_empty() && !self.skills.is_revoked() {
+                s.paused = true;
+                self.not_approved("unanswered", &gate.unanswered, s.applied.len());
                 s.last = current;
                 break;
             }
@@ -1756,10 +1763,11 @@ impl<H: Host> Turn<'_, H> {
         Ended::Error
     }
 
-    /// #666: the person declined a write; the reply ends with a fixed note (the client words it).
-    fn declined(&self, declined: &[String], applied: usize) {
+    /// #666: the person declined a write (`reason` "declined"), or left and nobody answered its card in time
+    /// ("unanswered", #2968); the reply ends with a fixed note (the client words it). `declined` names the writes either way.
+    fn not_approved(&self, reason: &str, names: &[String], applied: usize) {
         let mut unique: Vec<String> = Vec::new();
-        for n in declined {
+        for n in names {
             if !unique.contains(n) {
                 unique.push(n.clone());
             }
@@ -1771,14 +1779,20 @@ impl<H: Host> Turn<'_, H> {
             } else {
                 format!("{applied} changes were")
             };
-            format!("{saved} saved. You declined {names}, so nothing else was changed.")
-        } else {
+            if reason == "declined" {
+                format!("{saved} saved. You declined {names}, so nothing else was changed.")
+            } else {
+                format!("{saved} saved. Nobody answered in time about {names}, so nothing else was changed.")
+            }
+        } else if reason == "declined" {
             format!("No change was made: you declined {names}.")
+        } else {
+            format!("No change was made: nobody answered in time about {names}.")
         };
         self.host.emit(&event(
             "paused",
             vec![
-                ("reason", js::s("declined")),
+                ("reason", js::s(reason)),
                 ("applied", js::count(applied)),
                 (
                     "declined",

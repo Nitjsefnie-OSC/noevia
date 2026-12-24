@@ -8,6 +8,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from '.
 import { Drawer, DrawerClose, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { StatusDot } from '../components/StatusDot';
 import { EngineAnimation } from './EngineAnimation';
+import { EngineSlots } from './EngineSlots';
 import { modelErrorText } from './EngineAdmin';
 import { useDevicesStream } from '../data/engine-devices-stream';
 import { engineGpus, engineMachine, engineRam } from '../data/engine-health';
@@ -418,6 +419,7 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
     modelsDir?.free != null ? t('engine.drawer.storageFree', { free: formatBinaryBytes(modelsDir.free, locale) }) : null,
   ].filter(Boolean);
 
+  const slotModels = (devices.reading?.activity ?? []).filter((m) => m.slots?.length);
   const contextText = telemetry.activeTokens != null && telemetry.maxContext != null
     ? t('engine.drawer.contextUsed', { used: compactTokens(telemetry.activeTokens), max: compactTokens(telemetry.maxContext) })
     : telemetry.maxContext != null
@@ -543,10 +545,11 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
                   {telemetry.tokPerSec != null ? t('engine.tune.tokS', { n: formatFixed(telemetry.tokPerSec, 1) }) : t('engine.tel.idle')}
                 </span>
               </div>
-              <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="context">
+              {/* The slots below say it for each conversation; one figure for the whole engine beside them would contradict them. */}
+              {slotModels.length === 0 && <span className="truncate font-mono text-xs tabular-nums text-fg-subtle" data-metric="context">
                 {t('engine.drawer.context')}: {contextText}
-              </span>
-              {telemetry.contextPct != null && <Progress value={telemetry.contextPct} aria-label={t('engine.drawer.context')} />}
+              </span>}
+              {slotModels.length === 0 && telemetry.contextPct != null && <Progress value={telemetry.contextPct} aria-label={t('engine.drawer.context')} />}
             </div>
 
             <div className="flex flex-col gap-1 rounded-lg bg-bg p-2.5">
@@ -566,6 +569,13 @@ export function EngineDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
               )}
             </div>
           </div>
+
+          {slotModels.map((m) => (
+            <div key={`${m.machineId ?? ''}:${m.model}`} data-drawer-slots="" className="flex min-w-0 flex-col gap-2 rounded-lg bg-bg p-2.5">
+              <span className="truncate text-xs font-medium text-fg" title={m.model}>{modelDisplayName(m.model)}</span>
+              <EngineSlots activity={m} />
+            </div>
+          ))}
         </section>
 
         {/* 2. Quick model settings */}

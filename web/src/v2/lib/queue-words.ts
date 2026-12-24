@@ -1,6 +1,7 @@
 import type { Message } from '../../shared/types';
 import { statusDetail } from '../../shared/chat-labels';
 import type { QueueInfo } from '../data/inference-queue';
+import { modelDisplayName } from '../../shared/model-display-name';
 import { formatCount } from '../i18n/format';
 import type { Translate } from '../i18n';
 import '../i18n/chat';
@@ -16,7 +17,7 @@ export function queueLine(t: Translate, q: QueueInfo): string {
   return known ? t('chat.line.waiting', { position, seconds }) : t('chat.line.waitingNoEta', { position });
 }
 
-/** What a reply that has no text yet says: its place in line (the `queue` event), else the place the older `waitingForModel` status carries, else the server's own status line. */
+/** What a reply that has no text yet says: its place in line (the `queue` event), else the place the older `waitingForModel` status carries, else what the model's load is doing, else the server's own status line. */
 export function replyWaitLine(t: Translate, m: Pick<Message, 'queue' | 'processingStatus' | 'processingStatusId' | 'processingStatusDetail'>): string {
   if (m.queue) return queueLine(t, m.queue);
   const detail = statusDetail(m.processingStatusDetail);
@@ -24,5 +25,12 @@ export function replyWaitLine(t: Translate, m: Pick<Message, 'queue' | 'processi
     const line = queueLine(t, { state: 'queued', position: detail.position, etaS: null });
     return detail.waitedSeconds ? `${line} ${t('chat.line.waited', { seconds: formatCount(detail.waitedSeconds) })}` : line;
   }
+  // A model that was not in memory: the wait is the load, said as that. The server only sends seconds it has measured on earlier loads.
+  if (m.processingStatusId === 'loadingModel' && detail?.model) {
+    const model = modelDisplayName(detail.model);
+    return detail.expectedSeconds ? t('chat.load.modelEta', { model, seconds: formatCount(detail.expectedSeconds) }) : t('chat.load.model', { model });
+  }
+  if (m.processingStatusId === 'modelReady') return t('chat.load.ready');
+  if (m.processingStatusId === 'waitingEngine') return t('chat.load.engineBusy');
   return m.processingStatus || '';
 }

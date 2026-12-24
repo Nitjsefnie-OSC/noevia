@@ -403,6 +403,12 @@ impl<H: Host> Turn<'_, H> {
             if !loaded(&health) {
                 return Err("The selected model is no longer loaded. Another request may have switched models; try again.".into());
             }
+            // Without this the reader is told the model is loading for as long as it reads the prompt.
+            host.emit(&status(
+                "The model is ready and is reading your message\u{2026}",
+                "modelReady",
+                None,
+            ));
         }
         let rows = match health.get("all_models_loaded") {
             JValue::Arr(rows) => rows.clone(),

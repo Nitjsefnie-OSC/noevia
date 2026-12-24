@@ -251,3 +251,46 @@ test('reduced motion: a still bar and the same words, nothing animates', async (
     assert.match(now(d).textContent, /Busy/);
   });
 });
+
+const slot = (id, extra) => ({ id, working: false, contextUsed: 0, contextSize: 262144, draftAccepted: null, draftGenerated: null, draftReplies: 0, ...extra });
+const withSlots = (slots, sharedContext = true) => () => reading([{ ...busy('busy')[0], slots, sharedContext }]);
+const row = (d, id) => d.q(`[data-slot-id="${id}"]`);
+
+test('each slot says how full it is and how many drafted tokens it kept; what the engine did not say is "Not measured", never 0', async () => {
+  await run(withSlots([
+    slot(0, { working: true, contextUsed: 131072, draftAccepted: 60, draftGenerated: 100, draftReplies: 20 }),
+    slot(1, { draftAccepted: 1, draftGenerated: 3, draftReplies: 1 }),
+    slot(2, { working: null, contextUsed: null, draftReplies: null }),
+  ]), async (d) => {
+    assert.match(row(d, 0).textContent, /^Slot 1Busy/);
+    assert.equal(row(d, 0).querySelector('[data-slot-context]').textContent, '131.1k of 262.1k');
+    assert.equal(row(d, 0).querySelector('[role="progressbar"]').getAttribute('aria-valuenow'), '50');
+    assert.equal(row(d, 0).querySelector('[data-slot-drafts]').textContent, '60% · last 20 replies');
+    assert.match(row(d, 1).textContent, /^Slot 2Idle/);
+    assert.equal(row(d, 1).querySelector('[data-slot-context]').textContent, '0 of 262.1k');
+    assert.equal(row(d, 1).querySelector('[data-slot-drafts]').textContent, '33% · last reply');
+    assert.match(row(d, 2).textContent, /^Slot 3Not measured/);
+    assert.equal(row(d, 2).querySelector('[data-slot-context]').textContent, 'Not measured');
+    assert.equal(row(d, 2).querySelector('[data-slot-drafts]').textContent, 'Not measured');
+    assert.ok(!row(d, 2).querySelector('[role="progressbar"]'), 'no bar without a figure');
+    assert.equal(d.q('[data-slots-shared]').textContent, 'The slots share one context of 262.1k tokens.');
+    assert.ok(d.q('[data-slots-growing]'), 'a reply being written is not counted yet, and that is said');
+  });
+});
+
+test('a slot that has not replied has no share yet, slots of their own are not called shared, and an answer without slots draws none', async () => {
+  await run(withSlots([slot(0), slot(1)], false), async (d) => {
+    assert.equal(row(d, 0).querySelector('[data-slot-drafts]').textContent, 'none yet');
+    assert.ok(!d.q('[data-slots-shared]'));
+    assert.ok(!d.q('[data-slots-growing]'));
+  });
+  for (const none of [() => reading(busy('busy')), withSlots([]), withSlots('x'), withSlots([null, { id: -1 }, { id: 'a' }])]) {
+    await run(none, async (d) => { assert.ok(d.q('[data-activity]')); assert.ok(!d.q('[data-engine-slots]')); });
+  }
+});
+
+test('figures that cannot be true are not shown as a share', async () => {
+  await run(withSlots([slot(0, { draftAccepted: 9, draftGenerated: 3, draftReplies: 2 }), slot(1, { draftAccepted: 0, draftGenerated: 0, draftReplies: 2 })]), async (d) => {
+    for (const id of [0, 1]) assert.equal(row(d, id).querySelector('[data-slot-drafts]').textContent, 'Not measured');
+  });
+});

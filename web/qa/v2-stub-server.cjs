@@ -804,17 +804,22 @@ function genuiCheck(chatId, a) {
 if (process.env.QA_SYNC === '1') state.projects[0].sourceFolders = ['QA/Docs'];
 // QA_QUEUE=1 makes a chat turn wait for the model first, as the router will tell it: a `queue` event with place 2 and about 40 s, then place 1 and about 18 s, then a model
 // switch (about 8 s), then the reply; GET /api/inference/queue says two are waiting meanwhile. QA_QUEUE=status sends the older `waitingForModel` status (place 2, waited 12 s)
-// for 3.6 s instead. QA_QUEUE=noeta sends a place with no wait. Unset: no queue events and no /api/inference/queue route.
+// for 3.6 s instead. QA_QUEUE=cold is a model that has to be loaded first: place 1 during the switch, the load (about 38 s expected, 3 s here), the prompt being read, the reply;
+// QA_QUEUE=coldfirst is the same without a switch or an expected wait. QA_QUEUE=noeta sends a place with no wait. Unset: no queue events and no /api/inference/queue route.
 const queueDemo = { until: 0 };
+const LOADING = (expectedSeconds) => ({ type: 'status', text: 'Loading the selected model Synthetic-27B-Q4_K_M and checking its context allocation…', id: 'loadingModel', detail: { model: 'Synthetic-27B-Q4_K_M', ...(expectedSeconds ? { expectedSeconds } : {}) } });
+const READY = { type: 'status', text: 'The model is ready and is reading your message…', id: 'modelReady' };
 function streamReply(res, text, opts = {}) {
   const mode = process.env.QA_QUEUE;
   if (!mode || opts.detach || opts.noQueue) return streamReplyNow(res, text, opts);
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
   const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
   const steps = mode === 'status' ? [[0, { type: 'status', text: 'Waiting for another chat to finish with the local model…', id: 'waitingForModel', detail: { model: 'Synthetic-27B', position: 2, waitedSeconds: 12 } }]]
+    : mode === 'cold' ? [[0, { type: 'queue', state: 'swapping', position: 1, etaS: 8 }], [1500, LOADING(38)], [4500, READY], [4600, { type: 'queue', state: 'prefill', position: 0, etaS: null }]]
+    : mode === 'coldfirst' ? [[0, LOADING()], [4500, READY]]
     : mode === 'noeta' ? [[0, { type: 'queue', state: 'queued', position: 3 }]]
     : [[0, { type: 'queue', state: 'queued', position: 2, etaS: 40 }], [1800, { type: 'queue', state: 'queued', position: 1, etaS: 18 }], [3600, { type: 'queue', state: 'swapping', position: 1, etaS: 8 }]];
-  const hold = mode === 'status' || mode === 'noeta' ? 3600 : 5400;
+  const hold = mode.startsWith('cold') ? 6500 : mode === 'status' || mode === 'noeta' ? 3600 : 5400;
   queueDemo.until = Date.now() + hold;
   for (const [at, ev] of steps) setTimeout(() => send(ev), at);
   setTimeout(() => { if (!res.destroyed) streamReplyNow(res, text, { ...opts, headersSent: true }); }, hold);
@@ -908,6 +913,40 @@ function streamReplyNow(res, text, opts = {}) {
     if (opts.title) send({ type: 'title', title: opts.title });
     res.end();
   }, opts.slow ? 250 : 40);
+}
+
+// #2968 (QA_DETACH=kept): "keptcard" asks for a write on a turn the server keeps. The card stays open when the page goes, and the reply that is
+// saved says how it ended: declined, approved (with its page gone the server runs that one step and asks the model nothing more), or, after POST /api/qa-detach {expireCards:true}, not answered in time.
+function streamKeptCard(res, { chatId, message }) {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-noevia-detached': '1' });
+  const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
+  const id = `qa-kept-ap${state.chatCalls}`;
+  const card = { id, index: 0, name: 'project_append_file', args: '{"path":"Plans/groceries.md","text":"- oat milk"}', target: 'Plans/groceries.md', targetKind: 'other' };
+  send({ type: 'detach', kept: true });
+  send({ type: 'meta', model: 'Synthetic-27B' });
+  send({ type: 'tool', index: 0, name: card.name, args: card.args });
+  send({ type: 'tool_pending', ...card });
+  state.approvals.push({ chat: chatId, id, kind: 'write', card });
+  const end = (call, rest) => {
+    state.approvals = state.approvals.filter((a) => a.id !== id);
+    detach.running.delete(chatId);
+    const entry = { role: 'assistant', content: '', model: 'Synthetic-27B', toolCalls: [{ name: card.name, args: card.args, target: card.target, ...call }], ...rest };
+    const hist = state.history[chatId] || [];
+    const ok = hist[hist.length - 1]?.role === 'user' && hist[hist.length - 1].content === message;
+    detach.appends.push({ at: Date.now(), chatId, result: ok ? 'saved' : 'not-last', interrupted: entry.interrupted === true, chars: 0 });
+    if (ok) { state.history[chatId] = [...hist, entry]; state.revision[chatId] = `r${Date.now()}`; }
+    send({ type: 'tool_result', index: 0, name: card.name, text: call.result, ...(call.status === 'denied' ? { declined: true } : {}) });
+    if (rest.paused) send({ type: 'paused', ...rest.paused });
+    send({ type: 'done', model: 'Synthetic-27B' });
+    if (!res.writableEnded) res.end();
+  };
+  const refused = (reason, result) => end({ status: 'denied', result }, { paused: { reason, applied: 0, declined: [card.name] } });
+  detach.running.set(chatId, {
+    card: id,
+    answer: (decision) => (decision === 'deny' ? refused('declined', `ERROR: the user declined to run ${card.name}.`) : end({ status: 'done', applied: true, result: 'Added.' }, res.destroyed ? { paused: { reason: 'approved', applied: 1 } } : { content: 'Oat milk is on the list.' })),
+    expire: () => refused('unanswered', `ERROR: the user did not respond in time, so ${card.name} was not run.`),
+    stop: async () => end({ status: 'stopped', result: 'ERROR: the reply was stopped.' }, { stopped: true }),
+  });
 }
 
 // Optional live-engine mode: QA_ENGINE=http://host:port/v1 QA_ENGINE_MODEL=<name> forwards /api/chat to a real
@@ -1632,6 +1671,9 @@ http.createServer(async (req, res) => {
   // C7: GET ?chat= lists the account's open questions in that chat; a POST answers one and (stub) finishes the turn.
   if (p === '/api/tool-approvals' && req.method === 'GET') return json({ pending: state.approvals.filter((a) => a.chat === url.searchParams.get('chat')).map(({ chat, ...q }) => q) });
   if ((m = /^\/api\/tool-approvals\/([^/]+)$/.exec(p)) && req.method === 'POST') {
+    // #2968: a kept turn waits on this card, its page there or gone.
+    const waiting = [...detach.running.values()].find((x) => x.card === m[1]);
+    if (waiting) { waiting.answer(b.decision); return json({ ok: true }); }
     // "/ui confirm-tool": the reply that waits on this card goes on (or stops) once it is answered.
     const held = genuiState.approvalStreams.get(m[1]);
     if (held) {
@@ -1671,6 +1713,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/qa-detach') {
     if (req.method === 'POST' && ['kept', 'notkept', 'off'].includes(b.mode)) detach.mode = b.mode;
     if (req.method === 'POST' && Number.isFinite(b.holdNextSaveMs)) detach.holdNextSaveMs = b.holdNextSaveMs;
+    if (req.method === 'POST' && b.expireCards === true) for (const turn of [...detach.running.values()]) turn.expire?.();
     if (req.method === 'POST' && Number.isFinite(b.stopSaveMs)) detach.stopSaveMs = b.stopSaveMs;
     if (req.method === 'POST' && ['old', 'new'].includes(b.stopAnswer)) detach.stopAnswer = b.stopAnswer;
     return json({ mode: detach.mode, stops: detach.stops, appends: detach.appends, posts: detach.posts, running: [...detach.running.keys()] });
@@ -1720,6 +1763,7 @@ http.createServer(async (req, res) => {
     const asked = req.headers['x-noevia-detach'] === '1' && typeof b.chatId === 'string' && b.chatId && detach.mode !== 'off';
     const kept = asked ? { kept: detach.mode === 'kept', chatId: b.chatId, message: msg } : null;
     if (msg.includes('longreply')) return streamReply(res, LONG_REPLY, { slow: true, detach: kept });
+    if (msg.includes('keptcard') && kept?.kept) return streamKeptCard(res, kept);
     const uiKind = /^\/ui ([\w-]+)( untrusted)?/.exec(msg);
     if (uiKind && UI_FIXTURES[uiKind[1]]) {
       const spec = UI_FIXTURES[uiKind[1]];
@@ -2316,8 +2360,14 @@ http.createServer(async (req, res) => {
         { model: 'Synthetic-Rerank', machineId: 'engine', state: 'unknown', tokensPerSecond: null },
       ], machines: [{ machineId: 'engine', name: 'engine', kind: 'engine', source: 'agent', reason: 'unsupportedDriver', windowMs: 2000, devices: admin ? real : real.map(reduced) }] });
     }
+    // QA_ENGINE_SLOTS=1: the slots of the big model, for an administrator; =new: a model that was just loaded; =part: the engine's log does not say everything.
+    const slot = (id, working, contextUsed, drafts) => ({ id, working, contextUsed, contextSize: 262144, draftAccepted: drafts?.[0] ?? null, draftGenerated: drafts?.[1] ?? null, draftReplies: drafts?.[2] ?? 0 });
+    const slotMode = admin && process.env.QA_ENGINE_SLOTS;
+    const slots = !slotMode ? {} : { sharedContext: true, slots: slotMode === 'new' ? [slot(0, false, 0), slot(1, false, 0)]
+      : slotMode === 'part' ? [slot(0, false, 9412, [96, 190, 1]), { id: 1, working: null, contextUsed: null, contextSize: 262144, draftAccepted: null, draftGenerated: null, draftReplies: null }]
+      : [slot(0, doing === 'busy', 151240, [5751, 9637, 20]), slot(1, false, 9412, [96, 190, 7])] };
     const activity = [
-      { model: 'Synthetic-27B', machineId: 'local', state: doing, tokensPerSecond: null },
+      { model: 'Synthetic-27B', machineId: 'local', state: doing, tokensPerSecond: null, ...slots },
       { model: 'Synthetic-Embed', machineId: 'local', state: 'idle', tokensPerSecond: Math.round((42 + 6 * wave) * 10) / 10 },
     ];
     return json({ measuredAt, ...(doing === 'none' ? {} : { activity }), machines: [

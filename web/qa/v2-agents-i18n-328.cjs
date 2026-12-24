@@ -72,38 +72,41 @@ async function runViewport(browser, opts) {
     await p.goto(`${BASE}/ui-v2.html#/agents`);
     const box = p.locator('textarea#agent-home-draft');
     await box.waitFor({ state: 'visible', timeout: 20000 });
-    check(await box.getAttribute('placeholder') === de('agents.draft.placeholder'), `${tag}: the composer placeholder is German (${await box.getAttribute('placeholder')})`);
+    check(await box.getAttribute('placeholder') === de('agents.feed.composerPlaceholder'), `${tag}: the composer placeholder is German (${await box.getAttribute('placeholder')})`);
 
-    // The approval chip reads like the first menu option, and the menu options read like their chips.
-    const chip = p.locator('button[data-draft-approval]');
-    await chip.waitFor({ state: 'visible', timeout: 15000 });
-    check((await chip.innerText()).trim() === de('agents.draft.ask'), `${tag}: the approval chip reads "${de('agents.draft.ask')}"`);
-    const left = noEnglish(await p.locator('body').innerText(), ['agents.draft.placeholder', 'agents.draft.ask', 'agents.appr.chipAuto']);
+    // The bare composer keeps the approval mode in its + menu; the menu options read in German.
+    const plus = p.locator('button[data-bare-plus]');
+    await plus.waitFor({ state: 'visible', timeout: 15000 });
+    check(await plus.getAttribute('aria-label') === de('agents.feed.plusAria'), `${tag}: the + button is named in German`);
+    const left = noEnglish(await p.locator('body').innerText(), ['agents.feed.composerPlaceholder', 'agents.draft.ask', 'agents.appr.chipAuto']);
     check(left.length === 0, `${tag}: no English on the Agents composer (${left.join(' | ') || 'none'})`);
     check(await pageFits(p), `${tag}: the Agents screen does not scroll sideways`);
     await shot(p, `agents328-draft-${tag}`);
 
-    await tap(chip);
-    const menu = p.locator('[data-draft-menu]');
+    await tap(plus);
+    const menu = p.locator('[data-bare-menu]');
     await menu.waitFor({ state: 'visible', timeout: 10000 });
     const ask = menu.locator('[data-draft-approval-choice="ask"]');
     const auto = menu.locator('[data-draft-approval-choice="auto"]');
-    check((await ask.innerText()).trim() === de('agents.draft.ask'), `${tag}: the menu option reads like the chip ("${de('agents.draft.ask')}")`);
+    check((await ask.innerText()).trim() === de('agents.draft.ask'), `${tag}: the menu option reads "${de('agents.draft.ask')}"`);
     check(await ask.getAttribute('title') === de('agents.draft.askHint'), `${tag}: the explanation is the option's hint ("${de('agents.draft.askHint')}")`);
     check((await auto.innerText()).trim() === de('agents.appr.chipAuto'), `${tag}: the second option reads "${de('agents.appr.chipAuto')}"`);
     const over = await overflowing(menu);
     check(over.length === 0, `${tag}: the German approval text fits (${over.join(' | ') || 'no overflow'})`);
     await shot(p, `agents328-approvals-${tag}`);
     await tap(auto);
-    await p.locator('[data-draft-menu]').waitFor({ state: 'hidden', timeout: 10000 });
-    check((await chip.innerText()).trim() === de('agents.appr.chipAuto'), `${tag}: after picking, the chip reads "${de('agents.appr.chipAuto')}"`);
+    check(await auto.getAttribute('aria-pressed') === 'true' && await ask.getAttribute('aria-pressed') === 'false', `${tag}: after picking, "${de('agents.appr.chipAuto')}" is the one selected`);
+    await p.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden', timeout: 10000 });
 
-    // Sending starts a task: the started note and the Open task link are German.
+    // Sending starts a task: the link to it is German.
     await box.fill('QA: Notizen aufräumen');
     await tap(p.locator('[data-draft-send]'));
-    await p.getByText(de('agents.draft.started'), { exact: false }).first().waitFor({ state: 'visible', timeout: 15000 });
-    pass(`${tag}: the started note is German`);
-    const sentLeft = noEnglish(await p.locator('body').innerText(), ['agents.draft.started', 'agents.draft.openTask']);
+    const link = p.locator('[data-draft-open-task]').last();
+    await link.waitFor({ state: 'visible', timeout: 15000 });
+    const words = (await link.innerText()).trim();
+    check([de('agents.draft.openTask'), de('agents.feed.inspectRun')].includes(words), `${tag}: the started task's link is German (${words})`);
+    const sentLeft = noEnglish(await p.locator('body').innerText(), ['agents.draft.started', 'agents.draft.openTask', 'agents.feed.inspectRun', 'agents.feed.routedStarted']);
     check(sentLeft.length === 0, `${tag}: no English after sending (${sentLeft.join(' | ') || 'none'})`);
     await shot(p, `agents328-started-${tag}`);
   } catch (e) {

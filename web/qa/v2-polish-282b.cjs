@@ -124,9 +124,10 @@ async function runViewport(browser, opts) {
   await menuContainer.waitFor({ state: 'visible', timeout: 5000 });
   await p.waitForTimeout(300);
   const items = await menuContainer.locator('[role="menuitemradio"]').allInnerTexts();
+  // The phone sheet's rows are the name alone (8e82e41b4); a wide screen also shows each file's size.
   check(
-    items.some((t) => t.includes('Synth3.5-4B-Q4_K_M') && t.includes('4.1 GB'))
-    && items.some((t) => t.includes('Synth3.5-4B-Q6_K') && t.includes('6.1 GB')),
+    items.some((t) => t.includes('Synth3.5-4B-Q4_K_M') && (isMobile || t.includes('4.1 GB')))
+    && items.some((t) => t.includes('Synth3.5-4B-Q6_K') && (isMobile || t.includes('6.1 GB'))),
     `${tag}: model picker disambiguates shared display names by quantisation`,
   );
   await shot(p, `${tag}-model-picker`);

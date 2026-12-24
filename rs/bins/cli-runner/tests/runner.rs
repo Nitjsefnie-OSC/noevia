@@ -83,6 +83,17 @@ fn claude_file(root: &Path, uid: u32, name: &str) -> PathBuf {
     root.join(format!("homes/{uid}/claude/{name}"))
 }
 
+/// In a request's `cap`: not signed yet, and for whom ([`Runner::ready`]).
+const SIGN_FOR: &str = "sign for ";
+
+/// The capability for `req` as it is now, with a one-time value of its own.
+fn capability(user: &str, req: &Request, exp: i64) -> Capability {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let nonce = u128::from(NEXT.fetch_add(1, Ordering::Relaxed)).to_be_bytes();
+    Capability::for_request(user, req, nonce, exp).unwrap()
+}
+
 struct Runner {
     child: Child,
     root: PathBuf,
@@ -171,22 +182,26 @@ impl Runner {
         std::fs::read_to_string(&self.log).unwrap_or_default()
     }
 
-    fn cap(&self, user: &str, op: Op, cli: Option<Cli>) -> String {
-        let exp = now_ms() + 30_000;
-        sign(
-            &self.key(),
-            &Capability {
-                user_id: user.into(),
-                op,
-                cli,
-                exp,
-            },
-        )
-        .unwrap()
+    /// `req`, signed for `user` as it is now.
+    fn signed(&self, user: &str, req: &Request) -> Request {
+        let cap = capability(user, req, now_ms() + 30_000);
+        Request {
+            cap: sign(&self.key(), &cap).unwrap(),
+            ..req.clone()
+        }
+    }
+
+    /// `req` as it goes out: one made by [`Runner::req`] is signed now, with what the test put in it since.
+    fn ready(&self, req: &Request) -> Request {
+        match req.cap.strip_prefix(SIGN_FOR) {
+            Some(user) => self.signed(user, req),
+            None => req.clone(),
+        }
     }
 
     /// One request, its answer line, and (for events) every event line until `End`.
     fn call(&self, req: &Request) -> (Answer, Vec<Event>, String) {
+        let req = &self.ready(req);
         let mut s = UnixStream::connect(self.sock()).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let mut line = serde_json::to_vec(req).unwrap();
@@ -216,7 +231,7 @@ impl Runner {
 
     fn req(&self, user: &str, op: Op, cli: Option<Cli>) -> Request {
         Request {
-            cap: self.cap(user, op, cli),
+            cap: format!("{SIGN_FOR}{user}"),
             op: Some(op),
             cli,
             ..Request::default()
@@ -272,7 +287,7 @@ fn sign_in(r: &Runner, user: &str, cli: Cli) -> (String, Vec<Event>, String) {
         let mut q = r.req(user, Op::Events, Some(cli));
         q.login_id = Some(id.clone());
         let mut s = UnixStream::connect(r.sock()).unwrap();
-        let mut line = serde_json::to_vec(&q).unwrap();
+        let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
         line.push(b'\n');
         s.write_all(&line).unwrap();
         let got = read_for(&mut s, Duration::from_millis(500));
@@ -330,50 +345,36 @@ fn unsigned_forged_expired_and_mismatched_capabilities_are_refused() {
         op: Some(Op::Status),
         ..Request::default()
     });
+    let status = r.req(A, Op::Status, None);
+    let login = r.req(A, Op::Login, Some(Cli::Claude));
+    // `sent` under a capability made for `signed`.
+    let with = |sent: &Request, signed: &Request, key: &[u8], exp: i64| Request {
+        cap: sign(key, &capability(A, signed, exp)).unwrap(),
+        ..sent.clone()
+    };
+    let soon = now_ms() + 30_000;
     // Forged: signed with a key of our own.
-    let forged = sign(
-        &[9u8; 32],
-        &Capability {
-            user_id: A.into(),
-            op: Op::Status,
-            cli: None,
-            exp: now_ms() + 30_000,
-        },
-    )
-    .unwrap();
-    forbidden(Request {
-        cap: forged,
-        op: Some(Op::Status),
-        ..Request::default()
-    });
-    // Expired.
-    let old = sign(
-        &r.key(),
-        &Capability {
-            user_id: A.into(),
-            op: Op::Status,
-            cli: None,
-            exp: now_ms() - 1,
-        },
-    )
-    .unwrap();
-    forbidden(Request {
-        cap: old,
-        op: Some(Op::Status),
-        ..Request::default()
-    });
+    forbidden(with(&status, &status, &[9u8; 32], soon));
+    // Expired, and good for longer than a minute.
+    forbidden(with(&status, &status, &r.key(), now_ms() - 1));
+    forbidden(with(&status, &status, &r.key(), now_ms() + 90_000));
     // A status capability used for a wipe, and a claude one for agy.
-    forbidden(Request {
-        cap: r.cap(A, Op::Status, None),
-        op: Some(Op::Wipe),
-        ..Request::default()
-    });
-    forbidden(Request {
-        cap: r.cap(A, Op::Login, Some(Cli::Claude)),
-        op: Some(Op::Login),
-        cli: Some(Cli::Agy),
-        ..Request::default()
-    });
+    forbidden(with(&r.req(A, Op::Wipe, None), &status, &r.key(), soon));
+    let agy = r.req(A, Op::Login, Some(Cli::Agy));
+    forbidden(with(&agy, &login, &r.key(), soon));
+    // One made for a sign-in used for another, or with other input.
+    let input = |id: &str, d: &str| Request {
+        login_id: Some(id.into()),
+        d: Some(d.into()),
+        ..r.req(A, Op::Input, Some(Cli::Claude))
+    };
+    let made_for = input("lg_1", "code");
+    forbidden(with(&input("lg_2", "code"), &made_for, &r.key(), soon));
+    forbidden(with(&input("lg_1", "other"), &made_for, &r.key(), soon));
+    // As it was made it is taken (there is no such sign-in), once.
+    let once = with(&made_for, &made_for, &r.key(), soon);
+    assert_eq!(r.call(&once).0.refusal, Some(Refusal::NotFound));
+    forbidden(once);
     // A request line that is not JSON.
     let mut s = UnixStream::connect(r.sock()).unwrap();
     s.write_all(b"hello\n").unwrap();
@@ -390,7 +391,7 @@ fn unsigned_forged_expired_and_mismatched_capabilities_are_refused() {
 fn a_restarted_runner_has_a_new_key_and_refuses_the_old_one() {
     let t = tempfile::tempdir().unwrap();
     let r = Runner::start(t.path());
-    let old = r.req(A, Op::Status, None);
+    let old = r.ready(&r.req(A, Op::Status, None));
     let old_key = r.key();
     r.stop();
     let r2 = Runner::start(t.path());
@@ -553,7 +554,7 @@ fn start_login_at_prompt(r: &Runner, user: &str, cli: Cli) -> String {
         let mut q = r.req(user, Op::Events, Some(cli));
         q.login_id = Some(id.clone());
         let mut s = UnixStream::connect(r.sock()).unwrap();
-        let mut line = serde_json::to_vec(&q).unwrap();
+        let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
         line.push(b'\n');
         s.write_all(&line).unwrap();
         let got = read_for(&mut s, Duration::from_millis(500));
@@ -862,7 +863,7 @@ fn turn(
     q.turn = Some(t);
     let mut s = UnixStream::connect(r.sock()).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    let mut line = serde_json::to_vec(&q).unwrap();
+    let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
     line.push(b'\n');
     s.write_all(&line).unwrap();
     let mut rd = BufReader::new(s);
@@ -1366,7 +1367,7 @@ fn start_turn(r: &Runner, user: &str, t: TurnRequest) -> (Answer, BufReader<Unix
     q.turn = Some(t);
     let mut s = UnixStream::connect(r.sock()).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    let mut line = serde_json::to_vec(&q).unwrap();
+    let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
     line.push(b'\n');
     s.write_all(&line).unwrap();
     let mut rd = BufReader::new(s);
@@ -1470,6 +1471,136 @@ fn one_turn_per_account_and_a_cancel_stops_only_the_turn_it_names() {
     cancel_turn(&r, A, None);
     assert!(appears_within(&cancelled, Duration::from_secs(5)));
     assert!(finish_turn(second).1);
+}
+
+/// The runner works without CAP_DAC_OVERRIDE, which it gives up at start: it signs in, runs turns, signs out and deletes
+/// an account whose files it has no right to itself, one that took its own rights away included. Needs root.
+#[test]
+fn a_privileged_runner_needs_no_right_over_other_users_files() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if !is_root() {
+        eprintln!(
+            "SKIPPED (needs root): a_privileged_runner_needs_no_right_over_other_users_files"
+        );
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let open = |p: &Path, mode| {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    open(t.path(), 0o755);
+    let py = python3().expect("python3 is needed for the sidecar test");
+    let r = Runner::start_with(
+        t.path(),
+        &[
+            ("CLI_RUNNER_NODE", py.as_str()),
+            ("CLI_RUNNER_SIDECAR", fake_sidecar().as_str()),
+            ("CLI_RUNNER_HTTPS_PROXY", "http://127.0.0.1:9"),
+        ],
+    );
+    // Not one of its threads has it (CAP_DAC_OVERRIDE is bit 1, CAP_DAC_READ_SEARCH bit 2).
+    let mut threads = 0;
+    for task in std::fs::read_dir(format!("/proc/{}/task", r.child.id())).unwrap() {
+        let status = std::fs::read_to_string(task.unwrap().path().join("status")).unwrap();
+        for set in ["CapEff:", "CapPrm:"] {
+            let caps = status.lines().find_map(|l| l.strip_prefix(set)).unwrap();
+            assert_eq!(u64::from_str_radix(caps.trim(), 16).unwrap() & 0b110, 0);
+        }
+        threads += 1;
+    }
+    assert!(threads > 1);
+    sign_in(&r, A, Cli::Claude);
+    sign_in(&r, A, Cli::Agy);
+    let account = t.path().join("homes/20001");
+    for dir in [
+        account.clone(),
+        account.join("claude"),
+        account.join("agy/.tmp"),
+    ] {
+        let meta = std::fs::metadata(&dir).unwrap();
+        assert_eq!((meta.uid(), meta.gid()), (20001, 20001), "{dir:?}");
+        assert_eq!(meta.mode() & 0o7777, 0o700, "{dir:?}");
+    }
+    // A turn through the account's own sidecar, and one the runner drives.
+    let (a, evs, _) = turn(&r, A, Cli::Claude, prompt("hello"));
+    assert!(a.ok && evs[1]["text"] == "echo:hello", "{a:?} {evs:?}");
+    let (a, evs, _) = turn(&r, A, Cli::Agy, prompt("hello"));
+    assert!(a.ok, "{a:?}");
+    assert!(evs.iter().any(|e| e["text"] == "from agy"), "{evs:?}");
+    // Read-only and closed directories of the account's own, and a link to somebody else's.
+    let other = t.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("keep"), b"x").unwrap();
+    for cli in ["claude", "agy"] {
+        let shut = account.join(cli).join("shut");
+        std::fs::create_dir_all(shut.join("in")).unwrap();
+        std::fs::write(shut.join("in/file"), b"x").unwrap();
+        std::os::unix::fs::symlink(&other, account.join(cli).join("link")).unwrap();
+        for p in [shut.join("in/file"), shut.join("in"), shut.clone()] {
+            std::os::unix::fs::chown(&p, Some(20001), Some(20001)).unwrap();
+        }
+        open(&shut.join("in"), 0o000);
+        open(&shut, 0o500);
+    }
+    let (a, _, raw) = r.call(&r.req(A, Op::Logout, Some(Cli::Claude)));
+    assert!(a.ok && a.revoke_confirmed == Some(true), "{raw}");
+    assert!(!account.join("claude").exists());
+    // Its CLI cannot start in a home closed like this, so the sign-out at the provider is not confirmed; the home goes.
+    open(&account.join("agy"), 0o000);
+    let (a, _, raw) = r.call(&r.req(A, Op::Wipe, None));
+    assert!(a.ok, "{raw}");
+    assert_eq!(a.unconfirmed_revokes, Some(vec![Cli::Agy]), "{raw}");
+    assert!(!account.exists());
+    assert!(other.join("keep").exists());
+}
+
+/// A directory the runner made and did not get to give away is given to the account when it is met, so the account signs
+/// in and is deleted as usual. One that is another account's is left alone. Needs root.
+#[test]
+fn a_directory_left_with_the_runner_is_given_to_its_account() {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    if !is_root() {
+        eprintln!("SKIPPED (needs root): a_directory_left_with_the_runner_is_given_to_its_account");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(t.path(), PermissionsExt::from_mode(0o755)).unwrap();
+    let r = Runner::start(t.path());
+    sign_in(&r, A, Cli::Claude);
+    let account = t.path().join("homes/20001");
+    let owner = |p: &Path| std::fs::metadata(p).unwrap().uid();
+    // `mode`: closed to the account, or open to look at.
+    let leave = |p: &Path, mode| {
+        std::fs::create_dir_all(p).unwrap();
+        std::fs::set_permissions(p, PermissionsExt::from_mode(mode)).unwrap();
+        chown(p, Some(0), Some(0)).unwrap();
+    };
+    leave(&account.join("agy"), 0o700);
+    leave(&account.join("agy/.tmp"), 0o755);
+    sign_in(&r, A, Cli::Agy);
+    for dir in ["agy", "agy/.tmp"] {
+        assert_eq!(owner(&account.join(dir)), 20001, "{dir}");
+    }
+    // The whole home of a CLI that is signed in: the sign-in in it is still ended at the provider.
+    leave(&account.join("claude"), 0o700);
+    let (a, _, raw) = r.call(&r.req(A, Op::Refresh, Some(Cli::Claude)));
+    assert!(a.ok && raw.contains("signed_in"), "{raw}");
+    assert_eq!(owner(&account.join("claude")), 20001);
+    // Another account's directory is not given away, and nothing starts in it.
+    let theirs = account.join("codex");
+    std::fs::create_dir(&theirs).unwrap();
+    chown(&theirs, Some(20002), Some(20002)).unwrap();
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert_eq!(a.refusal, Some(Refusal::Internal), "{raw}");
+    assert_eq!(owner(&theirs), 20002);
+    std::fs::remove_dir(&theirs).unwrap();
+    // Deletion meets one inside a home.
+    leave(&account.join("claude/x"), 0o700);
+    leave(&account.join("claude/x/y"), 0o700);
+    std::fs::write(account.join("claude/x/y/file"), b"x").unwrap();
+    let (a, _, raw) = r.call(&r.req(A, Op::Wipe, None));
+    assert!(a.ok && a.revoke_confirmed == Some(true), "{raw}");
+    assert!(!account.exists());
 }
 
 /// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the
@@ -1725,7 +1856,7 @@ fn codex_signs_in_with_a_device_code_and_reads_its_own_status() {
         let mut q = r.req(A, Op::Events, Some(Cli::Codex));
         q.login_id = Some(id.clone());
         let mut s = UnixStream::connect(r.sock()).unwrap();
-        let mut line = serde_json::to_vec(&q).unwrap();
+        let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
         line.push(b'\n');
         s.write_all(&line).unwrap();
         let got = read_for(&mut s, Duration::from_millis(500));
@@ -2098,7 +2229,7 @@ fn sign_out_stops_a_running_gemini_turn() {
     q.turn = Some(prompt("wait-please"));
     let mut s = UnixStream::connect(r.sock()).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    let mut line = serde_json::to_vec(&q).unwrap();
+    let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
     line.push(b'\n');
     s.write_all(&line).unwrap();
     let mut rd = BufReader::new(s);
@@ -2150,7 +2281,7 @@ fn cancel_and_sign_out_stop_a_running_codex_turn() {
         q.turn = Some(prompt("wait-please"));
         let mut s = UnixStream::connect(r.sock()).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        let mut line = serde_json::to_vec(&q).unwrap();
+        let mut line = serde_json::to_vec(&r.ready(&q)).unwrap();
         line.push(b'\n');
         s.write_all(&line).unwrap();
         let mut rd = BufReader::new(s);
