@@ -1,6 +1,6 @@
 // The name of a signed-in device, from what its browser says about itself (the User-Agent text). Pure, so it is unit-tested.
 // It is only what the browser claims. An iPad asks for desktop pages by default and then says "Macintosh", so Safari on it reads
-// "Safari on Mac": `mayBeIpad` marks those, and the list says so instead of guessing.
+// "Safari on Mac" (DuckDuckGo too): `mayBeIpad` marks those, and the list says so instead of guessing.
 
 export interface DeviceName {
   /** "Chrome", "Safari", or 'noevia' for the Noevia app (worded in the person's language); null when unknown. */
@@ -19,6 +19,7 @@ const APPS: readonly (readonly [RegExp, string])[] = [
   [/\bVivaldi\//, 'Vivaldi'],
   [/\b(?:DuckDuckGo|Ddg)\//, 'DuckDuckGo'],
   [/\b(?:Firefox|FxiOS)\//, 'Firefox'],
+  [/\bEpiphany\//, 'GNOME Web'],
   [/\b(?:Chrome|CriOS|Chromium)\//, 'Chrome'],
   [/\bVersion\/[\d.]+.*\bSafari\//, 'Safari'],
 ];
@@ -38,9 +39,11 @@ const first = (list: readonly (readonly [RegExp, string])[], text: string) => li
 
 export function deviceName(userAgent: unknown): DeviceName {
   const text = typeof userAgent === 'string' ? userAgent : '';
-  const app = first(APPS, text);
+  let app = first(APPS, text);
   let system = /\bWindows Phone\b/.test(text) ? null : first(SYSTEMS, text);
   // The iPhone and iPad editions of these browsers, asking for the desktop page: not a Mac, and no telling which of the two.
   if (system === 'Mac' && /\b(?:CriOS|FxiOS|EdgiOS|OPiOS|OPT)\//.test(text)) system = null;
-  return { app, system, mayBeIpad: system === 'Mac' && app === 'Safari' };
+  // Other browsers there borrow Safari's text; Safari itself was never made for these systems.
+  if (app === 'Safari' && (system === 'Android' || system === 'Linux' || system === 'ChromeOS')) app = null;
+  return { app, system, mayBeIpad: system === 'Mac' && (app === 'Safari' || app === 'DuckDuckGo') };
 }
