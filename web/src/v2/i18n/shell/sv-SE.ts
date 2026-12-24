@@ -25,7 +25,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.noChats": "Inga chattar än",
   "rail.archivedChats": "Arkiverade chattar",
   "age.now": "nu",
-  "settingsPage.appearance": "Teman",
+  "settingsPage.appearance": "Utseende",
   "settingsPage.layout": "Layout",
   "settingsPage.mods": "Moddar",
   "settingsPage.account": "Konto",

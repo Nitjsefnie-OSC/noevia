@@ -25,7 +25,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "rail.noChats": "Ancora nessuna chat",
   "rail.archivedChats": "Chat archiviate",
   "age.now": "adesso",
-  "settingsPage.appearance": "Temi",
+  "settingsPage.appearance": "Aspetto",
   "settingsPage.layout": "Layout",
   "settingsPage.mods": "Mod",
   "settingsPage.account": "Account",

@@ -12,14 +12,14 @@ const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 const pick = (re) => { const m = css.match(re); assert.ok(m, String(re)); return m[1]; };
 const LIGHTS = {
-  burgundy: pick(/:root:not\(\[data-preset\]\):not\(\[data-custom\]\) \{ --send-light: (#\w{6}); \}/),
-  ...Object.fromEntries(['cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'].map((p) => [p, pick(new RegExp(`:root\\[data-preset="${p}"\\] \\{ --send-light: (#\\w{6}); \\}`))])),
+  burgundy: pick(/:root:not\(\[data-preset\]\):not\(\[data-custom\]\), \[data-preset=\"burgundy\"\] \{ --send-light: (#\w{6}); \}/),
+  ...Object.fromEntries(['cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha'].map((p) => [p, pick(new RegExp(`\\[data-preset="${p}"\\] \\{ --send-light: (#\\w{6}); \\}`))])),
 };
 const PCT = { dark: pick(/--send-glow-pct: (\d+%); \}\n:root\[data-theme="light"\]/), light: pick(/:root\[data-theme="light"\] \{ --send-glow-pct: (\d+%); \}/) };
 const THEMES = [['dark', true], ['dark', false], ['light', false]];
 /** The alpha of a gradient at `px` from its centre, from the rule itself. */
 function fade(rule) {
-  const reach = Number(rule.match(/circle (\d+)px/)[1]);
+  const reach = Number(rule.match(/circle (?:var\(--send-reach, )?(\d+)px/)[1]);
   const stops = [[0, 1], ...[...rule.matchAll(/\) (\d+)%, transparent\) (\d+)%/g)].map((m) => [Number(m[2]) / 100 * reach, Number(m[1]) / 100]), [reach, 0]];
   return { reach, at: (px) => { for (let i = 1; i < stops.length; i++) if (px <= stops[i][0]) { const [[a, x], [b, y]] = [stops[i - 1], stops[i]]; return x + (y - x) * (px - a) / (b - a); } return 0; } };
 }

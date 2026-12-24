@@ -61,7 +61,7 @@ const CASES = {
       await page.screenshot({ path: file(`SHEET-${name}-${mode}`), fullPage: true }); await page.close();
     }
     // What a click paints.
-    const painted = (p) => p.evaluate(() => { const cs = getComputedStyle(document.documentElement); const el = (q, k) => getComputedStyle(document.querySelector(q))[k]; const v = (k) => { const x = document.createElement('i'); x.style.color = `var(--${k})`; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return c; }; void cs; return { card: el('.swatch', 'backgroundColor'), line: v('border'), message: v('bubble'), accent: v('accent'), text: v('text'), dot: document.documentElement.dataset.preset ?? 'burgundy' }; });
+    const painted = (p) => p.evaluate(() => { const cs = getComputedStyle(document.documentElement); const el = (q, k) => getComputedStyle(document.querySelector(q))[k]; const v = (k) => { const x = document.createElement('i'); x.style.color = `var(--${k})`; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return c; }; void cs; return { card: v('surface'), line: v('border'), message: v('bubble'), accent: v('accent'), text: v('text'), dot: document.documentElement.dataset.preset ?? 'burgundy' }; });
     for (const theme of ['dark', 'light', 'system']) for (const [name, c] of Object.entries(CASES)) {
       const ctx = await context(390, 844, true, theme === 'light' ? 'light' : 'dark'); const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${name}: page error ${e.message}`));
       await start(p, theme, { preset: 'slate', ...c.appearance }, c.mods);
