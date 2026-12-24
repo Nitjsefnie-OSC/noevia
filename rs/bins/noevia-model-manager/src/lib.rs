@@ -36,6 +36,8 @@ pub mod embedding;
 pub mod engine_facts;
 #[cfg(feature = "native-backend-control")]
 pub mod engine_gate;
+#[cfg(feature = "native-backends")]
+pub mod engine_slots;
 pub mod healthcheck;
 pub mod host;
 #[cfg(feature = "native-check-updates")]
@@ -1642,6 +1644,22 @@ async fn dispatch(state: Arc<StateData>, req: Request) -> Response {
                 match devices.get().await {
                     Some(answer) => Json(answer).into_response(),
                     None => internal_error(),
+                }
+            };
+        }
+    }
+    #[cfg(feature = "native-backends")]
+    if path == "/api/v1/engine-slots" {
+        if let Some(slots) = req.extensions().get::<Arc<engine_slots::EngineSlots>>() {
+            return if req.method() != Method::GET {
+                detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed")
+            } else {
+                match Arc::clone(slots).get().await {
+                    Some(answer) => Json(answer).into_response(),
+                    None => detail(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "The engine's log could not be read.",
+                    ),
                 }
             };
         }

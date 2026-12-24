@@ -405,6 +405,7 @@ test('a sync that makes the file partial (or re-reads it) between plan and lock 
 // ── The chat loop: what the approval card shows and what runs after it ──
 
 async function chat(t, w, p, { rounds, onApproval, chatWide = false, router = null }) {
+  p.routing = 'manual';
   p.model = 'answer-model';
   const events = [], res = new EventEmitter(), audits = [], requests = [], approvals = [];
   let reply = null;

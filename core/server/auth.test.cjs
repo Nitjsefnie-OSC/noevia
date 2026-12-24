@@ -153,7 +153,7 @@ test('startup reranker client retains its private credential after the store rem
 });
 
 test('chat reports upstream errors in SSE without writing headers twice', async (t) => {
-  const projectId = createProjectAs(testDataDir, adminId, {name:'Failure test', model:'model'}).id;
+  const projectId = createProjectAs(testDataDir, adminId, {name:'Failure test', model:'model', routing:'manual'}).id;
   for (const fetchStub of [async () => { throw new Error('offline'); }, async () => new Response('unavailable', {status:503})]) {
     t.mock.method(global, 'fetch', fetchStub);
     const result = await request(...frontTurn({method:'POST', headers:adminHeaders, body:JSON.stringify({projectId, chatId:'test', message:'hello'})}, adminId));
@@ -166,7 +166,7 @@ test('chat reports upstream errors in SSE without writing headers twice', async 
 });
 
 test('empty SSE fallback refuses redirects and reconstructs split SSE lines', async (t) => {
-  const projectId = createProjectAs(testDataDir, adminId, {name:'Stream test', model:'model'}).id;
+  const projectId = createProjectAs(testDataDir, adminId, {name:'Stream test', model:'model', routing:'manual'}).id;
   let calls = 0;
   t.mock.method(global, 'fetch', async (_url, opts) => {
     assert.equal(opts.redirect, 'error');

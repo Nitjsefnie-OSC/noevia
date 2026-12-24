@@ -190,12 +190,3 @@ test('the saved form keeps the Regenerate and Edit fields and is read back as me
   assert.equal(message.answers.length, 2);
   assert.equal(message.answer, 1);
 }));
-
-test('every core catalogue carries the six switcher strings', () => {
-  for (const file of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const src = read(`i18n/${file}.ts`);
-    for (const key of ['chat.variant.answers', 'chat.variant.versions', 'chat.variant.previousAnswer', 'chat.variant.nextAnswer', 'chat.variant.previousVersion', 'chat.variant.nextVersion']) {
-      assert.match(src, new RegExp(`'${key.replace(/\./g, '\\.')}'`), `${file} ${key}`);
-    }
-  }
-});

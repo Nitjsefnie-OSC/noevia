@@ -20,7 +20,7 @@ import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 
 import { Badge } from '../components/ui/badge';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText } from '../components/ApprovalCard';
+import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeDiff, WholeText } from '../components/ApprovalCard';
 import { showDirectionControls } from '../../shared/visible-controls';
 import { hasStandingAnswer } from '../lib/task-model';
 import { plainError } from '../lib/errors';
@@ -741,18 +741,6 @@ function Inspector({ tab, onTab, runs, onSelectRun, remoteBrowser }: { tab: Insp
   );
 }
 
-/** AG-UI style inline diff: the exact lines an agent wants to change, before you approve. */
-function DiffBlock({ diff }: { diff: { file: string; lines: { kind: 'same' | 'add' | 'del'; text: string }[] } }) {
-  return (
-    <pre className="diff" aria-label={diff.file}>
-      {diff.file}{'\n'}
-      {diff.lines.map((l, i) => (
-        <span key={i} className={l.kind === 'add' ? 'a' : l.kind === 'del' ? 'd' : undefined}>{l.kind === 'add' ? '+ ' : l.kind === 'del' ? '− ' : '  '}{l.text}{'\n'}</span>
-      ))}
-    </pre>
-  );
-}
-
 /** The one agents page: write a task, see what needs you, what is running and what finished. Tasks and Access are plain pages one step away; there are no tabs. */
 export function AgentsSurface() {
   const t = useT();
@@ -912,7 +900,7 @@ export function AgentsSurface() {
           runs={liveRuns}
           summary={backend.summary}
           onTask={onTask}
-          renderDiff={(diff) => <DiffBlock diff={diff} />}
+          renderDiff={(diff) => <WholeDiff {...diff} />}
           personasAvailable={personasAvailable}
           workflowsAvailable={workflowsAvailable}
           missionsAvailable={missionsAvailable}
@@ -927,7 +915,7 @@ export function AgentsSurface() {
           runs={liveRuns}
           summary={backend.summary}
           onTask={onTask}
-          renderDiff={(diff) => <DiffBlock diff={diff} />}
+          renderDiff={(diff) => <WholeDiff {...diff} />}
           renderCodeApproval={(task, onDone) => <CodeApprovalCard task={task} onDone={onDone} />}
           personasAvailable={personasAvailable}
           workflowsAvailable={workflowsAvailable}

@@ -132,7 +132,8 @@ test('a Nextcloud or storage failure is worded from its code, never from the ser
   const unchecked = (kind, folder) => m.savedNote({ kind, warningCode: 'storageUnverified', reason: 'network' }, 'Saved.', folder);
   assert.match(unchecked('webdav', false), /Try Test connection/, 'the button is right there');
   for (const [kind, folder] of [['webdav', true], ['nextcloud', true], ['nextcloud', false]]) assert.match(unchecked(kind, folder), /Open “Change folder” to see whether the folder is there/, `${kind} ${folder}`);
-  assert.match(unchecked('s3', true), /Try Test connection/, 'S3 has no folder list');
+  assert.match(unchecked('s3', true), /Open “Change connection”, then “Test connection”/, 'S3 has no folder list, and its button is behind another');
+  assert.match(unchecked('s3', false), /Try Test connection/);
 });
 
 test('tool choices: a write never gets Allow, groups are searchable, a shared mode is found', async () => {
@@ -766,7 +767,7 @@ test('Storage: Change connection keeps the saved password while nothing else cha
     assert.equal(puts(d).length, 2);
     assert.equal(puts(d)[1].body.secret, 'typed-again-1');
     const pick = (kind) => d.act(async () => { const s = d.q('select'); Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(s, kind); s.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
-    for (const kind of ['s3', 'nextcloud', 'local']) { await pick(kind); assert.match(elsewhere(), /moves nothing/, kind); assert.equal(/forgets the sign-in/.test(elsewhere()), kind === 'local', kind); }
+    for (const kind of ['s3', 'nextcloud', 'local']) { await pick(kind); assert.match(elsewhere(), /moves nothing/, kind); assert.equal(/forgets the sign-in/.test(elsewhere()), kind === 'local', kind); assert.equal(/every copy from a linked folder/.test(d.q('[data-storage-everywhere]')?.textContent ?? ''), kind === 's3', `${kind}: linked copies go`); }
   });
 });
 
@@ -822,6 +823,13 @@ test('the keep-the-password rule and the failure sentences, field by field', asy
   assert.equal(m.leadsElsewhere({ ...DAV, corpusRoot: 'X' }, DAV), false, 'another folder has its own sentence');
   for (const change of [{ username: 'Sam' }, { baseUrl: 'https://dav.example.com' }, { kind: 'local' }]) assert.equal(m.leadsElsewhere({ ...DAV, ...change }, DAV), true, JSON.stringify(change));
   assert.equal(m.leadsElsewhere({ ...s3, bucket: 'other' }, s3), true);
+  // Saving takes the copies out of the projects exactly where the server can't tell the Diary apart (server-projects `Diary::of`).
+  for (const next of [s3, { ...s3, corpusRoot: '' }, { ...DAV, corpusRoot: '' }, { ...DAV, corpusRoot: ' / ' }]) {
+    assert.equal(m.losesDiaryFolder(next, DAV), true, JSON.stringify(next));
+    assert.equal(m.losesDiaryFolder(next, null), true);
+    assert.equal(m.losesDiaryFolder(next, s3), false, 'they went before');
+  }
+  for (const next of [DAV, nc, { ...nc, corpusRoot: '' }, { ...DAV, kind: 'local', corpusRoot: '' }]) assert.equal(m.losesDiaryFolder(next, DAV), false, JSON.stringify(next));
   assert.equal(m.parentFolder('a/b/c'), 'a/b');
   assert.equal(m.parentFolder('a'), '');
 });

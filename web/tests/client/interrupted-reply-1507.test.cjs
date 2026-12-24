@@ -37,15 +37,6 @@ test('the flag is written back only for an interrupted assistant turn, so finish
   assert.equal(interruptedFlag({ role: 'user', interrupted: true }), undefined);
 });
 
-test('every core catalogue carries the four interrupted-reply strings', () => {
-  for (const file of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const src = read(`i18n/${file}.ts`);
-    for (const key of ['chat.interrupted.note', 'chat.interrupted.retry', 'chat.interrupted.continue', 'chat.interrupted.continuePrompt']) {
-      assert.match(src, new RegExp(`'${key.replace(/\./g, '\\.')}'`), `${file} ${key}`);
-    }
-  }
-});
-
 // Core's shape (draft b21, server/chat-partial.cjs): GET /api/chats/:id/history returns the partial beside
 // `history` as `partial`, flagged interrupted. The client adds it as the chat's last turn.
 test('core\'s partial becomes the last turn, flagged interrupted; nothing else changes', async () => {

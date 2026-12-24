@@ -9,6 +9,10 @@
 //! awake a model). A value neither reports is `null`; nothing is estimated. Only the fields named
 //! here are passed on, and a device is never named by its maker or the host by its address.
 //!
+//! Administrators also get each slot of a loaded model: how much of its context is in use, and how
+//! many drafted tokens it kept over its last replies. Those come from the engine's log, which the model
+//! manager reads (`GET /api/v1/engine-slots`); a model manager without it leaves `slots` out.
+//!
 //! Every open page shares one read for a second.
 
 use crate::inference_machines::{engine_label, HostIdentity};
@@ -20,7 +24,7 @@ use axum::{
 };
 use js_json::JValue;
 use serde_json::{json, Map, Value};
-use server_stats::activity::{self, Activity, Meter};
+use server_stats::activity::{self, Activity, Meter, Process};
 use server_stats::SharedRead;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +38,15 @@ const GATE_PERMITS: usize = 32;
 const MAX_DEVICES: usize = 32;
 /// The numbers a device may carry.
 const GAUGES: [&str; 4] = ["utilPct", "tempC", "powerW", "clockMhz"];
+/// The numbers a slot may carry.
+const SLOT: [&str; 5] = [
+    "contextUsed",
+    "contextSize",
+    "draftAccepted",
+    "draftGenerated",
+    "draftReplies",
+];
+const MAX_SLOTS: u32 = 64;
 const MEMORY: [&str; 2] = ["memUsedBytes", "memTotalBytes"];
 
 pub struct Live {
@@ -56,6 +69,8 @@ struct Snapshot {
     measured_at: String,
     /// The model manager's answer; `None`: the engine machine has nothing that reports devices.
     readings: Option<JValue>,
+    /// The model manager's `engine-slots` answer.
+    slots: Option<JValue>,
     activity: Vec<Activity>,
 }
 
@@ -76,12 +91,57 @@ async fn snapshot(
             None => Vec::new(),
         }
     };
-    let (readings, activity) = tokio::join!(readings, doing);
+    let (readings, slots, activity) = tokio::join!(readings, loader.engine_slots(), doing);
     Arc::new(Snapshot {
         measured_at: crate::project_config_routes::iso(identity::now_ms()),
         readings,
+        slots,
         activity,
     })
+}
+
+/// The slots of the engine process that serves one model. `None`: the engine's log says nothing about
+/// that process, or two engines on the same port make it unclear which one is meant. Also answers
+/// whether the slots draw on one shared context.
+fn slots(answer: &JValue, process: Process) -> Option<(Vec<Value>, bool)> {
+    let JValue::Arr(engines) = answer.get("engines") else {
+        return None;
+    };
+    let mut on_port = engines
+        .iter()
+        .filter(|e| e.get("port").as_num() == Some(f64::from(process.port)));
+    let engine = on_port.next().filter(|_| on_port.next().is_none())?;
+    let JValue::Arr(rows) = engine.get("slots") else {
+        return None;
+    };
+    let row = |id: u32| {
+        rows.iter()
+            .find(|r| r.get("id").as_num() == Some(f64::from(id)))
+    };
+    // Every slot the engine has, also one nothing is known about yet.
+    let count = process.slots.unwrap_or(MAX_SLOTS).min(MAX_SLOTS);
+    let known = (0..count).filter(|id| process.slots.is_some() || row(*id).is_some());
+    let missing = JValue::Undefined;
+    let shared =
+        process.shared_context.is_some() || engine.get("sharedContext").as_bool() == Some(true);
+    let slots = known
+        .map(|id| {
+            let raw = row(id).unwrap_or(&missing);
+            let mut out = Map::new();
+            out.insert("id".into(), id.into());
+            out.insert("working".into(), json!(raw.get("working").as_bool()));
+            for field in SLOT {
+                out.insert(field.into(), number(raw.get(field)));
+            }
+            if let (Some(shared), Some(Value::Null)) =
+                (process.shared_context, out.get("contextSize"))
+            {
+                out.insert("contextSize".into(), shared.into());
+            }
+            Value::Object(out)
+        })
+        .collect();
+    Some((slots, shared))
 }
 
 fn number(value: &JValue) -> Value {
@@ -203,6 +263,11 @@ fn view(snapshot: &Snapshot, id: &str, name: &str, admin: bool) -> Value {
             if let Some(phase) = a.phase {
                 row.insert("phase".into(), phase.as_str().into());
             }
+            let known = a.process.filter(|_| admin).zip(snapshot.slots.as_ref());
+            if let Some((slots, shared)) = known.and_then(|(p, answer)| slots(answer, p)) {
+                row.insert("slots".into(), slots.into());
+                row.insert("sharedContext".into(), shared.into());
+            }
             Value::Object(row)
         })
         .collect();
@@ -285,6 +350,7 @@ mod tests {
                 Arc::new(Snapshot {
                     measured_at: n.to_string(),
                     readings: None,
+                    slots: None,
                     activity: Vec::new(),
                 })
             });

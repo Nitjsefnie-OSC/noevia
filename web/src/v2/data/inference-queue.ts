@@ -25,6 +25,12 @@ export function parseQueueEvent(ev: unknown): QueueInfo | null {
   return { state: v.state === 'swapping' ? 'swapping' : 'queued', position, etaS: wholeSeconds(v.etaS ?? v.eta_s) };
 }
 
+/** The status lines a turn gets once it has left the line: its last place there would hide them ("Switching model, #1 in line" for as long as the model loads). */
+export const endsQueue = (statusId: unknown): boolean => statusId === 'loadingModel' || statusId === 'modelReady' || statusId === 'waitingEngine';
+
+/** The gate let the turn through (position 0): it is with the model now and has no place in line any more. */
+export const isPrefill = (ev: unknown): boolean => !!ev && typeof ev === 'object' && (ev as { state?: unknown }).state === 'prefill';
+
 export interface QueueSize { waiting: number; running: number; swapping: boolean; etaS: number | null }
 
 /** GET /api/inference/queue as it came; null when it is not that shape. */

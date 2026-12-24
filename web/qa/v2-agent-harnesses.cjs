@@ -139,7 +139,7 @@ async function runViewport(browser, opts) {
   let browser;
   try {
     await waitUp();
-    browser = await chromium.launch();
+    browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
     for (const colorScheme of ['light', 'dark']) {
       await runViewport(browser, { viewport: { width: 1280, height: 800 }, colorScheme });
       await runViewport(browser, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme });

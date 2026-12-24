@@ -291,9 +291,13 @@ impl Loader {
                 .filter(|v| !v.is_empty())
                 .map(|v| v.trim_end_matches('/').to_owned()),
             token: get("MODEL_LOADER_TOKEN").filter(|v| !v.is_empty()),
+            // A connection per request, as the model-manager proxy does: one kept open across a
+            // stall of either host is dead without either side being told, and the next read would
+            // wait out its whole limit on it and answer 502 (sbstndalton/noevia#2828).
             client: crate::egress::Client::builder()
                 .no_redirects()
                 .no_proxy()
+                .pool_max_idle_per_host(0)
                 .build()
                 .map_err(|_| "model scan client unavailable".to_owned())?,
         })
@@ -404,6 +408,15 @@ impl Loader {
             .get_bounded("/api/v1/devices", "", Duration::from_secs(3))
             .await?;
         body.filter(|b| status.is_success() && matches!(b.get("devices"), JValue::Arr(_)))
+    }
+
+    /// Engine Live: the body of a 2xx `GET /api/v1/engine-slots` with an `engines` array, else `None`
+    /// (also what a model manager without the route answers).
+    pub(crate) async fn engine_slots(&self) -> Option<JValue> {
+        let (status, body) = self
+            .get_bounded("/api/v1/engine-slots", "", Duration::from_secs(2))
+            .await?;
+        body.filter(|b| status.is_success() && matches!(b.get("engines"), JValue::Arr(_)))
     }
 
     /// Core's `embedding-service.cjs` status probe: `GET /api/v1/embedding-service` (4 s timeout),

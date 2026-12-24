@@ -394,3 +394,75 @@ async fn live_metrics_expose_phase_and_speed_without_querying_slots() {
     );
     assert_eq!(rig.engine.count("/slots"), 0);
 }
+
+/// The engine's slots reach an administrator with their numbers only, joined to the model by the port
+/// the router started it on; a member's answer, a sleeping model and an unknown process have none.
+#[tokio::test]
+async fn an_administrator_sees_how_full_each_slot_is() {
+    let rig = rig(true).await;
+    rig.engine.set(|r| match r.path.as_str() {
+        "/models" => {
+            let args = |port: &str| {
+                json!([
+                    "llama-server",
+                    "--port",
+                    port,
+                    "--ctx-size",
+                    "262144",
+                    "--parallel",
+                    "2",
+                    "--kv-unified"
+                ])
+            };
+            reply(
+                "200 OK",
+                &json!({"data": [
+                    {"id": "qa-chat", "status": {"value": "loaded", "args": args("40001")}},
+                    {"id": "qa-asleep", "status": {"value": "sleeping", "args": args("40002")}},
+                    {"id": "qa-other", "status": {"value": "loaded", "args": args("40003")}},
+                    {"id": "qa-bare", "status": {"value": "loaded"}},
+                ]})
+                .to_string(),
+            )
+        }
+        _ => reply("200 OK", "llamacpp:requests_processing 0\n"),
+    });
+    rig.manager.set(|r| match r.path.as_str() {
+        "/api/v1/engine-slots" => reply(
+            "200 OK",
+            &json!({"engines": [
+                {"port": 40001, "sharedContext": true, "slots": [
+                    {"id": 0, "working": true, "contextUsed": 9000, "contextSize": 262144,
+                     "draftAccepted": 95, "draftGenerated": 190, "draftReplies": 20,
+                     "text": "synthetic private words"}]},
+                {"port": 40002, "sharedContext": true, "slots": [{"id": 0, "contextUsed": 1}]},
+            ]})
+            .to_string(),
+        ),
+        _ => manager(r),
+    });
+    let (status, body) = get(rig.front.addr, ROUTE, ADMIN).await;
+    assert_eq!(status, 200, "{body}");
+    let rows = &body["activity"];
+    assert_eq!(rows[0]["sharedContext"], true, "{body}");
+    assert_eq!(
+        rows[0]["slots"],
+        json!([
+            {"id": 0, "working": true, "contextUsed": 9000, "contextSize": 262144,
+             "draftAccepted": 95, "draftGenerated": 190, "draftReplies": 20},
+            // The engine has it, and its log says nothing about it: not measured, never zero.
+            {"id": 1, "working": null, "contextUsed": null, "contextSize": 262144,
+             "draftAccepted": null, "draftGenerated": null, "draftReplies": null},
+        ])
+    );
+    for (n, model) in ["qa-asleep", "qa-other", "qa-bare"].iter().enumerate() {
+        assert_eq!(rows[n + 1]["model"], *model);
+        assert!(rows[n + 1].get("slots").is_none(), "{body}");
+    }
+    assert!(!body.to_string().contains("synthetic private words"));
+    let (status, body) = get(rig.front.addr, ROUTE, MEMBER).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["activity"][0]["model"], "qa-chat");
+    assert!(!body.to_string().contains("contextUsed"), "{body}");
+    assert_eq!(rig.engine.count("/slots"), 0);
+}

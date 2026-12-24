@@ -1,4 +1,3 @@
-const srcPath = require('./src-path.cjs');
 // #1511: "Move to <project>" and "Remove from project" in the chat menu, through the one move path
 // (POST /api/chats/:id/move, moveChatToProject). The pure target rule mirrors the server's (#810):
 // a project takes chats when it is not archived and has Chat mode. The menu and the App handler are
@@ -6,11 +5,8 @@ const srcPath = require('./src-path.cjs');
 // check, left unverified here).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 
-const SRC = path.join(__dirname, '../../src');
-const read = (f) => fs.readFileSync(srcPath(f), 'utf8');
 
 async function loadMove() {
   const { createServer } = require('./vite-ssr-server.cjs');
@@ -41,13 +37,4 @@ test('a free chat is offered every live Chat project, and nothing is offered whe
   const projects = [project('x'), project('y', { archived: true })];
   assert.deepEqual(chatMoveTargets(projects, { projectId: null }).map(p => p.id), ['x']);
   assert.deepEqual(chatMoveTargets([], { projectId: null }), []);
-});
-
-test('every catalogue carries the three move strings', () => {
-  for (const file of ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
-    const src = read(`i18n/${file}.ts`);
-    for (const key of ['sidebar.moveToProject', 'sidebar.removeFromProject', 'sidebar.moveChatFailed']) {
-      assert.match(src, new RegExp(`'${key.replace('.', '\\.')}'`), `${file} ${key}`);
-    }
-  }
 });

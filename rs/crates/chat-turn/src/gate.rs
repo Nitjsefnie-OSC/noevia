@@ -359,6 +359,9 @@ pub struct Tools<'a> {
     pub tool_result_cap: usize,
     cache: HashMap<Vec<u16>, (String, bool)>,
     pub declined: Vec<String>,
+    /// #2968: the writes whose card ran out after the client had left: nobody is there for another round, so the reply
+    /// ends saying so.
+    pub unanswered: Vec<String>,
     not_approved: HashSet<String>,
     not_run: HashSet<String>,
     /// #3494: what the client is sent of each tool result, bounded per result and per reply.
@@ -493,6 +496,7 @@ impl<'a> Tools<'a> {
             tool_result_cap,
             cache: HashMap::new(),
             declined: Vec::new(),
+            unanswered: Vec::new(),
             not_approved: HashSet::new(),
             not_run: HashSet::new(),
             client: ClientResults::default(),
@@ -1315,7 +1319,13 @@ impl<'a> Tools<'a> {
                     };
                     audit_denied(host, name, &decision);
                     self.not_approved.insert(r.clone());
-                    if decision == "deny" && self.decline_ends_reply {
+                    // #2968: answered after its client left, the card's answer ends the reply too: no round follows.
+                    let left = host.left();
+                    if decision == "timeout" {
+                        if left {
+                            self.unanswered.push(name.to_string());
+                        }
+                    } else if self.decline_ends_reply || left {
                         self.declined.push(name.to_string());
                     }
                     return Gate::Result(r);
