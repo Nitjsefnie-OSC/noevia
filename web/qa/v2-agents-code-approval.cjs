@@ -60,6 +60,7 @@ const CASES = {
       await open('long');
       check((await card.locator('[data-line]').count()) === 160, `${at} long: all 160 lines are there`);
       await card.evaluate((e) => e.scrollIntoView({ block: 'start' })); await p.waitForTimeout(250); await shot('long');
+      check((await card.locator('[data-question-more]').evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.getBoundingClientRect().right <= e.closest('[data-approval]').getBoundingClientRect().right)), `${at} long: how far it goes on is said whole, on two lines if need be`);
       check((await allows.count()) === 2 && await allows.first().isDisabled(), `${at} long: from its start it cannot be allowed`);
       await end(); await shot('long-end');
       check(await allows.first().isEnabled() && await allows.last().isEnabled(), `${at} long: after its end was in view it can`);
