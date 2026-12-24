@@ -62,6 +62,9 @@ import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { useFreshInk } from '../lib/fresh-ink';
+import { serverHas } from '../data/server-copy';
+import { isResident } from '../../shared/model-residency';
+import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
 import { validateSpec } from '../genui/schema';
@@ -86,15 +89,12 @@ export const STARTERS = [
   { id: 's3', icon: 'week', text: 'chat.starter.week' },
 ] as const;
 
-function greeting(t: Translate, name: string) {
-  const now = new Date();
-  const h = now.getHours();
-  // Two lines for each part of the day, swapping by date: it changes between days, never between two looks at the page.
-  const other = now.getDate() % 2 === 0;
-  if (h < 5 || h >= 22) return t(other ? 'chat.greeting.lateNightAlt' : 'chat.greeting.lateNight', { name });
-  if (h < 12) return t(other ? 'chat.greeting.morningAlt' : 'chat.greeting.morning', { name });
-  if (h < 18) return t(other ? 'chat.greeting.afternoonAlt' : 'chat.greeting.afternoon', { name });
-  return t(other ? 'chat.greeting.eveningAlt' : 'chat.greeting.evening', { name });
+/** The hello of a new chat, and the line under it. "Back" is only said to somebody who has been here, "Me too" only while a chat model really is in memory.
+ *  null is not known yet: room is kept for the line and nothing is said. */
+export function greeting(t: Translate, name: string, been: boolean | null, awake: boolean | null, hour = new Date().getHours()): { hello: string; more: string } {
+  const say = (is: boolean | null, line: 'chat.greeting.nightMore' | 'chat.greeting.back') => (is ? t(line) : is === null ? '\u00a0' : '');
+  if (hour < 5) return { hello: t('chat.greeting.night', { name }), more: say(awake, 'chat.greeting.nightMore') };
+  return { hello: t('chat.greeting.hey', { name }), more: say(been, 'chat.greeting.back') };
 }
 
 function CopyButton({ text, label }: { text: string; label?: string }) {
@@ -325,7 +325,7 @@ function ReplyProse({ text, live }: { text: string; live: boolean }) {
   useFreshInk(ref, text.length, live);
   return <div ref={ref} dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={text} autolink /></div>;
 }
-function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
+export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   const shell = useContext(ShellContext);
   const openSettings = shell?.openSettings;
@@ -401,7 +401,11 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
           <span className="flex flex-1 items-center gap-1.5">
             {m.stopped && <Square aria-hidden className="size-3 shrink-0 fill-current text-fg-subtle" />}
             {/* Round 1 bug 5: a reply stopped before any text says so plainly instead of leaving an empty bubble. */}
-            {m.stopped ? t(m.content ? 'chat.stoppedByYou' : 'chat.stoppedBeforeAnswer') : t('chat.interrupted.note')}
+            <span>
+              {m.stopped ? t(m.content ? 'chat.stoppedByYou' : 'chat.stoppedBeforeAnswer') : t(m.content ? 'chat.interrupted.note' : 'chat.interrupted.noteEmpty')}
+              {/* Only when the server's own copy has your message and this answer. */}
+              {serverHas(chat.chatId, prev, m) && <> <span data-kept-safe="">{t(m.stopped ? 'chat.stoppedKept' : 'chat.interrupted.safe')}</span></>}
+            </span>
           </span>
           <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.interrupted.retry')}</Button>
           {m.content && <Button size="sm" variant="secondary" onClick={chat.continueReply}><Play /> {t('chat.interrupted.continue')}</Button>}
@@ -755,10 +759,12 @@ function ChatScreen() {
 
   // C31: a server with no model installed says why a first reply cannot start, once and plainly (a failed read says nothing).
   const [noModel, setNoModel] = useState(false);
+  const [awake, setAwake] = useState<boolean | null>(null);
+  const hello = greeting(t, user.displayName || user.username, chats.some((c) => c.id !== chatId) || (loaded ? false : null), awake);
   useEffect(() => {
     if (!empty) return;
     let live = true;
-    fetchInstalledModels().then((rows) => { if (live) setNoModel(Array.isArray(rows) && rows.length === 0); }).catch(() => { if (live) setNoModel(false); });
+    fetchInstalledModels().then((rows) => { if (!live) return; setNoModel(Array.isArray(rows) && rows.length === 0); setAwake(rows.some((m) => isResident(m) && m.chatCapable !== false && !isSystemModel(m.name))); }).catch(() => { if (live) { setNoModel(false); setAwake(false); } });
     return () => { live = false; };
   }, [empty]);
   // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
@@ -831,7 +837,8 @@ function ChatScreen() {
             <div className="chat-home-body">
               <Greet className="greet">
                 <NoeviaMark className="logo" />
-                <h1 className="display">{greeting(t, user.displayName || user.username)}</h1>
+                <h1 className="display">{hello.hello}</h1>
+                {hello.more && <p data-greet-more="" className="greet-more">{hello.more}</p>}
               </Greet>
               {noModel && (
                 <p role="status" className="-mt-2 text-center text-sm text-fg-muted">

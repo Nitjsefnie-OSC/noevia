@@ -1,0 +1,76 @@
+/* Settings > Appearance (AppearancePage.tsx): five rows, one open. In a wide pane the open one stands beside the list. */
+.ap { container-type: inline-size; min-width: 0 }
+.ap-groups { display: grid; grid-template-columns: minmax(0, 1fr) }
+.ap-groups > section { min-width: 0; border-bottom: 1px solid var(--border) }
+.ap h3 > button { display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 52px; text-align: left; border-radius: var(--radius-md) }
+.ap-name { flex: none; font-size: 16px; font-weight: 600; color: var(--text) }
+.ap-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: 15px; color: var(--text-muted) }
+.ap [aria-expanded="true"] .ap-value { visibility: hidden }
+.ap-chevron { flex: none; width: 18px; height: 18px; color: var(--text-subtle); transition: transform var(--dur-sm) var(--ease-standard) }
+.ap [aria-expanded="true"] .ap-chevron { transform: rotate(180deg) }
+.ap-panel { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: var(--sp-1) 0 var(--sp-5) }
+.ap-panel[hidden] { display: none }
+
+.ap-mode { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-half); padding: var(--sp-half); border-radius: var(--radius-lg); background: var(--surface) }
+.ap-mode button { min-height: var(--tap); border-radius: var(--radius-lg); font-size: 15px; color: var(--text-muted) }
+.ap-mode button[aria-pressed="true"] { background: var(--bubble, var(--selected)); color: var(--text); font-weight: 600 }
+
+/* Little pictures of the app in each theme, from that theme's own tokens (tokens.css blocks match any element with data-theme and data-preset). */
+.preset-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sp-3) var(--sp-2) }
+.swatch { display: grid; justify-items: stretch; align-content: start; gap: var(--sp-1); min-width: 0; border-radius: var(--radius-lg); font-size: 12px; line-height: 16px; text-align: center; color: var(--text-muted) }
+.swatch > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.swatch[aria-pressed="true"] > span { color: var(--text); font-weight: 600 }
+.swatch > i { display: flex; flex-direction: column; gap: 5px; height: 76px; padding: 7px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg); outline: 2px solid transparent; outline-offset: 2px; overflow: hidden }
+.swatch[data-shown] > i, .swatch[data-held] > i { outline-color: var(--mini-ring) }
+.swatch i b { align-self: flex-end; width: 52%; height: 10px; border-radius: var(--radius-sm); background: var(--bubble) }
+.swatch i u { width: 74%; height: 2px; background: var(--text) }
+.swatch i u + u { width: 50%; margin-top: -2px; background: var(--text-muted) }
+.swatch i s { height: 12px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface) }
+.swatch i em { position: relative; margin-top: auto; height: 13px; border-radius: var(--radius-sm); background: linear-gradient(to right, transparent 45%, color-mix(in oklab, var(--send-light) 45%, transparent)) var(--elevated) }
+.swatch i em::after { content: ""; position: absolute; right: 4px; top: 50%; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); translate: 0 -50% }
+
+.ap-line { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--tap); font-size: 15px }
+.ap-hex { width: 9ch; min-height: var(--tap); background: transparent; text-align: right; font-family: var(--mono-font); font-size: 14px; color: var(--text-muted); border-radius: var(--radius-sm) }
+.ap-color { flex: none; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-md); background: transparent; cursor: pointer; box-shadow: 0 0 0 1px var(--border-strong) }
+.ap-color::-webkit-color-swatch-wrapper { padding: 0 }
+.ap-color::-webkit-color-swatch { border: 0; border-radius: var(--radius-md) }
+.ap-text { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: var(--tap); font-size: 14px; color: var(--text-muted) }
+
+.ap-fonts { display: grid; gap: var(--sp-1) }
+.ap-fonts > button { display: flex; align-items: center; gap: var(--sp-3); min-height: 64px; padding: var(--sp-2) 0; border-radius: var(--radius-md); text-align: left }
+.ap-font { display: grid; flex: 1; min-width: 0; font-family: var(--ui-font) }
+.ap-font small { font-size: 12px; line-height: 18px; color: var(--text-muted) }
+.ap-font b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--display-font); font-size: var(--text-xl); line-height: 28px; font-weight: 600; color: var(--text) }
+.ap-font > span { font-size: 14px; line-height: 20px; color: var(--text-muted) }
+.ap-font code { margin-left: var(--sp-1); font-family: var(--mono-font); font-size: 13px }
+
+.ap-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3) }
+.ap-three > button { display: grid; gap: var(--sp-2); min-width: 0; border-radius: var(--radius-lg); font-size: 14px; text-align: center; color: var(--text-muted) }
+.ap-three > button[aria-checked="true"] { color: var(--text); font-weight: 600 }
+.ap-three > button > i { display: flex; flex-direction: column; height: 108px; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); outline: 2px solid transparent; outline-offset: 2px }
+.ap-three > button[aria-checked="true"] > i { outline-color: var(--accent) }
+.shape-mini { gap: 10px; padding: 10px }
+.shape-mini b { align-self: flex-end; width: 62%; height: 30px; border-radius: var(--radius-xl); background: var(--bubble, var(--elevated)) }
+.shape-mini u { width: 55%; height: 2px; background: var(--text-muted) }
+.shape-mini s { flex: 1; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface) }
+.glass-mini { position: relative; gap: 7px; padding: 10px }
+.glass-mini b { position: absolute; right: 8px; top: 40px; width: 58%; height: 30px; border-radius: var(--radius-md); background: var(--bubble, var(--selected)) }
+.glass-mini u { width: 80%; height: 2px; background: var(--text) }
+.glass-mini u:nth-of-type(2) { width: 62% }
+.glass-mini u:nth-of-type(3) { width: 70%; margin-top: 44px }
+
+@media (hover: hover) and (pointer: fine) { .ap h3 > button:hover .ap-value, .ap-text:hover { color: var(--text) } }
+@media (forced-colors: active) { .swatch[data-shown] > i, .ap-three > button[aria-checked="true"] > i { outline-color: Highlight } }
+
+/* Beside each other: the rows on the left, the open group on the right (the same 560 as BESIDE_PX). */
+@container (min-width: 560px) {
+  .ap-groups { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); grid-auto-rows: min-content; column-gap: var(--sp-7) }
+  .ap-groups > section { display: contents }
+  .ap h3 { grid-column: 1 }
+  .ap h3 > button { padding-inline: var(--sp-3) }
+  .ap [aria-expanded="true"] { background: var(--surface) }
+  .ap [aria-expanded="true"] .ap-value { visibility: visible }
+  .ap-chevron, .ap [aria-expanded="true"] .ap-chevron { transform: rotate(-90deg) }
+  .ap-panel { grid-column: 2; grid-row: 1 / span 6; padding-top: 0 }
+  .swatch > i { height: 96px }
+}

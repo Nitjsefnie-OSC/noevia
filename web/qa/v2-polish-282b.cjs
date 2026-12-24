@@ -164,7 +164,7 @@ async function runViewport(browser, opts) {
   await p.waitForTimeout(200);
   const stoppedVisible = await stoppedMarker.isVisible();
   const stoppedText = await stoppedMarker.innerText().catch(() => '');
-  check(stoppedVisible && /You stopped this reply\./.test(stoppedText), `${tag}: stopped content reply shows distinct marker`);
+  check(stoppedVisible && /Stopped\./.test(stoppedText), `${tag}: stopped content reply shows distinct marker`);
   await shot(p, `${tag}-stopped-reply`);
 
   // Check Reasoning + Why this model?
