@@ -303,7 +303,8 @@ async function openAt(browser, base, size, hash, user = 'qa-v2') {
 
       await go('#/settings/appearance#appearance', '[data-settings-section="appearance"]');
       check((await p.locator('[data-settings-page] [data-restore-defaults]').count()) >= 1, `${at}: Restore defaults is offered`);
-      const motion = p.getByRole('switch', { name: /motion/i }).first();
+      await go('#/settings/general', '[data-general-pane]'); // reduce motion stands there and nowhere else
+      const motion = p.locator('[data-general-pane]').getByRole('switch', { name: /motion/i }).first();
       await motion.click();
       check((await p.locator('[data-setting-reset]').count()) === 1, `${at}: a changed row shows its reset icon`);
       await p.locator('[data-setting-reset]').first().click();

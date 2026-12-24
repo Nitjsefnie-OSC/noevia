@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { rememberServerCopy } from './server-copy';
 import { chatTurnRunning, decideRoute, decideToolApproval, fetchChatHistoryRevision, stopChatTurn } from '../../shared/api';
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
@@ -200,6 +201,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
           return;
         }
         const { history, revision: rev } = await fetchChatHistoryRevision(chatId);
+        rememberServerCopy(chatId, history);
         if (stale() || history.length <= length) return;
         box.rev = rev;
         setMessages((prev) => withShownIds(prev, withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid)));
@@ -208,6 +210,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     fetchChatHistoryRevision(chatId)
       .then(({ history, revision: rev, archived: moved }) => {
         archivedCounts.set(chatId, moved);
+        rememberServerCopy(chatId, history);
         if (live) setArchived(moved);
         if (!live || hasChatStream(chatId)) return;
         box.rev = rev;
@@ -229,6 +232,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
    *  this tab knows: its speed, its sources); only the saved copy's revision is taken, so the next save is not refused as stale.
    *  Any other is shown as the server saved it. */
   const showSavedKept = useCallback((history: HistoryEntry[], rev: string | null, kept: KeptTurn) => {
+    rememberServerCopy(chatId, history);
     const restored = withShownIds(currentMessages(), withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid));
     if (hasChatStream(chatId)) { if (kept.finished) setChatStreamRevision(chatId, rev); else adoptChatStream(chatId, restored, rev); }
     else if (loadedFor.current === chatId) { revBox.current = { chatId, rev }; setMessages(restored); }

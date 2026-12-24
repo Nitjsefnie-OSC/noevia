@@ -11,9 +11,9 @@ const appShell = read('v2/shell/AppShell.tsx');
 const settings = read('v2/shell/SettingsPage.tsx');
 const agents = read('v2/surfaces/Agents.tsx');
 
-test('the mobile bottom bar is Agents, Chat, Diary and Settings, one definition for every mode (L38 PR 4)', () => {
+test('the mobile bottom bar is Agents, Chat, Code, Diary and Settings, one definition for every mode (L38 PR 4)', () => {
   const tabs = appShell.slice(appShell.indexOf('const PHONE_TABS = ['), appShell.indexOf('] as const;', appShell.indexOf('const PHONE_TABS = [')));
-  assert.deepEqual([...tabs.matchAll(/surface: '([a-z]+)'/g)].map((m) => m[1]), ['agents', 'chat', 'diary'], 'the order of the desktop mode switch');
+  assert.deepEqual([...tabs.matchAll(/surface: '([a-z]+)'/g)].map((m) => m[1]), ['agents', 'chat', 'code', 'diary'], 'the order of the desktop mode switch');
   assert.match(appShell, /data-phone-tab="settings"/);
 });
 

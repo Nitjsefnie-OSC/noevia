@@ -27,7 +27,7 @@ const shot = async (p, name) => {
 
 const FIRST = 'A long synthetic reply about tide pools.';
 const END = 'That is the end of this long synthetic reply.';
-const INTERRUPTED = 'This reply was interrupted before it finished.';
+const INTERRUPTED = 'That answer broke off halfway.';
 const CSRF = 'qa-csrf-365';
 
 async function waitUp() {

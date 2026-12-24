@@ -1,5 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect, type MouseEvent } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
+import { useCodeAccess, useCodeTasksFeed } from '../data/code-tasks';
 import { useEngineStats } from '../data/engine-status';
 import { ListChecks, Settings } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -12,7 +13,8 @@ import { ToastViewport } from '../components/ui/toast';
 import { Rail, SURFACE_META, type RailPlace } from './Rail';
 import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
-import { PageLead } from './SurfaceLayout';
+import { PageLead, SurfaceLayout } from './SurfaceLayout';
+import { FEATURES_CHANGED } from '../../shared/features/api';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
@@ -20,7 +22,7 @@ import { go, hashIsUnknownSurface, useSubroute, useSurface, type Surface, HeldHa
 import { resolveSurface, surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../data/agents-availability';
-import { AgentsOff, AgentsUnreachable, CodeRouteOff, WorkflowsRouteOff } from '../surfaces/AgentsOff';
+import { AgentsOff, AgentsUnreachable, CodeRouteOff, CodeUnreachable, WorkflowsRouteOff } from '../surfaces/AgentsOff';
 import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
@@ -35,13 +37,17 @@ const EngineDrawer = lazyNamed(() => import('../surfaces/EngineDrawer'), 'Engine
 import { MODE_LABEL, useAgentLabel, useStartMode } from './ModeSwitch';
 import { SECOND_MENU_ID, SlimMenu, type MenuEntry } from './SlimMenu';
 import { usePageSlide } from './use-page-slide';
-import { AGENT_MODE, CLASSIC_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
+import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
-import { useFeature } from '../data/features';
+import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
+import { watchOpening } from './novie-opening';
+import { useHer } from '../data/novie-mood';
+import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
 
 // Everything but Chat (the page people land on) is fetched the first time it is opened, so the first paint carries the shell and the chat only.
+const CodeSurface = lazyNamed(() => import('../surfaces/Code'), 'CodeSurface');
 const AgentsSurface = lazyNamed(() => import('../surfaces/Agents'), 'AgentsSurface');
 const ProjectsSurface = lazyNamed(() => import('../surfaces/Projects'), 'ProjectsSurface');
 const DiarySurface = lazyNamed(() => import('../surfaces/Diary'), 'DiarySurface');
@@ -64,12 +70,26 @@ import { useT } from '../i18n';
 import { surfaceLabel } from '../i18n/labels';
 import { openSettingsPage, closeSettingsPage } from './settings-nav';
 
-/** The phone's bottom bar (owner, 22 Dec 2026): the three modes, then Settings. The same in every mode and every preset. Everything else is in a tab's own menu (PhoneMenu) or in Settings. */
+/** The phone's bottom bar (owner, 22 Dec 2026): the modes this account has, in the order of its home (novie-home.ts), then Settings (Code since 23 Dec, his words: "a dedicated tab at the bottom"). The same in every mode and every preset. Everything else is in a tab's own menu (PhoneMenu) or in Settings. */
 const PHONE_TABS = [
   { mode: AGENT_MODE, rail: 'agents', surface: 'agents', label: MODE_LABEL.agent },
   { mode: CLASSIC_MODE, rail: 'chat', surface: 'chat', label: MODE_LABEL.classic },
+  { mode: CODE_MODE, rail: 'code', surface: 'code', label: null },
   { mode: DIARY_MODE, rail: 'diary', surface: 'diary', label: null },
 ] as const;
+
+/** The server gave no answer to whose page this is. It is asked again by itself; the button asks at once. */
+function NotLoaded() {
+  const t = useT();
+  return (
+    <SurfaceLayout calm title="Noevia">
+      <div role="alert" data-not-loaded="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+        <p className="text-sm text-fg-muted">{t('shell.notLoaded')}</p>
+        <Button className="pointer-coarse:min-h-touch" onClick={() => window.dispatchEvent(new Event(FEATURES_CHANGED))}>{t('common.tryAgain')}</Button>
+      </div>
+    </SurfaceLayout>
+  );
+}
 
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
@@ -77,9 +97,11 @@ function AgentsRoute() {
   const settled = useAgentsProbeSettled();
   const { failed } = useAgentsProbeError();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
-  const novie = useFeature('novieTab').on;
+  const novie = useNovieHome();
   const plain = useSubroute() === '';
-  if (novie && plain) return <NovieChat />;
+  if (novie.on && plain) return <NovieChat />;
+  // The old page is not drawn first and then taken away again.
+  if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
   // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
   if (failed) return <AgentsUnreachable />;
@@ -94,6 +116,14 @@ export function WorkflowsRoute() {
   return flags.nativeWorkflows === true ? <NativeWorkflowsPage /> : <WorkflowsRouteOff />;
 }
 
+/** #/code: the tab where this person has Code, else one plain panel that says why not. Nothing before the server has answered. */
+function CodeRoute() {
+  const access = useCodeAccess();
+  if (access === 'checking') return null;
+  if (access === 'failed') return <CodeUnreachable />;
+  return access === 'allowed' ? <CodeSurface /> : <CodeRouteOff />;
+}
+
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
@@ -104,13 +134,19 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'spaces': return <SpacesSurface />;
     case 'assistants': return <AssistantsSurface />;
     case 'make': return <MakeSurface />;
-    case 'code': return <CodeRouteOff />;
+    case 'code': return <CodeRoute />;
     case 'workflows': return <WorkflowsRoute />;
     default: return <ChatSurface />;
   }
 }
 
+/** Asks once whether Noevia is Novie's, for everything below. */
 export function AppShell() {
+  const home = useAskNovieHome();
+  return <NovieHomeContext.Provider value={home}><Shell /></NovieHomeContext.Provider>;
+}
+
+function Shell() {
   const t = useT();
   const agentLabel = useAgentLabel();
   useRadioGroupKeys();
@@ -124,7 +160,16 @@ export function AppShell() {
   const sessionUser = useContext(SessionContext)?.user;
   const canOpenAgent = surfaceVisible('agents', facts);
   const agentsProbed = useAgentsProbeSettled();
-  const startMode = useStartMode(sessionUser?.id ?? '', canOpenAgent, agentsProbed);
+  useEffect(watchOpening, []);
+  const novie = useNovieHome();
+  const { failed: agentsFailed } = useAgentsProbeError();
+  const userId = sessionUser?.id ?? '';
+  const home: Home | null = novie.on ? 'novie' : novie.known && agentsProbed && !agentsFailed ? (canOpenAgent ? 'agents' : 'chat') : null;
+  useEffect(() => { if (home) keepHome(userId, home); }, [home, userId]);
+  const order = home ?? lastHome(userId);
+  /** Her place is kept, empty, until the server has said that she is there. */
+  const keepsPlace = order === 'novie' && !novie.on;
+  const startMode = useStartMode(userId, canOpenAgent, agentsProbed);
   // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
   useState(() => redirectModelsHash());
   useLayoutEffect(() => {
@@ -139,14 +184,19 @@ export function AppShell() {
   // While an app is open in the shell nothing in Noevia's own navigation is the current page.
   const navSurface = activeApp ? null : surface;
   const modeIntent = useModeIntent();
-  // The top switch: the mode of the page you are on (Agents, Chat or Diary). Engine, Settings, Assistants and the like belong to no mode, so they show the one you were in.
+  // The top switch: the mode of the page you are on (Agents, Chat, Code or Diary). Engine, Settings, Assistants and the like belong to no mode, so they show the one you were in.
   const routedMode = modeOfRoute(surface, activeApp);
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
-  useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent)) setModeIntent(routedMode); }, [routedMode, canOpenAgent]);
-  const switchMode = routedMode ?? (modeIntent === AGENT_MODE && !canOpenAgent ? CLASSIC_MODE : modeIntent) ?? CLASSIC_MODE;
+  const canOpenCode = surfaceVisible('code', facts);
+  useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
+  // #/code where there is no Code is a panel that says so: no entry is lit for it.
+  const routed = routedMode === CODE_MODE && !canOpenCode ? null : routedMode;
+  const kept = (modeIntent === AGENT_MODE && !canOpenAgent) || (modeIntent === CODE_MODE && !canOpenCode) ? CLASSIC_MODE : modeIntent;
+  const switchMode = routed ?? kept ?? CLASSIC_MODE;
   const switchModes = [
-    ...(canOpenAgent || surface === 'agents' ? [AGENT_MODE] : []),
+    ...((canOpenAgent || surface === 'agents') && !keepsPlace ? [AGENT_MODE] : []),
     CLASSIC_MODE,
+    ...(surfaceVisible('code', facts) ? [CODE_MODE] : []),
     ...(surfaceVisible('diary', facts) || switchMode === DIARY_MODE ? [DIARY_MODE] : []),
   ];
   // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
@@ -192,6 +242,10 @@ export function AppShell() {
   const onSettingsList = useSubroute() === '';
   const under = parseHash(beneath).surface;
   const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' || under === 'workflows' ? under : resolveSurface(under, facts);
+  // Her page, before it is open: no menu beside it.
+  const { at: herAt } = useHer();
+  const pageSub = useSubroute();
+  const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const modsState = useMods();
@@ -203,6 +257,8 @@ export function AppShell() {
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
+  // Code's list is read while its menu is there: on a computer with the entry, on a phone with the menu or the page.
+  useCodeTasksFeed(railMode === 'code');
   // Right-side Engine drawer (bottom sheet on phone), opened from the Settings window or by ⌘⇧E on a computer, from the light in the page's bar on a phone.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
   const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
@@ -215,9 +271,9 @@ export function AppShell() {
     setEngineDrawerOpenState((v) => !v);
   }, []);
   const activeTasks = useActiveTasks();
-  const phoneMenuOn = isMobile && !onSettings;
+  const phoneMenuOn = isMobile && !onSettings && !herClosed;
   // Make and Assistants belong to no mode, but on a phone each sits in one tab's menu: that tab is where you are.
-  const phoneRail: RailMode = navSurface === 'make' && canOpenAgent ? 'agents' : navSurface === 'assistants' || navSurface === 'make' ? 'chat' : railMode;
+  const phoneRail: RailMode = navSurface === 'make' && canOpenAgent && !novie.on ? 'agents' : navSurface === 'assistants' || navSurface === 'make' ? 'chat' : railMode;
   const phoneMenu = usePhoneMenu(phoneMenuOn);
   const showPhoneMenu = phoneMenu.show;
   const [menuAsked, setMenuAsked] = useState(false);
@@ -345,7 +401,7 @@ export function AppShell() {
   const [tabletRailOpen, setTabletRailOpen] = useState(false);
   const [workspaceRailOpen, setWorkspaceRailOpen] = useState(false);
   useEffect(() => { setWorkspaceRailOpen(false); }, [activeApp]);
-  const hasMenu = navSurface !== 'make';
+  const hasMenu = navSurface !== 'make' && !herClosed;
   const menuOpen = hasMenu && (activeApp ? workspaceRailOpen : isTablet ? tabletRailOpen : menus[railMode] ?? !railCollapsed);
   const showMenu = (open: boolean) => {
     if (activeApp) setWorkspaceRailOpen(open); else if (isTablet) setTabletRailOpen(open); else setMenus({ ...menus, [railMode]: open });
@@ -357,6 +413,7 @@ export function AppShell() {
   const pickEntry = (entry: MenuEntry) => {
     if (entry === 'settings') { openSettingsPage(); return; }
     if (entry === 'make') { go('make'); return; }
+    if (entry === currentEntry && !hasMenu) return;
     if (entry === currentEntry && !activeApp) { showMenu(!menuOpen); return; }
     if (entry === currentEntry && !workspaceRailOpen) { showMenu(true); return; }
     startMode.choose(entry);
@@ -401,6 +458,29 @@ export function AppShell() {
     phoneMenu: phoneMenuOn ? { open: phoneMenuOpen, show: () => showPhoneMenu(true) } : undefined,
   }), [isMobile, isTablet, small, smallInspector, inspectorOpen, setInspectorOpen, layout, layoutState.setLayout, engineDrawerOpen, setEngineDrawerOpen, toggleEngineDrawer, phoneMenuOn, phoneMenuOpen, showPhoneMenu]);
 
+  const phoneTabs = TAB_ORDER[order].map((mode) => PHONE_TABS.find((m) => m.mode === mode)!).filter((m) => surfaceVisible(m.surface, facts) || (keepsPlace && m.mode === AGENT_MODE)).map((m) => {
+    if (keepsPlace && m.mode === AGENT_MODE) return <span key={m.mode} data-tab-kept="" aria-hidden="true" />;
+    const Icon = SURFACE_META[m.surface].icon;
+    const lit = !onSettings && phoneRail === m.rail;
+    return (
+      <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
+        {novie.on && m.mode === AGENT_MODE ? <NovieSign /> : <Icon className="i" strokeWidth={1.6} />}
+        <span>{m.mode === AGENT_MODE ? t(agentLabel) : m.label ? t(m.label) : surfaceLabel(t, m.surface)}</span>
+        {novie.on && m.mode === AGENT_MODE && <NovieSays />}
+        {m.mode === CODE_MODE && activeTasks.needsYou > 0 && <span className="sr-only">{t('rail.waiting', { count: activeTasks.needsYou })}</span>}
+      </button>
+    );
+  });
+  const hers = phoneTabs.findIndex((x) => x.key === AGENT_MODE);
+  const settingsTabButton = (
+    <button type="button" data-phone-tab="settings" onClick={() => openSettingsPage()} aria-current={onSettings ? 'page' : undefined} className={cn('tab', onSettings && 'cur')}>
+      {/* The engine's light, as on the computer's Settings entry. */}
+      <span className="tab-lit-icon"><Settings className="i" strokeWidth={1.6} /><span className="tab-light" data-state={engineState} data-engine-light="" aria-hidden="true" /></span>
+      <span>{t('common.settings')}</span>
+      {engineState !== 'unknown' && <span className="sr-only">{t(engineState === 'down' ? 'rail.engineDown' : 'rail.engineIdle')}</span>}
+    </button>
+  );
+
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
@@ -415,7 +495,7 @@ export function AppShell() {
               mounted={phoneMenu.mounted}
               rail={layout.rail}
               agentNav={{ recent: layout.agentRecent }}
-              places={{ projects: surfaceVisible('projects', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent, place: railPlace('novies-place'), computer: railPlace('novie-computer') }}
+              places={{ projects: surfaceVisible('projects', facts), assistants: surfaceVisible('assistants', facts), agents: canOpenAgent, novie: novie.on, place: railPlace('novies-place'), computer: railPlace('novie-computer') }}
               homeHref={homeHref}
               onHome={() => { if (!activeApp) return false; pickWorkspace('noevia'); return true; }}
               onClose={() => showPhoneMenu(false)}
@@ -423,7 +503,7 @@ export function AppShell() {
           )}
           <div ref={phoneMenu.page} data-menu-open={!isMobile && menuOpen ? '' : undefined} className={cn('flex min-h-0 w-full flex-1 flex-col print:block', isMobile ? 'phone-page' : 'shell-row md:flex-row')}>
           {/* A phone has its bottom bar and the menu above instead. */}
-          {!isMobile && <SlimMenu modes={switchModes} pending={!agentsProbed} current={currentEntry} onPage={currentEntry === 'make' || currentEntry === 'settings' || routedMode !== null}
+          {!isMobile && <SlimMenu modes={switchModes} pending={!agentsProbed || keepsPlace} current={currentEntry} onPage={currentEntry === 'make' || currentEntry === 'settings' || routedMode !== null}
             menuOpen={hasMenu && currentEntry !== 'settings' ? menuOpen : undefined} needsYou={activeTasks.needsYou} onPick={pickEntry} />}
           {!isMobile && hasMenu && (
             <div ref={menuRef} id={SECOND_MENU_ID} className="second-menu print:hidden" data-open={menuOpen ? '' : undefined} inert={!menuOpen}>
@@ -447,8 +527,8 @@ export function AppShell() {
                 <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
               </div>
             )}
-            {/* The Agents page lists a task that needs you itself; the banner would only say it twice. */}
-            {!onAgentsHome && <Later fallback={null}><ActiveTasksBanner /></Later>}
+            {/* The Agents page and Code list a task that needs you themselves; the banner would only say it twice. */}
+            {!onAgentsHome && navSurface !== 'code' && <Later fallback={null}><ActiveTasksBanner /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)
@@ -507,26 +587,17 @@ export function AppShell() {
             </Later>
           )}
           {isMobile && !keyboardOpen && (
-            // The same bar in every mode and every preset: Agents, Chat, Diary, then Settings, under the names of the computer's slim menu. The tab you are on opens
+            // The same bar in every mode and every preset: Diary, Chat, Novie, Code (without her Agents, Chat, Code, Diary), then Settings, under the names of the computer's slim menu. The tab you are on opens
             // its menu. Engine, or an app opened from Settings, belongs to no tab and keeps the one you came from lit (L38 PR 4).
-            <nav data-phone-tabs="" aria-label={t('shell.nav.main')} className="tabbar h-tabbar" inert={phoneMenu.open}>
-              {PHONE_TABS.filter((m) => surfaceVisible(m.surface, facts)).map((m) => {
-                const Icon = SURFACE_META[m.surface].icon;
-                const lit = !onSettings && phoneRail === m.rail;
-                return (
-                  <button key={m.mode} type="button" data-phone-tab={m.mode} onClick={() => { if (lit && routedMode === m.mode && !activeApp) phoneMenu.show(true); else startMode.choose(m.mode); }} aria-current={lit ? 'page' : undefined} className={cn('tab', lit && 'cur')}>
-                    <Icon className="i" strokeWidth={1.6} />
-                    <span>{m.mode === AGENT_MODE ? t(agentLabel) : m.label ? t(m.label) : surfaceLabel(t, 'diary')}</span>
-                    {m.mode === AGENT_MODE && activeTasks.needsYou > 0 && <span className="tbadge" aria-hidden="true">{activeTasks.needsYou}</span>}
-                  </button>
-                );
-              })}
-              <button type="button" data-phone-tab="settings" onClick={() => openSettingsPage()} aria-current={onSettings ? 'page' : undefined} className={cn('tab', onSettings && 'cur')}>
-                {/* The engine's light, as on the computer's Settings entry. */}
-                <span className="tab-lit-icon"><Settings className="i" strokeWidth={1.6} /><span className="tab-light" data-state={engineState} data-engine-light="" aria-hidden="true" /></span>
-                <span>{t('common.settings')}</span>
-                {engineState !== 'unknown' && <span className="sr-only">{t(engineState === 'down' ? 'rail.engineDown' : 'rail.engineIdle')}</span>}
-              </button>
+            <nav data-phone-tabs="" aria-label={t('shell.nav.main')} className={cn('tabbar h-tabbar', order === 'novie' && 'tabbar-novie')} inert={phoneMenu.open}>
+              {order === 'novie'
+                ? <>
+                  {/* Her place is the middle one, however long the names beside it are. */}
+                  <div className="tab-side">{phoneTabs.slice(0, hers)}</div>
+                  {phoneTabs[hers]}
+                  <div className="tab-side">{phoneTabs.slice(hers + 1)}{settingsTabButton}</div>
+                </>
+                : <>{phoneTabs}{settingsTabButton}</>}
             </nav>
           )}
           {/* A finger on the page beside the open menu puts it away; nothing under it is pressed. A keyboard and a screen reader use Close in the menu. */}

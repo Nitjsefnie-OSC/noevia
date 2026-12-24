@@ -197,7 +197,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
     <section aria-label={t('diary.ed.aria')} className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
-          <h2 className="font-display font-display-greeting text-xl">{title}</h2>
+          <h2 className="font-diary font-display-greeting text-xl">{title}</h2>
           {day === today && <p className="text-sm text-fg-muted">{t('diary.ed.breath')}</p>}
         </div>
         {onClose && <Button variant="ghost" size="sm" onClick={onClose}>{t('diary.ed.backToToday')}</Button>}
@@ -251,7 +251,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
                       {editingNote === i ? (
                         <div className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised">
                           <Textarea autoFocus value={noteText} readOnly={busy} onChange={(e) => setNoteText(e.target.value)} aria-label={t('diary.notes.editAria', { n: i + 1 })}
-                            className="min-h-24 px-0 font-display font-display-body text-prose" />
+                            className="min-h-24 px-0 font-diary font-display-body text-prose" />
                           <div className="flex flex-wrap gap-2">
                             <Button size="sm" disabled={busy || !noteText.trim() || noteText.trim() === n.text} onClick={() => saveNote(i)}>{t('diary.notes.saveNote')}</Button>
                             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditingNote(null)}>{t('common.cancel')}</Button>
@@ -268,7 +268,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
               )}
               <form data-diary-compose="" className="flex flex-col gap-2 rounded-lg bg-elevated p-3 shadow-raised" onSubmit={(e) => { e.preventDefault(); addNote(); }}>
                 <Textarea value={compose} readOnly={busy} onChange={(e) => setCompose(e.target.value)} aria-label={t('diary.notes.addAria')}
-                  placeholder={t('diary.notes.placeholder')} className="min-h-20 px-0 font-display font-display-body text-prose"
+                  placeholder={t('diary.notes.placeholder')} className="min-h-20 px-0 font-diary font-display-body text-prose"
                   onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addNote(); } }} />
                 <div className="flex items-center justify-end gap-2">
                   <Button type="submit" size="sm" disabled={busy || conflict || !compose.trim()}>{t('diary.notes.add')}</Button>
@@ -290,7 +290,7 @@ export function DiaryEditor({ userId, day, today, onSaved, onClose, onOpen, layo
               onChange={(e) => { setText(e.target.value); if (status === t('diary.ed.saved')) setStatus(''); }}
               placeholder={day === today ? t('diary.ed.startWriting') : t('diary.ed.writeAbout')}
               aria-label={t('diary.ed.entryAria')}
-              className="min-h-14 px-0 font-display font-display-body text-prose"
+              className="min-h-14 px-0 font-diary font-display-body text-prose"
             />
             <div className="dcomp-f">
               <span role="status" className="text-sm text-fg-muted">

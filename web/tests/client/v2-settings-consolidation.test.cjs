@@ -241,7 +241,7 @@ test('a used deep link does not reopen its section on a later visit', async () =
     await d.waitFor(() => d.q('[data-section-toggle="engine"]')?.getAttribute('aria-expanded') === 'true', { what: 'engine expanded' });
     await d.settle(120);
     d.w.location.hash = '#/settings/appearance';
-    await d.waitFor(() => d.q('[data-settings-section="layout"]'), { what: 'appearance shown' });
+    await d.waitFor(() => d.q('[data-settings-section="appearance"]'), { what: 'appearance shown' });
     d.w.location.hash = '#/settings/accounts-ai';
     await d.waitFor(() => d.q('[data-section-toggle="engine"]'), { what: 'accounts again' });
     assert.equal(d.q('[data-section-toggle="engine"]').getAttribute('aria-expanded'), 'false');
@@ -293,7 +293,7 @@ test('#section deep links: parseHash, resolveSettingsRoute, accounts-ai#engine a
       assert.match(d.w.getComputedStyle(rec.jumps[0].el).overflowY, /auto|scroll/, 'and that box is a scrolling pane');
       assert.ok(rec.jumps[0].el.querySelector('[data-settings-section="layout"]'), 'which holds the section');
       assert.equal(rec.intoViewCalls(), 0, 'scrollIntoView is not used: it would move every box above the pane');
-      assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Appearance');
+      assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Layout', 'a page of its own on a phone too');
     } finally {
       rec.restore();
     }
@@ -352,7 +352,7 @@ test('a search hit on a section of another group lands on that section', async (
         await d.act(async () => { d.q('[data-settings-search]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); });
         await d.waitFor(() => rec.jumps.length > 0, { what: `a jump for the search "${word}"` });
         await d.settle(150);
-        assert.equal(d.w.location.hash, '#/settings/appearance');
+        assert.equal(d.w.location.hash, `#/settings/appearance#${slug}`);
         assert.equal(rec.jumps.at(-1).value, 500, `searching "${word}" lands on ${slug}`);
       } finally {
         rec.restore();

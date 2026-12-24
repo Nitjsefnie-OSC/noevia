@@ -42,7 +42,7 @@ test('a member, or the switch off, draws nothing and sends no request for tasks'
   }
 });
 
-test('an administrator is told how many tasks need an answer; opening the line lists them and Open goes to the project\'s Code tab', async () => {
+test('an administrator is told how many tasks need an answer; opening the line lists them and Open goes to the task in Code', async () => {
   const w = world();
   await withDom(server, { role: 'admin', hash: '#/chat', handler: w.handler }, async (d) => {
     await screen(d);
@@ -55,7 +55,7 @@ test('an administrator is told how many tasks need an answer; opening the line l
     assert.match(line.textContent, /Garage · test/);
     assert.match(line.textContent, /Code task/, 'a task with no title still has a name');
     await d.click(d.q('button[aria-label="Open Kitchen, Code tab"]'));
-    assert.equal(d.w.location.hash, '#/projects/p1/code');
+    assert.equal(d.w.location.hash, '#/code/p1/a');
   });
 });
 
