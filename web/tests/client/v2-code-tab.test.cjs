@@ -1,6 +1,6 @@
 'use strict';
 // Code as a tab of its own (owner, 23 Dec 2026): in the phone's bar and the slim menu for whoever has Code, its menu with the tasks of all projects, the count
-// of tasks that wait, the old addresses, a server without GET /api/code/tasks, and the reason while the Diary is open to Novie. jsdom through Vite SSR
+// of tasks that wait, the old addresses, a server without GET /api/code/tasks, and the reason while the account is locked after a Diary read. jsdom through Vite SSR
 // (not a real browser: qa/v2-code-tab.cjs looks at sizes); synthetic data.
 if (!globalThis.DOMRect) { globalThis.DOMRect = class { constructor(x = 0, y = 0, w = 0, h = 0) { Object.assign(this, { x, y, width: w, height: h, top: y, left: x, right: x + w, bottom: y + h }); } }; }
 const test = require('node:test');
@@ -174,68 +174,85 @@ test('the old address of a project\'s code opens the same project here', async (
   assert.equal(renamedHash('#/projects/p1/research'), null);
 });
 
-const diary = (jobsPaused) => ({ available: true, enabled: jobsPaused, state: jobsPaused ? 'on' : 'off', candidateTokens: [], jobsPaused });
-test('while the Diary is open to Novie, New task says that Code is paused and why; a refused start or answer says it too, never "only an administrator"', async () => {
+// Novie's Diary switch as the server says it: on, with the jobs nobody is signed in for paused.
+const SWITCH_ON = { available: true, enabled: true, state: 'on', candidateTokens: [], jobsPaused: true };
+const withSwitch = (routes) => (rel, m, b) => (rel === '/api/diary/hermes-bridge/novie-switch' ? SWITCH_ON : routes(rel, m, b));
+const locked = () => json({ error: 'diary_tainted_external_refused' }, 403);
+const LOCKED = /Code is locked after a Diary read/;
+
+test('Novie may use the Diary and background jobs are paused: his own code tasks are not. Nothing is said, the switch is not asked, Start works', async () => {
   const c = codeServer({ tasks: [] });
-  const withDiary = (paused, routes) => (rel, m, b) => (rel === '/api/diary/hermes-bridge/novie-switch' ? diary(paused) : routes(rel, m, b));
-  await openCode(server, { flags: { codeHarness: true }, routes: withDiary(true, c.routes) }, async (d) => {
-    assert.match(d.q('[data-code-paused]').textContent, /paused while Novie can use your Diary/);
-  });
-  // The whole account locked: the server reads out nothing about code either.
-  const locked = () => json({ error: 'diary_tainted_external_refused' }, 403);
-  await openCode(server, { flags: { codeHarness: true }, routes: withDiary(true, (rel) => (/\/code/.test(rel) ? locked() : undefined)) }, async (d) => {
-    assert.match(d.q('[data-code-paused]').textContent, /paused while Novie/);
-    assert.doesNotMatch(d.text(), /isn't available|diary_tainted/);
-  });
-  await shell({ hash: '#/code', tasks: locked, routes: (rel) => (/\/code\/active|projects\/p\d\/code/.test(rel) ? locked() : undefined) }, async (d) => {
-    assert.match(menu(d).textContent, /paused while Novie/);
-    assert.equal(menu(d).querySelector('[role="alert"]'), null);
-  });
-  const refuse = codeServer({ fail: { start: { status: 403, error: 'diary_tainted_external_refused' } } });
-  await openCode(server, { flags: { codeHarness: true }, routes: withDiary(false, refuse.routes) }, async (d) => {
-    assert.equal(d.q('[data-code-paused]'), null, 'nothing to say while it is closed');
+  await openCode(server, { flags: { codeHarness: true }, routes: withSwitch(c.routes) }, async (d) => {
+    assert.equal(d.q('[data-code-paused]'), null);
+    assert.doesNotMatch(d.text(), /paused/i);
+    assert.equal(count(d.requests, /novie-switch/), 0);
     await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it');
     await d.click(d.button('Start task'));
     await d.settle(100);
-    assert.match(d.q('[data-code-paused]').textContent, /paused while Novie/);
-    assert.doesNotMatch(d.text(), /Only an administrator|diary_tainted/);
-    assert.equal(d.q('textarea[aria-label="What the task should do"]').value, 'Do it', 'his words stay');
-  });
-  const asks = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })] });
-  let shut = false;
-  await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: withDiary(false, (rel, m, b) => { if (/approve$/.test(rel)) shut = true; return shut && /\/code/.test(rel) ? locked() : asks.routes(rel, m, b); }) }, async (d) => {
-    await d.click(d.button('Allow once'));
-    await d.settle(100);
-    assert.match(d.q('[role="alert"]').textContent, /paused while Novie/);
-    shut = false;
-    await d.settle(200);
-    assert.equal(d.q('[role="alert"]'), null, 'over: nothing says paused any more');
+    assert.deepEqual(c.starts.map((s) => s.prompt), ['Do it']);
+    assert.equal(d.w.location.hash, '#/code/p1/t1');
+    assert.equal(d.q('[data-code-paused]'), null);
   });
 });
 
-test('"Code is paused" goes when the pause is over: on coming back from Settings, and by itself', async () => {
+test('the server refuses with the Diary lock, a read, a start or an answer: that is said, never "only an administrator"; it goes with the next one that works', async () => {
+  // The whole account locked: the server reads out nothing about code either.
+  await openCode(server, { flags: { codeHarness: true }, routes: (rel) => (/\/code/.test(rel) ? locked() : undefined) }, async (d) => {
+    assert.match(d.q('[data-code-paused]').textContent, LOCKED);
+    assert.doesNotMatch(d.text(), /isn't available|diary_tainted/);
+  });
+  // The menu, on this server and on one without the full list.
+  for (const tasks of [locked, missing]) {
+    await shell({ hash: '#/code', tasks, routes: (rel) => (/\/code\/active|projects\/p\d\/code/.test(rel) ? locked() : undefined) }, async (d) => {
+      assert.match(menu(d).textContent, LOCKED);
+      assert.equal(menu(d).querySelector('[role="alert"]'), null);
+    });
+  }
+  const c = codeServer({ fail: { start: { status: 403, error: 'diary_tainted_external_refused' } } });
+  await openCode(server, { flags: { codeHarness: true }, routes: withSwitch(c.routes) }, async (d) => {
+    assert.equal(d.q('[data-code-paused]'), null, 'nothing to say before');
+    await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it');
+    await d.click(d.button('Start task'));
+    await d.settle(100);
+    assert.match(d.q('[data-code-paused]').textContent, LOCKED);
+    assert.doesNotMatch(d.text(), /Only an administrator|diary_tainted/);
+    assert.equal(d.q('textarea[aria-label="What the task should do"]').value, 'Do it', 'his words stay');
+    c.fail.start = null;
+    await d.click(d.button('Start task'));
+    await d.settle(100);
+    assert.equal(c.starts.length, 2);
+    assert.equal(d.w.location.hash, '#/code/p1/t1', 'a start that works');
+    assert.equal(d.q('[data-code-paused]'), null, 'and nothing says locked any more');
+  });
+  const asks = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })] });
+  let shut = false;
+  await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: (rel, m, b) => { if (/approve$/.test(rel)) shut = true; return shut && /\/code/.test(rel) ? locked() : asks.routes(rel, m, b); } }, async (d) => {
+    await d.click(d.button('Allow once'));
+    await d.settle(100);
+    assert.match(d.q('[role="alert"]').textContent, LOCKED);
+    shut = false;
+    await d.settle(200);
+    assert.equal(d.q('[role="alert"]'), null, 'over: nothing says locked any more');
+  });
+});
+
+test('the lock is cleared: the notice goes, on coming back from Settings and by itself', async () => {
   const { AGAIN } = await server.ssrLoadModule('/src/v2/lib/poll.ts');
-  const no = () => json({ error: 'diary_tainted_external_refused' }, 403);
-  // `all`: the account is shut and reads out nothing; else only the switch says so.
-  for (const all of [true, false]) for (const settings of [true, false]) {
-    const said = `${all ? 'account shut' : 'switch alone'}, ${settings ? 'Settings' : 'by itself'}`;
+  for (const settings of [true, false]) {
+    const said = settings ? 'Settings' : 'by itself';
     let on = true; const c = codeServer({ tasks: [] });
     AGAIN.ms = settings ? 10_000 : 40;
     try {
-      await shell({ hash: '#/code/p1', tasks: () => (on && all ? no() : { tasks: [], total: 0 }), routes: (rel, m, b) => {
-        if (rel === '/api/diary/hermes-bridge/novie-switch') return diary(on);
-        if (/^\/api\/projects\/p\d\/code/.test(rel)) return on && all ? no() : c.routes(rel, m, b);
-        return undefined;
-      } }, async (d) => {
+      await shell({ hash: '#/code/p1', tasks: () => (on ? locked() : { tasks: [], total: 0 }), routes: withSwitch((rel, m, b) => (/^\/api\/projects\/p\d\/code/.test(rel) ? (on ? locked() : c.routes(rel, m, b)) : undefined)) }, async (d) => {
         await d.settle(200);
-        assert.ok(d.q('main [data-code-paused]'), `${said}: paused, and stays so while it is`);
+        assert.ok(d.q('main [data-code-paused]'), `${said}: locked, and said so while it is`);
         if (settings) await d.goTo('#/settings/account');
         on = false;
         if (settings) await d.goTo('#/code/p1');
         await d.settle(500);
         assert.ok(d.q('[data-code-box]'), `${said}: the box`);
         assert.equal(d.q('main [data-code-paused]'), null, said);
-        if (!settings) assert.doesNotMatch(d.text(), /paused while Novie/, `${said}: the menu too`);
+        if (!settings) assert.doesNotMatch(d.text(), LOCKED, `${said}: the menu too`);
       });
     } finally { AGAIN.ms = 10_000; }
   }
