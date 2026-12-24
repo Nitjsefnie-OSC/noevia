@@ -186,7 +186,7 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
           {told.map((h) => (
             <Fragment key={h.id}>
               <div dir="auto" data-novie-told={h.how} className="msg-u forced-outline whitespace-pre-wrap break-words">{h.text}</div>
-              <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])} {h.cut && t('novie.cut')}</p>
+              <p className="nt-under" role="status">{t(TOLD[h.how === 'read' && !h.used && live?.stopping ? 'next' : h.how])}{h.cut && ` ${t('novie.cut')}`}</p>
             </Fragment>
           ))}
           {card && <Ask key={card.request} card={card} state={state} tab={tab} scroller={scroll} />}
