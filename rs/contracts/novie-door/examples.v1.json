@@ -26,7 +26,7 @@
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":2,"event":"tool","name":"memory","state":"completed"},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":3,"event":"text","add":"Bertha, "},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":4,"event":"text","add":"of course."},
-  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","text":"Bertha, of course.","cut":false,"pictures":0},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Bertha, of course.","cut":false,"pictures":0,"steps":1,"seconds":4},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":6,"event":"end"}
  ]},
 {"name":"stop",
@@ -81,7 +81,24 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":4,"event":"approval","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","request":"a_81LzoP5rKf3VqT7wBn9IxU","generation":7,"command":"rm -rf /tmp/made-up-folder","reason":"deletes a folder with everything in it","choices":["once","deny"],"expires":"2026-12-24T14:05:00Z"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"approval_over","request":"a_81LzoP5rKf3VqT7wBn9IxU","result":"expired"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":6,"event":"alive"},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":7,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"stopped","text":"Bertha","cut":false,"pictures":1}
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":7,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"stopped","code":null,"text":"Bertha","cut":false,"pictures":1,"steps":0,"seconds":2},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":8,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"started"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":9,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"update"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":10,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"failed"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":11,"event":"step","step":"s_6Uo3cW9mZr5NxE2sBd7JqP","kind":"diary","title":"Reading the Diary","detail":null,"since":1798120801000,"state":"done"}
+],
+"why_a_reply_failed":[
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"kept","text":"","cut":false,"pictures":0,"steps":0,"seconds":3},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"away","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":3},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"model","text":"","cut":false,"pictures":0,"steps":0,"seconds":9},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"limit","text":"That was a lot of photos. I got to March and stopped there.","cut":false,"pictures":0,"steps":90,"seconds":1260},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"too_long","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":10800},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"door","text":"","cut":false,"pictures":0,"steps":0,"seconds":1},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"failed","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":2}
+],
+"from_an_older_door":[
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","text":"Bertha, of course.","cut":false,"pictures":0},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","text":"Half","cut":false,"pictures":0}
 ],
 "errors":[
  {"v":1,"id":null,"n":0,"event":"error","code":"bad_request","retry_after":null},

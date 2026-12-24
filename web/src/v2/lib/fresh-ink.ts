@@ -11,6 +11,8 @@ export const INK_STEPS = 10;
 export const INK_GROUP_MS = 90;
 /** At most this much text is lit, however fast it comes. */
 export const INK_MAX_CHARS = 220;
+/** How far back the start of a word is looked for. Text without spaces (Chinese, a long address) has none: there only what is new is lit. */
+export const INK_WORD_CHARS = 30;
 
 /** Where a run of new text ended, counted from the start of the reply, and when it came. */
 export interface Arrival { from: number; to: number; at: number }
@@ -48,8 +50,11 @@ export function inkRanges(root: Node, runs: readonly Arrival[], now: number): Ma
     if (from <= until) continue;
     const home = nodes.find((n) => n.start >= from && n.start - n.node.length < from);
     if (home) { // back to the start of the word, inside its own piece of text; new text that begins with a space begins a word of its own
-      let at = home.start - from;
-      while (at > 0 && !/\s/.test(home.node.data[at]) && !/\s/.test(home.node.data[at - 1])) { at -= 1; from += 1; }
+      const at = home.start - from;
+      const most = Math.min(at, INK_WORD_CHARS, INK_MAX_CHARS - from);
+      let n = 0;
+      if (!/\s/.test(home.node.data[at])) while (n < most && !/\s/.test(home.node.data[at - n - 1])) n += 1;
+      if (n === at || (n < most || /\s/.test(home.node.data[at - n - 1]))) from += n; // the start was found: a space, or the start of this text
     }
     const step = inkStep(now - runs[i].at);
     if (step < INK_STEPS) for (const n of nodes) {
@@ -71,17 +76,24 @@ const plain = () => prefersReducedMotion() || (typeof window.matchMedia === 'fun
 
 /** Lights what arrives in `ref` while `live`. `length` is the length of the reply so far; it is only a sign that text came, the text itself is read by nobody. */
 export function useFreshInk(ref: RefObject<HTMLElement | null>, length: number, live: boolean): void {
-  const state = useRef<{ seen: number; runs: Arrival[]; frame: number; paint: () => void } | null>(null);
+  const state = useRef<{ seen: number; runs: Arrival[]; frame: number; paint: () => void; repaint: () => void } | null>(null);
   useLayoutEffect(() => {
     const el = ref.current;
     const marks = registry();
     if (!el || !marks) return;
-    const s = state.current ??= { seen: -1, runs: [], frame: 0, paint: () => undefined };
-    if (!live) { s.seen = -1; return; }
+    // Only a reply that is being written has any ink: a finished one that leaves the page must not take the ink of another with it.
+    if (!live) { if (state.current) state.current.seen = -1; return; }
+    const s = state.current ??= { seen: -1, runs: [], frame: 0, paint: () => undefined, repaint: () => undefined };
     const shown = el.textContent?.length ?? 0;
     // A reply that is already long when it comes on screen (another chat, another device) is not news.
     if (s.seen < 0) { s.seen = shown <= 80 ? 0 : shown; }
-    if (shown <= s.seen) { s.seen = shown; return; }
+    if (shown <= s.seen) {
+      // Markdown closing (`**`) makes the shown text shorter: what is lit moves along, or it would go plain until the next step.
+      const less = shown - s.seen;
+      s.seen = shown;
+      if (less && s.runs.length) { s.runs = s.runs.map((r) => ({ ...r, from: Math.max(0, r.from + less), to: Math.max(0, r.to + less) })); s.repaint(); }
+      return;
+    }
     if (plain()) { s.seen = shown; return; }
     s.runs = arrive(s.runs, s.seen, shown, performance.now());
     s.seen = shown;
@@ -98,8 +110,8 @@ export function useFreshInk(ref: RefObject<HTMLElement | null>, length: number, 
       }
       if (s.runs.length) s.frame = requestAnimationFrame(s.paint);
     };
-    if (s.frame) cancelAnimationFrame(s.frame);
-    s.paint();
+    s.repaint = () => { last = ''; if (s.frame) cancelAnimationFrame(s.frame); s.paint(); };
+    s.repaint();
   }, [ref, length, live]);
   useEffect(() => () => {
     const s = state.current;

@@ -476,7 +476,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.changesGone": "Servern har inte längre ändringarna från den här uppgiften.",
   "projects.code.changesAdmin": "Bara en administratör kan se vad den ändrade.",
   "projects.code.changesFailed": "Det gick inte att läsa in ändringarna.",
-  "projects.code.paused": "Kodningsuppgifter är pausade så länge Novie kan använda din dagbok, så att inget från den kan komma ut genom dem.",
+  "projects.code.paused": "Kod är låst efter en dagboksläsning. Det fungerar igen när låset har tagits bort i Inställningar, under ”Appnycklar”.",
   "projects.code.pausedOpen": "Öppna inställningar",
   "projects.code.boxWorks": "En uppgift arbetar.",
   "projects.code.boxWaits": "En uppgift väntar på ditt svar.",
