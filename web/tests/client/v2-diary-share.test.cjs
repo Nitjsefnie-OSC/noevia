@@ -223,10 +223,10 @@ test('Sharing opens from the Diary’s address, the page names it, and the other
 
 // ── E4 extra attachments ───────────────────────────────────────────────────────────────────
 
-async function mountExtras(d, api) {
+async function mountExtras(d) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { DiaryExtras } = await d.ssr('/src/v2/surfaces/DiaryExtras.tsx');
-  await d.mount(d.React.createElement(DiaryExtras, api ? { api } : {}));
+  await d.mount(d.React.createElement(DiaryExtras));
   await d.settle(120);
 }
 
@@ -260,30 +260,27 @@ test('extras: a file is removed only after a confirm, with the consequence in wo
     await d.click(d.qa('[role=alertdialog] button').find((b) => /^(Delete file|Remove file)$/.test(b.textContent.trim())));
     await d.settle(150);
     assert.equal(w.st.context.files.length, 0);
-    assert.match(d.text(), /No extra files yet/);
+    assert.equal(d.q('ul[aria-label="Extra files"]'), null);
   });
 });
 
-test('extras: adding a file goes through the project upload and the list reads it back', async () => {
+test('extras: nothing here adds a file; files added earlier stay listed and can be removed, and without any the tools stand alone', async () => {
   const w = world();
   await withDom(server, { role: 'member', hash: '#/diary/extras', handler: w.handler }, async (d) => {
-    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files: [] };
-    const sent = [];
-    const api = {
-      plan: async () => { throw new Error('no plan expected'); },
-      upload: async (id, body, progress) => {
-        sent.push([id, body.name]);
-        progress({ stage: 'Sending file', stageKey: 'sending', percent: 50 });
-        w.st.context.files.push({ name: `Noevia/Diary extras/${body.name}`, source: 'upload', attachment: { id: 'a2', bytes: 5, group: 'Text', state: 'extracted' } });
-        return { name: body.name, path: body.name, bytes: 5, attachment: { state: 'extracted', group: 'Text' } };
-      },
-    };
-    await mountExtras(d, api);
-    const input = d.q('input[aria-label="Choose files to add"]');
-    await d.act(async () => { Object.defineProperty(input, 'files', { value: [new d.w.File(['hello'], 'reading.md', { type: 'text/markdown' })], configurable: true }); input.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
-    await d.settle(250);
-    assert.deepEqual(sent, [['diary-extras', 'reading.md']]);
-    assert.match(d.q('ul[aria-label="Extra files"]').textContent, /reading\.md/);
+    const files = [{ name: 'Noevia/Diary extras/notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }];
+    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files };
+    await mountExtras(d);
+    assert.equal(d.q('input[type=file]'), null);
+    assert.equal(button(d, 'Add files'), undefined);
+    assert.match(d.q('ul[aria-label="Extra files"]').textContent, /notes\.md/);
+    assert.ok(d.qa('button').find((b) => /^(Delete|Remove) notes\.md$/.test(b.getAttribute('aria-label') || '')));
+    assert.ok(d.requests.every((r) => r.method === 'GET'), 'opening it changes nothing');
+  });
+  await withDom(server, { role: 'member', hash: '#/diary/extras', handler: w.handler }, async (d) => {
+    w.st.context.files = [];
+    await mountExtras(d);
+    assert.equal(d.q('ul[aria-label="Extra files"]'), null);
+    assert.ok(d.q('button[role=switch][aria-label="Core"]'));
   });
 });
 
