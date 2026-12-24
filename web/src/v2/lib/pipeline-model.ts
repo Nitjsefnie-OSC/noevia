@@ -100,14 +100,29 @@ export const changedFileCount = (a: CodeApproval): number => {
   return Array.isArray(args.files) ? args.files.length : 0;
 };
 
-/** The plan a planner wrote, as sentences. Anything that is not the plan's shape is ignored. */
-export interface PlanView { goal: string; steps: { text: string; doneWhen: string }[]; constraints: string[] }
-export function planView(plan: unknown): PlanView | null {
-  const p = plan && typeof plan === 'object' ? (plan as { goal?: unknown; steps?: unknown; constraints?: unknown; plan?: unknown }) : null;
-  const inner = p && p.plan && typeof p.plan === 'object' ? (p.plan as typeof p) : p;
-  if (!inner) return null;
-  const steps = Array.isArray(inner.steps) ? (inner.steps as { do?: unknown; done_when?: unknown }[]).filter((s) => s && typeof s.do === 'string').map((s) => ({ text: String(s.do), doneWhen: typeof s.done_when === 'string' ? s.done_when : '' })) : [];
-  const constraints = Array.isArray(inner.constraints) ? (inner.constraints as unknown[]).filter((c): c is string => typeof c === 'string') : [];
-  const goal = typeof inner.goal === 'string' ? inner.goal : '';
-  return goal || steps.length || constraints.length ? { goal, steps, constraints } : null;
+/** The fields the server asks of every plan (code-pipeline planner.rs `ARTIFACT_KEYS`), in the order they are read. */
+export const PLAN_FIELDS = ['goal', 'context', 'constraints', 'investigation', 'steps', 'capabilities', 'approval_boundaries', 'verification', 'completion', 'non_goals'] as const;
+export type PlanField = (typeof PLAN_FIELDS)[number];
+/** One field of a plan as it is drawn. `field` is null for one this page does not know: it stands under its own `name`. */
+export interface PlanPart { field: PlanField | null; name: string; items: { text: string; doneWhen: string }[]; list: boolean }
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isEmpty = (v: unknown): boolean => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0) || (isObject(v) && Object.keys(v).length === 0);
+const asText = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v, null, 2) ?? String(v));
+/** A step in the plan's shape and in its place. Anything else about it is not left out: then all of it is shown as it came. */
+const stepOf = (v: unknown, i: number): { text: string; doneWhen: string } => (isObject(v) && typeof v.do === 'string' && (v.done_when === undefined || typeof v.done_when === 'string') && (v.n === undefined || v.n === i + 1) && Object.keys(v).every((k) => ['n', 'do', 'done_when'].includes(k))
+  ? { text: v.do, doneWhen: v.done_when ?? '' } : { text: asText(v), doneWhen: '' });
+
+/** A plan, field by field. Every field that is not empty is here, also an unknown one or one of another shape: he approves nothing that he cannot read. */
+export function planParts(plan: unknown): PlanPart[] {
+  if (!isObject(plan)) return [];
+  // A record around the plan (`{ plan, planHash }`): the plan's own fields first, then what else it says.
+  const { plan: inner, ...around } = plan;
+  const fields: [string, unknown][] = isObject(inner) ? [...Object.entries(inner), ...Object.entries(around)] : Object.entries(plan);
+  const known = (k: string) => { const at = (PLAN_FIELDS as readonly string[]).indexOf(k); return at < 0 ? PLAN_FIELDS.length : at; };
+  return fields.filter(([, v]) => !isEmpty(v)).sort(([a], [b]) => known(a) - known(b)).map(([k, v]) => ({
+    field: known(k) < PLAN_FIELDS.length ? (k as PlanField) : null, name: k, list: Array.isArray(v),
+    items: Array.isArray(v) ? v.map((x, i) => (k === 'steps' ? stepOf(x, i) : { text: asText(x), doneWhen: '' })) : [{ text: asText(v), doneWhen: '' }],
+  }));
 }
+/** What makes it a plan at all: something it is for, or something to do. */
+export const isPlan = (plan: unknown): boolean => planParts(plan).some((p) => p.field === 'goal' || p.field === 'steps');

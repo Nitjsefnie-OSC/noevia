@@ -52,7 +52,7 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
   return (
     <div className="flex flex-col gap-3">
       {(colors.setting.length > 0 || colors.off) && (
-        <div role="status" data-theme-mod={colors.setting.length > 0 ? 'on' : 'off'} className="-mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-fg">
+        <div role="status" data-theme-mod={colors.setting.length > 0 ? 'on' : 'off'} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-fg-muted">
           <span className="min-w-0 wrap-anywhere">{t(colors.setting.length > 0 ? 'settings.theme.modSets' : 'settings.theme.modOff', { name: formatList((colors.setting.length > 0 ? colors.setting : colors.off!.names).map((n) => `“${n}”`), t.locale) })}</span>
           {colors.setting.length === 0 && (
             <Button type="button" size="sm" variant="ghost" className="pointer-coarse:min-h-touch" data-theme-mod-undo="" onClick={() => { peek(null); setComparing(false); setBefore(null); colors.undo(); }}>
@@ -61,12 +61,12 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
           )}
         </div>
       )}
-      <p role="status" data-theme-line="" className="-mt-2 help">{line}</p>
       <div className="preset-grid">
         {PRESETS.map((p) => (
           <button
             key={p.id}
             type="button"
+            aria-label={nameOf(p.id)}
             aria-pressed={appearance.custom === null && appearance.preset === p.id}
             data-held={held === p.id || undefined}
             data-shown={(seen !== null && seen.custom === null && seen.preset === p.id) || undefined}
@@ -99,12 +99,13 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
             onPointerCancel={letGo}
             onPointerLeave={letGo}
           >
-            {/* The dot resolves the preset's own brand token: tokens.css [data-theme][data-preset] blocks match any element. */}
-            <i data-theme={mode} data-preset={p.id} aria-hidden />
-            <span className="truncate">{nameOf(p.id)}</span>
+            <i data-theme={mode} data-preset={p.id} data-black={(appearance.trueBlack && mode === 'dark') || undefined} aria-hidden><b /><u /><u /><s /><em /></i>
+            <span aria-hidden>{t(`settings.preset.short.${p.id}` as V2Key)}</span>
           </button>
         ))}
       </div>
+      {/* What you are looking at while you hold one or compare; how to hold is only said to a screen reader, where the pictures do not say it. */}
+      <p role="status" data-theme-line="" className={looking ? 'text-sm text-fg-muted' : 'sr-only'}>{line}</p>
       {changed && (
         <div data-theme-compare="" className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant="secondary" className="pointer-coarse:min-h-touch" data-comparing={comparing || undefined}

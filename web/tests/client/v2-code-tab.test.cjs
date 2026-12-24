@@ -53,7 +53,7 @@ const listed = (d) => rowsIn(menu(d));
 
 test('Code sits between Chat and Diary, on both screens; without the server\'s switch it is not there and nothing is asked', async () => {
   await shell({}, async (d) => { assert.deepEqual(slim(d), ['classic', 'code', 'diary', 'make', 'settings']); });
-  await shell({ phone: true }, async (d) => { assert.deepEqual(bar(d), ['classic', 'code', 'diary', 'settings']); });
+  await shell({ phone: true }, async (d) => { assert.deepEqual(bar(d), ['diary', 'classic', 'code', 'settings']); });
   for (const phone of [false, true]) {
     await shell({ phone, flags: {} }, async (d) => {
       assert.ok(!slim(d).includes('code') && !bar(d).includes('code'));

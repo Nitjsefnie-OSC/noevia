@@ -1,6 +1,6 @@
 /* Code straight on the page (CodeLines.tsx): no box, no tint. */
 .code-lines { min-width: 0; font-family: var(--mono-font); font-size: 13px; line-height: 23px; letter-spacing: -.02em }
-.code-lines > div { display: grid; grid-template-columns: 3ch 2ch minmax(0, 1fr); color: var(--text-subtle) }
+.code-lines > div { display: grid; grid-template-columns: var(--code-no, 3ch) 2ch minmax(0, 1fr); color: var(--text-subtle) }
 .code-lines[data-single] > div { grid-template-columns: minmax(0, 1fr) }
 .code-lines[data-single] :is(.code-no, .code-mark) { display: none }
 .code-no { color: var(--text-subtle); opacity: .75; user-select: none; -webkit-user-select: none }

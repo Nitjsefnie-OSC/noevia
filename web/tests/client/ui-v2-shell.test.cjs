@@ -60,7 +60,7 @@ test('exactly three elevation steps, and blur only in the one glass recipe', () 
   const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
   const blurred = [...plain.matchAll(/([^{}]+)\{([^{}]*(?:blur\(|backdrop-filter)[^{}]*)\}/g)].map((m) => m[1].trim());
   assert.ok(blurred.length > 0);
-  for (const sel of blurred) assert.match(sel, /\.nv-glass$/, `${sel} may not blur`);
+  for (const sel of blurred) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$/, `${sel} may not blur`); // the recipe, and its little picture in Settings
 });
 
 test('lint:v2 passes on the shell', () => {
@@ -132,16 +132,16 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   for (const role of ['--elevated', '--border', '--border-strong', '--text-muted', '--text-subtle']) {
     assert.match(custom, new RegExp(`${role}: color-mix\\(`), role);
   }
-  for (const sel of [':root[data-ambient="off"]', ':root[data-ambient="vivid"]', ':root[data-radius="sharp"]', ':root[data-radius="soft"]',
+  for (const sel of ['[data-font-ui="onest"]', '[data-font-ui="suse"]', '[data-font-display="kodchasan"]', ':root[data-ambient="off"]', ':root[data-ambient="vivid"]', ':root[data-radius="sharp"]', ':root[data-radius="soft"]',
     ':root[data-font-ui="system"]', ':root[data-font-ui="geometric"]', ':root[data-font-ui="technical"]',
     ':root[data-font-display="editorial"]', ':root[data-font-display="sans"]', ':root[data-font-mono="system"]']) {
     assert.ok(tokens.includes(`${sel} {`), `missing ${sel}`);
   }
   assert.match(tokens, /--ambient: color-mix\(in oklab, var\(--accent\) var\(--ambient-pct\)/);
   assert.match(tokens, /--font-ui: var\(--ui-font\)/);
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'AppearancePage.tsx'), 'utf8');
   assert.match(settings, /type="color"/);
-  assert.match(settings, /settings\.studio\.reset/);
+  assert.match(settings, /settings\.ap\.backToTheme/);
   assert.match(settings, /settings\.contrast\.low/);
   const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
   assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
@@ -197,8 +197,8 @@ test('Reset UI clears appearance, layout and rail/inspector prefs and nothing el
 test('Reset UI to default sits in Appearance and Layout behind an AlertDialog confirmation', () => {
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Appearance', 'Layout'/, 'the page list lives in lib/settings-search.ts (one list for the dialog, its search and the rail search)');
-  assert.match(settings, /appearancePage && !noMatch && <ResetUiButton onReset=\{onResetUi\} \/>/);
-  assert.match(settings, /const appearancePage = isMobile \? activeGroup === 'appearance' : view\.page === 'Appearance' \|\| view\.page === 'Layout';/);
+  assert.match(settings, /restoreInHead && !noMatch && <ResetUiButton onReset=\{onResetUi\} \/>/);
+  assert.match(settings, /restore=\{<ResetUiButton onReset=\{onResetUi\} line \/>\}/, 'the last line of Appearance > Colors');
   const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
   assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*settings\.restoreDefaults/);
   assert.match(reset, /<AlertDialogCancel>\{t\('common\.cancel'\)\}<\/AlertDialogCancel>/);
