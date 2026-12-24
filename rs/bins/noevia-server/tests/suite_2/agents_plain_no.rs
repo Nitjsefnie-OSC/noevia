@@ -28,8 +28,9 @@ type Told = Arc<Mutex<Vec<String>>>;
 async fn model(told: Told) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = l.local_addr().unwrap();
-    let models =
-        || async { Json(json!({"data": [{"id": "qa-chat-model", "status": {"value": "loaded"}}]})) };
+    let models = || async {
+        Json(json!({"data": [{"id": "qa-chat-model", "status": {"value": "loaded"}}]}))
+    };
     let chat = move |Json(body): Json<Value>| async move {
         let said = body["messages"]
             .as_array()
@@ -37,15 +38,23 @@ async fn model(told: Told) -> String {
             .map(|m| m["content"].to_string());
         let (message, why) = if let Some(said) = said {
             told.lock().unwrap().push(said);
-            (json!({"role": "assistant", "content": "Done without it."}), "stop")
+            (
+                json!({"role": "assistant", "content": "Done without it."}),
+                "stop",
+            )
         } else {
             let read = json!({"id": "qa-call", "type": "function", "function": {
                 "name": "read_project_file",
                 "arguments": "{\"projectId\":\"qa-proj\",\"filename\":\"notes.md\"}"}});
-            (json!({"role": "assistant", "content": null, "tool_calls": [read]}), "tool_calls")
+            (
+                json!({"role": "assistant", "content": null, "tool_calls": [read]}),
+                "tool_calls",
+            )
         };
-        Json(json!({"choices": [{"message": message, "finish_reason": why}],
-            "usage": {"prompt_tokens": 5, "completion_tokens": 5}}))
+        Json(
+            json!({"choices": [{"message": message, "finish_reason": why}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5}}),
+        )
     };
     let app = Router::new()
         .route("/models", get(models))
