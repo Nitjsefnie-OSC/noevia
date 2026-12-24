@@ -63,7 +63,11 @@ pub(crate) fn write(list: &[Former]) -> String {
 pub(crate) fn leave(list: &mut Vec<Former>, id: String, left: (&str, &str), next: (&str, &str)) {
     let place = |(base, folder): (&str, &str)| (address(base), folder.trim_matches('/').to_owned());
     let (left, next) = (place(left), place(next));
-    if left != next && !list.iter().any(|f| (&f.base, &f.folder) == (&left.0, &left.1)) {
+    if left != next
+        && !list
+            .iter()
+            .any(|f| (&f.base, &f.folder) == (&left.0, &left.1))
+    {
         list.push(Former {
             id,
             base: left.0,
@@ -208,23 +212,63 @@ mod tests {
             (&format!("{NC}/Notes"), NC, "Notes/Diary", &["Diary"]),
             (&format!("{NC}/notes"), NC, "Notes/Diary", &["Diary"]),
             (NC, &format!("{NC}/Notes"), "Diary", &["Notes/Diary"]),
-            (NC, &format!("{NC}/My%20notes"), "Diary", &["My notes/Diary"]),
+            (
+                NC,
+                &format!("{NC}/My%20notes"),
+                "Diary",
+                &["My notes/Diary"],
+            ),
             // The address is in the old Diary folder, or is it.
             (&format!("{NC}/Notes/Diary/2031"), NC, "Notes/Diary", &[""]),
             (&format!("{NC}/Notes/Diary"), NC, "Notes/Diary", &[""]),
             // Beside it: kept by name.
             (&format!("{NC}/Work"), NC, "Notes/Diary", &["Notes/Diary"]),
             // Other addresses of the same files.
-            ("https://cloud.example/remote.php/webdav/Notes", NC, "Notes/Diary", &["Diary"]),
-            ("https://cloud.example/dav/spaces/a$b", &format!("{NC}/Notes"), "Diary", &["Notes/Diary"]),
+            (
+                "https://cloud.example/remote.php/webdav/Notes",
+                NC,
+                "Notes/Diary",
+                &["Diary"],
+            ),
+            (
+                "https://cloud.example/dav/spaces/a$b",
+                &format!("{NC}/Notes"),
+                "Diary",
+                &["Notes/Diary"],
+            ),
             // Another server, by both names the files may have there.
-            ("https://new.example/dav/spaces/a", &format!("{NC}/Notes"), "Diary", &["Notes/Diary", "Diary"]),
-            ("https://new.example/dav", NC, "Notes/Diary", &["Notes/Diary"]),
+            (
+                "https://new.example/dav/spaces/a",
+                &format!("{NC}/Notes"),
+                "Diary",
+                &["Notes/Diary", "Diary"],
+            ),
+            (
+                "https://new.example/dav",
+                NC,
+                "Notes/Diary",
+                &["Notes/Diary"],
+            ),
             // One server, and nothing says how the two addresses belong together.
             ("https://cloud.example/files", NC, "Notes/Diary", &[""]),
-            ("https://nas.example:8443/b", "http://nas.example/a", "Diary", &[""]),
-            ("https://nas.example/a/Diary", "https://nas.example/a", "Diary", &[""]),
-            ("https://nas.example/a", "https://nas.example/a/b", "Diary", &["b/Diary"]),
+            (
+                "https://nas.example:8443/b",
+                "http://nas.example/a",
+                "Diary",
+                &[""],
+            ),
+            (
+                "https://nas.example/a/Diary",
+                "https://nas.example/a",
+                "Diary",
+                &[""],
+            ),
+            (
+                "https://nas.example/a",
+                "https://nas.example/a/b",
+                "Diary",
+                &["b/Diary"],
+            ),
             // The top of the storage, and names that are none.
             (NC, NC, "", &[""]),
             (NC, NC, "../x", &[""]),
@@ -248,15 +292,28 @@ mod tests {
         leave((A, "Diary"), (A, "New"));
         leave((A, "Diary"), ("https://nas.example/dav/sub", "Diary"));
         leave((A, ""), (A, "New"));
-        let places: Vec<_> = list.iter().map(|f| (f.base.as_str(), f.folder.as_str())).collect();
+        let places: Vec<_> = list
+            .iter()
+            .map(|f| (f.base.as_str(), f.folder.as_str()))
+            .collect();
         assert_eq!(
             places,
-            [("https://nas.example/dav", "Diary"), ("https://nas.example/dav", "")]
+            [
+                ("https://nas.example/dav", "Diary"),
+                ("https://nas.example/dav", "")
+            ]
         );
         settle(&mut list, "https://nas.example/dav");
         assert_eq!(read(&write(&list)), Some(list.clone()));
-        assert!(!list[0].shuts_all() && list[1].shuts_all());
-        for bad in ["", "{}", "[1]", r#"["Old"]"#, r#"[{"id":"1","base":"","folder":"a"}]"#] {
+        let all: Vec<bool> = list.iter().map(Former::shuts_all).collect();
+        assert_eq!(all, [false, true]);
+        for bad in [
+            "",
+            "{}",
+            "[1]",
+            r#"["Old"]"#,
+            r#"[{"id":"1","base":"","folder":"a"}]"#,
+        ] {
             assert_eq!(read(bad), None, "{bad}");
         }
     }

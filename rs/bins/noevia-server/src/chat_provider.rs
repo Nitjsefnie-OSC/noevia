@@ -316,8 +316,11 @@ pub fn egress_storage(
             .former
             .iter()
             .flat_map(|f| {
-                std::iter::once((units(&f.base), diary_root(&f.folder)))
-                    .chain(f.shut.iter().map(|shut| (base_url.clone(), diary_root(shut))))
+                std::iter::once((units(&f.base), diary_root(&f.folder))).chain(
+                    f.shut
+                        .iter()
+                        .map(|shut| (base_url.clone(), diary_root(shut))),
+                )
             })
             .collect(),
     }

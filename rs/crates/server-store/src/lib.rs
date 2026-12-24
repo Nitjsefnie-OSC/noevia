@@ -1152,9 +1152,8 @@ pub fn former_diary_folders(r: &Reader<'_>, user_id: &str) -> Result<Vec<Former>
         |row| row.get(0),
     )?;
     stored.map_or(Ok(Vec::new()), |text| {
-        former_diary::read(&text).ok_or_else(|| {
-            StoreError::Sqlite("the list of former Diary folders is damaged".into())
-        })
+        former_diary::read(&text)
+            .ok_or_else(|| StoreError::Sqlite("the list of former Diary folders is damaged".into()))
     })
 }
 
@@ -1438,7 +1437,11 @@ impl WriteTx<'_> {
         let mut former = before.clone();
         if let Some((_, base, folder)) = left.as_ref().filter(|(kind, _, _)| dav(kind)) {
             // Away from WebDAV the Diary is somewhere else, whatever the row says.
-            let next = if dav(kind) { (base_url, corpus_root) } else { ("", "") };
+            let next = if dav(kind) {
+                (base_url, corpus_root)
+            } else {
+                ("", "")
+            };
             let id = format!("{updated_at}-{}", former.len());
             former_diary::leave(&mut former, id, (base, folder), next);
         }

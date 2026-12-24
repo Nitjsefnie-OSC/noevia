@@ -679,7 +679,10 @@ fn a_replaced_diary_folder_stays_on_the_accounts_list_until_it_is_released() {
         all.into_iter().map(|f| (f.folder, f.shut)).collect()
     };
     let named = |names: &[&str]| -> Vec<(String, Vec<String>)> {
-        names.iter().map(|n| ((*n).to_owned(), vec![(*n).to_owned()])).collect()
+        names
+            .iter()
+            .map(|n| ((*n).to_owned(), vec![(*n).to_owned()]))
+            .collect()
     };
     save("u1", "webdav", "/Old/Diary/").unwrap();
     assert_eq!(list("u1"), []);

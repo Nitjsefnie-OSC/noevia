@@ -2607,13 +2607,14 @@ fn cloud_refuses(dir: &std::path::Path, path: &str) -> bool {
             })
             .collect()
     });
-    let storage =
-        noevia_server::chat_provider::egress_storage(&server_storage_reads::owner_secret::EgressStorage {
+    let storage = noevia_server::chat_provider::egress_storage(
+        &server_storage_reads::owner_secret::EgressStorage {
             kind: "webdav".into(),
             corpus_root: root,
             base_url: base,
             former,
-        });
+        },
+    );
     let provider = provider_egress::Provider {
         kind: Some(units("openai")),
         external: true,
@@ -2621,7 +2622,13 @@ fn cloud_refuses(dir: &std::path::Path, path: &str) -> bool {
         label: units("Cloud"),
     };
     let args = prompt_framing::json::Value::Str(units(&format!(r#"{{"path":"{path}"}}"#)));
-    provider_egress::tool_refusal(Some(&provider), &units("nc_webdav_read_file"), &args, Some(&storage)).is_some()
+    provider_egress::tool_refusal(
+        Some(&provider),
+        &units("nc_webdav_read_file"),
+        &args,
+        Some(&storage),
+    )
+    .is_some()
 }
 
 /// noevia#4540, from the review: the Diary at the top of the storage, and an address that moves on the same server.
@@ -2631,9 +2638,30 @@ async fn what_the_diary_leaves_stays_closed_wherever_it_was() {
     for (then, was, next, is, all, entry) in [
         (HOME, "", HOME, "New", true, "2031-01.md"),
         (HOME, "Notes/Diary", HOME, "New", false, "Notes/Diary/a.md"),
-        (HOME, "Notes/Diary", "/remote.php/dav/files/alice/Notes", "New", false, "Notes/Diary/a.md"),
-        ("/remote.php/dav/files/alice/Notes", "Diary", HOME, "New", false, "Notes/Diary/a.md"),
-        ("/remote.php/dav/files/alice/Notes", "Diary", HOME, "Diary", false, "Notes/Diary/a.md"),
+        (
+            HOME,
+            "Notes/Diary",
+            "/remote.php/dav/files/alice/Notes",
+            "New",
+            false,
+            "Notes/Diary/a.md",
+        ),
+        (
+            "/remote.php/dav/files/alice/Notes",
+            "Diary",
+            HOME,
+            "New",
+            false,
+            "Notes/Diary/a.md",
+        ),
+        (
+            "/remote.php/dav/files/alice/Notes",
+            "Diary",
+            HOME,
+            "Diary",
+            false,
+            "Notes/Diary/a.md",
+        ),
     ] {
         let d = tempfile::tempdir().unwrap();
         let _db = seed(d.path());
@@ -2682,13 +2710,23 @@ async fn the_shared_token_does_not_release_a_former_folder() {
         ("LEGACY_AUTH_COMPAT", "true".to_string()),
     ]);
     let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
-    tokio::spawn(serve(listener, app, Limits::default(), std::future::pending::<()>()));
-    let token = format!("Origin: http://{addr}\r\nAuthorization: Bearer synthetic-legacy-admin-token\r\n");
+    tokio::spawn(serve(
+        listener,
+        app,
+        Limits::default(),
+        std::future::pending::<()>(),
+    ));
+    let token =
+        format!("Origin: http://{addr}\r\nAuthorization: Bearer synthetic-legacy-admin-token\r\n");
     let path = "/api/integrations/storage/former-folder";
     let (status, _) = raw(addr, "POST", path, "", &token, br#"{"id":"7"}"#).await;
     assert_eq!(status, 403);
     let (status, seen) = raw(addr, "GET", CONNECTION, "", &token, b"").await;
-    assert_eq!((status, names_of(&seen)), (200, vec!["Old"]), "it is signed in, and the folder is still listed");
+    assert_eq!(
+        (status, names_of(&seen)),
+        (200, vec!["Old"]),
+        "it is signed in, and the folder is still listed"
+    );
 }
 
 /// noevia#4578: a folder the path rule refuses would be saved as no folder at all.
@@ -2706,7 +2744,16 @@ async fn a_mistyped_diary_folder_is_refused_and_changes_nothing() {
     };
     assert_eq!(put(f.addr, ADMIN, &save("Notes/Diary")).await.0, 200);
     let before = row(&db, A);
-    for root in [".", "..", "./Diary", "a/../b", "\\", " /Diary", "Diary ", "Notes /Diary"] {
+    for root in [
+        ".",
+        "..",
+        "./Diary",
+        "a/../b",
+        "\\",
+        " /Diary",
+        "Diary ",
+        "Notes /Diary",
+    ] {
         let (status, body) = put(f.addr, ADMIN, &save(root)).await;
         assert_eq!(status, 400, "{root:?}");
         assert_eq!(body["code"], "storageFolderRefused", "{root:?}");
@@ -2729,7 +2776,8 @@ async fn a_mistyped_diary_folder_is_refused_and_changes_nothing() {
         );
     }
     // One saved by an earlier version stays closed, and its password can still be changed.
-    db.execute("UPDATE storage_connections SET corpus_root='Diary '", []).unwrap();
+    db.execute("UPDATE storage_connections SET corpus_root='Diary '", [])
+        .unwrap();
     assert!(cloud_refuses(d.path(), "Diary /a.md"));
     assert_eq!(put(f.addr, ADMIN, &save("Diary ")).await.0, 200);
     assert_eq!(put(f.addr, ADMIN, &save("New")).await.0, 200);

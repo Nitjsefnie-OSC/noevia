@@ -325,7 +325,10 @@ async fn prove(dialect: Dialect) {
     take_seen(&dav, &mut all);
     former(r#"[{"id":"1","base":"","folder":"","shut":[""]}]"#);
     let closed = list("QA").await;
-    assert_eq!(closed.text, format!("ERROR: {}", storage_tools_call::DIARY_WAS_HERE));
+    assert_eq!(
+        closed.text,
+        format!("ERROR: {}", storage_tools_call::DIARY_WAS_HERE)
+    );
     assert!(take_seen(&dav, &mut all).is_empty(), "{tag}");
     former("[1");
     assert!(list("QA").await.error, "{tag}");

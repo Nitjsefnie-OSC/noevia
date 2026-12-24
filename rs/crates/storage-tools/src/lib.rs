@@ -383,8 +383,7 @@ impl Guard {
         roots
             .iter()
             .map(|root| {
-                normalise(root)
-                    .filter(|n| !n.is_empty() && !storage_path::space_at_an_edge(root))
+                normalise(root).filter(|n| !n.is_empty() && !storage_path::space_at_an_edge(root))
             })
             .collect::<Option<Vec<_>>>()
             .map_or(Self::Closed, Self::Private)

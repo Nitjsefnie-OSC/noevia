@@ -40,11 +40,7 @@ impl Diary {
     /// no folder closes everything.
     pub fn and_former<'a>(mut self, former: impl IntoIterator<Item = &'a str>) -> Self {
         if let Self::Folders(roots) = &mut self {
-            roots.extend(
-                former
-                    .into_iter()
-                    .map(|f| normalise(f).unwrap_or_default()),
-            );
+            roots.extend(former.into_iter().map(|f| normalise(f).unwrap_or_default()));
         }
         self
     }
@@ -376,7 +372,10 @@ mod tests {
         assert!(!d.everywhere() && !d.keeps_out("Old/plan.md") && !d.keeps_out("Work/a.md"));
         for all in ["", "../x"] {
             let d = Diary::of("webdav", "New").and_former([all]);
-            assert!(d.everywhere_before() && !d.everywhere() && d.keeps_out("Work/a.md"), "{all}");
+            assert!(
+                d.everywhere_before() && !d.everywhere() && d.keeps_out("Work/a.md"),
+                "{all}"
+            );
         }
         assert!(!d.everywhere_before());
         // Without a folder of its own the Diary may be anywhere, whatever was before.

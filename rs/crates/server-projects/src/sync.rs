@@ -1801,7 +1801,10 @@ mod tests {
         rig.diary = Some(Diary::of("webdav", "Diary").and_former([""]));
         let (_, body) = rig.sync();
         assert_eq!(rig.names(), ["root/proj-a/Text/up.md"]);
-        assert_eq!(skipped(&body)[0].get("reason").as_str(), Some(DIARY_WAS_HERE));
+        assert_eq!(
+            skipped(&body)[0].get("reason").as_str(),
+            Some(DIARY_WAS_HERE)
+        );
         // The way out: a folder of its own.
         rig.diary = Some(Diary::of("webdav", "Diary"));
         rig.sync();
