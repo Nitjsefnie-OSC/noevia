@@ -1100,8 +1100,6 @@
 /* The Models page's live strip: the status wants the most room, then the memory line, then the load bar. */
 @utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(12rem, 1.3fr); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
-/* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
-@utility fill-spark { fill: var(--logo-spark, var(--accent)); }
 /* A5: a computer showing the phone layout (Settings > Appearance > Screen layout, public/layout-mode.js sets these attributes) shows it in a phone-wide column,
    the same honest preview classic draws, while the shell's own phone chrome (src/v2/lib/use-mobile.ts) takes over. */
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }
@@ -2427,3 +2425,12 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 :root[data-motion="reduce"] :is(.animate-pulse, .animate-spin, .animate-engine-flow, .nv-shimmer, .nv-shimmer-bar, .nv-mark-pulse) {
   animation: none !important;
 }
+
+/* The logo's colours: the body is the text's, the ring the accent's, or a tone of its own in the themes whose accent is too much like their text.
+   lib/logo-style.ts looks after an accent of the person's own. */
+:root { --logo-body: var(--text); --logo-ring: var(--accent); }
+:root[data-theme="dark"][data-preset="espresso"] { --logo-ring: #cda273; }
+:root[data-theme="light"][data-preset="espresso"] { --logo-ring: #8f6238; }
+:root[data-theme="dark"][data-preset="rose"] { --logo-ring: #f08dba; }
+:root[data-theme="dark"][data-preset="graphite"] { --logo-ring: #9a9a9a; }
+:root[data-theme="light"][data-preset="graphite"] { --logo-ring: #747474; }

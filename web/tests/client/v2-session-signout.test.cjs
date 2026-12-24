@@ -27,7 +27,7 @@ async function mount(t, { logout }) {
       resolveDir: path.resolve(__dirname, '../..'), loader: 'tsx',
     },
     jsx: 'automatic', bundle: true, write: false, format: 'iife', globalName: 'SignOutFixture', platform: 'browser',
-    loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"' }, logLevel: 'silent',
+    loader: { '.css': 'empty' }, define: { 'process.env.NODE_ENV': '"test"', 'import.meta.glob': 'Object' /* vite's; the logo's drawings are not needed here */ }, logLevel: 'silent',
   });
   const code = (await bundle).outputFiles[0].text;
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: new VirtualConsole() });

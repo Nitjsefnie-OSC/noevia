@@ -33,6 +33,7 @@ function BrowserApprovalCard({ approval, busy, onDecide }: { approval: BrowserAp
         <DenyButton disabled={busy} onClick={() => onDecide('deny', id)}>{t('projects.approval.decline')}</DenyButton>
       </>}>
       {approval.reason && <p className="break-words text-fg-muted">{plainError(new Error(approval.reason), t('projects.browser.wantsNext'))}</p>}
+      {approval.element && !approval.element.text && <><span className="text-xs text-fg-muted">{t('projects.browser.actOn')}</span><WholeText label={t('projects.browser.actOn')} text={Object.values(approval.element).filter(Boolean).join(' · ') || '?'} /></>}
       {approval.element?.text && <><span className="text-xs text-fg-muted">{t('projects.browser.actOn')}</span><WholeText label={t('projects.browser.actOn')} text={approval.element.text} /></>}
       {approval.typed !== null && approval.typed !== undefined && <><span className="text-xs text-fg-muted">{t('projects.browser.typed')}</span><WholeText label={t('projects.browser.typed')} text={approval.typed} /></>}
       {approval.url && <><span className="text-xs text-fg-muted">{t('projects.browser.goTo')}</span><WholeText label={t('projects.browser.goTo')} text={approval.url} /></>}

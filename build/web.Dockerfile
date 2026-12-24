@@ -117,6 +117,8 @@ COPY core/tests ./tests
 # The client tests hold the settings pages against the server switch catalogue, read at its place in the repo (../../../rs from tests/client).
 COPY rs/contracts/features/catalog.json /rs/contracts/features/catalog.json
 COPY rs/contracts/project-memory/together.v1.json /rs/contracts/project-memory/together.v1.json
+# The font licence test reads it from the root of the repo (#4633); a packed release keeps the root's own files under noevia/.
+COPY noevia/THIRD_PARTY_NOTICES.md /THIRD_PARTY_NOTICES.md
 COPY --from=dav-parse /out/dav-parse.wasm ./server/wasm/dav-parse.wasm
 # #1279: finish both Rust compiler stages before the suite and isolated timing phase.
 COPY --from=front /out/ /tmp/qualified-front/

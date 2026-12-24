@@ -48,5 +48,10 @@ const page = path.join(outDir, 'ui-v2.html');
 if (!fs.existsSync(page)) { console.error(`build: ${page} was not written`); process.exit(1); }
 fs.copyFileSync(page, path.join(outDir, 'index.html'));
 
+// The addresses the icons had before there were logo styles, for apps installed back then: they show the default logo.
+const logo = path.join(outDir, 'v2-assets', 'logo', 'planet');
+for (const [from, to] of [['icon.svg', 'icon.svg'], ['icon-192.png', 'icon-192.png'], ['icon-512.png', 'icon-512.png'], ['icon-maskable-512.png', 'icon-maskable-512.png'],
+  ['icon-180.png', 'apple-touch-icon.png'], ['tab-32.png', 'favicon-32.png'], ['manifest.webmanifest', 'manifest.webmanifest']]) fs.copyFileSync(path.join(logo, from), path.join(outDir, to));
+
 const stamp = spawnSync(process.execPath, [path.join(__dirname, 'stamp-icons.cjs'), outDir], { stdio: 'inherit', env: childEnv });
 process.exit(stamp.status || 0);

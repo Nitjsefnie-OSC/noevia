@@ -8,7 +8,8 @@
 //!
 //! The four strict persistence/prefix boolean flags (`INFERENCE_GATE_EMIT_NO_PERSIST`,
 //! `INFERENCE_GATE_LANE_SLOT_AFFINITY`, `INFERENCE_GATE_RESERVE_USER_SLOT`,
-//! `INFERENCE_GATE_LOG_CACHE_STATS`) accept only exact `"1"` (ON), or unset/`""`/`"0"` (OFF).
+//! `INFERENCE_GATE_LOG_CACHE_STATS`) accept only exact `"1"` (ON), or unset/`""`/`"0"` (OFF), and so
+//! does `INFERENCE_GATE_LIVE_STATUS`.
 //! Any other value — including whitespace, legacy truthy/falsy words, or non-UTF-8 bytes — is a
 //! startup error naming the flag, fixed reason enum, and byte length (exit code 2 before
 //! listening).
@@ -661,6 +662,7 @@ pub fn from_env_os_with_writer(
     };
     let log_cache_stats = strict_bool("INFERENCE_GATE_LOG_CACHE_STATS")?;
     let emit_no_persist = strict_bool("INFERENCE_GATE_EMIT_NO_PERSIST")?;
+    let live_status = strict_bool("INFERENCE_GATE_LIVE_STATUS")?.then(Default::default);
     let eof_watch_ms = {
         let raw = get(EOF_WATCH_MS_FLAG);
         parse_strict_bounded_u64_env_os(
@@ -677,6 +679,7 @@ pub fn from_env_os_with_writer(
         admin_token,
         agent_status_file,
         scheduled_wake,
+        live_status,
         identity_key,
         admission,
         max_body_bytes: usize::try_from(max_body_bytes)
@@ -996,6 +999,26 @@ mod tests {
         for bad in ["status.json", "../status.json", "/status/a\u{1}b.json"] {
             let err = from_env(env(&[base, ("GATE_AGENT_STATUS_FILE", bad)])).unwrap_err();
             assert!(err.contains("GATE_AGENT_STATUS_FILE"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_live_status_is_off_unless_it_is_exactly_one() {
+        let base = ("GATE_UPSTREAM", "http://router:8080");
+        let key = "INFERENCE_GATE_LIVE_STATUS";
+        assert!(from_env(env(&[base])).unwrap().live_status.is_none());
+        for off in ["", "0"] {
+            let cfg = from_env(env(&[base, (key, off)])).unwrap();
+            assert!(cfg.live_status.is_none());
+        }
+        assert!(from_env(env(&[base, (key, "1")]))
+            .unwrap()
+            .live_status
+            .is_some());
+        for bad in ["true", "2", "1 ", "on"] {
+            assert!(from_env(env(&[base, (key, bad)]))
+                .unwrap_err()
+                .contains(key));
         }
     }
 

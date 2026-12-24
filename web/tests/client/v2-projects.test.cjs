@@ -409,6 +409,25 @@ test('instructions: a save whose answer never came was his own; saving more word
   } });
 });
 
+test('instructions: another device changed only what nobody can see (spaces at the end, line endings): Save saves, once more and without a question', async () => {
+  for (const seen of ['Be brief.\nNo nuts.  \n', 'Be brief.\r\nNo nuts.']) {
+    await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world }) => {
+      const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+      world.projects[0].instructions = 'Be brief.\nNo nuts.';
+      await mount(React.createElement(live(InstructionsCard)));
+      await settle();
+      await setValue(q('textarea'), 'Be brief.\nNo nuts, no fish.');
+      world.projects[0].instructions = seen;
+      await click(byText('button', 'Save instructions'));
+      await settle();
+      assert.equal(!!choice(q), false);
+      assert.equal(world.projects[0].instructions, 'Be brief.\nNo nuts, no fish.');
+      assert.equal(q('[role=status]').textContent, 'Saved.');
+      assert.deepEqual(configs(world).map((r) => r.body.was.instructions), ['Be brief.\nNo nuts.', seen]);
+    });
+  }
+});
+
 test('instructions: another 409 is a failure like any other, not a change from elsewhere', async () => {
   await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText }) => {
     const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');

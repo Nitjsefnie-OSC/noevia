@@ -123,8 +123,9 @@ function Instructions({ project }: { project: Project }) {
         const mine = unsaved.get(key);
         if (mine) unsaved.set(key, { ...mine, sent: text });
         let answer = await saveInstructions(project.id, text, base);
-        // His own last save, whose answer never came: that is no change from elsewhere.
-        if (!answer.saved && before !== null && answer.now === before) answer = await saveInstructions(project.id, text, before);
+        // No change from elsewhere: his own last save, whose answer never came, or a difference nobody can see (spaces at the end, line endings). The server
+        // compares every letter, this card does not, so without a second try Save would do nothing and say nothing.
+        if (!answer.saved && (answer.now === before || !isDirty(base, answer.now))) answer = await saveInstructions(project.id, text, answer.now);
         if (!answer.saved) setLearnt(answer.now);
         return answer.saved;
       },
