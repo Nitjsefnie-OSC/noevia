@@ -154,6 +154,8 @@ async function run(browser, { width, height, scheme }) {
   check(await rows() === 'Claude, its standard model|ChatGPT, its standard model|Gemini, its standard model', `${tag}: picker today (${await rows()})`);
   check(await p.locator('[data-rail-item="qa-old-gpt"]').count() === 0 && await p.locator('[data-rail-item="codex-cli"]').count() === 1, `${tag}: ChatGPT once among the icons`);
   await shot('8-picker-today');
+  const cut = await p.locator('[data-subscription-row] .font-medium').evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
+  check(cut.length === 0, `${tag}: no name is cut (${cut.join('|')})`);
   await post('/api/qa-sign-ins', NAMED);
   await openPicker();
   check(await rows() === 'Synth Large|Synth Middle|Synth Small|Synth One|Synth Two|Synth G', `${tag}: the picker has the cards' models (${await rows()})`);

@@ -28,16 +28,17 @@ export interface SignInGives {
 /** The coding assistant that signs in with an account's own login (the registry's `cli`). */
 const HARNESS_OF: Partial<Record<CliProvider['cli'], string>> = { claude: 'claude-code', codex: 'codex' };
 
-/** null when there is nothing to say: not signed in, switched off, or a program that answers nowhere here. */
-export function signInGives(p: CliProvider, rows: Read<Provider[]>, harnesses: Read<Harness[] | null>, chatsOn = true): SignInGives | null {
+/** `chatsOn`: whether chats here offer accounts at all, null until that is known. The result is null when there is nothing to say: not signed in, switched off, or a program that answers nowhere here. */
+export function signInGives(p: CliProvider, rows: Read<Provider[]>, harnesses: Read<Harness[] | null>, chatsOn: boolean | null = true): SignInGives | null {
   if (p.state !== 'signed_in' || !p.enabled || p.cli === 'freebuff') return null;
   const rowId = cliProviderRowId(p.cli);
   const listed = (projectDefault: boolean) => Array.isArray(rows) && cloudGroups(rows, null, { projectDefault }).some((g) => g.providerId === rowId);
-  const chat = !Array.isArray(rows) ? null : chatsOn && listed(false) ? 'any' : listed(true) ? 'project' : 'no';
+  const waiting = chatsOn === null && listed(false);
+  const chat = !Array.isArray(rows) || waiting ? null : chatsOn && listed(false) ? 'any' : listed(true) ? 'project' : 'no';
   const harness = Array.isArray(harnesses) ? harnesses.find((h) => h.id === HARNESS_OF[p.cli]) : undefined;
   const code = !harness ? null : harness.available && harness.signedIn ? 'yes' : 'no';
   const verdict = chat === 'any' || chat === 'project' || code === 'yes' ? 'gives'
-    : rows === 'loading' ? 'checking' : rows === 'failed' ? 'failed' : 'none';
+    : rows === 'loading' || waiting ? 'checking' : rows === 'failed' ? 'failed' : 'none';
   return {
     verdict, chat, code,
     novie: p.uses?.novie ? p.uses.novie.ok : null,

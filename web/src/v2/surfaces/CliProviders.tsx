@@ -465,7 +465,7 @@ export function CliProviderCards({
                       <span data-cli-via="" className="truncate text-xs text-fg-subtle">{words.via(p)}</span>
                       {p.version && <code className="shrink-0 text-xs text-fg-subtle">{p.version}</code>}
                       <span className="inline-flex items-center gap-1.5 text-xs text-fg-muted">
-                        <CardStatusDot state={p.state} dot={line.dot} />
+                        <CardStatusDot usable={false} dot={line.dot} />
                         <span data-cli-status="" data-cli-detail-status="">{t(line.key, line.params)}</span>
                       </span>
                     </div>

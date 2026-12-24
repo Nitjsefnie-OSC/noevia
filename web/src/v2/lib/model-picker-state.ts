@@ -12,7 +12,7 @@ import type { CliProvider } from '../../shared/cli-providers-api';
 import type { MachineModel } from '../../shared/api';
 import { isChatModelRow } from '../../shared/model-kind';
 import { cliProviderRowId, isCloudModel, serverSupportsChatSource, type CloudGroup } from './cloud-models';
-import { CLAUDE_CLI, CODEX_CLI, SUBSCRIPTION_ROW_IDS, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
+import { CODEX_CLI, SUBSCRIPTION_ROW_IDS, isCliProviderRow, isCliSource, type ModelSource } from './model-pick';
 
 export { cliProviderRowId };
 

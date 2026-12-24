@@ -221,9 +221,10 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
           <ProviderMark icon={item.icon} label={cliName(item.providerId, item.providerLabel) ?? item.providerLabel} compact className="opacity-70" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm text-fg-muted">{item.name}</span>
-            <span className="flex items-center gap-1 truncate text-xs text-fg-subtle">
-              <AlertCircle aria-hidden className="size-3 shrink-0" />
-              <span className="truncate">{item.reason}</span>
+            {/* An account's reason is a sentence with what helps: it is read in full, not cut. */}
+            <span className={cn('flex gap-1 text-xs text-fg-subtle', item.id.startsWith('signin-none:') ? 'items-start' : 'items-center truncate')}>
+              <AlertCircle aria-hidden className={cn('size-3 shrink-0', item.id.startsWith('signin-none:') && 'mt-0.5')} />
+              <span className={item.id.startsWith('signin-none:') ? undefined : 'truncate'}>{item.reason}</span>
             </span>
           </span>
         </div>

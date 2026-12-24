@@ -150,11 +150,13 @@ function runner({ flag = true, list404 = false, rows = {}, busy = 0, retryAfter 
   return { st, handler, emit, drop: () => { for (const s of [...st.streams]) s.close(); } };
 }
 
-async function openPane(d) {
+async function openPane(d, chats = false) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { TooltipProvider } = await d.ssr('/src/v2/components/ui/tooltip.tsx');
   const { AccountsAiPane } = await d.ssr('/src/v2/shell/AccountsAiPane.tsx');
-  await d.mount(d.React.createElement(TooltipProvider, null, d.React.createElement(AccountsAiPane)));
+  const { AiAvailabilityOverride } = await d.ssr('/src/v2/data/ai-availability.tsx');
+  const pane = d.React.createElement(TooltipProvider, null, d.React.createElement(AccountsAiPane));
+  await d.mount(chats ? d.React.createElement(AiAvailabilityOverride, { value: { available: true, settled: true } }, pane) : pane);
 }
 const has = (d, sel) => d.q(sel) !== null;
 /** Waits for a selector, then asserts it is there (so a missing feature fails on the assertion, not on a timeout). */
@@ -287,7 +289,7 @@ test('signed in and listed in the model picker: points to a project before #4133
     { id: 'gemini-cli', kind: 'gemini-cli', label: 'Gemini (your subscription)', chatSource: 'cli:gemini-cli' },
   ];
   await withDom(server, { role: 'member', hash: '#/ai', handler: r2.handler }, async (d) => {
-    await openPane(d);
+    await openPane(d, true);
     const line = (cli) => d.q(`[data-cli-row="${cli}"] [data-cli-gives]`)?.textContent;
     await soon(d, () => line('claude') === 'Its standard model: in Chat', '#4133 Claude is said to work in chats');
     await soon(d, () => line('agy') === 'Its standard model: in Chat', '#4200 the Gemini card reads the gemini-cli row');

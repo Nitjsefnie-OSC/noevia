@@ -4,12 +4,14 @@ import type { CliProvider } from '../../shared/cli-providers-api';
 import { fetchHarnesses, isHarnessesMissing, type Harness } from '../../shared/harnesses-api';
 import type { Provider } from '../../shared/types';
 import { signInGives, type Read, type SignInGives } from '../lib/sign-in-gives';
-import { useAiAvailable } from './ai-availability';
+import { useAiAvailable, useAiProbeSettled } from './ai-availability';
 import { useFeature } from './features';
 
 /** What each signed-in account gives (lib/sign-in-gives.ts), read once for every row of a page. Nothing is asked while the page has no accounts to show. */
 export function useSignInGives(providers: readonly CliProvider[]): { of: (p: CliProvider) => SignInGives | null; rows: Read<Provider[]>; again: () => void } {
-  const chatsOn = useAiAvailable();
+  const available = useAiAvailable();
+  const settled = useAiProbeSettled();
+  const chatsOn = available || (settled ? false : null);
   const codeFlag = useFeature('codeHarness');
   const key = providers.map((p) => `${p.cli}${p.state === 'signed_in' ? '+' : '-'}${p.enabled ? '' : 'off'}`).join(',');
   const [tick, setTick] = useState(0);
@@ -23,7 +25,7 @@ export function useSignInGives(providers: readonly CliProvider[]): { of: (p: Cli
     return () => { live = false; };
   }, [key, tick]);
   useEffect(() => {
-    if (!key || !codeFlag.known) return;
+    if (!key.includes('+') || !codeFlag.known) return;
     if (!codeFlag.on) { setHarnesses({ key, read: null }); return; }
     let live = true;
     fetchHarnesses(tick > 0).then((list) => { if (live) setHarnesses({ key, read: list }); }, (e: unknown) => { if (live) setHarnesses({ key, read: isHarnessesMissing(e) ? null : 'failed' }); });

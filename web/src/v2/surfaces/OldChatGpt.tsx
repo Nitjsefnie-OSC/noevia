@@ -68,7 +68,8 @@ export function OldChatGpt({ rows, gives, onChanged }: { rows: readonly Provider
           <ul className="flex flex-col divide-y divide-border">
             {projects.map((p) => {
               const to = target(p.id, p.model);
-              const same = to === p.model;
+              // Without the new names every project gets the same one, which the sentence below says once.
+              const same = to === p.model || !gives?.models;
               return (
                 <li key={p.id} data-old-project={p.id} className="flex min-h-touch min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm">
                   <span className="min-w-0 flex-1 basis-32 truncate text-fg">{p.name}</span>
@@ -76,12 +77,13 @@ export function OldChatGpt({ rows, gives, onChanged }: { rows: readonly Provider
                     ? <span className="min-w-0 truncate text-xs text-fg-muted">{p.model ?? ''}</span>
                     : models.length === 1
                       ? <span className="min-w-0 text-xs text-fg-muted">{t('ai.cli.old.to', { from: p.model ?? '-', to: models[0]!.name })}</span>
-                      : (
+                      : (<>
+                        {p.model && <span className="min-w-0 truncate text-xs text-fg-muted">{p.model}</span>}
                         <Select value={to || undefined} disabled={busy} onValueChange={(v) => setPicked((cur) => ({ ...cur, [p.id]: v }))}>
                           <SelectTrigger className="w-full max-md:min-h-touch sm:w-56" aria-label={t('ai.cli.old.chooseFor', { project: p.name })}><SelectValue placeholder={t('ai.cli.old.choose')} /></SelectTrigger>
                           <SelectContent>{models.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}</SelectContent>
                         </Select>
-                      )}
+                      </>)}
                 </li>
               );
             })}

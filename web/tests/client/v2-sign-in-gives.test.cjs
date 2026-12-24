@@ -85,6 +85,7 @@ test('the verdict comes from answers, never from the sign-in alone', async () =>
   assert.deepEqual([signInGives(a, LISTED, null).verdict, signInGives(a, LISTED, null).chat], ['gives', 'any']);
   assert.equal(signInGives(a, [HOME, row('claude-cli', false)], null).chat, 'project');
   assert.equal(signInGives(a, LISTED, null, false).chat, 'project', 'chats leave accounts out: only a project can have it');
+  assert.equal(signInGives(a, LISTED, null, null).verdict, 'checking', 'not known yet whether chats offer accounts');
   assert.equal(signInGives(a, [{ ...row('claude-cli'), enabled: false }], null).verdict, 'none');
   // Code: only the assistant this server runs, signed in.
   const harness = (over) => [{ id: 'claude-code', label: 'x', available: true, reason: null, authModes: [], signedIn: true, localEndpoint: true, version: '1', ...over }];
@@ -132,7 +133,7 @@ test('the card and the picker name exactly the same models', async () => {
     await picker(d, { chatModel: { choice: null, onChoose: (c) => picks.push(c) } });
     const rows = d.qa('[data-subscription-row="claude-cli"]');
     assert.deepEqual(rows.map((r) => r.querySelector('.font-medium').textContent), ['Synth Large', 'Synth Small']);
-    assert.match(d.q('[data-subscription-row="gemini-cli"]').textContent, /^Gemini, its standard model/);
+    assert.match(d.q('[data-subscription-row="gemini-cli"]').textContent, /Gemini, its standard model/);
     await d.click(rows[1]);
     assert.deepEqual(picks, [{ routing: 'manual', source: 'cli:claude-cli', model: 'synth-small' }]);
   });
@@ -144,7 +145,7 @@ test('ChatGPT stands once in the picker; the old connection only where this proj
     await picker(d, { chatModel: { choice: null, onChoose() {} } });
     assert.equal(rail(d).includes('prov-old'), false);
     assert.equal(rail(d).filter((id) => id === 'codex-cli').length, 1);
-    assert.match(d.q('[data-subscription-row="codex-cli"]').textContent, /^ChatGPT, its standard model/);
+    assert.match(d.q('[data-subscription-row="codex-cli"]').textContent, /ChatGPT, its standard model/);
   });
   const pr = project('p1');
   await withDom(server, { hash: '#/chat', handler: world({ projects: [pr] }) }, async (d) => {
@@ -243,7 +244,7 @@ test('old connection: a model the new sign-in does not have is chosen by the per
   });
   await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex')], projects: [project('p1')] }) }, async (d) => {
     await cards(d, '[data-old-chatgpt]');
-    assert.match(d.q('[data-old-project="p1"]').textContent, /synth-one becomes ChatGPT, its standard model/);
+    assert.match(d.q('[data-old-chatgpt]').textContent, /Until it does, these projects get ChatGPT's standard model\./);
     assert.equal(d.q('[data-old-move]').disabled, false);
   });
   await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex', { state: 'signed_out' })], rows: [HOME, OLD], projects: [project('p1')] }) }, async (d) => {
