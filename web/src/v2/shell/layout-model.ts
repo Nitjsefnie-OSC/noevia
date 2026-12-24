@@ -470,7 +470,7 @@ export function redoHistory(hist: LayoutHistory, current: Layout): { next: Layou
 }
 
 /** Everything "Reset UI to default" clears (keys under the noevia.v2. prefix). */
-export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'mods', 'theme', 'railCollapsed', 'inspectorOpen'] as const;
+export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'mods', 'theme', 'logo', 'railCollapsed', 'inspectorOpen'] as const;
 
 export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noevia.v2.'): void {
   for (const k of RESET_PREF_KEYS) {

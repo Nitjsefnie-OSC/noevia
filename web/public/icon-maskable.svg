@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none" role="img" aria-label="noevia maskable app icon">
-  <rect width="512" height="512" fill="#1B1B1A"/>
-  <g transform="translate(104.00 104.00) scale(12.6667)">
-  <path fill="#F0EFEC" d="M2.50 14.32V7.90A5.40 5.40 0 0 1 7.90 2.50H14.32A2.12 2.12 0 0 1 14.32 6.75H12.00A5.25 5.25 0 0 0 6.75 12.00V14.32A2.12 2.12 0 0 1 2.50 14.32Z"/>
-  <path fill="#F0EFEC" d="M21.50 9.68V16.10A5.40 5.40 0 0 1 16.10 21.50H9.68A2.12 2.12 0 0 1 9.68 17.25H12.00A5.25 5.25 0 0 0 17.25 12.00V9.68A2.12 2.12 0 0 1 21.50 9.68Z"/>
-  <circle fill="#D97A8B" cx="12" cy="12" r="2.80"/>
-  </g>
-</svg>

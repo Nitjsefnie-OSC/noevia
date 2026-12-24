@@ -109,9 +109,9 @@
 .suggest button { transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out) }
 .suggest button:active { transform: scale(.985) }
 @media (hover: hover) and (pointer: fine) { .suggest button:hover { background: var(--hover); color: var(--text) } .suggest button:hover .i { color: var(--accent) } }
-/* A new chat: the mark's inner stone comes on once, like a machine waking. One short play; nothing loops. */
+/* A new chat: the logo comes on once, like a machine waking. One short play; nothing loops. */
 @media (prefers-reduced-motion: no-preference) {
-  .chat-home .greet[data-wake] .logo circle { transform-box: fill-box; transform-origin: center; animation: mark-wake var(--dur-md) var(--ease-emphasized) backwards }
+  .chat-home .greet[data-wake] .logo { animation: mark-wake var(--dur-md) var(--ease-emphasized) backwards }
   @keyframes mark-wake { from { opacity: 0; transform: scale(0.88) } to { opacity: 1; transform: scale(1) } }
 }
 .thread { max-width: calc(var(--prose-max) + var(--gutter) * 2); width: 100%; min-width: 0; margin: 0 auto; padding: var(--page-top) var(--gutter) var(--sp-6); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-6) }

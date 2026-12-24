@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" role="img" aria-label="noevia">
-  <style>
-    .ink { fill: #1f1e1b; } .accent { fill: #8a2a3b; }
-    @media (prefers-color-scheme: dark) { .ink { fill: #f0efec; } .accent { fill: #d97a8b; } }
-  </style>
-  <path class="ink" d="M2.00 14.24V7.20A5.20 5.20 0 0 1 7.20 2.00H14.24A2.27 2.27 0 0 1 14.24 6.55H12.00A5.45 5.45 0 0 0 6.55 12.00V14.24A2.27 2.27 0 0 1 2.00 14.24Z"/>
-  <path class="ink" d="M22.00 9.76V16.80A5.20 5.20 0 0 1 16.80 22.00H9.76A2.27 2.27 0 0 1 9.76 17.45H12.00A5.45 5.45 0 0 0 17.45 12.00V9.76A2.27 2.27 0 0 1 22.00 9.76Z"/>
-  <circle class="accent" cx="12" cy="12" r="2.70"/>
-</svg>

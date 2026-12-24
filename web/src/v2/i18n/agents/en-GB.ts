@@ -42,8 +42,6 @@ export const EN_GB_AGENTS = {
   "agents.code.sendFailed": "Could not send your answer.",
   "agents.code.loading": "Loading the request…",
   "agents.code.notWaiting": "This task is not waiting on a request any more.",
-  "agents.code.fileRemoved": "(file removed)",
-  "agents.code.allowTask": "Allow for this task",
   "agents.code.cancelFailed": "Could not cancel the task.",
   "agents.code.title": "Code tasks",
   "agents.code.running": "{running} running",

@@ -252,7 +252,7 @@ fn a_call_with_two_files_shows_both_in_order() {
         )
     );
     assert_eq!(total(&q), 2.0);
-    assert!(whole(&q), "a new file has no old text: nothing is missing");
+    assert!(whole(&q), "a null oldText is not cut: nothing is missing (new file or an overwrite)");
     assert_eq!(q.get("diff").get("path").as_str(), Some("/ws/b.txt"));
 }
 

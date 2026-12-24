@@ -196,7 +196,7 @@ export function DiarySurface() {
     <SurfaceLayout title={heading} ownHeading>
       <Column width={tab === 'files' || (tab === 'journal' && view === 'calendar') ? 'page' : 'diary'} className={cn('journal-column flex flex-col gap-6 py-12', tab === 'journal' && view === 'calendar' && 'journal-wide')}>
         <div className="diary-head"><div className="diary-head-t">
-          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark tone="mono" className="size-4" />{tab === 'journal' ? t('diary.privateJournal') : t('diary.title')}</span>
+          <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark className="size-4" />{tab === 'journal' ? t('diary.privateJournal') : t('diary.title')}</span>
           <h1 className="display h1" data-diary-heading={tab}>{heading}</h1>
           {tab === 'journal' && <p className="diary-priv-line">{t('diary.intro')}</p>}
         </div></div>

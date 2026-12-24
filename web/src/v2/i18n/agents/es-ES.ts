@@ -43,8 +43,6 @@ export const ES_ES_AGENTS: Record<AgentsKey, string> = {
   "agents.code.sendFailed": "No se pudo enviar tu respuesta.",
   "agents.code.loading": "Cargando la solicitud…",
   "agents.code.notWaiting": "Esta tarea ya no espera ninguna solicitud.",
-  "agents.code.fileRemoved": "(archivo eliminado)",
-  "agents.code.allowTask": "Permitir para esta tarea",
   "agents.code.cancelFailed": "No se pudo cancelar la tarea.",
   "agents.code.title": "Tareas de código",
   "agents.code.running": "{running} en curso",
