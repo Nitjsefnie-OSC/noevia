@@ -16,3 +16,9 @@
 [data-code-wide] .code-lines { font-size: 14px; line-height: 25px }
 [data-code-wide] .code-head { font-size: 15px }
 [data-code-wide] .code-count { font-size: 14px }
+/* An action, part by part (ActionCode.tsx), and the mark at its end that must have been in view. */
+.code-parts { display: flex; flex-direction: column; gap: var(--sp-6) }
+.code-parts p { margin: 0; color: var(--text-muted); font-size: 14px }
+.code-parts .code-head { margin-bottom: var(--sp-2) }
+.code-end-mark { display: block; height: 1px }
+.code-files { margin: 0; padding: 0; list-style: none; font-family: var(--mono-font); font-size: 13px; line-height: 23px; overflow-wrap: anywhere }

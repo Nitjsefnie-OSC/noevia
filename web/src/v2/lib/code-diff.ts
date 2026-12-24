@@ -1,7 +1,7 @@
 // Lines of a change, removed and added. Pure (no React), loaded directly by tests/client/v2-code-diff.test.cjs.
 import type { CodeApproval } from '../../shared/code/api';
 
-/** `same` is an unchanged line, `gap` the place where lines were left out between two parts of a file, `note` a word of git's own (a binary file). */
+/** `same` is an unchanged line, `gap` the place where lines were left out between two parts of a file, `note` a word of git's own: `binary` for a file that is no text, `break` where the line above has no line break after it. */
 export type DiffKind = 'same' | 'add' | 'del' | 'gap' | 'note';
 export interface DiffRow { kind: DiffKind; text: string; before: number | null; after: number | null }
 
@@ -56,22 +56,24 @@ export const plainRows = (text: string): DiffRow[] => text.split('\n').map((line
 const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 /** One file's part of `git diff`. The counts of each `@@` line say where it ends, so a removed line that reads `-- x` stays a line. */
 export function patchRows(patch: string): DiffRow[] {
+  const note = (text: 'binary' | 'break'): DiffRow => ({ kind: 'note', text, before: null, after: null });
   const rows: DiffRow[] = [];
   let before = 0; let after = 0; let leftA = 0; let leftB = 0; let first = true;
   for (const line of patch.split('\n')) {
+    // Said only after a changed line: under one that stays, both sides are alike.
+    if (line[0] === '\\') { if (['add', 'del'].includes(rows.at(-1)?.kind ?? '')) rows.push(note('break')); continue; }
     if (leftA > 0 || leftB > 0) {
       const text = line.slice(1);
       if (line[0] === '-') { rows.push({ kind: 'del', text, before: before++, after: null }); leftA--; continue; }
       if (line[0] === '+') { rows.push({ kind: 'add', text, before: null, after: after++ }); leftB--; continue; }
       if (line[0] === ' ' || line === '') { rows.push({ kind: 'same', text, before: before++, after: after++ }); leftA--; leftB--; continue; }
-      if (line[0] === '\\') continue;
     }
     const at = HUNK.exec(line);
     if (at) {
       before = Number(at[1]); after = Number(at[3]); leftA = at[2] === undefined ? 1 : Number(at[2]); leftB = at[4] === undefined ? 1 : Number(at[4]);
       if (!first) rows.push({ kind: 'gap', text: '', before: null, after: null });
       first = false;
-    } else if (/^(Binary files |GIT binary patch)/.test(line)) rows.push({ kind: 'note', text: '', before: null, after: null });
+    } else if (/^(Binary files |GIT binary patch)/.test(line)) rows.push(note('binary'));
   }
   return rows;
 }

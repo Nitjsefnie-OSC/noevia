@@ -26,10 +26,12 @@ const pipelineTask = (over = {}) => task({
 });
 
 /** An in-memory code harness for /api/projects/p1/code (and the task routes). */
+/** A finished change whose lines are all there. */
+const LINES = { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'a.js', patch: 'diff --git a/a.js b/a.js\n@@ -1 +1 @@\n-old\n+new', truncated: false }] };
 function codeServer(over = {}) {
   const c = { repositories: [{ id: 'api' }, { id: 'web' }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'network', 'install_dependency', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'],
     harnesses: [{ id: 'pi', label: 'pi', version: '1.0' }], promptPreparation: [{ id: 'direct', label: 'Direct', available: true, reason: 'x' }, { id: 'planner', label: 'Planner', available: true, reason: 'y' }],
-    sandboxed: true, network: true, networkState: 'ready', tasks: [], starts: [], decisions: [], cancels: 0, fail: {}, ...over };
+    sandboxed: true, network: true, networkState: 'ready', tasks: [], starts: [], decisions: [], cancels: 0, fail: {}, /** What GET …/changes answers; absent, as on an older server, unless a test sets it. */ changes: undefined, ...over };
   c.routes = (rel, method, body) => {
     if (rel === '/api/projects/p1/code' && method === 'GET') {
       if (c.fail.read) return json({ error: 'boom' }, 500);
@@ -41,6 +43,7 @@ function codeServer(over = {}) {
       if (c.fail.start) return json({ error: c.fail.start.error || 'Stub: HTTP 500 /api/projects/p1/code' }, c.fail.start.status);
       c.tasks = [task({ id: 't1', task: body.prompt })]; return { taskId: 't1', branch: 'task/fix' };
     }
+    if (/^\/api\/projects\/p1\/code\/[^/]+\/changes$/.test(rel)) return typeof c.changes === 'function' ? c.changes() : c.changes;
     const m = /^\/api\/projects\/p1\/code\/([^/]+)(?:\/(approve|cancel))?$/.exec(rel);
     if (m && m[2] === 'approve') {
       c.decisions.push(body);
@@ -53,4 +56,4 @@ function codeServer(over = {}) {
   };
   return c;
 }
-module.exports = { task, APPROVAL, TESTS_FAIL, TESTS_PASS, REVIEW, AUDIT, PIPELINE_APPROVAL, pipelineTask, codeServer };
+module.exports = { task, APPROVAL, TESTS_FAIL, TESTS_PASS, REVIEW, AUDIT, PIPELINE_APPROVAL, pipelineTask, LINES, codeServer };

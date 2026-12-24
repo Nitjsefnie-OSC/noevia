@@ -38,8 +38,9 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const harness = state.harnesses.some((h) => h.id === choices.harness) ? choices.harness! : state.harnesses[0]?.id ?? '';
   const asksSites = needsDomains(state, capabilities);
   const sites = asksSites ? domainList(domains) : [];
-  const held = code.running || !!code.busy;
-  const ready = !!draft.text.trim() && !!repository && !!harness && !held;
+  // While a task is at work the next one can be written and set up, not started. Only a start that is on its way holds the choices.
+  const held = code.busy === 'start';
+  const ready = !!draft.text.trim() && !!repository && !!harness && !code.running && !code.busy;
   const start = async () => {
     if (!ready) return;
     const id = await code.start({
