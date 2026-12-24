@@ -1043,3 +1043,19 @@ test('#3546: project chat starting with New task placeholder adopts generated ti
     assert.equal(upserted.at(-1)?.title, 'QA Unlisted Title', 'missing meta on title event must adopt generated title');
   });
 });
+
+test('#4581: a tab that has sent nothing since it loaded the chat switches a version: a conflict is merged at once, the archive is not asked about', async () => {
+  const question = { role: 'user', content: 'Q2', answers: [{ content: 'first' }, { content: 'second' }], answer: 1 };
+  const stored = [{ role: 'user', content: 'Q1' }, { role: 'assistant', content: 'A1' }, question, { role: 'assistant', content: 'second' }];
+  const world = createWorld({ 'chat-a': { history: stored, revision: 'r1' } });
+  await withDom(server, { hash: '#/chat/chat-a', handler: world.handler }, async (d) => {
+    const h = await setupHarness(d, world);
+    const reads = world.historyGets.length;
+    // Another device wrote on, and the first two messages were archived.
+    world.chats['chat-a'] = { history: [...stored.slice(2), { role: 'user', content: 'Elsewhere' }], revision: 'r2' };
+    await d.act(async () => { h.chat.chooseAnswer(h.chat.messages[2].id, 0); });
+    await d.waitFor(() => world.saves.length === 1, { what: 'the merged save' });
+    assert.deepEqual(world.saves[0].history.map((m) => m.content), ['Q2', 'second', 'Elsewhere', 'Q1', 'A1', 'Q2', 'first']);
+    assert.equal(world.historyGets.length, reads);
+  });
+});

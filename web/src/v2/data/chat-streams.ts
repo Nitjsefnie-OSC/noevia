@@ -18,7 +18,7 @@ import '../i18n/chat';
 import { t } from '../i18n';
 import type { ResendOutcome } from '../../shared/regenerate';
 import { finishedToolCall, pendingToolCall, resultSlot, settleReply } from '../../shared/tool-call-state';
-import { mergeTranscripts } from '../../shared/transcript-merge';
+import { fromServerStart, mergeTranscripts, sameSent } from '../../shared/transcript-merge';
 import { declineOnStop } from '../../shared/stop-approvals';
 import { contextMeterFromEvent, utf8Bytes } from '../../shared/context-meter';
 import { isRouteTarget } from '../../shared/route-target';
@@ -394,7 +394,12 @@ export function adoptChatStream(chatId: string, messages: Message[], revision: s
 }
 
 /** Shared history save loop with 3-attempt revision-conflict merge. A chat the server called too long (413) is marked
- *  so and is not saved again: every later save would send the same transcript and be refused the same way. */
+ *  so and is not saved again: every later save would send the same transcript and be refused the same way.
+ *  #4581: when the server's copy seems to begin later than ours, the server is asked, once, whether the chat has an archive.
+ *  Only then is ours merged from that place on; otherwise the merge keeps all of both. `overtaken` says that a newer save of
+ *  the chat is queued behind this one: after the question this one then gives way, because the newer one was listed without
+ *  the other device's turns and would write over them. It still has the old revision, so it meets the conflict itself.
+ *  A caller that cannot tell leaves `overtaken` out, and the server is not asked. */
 export async function runTranscriptSave(opts: {
   chatId: string;
   messages: Message[];
@@ -403,8 +408,10 @@ export async function runTranscriptSave(opts: {
   onMerged: (msgs: Message[]) => void;
   onError: (err: string | null) => void;
   isCancelled?: () => boolean;
+  overtaken?: () => boolean;
 }): Promise<void> {
   let next = entriesFor(opts.messages);
+  let archived: boolean | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
     if (opts.isCancelled?.() || tooLong.has(opts.chatId)) return;
     const result = await saveChatHistory(opts.chatId, next, opts.getRevision());
@@ -412,8 +419,14 @@ export async function runTranscriptSave(opts: {
     if (result.ok) { opts.setRevision(result.revision); opts.onError(null); return; }
     if ('tooLong' in result) { opts.onError(null); markTooLong(opts.chatId); return; }
     // Another device saved first: merge (nothing either side wrote is dropped) and save that.
+    const theirs = result.conflict.history;
+    const aligned = opts.overtaken ? fromServerStart(theirs, next) : next;
+    if (aligned !== next) {
+      archived ??= await fetchChatHistoryRevision(opts.chatId).then((saved) => saved.archived > 0, () => false);
+      if (opts.isCancelled?.() || opts.overtaken?.()) return;
+    }
     opts.setRevision(result.conflict.revision);
-    const merged = mergeTranscripts(result.conflict.history, next);
+    const merged = mergeTranscripts(theirs, archived ? aligned : next);
     if (merged !== next) {
       next = merged;
       opts.onMerged(withStoredAnswers(merged.map((h) => messageFromEntry(h, uid())), uid));
@@ -423,8 +436,17 @@ export async function runTranscriptSave(opts: {
   throw new Error('conflict');
 }
 
+/** #4581: whether a merged copy brought the reply to `asked`. An older answer of a regenerated turn is not that reply. */
+function repliedIn(merged: Message[], asked: Message): boolean {
+  const index = merged.map((m) => sameSent(m, asked)).lastIndexOf(true);
+  const next = index < 0 ? undefined : merged[index + 1];
+  return !!next && !asked.answers?.some((a) => a.content === next.content);
+}
+
 function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
   if (entries.get(entry.chatId) !== entry) return;
+  // The reply on screen that this save leaves out, if any.
+  const replyId = entry.messages[msgs.length]?.id;
   entry.pendingSaves += 1;
   entry.saveQueue = entry.saveQueue
     .then(() => {
@@ -436,10 +458,10 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
         setRevision: (rev) => { entry.revision = rev; },
         onMerged: (merged) => {
           if (entries.get(entry.chatId) !== entry) return;
-          const liveReply = entry.streaming && entry.streamingReplyId
-            ? entry.messages.find((m) => m.id === entry.streamingReplyId)
-            : undefined;
-          entry.messages = liveReply ? [...merged, liveReply] : merged;
+          const live = entry.streaming ? entry.streamingReplyId : null;
+          const reply = entry.messages.find((m) => m.id === (live ?? replyId));
+          // #4581: a reply that ended since this save was queued stays too, unless the server's copy brought it.
+          entry.messages = reply && (live || !repliedIn(merged, msgs[msgs.length - 1])) ? [...merged, reply] : merged;
           emitEntry(entry);
         },
         onError: (err) => {
@@ -447,6 +469,7 @@ function persistEntry(entry: ChatStreamEntry, msgs: Message[]): void {
           if (entry.saveError !== err) { entry.saveError = err; emitEntry(entry); }
         },
         isCancelled: () => entries.get(entry.chatId) !== entry,
+        overtaken: () => entry.pendingSaves > 1,
       });
     })
     .catch(() => {
