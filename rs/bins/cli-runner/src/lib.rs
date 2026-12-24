@@ -117,8 +117,8 @@ struct Waiter {
     hash: String,
     /// When it last asked.
     asked: i64,
-    /// The account whose sign-in ended for it: it does not start the next one before the waiter had its chance.
-    gave_way: Option<String>,
+    /// A sign-in ended for it: nobody else starts one before the waiter had its chance.
+    gave_way: bool,
 }
 
 impl Waiter {
@@ -691,8 +691,10 @@ impl Inner {
             write_line(&mut write, &Answer::refused(Refusal::BadRequest)).await;
             return;
         };
-        let cap = match cli_runner_proto::verify(&self.key, &req.cap, now_ms()) {
-            Ok(c) if c.covers(&req) && self.first_use(&c) => c,
+        // One time for both checks: what is still good for the first is remembered by the second.
+        let now = now_ms();
+        let cap = match cli_runner_proto::verify(&self.key, &req.cap, now) {
+            Ok(c) if c.covers(&req) && self.first_use(&c, now) => c,
             _ => {
                 write_line(&mut write, &Answer::refused(Refusal::Forbidden)).await;
                 return;
@@ -728,8 +730,7 @@ impl Inner {
 
     /// Whether this capability was not used before (and marks it used). An expired one is refused anyway, so only those
     /// still good are remembered.
-    fn first_use(&self, cap: &Capability) -> bool {
-        let now = now_ms();
+    fn first_use(&self, cap: &Capability, now: i64) -> bool {
         self.used.lock().is_ok_and(|mut used| {
             used.retain(|_, exp| *exp >= now);
             used.insert(cap.nonce.clone(), cap.exp).is_none()
@@ -1329,7 +1330,7 @@ impl Inner {
         let mut waiting = self.waiting.lock().ok()?;
         waiting.retain(|_, w| w.still_waits());
         let other = waiting.get(&cli).filter(|w| w.hash != hash);
-        if other.is_some_and(|w| w.gave_way.as_deref() == Some(hash)) {
+        if other.is_some_and(|w| w.gave_way) {
             return None;
         }
         match self.gate.admit(cli) {
@@ -1351,7 +1352,7 @@ impl Inner {
                     .or_insert_with(|| Waiter {
                         hash: hash.to_owned(),
                         asked,
-                        gave_way: None,
+                        gave_way: false,
                     });
                 None
             }
@@ -1364,11 +1365,8 @@ impl Inner {
         self.waiting.lock().is_ok_and(|mut waiting| {
             let waiter = waiting
                 .get_mut(&l.cli)
-                .filter(|w| w.still_waits() && w.hash != l.owner && w.gave_way.is_none());
-            waiter.is_some_and(|w| {
-                w.gave_way = Some(l.owner.clone());
-                true
-            })
+                .filter(|w| w.still_waits() && w.hash != l.owner && !w.gave_way);
+            waiter.map(|w| w.gave_way = true).is_some()
         })
     }
 
@@ -2129,14 +2127,14 @@ mod tests {
                 ..
             }
         )));
-        // The slot is free: the one that gave way does not get it, the one that waits does.
-        assert_eq!(
-            inner.login("a", Cli::Agy).await.refusal,
-            Some(Refusal::Busy)
-        );
+        // The slot is free: neither the one that gave way nor a third gets it, the one that waits does.
+        for other in ["a", "c"] {
+            let answer = inner.login(other, Cli::Agy).await;
+            assert_eq!(answer.refusal, Some(Refusal::Busy), "{other}");
+        }
         let second = inner.login("b", Cli::Agy).await;
         assert!(second.ok, "{second:?}");
-        // Nobody waits any more (the first account's refusal above did not count as waiting): it keeps its time.
+        // Nobody waits any more (the refusals above did not count as waiting): it keeps its time.
         tokio::time::sleep(Duration::from_millis(3500)).await;
         let second = inner.find("b", Cli::Agy, second.login_id.as_deref());
         assert!(!second.unwrap().is_finished());
