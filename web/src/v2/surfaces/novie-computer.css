@@ -1,11 +1,14 @@
 /* Novie's computer (surfaces/NovieComputer.tsx). The frame has the shape of her screen and is as large as the page allows, both ways. */
-.her-screen { display: flex; flex: 1; flex-direction: column; gap: var(--sp-3); min-height: 0; padding: var(--sp-4) var(--sp-5) var(--sp-5) }
+.her-screen { display: flex; flex: 1; flex-direction: column; gap: var(--sp-3); min-height: 0; --edge-top: env(safe-area-inset-top, 0px); --edge-bottom: 0px; padding: calc(var(--sp-4) + var(--edge-top)) var(--sp-5) calc(var(--sp-5) + var(--edge-bottom)) }
+/* On a phone upright the tab bar stands on the home indicator. On its side, wide enough for the computer's layout, this page is the last thing above it. */
+[data-shell="desktop"] .her-screen:not([data-typing]) { --edge-bottom: env(safe-area-inset-bottom, 0px) }
 .her-screen-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3) }
 .her-screen-head h1 { font-size: 17px; font-weight: 600 }
 .her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 13px }
+/* Square corners: her panel and her clock sit in them. */
 /* As high as the picture gets at this width, less when the page has less: what comes after it stands right below it. */
 .her-screen-room { flex: 0 1 auto; width: 100%; min-height: 0; aspect-ratio: var(--screen-w) / var(--screen-h); container-type: size }
-.her-screen-frame { position: relative; margin-inline: auto; width: min(100cqw, 100cqh * var(--screen-w) / var(--screen-h)); aspect-ratio: var(--screen-w) / var(--screen-h); overflow: hidden; border-radius: var(--radius-lg); background: var(--surface); box-shadow: 0 0 0 1px var(--border) }
+.her-screen-frame { position: relative; margin-inline: auto; width: min(100cqw, 100cqh * var(--screen-w) / var(--screen-h)); aspect-ratio: var(--screen-w) / var(--screen-h); overflow: hidden; background: var(--surface); box-shadow: 0 0 0 1px var(--border) }
 .her-screen-scroll { width: 100%; height: 100%; overflow: hidden }
 .her-screen-picture { width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity var(--dur-md) var(--ease-out) }
 .her-screen-picture[data-seen] { position: relative; opacity: 1 }
@@ -22,7 +25,7 @@
 .her-screen-off { position: absolute; inset: 0; display: grid; place-content: center; gap: var(--sp-1); padding: var(--sp-5); text-align: center }
 .her-screen-off[data-over]:not(:empty) { inset: auto; top: 50%; left: 50%; width: max-content; max-width: 90%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); transform: translate(-50%, -50%) }
 .her-screen-off span { color: var(--text-muted); font-size: 13px }
-.her-screen-tip { position: absolute; inset-inline: 0; bottom: var(--sp-3); width: fit-content; margin-inline: auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transform: translateY(var(--sp-2)); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); pointer-events: none }
+.her-screen-tip { position: absolute; inset-inline: 0; bottom: var(--sp-3); width: fit-content; max-width: 80%; margin-inline: auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transform: translateY(var(--sp-2)); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); pointer-events: none }
 .her-screen-tip[data-shown] { opacity: 1; transform: none }
 /* Nearer uses all the room there is, unless the phone's keyboard covers half of it. */
 .her-screen:has([data-near]):not([data-typing]) .her-screen-room { flex: 1 1 0; aspect-ratio: auto }
@@ -52,7 +55,7 @@
 @media (max-width: 767px) { .her-screen-zoom .her-screen-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
 /* A phone on its side: the picture needs the height, so everything else stands beside it. */
 @media (max-height: 480px) {
-  .her-screen { display: grid; grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr) 168px; column-gap: var(--sp-3); row-gap: var(--sp-2); padding-block: var(--sp-2) }
+  .her-screen { display: grid; grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr) 168px; column-gap: var(--sp-3); row-gap: var(--sp-2); padding-block: calc(var(--sp-3) + var(--edge-top)) calc(var(--sp-2) + var(--edge-bottom)) }
   .her-screen-room { grid-area: 1 / 1 / -1 / 2; height: 100%; aspect-ratio: auto }
   .her-screen-head { flex-wrap: wrap; gap: var(--sp-2); grid-area: 1 / 2 }
   .her-screen-head > .min-w-0 { display: contents }
