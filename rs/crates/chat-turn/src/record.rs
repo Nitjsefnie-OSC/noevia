@@ -164,6 +164,8 @@ enum Paused {
         applied: f64,
         declined: Vec<String>,
     },
+    /// #2968: the client had left, the one call its card asked for was approved and has run, and no model round follows.
+    Approved,
     Sensitive(f64),
     Supervision(f64),
 }
@@ -173,6 +175,8 @@ impl Paused {
         let (reason, applied) = match self {
             Paused::Declined { applied, .. } => ("declined", applied),
             Paused::Unanswered { applied, .. } => ("unanswered", applied),
+            // The record counts its own changes ([`TurnRecord::assistant_entry`]).
+            Paused::Approved => ("approved", &0.0),
             Paused::Sensitive(applied) => ("sensitive", applied),
             Paused::Supervision(applied) => ("supervision", applied),
         };
@@ -585,6 +589,10 @@ impl TurnRecord {
             js_trim_start(&self.content)
         };
         let note = match &self.paused {
+            Some(Paused::Approved) => Some(JValue::obj([
+                ("reason", JValue::from("approved")),
+                ("applied", JValue::Num(applied as f64)),
+            ])),
             Some(p) => Some(p.to_value()),
             None => (applied > 0).then(stopped_note),
         };
@@ -640,12 +648,12 @@ impl TurnRecord {
         self.cut_short("interrupted")
     }
 
-    /// #2968: the reply ended on its card's answer (declined, or nobody answered in time). It is whole as it stands,
+    /// #2968: the reply ended on its card's answer (declined, nobody answered in time, or approved and run after its client left). It is whole as it stands,
     /// whether or not its client was still there.
     pub fn ended_on_a_card(&self) -> bool {
         matches!(
             self.paused,
-            Some(Paused::Declined { .. } | Paused::Unanswered { .. })
+            Some(Paused::Declined { .. } | Paused::Unanswered { .. } | Paused::Approved)
         )
     }
 
@@ -875,6 +883,7 @@ fn paused_of(ev: &JValue) -> Paused {
                 Paused::Unanswered { applied, declined }
             }
         }
+        Some("approved") => Paused::Approved,
         Some("sensitive-tool-result") => Paused::Sensitive(applied),
         _ => Paused::Supervision(applied),
     }

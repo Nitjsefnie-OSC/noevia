@@ -3348,6 +3348,12 @@ async fn approved_after_leaving(
     if call.get("result").as_str() != Some(RESULT) || call.get("status").as_str() != Some("done") {
         return Err(format!("the kept reply: {}", js::stringify(&kept)));
     }
+    // It ended there, whole: marked interrupted, the page would offer a Retry that runs the call again.
+    if kept.get("interrupted") != &JValue::Undefined
+        || js::stringify(kept.get("paused")) != r#"{"reason":"approved","applied":1}"#
+    {
+        return Err(format!("the kept reply's end: {}", js::stringify(&kept)));
+    }
     {
         let sc = script.lock().unwrap();
         if sc.executions != ["drive_trash_file"] || !sc.errors.is_empty() || !sc.bridge.is_empty() {

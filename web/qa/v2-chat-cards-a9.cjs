@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Playwright verification + screenshots for noevia#2968 and #4471 on the stub (qa/v2-stub-server.cjs), computer and phone (touch), light and dark.
 //   - "keptcard" (QA_DETACH=kept): a reply waits on its approval card and the page reloads. The card is there again. Decline: the saved reply
-//     says "you declined", never "interrupted". Nobody answers: it says that time ran out. Approve: the reply goes on.
+//     says "you declined", never "interrupted". Nobody answers: it says that time ran out. Approve: it says that the change was saved, and offers no Retry.
 //   - "/ui form": the person's own message quotes each label.
 // Every wait is on an element that only appears after the change it checks.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-chat-cards-a9.cjs
@@ -66,7 +66,7 @@ async function run(browser, viewport, theme) {
   };
   const qa = (body) => fetch(`${BASE}/api/qa-detach`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
-  for (const [how, words] of [['Decline', 'No change was made: you declined Add to a project file.'], ['nobody', 'No change was made: time ran out before you answered. Not run: Add to a project file.'], ['Approve', 'Oat milk is on the list.']]) {
+  for (const [how, words] of [['Decline', 'No change was made: you declined Add to a project file.'], ['nobody', 'No change was made: time ran out before you answered. Not run: Add to a project file.'], ['Approve', '1 change was saved. The reply ended there, because the page was closed or reloaded.']]) {
     await send(`keptcard ${how}: put oat milk on the shopping list`);
     await p.locator('[data-approval="open"]').first().waitFor({ timeout: 15000 });
     await p.waitForFunction(() => /^#\/chat\/./.test(window.location.hash));
@@ -84,6 +84,7 @@ async function run(browser, viewport, theme) {
     const text = await p.locator('main').innerText();
     if (how === 'nobody') check(/Not answered/.test(text) && !/Declined/.test(text), `${tag} nobody: the call reads "Not answered", not "Declined"`);
     check(!/interrupted|Stopped/i.test(text), `${tag} ${how}: nothing says interrupted or stopped`);
+    check(await p.locator('main').getByText(/^(Retry|Continue)$/).count() === 0, `${tag} ${how}: no Retry or Continue that would ask for it again`);
     check(await p.locator('[data-approval="open"]').count() === 0, `${tag} ${how}: no card is left open`);
     await shot(`card-${how.toLowerCase()}`);
   }

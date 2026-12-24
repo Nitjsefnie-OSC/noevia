@@ -667,6 +667,25 @@ for (const partial of ['', 'Let me add that.']) {
   });
 }
 
+test('#2968: a restart while the card waits: the server no longer has the turn, so the chat is free after the short wait', async () => {
+  const world = createWorld();
+  const now = Date.now;
+  try {
+    await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+      const h = await setup(d, world);
+      const s = await startTurn(d, h, world, 'Restarted at its card', { type: 'detach', kept: true });
+      await reload(d, h, s);
+      world.opts.running = false;
+      await d.waitFor(() => world.runningPosts.length > 0, { what: 'the server was asked', timeout: 20000 });
+      assert.equal(world.runningPosts[0].turn, world.chatRequests[0].turn);
+      assert.equal(h.chat.streaming, true, 'one "no" is not enough');
+      Date.now = () => now() + 40_000;
+      await d.waitFor(() => h.chat.streaming === false, { what: 'the chat is free', timeout: 20000 });
+      assert.equal(h.flags().interrupted, true, 'with the mark and its Retry');
+    });
+  } finally { Date.now = now; }
+});
+
 test('rs#1034: after a reload before any answer, a turn the server does not have is shown as interrupted', async () => {
   const world = createWorld();
   world.opts.holdAnswer = true;

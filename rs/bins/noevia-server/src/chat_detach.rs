@@ -540,7 +540,13 @@ pub fn active_drains() -> usize {
 }
 
 /// Ends a drain's count, however its task ends.
-struct Counted;
+pub struct Counted;
+
+/// Counts as a drain until it is dropped: work whose client is gone and that the shutdown waits for ([`idle`]).
+pub fn counted() -> Counted {
+    DRAINS.fetch_add(1, Ordering::SeqCst);
+    Counted
+}
 
 impl Drop for Counted {
     fn drop(&mut self) {

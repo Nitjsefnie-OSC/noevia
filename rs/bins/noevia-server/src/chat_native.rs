@@ -1137,6 +1137,7 @@ async fn drive_prepared(
         terminal_error_emitted: AtomicBool::new(false),
         title_save_task: Mutex::new(None),
         card: Mutex::new(card.into()),
+        held_call: Mutex::default(),
     });
     for v in &forwarded {
         host.observe(v, false);
@@ -1225,7 +1226,14 @@ async fn drive_prepared(
         if let Some(asked) = asked.filter(|_| keep.client_gone()) {
             asked.save();
         }
-        keep.saving.lock().is_ok_and(|saving| {
+        let approved = keep.held_call.lock().is_ok_and(|call| call.ran);
+        keep.saving.lock().is_ok_and(|mut saving| {
+            if approved && client == chat_turn::after::Client::Left {
+                saving.observe(
+                    &js::obj([("type", js::s("paused")), ("reason", js::s("approved"))]),
+                    true,
+                );
+            }
             saving.finish(
                 &*keep,
                 turn_chat.as_deref(),
@@ -1699,6 +1707,18 @@ pub(crate) struct FrontHost {
     title_save_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The card this turn answers, until the turn ends.
     card: Mutex<crate::chat_card_answer::Turn>,
+    /// The call approved after the client left ([`HeldCall`]).
+    held_call: Mutex<HeldCall>,
+}
+
+/// #2968: the one call a card answered after its client left was for. The turn has no other sign of it: nobody reads its
+/// stream any more, and no model round follows.
+#[derive(Default)]
+struct HeldCall {
+    /// It ran, or may have: the reply must not be offered for a Retry as if it had been cut off before.
+    ran: bool,
+    /// The shutdown waits for the call and for the reply's save.
+    _busy: Option<crate::chat_detach::Counted>,
 }
 
 /// The transcript's length when its last entry is the user message `message` (#2936): a newer message, even
@@ -3560,7 +3580,19 @@ impl Host for FrontHost {
         if !self.held_call_current().await {
             return Ran::Aborted;
         }
+        let held = *self.hold.borrow();
+        if held {
+            if let Ok(mut call) = self.held_call.lock() {
+                call._busy = Some(crate::chat_detach::counted());
+            }
+        }
         let ran = self.run_tool(run).await;
+        // No answer from the tool is no proof that it did nothing, so only a refusal counts as not run.
+        if held && matches!(&ran, Ran::Done { not_run: false, .. } | Ran::Threw(_)) {
+            if let Ok(mut call) = self.held_call.lock() {
+                call.ran = true;
+            }
+        }
         // The one call a card answered after the client left was for has run: the turn now ends (#2936).
         self.end_hold();
         ran
@@ -4845,6 +4877,7 @@ mod tests {
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
             card: Mutex::new(crate::chat_card_answer::Turn::None),
+            held_call: Mutex::default(),
         };
         // A granted cloud route; the tool result holds a (synthetic) IBAN: the turn's own hold decides it.
         let frame = chat_egress::Frame {
@@ -5361,6 +5394,7 @@ mod tests {
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
             card: Mutex::new(crate::chat_card_answer::Turn::None),
+            held_call: Mutex::default(),
         };
         (host, rx)
     }
@@ -5891,6 +5925,7 @@ mod tests {
                 terminal_error_emitted: AtomicBool::new(false),
                 title_save_task: Mutex::new(None),
                 card: Mutex::new(crate::chat_card_answer::Turn::None),
+                held_call: Mutex::default(),
             };
             (host, rx)
         };
@@ -6349,6 +6384,7 @@ mod tests {
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
             card: Mutex::new(crate::chat_card_answer::Turn::None),
+            held_call: Mutex::default(),
         });
 
         let host_in = Arc::clone(&host);
@@ -6525,6 +6561,7 @@ mod tests {
                 terminal_error_emitted: AtomicBool::new(false),
                 title_save_task: Mutex::new(None),
                 card: Mutex::new(crate::chat_card_answer::Turn::None),
+                held_call: Mutex::default(),
             };
             (Arc::new(host), rx)
         };
@@ -6803,6 +6840,7 @@ mod engine_metrics_captured_fixture_tests {
             terminal_error_emitted: AtomicBool::new(false),
             title_save_task: Mutex::new(None),
             card: Mutex::new(crate::chat_card_answer::Turn::None),
+            held_call: Mutex::default(),
         };
         host.emit(&js::obj([
             ("type", js::s("error")),

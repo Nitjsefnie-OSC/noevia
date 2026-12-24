@@ -150,6 +150,19 @@ test('C6: a question whose arguments hold text from elsewhere says where it came
   });
 });
 
+test('#2968: a step approved after the page had gone: the change is told, with no Retry that would run it again', async () => {
+  for (const [applied, note] of [[1, '1 change was saved. The reply ended there, because the page was closed or reloaded.'], [0, "The reply ended after the step you approved, because the page was closed or reloaded. The step's result is above."]]) {
+    const { handler } = world({ pending: [], history: [{ role: 'user', content: 'Update my notes' }, { role: 'assistant', content: '', model: 'm', toolCalls: [{ name: 'project_append_file', args: '{}', status: 'done', applied: applied > 0, result: 'Added.' }], paused: { reason: 'approved', applied } }] });
+    await withDom(server, { hash: '#/chat/c1', handler }, async (d) => {
+      await chatScreen(d);
+      await d.waitFor(() => d.q('[data-paused]'), { what: 'the note' });
+      assert.equal(d.q('[data-paused]').textContent, note);
+      assert.doesNotMatch(d.text(), /interrupted/i);
+      assert.equal(d.byText('button', 'Retry'), undefined);
+    });
+  }
+});
+
 test('#2968: a reply that ended on its card says why in words; a card nobody answered never reads "Declined"', async () => {
   const call = { name: 'project_append_file', args: '{}', status: 'denied', result: 'ERROR: not run' };
   for (const [reason, note, word, never] of [['declined', 'No change was made: you declined Add to a project file.', 'Declined', 'Not answered'], ['unanswered', 'No change was made: time ran out before you answered. Not run: Add to a project file.', 'Not answered', 'Declined']]) {

@@ -145,7 +145,8 @@ impl Saving {
                         .map(|f| self.record.repetition_entry(f))
                 }
                 Client::Detached { done: true } => self.record.assistant_entry(),
-                // #2968: a card declined (or left unanswered) after the client went ended the reply: nothing was cut off.
+                // #2968: a card answered (or left unanswered) after the client went ended the reply: nothing was cut off. Kept as
+                // interrupted, an approved call that has run would be offered for a Retry, which runs it again.
                 Client::Left if self.record.ended_on_a_card() => self.record.assistant_entry(),
                 Client::Stopped => self
                     .record
@@ -304,6 +305,31 @@ mod tests {
                 panic!("{reason}: no calls")
             };
             assert_eq!(calls[0].get("status").as_str(), Some("denied"));
+        }
+    }
+
+    /// #2968: an approved call that ran after the client left ends the reply; it counts its change, or says that it ended there.
+    #[test]
+    fn a_call_approved_after_the_client_left_ends_the_reply_whole() {
+        for applied in [true, false] {
+            let mut saving = Saving::new(TurnRecord::at(1));
+            for event in [
+                r#"{"type":"tool","index":0,"name":"qa_write","args":"{}"}"#.to_owned(),
+                format!(
+                    r#"{{"type":"tool_result","index":0,"name":"qa_write","text":"ok","applied":{applied}}}"#
+                ),
+                r#"{"type":"paused","reason":"approved"}"#.to_owned(),
+            ] {
+                saving.observe(&js_json::parse(&event).unwrap(), true);
+            }
+            let store = Store::default();
+            saving.finish(&store, Some("qa-chat"), true, "QA", Client::Left, 2);
+            let entry = store.appended.borrow()[0].clone();
+            assert_eq!(entry.get("interrupted"), &JValue::Undefined);
+            assert_eq!(
+                js_json::stringify(entry.get("paused")).unwrap(),
+                format!(r#"{{"reason":"approved","applied":{}}}"#, u8::from(applied))
+            );
         }
     }
 

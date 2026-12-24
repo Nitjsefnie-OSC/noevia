@@ -916,7 +916,7 @@ function streamReplyNow(res, text, opts = {}) {
 }
 
 // #2968 (QA_DETACH=kept): "keptcard" asks for a write on a turn the server keeps. The card stays open when the page goes, and the reply that is
-// saved says how it ended: declined, approved, or, after POST /api/qa-detach {expireCards:true}, not answered in time.
+// saved says how it ended: declined, approved (with its page gone the server runs that one step and asks the model nothing more), or, after POST /api/qa-detach {expireCards:true}, not answered in time.
 function streamKeptCard(res, { chatId, message }) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-noevia-detached': '1' });
   const send = (d) => { if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(d)}\n\n`); };
@@ -943,7 +943,7 @@ function streamKeptCard(res, { chatId, message }) {
   const refused = (reason, result) => end({ status: 'denied', result }, { paused: { reason, applied: 0, declined: [card.name] } });
   detach.running.set(chatId, {
     card: id,
-    answer: (decision) => (decision === 'deny' ? refused('declined', `ERROR: the user declined to run ${card.name}.`) : end({ status: 'done', applied: true, result: 'Added.' }, { content: 'Oat milk is on the list.' })),
+    answer: (decision) => (decision === 'deny' ? refused('declined', `ERROR: the user declined to run ${card.name}.`) : end({ status: 'done', applied: true, result: 'Added.' }, res.destroyed ? { paused: { reason: 'approved', applied: 1 } } : { content: 'Oat milk is on the list.' })),
     expire: () => refused('unanswered', `ERROR: the user did not respond in time, so ${card.name} was not run.`),
     stop: async () => end({ status: 'stopped', result: 'ERROR: the reply was stopped.' }, { stopped: true }),
   });

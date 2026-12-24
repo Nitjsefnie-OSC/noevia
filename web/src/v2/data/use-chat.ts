@@ -272,7 +272,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         return;
       }
       if (!hasChatStream(chatId)) {
-        setMessages((prev) => (kept?.unanswered
+        setMessages((prev) => (kept?.unanswered || (kept && !kept.elsewhere && !kept.ended)
           ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
           : prev.filter((m) => !m.keptRunning)));
         // web#364: a turn followed from another tab was already saved there, so this tab has nothing unsaved to report.
@@ -294,7 +294,8 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         if (!now) return;
         lastHistory = history;
         if (keptReplyMissing(history, now)) {
-          if (!now.elsewhere && (!now.unanswered || !now.turn)) { again(); return; }
+          // A turn of this page is asked about by its name, so one a restart ended is not waited for as long as a running one.
+          if (!now.elsewhere && (now.ended || !now.turn)) { again(); return; }
           void chatTurnRunning(chatId, now.turn).then(({ running }) => {
             if (!alive || !keptTurnOf(chatId)) return;
             idleSince = running ? null : idleSince ?? Date.now();
