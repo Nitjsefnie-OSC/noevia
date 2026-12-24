@@ -9,11 +9,13 @@ export function ChoiceSheet({ title, trigger, open, onOpen, align = 'start', chi
   title: string; trigger: ReactNode; open: boolean; onOpen: (open: boolean) => void; align?: 'start' | 'center' | 'end'; children: ReactNode;
 }) {
   const { isMobile } = useShell();
+  // A sheet that has closed gives the focus back to its word, a moment later. If he has gone on by then, to the next word say, it must not: that one would close again.
+  const giveBack = (e: Event) => { const at = document.activeElement; if (at && at !== document.body && !(e.target instanceof Node && e.target.contains(at))) e.preventDefault(); };
   if (isMobile) {
     return (
       <Drawer open={open} onOpenChange={onOpen}>
         <DrawerTrigger asChild>{trigger}</DrawerTrigger>
-        <DrawerContent>
+        <DrawerContent onCloseAutoFocus={giveBack}>
           <DrawerTitle>{title}</DrawerTitle>
           <DrawerDescription>{title}</DrawerDescription>
           <div data-choice-sheet="" className="choice-sheet">{children}</div>
@@ -24,7 +26,7 @@ export function ChoiceSheet({ title, trigger, open, onOpen, align = 'start', chi
   return (
     <Popover open={open} onOpenChange={onOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent align={align} aria-label={title} className="w-80">
+      <PopoverContent align={align} aria-label={title} className="w-80" onCloseAutoFocus={giveBack}>
         <div data-choice-sheet="" className="choice-sheet">{children}</div>
       </PopoverContent>
     </Popover>

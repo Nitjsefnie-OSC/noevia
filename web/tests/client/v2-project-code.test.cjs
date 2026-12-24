@@ -110,19 +110,81 @@ test('the folder used last is there for the next task, so it is only write and S
   await openCode(server, { flags: FLAGS, routes: codeServer().routes, folder: 'gone' }, async (d) => assert.match(d.q('[data-code-folder-choice]').textContent, /Choose a folder/));
 });
 
-test('a task stays at its end while more comes, also when the page hears late of its own scrolling; someone who went up to read is not moved', async () => {
+/** The page of a running task whose talk has sizes: `more` brings text, `grown` tells the page that something changed its size without any. */
+async function sized(fn) {
   const c = codeServer({ tasks: [task({ status: 'running' })] });
-  await openCode(server, { flags: FLAGS, routes: c.routes, task: 't1' }, async (d) => {
-    const el = d.q('.code-scroll');
-    let height = 1000; let top = 0;
-    Object.defineProperties(el, { scrollHeight: { get: () => height }, clientHeight: { get: () => 400 }, scrollTop: { get: () => top, set: (v) => { top = Math.min(v, height - 400); } } });
-    const more = async () => { height += 500; c.tasks = [{ ...c.tasks[0], updatedAt: c.tasks[0].updatedAt + 1, assistantOutput: { text: `More ${height}`, truncated: false } }]; await d.waitFor(() => d.text().includes(`More ${height}`), { what: 'more' }); await d.settle(40); };
-    const heard = () => d.act(async () => { el.dispatchEvent(new d.w.Event('scroll')); });
-    await more(); assert.equal(top, height - 400);
-    height += 300; await heard(); // more has come below before the page hears of its own way down
-    await more(); assert.equal(top, height - 400, 'still at the end');
-    await heard(); top = 100; await heard();
-    await more(); assert.equal(top, 100, 'he reads');
+  const watching = []; const before = globalThis.ResizeObserver;
+  await openCode(server, { flags: FLAGS, routes: c.routes, seed: () => { globalThis.ResizeObserver = class { constructor(cb) { this.cb = cb; } observe(el) { watching.push([el, this.cb]); } unobserve() {} disconnect() {} }; }, task: 't1' }, async (d) => {
+    try {
+      const el = d.q('.code-scroll'); const s = { height: 1000, top: 0 };
+      Object.defineProperties(el, { scrollHeight: { get: () => s.height }, clientHeight: { get: () => 400 }, scrollTop: { get: () => s.top, set: (v) => { s.top = Math.min(v, s.height - 400); } } });
+      const event = (name, at = el) => d.act(async () => { at.dispatchEvent(new d.w.Event(name, { bubbles: true })); });
+      const grown = () => d.act(async () => { for (const [x, cb] of watching) if (x === el || x === el.firstElementChild) cb([{ target: x, contentRect: { width: 300 } }]); });
+      const more = async () => { s.height += 500; c.tasks = [{ ...c.tasks[0], updatedAt: c.tasks[0].updatedAt + 1, assistantOutput: { text: `More ${s.height}`, truncated: false } }]; await d.waitFor(() => d.text().includes(`More ${s.height}`), { what: 'more' }); await d.settle(40); };
+      await more(); await event('scroll');
+      await fn(d, { el, s, end: () => s.height - 400, event, grown, more });
+    } finally { globalThis.ResizeObserver = before; }
+  });
+}
+
+test('a task stays at its end while more comes or what is there grows, also when the page hears late of its own way there', async () => {
+  await sized(async (d, { s, end, event, grown, more }) => {
+    assert.equal(s.top, end());
+    s.height += 300; await event('scroll');
+    await more(); assert.equal(s.top, end(), 'more had come below before it heard');
+    s.height += 700; await grown(); assert.equal(s.top, end(), 'a font, the Markdown');
+    s.height -= 200; s.top = end(); await event('scroll'); await more(); assert.equal(s.top, end(), 'shorter for a moment');
+  });
+});
+
+test('whoever reads further up is never pulled down, whatever moved the page: nobody touched it (a screen reader, the page search, Tab), also before the page heard of it; a mark, the focus or something he opens hold it too', async () => {
+  for (const heard of [true, false]) await sized(async (d, { s, end, event, grown, more }) => {
+    s.top = end() - 90; if (heard) await event('scroll');
+    const at = s.top; await more(); await grown(); await event('scroll'); await more();
+    assert.equal(s.top, at, `heard of it first: ${heard}`);
+    s.top = end(); await event('scroll'); await more(); assert.equal(s.top, end(), 'back at the end, it follows again');
+  });
+  await sized(async (d, { el, s, end, grown, more }) => {
+    const at = s.top; const inside = el.firstElementChild;
+    d.w.getSelection().selectAllChildren(inside.firstElementChild); await more(); await grown(); assert.equal(s.top, at, 'marked');
+    d.w.getSelection().removeAllRanges(); await more(); assert.equal(s.top, end());
+    const link = d.w.document.createElement('button'); inside.append(link); const then = s.top;
+    link.focus(); await more(); await grown(); assert.equal(s.top, then, 'the focus stands there'); link.remove();
+  });
+  await sized(async (d, { el, s, event, grown, more }) => {
+    const at = s.top; await event('pointerdown', el.firstElementChild); s.height += 700; await grown(); await more(); assert.equal(s.top, at, 'he opened something');
+  });
+});
+
+test('after his answer the page follows again, also from a little above the end; unless he goes up once more', async () => {
+  const asks = task({ status: 'waiting_approval', approval: { id: 'a1', action: 'execute_command', title: 'npm test', kind: 'execute', command: 'npm test', paths: [], reason: '', arguments: null, diff: null } });
+  for (const up of [false, true]) {
+    const c = codeServer({ tasks: [asks] });
+    await openCode(server, { flags: FLAGS, routes: c.routes, task: 't1' }, async (d) => {
+      const el = d.q('.code-scroll'); const s = { height: 1000, top: 540 };
+      Object.defineProperties(el, { scrollHeight: { get: () => s.height }, clientHeight: { get: () => 400 }, scrollTop: { get: () => s.top, set: (v) => { s.top = Math.min(v, s.height - 400); } } });
+      const scroll = () => d.act(async () => { el.dispatchEvent(new d.w.Event('scroll')); });
+      await scroll();
+      await d.click(d.button('Allow once'));
+      if (up) { s.top = 100; await scroll(); }
+      s.height = 1500; c.tasks = [{ ...asks, status: 'running', approval: null, updatedAt: asks.updatedAt + 9, assistantOutput: { text: 'It goes on', truncated: false } }];
+      await d.act(async () => { d.w.document.dispatchEvent(new d.w.Event('visibilitychange')); }); await d.waitFor(() => d.text().includes('It goes on'), { what: 'more' }); await d.settle(40);
+      assert.equal(s.top, up ? 100 : 1100, up ? 'he went up' : 'it follows');
+    });
+  }
+});
+
+test('a choice made and the next word pressed at once: the first gives the focus back late, and the second stays open', async () => {
+  await openCode(server, { flags: FLAGS, routes: codeServer().routes, folder: '' }, async (d) => {
+    for (const [first, second] of [['folder', 'may'], ['may', 'folder']]) {
+      await d.open(first);
+      if (first === 'folder') await d.click(d.q('[data-folder="web"]')); else await d.shut(first);
+      await d.click(d.q(second === 'may' ? '[data-code-may]' : '[data-code-folder-choice]')); await d.settle(400);
+      assert.ok(d.q(second === 'may' ? '[data-choice-sheet] [data-may]' : '[data-choice-sheet] [data-folder]'), `${second} after ${first}`);
+      await d.shut(second); await d.settle(100);
+    }
+    await d.open('may'); await d.shut('may'); await d.settle(100);
+    assert.equal(d.w.document.activeElement, d.q('[data-code-may]'), 'with nothing pressed since, the focus is back on its word');
   });
 });
 

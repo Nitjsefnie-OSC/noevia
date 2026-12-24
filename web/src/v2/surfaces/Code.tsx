@@ -137,6 +137,12 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
   return [ref, room && !isMobile];
 }
 
+const nearEnd = (el: HTMLElement): boolean => el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+/** He is at something in the talk without having moved it: the focus stands on it, or text is marked (by hand, or by a search). */
+function readsIn(el: HTMLElement): boolean {
+  const at = document.activeElement; const marked = document.getSelection();
+  return (!!at && at !== el && el.contains(at)) || (!!marked && !marked.isCollapsed && !!marked.anchorNode && el.contains(marked.anchorNode));
+}
 function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject, onStarted }: {
   head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void; onStarted: (taskId: string) => void;
 }) {
@@ -161,31 +167,54 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const seen = useSeen(approval && (!review || lined) ? approval.id : '', end, split);
   const length = !approval ? 1 : lined ? changes!.files.reduce((n, f) => n + patchRows(f.patch).length, 0) : actionLines(approval);
   const scroller = useRef<HTMLDivElement>(null);
-  // A task opens at its end, where the question or the result is, and stays there as more comes. Someone who has scrolled up to read is not moved.
-  // An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
-  const atEnd = useRef(true);
-  const top = useRef(0);
+  // A task opens at its end, where the question or the result is, and stays there as more comes or what is there grows (a font, the Markdown, the box below). It follows only
+  // while the page stands where it put itself: moved by anything else (a finger, Tab, a screen reader, the page search) he reads, and nothing pulls him down. In doubt it
+  // doesn't follow. An action that is longer than the page is met at its start, once: he reads down to its end, and can then allow it.
+  const follows = useRef(true);
+  const put = useRef<number | null>(null);
+  const touched = useRef(-Infinity);
   const met = useRef('');
-  useEffect(() => {
+  const follow = (el: HTMLElement, on: boolean) => {
+    follows.current = on;
+    put.current = on ? el.scrollTop : null;
+    // While it follows, the browser moves nothing by itself; while he reads, it holds his place when something above him grows.
+    el.style.overflowAnchor = on ? 'none' : '';
+  };
+  const place = useRef(() => undefined as void);
+  place.current = () => {
     const el = scroller.current;
-    if (!el || !task || !atEnd.current) return;
+    if (!el || !task || !follows.current) return;
+    if (put.current !== null && Math.abs(el.scrollTop - put.current) > 1 && !nearEnd(el)) { follow(el, false); return; }
+    if (put.current !== null && readsIn(el)) return;
     const from = start.current && el.contains(start.current) ? start.current.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop : null;
-    if (from === null || el.scrollHeight - from <= el.clientHeight) { el.scrollTop = el.scrollHeight; return; }
+    if (from === null || el.scrollHeight - from <= el.clientHeight) { el.scrollTop = el.scrollHeight; follow(el, true); return; }
     const id = task.approval?.id ?? '';
     if (met.current === id) return;
     met.current = id;
     el.scrollTop = from - 12;
-  }, [task, read]);
+    follow(el, true);
+  };
+  useEffect(() => { place.current(); }, [task, read]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return undefined;
+    // What he opens or folds himself moves nothing.
+    const ro = new ResizeObserver(() => { if (performance.now() - touched.current < 1000) { if (!nearEnd(el)) follow(el, false); } else place.current(); });
+    ro.observe(el); ro.observe(el.firstElementChild);
+    return () => ro.disconnect();
+  }, []);
+  const touch = () => { touched.current = performance.now(); };
+  const scrolled = (e: React.UIEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    if (nearEnd(el)) follow(el, true);
+    // Where the page put itself, with more below it by now: that was not him.
+    else if (put.current === null || Math.abs(el.scrollTop - put.current) > 1) follow(el, false);
+  };
   return (
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
         {head}
-        <div ref={scroller} tabIndex={-1} className="code-scroll" onScroll={(e) => {
-          // Only going up is his: the page's own way to the end is reported late, when more text may have come below it.
-          const el = e.currentTarget;
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) atEnd.current = true; else if (el.scrollTop < top.current) atEnd.current = false;
-          top.current = el.scrollTop;
-        }}>
+        <div ref={scroller} tabIndex={-1} className="code-scroll" onPointerDownCapture={touch} onKeyDownCapture={touch} onScroll={scrolled}>
           <div className="code-column" data-task-id={found?.id} data-status={task?.status}>
             {!state && !missing && <p className="code-quiet">{t('common.loading')}</p>}
             {missing === 'paused' && <PausedNotice />}
@@ -209,7 +238,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} onStarted={onStarted} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} length={length} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onAnswered={() => { follows.current = true; put.current = null; }} onProject={onProject} onStarted={onStarted} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -220,14 +249,16 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 
 /** The one place he acts in: the message box, or the question that waits, in its place. The question never takes the focus. While he is in the middle of writing it
  *  only says that it is there, and comes when he stops; what he wrote is kept and is back after his answer. */
-function Bottom({ project, projects, code, state, task, scroller, seen, length, lines, onReadLines, onRead, onProject, onStarted }: {
+function Bottom({ project, projects, code, state, task, scroller, seen, length, lines, onReadLines, onRead, onAnswered, onProject, onStarted }: {
   project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
   /** Whether the end of the action has been in view. */
   seen: 'unknown' | 'below' | 'seen';
   /** How many lines he is asked about. */
   length: number;
   /** For a finished change: whether its lines are on the page. Without them there is no Accept (Security, #4628). */
-  lines: LinesHere; onReadLines: () => void; onRead: () => void; onProject: (id: string) => void; onStarted: (taskId: string) => void;
+  lines: LinesHere; onReadLines: () => void; onRead: () => void;
+  /** He has answered, so he is done reading: the page follows again. */
+  onAnswered: () => void; onProject: (id: string) => void; onStarted: (taskId: string) => void;
 }) {
   const t = useT();
   const form = useCodeForm(project.id, state, code, onStarted);
@@ -248,7 +279,7 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
   }, [asked, scroller]);
   const live = state.tasks.find((x): x is CodeTask => !isUnreadableTask(x) && isActiveCode(x));
   const elsewhere = live && live.id !== task?.id;
-  const answer = (d: 'approve' | 'approve_all' | 'deny') => () => { if (task && approval) { held.current = !!here.current?.contains(document.activeElement); code.decide(task, d, approval.id); } };
+  const answer = (d: 'approve' | 'approve_all' | 'deny') => () => { if (task && approval) { held.current = !!here.current?.contains(document.activeElement); code.decide(task, d, approval.id); onAnswered(); } };
   return (
     <div ref={here} className="code-act">
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
