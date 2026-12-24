@@ -308,7 +308,30 @@ signs nothing, so a number beside it is ignored.
 A proof is good for one request within 60 seconds. On `grant_proof_stale` and `pickup_proof_stale` the reply
 carries `X-Noevia-Server-Time-Ms`. `X-Noevia-Caller` is a label for the audit log, never a credential.
 
-### 8.4 What the lock covers
+### 8.4 Which chats have read
+
+`users/<uid>/hermes-diary-chats.json` (0600) says which of Novie's chats have read the Diary. It is a record only: no
+request is decided by it yet. Every Diary read through this bridge writes and syncs it after the lock's file and before
+any text goes out; if that fails the answer is 500 `chat_record_failed` without text.
+
+- A read with a v2 proof marks its chat: the SHA-256 of the number, and the times of its first and last read. Any other
+  read moves `markedUntilMs` to now: every chat begun until then counts as marked.
+- It names at most 512 chats. Then the one whose first read is oldest goes and `markedUntilMs` moves to that read. A
+  chat begins before it reads, so the one that went stays marked.
+- `chats_never_read_diary` answers for a list of chats, and says yes only if each one is unmarked and began after
+  `markedUntilMs` (and five minutes, for two clocks that differ). When a chat began is read from Hermes's own number,
+  `api_<unix seconds>_<8 hex>`; a chat with any other number counts as marked. A forked or shortened chat has a new
+  number and an old content, so the list must hold the chats it came from.
+- The record begins when the server first starts with it, or at the first read. A missing, broken or unreadable record
+  marks every chat, and the next start or read begins a new one from that moment.
+- Reads it did not see: every version writes the lock's file at a read, so a later read there than in the record marks
+  every chat begun until that read. A record behind which the lock's file is missing or older is not used. A record put
+  in place more than a minute after its `writtenAtMs` (a restored copy) marks every chat begun until it was put there.
+  A disk set back as a whole, with its file times, is not noticed: delete the record then.
+
+Clearing a lock does not unmark a chat. In the audit log a read says `chatNumberCame`, true or false, never the number.
+
+### 8.5 What the lock covers
 
 The service token that read the Diary is locked to local use. The owner's browser, phone and other tokens are
 not, and work they start (connectors, sign-in renewal, CLI turns, agents, workflows, connected storage) keeps

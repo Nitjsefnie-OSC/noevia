@@ -367,6 +367,7 @@ fn write_events(app: &App, uid: &str, ip: IpAddr, class: &str, events: Vec<Event
                 lineage_hash_prefix: None,
                 caller: None,
                 taint_scope_mode: Some(app.hermes_diary_bridge.scope_mode().as_str().to_owned()),
+                chat_number_came: None,
             },
         );
     }
