@@ -110,3 +110,19 @@ test('opening Settings from code on a named page lands on that page with its hea
     assert.equal(d.q('[data-settings-page] h1').textContent.trim(), 'Connected apps');
   });
 });
+
+test('Restore defaults in the app: a chosen logo goes back to the planet, on the page and in what is saved; the question says it cannot be undone, and no Undo claims otherwise', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler }, async (d) => {
+    await shell(d);
+    const root = d.w.document.documentElement; const one = (sel) => d.w.document.querySelector(sel);
+    await d.waitFor(() => one('[data-logo-choice="phases"]'), { what: 'the logos' });
+    await d.click(one('[data-logo-choice="phases"]'));
+    assert.equal(root.dataset.logo, 'phases'); assert.equal(d.w.localStorage.getItem('noevia.v2.logo'), '"phases"');
+    await d.click(one('[data-ap="colors"] [data-restore-defaults]')); await d.settle(60);
+    const ask = one('[role="alertdialog"]'); assert.match(ask.textContent, /can't undo/);
+    await d.click([...ask.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Reset UI')); await d.settle(60);
+    assert.equal(root.dataset.logo, 'planet'); assert.equal(one('[data-logo-choice="planet"]').getAttribute('aria-pressed'), 'true');
+    assert.notEqual(d.w.localStorage.getItem('noevia.v2.logo'), '"phases"');
+    assert.equal(one('[data-ap-undo], [data-theme-mod-undo]'), null);
+  });
+});
