@@ -169,6 +169,7 @@ impl Door {
             ("NOEVIA_NOVIE_HEAR_KEY_FILE", at("ear-key")),
             ("NOEVIA_NOVIE_HEAR_HOST_KEY_FILE", at("ear-host")),
             ("NOEVIA_NOVIE_HEAR_WAIT_MS", "4000".into()),
+            ("NOEVIA_NOVIE_HEAR_ARRIVES_MS", "3000".into()),
         ]);
         all
     }
@@ -1263,19 +1264,24 @@ async fn signing_out_locks_the_door_and_a_new_session_starts_locked() {
     panic!("the door was not told");
 }
 
-#[tokio::test]
-async fn the_diary_lock_does_not_close_his_chat_and_opens_nothing_for_others() {
-    let (data, _door, him) = tab().await;
+/// The Diary lock on his account and on the other administrator's.
+fn lock_the_diary(data: &Path) {
     let now = noevia_server::identity::now_ms();
     let lock = json!({"version": 3, "taint": {
         "tainted": true, "firstTaintedAtMs": now - 60_000, "lastReadAtMs": now - 60_000,
         "minClearAtMs": now + 86_400_000, "lastGrantId": "g", "lastTokenId": "t", "clearedAtMs": null
     }});
     for account in [A, C] {
-        let dir = data.path().join("users").join(account);
+        let dir = data.join("users").join(account);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("hermes-diary-tainted.json"), lock.to_string()).unwrap();
     }
+}
+
+#[tokio::test]
+async fn the_diary_lock_does_not_close_his_chat_and_opens_nothing_for_others() {
+    let (data, _door, him) = tab().await;
+    lock_the_diary(data.path());
     // The lock is really on: an address that may lead out is refused.
     let out = call(him.at, "GET", "/api/novie-tap/status", &him.headers(), "").await;
     assert_eq!(out.status, 403, "{}", out.text);
@@ -1666,6 +1672,61 @@ async fn only_in_his_open_chat_and_nobody_gets_words_after_a_sign_out() {
     assert_eq!(door.sounds().len(), 1);
     assert_ne!(said.status, 200);
     assert!(!said.text.contains("lemon"), "{}", said.text);
+}
+
+/// A phone that loses its network in the middle of its sound. The connection stays open, as it does then.
+#[tokio::test]
+async fn sound_that_stops_coming_does_not_keep_the_place() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (_data, door, him) = ear().await;
+    let mut phone = TcpStream::connect(him.at).await.unwrap();
+    let mut head = format!(
+        "POST /api/novie-tab/hear HTTP/1.1\r\nhost: front.test\r\ncontent-type: {PLAIN}\r\ncontent-length: 32000\r\n"
+    );
+    for (k, v) in him.headers() {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    phone.write_all(head.as_bytes()).await.unwrap();
+    phone.write_all(&tone(16_000)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(code(&him.speak(tone(320)).await), (429, "busy".into()));
+    let mut said = vec![0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(10), phone.read(&mut said))
+        .await
+        .expect("it still waits for the rest")
+        .unwrap();
+    let said = String::from_utf8_lossy(&said[..n]).into_owned();
+    assert!(said.starts_with("HTTP/1.1 400"), "{said}");
+    // The place is free with the old connection still open, and the half of a sentence went nowhere.
+    assert_eq!(him.speak(tone(320)).await.status, 200);
+    assert_eq!(door.sounds(), [320]);
+    drop(phone);
+}
+
+/// His voice goes to one private address of his own, so the lock leaves it open; for everybody else it stays shut.
+#[tokio::test]
+async fn under_the_diary_lock_he_can_speak_and_others_cannot() {
+    let (data, door, him) = ear().await;
+    lock_the_diary(data.path());
+    let out = call(him.at, "GET", "/api/novie-tap/status", &him.headers(), "").await;
+    assert_eq!(out.status, 403, "the lock is on: {}", out.text);
+    let said = him.speak(tone(320)).await;
+    assert_eq!(said.json(), json!({"text": "Novi, water the lemon tree."}));
+    assert_eq!(door.sounds(), [320]);
+    for cookie in [OTHER_ADMIN, MEMBER] {
+        let who = [
+            ("cookie", cookie),
+            ("origin", OURS),
+            ("x-csrf-token", "csrf"),
+        ];
+        let said = send_sound(him.at, &who, PLAIN, tone(320)).await;
+        assert_ne!(said.status, 200, "{cookie}: {}", said.text);
+        assert!(!said.text.contains("lemon"), "{}", said.text);
+    }
+    let said = send_sound(him.at, &[("cookie", OTHER_ADMIN)], PLAIN, tone(320)).await;
+    assert_eq!(said.status, 403, "{}", said.text);
+    assert_eq!(door.sounds(), [320], "no sound of theirs went on");
 }
 
 #[tokio::test]

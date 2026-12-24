@@ -35,6 +35,8 @@ pub const KEY_FILE_ENV: &str = "NOEVIA_NOVIE_HEAR_KEY_FILE";
 pub const HOST_KEY_FILE_ENV: &str = "NOEVIA_NOVIE_HEAR_HOST_KEY_FILE";
 /// How long to wait for the words (milliseconds; unset: [`WAIT`], or [`WAIT_AFTER_REST`]). Tests shorten it.
 pub const WAIT_ENV: &str = "NOEVIA_NOVIE_HEAR_WAIT_MS";
+/// How long his sound may take to arrive (milliseconds; unset: [`ARRIVES`]). Tests shorten it.
+pub const ARRIVES_ENV: &str = "NOEVIA_NOVIE_HEAR_ARRIVES_MS";
 
 /// The flag in `GET /api/features`, for that one account.
 pub const FLAG: &str = "novieHears";
@@ -42,6 +44,8 @@ pub const FLAG: &str = "novieHears";
 pub const HOST_ALIAS: &str = "novie-hear";
 /// Two minutes of 16 kHz, one channel, 16 bit.
 pub const LONGEST_SOUND: usize = 120 * 16_000 * 2;
+/// The page itself gives up after two minutes. A phone that has lost its network must not keep the one place longer.
+const ARRIVES: Duration = Duration::from_secs(130);
 const WAIT: Duration = Duration::from_secs(10);
 /// The service forgets its model after ten quiet minutes and needs a few seconds to load it again.
 const WAIT_AFTER_REST: Duration = Duration::from_secs(20);
@@ -52,6 +56,7 @@ const LONGEST_LINE: u64 = 64 * 1024;
 #[derive(Clone)]
 pub struct Hear {
     line: Line,
+    arrives: Duration,
     wait: Option<Duration>,
     /// When it last answered with words.
     last: Arc<Mutex<Option<Instant>>>,
@@ -83,15 +88,18 @@ impl Hear {
         if line.user == door.user && line.at == door.at {
             return Err(format!("{AT_ENV}: not the account of her door"));
         }
-        let wait = match value(WAIT_ENV).as_str() {
-            "" => None,
+        let time = |name: &str, most: u64| match value(name).as_str() {
+            "" => Ok(None),
             v => match v.parse::<u64>() {
-                Ok(ms) if (100..=60_000).contains(&ms) => Some(Duration::from_millis(ms)),
-                _ => return Err(format!("{WAIT_ENV}: want 100 to 60000 milliseconds")),
+                Ok(ms) if (100..=most).contains(&ms) => Ok(Some(Duration::from_millis(ms))),
+                _ => Err(format!("{name}: want 100 to {most} milliseconds")),
             },
         };
+        let arrives = time(ARRIVES_ENV, 130_000)?.unwrap_or(ARRIVES);
+        let wait = time(WAIT_ENV, 60_000)?;
         Ok(Some(Hear {
             line,
+            arrives,
             wait,
             last: Arc::default(),
             one: Arc::new(Semaphore::new(1)),
@@ -186,8 +194,10 @@ pub async fn serve(
     let _one = Arc::clone(&hear.one)
         .try_acquire_owned()
         .map_err(|_| Why::Busy)?;
-    let read = crate::account_routes::read_body(body, LONGEST_SOUND).await;
-    let read = read.map_err(|()| Why::BadRequest)?;
+    // Broken off, or no end in sight: the same, and the place is free again.
+    let read = crate::account_routes::read_body(body, LONGEST_SOUND);
+    let read = timeout(hear.arrives, read).await;
+    let read = read.unwrap_or(Err(())).map_err(|()| Why::BadRequest)?;
     if read.over {
         return Err(Why::TooLong.into());
     }
@@ -303,6 +313,7 @@ mod tests {
                 host_key_file: "/x".into(),
                 path: String::new(),
             },
+            arrives: ARRIVES,
             wait: None,
             last: Arc::default(),
             one: Arc::new(Semaphore::new(1)),

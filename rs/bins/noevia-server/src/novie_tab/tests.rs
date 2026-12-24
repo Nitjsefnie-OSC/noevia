@@ -186,6 +186,7 @@ fn speaking_is_off_by_default_and_has_a_key_and_an_account_of_its_own() {
         (hear::KEY_FILE_ENV, String::new()),
         (hear::HOST_KEY_FILE_ENV, env[HOST_KEY_FILE_ENV].clone()),
         (hear::WAIT_ENV, "60001".into()),
+        (hear::ARRIVES_ENV, "130001".into()),
     ] {
         let mut env = env.clone();
         env.insert(name, wrong.clone());

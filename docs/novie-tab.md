@@ -110,6 +110,10 @@ was said comes back as text **in the box**, where it can be changed. Nothing is 
 Codes when there is no text: `too_long`, `bad_request`, `busy`, `no_room`, `broken`, and `lost` when the service isn't there, breaks off, doesn't answer in time (20
 seconds after nine quiet minutes, otherwise 10) or says something this version doesn't know.
 
+His sound has 130 seconds to arrive. After that it is dropped, so a phone that lost its network doesn't keep the one place.
+
+Under the account's Diary lock he can still speak: like her door, the listening service is one private address with a pinned host key.
+
 ## Tests
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
