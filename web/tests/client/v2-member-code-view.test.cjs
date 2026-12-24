@@ -75,7 +75,6 @@ test('R4-4: a member with no tasks reads one coherent read-only empty state', as
     assert.equal(d.text().split(LINE).length - 1, 1, 'the read-only line, once');
   });
 });
-});
 
 test('an administrator has every control and no read-only line', async () => {
   const a = codeServer({ tasks: [EDIT] });
