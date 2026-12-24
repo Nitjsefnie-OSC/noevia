@@ -1012,6 +1012,14 @@ async function streamEngine(res, b) {
 const CLI_RUNNER = process.env.QA_CLI_RUNNER === '1';
 const CLI_REPLAY_BYTES = 64 * 1024;
 const cliOff = new Set(); // `${user}:${cli}` switched off (S4a): the sign-in stays, chats stop using it
+// POST /api/qa-sign-ins (with QA_CLI_RUNNER=1): made-up accounts for the "what it gives" pictures. { accounts: { claude: {state, email, models, uses} }, rows: ['claude-cli', …] listed in
+// /api/providers, chatSource: false leaves the per-chat mark out, old: true adds the old ChatGPT connection, harness: a signed-in coding assistant, failProviders: true answers 500 }.
+let signIns = null;
+const SIGN_IN_LABEL = { 'claude-cli': 'Claude (your subscription)', 'codex-cli': 'ChatGPT via Codex (your subscription)', 'gemini-cli': 'Gemini (your subscription)' };
+const signInRows = () => [
+  ...(signIns.old ? [{ id: 'qa-old-gpt', label: 'ChatGPT', kind: 'chatgpt-oauth', connection: 'connected', external: true, shared: false, ...(signIns.chatSource === false ? {} : { chatSource: 'provider:qa-old-gpt' }) }] : []),
+  ...(signIns.rows || []).map((id) => ({ id, label: SIGN_IN_LABEL[id], kind: id, external: true, shared: false, connection: 'connected', interactiveOnly: true, ...(signIns.chatSource === false ? {} : { chatSource: `cli:${id}` }) })),
+];
 const cliState = { busy: Number(process.env.QA_CLI_BUSY || 0), timeoutMs: Number(process.env.QA_CLI_TIMEOUT_MS || 600000), byUser: new Map(), logins: new Map(), streams: new Set() };
 const CLI_INFO = {
   claude: { title: 'Claude (your subscription)', via: 'Claude Code', version: '2.1.40' },
@@ -1034,7 +1042,7 @@ function cliProvider(user, cli) {
   const row = cliRows(user)[cli];
   const info = CLI_INFO[cli];
   const live = [...cliState.logins.values()].find((l) => l.user === user && l.cli === cli && !l.exit);
-  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', enabled: !cliOff.has(`${user}:${cli}`), loginId: live ? live.id : null };
+  return { cli, title: info.title, via: info.via, installed: cli !== 'freebuff', version: info.version, state: row.state, plan: row.plan, email: row.email, checkedAt: row.checkedAt, canSignIn: cli !== 'freebuff', enabled: !cliOff.has(`${user}:${cli}`), loginId: live ? live.id : null, ...(signIns?.accounts?.[cli] || {}) };
 }
 /** The next event id of a login: every event, including a re-sent `url` and a replay, takes the next number. */
 const cliNextId = (login) => ++login.seq;
@@ -1110,6 +1118,7 @@ function cliRoute(req, res, p, url, b, user, json) {
     json({ ok: true });
     return true;
   }
+  if (p === '/api/qa-sign-ins' && req.method === 'POST') { signIns = b; json({ ok: true }); return true; }
   if (!p.startsWith('/api/cli-providers')) return false;
   if (!CLI_RUNNER) { json({ error: 'not found' }, 404); return true; }
   const parts = p.split('/').slice(3); // [cli?, action?, loginId?, sub?]
@@ -1744,6 +1753,9 @@ http.createServer(async (req, res) => {
     state.chatCalls += 1;
     state.lastChat = b;
     // #223: a request that names a model (`routing` 'manual') is answered by that model, and the reply text says which two fields arrived, so a test can read them.
+    // As the server (noevia#4663): a model the account's program does not list is refused before anything is sent to it.
+    const pickedRow = signIns && typeof b.source === 'string' && b.source.startsWith('cli:') ? b.source.slice(4) : '';
+    if (pickedRow && b.model !== pickedRow && !(signIns.accounts?.[pickedRow === 'gemini-cli' ? 'agy' : pickedRow.replace(/-cli$/, '')]?.models || []).some((x) => x.id === b.model)) return json({ error: 'The model chosen for this chat is not available.', code: 'chat_model_unavailable' }, 409);
     const choiceNote = PER_CHAT_MODEL && (b.routing !== undefined || b.model !== undefined) ? ` [routing=${b.routing ?? '-'} model=${b.model ?? '-'}${b.role !== undefined ? ` role=${b.role}` : ''}]` : '';
     const choiceModel = PER_CHAT_MODEL && b.routing === 'manual' && typeof b.model === 'string' ? b.model : undefined;
     // C15 Compact: the chat's memory reads lower afterwards.
@@ -2503,7 +2515,8 @@ http.createServer(async (req, res) => {
     if (b.moveToMachine) { state.models = state.models.filter((x) => x.name !== b.moveToMachine.model); (state.rolesMoved = state.rolesMoved || []).push(b.moveToMachine); }
     return json({ ok: true });
   }
-  if (p === '/api/routing-mode') return json({ enabled: true, mode: 'local', storedMode: 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], admin: true });
+  if (p === '/api/routing-mode' && req.method === 'PUT' && signIns) { signIns.cloudDefault = b.cloud?.providerId || ''; signIns.routingMode = b.mode; }
+  if (p === '/api/routing-mode') return json({ ...(signIns?.cloudDefault ? { cloud: { providerId: signIns.cloudDefault, fast: '', smart: '', code: '' } } : {}), enabled: true, mode: signIns?.routingMode || 'local', storedMode: signIns?.routingMode || 'local', whenSensitive: 'ask', allowed: ['local', 'hybrid', 'cloud'], admin: true });
   if (p === '/api/chat-framing/preferences') return json({ autoAccept: false, keepReasoningTraces: true });
   if (p === '/api/chat-framing/suggest' && req.method === 'POST') return process.env.QA_FRAMING === '1' ? json({ frame: { projectId: 'proj-qa1', kind: 'question', tags: ['homelab', 'shares'], links: ['qa-c1'], confirmed: false, source: 'suggested' } }) : json({ frame: null });
   if ((m = /^\/api\/chats\/([^/]+)\/context-window$/.exec(p))) return json({ meter: { historyCount: 2, model: 'Synthetic-27B', limit: 10000, limitSource: 'Configured backend context', used: state.ctxUsed, reserve: 1000, safety: 500, threshold: 8000, parts: [{ name: 'Messages & summary', tokens: Math.max(0, state.ctxUsed - 1100) }, { name: 'Instructions, memory & sources', tokens: 900 }, { name: 'Tools', tokens: 200 }], compactedAt: null, covered: 0, updatedAt: Date.now() } });
@@ -2554,7 +2567,7 @@ http.createServer(async (req, res) => {
   }
   if (p === '/api/integrations/storage') return json(state.storage);
   // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).
-  if (HARNESSES_ON && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: QA_HARNESSES });
+  if (HARNESSES_ON && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: signIns ? signIns.harnesses || [] : QA_HARNESSES });
   if (HARNESSES_ON && p === '/api/code/policy') {
     // As the server answers with nothing saved (#4089): reading in the project is allowed, everything else asks.
     state.policy = state.policy || Object.fromEntries(POLICY_CATS.map((c) => [c, c === 'read_workspace' ? 'always' : 'ask']));
@@ -2642,6 +2655,7 @@ http.createServer(async (req, res) => {
   if (p === '/api/providers/chatgpt/device' && req.method === 'POST') { if (failWrite) return json({ error: 'boom' }, 502); state.chatgpt.polls = 0; return json({ loginId: 'qa-login-1', userCode: 'QA-CHATGPT-1234', verificationUrl: 'https://auth.openai.com/codex/device', interval: 1, expiresAt: Date.now() + 600000 }); }
   if (p === '/api/providers/chatgpt/device/poll' && req.method === 'POST') { if (++state.chatgpt.polls < 3) return json({ state: 'pending', interval: 1 }); state.chatgpt = { state: 'connected', account: { email: 'qa.tester@example.com', plan: 'Plus' }, polls: 0 }; return json({ state: 'connected' }); }
   if (p === '/api/providers/chatgpt/device/cancel' && req.method === 'POST') return json({ ok: true });
+  if (p === '/api/providers/chatgpt' && req.method === 'DELETE' && signIns) { signIns.old = false; return json({ ok: true }); }
   if (p === '/api/providers/chatgpt' && req.method === 'DELETE') { state.chatgpt = { state: 'disconnected', polls: 0 }; return json({ ok: true }); }
   if (p === '/api/providers/chatgpt') return json({ state: state.chatgpt.state, account: state.chatgpt.account });
   if ((m = /^\/api\/providers\/([^/]+)$/.exec(p)) && req.method === 'DELETE') { state.providers = state.providers.filter((x) => x.id !== m[1]); return json({ ok: true }); }
@@ -2656,7 +2670,8 @@ http.createServer(async (req, res) => {
   // rs#946: a member gets no address and no masked key on the default and the shared rows (web#315).
   const providerView = (r) => (USER.role === 'admin' || !(r.isDefault || r.shared) ? r : (({ baseUrl, apiKeyMasked, ...rest }) => rest)(r));
   // Like the server: a signed-in subscription adds its own row, so a project can be answered by it.
-  if (p === '/api/providers') return json({ providers: [...(process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers), ...(CLI_RUNNER && cliRows(USER.username).claude.state === 'signed_in' ? [{ id: 'claude-cli', label: 'Claude', baseUrl: '', kind: 'claude-cli' }] : [])].map(providerView) });
+  if (p === '/api/providers' && signIns?.failProviders) return json({ error: 'boom' }, 500);
+  if (p === '/api/providers') return json({ providers: signIns ? [...state.providers, ...signInRows()].map(providerView) : [...(process.env.QA_CHATGPT === '1' ? [...state.providers, { id: 'qa-gpt', label: 'ChatGPT', baseUrl: 'https://chatgpt.invalid', kind: 'chatgpt-oauth' }] : state.providers), ...(CLI_RUNNER && cliRows(USER.username).claude.state === 'signed_in' ? [{ id: 'claude-cli', label: 'Claude', baseUrl: '', kind: 'claude-cli' }] : [])].map(providerView) });
   // QA_FLOWS=1: Noevia's own workflows, enough to list, add and see them.
   if (process.env.QA_FLOWS === '1' && p === '/api/flows/runs') return json({ runs: [] });
   if (process.env.QA_FLOWS === '1' && p === '/api/flows' && req.method === 'GET') return json({ flows: state.flows || [] });
