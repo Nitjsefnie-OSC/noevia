@@ -48,6 +48,7 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.show": "Mostrar {name}",
   "settings.theme.showing": "Mostrando {name}",
   "settings.theme.showingBefore": "Mostrando el anterior",
+  "settings.theme.rich": "Colores más intensos",
   "settings.preset.burgundy": "Noevia Borgoña",
   "settings.preset.cobalt": "Cobalto de medianoche",
   "settings.preset.terracotta": "Terracota cálida",

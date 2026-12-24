@@ -47,6 +47,7 @@ export const EN_GB_SETTINGS = {
   "settings.theme.show": "Show {name}",
   "settings.theme.showing": "Showing {name}",
   "settings.theme.showingBefore": "Showing the one before",
+  "settings.theme.rich": "Richer colours",
   "settings.preset.burgundy": "Noevia Burgundy",
   "settings.preset.cobalt": "Midnight Cobalt",
   "settings.preset.terracotta": "Warm Terracotta",

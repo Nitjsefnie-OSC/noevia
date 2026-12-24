@@ -48,6 +48,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.theme.show": "{name} zeigen",
   "settings.theme.showing": "{name} wird gezeigt",
   "settings.theme.showingBefore": "Zeigt das vorherige Design",
+  "settings.theme.rich": "Kräftigere Farben",
   "settings.preset.burgundy": "Noevia Bordeaux",
   "settings.preset.cobalt": "Mitternachtskobalt",
   "settings.preset.terracotta": "Warmes Terrakotta",
