@@ -4,9 +4,6 @@ Owner-controlled borrowed intelligence on a **mock loopback endpoint only**. Lib
 wired to nothing: it adds no switch, changes no switch inventory and is not called by
 `noevia-server`. Wiring it in, or any setting that turns it on, needs separate security approval.
 
-One part has a caller: `looks_like_credential`, a pure scan of a text, is what noevia-server's `chat_suggest.rs` asks before a
-suggested fact is shown or kept.
-
 Design source: `sources/BORROWED-INTELLIGENCE.md` (owner idea and endorsed design, 2026-12-11) and
 `Goal-v4-proposal/BUILDOUTS.md` section 1F.
 

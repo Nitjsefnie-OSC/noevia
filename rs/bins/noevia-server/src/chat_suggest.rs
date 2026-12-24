@@ -27,7 +27,7 @@ const MARKS: &str = "foreign-chats";
 
 /// Whether a text holds a password or a key.
 pub(crate) fn secret(text: &str) -> bool {
-    borrowed_intelligence::looks_like_credential(text)
+    autorouter::memory_identity::contains_secret(text)
 }
 
 fn mark_file(user_dir: &Path, chat: &str) -> PathBuf {

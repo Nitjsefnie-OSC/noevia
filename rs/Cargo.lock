@@ -2883,7 +2883,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "boot-schema",
- "borrowed-intelligence",
  "brotli",
  "browser-cdp",
  "browser-task",
