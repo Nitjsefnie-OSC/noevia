@@ -23,11 +23,14 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use bytes::{Bytes, BytesMut};
+use http_body::{Body as HttpBody, Frame, SizeHint};
 use inference_admission::{LeaseKey, Priority, Refusal, RowStatus, Scheduler, WaiterKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 
@@ -785,10 +788,15 @@ impl Live {
                     Line::Queue(waiter) => inner.sched.waiter_place(now, waiter),
                     Line::Arriving | Line::Hold => None,
                 };
-                let (position, eta) = place.unwrap_or((1, None));
+                let (position, eta, behind) = match (view.line, place) {
+                    (_, Some((at, eta))) => (at, eta, behind(inner, &runs)),
+                    (Line::Hold, None) => (1, None, Some("hold")),
+                    // Just arrived, or its turn came this moment: it is in no line.
+                    (Line::Arriving | Line::Queue(_), None) => (0, None, None),
+                };
                 json!({
                     "position": position,
-                    "behind": behind(inner, &runs, view.line),
+                    "behind": behind,
                     "leftS": eta.map(|ms| ms.div_ceil(1000)),
                 })
             }
@@ -856,26 +864,27 @@ impl Live {
     }
 }
 
-/// What a waiting request waits for: a kind, never whose.
-fn behind(inner: &Inner, runs: &Runs, line: Line) -> &'static str {
+/// What a request in line waits for: a kind, never whose. `None` when none of them is true, as in the
+/// time the engine is kept free after a chat.
+fn behind(inner: &Inner, runs: &Runs) -> Option<&'static str> {
     let sched = &inner.sched;
-    if line == Line::Hold || sched.held() || sched.in_maintenance() {
-        return "hold";
+    if sched.held() || sched.in_maintenance() {
+        return Some("hold");
     }
     let chats = || runs.map.values().filter(|r| r.chat);
     if sched.is_transitioning() || chats().any(|r| r.phase == Phase::Loading) {
-        return "model";
+        return Some("model");
     }
     let mut busy = chats()
         .map(|r| r.class)
         .chain(sched.lease_classes())
         .peekable();
-    if busy.peek().is_some() && busy.all(|class| class == Priority::Background) {
+    busy.peek()?;
+    Some(if busy.all(|class| class == Priority::Background) {
         "background"
     } else {
-        // Someone's chat, or the time the engine is kept free after one.
         "chat"
-    }
+    })
 }
 
 // ---- one request of a track ----
@@ -910,6 +919,29 @@ impl Turn {
 
     pub(crate) fn held(&self) {
         self.waits(Line::Hold);
+    }
+
+    /// It goes to the engine without being counted: the gate sees when its answer begins and ends, not
+    /// what is in it.
+    pub(crate) fn sent(&self) {
+        self.track.update(self.id, |v| v.enter(Phase::Reading));
+    }
+
+    /// The answer to a request that was only [`sent`](Self::sent).
+    pub(crate) fn answered(mut self, response: Response) -> Response {
+        let status = response.status();
+        if !status.is_success() {
+            self.finish(End::of_engine(u64::from(status.as_u16()), None));
+            return response;
+        }
+        response.map(|body| {
+            let mut body = Uncounted {
+                body,
+                turn: Some(self),
+            };
+            body.see_end();
+            Body::new(body)
+        })
     }
 
     pub(crate) fn refused(mut self, refusal: Refusal) {
@@ -952,6 +984,54 @@ impl Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         self.finish(End::new("client_left", false));
+    }
+}
+
+/// The answer to a request that was sent on without being counted. Dropped early: its client left.
+struct Uncounted {
+    body: Body,
+    turn: Option<Turn>,
+}
+
+impl Uncounted {
+    fn over(&mut self, end: End) {
+        if let Some(mut turn) = self.turn.take() {
+            turn.finish(end);
+        }
+    }
+
+    /// Nobody asks a body again once it says that it is over.
+    fn see_end(&mut self) {
+        if self.body.is_end_stream() {
+            self.over(End::new("finished", false));
+        }
+    }
+}
+
+impl HttpBody for Uncounted {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let poll = Pin::new(&mut self.body).poll_frame(cx);
+        match &poll {
+            Poll::Ready(None) => self.over(End::new("finished", false)),
+            Poll::Ready(Some(Err(_))) => self.over(End::new("engine_restarted", true)),
+            Poll::Ready(Some(Ok(_))) => self.see_end(),
+            Poll::Pending => {}
+        }
+        poll
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
     }
 }
 
