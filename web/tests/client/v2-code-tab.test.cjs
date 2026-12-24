@@ -367,6 +367,6 @@ test('the project a task is listed under is chosen with the folder and kept for 
     assert.equal(d.q('[data-under]').textContent, 'Listed under: Garage');
     await d.shut('folder');
     await d.click(d.button('Start task')); await d.settle(100);
-    assert.equal(count(d.requests, /\/projects\/p2\/code\/tasks$/, 'POST'), 1);
+    assert.equal(count(d.requests, /\/projects\/p2\/code$/, 'POST'), 1);
   });
 });

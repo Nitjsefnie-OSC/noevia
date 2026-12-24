@@ -2170,7 +2170,7 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (prefers-reduced-transparency: reduce) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 @media (forced-colors: active) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 /* A sheet of choices (components/ChoiceSheet.tsx) is read against its own colour, never through it. */
-:root:root:root .nv-drawer:has(> .choice-sheet) { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none }
+.nv-drawer:has(> .choice-sheet) { --glass-strength: 100% }
 /* A bottom sheet has no bottom edge. */
 /* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
    page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */

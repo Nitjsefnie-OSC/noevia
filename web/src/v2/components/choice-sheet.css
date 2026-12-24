@@ -18,6 +18,6 @@
 .choice-more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 @media (hover: hover) and (pointer: fine) { .choice-more:enabled:hover { color: var(--text) } }
 [data-slot="drawer-content"] .choice-more { min-height: 48px; font-size: 14px }
-.choice-group > input { margin: var(--sp-1) var(--sp-2) }
+.choice-group > input { width: calc(100% - 2 * var(--sp-2)); margin: var(--sp-1) var(--sp-2) }
 [data-slot="drawer-content"] .choice-group > button { min-height: 48px; font-size: 16px }
 @media (hover: hover) and (pointer: fine) { .choice-group > button:enabled:hover { background: var(--hover) } }
