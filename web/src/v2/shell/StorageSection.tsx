@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { cancelNextcloud, fetchStorage, findStorageSpace, pollNextcloud, saveStorage, startNextcloud, testStorage, type StorageConnection, type StorageSaveResult } from '../../shared/api';
+import { cancelNextcloud, fetchStorage, findStorageSpace, pollNextcloud, releaseFormerFolder, saveStorage, startNextcloud, testStorage, type StorageConnection, type StorageSaveResult } from '../../shared/api';
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../components/ui/alert-dialog';
 import { Button } from '../components/ui/button';
 import { webUrl } from '../lib/safe-url';
 import { Input } from '../components/ui/input';
@@ -229,6 +230,53 @@ function StorageEditor({ onSaved, pollMs }: { onSaved: (c: StorageConnection) =>
   );
 }
 
+/** Folders that were the Diary folder before (#4540). They stay as private as the Diary until the person says, one by one and asked again, that a
+ *  folder is not. The one in use now is left out: it can't stop being private here. */
+function FormerFolders({ storage, onChanged }: { storage: StorageConnection; onChanged: (c: StorageConnection) => void }) {
+  const t = useT();
+  const [asking, setAsking] = useState('');
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState('');
+  const [problem, setProblem] = useState('');
+  const folders = (storage.formerFolders ?? []).filter((f) => f !== storage.corpusRoot.replace(/^[/\s]+|[/\s]+$/g, ''));
+  const release = async () => {
+    setBusy(true); setProblem('');
+    try { onChanged(await releaseFormerFolder(asking)); setDone(t('account.storage.formerDone', { name: asking })); }
+    catch { setProblem(t('account.storage.formerFailed')); } finally { setBusy(false); setOpen(false); }
+  };
+  if (!folders.length && !done) return null;
+  return (
+    <div data-storage-former="" className="flex flex-col gap-2">
+      {!!folders.length && (
+        <div>
+          <p className="text-sm text-fg">{t('account.storage.formerTitle')}</p>
+          <p className="text-xs text-fg-subtle">{t('account.storage.formerHint')}</p>
+        </div>
+      )}
+      {folders.map((f) => (
+        <Row key={f} label={f}>
+          <Button size="sm" variant="secondary" disabled={busy} aria-label={`${t('account.storage.formerRelease')}: ${f}`} onClick={() => { setDone(''); setProblem(''); setAsking(f); setOpen(true); }}>{t('account.storage.formerRelease')}</Button>
+        </Row>
+      ))}
+      {done && <p role="status" className="text-xs text-fg-muted">{done}</p>}
+      {problem && <p role="alert" className="text-xs text-danger">{problem}</p>}
+      <AlertDialog open={open} onOpenChange={(o) => { if (!o && !busy) setOpen(false); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('account.storage.formerAsk', { name: asking })}</AlertDialogTitle>
+            <AlertDialogDescription>{t('account.storage.formerAskHint')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={busy}>{t('common.cancel')}</AlertDialogCancel>
+            <Button variant="destructive" disabled={busy} onClick={() => void release()}>{busy ? t('account.devices.working') : t('account.storage.formerRelease')}</Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
 /** Settings > Integrations > Storage. Shows where files live and which folder the Diary uses; both can be changed while the Diary is on. */
 export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS, onChanged }: { pollMs?: number; onChanged?: () => void }) {
   const t = useT();
@@ -264,6 +312,7 @@ export function StorageSection({ pollMs = NEXTCLOUD_POLL_MS, onChanged }: { poll
         <StorageFolder storage={storage} onCancel={closeFolder}
           onSaved={(saved) => { setStorage(saved); setSavedText(savedNote(saved, t('account.storage.folderSaved', { name: saved.corpusRoot || t('account.storage.folderTop') }), true)); closeFolder(); onChanged?.(); }} />
       )}
+      {storage && <FormerFolders storage={storage} onChanged={(saved) => { setStorage(saved); setSavedText(''); }} />}
       {savedText && <p role="status" className="text-xs text-fg-muted">{savedText}</p>}
       {storage && diaryOn && editing !== 'connection' && <Button variant="secondary" className="self-start" onClick={() => show('connection')}>{storage.secretNeedsReauth ? t('account.storage.signInAgain') : remote ? t('account.storage.changeConnection') : t('account.storage.change')}</Button>}
       {storage && !diaryOn && <p className={note}>{t('account.storage.diaryOff')}</p>}

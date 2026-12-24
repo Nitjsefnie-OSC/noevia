@@ -185,7 +185,7 @@ export const deleteUser = (id: string, username: string): Promise<DeleteUserResu
   if (!r.ok) throw new Error(result.error || `Delete failed: ${r.status}`);
   return result as DeleteUserResult;
 });
-export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean }
+export interface StorageConnection { kind: 'local' | 'nextcloud' | 'webdav' | 's3'; baseUrl: string; bucket?: string; region?: string; username: string; corpusRoot: string; secretConfigured?: boolean; secretNeedsReauth?: boolean; /** #4540: folders that were the Diary folder before, as private as it. */ formerFolders?: string[] }
 export const fetchStorage = () => getJson<StorageConnection>('/api/integrations/storage');
 export interface StorageBrowseEntry { name: string; path: string; isDir: boolean; size: number | null; ext: string }
 /** Browse folders/files in the account's connected storage (GET /api/integrations/storage/files[/<path>]). */
@@ -211,6 +211,8 @@ export const testStorage = (body: Partial<StorageConnection> & { secret?: string
 /** #2768: the WebDAV address of the account's own space, as the storage server's own list names it, asked with the typed login (or the
  *  saved password, under Test's rule). Nothing is saved. `storageSpaceNotOffered`: this server names none. */
 export const findStorageSpace = (body: Partial<StorageConnection> & { secret?: string; useSavedSecret?: boolean }) => postJson<{ webDavUrl: string }>('/api/integrations/storage/space', body);
+/** #4540: that former Diary folder is an ordinary one from now on. Answers the connection. */
+export const releaseFormerFolder = (folder: string) => postJson<StorageConnection>('/api/integrations/storage/former-folder', { folder });
 /** #1427: a Nextcloud sign-in failure keeps the server's `code` (nextcloudUnreachable, nextcloudNotFound,
  *  nextcloudThrottled, nextcloudHttpsRequired, nextcloudFlowExpired, storageLoginRejected) plus
  *  `reason` and `retryAfter`, so the screen can say what actually happened. */

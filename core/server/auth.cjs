@@ -389,6 +389,15 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
     return !supplied || supplied === origin || trustedOrigins.has(supplied);
   }
 
+  function formerFolders(userId) {
+    const value = db.prepare('SELECT value FROM settings WHERE key=?').get(`storage:former-diary-folders:${userId}`)?.value;
+    if (value === undefined) return {};
+    try {
+      const list = JSON.parse(value);
+      if (Array.isArray(list) && list.every((f) => typeof f === 'string')) return list.length ? { formerFolders: list } : {};
+    } catch { /* damaged: refused below */ }
+    return { formerFolders: null };
+  }
   function audit(action, actor, target, detail = {}) {
     db.prepare('INSERT INTO audit_events(actor_user_id,target_user_id,action,detail,created_at) VALUES(?,?,?,?,?)')
       .run(actor || null, target || null, action, JSON.stringify(detail), Date.now());
@@ -413,6 +422,8 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
     },
     // deleteUser is gone (sbstndalton/noevia#2190, #2191 round 9): the Rust front deletes accounts
     // (rust-admin-users.cjs); this process refuses any delete of `users` (rust-auth.cjs).
+    // `formerFolders` (noevia#4540), only when there are any: the folders that were the Diary folder before, as private as it. The Rust front
+    // writes the list (server-store `former_diary_folders`). `null`: it can't be read, so provider-egress.cjs refuses.
     getStorage(userId, includeSecret = false) {
       const row = db.prepare('SELECT * FROM storage_connections WHERE user_id=?').get(userId);
       if (!row) return { kind: 'local', baseUrl: '', bucket: '', region: DEFAULT_S3_REGION, username: '', corpusRoot: '' };
@@ -431,7 +442,7 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
         }
       }
       return { kind: row.kind, baseUrl: row.base_url, bucket: row.bucket || '', region: normalizeS3Region(row.region), username: row.username, corpusRoot: row.corpus_root,
-        secret: includeSecret ? plain : undefined, secretConfigured: !!plain, secretNeedsReauth: needsReauth };
+        secret: includeSecret ? plain : undefined, secretConfigured: !!plain, secretNeedsReauth: needsReauth, ...formerFolders(userId) };
     },
     // saveStorage is gone (sbstndalton/noevia#2190 round 4): the Rust front saves the row
     // (PUT /api/integrations/storage, a completed Nextcloud sign-in, the legacy WebDAV setup through

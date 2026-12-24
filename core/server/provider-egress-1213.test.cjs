@@ -14,7 +14,7 @@ const skipWasm = !require('node:fs').existsSync(wasmFile) && process.env.DAV_PAR
 // Guards a wrong test signature (options passed twice makes node:test take the second object as the body, so the body never
 // runs and the test reports ok): when the module is there, every guarded body must have run.
 let ran = 0;
-test.after(() => { if (!skipWasm) assert.equal(ran, 5, 'a wasm-guarded test body did not run'); });
+test.after(() => { if (!skipWasm) assert.equal(ran, 6, 'a wasm-guarded test body did not run'); });
 const refusal = (toolName, rawArgs, provider = EXTERNAL_PROVIDER) => pe.toolRefusal({ provider, toolName, rawArgs, storage: STORAGE });
 
 test('a favourites listing is refused for an external provider: it names no path (#1213)', { skip: skipWasm }, () => {
@@ -51,6 +51,15 @@ test('a path-less call is refused, except the bare listing of the root (#1213)',
   assert.equal(refusal('nc_webdav_list_directory', '{}'), null, 'bare root listing names only the root');
   assert.match(refusal('nc_webdav_list_directory', '{"recursive":true}') || '', /names no path|needs a folder/);
   assert.match(refusal('nc_webdav_delete_resource', '{}') || '', /names no path/);
+});
+
+test('a folder that was the Diary folder before is refused like the present one; a list that cannot be read refuses all (#4540)', { skip: skipWasm }, () => {
+  ran++;
+  const ask = (path, more) => pe.toolRefusal({ provider: EXTERNAL_PROVIDER, toolName: 'nc_webdav_read_file', rawArgs: JSON.stringify({ path }), storage: { ...STORAGE, ...more } });
+  assert.equal(ask('Old/Diary/a.md', {}), null);
+  for (const path of ['Old/Diary/a.md', 'old/diary', 'Diary/a.md']) assert.match(ask(path, { formerFolders: ['Old/Diary'] }) || '', /in the Diary folder/, path);
+  assert.equal(ask('Old/plan.md', { formerFolders: ['Old/Diary'] }), null);
+  assert.match(ask('Work/a.md', { formerFolders: null }) || '', /could not be checked/);
 });
 
 test('the Diary folder check still refuses a path inside or above the Diary (#1213 keeps #452)', { skip: skipWasm }, () => {

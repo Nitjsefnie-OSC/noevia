@@ -249,9 +249,13 @@ function toolRefusal(args, { wasmLoader = defaultLoader } = {}) {
     const label = projected && projected.label ? projected.label : 'an external provider';
     return `ERROR: ${name} is not available with ${label}: Diary content is never sent to an external provider.`;
   }
-  const port = ask(wasmLoader, (m) => m.providerEgressToolRefusal(projected, name,
-    typeof rawArgs === 'string' ? rawArgs : rawArgs || {}, storageProjection(storage)));
-  if (port) return port.refusal;
+  const now = storageProjection(storage);
+  // Folders that were the Diary folder before are as private as the present one (noevia#4540). A list that can't be read (null) refuses.
+  const former = storage && storage.formerFolders !== undefined ? storage.formerFolders : [];
+  const places = Array.isArray(former) ? [now, ...former.map((folder) => ({ ...now, corpusRoot: String(folder) }))] : [];
+  const asked = places.map((place) => ask(wasmLoader, (m) => m.providerEgressToolRefusal(projected, name,
+    typeof rawArgs === 'string' ? rawArgs : rawArgs || {}, place)));
+  if (asked.length && asked.every(Boolean)) return asked.map((port) => port.refusal).find(Boolean) ?? null;
   return `ERROR: ${name} was not run: it could not be checked against the external-provider rules, so nothing was sent. Do not retry; tell the user to use a local model for this.`;
 }
 

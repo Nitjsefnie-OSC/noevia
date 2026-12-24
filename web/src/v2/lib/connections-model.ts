@@ -40,6 +40,7 @@ export function nextcloudProblem(e: unknown): string {
     case 'nextcloudThrottled': return t('account.conn.ncThrottled', { wait: waitWords(err.retryAfter) });
     case 'nextcloudFlowExpired': return t('account.conn.ncExpired');
     case 'storageLoginRejected': return t('account.conn.ncRejected');
+    case 'storageFolderRefused': return t('account.conn.stFolderRefused');
     default: return plainError(e, t('account.conn.ncFailed'));
   }
 }
@@ -67,6 +68,7 @@ export function storageProblem(e: unknown, action: 'save' | 'test' | 'browse' | 
   if (code === 'storageLoginRejected') return rejected();
   if (code === 'diary_tainted_external_refused') return t('account.conn.stDiaryLock');
   if (code === 'storageChanged' || (picking && code === 'storageSecretRequired')) return t('account.conn.stChanged');
+  if (code === 'storageFolderRefused') return t('account.conn.stFolderRefused');
   if (code === 'storageSpaceNotOffered') return t('account.storage.findNone');
   if (code === 'storageSecretRequired') return t('account.conn.stNeedSecret');
   const answered = /^(storage|the storage server|WebDAV|S3) returned (\d{3})\b/.exec(message);
