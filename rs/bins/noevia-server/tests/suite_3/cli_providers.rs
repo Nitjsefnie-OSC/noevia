@@ -2431,10 +2431,7 @@ async fn a_runner_too_old_for_turns_is_named_as_the_reason() {
                 "plan": null, "email": null, "checkedAt": 1, "loginId": null})
         })
         .collect();
-    let answer = format!(
-        "{}\n",
-        serde_json::json!({"ok": true, "providers": facts})
-    );
+    let answer = format!("{}\n", serde_json::json!({"ok": true, "providers": facts}));
     let old = tokio::spawn(async move {
         while let Ok((mut s, _)) = listener.accept().await {
             let mut buf = [0u8; 4096];
@@ -2482,8 +2479,7 @@ async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
     }
     assert!(!turns.exists(), "nothing reached a sidecar");
     for model in ["opus", "claude-cli"] {
-        let (status, body) =
-            internal_turn(&router, Some(STORE_TOKEN), &ask("claude", model)).await;
+        let (status, body) = internal_turn(&router, Some(STORE_TOKEN), &ask("claude", model)).await;
         assert_eq!(status, 200, "{body}");
     }
     let sent: Vec<Value> = std::fs::read_to_string(&turns)
