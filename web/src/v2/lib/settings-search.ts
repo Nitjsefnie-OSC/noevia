@@ -21,7 +21,7 @@ export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Backups', 'Web
 export const APPEARANCE_GROUPS = ['themes', 'colors', 'fonts', 'shape', 'transparency'] as const;
 export type AppearanceGroup = (typeof APPEARANCE_GROUPS)[number];
 export const APPEARANCE_WORDS: Record<AppearanceGroup, string> = {
-  themes: 'themes dark light mode system look burgundy cobalt terracotta pine slate violet espresso rose graphite matcha',
+  themes: 'themes dark light mode system look burgundy cobalt terracotta pine slate violet espresso rose graphite matcha logo icon planet phases',
   colors: 'colours colors palette accent background surface true black oled',
   fonts: 'fonts typeface typography text serif sans classic inter fraunces jetbrains onest suse kodchasan',
   shape: 'shape corners corner radius rounded round sharp soft',
