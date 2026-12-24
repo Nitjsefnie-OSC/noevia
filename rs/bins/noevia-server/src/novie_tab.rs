@@ -646,12 +646,7 @@ async fn stop(settings: &Settings, body: Body) -> Reply {
 }
 
 /// "Deny" in one step and without an unlock; "once" in two, with a touch of its own.
-async fn approval(
-    app: &Arc<App>,
-    settings: &Settings,
-    pass: Option<Pass>,
-    body: Body,
-) -> Reply {
+async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
     let Approval {
         step,
         run,

@@ -988,11 +988,7 @@ async fn a_false_door_gets_no_touch_it_could_use() {
 
     // His own sign-in works with it, so the refusals below are not refusals of the passkey.
     let begun = begin().await;
-    let own = sign_in(
-        "verify",
-        answer(&begun, door.touch(&begun)),
-    )
-    .await;
+    let own = sign_in("verify", answer(&begun, door.touch(&begun))).await;
     assert!(own.status == 200 && has_session(&own), "{}", own.text);
 
     // A thief begins a sign-in as him and has the false door ask for that very challenge.

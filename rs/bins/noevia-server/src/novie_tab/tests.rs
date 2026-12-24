@@ -265,13 +265,17 @@ fn his_passkey_never_signs_the_doors_own_bytes() {
         );
     }
     let b64 = |n: usize| URL_SAFE_NO_PAD.encode(vec![7u8; n]);
-    assert!(options(&b64(32)).for_browser(Purpose::Once, "app.example").is_some());
+    assert!(options(&b64(32))
+        .for_browser(Purpose::Once, "app.example")
+        .is_some());
     for own in ["elsewhere.example", "example", "APP.example", ""] {
         assert!(options(&b64(32)).for_browser(Purpose::Once, own).is_none());
     }
     let padded = format!("{}=", b64(32));
     for wrong in ["", "made up!", &b64(31), &b64(33), &b64(64), &padded] {
-        let refused = options(wrong).for_browser(Purpose::Unlock, "app.example").is_none();
+        let refused = options(wrong)
+            .for_browser(Purpose::Unlock, "app.example")
+            .is_none();
         assert!(refused, "{wrong}");
     }
 }
