@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+model-family = { path = "../model-family" }
 serde_json = "1"
 js-json = { path = "../js-json" }
 stream-guard = { path = "../stream-guard" }

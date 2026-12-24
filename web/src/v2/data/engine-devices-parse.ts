@@ -40,7 +40,9 @@ export interface DeviceMachine {
 /** What a model is doing at the moment of the reading, as the server says it (never inferred here from speeds or counts). */
 /** `unknown`: the server could not tell what the model is doing (or said something this build does not know). */
 export type ActivityState = 'idle' | 'busy' | 'loading' | 'unknown';
-export interface ModelActivity { model: string; machineId: string | null; state: ActivityState; tokensPerSecond: number | null }
+/** One slot of a loaded model (it holds one conversation). Null: the engine has not said. `accepted` of `drafted` tokens were kept over the last `replies` replies. */
+export interface SlotReading { id: number; working: boolean | null; used: number | null; size: number | null; accepted: number | null; drafted: number | null; replies: number | null }
+export interface ModelActivity { model: string; machineId: string | null; state: ActivityState; tokensPerSecond: number | null; /** Only there when the server sent a slots list. */ slots?: SlotReading[]; /** The slots draw on one context together. */ sharedContext?: boolean }
 export interface DevicesReading {
   measuredAt: string | null;
   machines: DeviceMachine[];
@@ -89,12 +91,24 @@ function parseMachine(raw: unknown): DeviceMachine | null {
   return { id, name: text(m.name), kind, source, reason: text(m.reason), devices };
 }
 
+function parseSlot(raw: unknown): SlotReading | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Record<string, unknown>;
+  const id = nonNegative(s.id);
+  if (id === null || !Number.isInteger(id)) return null;
+  const accepted = nonNegative(s.draftAccepted), drafted = nonNegative(s.draftGenerated);
+  const counted = accepted !== null && drafted !== null && accepted <= drafted;
+  return { id, working: typeof s.working === 'boolean' ? s.working : null, used: nonNegative(s.contextUsed), size: nonNegative(s.contextSize), accepted: counted ? accepted : null, drafted: counted ? drafted : null, replies: nonNegative(s.draftReplies) };
+}
+
 function parseActivity(raw: unknown): ModelActivity | null {
   if (!raw || typeof raw !== 'object') return null;
   const a = raw as Record<string, unknown>;
   const model = text(a.model);
   const state: ActivityState = a.state === 'idle' || a.state === 'busy' || a.state === 'loading' ? a.state : 'unknown';
-  return model ? { model, machineId: text(a.machineId), state, tokensPerSecond: nonNegative(a.tokensPerSecond) } : null;
+  if (!model) return null;
+  const slots = Array.isArray(a.slots) ? a.slots.map(parseSlot).filter((s): s is SlotReading => s !== null) : null;
+  return { model, machineId: text(a.machineId), state, tokensPerSecond: nonNegative(a.tokensPerSecond), ...(slots ? { slots, sharedContext: a.sharedContext === true } : {}) };
 }
 
 /** Null when the answer is not the devices shape at all (no `machines` list). Anything extra the server adds is ignored. */

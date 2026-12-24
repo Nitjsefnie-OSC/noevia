@@ -653,6 +653,16 @@ async fn provider_machine_ids_use_the_members_mapping() {
     assert_eq!(st, 200, "{edited}");
     let stored = &file_rows(&dir.path().join("shared-providers.json"))[0];
     assert_eq!(stored["machineId"], "10.0.0.26");
+    // So it is for a new row, whichever of the two ids it was asked with: the answer shows the opaque one.
+    for asked in [opaque.as_str(), "10.0.0.26"] {
+        let body = serde_json::json!({ "label": "Own engine", "baseUrl": "https://approved.example.com/v1", "driver": "openai-compatible", "machineId": asked });
+        let (st, made) = call(f.addr, "POST", "/api/providers", MEMBER, &body.to_string()).await;
+        assert_eq!(st, 200, "{made}");
+        assert_eq!(made["machineId"], opaque.as_str(), "{made}");
+        assert!(!made.to_string().contains("10.0.0.26"), "{made}");
+        let own = file_rows(&dir.path().join("users").join(B).join("providers.json"));
+        assert_eq!(own.last().unwrap()["machineId"], "10.0.0.26");
+    }
     let (st, _) = call(
         f.addr,
         "PUT",

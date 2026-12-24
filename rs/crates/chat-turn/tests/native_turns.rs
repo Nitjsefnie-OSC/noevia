@@ -1347,11 +1347,17 @@ fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str
         .iter()
         .map(|e| without_round_cap(&js::stringify(e)))
         .collect();
-    let got: Vec<String> = script
-        .events
-        .lock()
-        .unwrap()
+    // Named difference: after a load the front says that the model is ready (`modelReady`); Node said nothing,
+    // so its reader saw "Loading" while the prompt was read. Exactly one follows each `loadingModel`.
+    let is = |e: &str, id: &str| wtf16::parse(e).unwrap().get("id").as_str() == Some(id);
+    let sent = script.events.lock().unwrap().clone();
+    for (i, e) in sent.iter().enumerate() {
+        let next_is_ready = sent.get(i + 1).is_some_and(|n| is(n, "modelReady"));
+        assert_eq!(is(e, "loadingModel"), next_is_ready, "{name}: {e}");
+    }
+    let got: Vec<String> = sent
         .iter()
+        .filter(|e| !is(e, "modelReady"))
         .map(|e| without_round_cap(e))
         .collect();
     let kinds = |list: &[String]| {
@@ -1462,7 +1468,7 @@ fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str
             .lock()
             .unwrap()
             .iter()
-            .map(js::stringify)
+            .map(|s| js::stringify(&common::without_notes(s)))
             .collect();
         assert_eq!(got, want, "{name}: store calls");
         let JValue::Obj(files) = c.get("files") else {
@@ -1478,6 +1484,10 @@ fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str
             .clone()
             .into_iter()
             .filter(|(k, _)| !core_own(k))
+            .map(|(k, v)| {
+                let file = wtf16::parse(&v).unwrap();
+                (k, js::stringify(&common::without_notes(&file)))
+            })
             .collect();
         let want: BTreeMap<String, String> = files
             .iter()

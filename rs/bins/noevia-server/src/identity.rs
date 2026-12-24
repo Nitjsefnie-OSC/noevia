@@ -152,6 +152,17 @@ impl IdentityLayer {
             Err(_) => Err(Rejection::Unavailable),
         }
     }
+
+    /// Whether a request comes from this server's own pages, or from no browser at all: the rule of the routes that
+    /// answer before sign-in, for a read that needs it too. Blocking (SQLite).
+    pub fn from_here_blocking(&self, creds: &Creds) -> Result<bool, Rejection> {
+        let auth = self.auth.as_ref().map_err(|_| Rejection::Unavailable)?;
+        let store = self.store().map_err(|_| Rejection::Unavailable)?;
+        let origin = store
+            .read(|r| auth.origin_valid(r, creds))
+            .map_err(|_| Rejection::Unavailable)?;
+        Ok(origin && server_auth::identity::open_fetch_site_valid(creds))
+    }
 }
 
 /// The credential-bearing headers of a request, as Node's `req.headers` presents them.

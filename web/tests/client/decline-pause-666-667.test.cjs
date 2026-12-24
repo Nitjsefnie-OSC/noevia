@@ -36,6 +36,10 @@ test('declined note: fixed wording, the tool name, and any saved change, in ever
     assert.equal(pausedNoteText(en, { reason: 'declined', applied: 0, declined: [] }), 'No change was made.');
     assert.equal(pausedNoteText(en, { reason: 'declined', applied: 1 }), '1 change was saved before this reply ended.');
     // The #658 notes are unchanged.
+    // #2968: the page had gone and the card ran out.
+    const { storedPause } = await server.ssrLoadModule('/src/shared/applied-writes.ts');
+    const late = storedPause({ paused: { reason: 'unanswered', applied: 0, declined: ['project_append_file', '<b>'] } });
+    assert.equal(pausedNoteText(en, late), 'No change was made: time ran out before you answered. Not run: Add to a project file.');
     assert.equal(pausedNoteText(en, { reason: 'supervision', applied: 0 }), 'Step checks paused this reply before any further steps. Nothing was changed.');
     for (const locale of LOCALES) {
       if (locale !== 'en-GB') core.registerCatalogue(locale, (await server.ssrLoadModule(`/src/shared/i18n/${locale}.ts`))[locale.replace('-', '_').toUpperCase()]);

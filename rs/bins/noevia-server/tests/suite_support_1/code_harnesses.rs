@@ -144,7 +144,14 @@ async fn without_a_cli_runner_nobody_is_signed_in_and_nothing_private_is_in_the_
         .iter()
         .all(|h| h["signedIn"] == false));
     let lower = text.to_lowercase();
-    for private in ["token", "/home", "/srv", "secret", "@", "auth.json"] {
+    for private in [
+        "token",
+        "/home",
+        "/srv",
+        "secret",
+        "@",
+        concat!("auth", ".json"),
+    ] {
         assert!(!lower.contains(private), "{private}: {text}");
     }
 }

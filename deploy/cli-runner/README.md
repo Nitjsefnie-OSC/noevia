@@ -18,6 +18,20 @@ with `-f compose.cli-runner.yaml --profile cli-runner`, and web serves `/api/cli
 The runner refuses to start unless `/homes/.noevia-cli-homes` exists: that marker is inside the encrypted file system,
 so an unmounted (locked) volume never receives homes in plain text on the array.
 
+## The runner's rights
+
+The runner starts as root to give each account's CLI its own uid. Everything below an account's home it does with that
+account's own file rights, so it needs no right over other users' files: it gives up `DAC_OVERRIDE` when it starts,
+whatever the container was given. `compose.cli-runner.yaml` still adds that capability for the pinned image; it goes
+with the next `NOEVIA_RS_REF` bump, together with the list in `deploy/tools/candidate-boot.sh`.
+
+Web signs every request to the runner for that one request, for at most a minute and one use. A runner built from this
+version needs a web of at least the same version: release web first, then bump the runner. (A newer web works with an
+older runner.)
+
+A sign-in may take 10 minutes. `agy` and `codex` run one process at a time for all accounts, so once another account
+waits for the slot, a sign-in ends after 3.
+
 ## Release gate
 
 The live rows that must pass before the sign-in flag is switched on, and the

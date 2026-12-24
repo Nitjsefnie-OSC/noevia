@@ -16,11 +16,11 @@ import { ChatLinks } from '../components/ChatLinks';
 import { RouteWhy } from '../components/RouteWhy';
 import { RouteBadge } from '../components/RouteBadge';
 import { RouteFallbackNote } from '../components/RouteFallbackNote';
-import { toolScopeText } from '../../shared/chat-labels';
+import { pausedNoteText, toolScopeText } from '../../shared/chat-labels';
 import { replyWaitLine } from '../lib/queue-words';
 import { toolLabel } from '../../shared/tool-copy';
 import { keyLeavesEnd, wheelLeavesEnd, touchLeavesEnd, TOUCH_SLOP, reconcileScroll } from '../../shared/scroll-away';
-import { t as sharedT } from '../../shared/i18n';
+import { t as sharedT, useT as useSharedT } from '../../shared/i18n';
 import { replyFooterLine } from '../lib/reply-stats';
 import { Later, lazyNamed } from '../shell/lazy';
 const TaskCard = lazyNamed(() => import('../components/TaskCard'), 'TaskCard');
@@ -59,6 +59,7 @@ import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
 import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
+import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
@@ -185,7 +186,8 @@ function ToolResult({ call, result }: { call: ToolCallView; result: string }) {
   );
 }
 
-export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide?: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void }) {
+/** `ranOut`: nobody answered the cards of this reply in time, so its unapproved calls were not declined by anyone (#2968). */
+export function ToolCalls({ calls, ranOut = false, onDecide }: { calls: ToolCallView[]; ranOut?: boolean; onDecide?: (approvalId: string, d: 'approve' | 'deny' | 'approve_all') => void }) {
   const t = useT();
   return (
     <ul aria-label={t('chat.toolsUsed')} className="flex flex-col gap-1">
@@ -218,7 +220,7 @@ export function ToolCalls({ calls, onDecide }: { calls: ToolCallView[]; onDecide
               <CollapsibleTrigger className="group/tool flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-fg-muted hover:text-fg">
                 <Wrench className="size-3.5 shrink-0" strokeWidth={1.75} />
                 <span className="min-w-0 flex-1 truncate text-xs" title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${c.target}` : ''}</span>
-                <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{c.notRunReason === 'webOff' && c.status === 'stopped' ? t('chat.tool.notRunWebOff') : t(TOOL_STATUS[c.status ?? 'done'])}</span>
+                <span className={cn('shrink-0 text-xs', c.status === 'pending' ? 'text-warning' : 'text-fg-subtle')}>{c.notRunReason === 'webOff' && c.status === 'stopped' ? t('chat.tool.notRunWebOff') : ranOut && c.status === 'denied' ? t('chat.genui.notAnswered') : t(TOOL_STATUS[c.status ?? 'done'])}</span>
                 <ChevronRight className="size-3.5 shrink-0 transition-transform duration-sm ease-standard motion-reduce:transition-none group-data-[state=open]/tool:rotate-90" />
               </CollapsibleTrigger>
               <CollapsibleContent className="border-t border-border px-2.5 py-2">
@@ -311,12 +313,19 @@ function cardAnnouncement(t: Translate, spec: unknown): string {
   if (types.includes('table')) return t('chat.genui.announce.table');
   return t('chat.genui.announce.card');
 }
+/** Why the reply ended before an answer in words: a write the person declined, a card nobody answered in time, a check that paused it. */
+export function PausedNote({ pause }: { pause: NonNullable<Message['paused']> }) {
+  const t = useSharedT();
+  return <p role="note" data-paused={pause.reason} className="break-words text-sm text-fg-muted">{pausedNoteText(t, pause)}</p>;
+}
 function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit }: { m: Message; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
   const shell = useContext(ShellContext);
   const openSettings = shell?.openSettings;
   const isMobile = shell?.isMobile ?? true;
   const live = last && chat.streaming;
+  // Its card waits for the person right below: not "still writing".
+  const atCard = !!m.keptRunning && chat.approvalsElsewhere.cards.some((c) => c.status === 'pending');
   const cutOff = !live && last && (m.interrupted || m.stopped);
   const answers = answerCount(prev);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -326,7 +335,8 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
     <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {!isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {m.reasoning && <ThinkingPanel m={m} live={live} />}
-      {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
+      {m.toolCalls && m.toolCalls.length > 0 && <ToolCalls calls={m.toolCalls} ranOut={m.paused?.reason === 'unanswered'} onDecide={(id, d) => void chat.decideTool(m.id, id, d).catch(() => setActionError(t('chat.approval.sendFailed')))} />}
+      {!live && !m.error && m.paused && m.paused.reason !== 'stopped' && <PausedNote pause={m.paused} />}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       {m.coworkTask && <Later><TaskCard task={m.coworkTask} disabled={chat.streaming} onRetry={() => { if (prev) chat.rerunTask(prev.content, m.coworkTask!.repository); }} /></Later>}
       {m.routePending && (
@@ -344,10 +354,10 @@ function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, co
           {last && <Button size="sm" variant="secondary" onClick={() => chat.retry(m.id)}><RotateCcw /> {t('chat.retry')}</Button>}
         </div>
       )}
-      {live && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} className="text-sm text-fg-subtle motion-safe:animate-pulse">{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
+      {live && !atCard && !m.content && !m.reasoning && !m.routePending && <p role="status" data-kept-running={m.keptRunning ? 'true' : undefined} data-queue={m.queue ? m.queue.state : undefined} data-wait={m.queue ? undefined : m.processingStatusId} className={cn('text-sm motion-safe:animate-pulse', m.processingStatusId ? 'text-fg-muted' : 'text-fg-subtle')}>{replyWaitLine(t, m) || t('chat.waitingModel')}</p>}
       {m.content && (m.error ? <div className="whitespace-pre-wrap break-words text-prose text-fg">{m.content}{live && <span aria-hidden="true" data-streaming-caret="" className="nv-caret" />}</div> : <div dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={m.content} autolink /></div>)}
       {/* web#301: the reply so far of a turn the server is still writing; the saved reply replaces it when it lands. */}
-      {live && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle motion-safe:animate-pulse">{t('chat.keptRunning')}</p>}
+      {live && !atCard && m.keptRunning && m.content && <p data-kept-running="true" className="text-sm text-fg-subtle motion-safe:animate-pulse">{t('chat.keptRunning')}</p>}
       {m.ui && !m.error && <ReplyCard m={m} last={last} live={live} chat={chat} />}
       {!m.error && (fileSources.length > 0 || web.length > 0) && (
         <div role="group" aria-label={t('chat.sources')} className="flex flex-wrap items-center gap-1.5 text-xs text-fg-subtle">
@@ -865,6 +875,12 @@ function ChatScreen() {
                       <div className="nv-shimmer h-4 w-2/5 rounded-sm" />
                     </div>
                   </div>
+                )}
+                {/* noevia#4499: the oldest messages of a very long chat are kept in an archive file, not shown here. */}
+                {chat.archived > 0 && !chat.loading && messages.length > 0 && (
+                  <p role="note" data-chat-archived className="flex items-center gap-3 text-center text-xs text-fg-muted before:h-px before:min-w-4 before:flex-1 before:bg-fg/20 after:h-px after:min-w-4 after:flex-1 after:bg-fg/20">
+                    {t.plural('chat.archived', chat.archived, { count: formatCount(chat.archived) })}
+                  </p>
                 )}
                 {(() => {
                   // C17: the filing suggestion belongs to the first message, the one it was made from: it shows once, under that message, and

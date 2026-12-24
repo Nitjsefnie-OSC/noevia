@@ -142,7 +142,7 @@ export function LayoutPresetTiles({ layoutState }: { layoutState: ReturnType<typ
               )}
             </div>
             <p className="text-xs text-fg-muted">{p.desc}</p>
-            <p data-preset-changes="" className="mt-auto text-xs text-fg-subtle">{p.changes}</p>
+            <p data-preset-changes="" className="mt-auto text-xs text-fg-muted">{p.changes}</p>
           </button>
         );
       })}
