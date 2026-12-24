@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FileText, Upload } from 'lucide-react';
+import { FileText } from 'lucide-react';
 import { plainError } from '../lib/errors';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { Confirm } from '../shell/DevicesPane';
-import { UploadList } from './ProjectFiles';
-import { uploadLimitsNote, deleteCopy, fileRows, type FileRow } from '../lib/projects-model';
-import { realUploadApi, useProjectUploads, type UploadApi } from '../data/project-uploads';
+import { deleteCopy, fileRows, type FileRow } from '../lib/projects-model';
 import { fetchExtras, setUpExtras } from '../data/diary-api';
 import { deleteProjectFile, deleteProjectImage, fetchToolboxes, saveProjectConfig } from '../../shared/api';
 import { filesAfterRemoval } from '../../shared/project-files';
@@ -18,12 +16,12 @@ import '../i18n/diary';
 import '../i18n/common';
 
 /**
- * The Diary assistant's extra attachments: files and tool sets it may use besides your Diary, kept apart from your entries and
+ * The Diary assistant's extra attachments: tool sets, and files added earlier, it may use besides your Diary, kept apart from your entries and
  * off by default. Reading them (GET /api/diary/context) changes nothing; "Set up" makes the separate place for them
- * (POST /api/diary/context). Files are added and removed with the project file routes, and tool sets are switched on and off on
+ * (POST /api/diary/context). Files added earlier are listed and removed with the project file routes (none are added here any more), and tool sets are switched on and off on
  * that same place. Nothing here touches the Diary's own files.
  */
-export function DiaryExtras({ api = realUploadApi }: { api?: UploadApi } = {}) {
+export function DiaryExtras() {
   const t = useT();
   const [project, setProject] = useState<Project | null | undefined>(undefined);
   const [error, setError] = useState('');
@@ -70,7 +68,7 @@ export function DiaryExtras({ api = realUploadApi }: { api?: UploadApi } = {}) {
       )}
       {project && (
         <>
-          <ExtraFiles project={project} reload={load} api={api} />
+          <ExtraFiles project={project} reload={load} />
           <ExtraTools project={project} reload={load} />
         </>
       )}
@@ -78,10 +76,9 @@ export function DiaryExtras({ api = realUploadApi }: { api?: UploadApi } = {}) {
   );
 }
 
-function ExtraFiles({ project, reload, api }: { project: Project; reload: () => Promise<void>; api: UploadApi }) {
+/** Files added before adding them here was taken away: still in use, listed and removable. With none there is nothing to show. */
+function ExtraFiles({ project, reload }: { project: Project; reload: () => Promise<void> }) {
   const t = useT();
-  const uploads = useProjectUploads(project, reload, api);
-  const input = useRef<HTMLInputElement>(null);
   const [asking, setAsking] = useState<FileRow | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -98,28 +95,20 @@ function ExtraFiles({ project, reload, api }: { project: Project; reload: () => 
     finally { setBusy(false); }
   };
   const copy = asking ? deleteCopy(asking) : null;
+  if (rows.length === 0) return null;
 
   return (
     <div className="flex flex-col gap-2 rounded-lg p-3 bg-surface">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-medium text-fg">{t('diary.ex.files')}</h3>
-        <Button size="sm" variant="secondary" disabled={uploads.busy} onClick={() => input.current?.click()}><Upload /> {uploads.busy ? t('diary.ex.adding') : t('diary.ex.addFiles')}</Button>
-      </div>
-      <input ref={input} type="file" multiple hidden aria-label={t('diary.ex.chooseFiles')} onChange={(e) => { const chosen = Array.from(e.target.files || []); e.target.value = ''; void uploads.addFiles(chosen); }} />
-      <p className="text-xs text-fg-subtle">{uploadLimitsNote()}</p>
-      <UploadList rows={uploads.rows} onClear={uploads.clear} />
-      {rows.length === 0 && uploads.rows.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.ex.noFiles')}</p>}
-      {rows.length > 0 && (
-        <ul aria-label={t('diary.ex.extraFiles')} className="flex list-none flex-col">
-          {rows.map((r) => (
-            <li key={r.key} className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
-              <FileText className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
-              <span className="flex min-w-0 flex-1 flex-col"><span className="truncate" title={r.name}>{r.name}</span><span className="truncate text-xs text-fg-subtle">{r.status}</span></span>
-              {r.action !== 'none' && <Button variant="ghost" size="sm" disabled={busy} aria-label={t(r.action === 'delete' ? 'diary.ex.deleteLabel' : 'diary.ex.removeLabel', { name: r.label })} onClick={() => setAsking(r)}>{r.action === 'delete' ? t('common.delete') : t('common.remove')}</Button>}
-            </li>
-          ))}
-        </ul>
-      )}
+      <h3 className="text-sm font-medium text-fg">{t('diary.ex.files')}</h3>
+      <ul aria-label={t('diary.ex.extraFiles')} className="flex list-none flex-col">
+        {rows.map((r) => (
+          <li key={r.key} className="flex items-center gap-2 border-t border-border py-2 text-sm first:border-t-0">
+            <FileText className="size-4 shrink-0 text-fg-subtle" strokeWidth={1.75} aria-hidden />
+            <span className="flex min-w-0 flex-1 flex-col"><span className="truncate" title={r.name}>{r.name}</span><span className="truncate text-xs text-fg-subtle">{r.status}</span></span>
+            {r.action !== 'none' && <Button variant="ghost" size="sm" disabled={busy} aria-label={t(r.action === 'delete' ? 'diary.ex.deleteLabel' : 'diary.ex.removeLabel', { name: r.label })} onClick={() => setAsking(r)}>{r.action === 'delete' ? t('common.delete') : t('common.remove')}</Button>}
+          </li>
+        ))}
+      </ul>
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <Confirm
         open={asking !== null}
