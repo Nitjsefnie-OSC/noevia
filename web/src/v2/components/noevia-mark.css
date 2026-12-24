@@ -1,40 +1,7 @@
-/* The logo's drawings: style by [data-logo] (on the page, or on one mark), light or dark by [data-theme], and the size by the mark's own box.
-   To change a drawing, replace its file (src/v2/assets/logo/README.md). */
-:root, [data-logo="planet"] {
-  --logo-16: url("../assets/logo/planet/16-dark.svg");
-  --logo-24: url("../assets/logo/planet/24-dark.svg");
-  --logo-32: url("../assets/logo/planet/32-dark.svg");
-  --logo-48: url("../assets/logo/planet/48-dark.svg");
-  --logo-large: url("../assets/logo/planet/large-dark.svg");
-}
-[data-logo="phases"] {
-  --logo-16: url("../assets/logo/phases/16-dark.svg");
-  --logo-24: url("../assets/logo/phases/24-dark.svg");
-  --logo-32: url("../assets/logo/phases/32-dark.svg");
-  --logo-48: url("../assets/logo/phases/48-dark.svg");
-  --logo-large: url("../assets/logo/phases/large-dark.svg");
-}
-[data-theme="light"], [data-theme="light"] [data-logo="planet"] {
-  --logo-16: url("../assets/logo/planet/16-light.svg");
-  --logo-24: url("../assets/logo/planet/24-light.svg");
-  --logo-32: url("../assets/logo/planet/32-light.svg");
-  --logo-48: url("../assets/logo/planet/48-light.svg");
-  --logo-large: url("../assets/logo/planet/large-light.svg");
-}
-[data-theme="light"][data-logo="phases"], [data-theme="light"] [data-logo="phases"] {
-  --logo-16: url("../assets/logo/phases/16-light.svg");
-  --logo-24: url("../assets/logo/phases/24-light.svg");
-  --logo-32: url("../assets/logo/phases/32-light.svg");
-  --logo-48: url("../assets/logo/phases/48-light.svg");
-  --logo-large: url("../assets/logo/phases/large-light.svg");
-}
-
-.nv-logo { display: block; container: nv-logo / size }
-.nv-logo::before { content: ""; display: block; width: 100%; height: 100%; background: var(--logo-16) center / contain no-repeat }
-@container nv-logo (min-width: 20px) { .nv-logo::before { background-image: var(--logo-24) } }
-@container nv-logo (min-width: 28px) { .nv-logo::before { background-image: var(--logo-32) } }
-@container nv-logo (min-width: 40px) { .nv-logo::before { background-image: var(--logo-48) } }
-@container nv-logo (min-width: 90px) { .nv-logo::before { background-image: var(--logo-large) } }
+/* The logo's colours: the body is the text's, the ring the accent's. lib/logo-style.ts sets another ring where the accent is too weak on the page. */
+:root { --logo-body: var(--text); --logo-ring: var(--accent) }
+.nv-logo { display: block }
+.nv-logo > svg { display: block; width: 100%; height: 100% }
 
 /* In a header the sign is large enough for its grains; the bar's height comes from its buttons and stays. */
 .phone-menu-head a.icon-btn .nv-logo, .nt-head .nv-logo { width: 32px; height: 32px }

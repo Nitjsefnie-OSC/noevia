@@ -10,7 +10,7 @@ import { Later, lazyNamed } from './shell/lazy';
 import { entryAction, setEntryNotice } from './lib/entry-routes';
 import { takeDeviceCodeOffAddress } from './lib/device-route';
 import { checkStaleShell } from '../shared/stale-shell-guard';
-import { applyLogo } from './lib/logo-style';
+import { startLogo } from './lib/logo-style';
 import { startLanguage } from './i18n';
 
 // The sign-in page is all that is fetched up front. The signed-in app, the first-run and passkey steps and the /device page are each their own chunk,
@@ -31,8 +31,8 @@ if (entry.kind === 'replace') {
 const openedWith = window.location.href;
 // A phone's home-screen app, or a tab left open over a deploy, reloads once when it runs an older build than the server serves (#311).
 void checkStaleShell({ href: openedWith });
-// The chosen logo. public/v2-boot.js has done it before the first paint; this covers a page that holds an older copy of that file.
-applyLogo();
+// The chosen logo in the page's colours, before anything is drawn. public/v2-boot.js has set the page's colours and the icons' folder already.
+startLogo();
 // The interface language (saved choice, browser, English): its translations start arriving now, and <html lang> follows it.
 startLanguage();
 

@@ -27,14 +27,31 @@ const svg = (text, name) => {
 /** Width, height and colour type of a PNG (2 = no transparency). */
 const png = (file) => { const b = fs.readFileSync(file); assert.equal(b.toString('latin1', 1, 4), 'PNG'); return [b.readUInt32BE(16), b.readUInt32BE(20), b[25]]; };
 
-test('every style has all its drawings, see-through also in the gaps', () => {
+test('every style has all its drawings, in the page\'s two colours only, see-through also in the gaps', async () => {
+  const { LOGO_SIZES } = await server.ssrLoadModule('/src/v2/lib/logo-style.ts');
   assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src/v2/assets/logo')).filter((f) => !f.endsWith('.md')).sort(), [...STYLES].sort());
-  for (const style of STYLES) for (const size of ['16', '24', '32', '48', 'large']) for (const mode of ['dark', 'light']) {
-    const name = `${style}/${size}-${mode}.svg`;
+  for (const style of STYLES) for (const [size] of LOGO_SIZES) {
+    const name = `${style}/${size}.svg`;
     const root = svg(read('src/v2/assets/logo', name), name);
-    root.querySelectorAll('mask, clipPath, linearGradient, radialGradient').forEach((el) => el.remove());
-    const painted = [root, ...root.querySelectorAll('*')].flatMap((el) => [el.getAttribute('fill'), el.getAttribute('stroke')]).filter(Boolean).map((c) => c.toUpperCase());
-    for (const page of ['#000', '#000000', '#FFF', '#FFFFFF', '#FBFAF8', '#FAF8F5', '#FAF9F5']) assert.ok(!painted.includes(page), `${name} paints ${page}: a gap must be see-through`);
+    assert.ok(!root.querySelector('[id]'), `${name}: an id would be on the page once for every logo`);
+    for (const el of root.querySelectorAll('path, circle, ellipse, rect')) {
+      const from = (what) => el.closest(`[${what}]`)?.getAttribute(what);
+      const paint = [from('fill'), from('stroke')].filter((c) => c && c !== 'none');
+      assert.ok(paint.length && from('fill'), `${name}: a shape without a colour of its own is painted black`);
+      for (const c of paint) { assert.match(c, /var\(--logo-(body|ring)/, `${name}: ${c}`); assert.doesNotMatch(c.replace(/var\(--logo-(body|ring),\s*#\w+\)/g, ''), /#|rgb/, `${name}: a fixed colour, ${c}`); }
+    }
+    for (const part of ['body', 'ring']) assert.ok(root.outerHTML.includes(`--logo-${part}`), `${name} has a ${part}`);
+  }
+});
+
+test('the planet\'s ring has the same tilt and the same axis ratio in every file', () => {
+  const files = [...fs.readdirSync(path.join(ROOT, 'src/v2/assets/logo/planet')).map((f) => path.join(ROOT, 'src/v2/assets/logo/planet', f)), path.join(PUBLIC, 'planet/icon.svg'), path.join(PUBLIC, 'planet/tab.svg')];
+  assert.equal(files.length, 6);
+  for (const file of files) {
+    // Arcs of an ellipse: the ring. A grain or the body would be a circle.
+    const rings = [...fs.readFileSync(file, 'utf8').matchAll(/A([\d.]+) ([\d.]+) (-?[\d.]+)/g)].map((m) => m.slice(1).map(Number)).filter(([x, y]) => x !== y);
+    assert.ok(rings.length > 0, `${file} has a ring`);
+    for (const [x, y, tilt] of rings) { assert.equal(tilt, -20, `${file}: tilt`); assert.ok(Math.abs(y / x - 0.27) < 0.001, `${file}: axis ratio ${y / x}`); }
   }
 });
 
@@ -62,12 +79,35 @@ test('every style has its tab icon, its home-screen icons in the promised sizes,
   assert.equal(same.size, 1, 'the manifests say the same');
 });
 
-test('the stylesheet has every style in light and dark and picks the drawing by the size it is shown at', () => {
-  const css = read('src/v2/components/noevia-mark.css');
-  for (const style of STYLES) for (const size of ['16', '24', '32', '48', 'large']) for (const mode of ['dark', 'light'])
-    assert.ok(css.includes(`--logo-${size}: url("../assets/logo/${style}/${size}-${mode}.svg")`), `${style} ${size} ${mode}`);
-  assert.deepEqual([...css.matchAll(/@container nv-logo \(min-width: (\d+)px\)[^\n]*var\(--logo-(\w+)\)/g)].map((m) => m.slice(1)), [['20', '24'], ['28', '32'], ['40', '48'], ['90', 'large']]);
-  assert.doesNotMatch(css.slice(0, css.indexOf('.logo-choice')), /shadow|filter|glow/i, 'no light through the logo');
+test('the drawing is the one for the size it is shown at', async () => {
+  const { logoDrawing } = await server.ssrLoadModule('/src/v2/lib/logo-style.ts');
+  for (const style of STYLES) for (const [width, size] of [[14, '16'], [19, '16'], [20, '24'], [27, '24'], [28, '32'], [36, '32'], [40, '48'], [96, '48']])
+    assert.equal(logoDrawing(style, width), read('src/v2/assets/logo', style, `${size}.svg`), `${style} at ${width} px`);
+  assert.doesNotMatch(read('src/v2/components/noevia-mark.css').split('.logo-choice')[0], /shadow|filter|glow/i, 'no light through the logo');
+});
+
+test('the ring is the accent, or the nearest tone that stands out 3:1', async () => {
+  const { ringTone } = await server.ssrLoadModule('/src/v2/lib/logo-style.ts');
+  const { contrast } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  assert.equal(ringTone('#d97a8b', '#000000', '#f0efec'), '#d97a8b', 'strong enough: untouched');
+  for (const [accent, ground, ink] of [['#101040', '#000000', '#f0efec'], ['#f5e960', '#ffffff', '#1f1e1b'], ['#000000', '#000000', '#f0efec'], ['#777777', '#808080', '#000000']]) {
+    const tone = ringTone(accent, ground, ink);
+    assert.ok(contrast(tone, ground) >= 3, `${accent} on ${ground}: ${tone}`);
+    assert.ok(contrast(tone, ground) < 4.2 || tone === ink, `${accent} on ${ground}: ${tone} goes no further than it must`);
+  }
+});
+
+test('the tab icon has the page\'s colours, readable on a dark and on a light tab', async () => {
+  const { tabIcon } = await server.ssrLoadModule('/src/v2/lib/logo-style.ts');
+  const { contrast } = await server.ssrLoadModule('/src/v2/shell/theme.ts');
+  for (const style of STYLES) for (const c of [{ bg: '#000000', text: '#f0efec', accent: '#5b8cff' }, { bg: '#faf9f5', text: '#1f1e1b', accent: '#ffe08a' }]) {
+    const text = tabIcon(style, c);
+    svg(text, 'tab icon');
+    const found = [...text.matchAll(/--logo-body:(#\w+);--logo-ring:(#\w+)/g)].map((m) => [m[1], m[2]]);
+    assert.equal(found.length, 2);
+    found.forEach(([body, ring], i) => { const tab = ['#ffffff', '#35363a'][i]; for (const colour of [body, ring]) assert.ok(contrast(colour, tab) >= 3, `${colour} on ${tab}`); });
+  }
+  assert.match(tabIcon('planet', { bg: '#000000', text: '#f0efec', accent: '#5b8cff' }), /--logo-ring:#5b8cff/, 'the accent itself where it is strong enough');
 });
 
 test('NoeviaMark is hidden from screen readers unless it has a name, and can show one certain style', async () => {
@@ -75,7 +115,7 @@ test('NoeviaMark is hidden from screen readers unless it has a name, and can sho
   const { renderToStaticMarkup } = require('react-dom/server');
   const { NoeviaMark } = await server.ssrLoadModule('/src/v2/components/NoeviaMark.tsx');
   const plain = renderToStaticMarkup(React.createElement(NoeviaMark, { className: 'size-9' }));
-  assert.match(plain, /aria-hidden="true"/); assert.match(plain, /class="nv-logo[^"]*size-9/); assert.doesNotMatch(plain, /role=|data-logo/);
+  assert.match(plain, /aria-hidden="true"/); assert.match(plain, /class="nv-logo[^"]*size-9/); assert.doesNotMatch(plain, /role=/); assert.match(plain, /data-logo="planet"/);
   const named = renderToStaticMarkup(React.createElement(NoeviaMark, { title: 'noevia', look: 'phases' }));
   assert.match(named, /role="img"/); assert.match(named, /aria-label="noevia"/); assert.match(named, /data-logo="phases"/); assert.doesNotMatch(named, /aria-hidden/);
 });
