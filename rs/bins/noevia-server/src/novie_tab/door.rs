@@ -148,6 +148,101 @@ pub enum Ending {
     Failed,
 }
 
+/// Why an answer of hers failed. The page has the words; what it may offer depends on it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// She has the message and answers it later. It must not be sent again.
+    Kept,
+    /// The line to her broke. She may have it and may still answer.
+    Away,
+    Model,
+    TooLong,
+    Door,
+    /// Also every reason this version does not know, and a door that gives none.
+    #[serde(other)]
+    Failed,
+}
+
+/// What kind of thing she is doing.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Planning,
+    Diary,
+    Memory,
+    Reading,
+    Looking,
+    Listening,
+    Searching,
+    Browsing,
+    Writing,
+    Drawing,
+    Terminal,
+    Screen,
+    Helping,
+    Asking,
+    Thinking,
+    Shortening,
+    /// Also every kind this version does not know: its title says what it is.
+    #[serde(other)]
+    Tool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    Started,
+    Update,
+    Done,
+    Failed,
+}
+
+/// Foreign words for a passing line: one line of at most `MOST` characters, none of them invisible.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub struct Words<const MOST: usize>(String);
+
+impl<const MOST: usize> From<Words<MOST>> for String {
+    fn from(v: Words<MOST>) -> String {
+        v.0
+    }
+}
+
+impl<const MOST: usize> From<String> for Words<MOST> {
+    fn from(v: String) -> Self {
+        let mut seen = v.chars().filter(|c| !is_invisible(*c)).map(|c| {
+            let breaks = c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+            if breaks {
+                ' '
+            } else {
+                c
+            }
+        });
+        let mut line: String = seen.by_ref().take(MOST).collect();
+        if seen.next().is_some() {
+            line.pop();
+            line.push('…');
+        }
+        Words(line)
+    }
+}
+
+/// Signs that show nothing and can turn or hide what stands beside them.
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// A field that is only an extra: when it isn't what it should be, it is left out and her answer isn't lost for it.
+fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
@@ -291,6 +386,17 @@ pub enum Event {
         name: String,
         state: ToolState,
     },
+    /// What she is doing right now. The same `step` again replaces the one before.
+    Step {
+        step: Id,
+        kind: Kind,
+        title: Words<40>,
+        #[serde(default)]
+        detail: Option<Words<60>>,
+        /// When it began, in milliseconds.
+        since: u64,
+        state: Progress,
+    },
     Approval(Card),
     ApprovalOver {
         request: Id,
@@ -302,6 +408,12 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        #[serde(default, deserialize_with = "if_good")]
+        code: Option<Why>,
+        #[serde(default, deserialize_with = "if_good")]
+        steps: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        seconds: Option<u32>,
     },
     Alive,
     Stopping {
@@ -353,6 +465,16 @@ impl Event {
             Event::Text { add } => json!({"event": "text", "add": add}),
             Event::Aside { text } => json!({"event": "aside", "text": text}),
             Event::Tool { name, state } => json!({"event": "tool", "name": name, "state": state}),
+            Event::Step {
+                step,
+                kind,
+                title,
+                detail,
+                since,
+                state,
+            } => {
+                json!({"event": "step", "step": step, "kind": kind, "title": title, "detail": detail, "since": since, "state": state})
+            }
             Event::Approval(card) => {
                 let mut v = json!(card);
                 v.as_object_mut()?.insert("event".into(), "approval".into());
@@ -367,8 +489,14 @@ impl Event {
                 text,
                 cut,
                 pictures,
+                code,
+                steps,
+                seconds,
             } => {
-                json!({"event": "reply", "run": run, "result": result, "text": text, "cut": cut, "pictures": pictures})
+                let failed = matches!(result, Ending::Failed);
+                let code = failed.then(|| code.unwrap_or(Why::Failed));
+                json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
+                    "steps": steps, "seconds": seconds})
             }
             Event::Alive => json!({"event": "alive"}),
             Event::End => json!({"event": "end"}),
@@ -614,6 +742,7 @@ struct Head {
     v: u64,
     id: Option<String>,
     n: u64,
+    event: Option<String>,
 }
 
 /// Reads the answer to one request: whole lines, for this request, in order, each an [`Event`].
@@ -651,7 +780,12 @@ impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
             if head.v != 1 {
                 return Err(Refusal::Update);
             }
-            let event: Event = serde_json::from_slice(&self.line).map_err(|_| Refusal::Odd)?;
+            let event = match serde_json::from_slice(&self.line) {
+                Ok(event) => event,
+                // Only a passing line beside her answer. One that can't be read is left out, and the answer goes on.
+                Err(_) if head.event.as_deref() == Some("step") => Event::Unknown,
+                Err(_) => return Err(Refusal::Odd),
+            };
             // The door leaves the id out only when it could not read ours.
             let ours = head.id.as_deref() == Some(self.id.as_str())
                 || (head.id.is_none() && matches!(event, Event::Error { .. }));

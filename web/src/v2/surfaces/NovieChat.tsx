@@ -9,7 +9,7 @@ import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
 import { useIsMobile } from '../lib/use-mobile';
-import { useNovieTab, type Card, type Code, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
+import { useNovieTab, type Card, type Code, type Failed, type Line, type NovieState, type NovieTab } from '../data/novie-tab';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { MarkdownPreview } from '../../shared/markdown-preview';
 import { composerKeyAction, useAccountPreferences } from '../../shared/user-preferences';
@@ -25,6 +25,7 @@ const WHY = {
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', no_passkey: 'novie.why.noPasskey',
 } as const satisfies Record<Code, string>;
+const FAILED = { kept: 'novie.failed.kept', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
@@ -204,7 +205,7 @@ function Doing({ state }: { state: NovieState }) {
   const live = state.live!;
   const words = live.stopping ? t('novie.stopping')
     : live.lost ? t('novie.lostAnswer')
-    : live.asleepUntil ? t('novie.keptUntil', { time: formatClock(new Date(live.asleepUntil)) })
+    : live.asleepUntil ? t(live.began ? 'novie.goesOnAt' : 'novie.keptUntil', { time: formatClock(new Date(live.asleepUntil)) })
     : state.card ? t('novie.waitsForYou')
     : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
     : live.run && !live.attached ? t('novie.stillAnswering')
@@ -235,7 +236,7 @@ const Said = memo(function Said({ line, day }: { line: Line; day: string | null 
             <Name at={line.at} />
             {line.text && <div dir="auto" className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink /></div>}
             {line.result === 'stopped' && <p className="nt-over">{t('novie.stopped')}</p>}
-            {line.result === 'failed' && <p className="nt-over" role="alert">{t('novie.failed')}</p>}
+            {line.result === 'failed' && <p className="nt-over" role="alert" data-novie-failed={line.why}>{t(FAILED[line.why ?? 'failed'])}</p>}
           </article>
         )}
       {more && <p className="nt-over">{more}</p>}

@@ -70,5 +70,11 @@ export const EN_GB_NOVIE = {
   "novie.newQuestion": "Novie has a question for you",
   "novie.noLine": "No connection",
   "novie.lostAnswer": "The connection is gone. Her answer appears here once it is back.",
+  "novie.failed.kept": "Novie is restarting. She has your message and answers it as soon as she is back.",
+  "novie.failed.away": "The line to Novie broke. She may still be answering; if so, it appears here.",
+  "novie.failed.gone": "The line to Novie broke, and no answer came. You can ask her again.",
+  "novie.failed.model": "Her model gave out before she could finish. You can ask her again.",
+  "novie.failed.tooLong": "This took longer than three hours, so it was stopped. You can ask her again, maybe in smaller pieces.",
+  "novie.goesOnAt": "Asleep until {time}. She goes on then.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

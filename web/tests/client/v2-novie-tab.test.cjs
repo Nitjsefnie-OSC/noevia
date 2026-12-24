@@ -339,6 +339,143 @@ test('asleep, and found again: the page says until when, and stops saying it whe
   });
 });
 
+/** He says "Hello" and her answer fails, for this reason. */
+async function ends(m, tab, code, text = 'Half') {
+  tab.type('Hello');
+  const done = tab.send();
+  await tick();
+  m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Half' }, { event: 'reply', run: 'r_1', result: 'failed', ...(code === undefined ? {} : { code }), text, cut: false, pictures: 0 }, { event: 'end' });
+  m.cut();
+  await done; await tick();
+}
+const texts = (tab) => tab.snapshot().lines.map((l) => [l.who, l.text, l.why].filter(Boolean).join(' '));
+
+test('she keeps his message: it is never offered again, it stays on the page, and her answer comes by itself', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.messages = [{ ...line('m_0', 'novie', 'Before.'), at: new Date(Date.now() - 600000).toISOString() }];
+    const { tab } = await page(d, m);
+    m.she.novie = 'away';
+    await d.act(async () => { await ends(m, tab, 'kept', ''); });
+    assert.match(d.q('[data-novie-failed="kept"]').textContent, /She has your message and answers it/);
+    assert.doesNotMatch(d.q('.nt').textContent, /again/i);
+    assert.deepEqual([tab.snapshot().draft, tab.snapshot().note, m.waiting()], ['', null, [30000]]);
+    assert.match(d.q('.nt-head p').textContent, /Not answering right now/);
+    // Her service is away with it: the history doesn't know it yet.
+    await d.act(async () => { await m.next(30000); });
+    assert.deepEqual(texts(tab), ['novie Before.', 'him Hello', 'novie kept']);
+    // It is there, and she hasn't got to it. "Awake" is no reason to stop looking.
+    m.she.novie = 'awake';
+    m.she.messages.push(line('m_1', 'him', 'Hello'));
+    await d.act(async () => { await m.next(30000); });
+    assert.deepEqual([texts(tab), m.waiting()], [['novie Before.', 'him Hello', 'novie kept'], [30000]]);
+    m.she.messages.push(line('m_2', 'novie', 'Here I am.'));
+    await d.act(async () => { await m.next(30000); });
+    assert.deepEqual([texts(tab), m.waiting()], [['novie Before.', 'him Hello', 'novie Here I am.'], []]);
+    assert.equal(sent(m).length, 1);
+  });
+  await withDom(server, {}, async (d) => {
+    // He writes on meanwhile: each message keeps its own place and its own answer.
+    const m = madeUp(), tab = new (await load(d))('u1', m.deps);
+    await tab.open();
+    await ends(m, tab, 'kept', '');
+    tab.type('And?');
+    const two = tab.send();
+    await tick();
+    m.say({ event: 'accepted', run: 'r_2' }, { event: 'reply', run: 'r_2', result: 'completed', code: null, text: 'Yes.', cut: false, pictures: 0 }, { event: 'end' });
+    m.cut(); await two;
+    const later = (s) => new Date(Date.now() + s * 1000).toISOString();
+    m.she.messages = [{ ...line('m_3', 'him', 'And?'), at: later(5) }, { ...line('m_4', 'novie', 'Yes.'), at: later(6) }];
+    await m.next(30000);
+    assert.deepEqual(texts(tab), ['him Hello', 'novie kept', 'him And?', 'novie Yes.']);
+    m.she.messages.push({ ...line('m_5', 'him', 'Hello'), at: later(60) }, { ...line('m_6', 'novie', 'Hi.'), at: later(61) });
+    await m.next(30000);
+    assert.deepEqual([texts(tab), m.waiting()], [['him And?', 'novie Yes.', 'him Hello', 'novie Hi.'], []]);
+  });
+});
+
+test('the line to her broke: the history is looked at first, and only when nothing comes may he ask again', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    let m = madeUp(), tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    m.she.messages = [line('m_1', 'him', 'Hello'), line('m_2', 'novie', 'I had it.')];
+    m.asked.length = 0;
+    await ends(m, tab, 'away');
+    assert.deepEqual([m.asked.map((a) => a.p.split('?')[0]), texts(tab), m.waiting()], [['/send', '/status', '/history'], ['him Hello', 'novie I had it.'], []]);
+    // What she had said so far is in the history too: that is not the answer, and it is there once.
+    m = madeUp(); tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    m.she.messages = [line('m_1', 'him', 'Hello'), line('m_2', 'novie', 'Half')];
+    await ends(m, tab, 'away');
+    assert.deepEqual([texts(tab), m.waiting()], [['him Hello', 'novie Half away'], [2000]]);
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    m.she.messages = [line('m_1', 'him', 'Hello')];
+    await d.act(async () => { await ends(m, tab, 'away'); });
+    const waits = [];
+    while (m.waiting().length && waits.length < 50) {
+      assert.match(d.q('[data-novie-failed]').textContent, /may still be answering/);
+      assert.doesNotMatch(d.q('.nt').textContent, /ask her again/i);
+      waits.push(m.waiting()[0]);
+      await d.act(async () => { await m.next(waits.at(-1)); });
+    }
+    assert.deepEqual(waits, [2000, 5000, 10000, ...Array(8).fill(30000)]);
+    assert.match(d.q('[data-novie-failed="gone"]').textContent, /no answer came\. You can ask her again/);
+    assert.deepEqual(texts(tab), ['him Hello', 'novie Half gone']);
+  });
+});
+
+test('every reason has its words and they stay; no reason, a new one, and events this page does not know break nothing', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    m.she.messages = [line('m_1', 'him', 'Hello')];
+    for (const [code, words] of [['model', /Her model gave out/], ['too_long', /longer than three hours/], ['door', /Something went wrong/], ['failed', /Something went wrong/], [undefined, /Something went wrong/], [null, /Something went wrong/], ['moonstruck', /Something went wrong/]]) {
+      await d.act(async () => { await ends(m, tab, code); });
+      const all = d.qa('[data-novie-failed]');
+      assert.match(all.at(-1).textContent, words, String(code));
+      assert.match(all.at(-1).textContent, /again/);
+      assert.deepEqual(m.waiting(), [], String(code));
+    }
+    m.she.messages = [line('m_1', 'him', 'Hello')];
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.ok(d.q('[data-novie-failed]'), 'also after the page has looked again');
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = new (await load(d))('u1', m.deps);
+    await tab.open();
+    tab.type('Hello');
+    const done = tab.send();
+    await tick();
+    const step = { event: 'step', step: 's_1', kind: 'terminal', title: 'Running a command', detail: 'ls photos', since: Date.now(), state: 'started' };
+    m.say({ event: 'accepted', run: 'r_1' }, step, { event: 'moonrise', colour: 'green' }, { event: 'text', add: 'Hi.' }, { ...step, state: 'done' });
+    await tick();
+    assert.equal(tab.snapshot().live.text, 'Hi.');
+    m.say({ event: 'reply', run: 'r_1', result: 'completed', code: null, text: 'Hi.', cut: false, pictures: 0, steps: 1, seconds: 4 }, { event: 'end' });
+    m.cut(); await done;
+    assert.deepEqual([texts(tab), m.waiting()], [['him Hello', 'novie Hi.'], []]);
+  });
+});
+
+test('asleep: before she has started it is kept for her, in the middle of an answer she goes on afterwards', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    const until = new Date(Date.now() + 1800000).toISOString();
+    tab.type('Hello');
+    await d.act(async () => { void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'asleep', until }); await tick(); });
+    assert.match(d.q('.nt-doing').textContent, /Kept for her/);
+    await d.act(async () => { m.say({ event: 'text', add: 'Let me think.' }); await tick(); });
+    assert.equal(d.q('.nt-doing'), null);
+    await d.act(async () => { m.say({ event: 'asleep', until }); await tick(); });
+    assert.match(d.q('.nt-doing').textContent, /^Asleep until \d\d:\d\d\. She goes on then\.$/);
+    assert.match(d.q('[data-novie-live]').textContent, /Let me think/, 'what she had said stays');
+  });
+});
+
 test('nothing asks and nothing reads on after a sign-out, whatever the page was waiting for', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);
@@ -348,13 +485,15 @@ test('nothing asks and nothing reads on after a sign-out, whatever the page was 
       'she is not there': (m) => { m.she.novie = 'away'; },
       'no connection': (m) => { m.she.down = true; },
       'her answer is being read': async (m, tab) => { await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); },
+      'she keeps his message': async (m, tab) => { await tab.open(); await ends(m, tab, 'kept'); },
+      'she may still answer': async (m, tab) => { await tab.open(); await ends(m, tab, 'away'); },
       'the line broke in mid-answer': async (m, tab) => { await tab.open(); tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }); await tick(); m.she.down = true; m.cut(); },
     };
     for (const [what, set] of Object.entries(states)) {
       const m = madeUp(), tab = new NovieTab('u1', m.deps);
       await set(m, tab);
       await tick();
-      if (!/answer$|read$/.test(what)) await tab.open();
+      if (!/answer$|read$|message$/.test(what)) await tab.open();
       await tick();
       assert.equal(m.waiting().length, 1, `${what}: one wait`);
       tab.close();
