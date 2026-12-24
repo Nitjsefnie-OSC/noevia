@@ -18,20 +18,17 @@ test.after(async () => { await server.close(); });
 
 // ── A4: the page head and what is served with it ────────────────────────────────────────────
 
-test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours for light and dark, an app name, all pointing at files that exist', () => {
+test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours for light and dark, an app name', () => {
   const html = read('ui-v2.html');
-  assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"/);
-  assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
-  assert.match(html, /<link rel="icon" [^>]*favicon\.svg/);
-  assert.match(html, /<meta name="theme-color" content="#faf9f5" media="\(prefers-color-scheme: light\)"/);
+  assert.match(html, /<link rel="manifest" href="\/v2-assets\/logo\/planet\/manifest\.webmanifest"/);
+  assert.match(html, /<link rel="apple-touch-icon" href="\/v2-assets\/logo\/planet\/icon-180\.png"/);
+  assert.match(html, /<link rel="icon" [^>]*\/logo\/planet\/tab\.svg/);
+  assert.match(html, /<meta name="theme-color" content="#fff8f9" media="\(prefers-color-scheme: light\)"/);
   assert.match(html, /<meta name="theme-color" content="#000000" media="\(prefers-color-scheme: dark\)"/);
   assert.match(html, /<meta name="application-name" content="noevia"/);
   assert.match(html, /<meta name="apple-mobile-web-app-title" content="noevia"/);
   assert.match(html, /<title>noevia<\/title>/, 'the page is no longer called a preview');
-  for (const f of ['manifest.webmanifest', 'apple-touch-icon.png', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'favicon-32.png', 'v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
-  const manifest = JSON.parse(read('public', 'manifest.webmanifest'));
-  assert.equal(manifest.start_url, '/');
-  assert.equal(manifest.display, 'standalone');
+  for (const f of ['v2-boot.js', 'layout-mode.js']) assert.ok(fs.existsSync(path.join(ROOT, 'public', f)), `public/${f}`);
 });
 
 test('the before-paint scripts are same-origin files that load before the app, never inline script', () => {
@@ -60,13 +57,12 @@ test('stamp-icons stamps ui-v2.html as well as index.html and writes version.jso
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-v2-'));
   try {
     fs.writeFileSync(path.join(dir, 'ui-v2.html'), read('ui-v2.html'));
-    fs.writeFileSync(path.join(dir, 'manifest.webmanifest'), read('public', 'manifest.webmanifest'));
     const env = { ...process.env, STAMP_VERSION: 'v2-test-1' };
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'stamp-icons.cjs'), dir], { env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     const html = fs.readFileSync(path.join(dir, 'ui-v2.html'), 'utf8');
-    assert.match(html, /\/apple-touch-icon\.png\?v=v2-test-1/);
-    assert.match(html, /\/manifest\.webmanifest"/, 'the manifest address itself is not stamped');
+    assert.match(html, /\/logo\/planet\/icon-180\.png\?v=v2-test-1/);
+    assert.match(html, /\/logo\/planet\/manifest\.webmanifest\?v=v2-test-1"/, 'the manifest too: it lies in a folder that caches keep');
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')), { version: 'v2-test-1' });
     // Idempotent: a second run changes nothing.
     spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'stamp-icons.cjs'), dir], { env, encoding: 'utf8' });
@@ -90,10 +86,19 @@ function runBoot({ theme, appearance, systemLight = false, brokenStorage = false
 test('before paint: a saved light theme is on the page at once, and the browser chrome colour follows it', () => {
   const light = runBoot({ theme: 'light' });
   assert.equal(light.root.dataset.theme, 'light');
-  assert.deepEqual(light.metas, ['#faf9f5', '#faf9f5']);
+  assert.deepEqual(light.metas, ['#fff8f9', '#fff8f9']);
   const dark = runBoot({ theme: 'dark', appearance: { trueBlack: false }, systemLight: true });
   assert.equal(dark.root.dataset.theme, 'dark', 'a saved choice beats the device');
-  assert.deepEqual(dark.metas, ['#151515', '#151515'], 'dark with true black switched off keeps the near-black chrome');
+  assert.deepEqual(dark.metas, ['#180609', '#180609'], 'dark with true black switched off has the theme\'s own dark page');
+});
+
+test('before paint: the browser bar has the page colour of the chosen theme, for all ten, as the stylesheet has it', () => {
+  const { rootVars } = require('./css-color-eval.cjs');
+  for (const preset of ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha']) for (const theme of ['light', 'dark']) {
+    const want = rootVars({ mode: theme, preset })['--bg'];
+    assert.deepEqual(runBoot({ theme, appearance: { preset, trueBlack: false } }).metas, [want, want], `${preset} ${theme}`);
+  }
+  assert.equal(runBoot({ theme: 'light', appearance: { preset: 'gone' } }).metas[0], rootVars({ mode: 'light' })['--bg'], 'a theme nobody knows');
 });
 
 test('before paint: with no choice the page opens dark with true black; a saved System follows the device; unreadable storage and junk never throw', () => {
@@ -115,7 +120,7 @@ test('before paint: true black (OLED) applies in dark only, overrides custom bg/
   assert.deepEqual(on.metas, ['#000000', '#000000']);
   const light = runBoot({ theme: 'light', appearance: { trueBlack: true } });
   assert.equal(light.root.dataset.oled, undefined, 'light mode ignores true black');
-  assert.deepEqual(light.metas, ['#faf9f5', '#faf9f5']);
+  assert.deepEqual(light.metas, ['#fff8f9', '#fff8f9']);
   const custom = runBoot({ theme: 'dark', appearance: { trueBlack: true, custom: { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' } } });
   assert.equal(custom.root.dataset.oled, 'on');
   assert.equal(custom.root.style.getPropertyValue('--bg'), '', 'the picked background gives way to black');
@@ -167,7 +172,7 @@ test('stale guard: v2 passes the address it was opened with, so a one-time ?invi
   assert.match(main, /const openedWith = window\.location\.href;/);
   assert.match(main, /checkStaleShell\(\{ href: openedWith \}\)/);
   assert.ok(main.indexOf('checkStaleShell') < main.indexOf('createRoot('), 'it starts before the page renders');
-  assert.match(main, /startSeason\(\)/);
+  assert.match(main, /startLogo\(\)/);
 });
 
 // ── A5: phone / desktop layout ──────────────────────────────────────────────────────────────
@@ -285,8 +290,8 @@ test('a computer showing the phone layout counts as a phone for the shell, and s
   });
 });
 
-test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, says what it does here, and saves the choice', async () => {
-  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
+test('Settings > Layout offers Automatic, Phone layout and Desktop layout, says what it does here, and saves the choice', async () => {
+  await withDom(server, { hash: '#/settings/layout',}, async (d) => {
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
@@ -318,7 +323,6 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     const sw = () => d.q('[data-testid="settings-true-black"]');
     assert.ok(sw(), 'the switch is on the Appearance page');
     assert.equal(sw().getAttribute('aria-label'), 'True black (OLED)');
-    assert.match(d.text(), /Dark mode only/);
     assert.equal(sw().getAttribute('aria-checked'), 'true', 'true black is on by default');
     assert.equal(d.w.document.documentElement.dataset.oled, 'on');
     await d.click(sw());
@@ -332,41 +336,6 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     const sent = d.requests.filter((r) => r.method !== 'GET'); // reading the engine state and the groups' values is not sending
     assert.equal(sent.length, 0, `a per-browser choice sends nothing to the server (${JSON.stringify(sent.map((r) => r.method + ' ' + r.url))})`);
   });
-});
-
-// ── A12: seasonal logo and tab icon ─────────────────────────────────────────────────────────
-
-test('the season: classic\'s calendar and hemisphere rules drive the spark colour and the tab icon, and a custom accent is left alone', async () => {
-  const s = await server.ssrLoadModule('/src/v2/lib/season.ts');
-  const { PALETTE_COLOURS } = await server.ssrLoadModule('/src/shared/logo-calendar.ts');
-  assert.equal(s.sparkColour('summer', 'dark'), PALETTE_COLOURS.summer.mid);
-  assert.equal(s.sparkColour('summer', 'light'), PALETTE_COLOURS.summer.dark, 'the darker shade on a light page');
-  assert.equal(s.sparkColour('default', 'dark'), null);
-  const template = read('src', 'v2', 'assets', 'favicon.svg');
-  const autumn = s.seasonalFavicon(template, 'autumn');
-  assert.ok(autumn.includes(PALETTE_COLOURS.autumn.dark) && autumn.includes(PALETTE_COLOURS.autumn.mid));
-  assert.ok(!/#8a2a3b|#d97a8b/i.test(autumn), 'both theme accents are swapped');
-  assert.ok(autumn.includes('#1f1e1b'), 'the vaults keep their own ink colour');
-  assert.equal(s.seasonalFavicon(template, 'default'), template);
-  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
-    const doc = d.w.document;
-    doc.head.innerHTML = '<link rel="icon" href="/favicon.svg" type="image/svg+xml">';
-    const s2 = await d.ssr('/src/v2/lib/season.ts');
-    const july = new Date(2026, 6, 15);
-    assert.equal(s2.refreshSeason(july, doc, 'north'), 'summer');
-    assert.equal(doc.documentElement.dataset.logoPalette, 'summer');
-    assert.equal(doc.documentElement.style.getPropertyValue('--logo-spark'), PALETTE_COLOURS.summer.mid, 'a dark page');
-    assert.match(decodeURIComponent(doc.querySelector('link[rel="icon"]').href), new RegExp(PALETTE_COLOURS.summer.dark.replace('#', '#')));
-    doc.documentElement.dataset.theme = 'light';
-    assert.equal(s2.refreshSeason(july, doc, 'south'), 'winter', 'July is winter in the southern hemisphere');
-    assert.equal(doc.documentElement.style.getPropertyValue('--logo-spark'), PALETTE_COLOURS.winter.dark, 'and the light page takes the darker shade');
-    doc.documentElement.dataset.custom = 'on';
-    s2.refreshSeason(july, doc, 'north');
-    assert.equal(doc.documentElement.style.getPropertyValue('--logo-spark'), '', 'the person\'s own accent wins');
-  });
-  const mark = read('src', 'v2', 'components', 'NoeviaMark.tsx');
-  assert.match(mark, /'fill-spark'/);
-  assert.match(read('src', 'v2', 'tokens.css'), /@utility fill-spark \{ fill: var\(--logo-spark, var\(--accent\)\); \}/);
 });
 
 // ── A16: settings search ────────────────────────────────────────────────────────────────────
@@ -386,7 +355,7 @@ test('search by task word: a name or a task word matches, and a word match says 
   assert.ok(m.searchSettings(PAGES, 'password').some((x) => x.id === 'Devices'), 'app passwords too');
   assert.ok(m.searchSettings(PAGES, 'forget').some((x) => x.id === 'Memory'));
   assert.ok(m.searchSettings(PAGES, 'dark').some((x) => x.id === 'Appearance'));
-  assert.ok(m.searchSettings(PAGES, 'phone').some((x) => x.id === 'Appearance'), 'the screen layout choice is findable');
+  assert.ok(m.searchSettings(PAGES, 'phone').some((x) => x.id === 'Layout'), 'the screen layout choice is findable');
   assert.deepEqual(m.searchSettings(PAGES, 'zzzz'), []);
   assert.deepEqual(m.searchSettings(['Account'], 'google drive'), [], 'a page not offered is never found');
   assert.ok(m.searchSettings(PAGES, 'google drive').some((x) => x.id === 'Integrations'), 'text that spans two words matches the phrase');

@@ -20,9 +20,8 @@ import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 
 import { Badge } from '../components/ui/badge';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeDiff, WholeText } from '../components/ApprovalCard';
-import { showDirectionControls } from '../../shared/visible-controls';
-import { hasStandingAnswer } from '../lib/task-model';
+import { WholeDiff } from '../components/ApprovalCard';
+import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
@@ -40,6 +39,8 @@ import { WorkflowsSurface } from './Workflows';
 import { MissionsPage } from './Missions';
 import { NativeWorkflowsSurface } from './NativeWorkflows';
 import { go, goPath, useHashParts, useSubroute } from '../shell/routes';
+import { useNovieHome } from '../shell/novie-home';
+import { ChannelsList } from '../shell/Rail';
 
 import { useAreas } from '../data/areas';
 import { useActiveTasks } from '../data/active-tasks';
@@ -50,6 +51,7 @@ import { SessionContext } from '../data/session';
 import { t, useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
 import '../i18n/agents';
+import '../i18n/shell';
 import '../i18n/common';
 import { toolListRetryDelay } from '../data/tool-list-retry';
 import { useAgentsBackend, type ApiAgentRun, type ApiFeedItemBase, type ApprovalState } from '../data/agents-api';
@@ -390,38 +392,35 @@ function Wrapper({ onOpen, children }: { onOpen?: () => void; children: ReactNod
 
 const liveStatus = (status: string): string => (status === 'queued' ? t('agents.state.queued') : status === 'running' ? t('agents.state.running') : status === 'waiting_approval' ? t('agents.live.waiting') : status);
 
-/** The step a code task is waiting on, read from the task itself, with the same three answers the classic Code view gives. */
+/** The question a code task waits on, read from the task itself and drawn by the one card the chat has too (TaskApproval): what is allowed there is allowed here, by the
+ *  same rule. After an answer, or when somebody else gave one, the task is read again: the next question is a new card, and an old one never stays. */
 function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string }; onDone: () => void }) {
   const t = useT();
   const [approval, setApproval] = useState<CodeApproval | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    fetchTask(task.projectId, task.id).then((got) => { if (live) setApproval(isUnreadableTask(got) ? null : got.approval); }).catch((e: unknown) => { if (live) { setApproval(null); setError(e instanceof Error ? e.message : t('agents.code.readFailed')); } });
-    return () => { live = false; };
-  }, [task.id, task.projectId]);
-  const decide = async (decision: 'approve' | 'approve_all' | 'deny') => {
-    if (!approval) return;
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const read = useCallback(async () => {
+    try { const got = await fetchTask(task.projectId, task.id); if (live.current) setApproval(isUnreadableTask(got) ? null : got.approval); }
+    catch (e) { if (live.current) { setApproval(null); setError(e instanceof Error ? e.message : t('agents.code.readFailed')); } }
+  }, [task.id, task.projectId, t]);
+  useEffect(() => { void read(); }, [read]);
+  const decide = async (decision: 'approve' | 'approve_all' | 'deny', approvalId: string) => {
     setBusy(true); setError(null);
-    try { await decideTask(task.projectId, task.id, approval.id, decision); onDone(); }
-    catch (e) { setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); onDone(); }
-    finally { setBusy(false); }
+    try { await decideTask(task.projectId, task.id, approvalId, decision); }
+    catch (e) { if (live.current) setError((e as { status?: number }).status === 409 ? t('agents.code.answered') : e instanceof Error ? e.message : t('agents.code.sendFailed')); }
+    onDone();
+    await read();
+    if (live.current) setBusy(false);
   };
   if (approval === undefined) return <p className="pb-2 text-xs text-fg-subtle">{t('agents.code.loading')}</p>;
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
-    <ApprovalCard title={showDirectionControls(approval.title)} actions={<>
-      <ApproveButton disabled={busy} onClick={() => void decide('approve')}>{t('agents.approve')}</ApproveButton>
-      <DenyButton disabled={busy} onClick={() => void decide('deny')}>{t('agents.deny')}</DenyButton>
-      {hasStandingAnswer(approval) && <AllowMoreButton disabled={busy} onClick={() => void decide('approve_all')}>{t('agents.code.allowTask')}</AllowMoreButton>}
-    </>}>
-      {approval.command && <WholeText text={approval.command} />}
-      {approval.paths.length > 0 && <div className="break-words font-mono text-xs">{showDirectionControls(approval.paths.join(', '))}</div>}
-      {approval.reason && <p className="break-words text-fg-muted">{approval.reason}</p>}
-      {approval.diff && <WholeText label={approval.diff.path} text={`${approval.diff.path}\n${approval.diff.newText ?? t('agents.code.fileRemoved')}`} />}
+    <div className="flex min-w-0 flex-col gap-2">
+      <TaskApproval key={approval.id} approval={approval} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-    </ApprovalCard>
+    </div>
   );
 }
 
@@ -464,8 +463,10 @@ function LiveCodeTasks() {
 }
 
 export function TasksTab({
-  onOpen, live, liveRuns, onCancelRun, onArchiveRun,
+  old = false, onOpen, live, liveRuns, onCancelRun, onArchiveRun,
 }: {
+  /** Beside Novie these are the tasks from before her; Code has its own list in its own tab. */
+  old?: boolean;
   /** Opens a run's own page (#/agents/tasks/<run>). Always there: every row, an archived one too, opens its result. */
   onOpen?: (id: string) => void;
   /** The agents backend answered. Without it only the real code tasks are listed. */
@@ -526,12 +527,12 @@ export function TasksTab({
   shownIdsRef.current = shown.map((t) => t.id);
 
   // Without the Agents backend the code tasks are the only real thing here.
-  if (!live) return <div className="flex flex-col gap-4"><LiveCodeTasks /></div>;
+  if (!live) return old ? null : <div className="flex flex-col gap-4"><LiveCodeTasks /></div>;
 
   return (
     <div className="flex flex-col gap-4">
-      <LiveCodeTasks />
-      <h2 className="text-sm font-medium">{t('agents.tasks.runs')}</h2>
+      {!old && <LiveCodeTasks />}
+      {!old && <h2 className="text-sm font-medium">{t('agents.tasks.runs')}</h2>}
       {actionError && <p role="alert" className="text-sm text-danger">{actionError}</p>}
       <div className="flex flex-wrap items-center gap-3">
         <Segmented<TaskFilter> label={t('agents.tasks.showAria')} options={TASK_FILTERS.map((f) => ({ id: f.id, label: t(f.key) }))} value={filter} onChange={setFilter} />
@@ -743,6 +744,7 @@ function Inspector({ tab, onTab, runs, onSelectRun, remoteBrowser }: { tab: Insp
 
 /** The one agents page: write a task, see what needs you, what is running and what finished. Tasks and Access are plain pages one step away; there are no tabs. */
 export function AgentsSurface() {
+  const novie = useNovieHome().on;
   const t = useT();
   const sub = useSubroute();
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('run');
@@ -793,11 +795,12 @@ export function AgentsSurface() {
 
   if (sub === 'tasks' || sub === 'access') {
     return (
-      <SurfaceLayout title={t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' ? inspector : undefined}>
+      <SurfaceLayout calm={novie} title={novie ? t('rail.hers.earlier') : t('agents.title')} inspectorTitle={t('agents.console.run')} inspector={sub === 'tasks' && !novie ? inspector : undefined}>
         <Column width="composer" className="flex flex-col gap-6 py-8">
           <Button variant="ghost" size="sm" className="self-start" onClick={() => go('agents')}>
-            <ArrowLeft /> {t('agents.home.backHome')}
+            <ArrowLeft /> {novie ? t('rail.hers.talk') : t('agents.home.backHome')}
           </Button>
+          {novie && sub === 'tasks' ? <h1 className="sr-only">{t('rail.hers.earlier')}</h1> : (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-xl">{sub === 'tasks' ? t('agents.tab.tasks') : t('agents.access.page')}</h2>
             {sub === 'tasks' && nativeWorkflows && flagsSettled && (
@@ -806,9 +809,11 @@ export function AgentsSurface() {
               </Button>
             )}
           </div>
+          )}
           {backend.error && <p role="alert" className="text-sm text-danger">{backend.error}</p>}
           {sub === 'tasks' ? (
             <TasksTab
+              old={novie}
               onOpen={onTask}
               live={live}
               liveRuns={liveRuns}
@@ -816,6 +821,8 @@ export function AgentsSurface() {
               onArchiveRun={backend.archiveRun}
             />
           ) : <AccessTab />}
+          {/* The old channels keep their texts and talks here until those have a new home. */}
+          {sub === 'tasks' && novie && live && <ChannelsList activeChannel={null} runs={backend.runs} onOpen={(name) => goPath('agents', 'channels', name)} />}
         </Column>
       </SurfaceLayout>
     );

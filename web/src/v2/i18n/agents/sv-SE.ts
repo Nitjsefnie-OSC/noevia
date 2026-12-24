@@ -43,8 +43,6 @@ export const SV_SE_AGENTS: Record<AgentsKey, string> = {
   "agents.code.sendFailed": "Det gick inte att skicka ditt svar.",
   "agents.code.loading": "Läser in begäran …",
   "agents.code.notWaiting": "Den här uppgiften väntar inte längre på en begäran.",
-  "agents.code.fileRemoved": "(fil borttagen)",
-  "agents.code.allowTask": "Tillåt för den här uppgiften",
   "agents.code.cancelFailed": "Det gick inte att avbryta uppgiften.",
   "agents.code.title": "Kod-uppgifter",
   "agents.code.running": "{running} pågår",

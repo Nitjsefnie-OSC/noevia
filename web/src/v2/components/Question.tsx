@@ -10,11 +10,13 @@ export interface Answer { label: string; onAnswer: () => void }
 /** A question can come up under a thumb that was about to send. A press this soon after it appeared was not meant for it. Tests shorten it. */
 export const ARM = { ms: 500 };
 
-export function Question({ id, title, detail, approve, decline, more, busy, warn = false, unread }: {
+export function Question({ id, title, detail, approve, decline, more, again, busy, warn = false, unread }: {
   /** Which question this is: an answer belongs to the one that was on screen. */
   id: string; title: string; detail?: string;
   /** Absent when nothing can be allowed. Decline is always there. */
   approve?: Answer; decline: Answer; more?: Answer; busy: boolean;
+  /** What is asked about could not be read: reads it once more. No answer. */
+  again?: Answer;
   /** The detail says why there is no Allow. */
   warn?: boolean;
   /** Set until the end of what is asked about has been in view: only Decline works then, and `label` says that it goes on and leads there (empty for the moment in which nobody knows yet). */
@@ -39,6 +41,7 @@ export function Question({ id, title, detail, approve, decline, more, busy, warn
       )}
       <div className="question-answers">
         <button type="button" data-answer="deny" disabled={busy} onClick={press(decline)}>{decline.label}</button>
+        {again && <button type="button" data-question-again="" disabled={busy} onClick={() => { again.onAnswer(); box.current?.focus({ preventScroll: true }); }}>{again.label}</button>}
         {more && <button type="button" data-answer="more" disabled={busy || !!unread} aria-describedby={unread ? goesOn : undefined} onClick={press(more)}>{more.label}</button>}
         {approve && <button type="button" data-answer="approve" disabled={busy || !!unread} aria-describedby={unread ? goesOn : undefined} onClick={press(approve)}>{approve.label}</button>}
       </div>

@@ -714,7 +714,7 @@ test('Cancel posts /cancel and RUN_ERROR cancelled shows normal stop, not error 
     const stopBtn = await d.waitFor(() => d.q('button[aria-label="Stop generating"]'), { what: 'Stop button' });
     await d.click(stopBtn);
     const stopped = await d.waitFor(() => d.q('[data-testid="specialist-run-stopped"]'), { what: 'stopped notice' });
-    assert.match(stopped.textContent, /You stopped this reply/);
+    assert.match(stopped.textContent, /Stopped\./);
     assert.equal(d.q('[data-testid="specialist-run-error"]'), null);
     assert.equal(d.requests.filter((r) => r.url === '/api/specialists/cw1/runs/run-4/cancel' && r.method === 'POST').length, 1);
   });

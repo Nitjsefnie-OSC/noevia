@@ -122,7 +122,7 @@ const cut = (p) => p.evaluate(() => [...document.querySelectorAll('[data-engine-
         await p.keyboard.press('Enter');
         const load = p.locator('[data-wait="loadingModel"]');
         const loading = await load.waitFor({ state: 'visible', timeout: 5000 }).then(() => load.innerText(), () => '');
-        if (!locale) check(loading === (mode === 'cold' ? 'Loading Synthetic-27B, usually about 38 s.' : 'Loading Synthetic-27B. The first reply takes a little longer.'), `${at}: the load is said plainly: ${loading}`);
+        if (!locale) check(loading === (mode === 'cold' ? 'Just waking up. About 38 s, then I\'m all yours.' : 'Just waking up. The first answer takes a little longer.'), `${at}: the load is said plainly: ${loading}`);
         check(await p.locator('[role="status"][data-queue]').count() === 0, `${at}: no place in line while it loads`);
         await shot(p, `load-${at.replace(/ /g, '-')}`);
         const ready = await p.locator('[data-wait="modelReady"]').waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false);

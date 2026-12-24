@@ -21,19 +21,35 @@
     for (const key of ['bg', 'surface', 'text', 'accent']) if (hex(custom[key])) root.style.setProperty('--' + key, custom[key]);
   } else if (typeof appearance.preset === 'string' && /^[a-z0-9-]+$/.test(appearance.preset) && appearance.preset !== 'burgundy') {
     root.dataset.preset = appearance.preset;
-    if (appearance.rich === true && ['cobalt', 'pine', 'terracotta'].includes(appearance.preset)) root.dataset.rich = appearance.preset;
   }
   root.dataset.theme = theme;
-  for (const [key, attribute] of [['fontUi', 'fontUi'], ['fontDisplay', 'fontDisplay'], ['fontMono', 'fontMono'], ['ambient', 'ambient'], ['radius', 'radius']]) {
+  // The font set (theme.ts FONT_SETS and resolveAppearance: the same table and the same rule). Its files are asked for now, before the page paints.
+  const sets = { soft: ['onest', 'kodchasan', 'suse'], onest: ['onest', 'plain', 'suse'], suse: ['suse', 'plain', 'suse'], classic: ['inter', 'fraunces', 'jetbrains'], mix: null };
+  const own = [['fontUi', 'inter'], ['fontDisplay', 'fraunces'], ['fontMono', 'jetbrains']];
+  const font = Object.hasOwn(sets, String(appearance.font)) ? appearance.font : own.every(([k, d]) => (appearance[k] ?? d) === d) ? 'soft' : 'mix';
+  own.forEach(([k, d], i) => { const v = sets[font] ? sets[font][i] : appearance[k] ?? d; if (/^[a-z0-9-]+$/.test(String(v))) root.dataset[k] = v; });
+  for (const link of document.querySelectorAll('link[rel="font-of-set"]')) if (link.dataset.set.split(' ').includes(font === 'mix' ? 'classic' : font)) link.rel = 'preload';
+  for (const [key, attribute] of [['ambient', 'ambient'], ['radius', 'radius']]) {
     if (typeof appearance[key] === 'string' && /^[a-z0-9-]+$/.test(appearance[key])) root.dataset[attribute] = appearance[key];
   }
   if (appearance.reduceMotion === true) root.dataset.motion = 'reduce';
+  // The chosen logo (src/v2/lib/logo-style.ts): its drawings, the tab icon, and the icon and manifest a phone takes when the app is added.
+  const logo = read('logo') === 'phases' ? 'phases' : 'planet';
+  root.dataset.logo = logo;
+  for (const link of document.querySelectorAll('link[href*="/v2-assets/logo/"]')) {
+    if (logo !== 'planet') link.setAttribute('href', link.getAttribute('href').replace('/logo/planet/', '/logo/' + logo + '/'));
+  }
   // True black (dark only): tokens.css `[data-oled]` takes the page and surface colours, so picked bg/surface are not set inline.
   // On by default; an appearance saved before that default (no boolean) with custom colours keeps its own background (theme.ts resolveAppearance).
   const trueBlack = typeof appearance.trueBlack === 'boolean' ? appearance.trueBlack : !custom;
   const oled = trueBlack && theme === 'dark';
   if (oled) { root.dataset.oled = 'on'; root.style.removeProperty('--bg'); root.style.removeProperty('--surface'); }
   // The browser's own chrome (address bar, installed-app title bar) follows the chosen theme, not only the device's.
-  const chrome = oled ? '#000000' : bg ? custom.bg : theme === 'light' ? '#faf9f5' : '#151515';
+  // The page colour of each theme (tokens.css has them; the stylesheet may not be here yet, and tests/client/v2-front-door.test.cjs holds the two together).
+  const pages = {
+    light: { burgundy: '#fff8f9', cobalt: '#f8faff', terracotta: '#fff9f6', pine: '#f6fcf9', slate: '#f5fbfd', violet: '#faf9fe', espresso: '#fef9f4', rose: '#fef8fa', graphite: '#fafafa', matcha: '#f9fbf3' },
+    dark: { burgundy: '#180609', cobalt: '#060e1f', terracotta: '#200f09', pine: '#04110b', slate: '#101b1f', violet: '#10081d', espresso: '#100c06', rose: '#201318', graphite: '#191919', matcha: '#131708' },
+  };
+  const chrome = oled ? '#000000' : bg ? custom.bg : pages[theme][root.dataset.preset || 'burgundy'] || pages[theme].burgundy;
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.setAttribute('content', chrome);
 })();

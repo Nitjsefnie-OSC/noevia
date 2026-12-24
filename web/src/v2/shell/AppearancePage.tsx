@@ -1,0 +1,216 @@
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { AlertTriangle, Check, ChevronDown, RotateCcw } from 'lucide-react';
+import { Switch } from '../components/ui/switch';
+import { useSession } from '../data/session';
+import { saveAccountTheme } from '../lib/appearance-import';
+import '../i18n/common';
+import '../i18n/settings';
+import { useT, type V2Key } from '../i18n';
+import { formatCount, formatFixed, formatList } from '../i18n/format';
+import { useColorSource } from './color-source';
+import type { useMods } from './mods';
+import { LogoPicker } from './LogoPicker';
+import { ThemePicker } from './ThemePicker';
+import {
+  contrastIssues, CUSTOM_KEYS, FONT_SETS, parseHex, RADII, readPresetColors, TRANSPARENCIES,
+  type Appearance, type CustomColors, type FontSet, type ThemeChoice, type Transparency, type useTheme,
+} from './theme';
+import './appearance.css';
+
+const GROUPS = ['themes', 'colors', 'fonts', 'shape', 'transparency'] as const;
+type Group = (typeof GROUPS)[number];
+/** From this width the open group stands beside the list (appearance.css has the same number), so there is always one open. */
+const BESIDE_PX = 560;
+
+const COLOR_KEYS = { bg: 'settings.color.bg', surface: 'settings.color.surface', text: 'settings.color.text', accent: 'settings.color.accent' } as const satisfies Record<(typeof CUSTOM_KEYS)[number], V2Key>;
+/** The contrast checks (theme.ts names them in English) by the key that says them in the interface language. */
+const CONTRAST_KEYS: Record<string, V2Key> = {
+  'Text on background': 'settings.contrast.name.textOnBg', 'Text on surface': 'settings.contrast.name.textOnSurface', 'Muted text': 'settings.contrast.name.muted',
+  'Muted text on surface': 'settings.contrast.name.mutedOnSurface', 'Muted text on chip': 'settings.contrast.name.mutedOnChip',
+  'Muted text on raised card': 'settings.contrast.name.mutedOnRaised', 'Role chip text': 'settings.contrast.name.roleChip',
+  'Subtle text': 'settings.contrast.name.subtle', 'Accent on background': 'settings.contrast.name.accentOnBg',
+};
+const FONT_NAMES: Record<FontSet, V2Key> = { classic: 'settings.type.classic', soft: 'settings.type.soft', onest: 'settings.type.calm', suse: 'settings.type.clear', mix: 'settings.type.mix' };
+const FONT_ORDER: readonly FontSet[] = ['classic', 'soft', 'onest', 'suse'];
+
+function useMedia(query: string): boolean {
+  const read = () => typeof window.matchMedia === 'function' && window.matchMedia(query).matches === true;
+  const [on, setOn] = useState(read);
+  useEffect(() => {
+    const m = window.matchMedia?.(query);
+    const change = () => setOn(m?.matches === true);
+    m?.addEventListener?.('change', change);
+    return () => m?.removeEventListener?.('change', change);
+  }, [query]);
+  return on;
+}
+
+/** One colour of your own: its name, its value to type, and the colour itself to pick from. */
+function ColorLine({ label, value, onChange }: { label: string; value: string; onChange: (hex: string) => void }) {
+  const t = useT();
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <div className="ap-line">
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <input
+        aria-label={t('settings.color.hexAria', { label })}
+        value={draft}
+        spellCheck={false}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          const v = e.target.value.trim();
+          if (parseHex(v)) onChange((v.startsWith('#') ? v : `#${v}`).toLowerCase());
+        }}
+        onBlur={() => setDraft(value)}
+        className="ap-hex"
+      />
+      <input type="color" aria-label={t('settings.color.aria', { label })} value={value} onChange={(e) => onChange(e.target.value)} className="ap-color" />
+    </div>
+  );
+}
+
+/** Settings > Appearance: five quiet rows, what is chosen now on the right, one open at a time. `restore` is "Restore defaults", which asks first. */
+export function AppearancePage({ themeState, modsState, restore }: { themeState: ReturnType<typeof useTheme>; modsState: ReturnType<typeof useMods>; restore: ReactNode }) {
+  const t = useT();
+  const session = useSession();
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState<Group | null>('themes');
+  const [syncFailed, setSyncFailed] = useState(false);
+  const { theme, setTheme, appearance, setAppearance, mode } = themeState;
+  const colors = useColorSource(themeState, modsState);
+  const lessGlass = useMedia('(prefers-reduced-transparency: reduce)');
+  const set = (part: Partial<Appearance>) => setAppearance({ ...appearance, ...part });
+  const { custom } = appearance;
+  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack);
+  const issues = custom ? contrastIssues(custom) : [];
+  const glass = (Object.keys(TRANSPARENCIES) as Transparency[]).find((k) => TRANSPARENCIES[k].glass === appearance.glass && TRANSPARENCIES[k].ambient === appearance.ambient) ?? null;
+  const tooSlow = appearance.glass !== 'off' && document.documentElement.dataset.glass === 'solid';
+
+  const editColor = (key: keyof CustomColors, hex: string) => {
+    const base = custom ?? current;
+    if (base) { colors.take(); set({ custom: { ...base, [key]: hex } }); }
+  };
+  const pickMode = (choice: ThemeChoice) => {
+    colors.take(true); // a change that sets the page would keep it light or dark
+    if (custom) set({ custom: null });
+    setTheme(choice);
+    setSyncFailed(false);
+    void saveAccountTheme(session.user.id, choice).then((ok) => { if (!ok) setSyncFailed(true); });
+  };
+  const toggle = (g: Group) => {
+    const beside = (root.current?.clientWidth ?? 0) >= BESIDE_PX;
+    setOpen(open === g && !beside ? null : g);
+  };
+
+  const names = colors.setting.length ? formatList(colors.setting.map((n) => `“${n}”`), t.locale) : null;
+  const TITLE: Record<Group, string> = { themes: t('settings.ap.themes'), colors: t('settings.ap.colors'), fonts: t('settings.ap.fonts'), shape: t('settings.ap.shape'), transparency: t('settings.ap.transparency') };
+  const glassNow = glass === 'off' ? t('common.off') : glass ? t(`settings.glass.${glass}`) : t('settings.type.mix');
+  const VALUE: Record<Group, string> = {
+    themes: t(`settings.preset.short.${appearance.preset}` as V2Key),
+    colors: names ?? t(custom ? 'settings.ap.ownColors' : 'settings.ap.fromTheme'),
+    fonts: t(FONT_NAMES[appearance.font]),
+    shape: t(`settings.radius.${appearance.radius}` as V2Key),
+    transparency: lessGlass ? t('settings.glass.device') : tooSlow ? t('settings.glass.slow') : glassNow,
+  };
+
+  const PANEL: Record<Group, ReactNode> = {
+    themes: (
+      <>
+        <div role="group" aria-label={t('settings.mode.title')} className="ap-mode">
+          {([['light', t('settings.mode.light')], ['dark', t('settings.mode.dark')], ['system', t('common.system')]] as const).map(([choice, label]) => (
+            <button key={choice} type="button" data-theme-choice={choice} aria-pressed={theme === choice} onClick={() => pickMode(choice)}>{label}</button>
+          ))}
+        </div>
+        {syncFailed && <p role="status" className="text-sm text-fg-muted">{t('settings.mode.syncFailed')}</p>}
+        <ThemePicker themeState={themeState} colors={colors} />
+        <LogoPicker />
+      </>
+    ),
+    colors: (
+      <>
+        <label className="ap-line">
+          <span className="min-w-0 flex-1">{t('settings.oled.title')}</span>
+          <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set({ trueBlack: v })} />
+        </label>
+        {CUSTOM_KEYS.map((k) => <ColorLine key={k} label={t(COLOR_KEYS[k])} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />)}
+        {custom ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {issues.length ? (
+              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-warning bg-warning/10">
+                <AlertTriangle className="size-3.5" strokeWidth={2} aria-hidden />
+                {t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}
+              </span>
+            ) : (
+              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-success bg-success/10">
+                <Check className="size-3.5" strokeWidth={2} aria-hidden /> {t('settings.contrast.ok')}
+              </span>
+            )}
+            <button type="button" data-colors-back="" className="ap-text" onClick={() => set({ custom: null })}><RotateCcw className="size-3.5" strokeWidth={1.75} aria-hidden /> {t('settings.ap.backToTheme')}</button>
+          </div>
+        ) : <p className="text-sm text-fg-muted">{t('settings.ap.colorsHint')}</p>}
+        {restore}
+      </>
+    ),
+    fonts: (
+      <div role="radiogroup" aria-label={TITLE.fonts} className="ap-fonts">
+        {[...FONT_ORDER, ...(appearance.font === 'mix' ? ['mix' as const] : [])].map((f) => {
+          const s = FONT_SETS[f] ?? { ui: appearance.fontUi, display: appearance.fontDisplay, mono: appearance.fontMono };
+          return (
+            <button key={f} type="button" role="radio" aria-checked={appearance.font === f} aria-label={t(FONT_NAMES[f])} data-font-set={f} onClick={() => set({ font: f })}>
+              <span className="ap-font" data-font-ui={s.ui} data-font-display={s.display} data-font-mono={s.mono} aria-hidden>
+                <small>{t(FONT_NAMES[f])}</small>
+                <b>{t('settings.type.sampleTitle', { name: session.user.displayName || session.user.username })}</b>
+                <span>{t('settings.type.sample')} <code>dark = 0</code></span>
+              </span>
+              {appearance.font === f && <Check className="size-4 shrink-0 text-brand" strokeWidth={2} aria-hidden />}
+            </button>
+          );
+        })}
+      </div>
+    ),
+    shape: (
+      <div role="radiogroup" aria-label={TITLE.shape} className="ap-three">
+        {RADII.map((r) => (
+          <button key={r.id} type="button" role="radio" aria-checked={appearance.radius === r.id} onClick={() => set({ radius: r.id })}>
+            <i className="shape-mini" data-radius={r.id} aria-hidden><b /><u /><s /></i>
+            <span>{t(`settings.radius.${r.id}` as V2Key)}</span>
+          </button>
+        ))}
+      </div>
+    ),
+    transparency: (
+      <>
+        {(lessGlass || tooSlow) && <p role="status" data-glass-note="" className="text-sm text-fg-muted">{t(lessGlass ? 'settings.glass.deviceNote' : 'settings.glass.slowNote')}</p>}
+        <div role="radiogroup" aria-label={TITLE.transparency} className="ap-three">
+          {(Object.keys(TRANSPARENCIES) as Transparency[]).map((k) => (
+            <button key={k} type="button" role="radio" aria-checked={glass === k} data-transparency-choice={k} onClick={() => set(TRANSPARENCIES[k])}>
+              <i className="glass-mini" data-t={k} aria-hidden><b /><u /><u /><u /><em /></i>
+              <span>{k === 'off' ? t('common.off') : t(`settings.glass.${k}`)}</span>
+            </button>
+          ))}
+        </div>
+      </>
+    ),
+  };
+
+  return (
+    <div ref={root} className="ap" data-appearance-page="">
+      <div className="ap-groups">
+        {GROUPS.map((g) => (
+          <section key={g} data-ap={g} data-open={open === g || undefined}>
+            <h3>
+              <button type="button" aria-expanded={open === g} aria-controls={`${id}-${g}`} onClick={() => toggle(g)}>
+                <span className="ap-name">{TITLE[g]}</span>
+                <span className="ap-value" data-ap-value={g}>{VALUE[g]}</span>
+                <ChevronDown className="ap-chevron" strokeWidth={1.75} aria-hidden />
+              </button>
+            </h3>
+            <div id={`${id}-${g}`} role="region" aria-label={TITLE[g]} className="ap-panel" hidden={open !== g}>{PANEL[g]}</div>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}

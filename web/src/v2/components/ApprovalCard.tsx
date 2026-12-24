@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ElementType, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useState, type ComponentProps, type ElementType, type ReactNode } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { showDirectionControls } from '../../shared/visible-controls';
@@ -9,6 +9,10 @@ import { Button } from './ui/button';
 // The one look for "the app is asking you before it acts": amber edge, amber shield, the full action, then Approve and Deny. Only the app draws
 // it. A card written by the model (src/v2/genui) must never import this file or use `nv-approval`, and the colours are fixed in tokens.css so a
 // theme, a mod or Theme Studio cannot soften them (tests/client/v2-approval-card.test.cjs).
+
+/** Text on the card that is cut short with "Show all" under it. While there is any, nothing on this card allows: he has not been shown all of it (#4465 said so, and still let him). */
+const Folding = createContext<(by: 1 | -1) => void>(() => undefined);
+const Folded = createContext(false);
 
 type CardProps = {
   as?: ElementType;
@@ -27,7 +31,10 @@ type CardProps = {
 
 export function ApprovalCard({ as: Tag = 'div', title, open = true, children, actions, note, className, ...rest }: CardProps) {
   const t = useT();
+  const [folded, setFolded] = useState(0);
+  const count = useCallback((by: 1 | -1) => setFolded((n) => n + by), []);
   return (
+    <Folding.Provider value={count}><Folded.Provider value={folded > 0}>
     <Tag {...rest} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)}>
       <div className="flex min-w-0 flex-col gap-2">
         {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
@@ -37,16 +44,17 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, children, ac
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       {note && <p className="text-xs text-fg-muted">{note}</p>}
     </Tag>
+    </Folded.Provider></Folding.Provider>
   );
 }
 
 type Press = Omit<ComponentProps<typeof Button>, 'variant' | 'size'>;
 // A finger gets 44 px on any screen, also a phone on its side, which is wide enough for the desktop layout.
 const TOUCH = 'pointer-coarse:min-h-touch';
-export const ApproveButton = (props: Press) => <Button type="button" size="sm" {...props} className={cn(TOUCH, props.className)} variant="brand" />;
+export const ApproveButton = (props: Press) => <Button type="button" size="sm" {...props} disabled={useContext(Folded) || props.disabled} className={cn(TOUCH, props.className)} variant="brand" />;
 export const DenyButton = (props: Press) => <Button type="button" size="sm" {...props} className={cn(TOUCH, props.className)} variant="secondary" />;
 /** The wider permission ("Allow for this chat"): there when it applies, never the loudest. */
-export const AllowMoreButton = (props: Press) => <Button type="button" size="sm" {...props} className={cn(TOUCH, props.className)} variant="ghost" />;
+export const AllowMoreButton = (props: Press) => <Button type="button" size="sm" {...props} disabled={useContext(Folded) || props.disabled} className={cn(TOUCH, props.className)} variant="ghost" />;
 
 const MAX_LINES = 80;
 const MAX_CHARS = 6000;
@@ -73,6 +81,8 @@ export function WholeText({ text, label, className, plain = false }: { text: str
 
 function ShowRest({ onAll }: { onAll: () => void }) {
   const t = useT();
+  const count = useContext(Folding);
+  useLayoutEffect(() => { count(1); return () => count(-1); }, [count]);
   return (
     <p className="mt-2 flex flex-wrap items-center gap-2 border-t border-border pt-2 text-sm font-medium text-warning">
       <span>{t('common.restNotShown')}</span>

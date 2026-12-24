@@ -1,10 +1,8 @@
 #!/usr/bin/env node
 // Appends a cache-busting `?v=<version>` query to every icon/manifest URL in
 // the built dist, so a release always ships a fresh favicon and manifest
-// icons even though Cloudflare (and browsers) cache /icon.svg,
-// /apple-touch-icon.png, /icon-192.png, /icon-512.png and /icon-maskable-512.png by extension for
-// hours, and those files live outside the hashed /v2-assets/ bundle so their
-// filenames never change on their own. See issue #311: after 20a24c2 shipped
+// icons even though Cloudflare (and browsers) cache them by extension for
+// hours, and the logo folders' filenames never change on their own. See issue #311: after 20a24c2 shipped
 // the new leaf mark, the JS bundle updated immediately (hashed filename) but
 // the favicon stayed cached because its URL never changed.
 //
@@ -19,18 +17,11 @@ const pkg = require('../package.json');
 const version = process.env.STAMP_VERSION || pkg.version;
 const distDir = process.argv[2] || path.join(__dirname, '..', 'dist');
 
-const ICON_FILES = ['icon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable.svg', 'icon-maskable-512.png', 'favicon-32.png'];
+// Everything in a logo folder (public/v2-assets/logo/<style>/): icons, tab icon, manifest.
+const LOGO_URL = /(["'])(\/v2-assets\/logo\/[a-z]+\/[\w.-]+)\1/g;
 
-function stampUrls(text) {
-  let out = text;
-  for (const name of ICON_FILES) {
-    // Only stamp bare references (no existing query string) so re-running
-    // the script is idempotent.
-    const re = new RegExp(`(["'/])(${name.replace('.', '\\.')})(["'])`, 'g');
-    out = out.replace(re, (_m, pre, file, post) => `${pre}${file}?v=${version}${post}`);
-  }
-  return out;
-}
+// A bare address only (no query yet), so running it again changes nothing.
+const stampUrls = (text) => text.replace(LOGO_URL, (_m, quote, url) => `${quote}${url}?v=${version}${quote}`);
 
 function stampFile(relPath) {
   const filePath = path.join(distDir, relPath);
@@ -56,7 +47,9 @@ function main() {
     process.exit(1);
   }
   const changed = [];
-  for (const rel of ['index.html', 'ui-v2.html', 'manifest.webmanifest']) {
+  const logos = path.join(distDir, 'v2-assets', 'logo');
+  const manifests = fs.existsSync(logos) ? fs.readdirSync(logos).map((style) => `v2-assets/logo/${style}/manifest.webmanifest`) : [];
+  for (const rel of ['index.html', 'ui-v2.html', 'manifest.webmanifest', ...manifests]) {
     if (stampFile(rel)) changed.push(rel);
   }
   writeVersionJson();

@@ -32,15 +32,10 @@
 .code-fold > div { display: flex; flex-direction: column; gap: var(--sp-2); padding-block: var(--sp-1) var(--sp-2) }
 .code-fold ul { margin: 0; padding-inline-start: var(--sp-4); list-style: disc }
 .code-about { display: flex; flex-direction: column; gap: var(--sp-2); color: var(--text-muted) }
-.code-parts { display: flex; flex-direction: column; gap: var(--sp-6) }
-.code-parts p { margin: 0; color: var(--text-muted); font-size: 14px }
-.code-parts .code-head { margin-bottom: var(--sp-2) }
-.code-end-mark { display: block; height: 1px }
 .code-column > .code-end-mark { margin-top: calc(-1 * var(--sp-5)) }
 .code-paper .code-head { margin-bottom: var(--sp-5) }
 .code-file { display: block; width: 100%; text-align: start }
 .code-file:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
-.code-files { margin: 0; padding: 0; list-style: none; font-family: var(--mono-font); font-size: 13px; line-height: 23px; overflow-wrap: anywhere }
 
 /* Two quiet words under the talk that open: no marks, a small arrow after each. */
 .code-foot { display: flex; flex-wrap: wrap; column-gap: var(--sp-5); color: var(--text-subtle); font-size: 14px; line-height: 21px }
@@ -71,14 +66,15 @@
 .code-pick select:disabled { cursor: default; opacity: 1 }
 .code-word { flex: none; height: var(--control-sm); padding-inline: var(--sp-2); border-radius: var(--radius-md) }
 .code-word[aria-expanded="true"] { color: var(--text) }
-/* A way out to the network is never cut short: it takes a second line. */
+/* A way out to the network is never cut short, and neither is the project's name for it: on a phone the name has a line of its own, and the word stands beside Send. */
 .code-word[data-out] { flex: 0 1 auto; min-width: 0; height: auto; min-height: var(--control-sm); color: var(--text); line-height: 1.25; text-align: start; white-space: normal; overflow-wrap: anywhere }
-.code-pick:has(+ .code-word[data-out]) { max-width: 40% }
+[data-shell="phone"] .comp-row:has(> .code-word[data-out]) { flex-wrap: wrap }
+[data-shell="phone"] .code-pick:has(+ .code-word[data-out]) { flex: 0 1 auto; max-width: 100% }
 :is(.code-pick select, .code-word):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 @media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-pick:has(select:enabled)):hover { color: var(--text) } }
 [data-shell="phone"] :is(.code-pick, .code-word) { height: var(--tap) }
 [data-shell="phone"] .code-word { font-size: 16px }
-[data-shell="phone"] .code-word[data-out] { height: auto; min-height: var(--tap) }
+[data-shell="phone"] .code-word[data-out] { flex: 1 1 calc(100% - var(--tap) - var(--sp-4)); height: auto; min-height: var(--tap) }
 
 /* One line per choice, in the look of the list: name left, what it is now right. */
 .code-choices, .code-choice-open { display: flex; flex-direction: column; min-width: 0 }
@@ -87,8 +83,8 @@
 .code-choices button:not([data-feature-switch]) { display: flex; flex: none; align-items: center; gap: var(--sp-4); width: 100%; min-height: 40px; padding-inline: var(--sp-2); border-radius: var(--radius-lg); color: var(--text); font-size: 15px; text-align: start }
 .code-choices button > span:first-of-type { flex: 1 0 auto; max-width: 70%; min-width: 0; overflow-wrap: anywhere }
 .code-choices button > span + span { flex: 0 1 auto; min-width: 0; margin-inline-start: auto; overflow: hidden; color: var(--text-subtle); font-size: 13px; text-overflow: ellipsis; white-space: nowrap }
-.code-choices [data-may="network"][aria-checked="true"] > span:first-of-type { flex-shrink: 1 }
-.code-choices [data-may="network"][aria-checked="true"] > span + span { text-align: end; white-space: normal }
+.code-choices [data-may="network"] > span:first-of-type { flex-shrink: 1 }
+.code-choices [data-may="network"] > span + span { text-align: end; white-space: normal }
 .code-choices button[role="switch"][aria-checked="true"] > span + span, .code-choices button > svg { color: var(--text-muted) }
 .code-choices button > svg { flex: none; width: 18px; height: 18px }
 .code-choices button:disabled { cursor: default }

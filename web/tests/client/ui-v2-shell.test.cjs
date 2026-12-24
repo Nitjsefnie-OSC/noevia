@@ -60,7 +60,7 @@ test('exactly three elevation steps, and blur only in the one glass recipe', () 
   const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
   const blurred = [...plain.matchAll(/([^{}]+)\{([^{}]*(?:blur\(|backdrop-filter)[^{}]*)\}/g)].map((m) => m[1].trim());
   assert.ok(blurred.length > 0);
-  for (const sel of blurred) assert.match(sel, /\.nv-glass$/, `${sel} may not blur`);
+  for (const sel of blurred) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$/, `${sel} may not blur`); // the recipe, and its little picture in Settings
 });
 
 test('lint:v2 passes on the shell', () => {
@@ -132,16 +132,16 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   for (const role of ['--elevated', '--border', '--border-strong', '--text-muted', '--text-subtle']) {
     assert.match(custom, new RegExp(`${role}: color-mix\\(`), role);
   }
-  for (const sel of [':root[data-ambient="off"]', ':root[data-ambient="vivid"]', ':root[data-radius="sharp"]', ':root[data-radius="soft"]',
+  for (const sel of ['[data-font-ui="onest"]', '[data-font-ui="suse"]', '[data-font-display="kodchasan"]', ':root[data-ambient="off"]', ':root[data-ambient="vivid"]', ':root[data-radius="sharp"]', ':root[data-radius="soft"]',
     ':root[data-font-ui="system"]', ':root[data-font-ui="geometric"]', ':root[data-font-ui="technical"]',
     ':root[data-font-display="editorial"]', ':root[data-font-display="sans"]', ':root[data-font-mono="system"]']) {
     assert.ok(tokens.includes(`${sel} {`), `missing ${sel}`);
   }
   assert.match(tokens, /--ambient: color-mix\(in oklab, var\(--accent\) var\(--ambient-pct\)/);
   assert.match(tokens, /--font-ui: var\(--ui-font\)/);
-  const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
+  const settings = fs.readFileSync(path.join(V2, 'shell', 'AppearancePage.tsx'), 'utf8');
   assert.match(settings, /type="color"/);
-  assert.match(settings, /settings\.studio\.reset/);
+  assert.match(settings, /settings\.ap\.backToTheme/);
   assert.match(settings, /settings\.contrast\.low/);
   const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
   assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
@@ -197,8 +197,8 @@ test('Reset UI clears appearance, layout and rail/inspector prefs and nothing el
 test('Reset UI to default sits in Appearance and Layout behind an AlertDialog confirmation', () => {
   const settings = fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8');
   assert.match(fs.readFileSync(path.join(V2, 'lib', 'settings-search.ts'), 'utf8'), /'Appearance', 'Layout'/, 'the page list lives in lib/settings-search.ts (one list for the dialog, its search and the rail search)');
-  assert.match(settings, /appearancePage && !noMatch && <ResetUiButton onReset=\{onResetUi\} \/>/);
-  assert.match(settings, /const appearancePage = isMobile \? activeGroup === 'appearance' : view\.page === 'Appearance' \|\| view\.page === 'Layout';/);
+  assert.match(settings, /restoreInHead && !noMatch && <ResetUiButton onReset=\{onResetUi\} \/>/);
+  assert.match(settings, /restore=\{<ResetUiButton onReset=\{onResetUi\} line \/>\}/, 'the last line of Appearance > Colors');
   const reset = settings.slice(settings.indexOf('function ResetUiButton'), settings.indexOf('function LayoutPane'));
   assert.match(reset, /<AlertDialogTrigger asChild>[\s\S]*RotateCcw[\s\S]*settings\.restoreDefaults/);
   assert.match(reset, /<AlertDialogCancel>\{t\('common\.cancel'\)\}<\/AlertDialogCancel>/);
@@ -317,7 +317,8 @@ test('parity: Stop generating, global shortcuts, one Search chats button in the 
 test('QA batch: replies render Markdown, the Thinking panel folds, sample-data pages say so, and real data feeds the badge, Engine, Projects and the Tools sheet', () => {
   const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
   const chat = read('surfaces', 'Chat.tsx');
-  assert.match(chat, /MarkdownPreview text=\{m\.content\} autolink/);
+  assert.match(chat, /<ReplyProse text=\{m\.content\}/);
+  assert.match(chat, /function ReplyProse[\s\S]{0,400}MarkdownPreview text=\{text\} autolink/);
   assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
   // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
   for (const f of ['Agents.tsx', 'Projects.tsx']) assert.doesNotMatch(read('surfaces', f), /data\/mock|preview=/, `${f} shows no sample data`);
@@ -342,7 +343,8 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.doesNotMatch(read('components', 'Composer.tsx'), /Attach files in the classic chat for now/);
   assert.match(chat, /chat\.noAnswer/);
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
-  assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
+  assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approvalId, decision\)/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<TaskApproval key=\{approval\.id\} approval=\{approval\} busy=\{busy\} onDecide=\{\(d, id\) => void decide\(d, id\)\}/);
   // There are no sample cards to answer any more, and a project page starts a chat inside its project.
   assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /agents\.sample\.cardNoAgent|setSampleDecided/);
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);

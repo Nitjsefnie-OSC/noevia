@@ -45,3 +45,6 @@
 .app-head a { display: inline-flex; align-items: center; gap: var(--sp-2); min-height: 36px; padding: 0 var(--sp-3); border-radius: var(--radius-md); color: var(--text-muted); font-size: 13px; font-weight: 500; text-decoration: none }
 @media (pointer: coarse) { .app-head a { min-height: 44px } }
 @media (hover: hover) and (pointer: fine) { .app-head a:hover { background: var(--hover); color: var(--text) } }
+
+/* Novie's menu: what stops stands at its foot. */
+.side-stop { flex: none; margin: 0 var(--sp-3); padding-bottom: var(--sp-2) }

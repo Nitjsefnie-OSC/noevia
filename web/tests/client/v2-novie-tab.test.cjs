@@ -52,6 +52,7 @@ function madeUp() {
     now: () => Date.now(),
     later: (fn, ms) => { const w = { fn, ms, off: false }; waits.push(w); return () => { w.off = true; }; },
     visible: () => true,
+    opening: { take: () => false, still: () => false },
   };
   const speak = (l, events) => l.enqueue(new TextEncoder().encode(frames(...events)));
   const say = (...events) => speak(line, events);
@@ -363,7 +364,7 @@ test('after a reload the page shows what waits in his own words, and what she ke
     Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 2400000).toISOString(), runs: ['r_2'], waiting: [wait(1, 'Kept one', { why: 'kept' }), wait(2, 'Good night', { why: 'asleep' })] });
     const { tab } = await page(d, m);
     assert.deepEqual([texts(tab), waits(tab)], [['him Kept one', 'novie back', 'him Good night'], []]);
-    assert.match(d.q('.nt-doing').textContent, /Kept for her/);
+    assert.match(d.q('[data-novie-kept]').textContent, /asleep.*find this at/i);
     assert.equal(d.q('[data-novie-take-back]'), null);
     // Once she has read it and sleeps over it, the list no longer has it: then she goes on.
     m.she.waiting = [wait(1, 'Kept one', { why: 'kept' })];
@@ -382,6 +383,27 @@ test('after a reload the page shows what waits in his own words, and what she ke
     assert.equal(d.q('[data-novie-take-back]'), null);
     await tab.takeBack('id-2');
     assert.ok(!m.asked.some((a) => a.p === '/stop'));
+  });
+});
+
+test('Stop from the menus also takes back what waits, and says honestly when it could not', async () => {
+  await withDom(server, {}, async (d) => {
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let her;
+    function Menu() { her = useHer(); return null; }
+    await d.mount(d.React.createElement(Menu));
+    const NovieTab = await load(d);
+    let m, tab;
+    await d.act(async () => { ({ m, tab } = await three(NovieTab)); });
+    assert.equal(her.running, true);
+    let done;
+    await d.act(async () => { done = her.stop(); await tick(20); });
+    assert.deepEqual([await done, m.asked.filter((a) => a.p === '/stop').map((a) => a.body.run)], [true, ['r_2', 'r_3', 'r_1']], 'what waits first, or she would go on with it');
+    await d.act(async () => { tab.close(); ({ m, tab } = await three(NovieTab)); });
+    m.she.answer['/stop'] = () => refuse('away', 503);
+    await d.act(async () => { done = her.stop(); await tick(20); });
+    assert.equal(await done, false);
+    await d.act(async () => { tab.close(); });
   });
 });
 
@@ -467,14 +489,14 @@ test('the page says that the line is gone, and asks at once when the device is o
     const { tab } = await page(d, m);
     tab.type('Hello');
     await d.act(async () => { void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'One ' }); await tick(); m.she.down = true; m.cut(); await tick(20); });
-    assert.match(d.q('.nt-head p').textContent, /No connection/);
+    assert.match(d.q('.nt-bar small').textContent, /No connection/);
     assert.match(d.q('.nt-doing').textContent, /connection is gone/);
     assert.ok(d.q('[data-novie-send]') && !d.q('[data-novie-stop]'), 'there is nothing Stop could reach');
     m.she.down = false;
     m.she.messages = [line('m_1', 'him', 'Hello'), line('m_2', 'novie', 'One two three.')];
     await d.act(async () => { d.w.dispatchEvent(new d.w.Event('online')); await tick(20); });
     assert.match(d.q('[data-novie-said]').textContent, /One two three\./);
-    assert.match(d.q('.nt-head p').textContent, /here/i);
+    assert.match(d.q('.nt-bar small').textContent, /Awake/);
     // Three looks at once leave one round of asking behind.
     m.she.runs = ['r_1']; m.she.novie = 'answering';
     await d.act(async () => { await Promise.all([tab.open(), tab.open(), tab.open()]); await tick(); });
@@ -487,8 +509,8 @@ test('asleep, and found again: the page says until when, and stops saying it whe
     const m = madeUp();
     Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 2400000).toISOString(), runs: ['r_1'], messages: [line('m_1', 'him', 'Good night')] });
     await page(d, m);
-    assert.match(d.q('.nt-head p').textContent, /Asleep until/);
-    assert.match(d.q('.nt-doing').textContent, /^Asleep until \d\d:\d\d\. She has your message, and it goes on then\.$/, 'whether she had begun, nobody says');
+    assert.match(d.q('.nt-bar small').textContent, /Asleep until/);
+    assert.match(d.q('.nt-doing').textContent, /^Asleep until \d+:\d\d.*\. She has your message, and it goes on then\.$/, 'whether she had begun, nobody says');
     assert.deepEqual(m.waiting(), [60000]);
     await d.click(d.q('[data-novie-stop]'));
     await d.act(async () => { await tick(); });
@@ -500,7 +522,7 @@ test('asleep, and found again: the page says until when, and stops saying it whe
     await page(d, m);
     Object.assign(m.she, { novie: 'answering', wakes: null });
     await d.act(async () => { await m.next(60000); });
-    assert.match(d.q('.nt-head p').textContent, /Answering/);
+    assert.match(d.q('.nt-bar small').textContent, /Answering/);
     assert.match(d.q('.nt-doing').textContent, /Still answering/);
   });
   await withDom(server, {}, async (d) => {
@@ -515,24 +537,24 @@ test('asleep, and found again: the page says until when, and stops saying it whe
     assert.deepEqual(m.waiting(), [30000]);
     Object.assign(m.she, { novie: 'awake', wakes: null });
     await d.act(async () => { await m.next(30000); });
-    assert.doesNotMatch(d.q('.nt-head p').textContent, /Asleep/);
+    assert.doesNotMatch(d.q('.nt-bar small').textContent, /Asleep/);
     assert.deepEqual(m.waiting(), [], 'and then nobody is asked for nothing');
   });
   await withDom(server, {}, async (d) => {
     const m = madeUp();
     m.she.novie = 'away';
     const { tab } = await page(d, m);
-    assert.match(d.q('.nt-head p').textContent, /Not answering right now/);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
     m.she.novie = 'awake';
     await d.act(async () => { await m.next(30000); });
-    assert.doesNotMatch(d.q('.nt-head p').textContent, /Not answering/);
+    assert.doesNotMatch(d.q('.nt-bar small').textContent, /Not answering/);
     // The same when only his message found out.
     m.she.send = () => refuse('away', 503);
     tab.type('Hello');
     await d.act(async () => { await tab.send(); });
-    assert.match(d.q('.nt-head p').textContent, /Not answering right now/);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
     await d.act(async () => { await m.next(30000); });
-    assert.doesNotMatch(d.q('.nt-head p').textContent, /Not answering/);
+    assert.doesNotMatch(d.q('.nt-bar small').textContent, /Not answering/);
     assert.deepEqual([tab.snapshot().draft, tab.snapshot().note.cameBack], ['Hello', true], 'his words stay in the box');
   });
 });
@@ -558,7 +580,7 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     assert.match(d.q('[data-novie-failed="kept"]').textContent, /She has your message and answers it/);
     assert.doesNotMatch(d.q('.nt').textContent, /again/i);
     assert.deepEqual([tab.snapshot().draft, tab.snapshot().note, m.waiting()], ['', null, [30000]]);
-    assert.match(d.q('.nt-head p').textContent, /Not answering right now/);
+    assert.match(d.q('.nt-bar small').textContent, /Not answering right now/);
     // Her service is away with it: the history doesn't know it yet.
     await d.act(async () => { await m.next(30000); });
     assert.deepEqual(texts(tab), ['novie Before.', 'him Hello', 'novie kept']);
@@ -735,11 +757,11 @@ test('asleep: before she has started it is kept for her, in the middle of an ans
     const until = new Date(Date.now() + 1800000).toISOString();
     tab.type('Hello');
     await d.act(async () => { void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, { event: 'asleep', until }); await tick(); });
-    assert.match(d.q('.nt-doing').textContent, /Kept for her/);
+    assert.match(d.q('[data-novie-kept]').textContent, /asleep.*find this at/i);
     await d.act(async () => { m.say({ event: 'text', add: 'Let me think.' }); await tick(); });
     assert.equal(d.q('.nt-doing'), null);
     await d.act(async () => { m.say({ event: 'asleep', until }); await tick(); });
-    assert.match(d.q('.nt-doing').textContent, /^Asleep until \d\d:\d\d\. She goes on then\.$/);
+    assert.match(d.q('.nt-doing').textContent, /^Asleep until \d+:\d\d.*\. She goes on then\.$/);
     assert.match(d.q('[data-novie-live]').textContent, /Let me think/, 'what she had said stays');
   });
 });
@@ -837,6 +859,28 @@ test('"Allow once" takes a touch of its own; "Deny" takes none; a refusal allows
     ({ m, tab } = await open({ command: '', choices: ['deny'] }));
     await tab.allow();
     assert.deepEqual([m.asked.length, tab.snapshot().card.request], [0, 'a_1']);
+  });
+});
+
+test('an answer to another question, or another answer than he pressed, is not told as his', async () => {
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    for (const [press, other] of [['allow', 'deny'], ['deny', 'once']]) {
+      const m = madeUp(), tab = new NovieTab('u1', m.deps);
+      Object.assign(m.she, { runs: ['r_1'], approval: card() });
+      await tab.open();
+      m.she.answer['/approval answer'] = () => new Response(JSON.stringify({ choice: other }), { status: 200 });
+      await tab[press]();
+      assert.deepEqual([tab.snapshot().card?.request, tab.snapshot().cardWhy, tab.snapshot().lines], ['a_1', 'door_failed', []], press);
+    }
+    // In her stream: the end of another question leaves his where it is.
+    const m = madeUp(), tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    tab.type('Hello'); void tab.send(); await tick();
+    m.say({ event: 'accepted', run: 'r_1' }, { event: 'approval', ...card() }, { event: 'approval_over', request: 'a_9', result: 'once' });
+    await tick();
+    assert.equal(tab.snapshot().card?.request, 'a_1');
+    assert.equal(tab.snapshot().lines.filter((l) => l.kind === 'answered').length, 0, 'and says nothing of one he never saw');
   });
 });
 
@@ -1018,7 +1062,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     const { tab } = await page(d, m);
     assert.equal(d.qa('[data-novie-tab] button').length, 1);
     assert.equal(d.q('[data-novie-unlock]').textContent.trim(), 'Unlock with your passkey');
-    assert.equal(d.q('[data-novie-first]').textContent, 'Good to know, once: if the tab asks for your finger and you didn’t just press something, press Deny.');
+    assert.equal(d.q('[data-novie-first]').textContent, 'Noevia asks for your finger or face once when you open it, to unlock Novie. If it asks any other time and you didn’t just press something, press Deny.');
     assert.equal(d.q('[data-novie-box]'), null);
     m.deps.touch = async () => { throw Object.assign(new Error('no'), { name: 'NotAllowedError' }); };
     await d.click(d.q('[data-novie-unlock]'));
@@ -1030,7 +1074,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     await d.click(d.q('[data-novie-unlock]'));
     await d.waitFor(() => d.q('[data-novie-box]'), { what: 'the chat' });
     assert.equal(d.q('[data-novie-box]').value, 'half a thought');
-    assert.match(d.q('[data-novie-hello]').textContent, /Your tab, Someone\.I’m Novie\./);
+    assert.match(d.q('[data-novie-hello]').textContent, /Hello, Someone\.This is your talk with Novie\. Nothing has been said here yet\./);
     assert.equal(tab.heard(), true);
   });
 });
@@ -1218,7 +1262,7 @@ test('the names: Novie only when the server says so for this account, never from
 test('the shell shows her page only behind the switch, and asks her routes nothing without it', () => {
   const src = (p) => fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'v2', p), 'utf8');
   const shell = src('shell/AppShell.tsx');
-  assert.match(shell, /const novie = useFeature\('novieTab'\)\.on;\n\s*const plain = useSubroute\(\) === '';\n\s*if \(novie && plain\) return <NovieChat \/>;/);
+  assert.match(shell, /const novie = useNovieHome\(\);\n\s*const plain = useSubroute\(\) === '';\n\s*if \(novie\.on && plain\) return <NovieChat \/>;/);
   assert.equal(shell.match(/<NovieChat/g).length, 1);
   assert.match(shell, /const NovieChat = lazyNamed\(/, 'its code is not even fetched');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
