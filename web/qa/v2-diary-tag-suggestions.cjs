@@ -66,7 +66,7 @@ async function signIn(p) {
         await p.goto(base + '/#/chat'); await signIn(p);
         const res = await p.request.put(base + '/api/diary/file', { data: { path: 'Trip.md', version: null, content: NOTE }, headers: { Origin: base } });
         if (!res.ok()) throw new Error('seed');
-        await p.goto(base + '/#/diary'); await p.getByRole('tab', { name: 'Files' }).click();
+        await p.goto(base + '/#/diary/files');
         await p.locator('nav[aria-label="Diary files"] button', { hasText: 'Trip.md' }).click();
         await panel.waitFor();
         await p.evaluate(() => document.fonts.ready);
