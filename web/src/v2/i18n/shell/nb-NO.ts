@@ -297,6 +297,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.waiting.unknown": "Kunne ikke sjekke hva som venter på deg",
   "shell.waiting.none": "Ingenting fra {code} eller {agents} venter på deg.",
   "shell.waiting.only": "Foreløpig er bare {code} og {agents} på denne listen. Et spørsmål fra et annet sted blir der det ble stilt.",
-  "shell.waiting.failed": "{place}: kunne ikke leses nå. Det som vises derfra, kan være utdatert.",
+  "shell.waiting.failed": "{place}: kunne ikke leses nå.",
+  "shell.waiting.old": "Det som vises derfra, kan være utdatert.",
   "shell.waiting.locked": "{place}: vises ikke mens Dagbok-leselåsen er på.",
 };

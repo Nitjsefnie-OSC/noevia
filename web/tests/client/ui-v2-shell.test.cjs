@@ -326,7 +326,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   for (const f of ['Engine.tsx', 'EngineGet.tsx', 'AiModels.tsx']) assert.doesNotMatch(read('surfaces', f), /PreviewNote|data\/mock/, `${f} shows no sample data`);
   const rail = read('shell', 'Rail.tsx');
   assert.doesNotMatch(rail, /NEEDS_YOU_COUNT/);
-  assert.match(rail, /useActiveTasks\(\)/);
+  assert.match(rail, /useWaiting\(\)/);
   assert.match(read('data', 'active-tasks.tsx'), /\/api\/code\/active/);
   // Engine and Projects read the server, and Projects creates and deletes for real.
   assert.match(read('surfaces', 'Engine.tsx'), /fetchInstalledModels/);

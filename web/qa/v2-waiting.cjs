@@ -72,6 +72,9 @@ const RUNS = [run('w4', 'Collect the opening hours of the three nurseries nearby
       if (!phone && lang === 'en-GB') { await p.locator('[data-waiting-line]').focus(); await shot('line-focus'); }
       await p.locator('[data-waiting-line]').click(); await p.locator('[data-waiting-item]').first().waitFor(); await p.waitForTimeout(400); await shot('page'); await measure('the page');
       check((await p.locator('[data-waiting-item]').count()) === 3 && (await p.locator('[data-waiting-line]').count()) === 0, `${at}: three rows and no line`);
+      const fit = await p.evaluate(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('header.top .title')); const only = [...document.querySelectorAll('[data-waiting-page] > p')].pop().getBoundingClientRect(); return { off: Math.round(range.getBoundingClientRect().left - only.left), cut: [...document.querySelectorAll('.waiting-about')].some((e) => e.scrollWidth > e.clientWidth + 1)}; });
+      if (!phone) check(Math.abs(fit.off) <= 1, `${at}: the words stand under the page's name (${fit.off})`);
+      check(!fit.cut, `${at}: the place and the kind are whole`);
       check((await p.locator('[data-waiting-page] button').count()) === 0, `${at}: no answer in the list`);
       check((await p.evaluate(() => document.activeElement?.tagName)) === 'H1', `${at}: the focus is on the page's name`);
       if (phone) { await p.locator('.back-btn').click(); await p.waitForTimeout(200); check((await p.evaluate(() => location.hash)) === '#/agents/tasks', `${at}: Back goes where he was`); }

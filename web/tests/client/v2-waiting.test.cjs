@@ -37,6 +37,7 @@ async function shell(w, { role = 'admin', phone = false, hash = '#/chat' } = {},
     return c.routes(rel, method, body);
   };
   return withDom(server, { role, hash, handler }, async (d) => {
+    d.w.DOMRect = globalThis.DOMRect; // the agents' page has a panel that can be dragged wider
     d.w.matchMedia = (q) => ({ matches: phone && q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} });
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { setModeIntent } = await d.ssr('/src/v2/shell/mode-intent.ts'); setModeIntent('classic');
@@ -149,6 +150,7 @@ test('a place that cannot be read is said, never "nothing"; its old rows stay bu
     await d.follow(line(d));
     assert.match(page(d).querySelector('[role="alert"]').textContent, /^Code: couldn't be read just now/);
     assert.doesNotMatch(page(d).textContent, /Nothing from Code|boom/);
+    assert.match(page(d).querySelector('[role="alert"]').textContent, /may be out of date/);
     assert.deepEqual(items(d), ['code/t1']);
     w.codeAnswer = null; w.code = [];
     await d.click(page(d).querySelector('[role="alert"] button')); await d.settle(200);
@@ -159,6 +161,7 @@ test('a place that cannot be read is said, never "nothing"; its old rows stay bu
     assert.equal(line(d).textContent, '1 thing waits for you', "Code's is still counted");
     await d.follow(line(d));
     assert.match(page(d).querySelector('[role="alert"]').textContent, /^Agents: couldn't be read/);
+    assert.doesNotMatch(page(d).textContent, /out of date/, 'nothing old is listed');
   });
   await shell(world({ code: [], summary: () => json({ error: 'boom' }, 502) }), {}, async (d) => { assert.equal(line(d).textContent, "Couldn't check what waits for you"); });
 });

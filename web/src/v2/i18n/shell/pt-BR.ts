@@ -297,6 +297,7 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "shell.waiting.unknown": "Não foi possível verificar o que espera por você",
   "shell.waiting.none": "Nada de {code} ou {agents} espera por você.",
   "shell.waiting.only": "Por enquanto, só {code} e {agents} estão nesta lista. Uma pergunta feita em outro lugar continua onde foi feita.",
-  "shell.waiting.failed": "{place}: não foi possível ler agora. O que aparece de lá pode estar desatualizado.",
+  "shell.waiting.failed": "{place}: não foi possível ler agora.",
+  "shell.waiting.old": "O que aparece de lá pode estar desatualizado.",
   "shell.waiting.locked": "{place}: não é mostrado enquanto o bloqueio de leitura do Diário estiver ativo.",
 };

@@ -297,6 +297,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.waiting.unknown": "Det gick inte att kolla vad som väntar på dig",
   "shell.waiting.none": "Inget från {code} eller {agents} väntar på dig.",
   "shell.waiting.only": "Än så länge finns bara {code} och {agents} på listan. En fråga från något annat ställe ligger kvar där den ställdes.",
-  "shell.waiting.failed": "{place}: kunde inte läsas just nu. Det som visas därifrån kan vara inaktuellt.",
+  "shell.waiting.failed": "{place}: kunde inte läsas just nu.",
+  "shell.waiting.old": "Det som visas därifrån kan vara inaktuellt.",
   "shell.waiting.locked": "{place}: visas inte medan Dagboks-läslåset är på.",
 };

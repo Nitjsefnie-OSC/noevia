@@ -10,15 +10,16 @@
 .waiting-line:focus-visible, .waiting-list a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
 
 .waiting-page { display: flex; flex-direction: column; gap: var(--sp-4); width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: var(--sp-4) var(--sp-4) var(--sp-6) }
-[data-shell="desktop"] .waiting-page { padding-inline: var(--sp-6) }
+/* The words stand under the page's name, as in the head. */
+[data-shell="desktop"] .waiting-page { max-width: calc(var(--prose-max) + 2 * var(--sp-6)); padding-inline: var(--sp-6) }
 .waiting-page p { margin: 0; color: var(--text-subtle); font-size: 14px; line-height: 21px }
 .waiting-page .waiting-none { padding-top: var(--sp-7); color: var(--text); font-size: 16px; line-height: 24px }
-.waiting-page p > button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
+.waiting-failed button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
 .waiting-list { display: flex; flex-direction: column; margin: 0 calc(-1 * var(--sp-3)); padding: 0; list-style: none }
 .waiting-list a { display: flex; align-items: center; gap: var(--sp-3); min-height: 64px; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-lg); -webkit-tap-highlight-color: transparent }
 .waiting-list a > span { display: flex; flex: 1; flex-direction: column; min-width: 0 }
 .waiting-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--text); font-size: 16px; line-height: 23px; overflow-wrap: anywhere }
-.waiting-about { overflow: hidden; color: var(--text-subtle); font-size: 13px; line-height: 19px; text-overflow: ellipsis; white-space: nowrap }
+.waiting-about { color: var(--text-subtle); font-size: 13px; line-height: 19px; overflow-wrap: anywhere }
 .waiting-list a:active { background: var(--selected) }
 @media (hover: hover) and (pointer: fine) { .waiting-list a:hover, .waiting-line:hover { background: var(--hover) } }
-@media (pointer: coarse) { .waiting-page p > button { min-height: 44px } }
+@media (pointer: coarse) { .waiting-failed button { min-height: 44px } }

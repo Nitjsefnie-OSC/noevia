@@ -297,6 +297,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.waiting.unknown": "Kon niet nagaan wat er op je wacht",
   "shell.waiting.none": "Er wacht niets op je uit {code} of {agents}.",
   "shell.waiting.only": "Tot nu toe staan alleen {code} en {agents} op deze lijst. Een vraag van elders blijft waar die gesteld is.",
-  "shell.waiting.failed": "{place}: kon nu niet worden gelezen. Wat hier daarvan staat, is misschien niet meer actueel.",
+  "shell.waiting.failed": "{place}: kon nu niet worden gelezen.",
+  "shell.waiting.old": "Wat hier daarvan staat, is misschien niet meer actueel.",
   "shell.waiting.locked": "{place}: wordt niet getoond zolang de Dagboek-leesvergrendeling aanstaat.",
 };

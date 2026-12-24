@@ -297,6 +297,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.waiting.unknown": "Impossible de vérifier ce qui vous attend",
   "shell.waiting.none": "Rien ne vous attend dans {code} ni dans {agents}.",
   "shell.waiting.only": "Pour l’instant, cette liste ne contient que {code} et {agents}. Une question posée ailleurs reste où elle a été posée.",
-  "shell.waiting.failed": "{place} : lecture impossible pour le moment. Ce qui en est affiché n’est peut-être plus à jour.",
+  "shell.waiting.failed": "{place} : lecture impossible pour le moment.",
+  "shell.waiting.old": "Ce qui en est affiché n’est peut-être plus à jour.",
   "shell.waiting.locked": "{place} : non affiché tant que le verrou de lecture du Journal est actif.",
 };

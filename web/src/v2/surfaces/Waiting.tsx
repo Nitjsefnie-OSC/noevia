@@ -53,7 +53,10 @@ export function WaitingSurface() {
         <h1 ref={heading} tabIndex={-1} className="sr-only">{t('shell.nav.waiting')}</h1>
         {!loaded && items.length === 0 && <p>{t('common.loading')}</p>}
         {places.map(({ name, read }) => (read.failed
-          ? <p key={name} role="alert">{t('shell.waiting.failed', { place: name })} <button type="button" onClick={refresh}>{t('common.tryAgain')}</button></p>
+          ? <div key={name} role="alert" className="waiting-failed">
+              <p>{t('shell.waiting.failed', { place: name })}{read.items.length > 0 && ` ${t('shell.waiting.old')}`}</p>
+              <button type="button" onClick={refresh}>{t('common.tryAgain')}</button>
+            </div>
           : read.locked ? <p key={name} role="status">{t('shell.waiting.locked', { place: name })}</p> : null))}
         {items.length > 0 && (
           <ul className="waiting-list">

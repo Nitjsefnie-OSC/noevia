@@ -297,6 +297,7 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.waiting.unknown": "Non è stato possibile controllare cosa ti aspetta",
   "shell.waiting.none": "Niente da {code} o {agents} ti aspetta.",
   "shell.waiting.only": "Per ora in questo elenco ci sono solo {code} e {agents}. Una domanda fatta altrove resta dove è stata posta.",
-  "shell.waiting.failed": "{place}: lettura non riuscita. Quello che vedi da lì potrebbe non essere aggiornato.",
+  "shell.waiting.failed": "{place}: lettura non riuscita.",
+  "shell.waiting.old": "Quello che vedi da lì potrebbe non essere aggiornato.",
   "shell.waiting.locked": "{place}: non viene mostrato finché il blocco di lettura del Diario è attivo.",
 };
