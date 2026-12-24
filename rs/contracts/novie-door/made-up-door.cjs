@@ -179,7 +179,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (body.step === 'begin') return [challenge('once', bound)];
       if (body.choice === 'once') touched(body, 'once', bound);
       a.answer(body.choice);
-      return [{ event: 'answered', request: a.request, choice: body.choice }];
+      return [{ event: 'answered', request: a.request, choice: body.choice, ...door.falsely?.answered }];
     },
     history(body) {
       needPass(body);

@@ -794,7 +794,7 @@ async function account(d, she) {
   const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const at = {};
-  function Inside() { at.session = useSession(); return d.React.createElement(NovieChat); }
+  function Inside() { at.session = useSession(); return at.elsewhere ? d.React.createElement('p', { 'data-elsewhere': '' }) : d.React.createElement(NovieChat); }
   await d.mount(d.React.createElement(SessionGate, { signIn: (p) => { at.signIn = p; return d.React.createElement('p', { 'data-out': '' }, 'Signed out'); } }, d.React.createElement(Inside)));
   await d.waitFor(() => d.q(`[data-novie-tab="${she.first ?? 'open'}"]`), { what: 'her page' });
   return at;
@@ -908,6 +908,29 @@ test('Send after his session has run out: the message is in the box again once h
     });
     (await server.ssrLoadModule('/src/v2/data/streaming-state.ts')).clearChatStreams();
   }
+});
+
+test('words left by a session that ran out go with the next sign-out, also when he never opened her page in between', async () => {
+  const she = { gone: false, answer(p) {
+    if (p === '/status') return { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null };
+    return { messages: [], older: null };
+  } };
+  await withDom(server, { hash: '#/agents', handler: accountServer(she) }, async (d) => {
+    const at = await account(d, she);
+    const signIn = async (what) => {
+      await d.waitFor(() => d.q('[data-out]'), { what: 'the sign-in page' });
+      await d.act(async () => { await at.signIn.onSubmit('someone', 'made-up-password'); });
+      await d.waitFor(() => d.q(what), { what });
+    };
+    await d.setValue(d.q('[data-novie-box]'), `My ${WORD}`);
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:unauthorized')); await tick(); });
+    at.elsewhere = true;
+    await signIn('[data-elsewhere]');
+    await d.act(async () => { await at.session.signOut(); });
+    at.elsewhere = false;
+    await signIn('[data-novie-box]');
+    assert.equal(d.q('[data-novie-box]').value, '');
+  });
 });
 
 test('the names: Novie only when the server says so for this account, never from what the browser remembers', async () => {

@@ -1082,6 +1082,25 @@ async fn a_false_door_gets_no_touch_it_could_use() {
     }
 }
 
+/// A door that says yes to something else has not said that this question is answered.
+#[tokio::test]
+async fn an_answer_for_another_question_or_choice_is_none() {
+    let (_data, door, him) = tab().await;
+    for (wrong, status) in [
+        (json!({"choice": "once"}), 503),
+        (json!({"request": "a_another"}), 503),
+        (json!({}), 200),
+    ] {
+        let (card, _rest) = him.say_until("#command", "approval").await;
+        door.set(json!({"falsely": {"answered": wrong}}));
+        let said = him.post("/approval", question(&card, "deny")).await;
+        assert_eq!(said.status, status, "{wrong} {}", said.text);
+        if status != 200 {
+            assert_eq!(code(&said), (503, "door_failed".into()));
+        }
+    }
+}
+
 #[tokio::test]
 async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     let (_data, door, him) = tab().await;
