@@ -280,6 +280,7 @@ pub mod hermes_diary_bridge;
 pub mod node_presence;
 pub mod novie_hand;
 pub mod novie_screen;
+pub mod novie_tab;
 pub mod novies_place_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
@@ -1537,7 +1538,7 @@ async fn handle_request_inner(
     answer(app, conn, req).await
 }
 
-async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {
+async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Response<Body> {
     // R9 ONE top-level deny-by-default gate (covers ALL Rust and Node routes alike, independent
     // of NOEVIA_RUST_* switches, and refuses any non-canonical raw != norm path): when the caller
     // is Diary-tainted (or unbound/legacy while any tenant is tainted), ONLY strictly canonical
@@ -1551,9 +1552,22 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
         Some((asks, creds)) if novie_screen::may_watch(&app, &creds).await => Some((asks, creds)),
         _ => None,
     };
+    // Her door in the Agents tab, the same way.
+    let talker = match novie_tab::knock(&app, &req) {
+        Some(creds) => {
+            let path = req.uri().path().to_owned();
+            let him = novie_tab::who(&app, &creds, &path).await;
+            if him.is_none() {
+                novie_tab::turned_down(&mut req);
+            }
+            him.map(|him| (him, creds))
+        }
+        None => None,
+    };
     let top_raw_path = req.uri().path();
     let allow_conditional_rust = gateway::owns(&app, top_raw_path)
         || watcher.is_some()
+        || talker.is_some()
         || (top_raw_path == "/api/providers/test"
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
                 == Some(routes::Native::ProviderTest))
@@ -1595,6 +1609,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     }
     if let Some((asks, creds)) = watcher {
         return novie_screen::serve(&app, asks, creds, req);
+    }
+    if let Some((him, creds)) = talker {
+        return novie_tab::serve(&app, him, creds, req).await;
     }
     // Owner-account loop Slice 1 (AT-1 / AT-45): internal loop turn paths are never reachable
     // through the public listener (regardless of Host header or headers sent by the caller).

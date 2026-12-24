@@ -51,9 +51,10 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });
     const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
     // jsdom has no layout: everything observed is in view at once, unless the test holds it back (`inView: false`, then `d.reveal()`).
+    // No act() of its own here: one that nobody awaits overlaps the test's, and from then on React draws nothing.
     const watching = new Set();
     const before = globalThis.IntersectionObserver;
-    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); setTimeout(() => { if (watching.has(this)) void d.act(async () => this.cb([{ isIntersecting: inView, target: el }])); }, 0); } unobserve() {} disconnect() { watching.delete(this); } };
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { this.el = el; watching.add(this); setTimeout(() => { if (watching.has(this)) this.cb([{ isIntersecting: inView, target: el }]); }, 0); } unobserve() {} disconnect() { watching.delete(this); } };
     const reveal = () => d.act(async () => { for (const o of [...watching]) if (o.el.hasAttribute('data-action-end')) o.cb([{ isIntersecting: true, target: o.el }]); });
     const { CodeSurface } = await d.ssr('/src/v2/surfaces/Code.tsx');
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');

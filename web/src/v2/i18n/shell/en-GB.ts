@@ -269,6 +269,7 @@ export const EN_GB_SHELL = {
   "shell.novieComputer.soonShort": "Back in {seconds} s",
   "shell.novieComputer.fingers": "Pinch to zoom, hold for a right click, hold and move to drag.",
   "shell.novieComputer.picture": "Live picture of Novie's computer",
+  "shell.mode.novie": "Novie",
   "shell.novieComputer.takeOver": "Take over",
   "shell.novieComputer.before": "Programs on Novie's computer can see what you type there, and it travels through Cloudflare.",
   "shell.novieComputer.asking": "Asking for your passkey…",

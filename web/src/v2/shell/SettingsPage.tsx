@@ -17,7 +17,7 @@ import {
 } from './layout';
 import {
   AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, RADII, UI_FONTS,
-  contrastIssues, parseHex, readPresetColors,
+  RICH_PRESETS, contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
 import { Later, lazyNamed } from './lazy';
@@ -211,7 +211,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
   const { theme, setTheme, appearance, setAppearance, mode } = themeState;
   const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => setAppearance({ ...appearance, [key]: v });
   const custom = appearance.custom;
-  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack);
+  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack, appearance.rich);
   const issues = custom ? contrastIssues(custom) : [];
   const editColor = (key: keyof CustomColors, hex: string) => {
     const base = custom ?? current;
@@ -252,6 +252,13 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
 
       <Section title={t('settings.theme.title')}>
         <ThemePicker themeState={themeState} />
+        {!custom && RICH_PRESETS.includes(appearance.preset) && (
+          <SettingCard>
+            <SettingRow label={t('settings.theme.rich')}>
+              <Switch data-testid="settings-rich" aria-label={t('settings.theme.rich')} checked={appearance.rich} onCheckedChange={(v) => set('rich', v)} />
+            </SettingRow>
+          </SettingCard>
+        )}
       </Section>
 
       <Section title={t('settings.studio.title')} hint={t('settings.studio.hint')}>

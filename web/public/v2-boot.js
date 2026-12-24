@@ -21,6 +21,7 @@
     for (const key of ['bg', 'surface', 'text', 'accent']) if (hex(custom[key])) root.style.setProperty('--' + key, custom[key]);
   } else if (typeof appearance.preset === 'string' && /^[a-z0-9-]+$/.test(appearance.preset) && appearance.preset !== 'burgundy') {
     root.dataset.preset = appearance.preset;
+    if (appearance.rich === true && ['cobalt', 'pine', 'terracotta'].includes(appearance.preset)) root.dataset.rich = appearance.preset;
   }
   root.dataset.theme = theme;
   for (const [key, attribute] of [['fontUi', 'fontUi'], ['fontDisplay', 'fontDisplay'], ['fontMono', 'fontMono'], ['ambient', 'ambient'], ['radius', 'radius']]) {
