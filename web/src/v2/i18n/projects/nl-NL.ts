@@ -72,7 +72,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.memAria": "Projectgeheugen, één feit per regel",
   "projects.cards.memPlaceholder": "Eén feit per regel, bijvoorbeeld: Geef de voorkeur aan korte antwoorden",
   "projects.cards.saveMemory": "Geheugen opslaan",
-  "projects.cards.memEmpty": "Er wordt nog niets onthouden. De assistent voegt hier dingen toe terwijl je werkt, en je kunt er zelf aan toevoegen.",
+  "projects.cards.memEmpty": "Er wordt nog niets onthouden. Voeg toe wat de assistent moet weten.",
   "projects.cards.forgetLine": "Vergeten: {line}",
   "projects.cards.forgetAll": "Alles vergeten",
   "projects.cards.forgetAllTitle": "Alles voor dit project vergeten?",

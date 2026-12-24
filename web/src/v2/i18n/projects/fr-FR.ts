@@ -72,7 +72,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.memAria": "Mémoire du projet, un fait par ligne",
   "projects.cards.memPlaceholder": "Un fait par ligne, par exemple : Préférer les réponses courtes",
   "projects.cards.saveMemory": "Enregistrer la mémoire",
-  "projects.cards.memEmpty": "Rien n’est encore retenu. L’assistant y ajoute des choses au fil de votre travail, et vous pouvez ajouter les vôtres.",
+  "projects.cards.memEmpty": "Rien n’est encore retenu. Ajoutez ce que l’assistant doit savoir.",
   "projects.cards.forgetLine": "Oublier : {line}",
   "projects.cards.forgetAll": "Tout oublier",
   "projects.cards.forgetAllTitle": "Tout oublier pour ce projet ?",

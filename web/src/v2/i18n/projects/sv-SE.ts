@@ -72,7 +72,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.memAria": "Projektminne, ett faktum per rad",
   "projects.cards.memPlaceholder": "Ett faktum per rad, till exempel: Föredra korta svar",
   "projects.cards.saveMemory": "Spara minne",
-  "projects.cards.memEmpty": "Inget har noterats än. Assistenten lägger till saker här medan du arbetar, och du kan lägga till egna.",
+  "projects.cards.memEmpty": "Inget har noterats än. Lägg till det som assistenten ska veta.",
   "projects.cards.forgetLine": "Glöm: {line}",
   "projects.cards.forgetAll": "Glöm allt",
   "projects.cards.forgetAllTitle": "Glömma allt för det här projektet?",

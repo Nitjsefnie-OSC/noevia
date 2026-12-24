@@ -72,7 +72,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.cards.memAria": "Prosjektminne, ett faktum per linje",
   "projects.cards.memPlaceholder": "Ett faktum per linje, for eksempel: Foretrekk korte svar",
   "projects.cards.saveMemory": "Lagre minne",
-  "projects.cards.memEmpty": "Ingenting er husket ennå. Assistenten legger til ting her mens du jobber, og du kan legge til dine egne.",
+  "projects.cards.memEmpty": "Ingenting er husket ennå. Legg til det assistenten bør vite.",
   "projects.cards.forgetLine": "Glem: {line}",
   "projects.cards.forgetAll": "Glem alt",
   "projects.cards.forgetAllTitle": "Glemme alt for dette prosjektet?",

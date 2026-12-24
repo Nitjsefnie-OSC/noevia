@@ -71,7 +71,7 @@ export const EN_GB_PROJECTS = {
   "projects.cards.memAria": "Project memory, one fact per line",
   "projects.cards.memPlaceholder": "One fact per line, for example: Prefer short answers",
   "projects.cards.saveMemory": "Save memory",
-  "projects.cards.memEmpty": "Nothing remembered yet. The assistant adds things here as you work, and you can add your own.",
+  "projects.cards.memEmpty": "Nothing remembered yet. Add what the assistant should know.",
   "projects.cards.forgetLine": "Forget: {line}",
   "projects.cards.forgetAll": "Forget everything",
   "projects.cards.forgetAllTitle": "Forget everything for this project?",

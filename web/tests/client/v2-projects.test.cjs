@@ -527,7 +527,8 @@ test('memory: facts are listed, editable as text, forgotten one at a time behind
     await click(byText('[role=alertdialog] button', 'Forget everything'));
     await settle();
     assert.deepEqual(world.projects[0].memories, []);
-    assert.match(q('[data-slot=card]').textContent, /Nothing remembered yet/);
+    // Only he writes here, so the card promises nothing else.
+    assert.match(q('[data-slot=card]').textContent, /Nothing remembered yet\. Add what the assistant should know\./);
     assert.equal(qa('button[aria-label^="Forget"]').length, 0);
   });
 });
