@@ -1204,6 +1204,27 @@ async fn what_he_writes_while_she_answers_waits_for_its_turn() {
     let mut want = vec![card["run"].clone()];
     want.extend(waiting.iter().map(|(e, _)| e["run"].clone()));
     assert_eq!(runs, json!(want));
+    // A page that is opened now is told what waits, in his own words. An older door has no such list.
+    let told = him.get("/status").await.json()["waiting"].clone();
+    let listed: Vec<(&str, &str, &str)> = told
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            let of = |k: &str| w[k].as_str().unwrap();
+            assert!(w["since"].is_u64() && w["cut"] == false && of("message_id").len() == 36);
+            (of("run"), of("why"), of("text"))
+        })
+        .collect();
+    let same: Vec<(&str, &str, &str)> = waiting
+        .iter()
+        .zip(["two", "three", "four", "five"])
+        .map(|((e, _), text)| (e["run"].as_str().unwrap(), "behind", text))
+        .collect();
+    assert_eq!(listed, same);
+    door.set(json!({"older": true}));
+    assert_eq!(him.get("/status").await.json()["waiting"], Value::Null);
+    door.set(json!({"older": false}));
 
     let (three, mut line) = waiting.remove(1);
     let stop = him.post("/stop", json!({"run": three["run"]})).await;
@@ -1336,7 +1357,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 6, "{keys:?}");
+    assert_eq!(keys.len(), 7, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;

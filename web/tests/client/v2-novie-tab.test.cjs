@@ -22,7 +22,7 @@ const frames = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`
 function madeUp() {
   // Every message has a line of its own; `say` speaks on the newest one, `on(n)` on the nth.
   const lines = [];
-  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], approval: null, messages: [], older: null, send: null, answer: {}, down: false };
+  const she = { unlocked: true, novie: 'awake', wakes: null, runs: [], waiting: null, approval: null, messages: [], older: null, send: null, answer: {}, down: false };
   const asked = [], touches = [], waits = [];
   let line = null;
   const deps = {
@@ -33,7 +33,7 @@ function madeUp() {
       const special = she.answer[`${p}${body?.step ? ` ${body.step}` : ''}`];
       if (special) return special();
       const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, approval: she.approval } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: she.novie, wakes: she.wakes, runs: she.runs, waiting: she.waiting, approval: she.approval } : { unlocked: false });
       if (p.startsWith('/history')) return she.unlocked ? ok({ messages: she.messages, older: she.older }) : refuse('locked', 423);
       if (p === '/unlock') { if (body.step === 'begin') return ok({ challenge_id: 'c_1', options: { for: 'unlock' } }); she.unlocked = true; return ok({ until: soon() }); }
       if (p === '/approval') return ok(body.step === 'begin' ? { challenge_id: 'c_2', options: { for: 'once' } } : { choice: body.choice });
@@ -389,6 +389,48 @@ test('opened after he sent them: the page says how many wait, not which, and nev
     assert.deepEqual([waits(tab), tab.snapshot().more], [['New r_9'], 1]);
     assert.match(d.q('[data-novie-more-wait]').textContent, /^1 more of your messages waits for her\.$/);
     assert.match(d.q('[data-novie-waits]').textContent, /After that, this one\./, 'not next: another one is before it');
+  });
+});
+
+test('after a reload the page shows what waits in his own words, and what she keeps, and he types nothing twice', async () => {
+  const wait = (n, text, more = {}) => ({ run: `r_${n}`, message_id: `id-${n}`, since: Date.now() - 60000 + n, why: 'behind', text, cut: false, ...more });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2', 'r_3'], messages: [line('m_1', 'him', 'One')], waiting: [wait(2, 'Two'), wait(3, 'Three')] });
+    const { tab } = await page(d, m);
+    assert.deepEqual([waits(tab), tab.snapshot().more, texts(tab)], [['Two r_2', 'Three r_3'], 0, ['him One']]);
+    assert.deepEqual(d.qa('[data-novie-waits] p span').map((p) => p.textContent), ['She reads this next.', 'After that, this one.']);
+    // Taken back here, although another page has sent it.
+    m.she.runs = ['r_1', 'r_2']; m.she.waiting = [wait(2, 'Two')];
+    await d.click(d.qa('[data-novie-take-back]')[1]);
+    await d.act(async () => { await tick(20); });
+    assert.deepEqual([m.asked.find((a) => a.p === '/stop').body, waits(tab), tab.snapshot().draft], [{ run: 'r_3' }, ['Two r_2'], 'Three']);
+    // Her turn to read the second.
+    Object.assign(m.she, { runs: ['r_2'], waiting: [], messages: [line('m_1', 'him', 'One'), line('m_2', 'novie', 'First.')] });
+    await d.act(async () => { await m.next(2000); });
+    assert.deepEqual([texts(tab), tab.snapshot().live.run, waits(tab)], [['him One', 'novie First.', 'him Two'], 'r_2', []]);
+  });
+  await withDom(server, {}, async (d) => {
+    // She sleeps and has read nothing yet: it stands there, though the history doesn't have it. One she keeps over a restart too, with no way to stop it.
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 2400000).toISOString(), runs: ['r_2'], waiting: [wait(1, 'Kept one', { why: 'kept' }), wait(2, 'Good night', { why: 'asleep' })] });
+    const { tab } = await page(d, m);
+    assert.deepEqual([texts(tab), waits(tab)], [['him Kept one', 'novie kept', 'him Good night'], []]);
+    assert.match(d.q('.nt-doing').textContent, /Kept for her/);
+    assert.equal(d.q('[data-novie-take-back]'), null);
+    // The next look doesn't list them twice.
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.deepEqual(texts(tab), ['him Kept one', 'novie kept', 'him Good night']);
+  });
+  await withDom(server, {}, async (d) => {
+    // Only the beginning of a long one: shown as that, and not taken back, because the rest would be lost.
+    const m = madeUp();
+    Object.assign(m.she, { novie: 'answering', runs: ['r_1', 'r_2'], messages: [line('m_1', 'him', 'One')], waiting: [wait(2, 'Long', { cut: true })] });
+    const { tab } = await page(d, m);
+    assert.match(d.q('[data-novie-waits]').textContent, /longer than shown here/);
+    assert.equal(d.q('[data-novie-take-back]'), null);
+    await tab.takeBack('id-2');
+    assert.ok(!m.asked.some((a) => a.p === '/stop'));
   });
 });
 

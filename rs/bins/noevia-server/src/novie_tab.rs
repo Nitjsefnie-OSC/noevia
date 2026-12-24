@@ -551,6 +551,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         novie,
         wakes,
         runs,
+        waiting,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -564,7 +565,7 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         return Ok(res);
     }
     ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "approval": approval}),
+        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "approval": approval}),
     )
 }
 
