@@ -2962,8 +2962,20 @@ async fn run_case(
     // `meta` carries what the earlier rounds left (2040 after a round that thought 8 tokens), where Node at the
     // recorded pin gave every round the whole cap (2048). The cap's numbers are asserted in chat-turn's #3570 tests
     // (native_turns.rs); the rest of each `meta` event is compared here.
+    // Named difference: once a load is done the front says that the model is ready (`modelReady`); Node said nothing.
+    let count = |id: &str| got.iter().filter(|e| e.contains(id)).count();
+    let (loads, ready) = (
+        count(r#""id":"loadingModel""#),
+        count(r#""id":"modelReady""#),
+    );
+    if loads != ready {
+        return Err(format!("{loads} loads were said, {ready} said to be ready"));
+    }
     let (got, want): (Vec<String>, Vec<String>) = (
-        got.iter().map(|e| without_round_cap(e)).collect(),
+        got.iter()
+            .filter(|e| !e.contains(r#""id":"modelReady""#))
+            .map(|e| without_round_cap(e))
+            .collect(),
         want.iter().map(|e| without_round_cap(e)).collect(),
     );
     if got != want {
