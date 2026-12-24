@@ -77,4 +77,7 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.failed.model": "Ihr Modell hat aufgegeben, bevor sie fertig war. Du kannst sie noch einmal fragen.",
   "novie.failed.tooLong": "Das hat länger als drei Stunden gedauert und wurde darum gestoppt. Du kannst sie noch einmal fragen, vielleicht in kleineren Teilen.",
   "novie.goesOnAt": "Schläft bis {time}. Dann macht sie weiter.",
+  "novie.failed.back": "Sie hat deine Nachricht. Ihre Antwort erscheint hier, sobald sie dazu kommt.",
+  "novie.failed.silent": "Sie hat deine Nachricht, aber seit über einer Stunde kam keine Antwort.",
+  "novie.foundAsleep": "Schläft bis {time}. Sie hat deine Nachricht, und dann geht es weiter.",
 };
