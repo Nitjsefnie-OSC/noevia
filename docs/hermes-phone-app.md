@@ -82,5 +82,7 @@ token from that address is answered `429` until the minute ends.
 
 - *"A sign-in page guards this address"*: create an app token first; the status address answers only
   while one exists. Check the Gateway ends in `/app/hermes`.
+- *`diary_tainted_external_refused`*: this app's own key has the Diary lock, or the whole account has it (Settings shows
+  which). A lock on another key does not stop the app.
 - *"Hermes did not accept that session token"*: the token was revoked, has expired, or was pasted
   incompletely. Create a new one.
