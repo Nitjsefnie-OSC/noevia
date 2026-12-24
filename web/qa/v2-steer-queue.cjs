@@ -104,7 +104,7 @@ async function runOn(p, opts) {
 
   await startHeldChat(p, tap, 'holdstream first synthetic prompt');
   await p.locator('button[aria-label="Queue message"]:visible').waitFor({ state: 'visible', timeout: 10000 });
-  await p.locator('button[aria-label="Steer current reply"]:visible').waitFor({ state: 'visible', timeout: 10000 });
+  await p.locator('button[aria-label="Stop and send now"]:visible').waitFor({ state: 'visible', timeout: 10000 });
   const box = p.locator('textarea[aria-label="Message"]:visible');
 
   // Verify reduced-motion is honored (0s)
@@ -161,7 +161,7 @@ async function runOn(p, opts) {
     const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
     const strip = document.querySelector('[data-queue-strip="true"]');
     const targets = [
-      ...document.querySelectorAll('button[aria-label="Steer current reply"], button[aria-label="Queue message"], button[aria-label="Stop generating"]'),
+      ...document.querySelectorAll('button[aria-label="Stop and send now"], button[aria-label="Queue message"], button[aria-label="Stop generating"]'),
       ...(strip ? [...strip.querySelectorAll('button')] : []),
     ].filter((el) => el.offsetParent !== null && !el.disabled);
     const small = [];
@@ -193,14 +193,14 @@ async function runOn(p, opts) {
   for (let i = 0; i < 12; i += 1) {
     await p.keyboard.press('Tab');
     const lbl = await p.evaluate(() => document.activeElement?.getAttribute?.('aria-label') || '');
-    if (lbl === 'Steer current reply' || lbl === 'Queue message' || lbl === 'Stop generating') { reachedButton = true; break; }
+    if (lbl === 'Stop and send now' || lbl === 'Queue message' || lbl === 'Stop generating') { reachedButton = true; break; }
   }
   check(reachedButton, `${tag}: composer buttons reachable via keyboard Tab`);
 
   // 5. Promote head item via Stop-then-Send -> sends new /api/chat turn!
   const postsBeforePromote = countChatPosts();
   const heldBeforePromote = await p.locator('[data-role="assistant"]', { hasText: 'Working on your synthetic request' }).count();
-  await tap(p.locator('button[aria-label="Steer queued message 1 now"]'));
+  await tap(p.locator('button[aria-label="Send queued message 1 now"]'));
   await p.locator('[data-role="user"]', { hasText: 'holdstream Follow-up one promote' }).first().waitFor({ state: 'visible', timeout: 10000 });
   await p.waitForFunction(() => document.querySelectorAll('[data-queue-item]').length === 1, null, { timeout: 10000 });
   await waitForHeldCount(heldBeforePromote + 1);
@@ -211,9 +211,25 @@ async function runOn(p, opts) {
   const postsBeforeSteer = postsAfterPromote;
   const heldBeforeSteer = await p.locator('[data-role="assistant"]', { hasText: 'Working on your synthetic request' }).count();
   await box.fill('holdstream Direct steer prompt');
-  if (phone) await tap(p.locator('button[aria-label="Steer current reply"]:enabled:visible'));
+  const words = async () => p.evaluate(() => {
+    const at = (label) => { const el = document.querySelector(`button[aria-label="${label}"]`); const w = el?.querySelector('span'); const r = el?.getBoundingClientRect(); return { word: w && w.offsetParent !== null ? w.textContent : '', in: !!r && r.left >= 0 && r.right <= window.innerWidth + 0.5, whole: !!el && el.scrollWidth <= el.clientWidth + 1 }; };
+    return { stop: at('Stop and send now'), queue: at('Queue message'), over: document.documentElement.scrollWidth > window.innerWidth + 1 };
+  });
+  for (const width of phone ? [320, 390] : [1280]) {
+    await p.setViewportSize({ width, height: phone ? 844 : 800 });
+    const said = await words();
+    check(said.stop.word === 'Stop and send now' && said.queue.word === 'Queue', `${tag} ${width}: both words stand on the buttons (${JSON.stringify(said)})`);
+    check(said.stop.in && said.queue.in && said.stop.whole && said.queue.whole && !said.over, `${tag} ${width}: and both fit`);
+    // The longest words of the nine languages, in the same buttons.
+    await p.evaluate(() => { for (const [l, w] of [['Stop and send now', 'Stoppen und jetzt senden'], ['Queue message', 'Einreihen']]) { const el = document.querySelector(`button[aria-label="${l}"] span`); el.dataset.was = el.textContent; el.firstChild.data = w; } });
+    const long = await words();
+    check(long.stop.in && long.queue.in && long.stop.whole && long.queue.whole && !long.over, `${tag} ${width}: German fits too (${JSON.stringify(long)})`);
+    await p.evaluate(() => { for (const el of document.querySelectorAll('button span[data-was]')) { el.firstChild.data = el.dataset.was; delete el.dataset.was; } });
+    await shot(p, `${tag}-words-${width}`);
+  }
+  if (phone) await tap(p.locator('button[aria-label="Stop and send now"]:enabled:visible'));
   else await box.press('Alt+Enter');
-  await p.locator('[data-queue-status="ok"]', { hasText: 'Steered the current reply.' }).waitFor({ state: 'visible', timeout: 10000 });
+  await p.locator('[data-queue-status="ok"]', { hasText: 'Stopped that reply. Answering your new message.' }).waitFor({ state: 'visible', timeout: 10000 });
   await p.locator('[data-role="user"]', { hasText: 'holdstream Direct steer prompt' }).first().waitFor({ state: 'visible', timeout: 10000 });
   await waitForHeldCount(heldBeforeSteer + 1);
   const postsAfterSteer = await waitForChatPosts(postsBeforeSteer + 1);
@@ -367,7 +383,7 @@ async function runOff(p, opts) {
 
   check((await p.locator('[data-queue-strip="true"]').count()) === 0, `${tag}: no queue strip`);
   check((await p.locator('button[aria-label="Queue message"]').count()) === 0, `${tag}: no Queue button`);
-  check((await p.locator('button[aria-label="Steer current reply"]').count()) === 0, `${tag}: no Steer button`);
+  check((await p.locator('button[aria-label="Stop and send now"]').count()) === 0, `${tag}: no Stop and send now button`);
   check(browserReqs.filter((u) => /^\/(api\/)?hermes(\/|$)/.test(new URL(u, 'http://x').pathname)).length === 0, `${tag}: zero /hermes requests`);
   await tap(p.locator('button[aria-label="Stop generating"]:visible'));
 }

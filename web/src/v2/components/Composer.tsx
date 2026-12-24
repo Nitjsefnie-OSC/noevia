@@ -57,7 +57,7 @@ interface Props {
   aboveBox?: ReactNode;
   /** Queue the drafted message for after the active reply (feature-flagged). Return false to keep draft text. */
   onQueue?: (text: string) => Promise<boolean> | boolean;
-  /** Steer the active reply right away (feature-flagged). Return false to keep draft text. */
+  /** Stop the active reply and send this instead (feature-flagged). Return false to keep draft text. */
   onSteer?: (text: string) => Promise<boolean> | boolean;
   /** Disables queue/steer submits while a queue mutation is already in flight. */
   steerQueueBusy?: boolean;
@@ -115,6 +115,8 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
 
   const steerTitle = hasStagedAttachments ? t('chat.queue.attachmentsDisabled') : steerHint(t, isApple);
   const queueTitle = hasStagedAttachments ? t('chat.queue.attachmentsDisabled') : t('chat.queue.hint');
+  // On a phone the words come with the first letter: an icon alone does not say that this stops the reply.
+  const streamWord = text.trim() ? 'inline' : 'hidden @sm:inline';
   const streamActionsDisabled = !text.trim() || busy || hasStagedAttachments || !!attachments?.busy || steerQueueBusy;
 
   return (
@@ -196,19 +198,19 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
           {showModel && <span data-control="model" className="contents"><ModelPicker project={project} chatModel={chatModel} /></span>}
           {streaming ? (
             showSteerQueueActions ? (
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-end gap-1">
                 {onSteer && (
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    aria-label={t('chat.steer.send')}
+                    aria-label={t('chat.steer.action')}
                     title={steerTitle}
                     disabled={streamActionsDisabled}
                     onClick={() => void submitDuringStream(onSteer)}
                   >
                     <CornerDownRight strokeWidth={2} />
-                    <span className="hidden @sm:inline">{t('chat.steer.action')}</span>
+                    <span className={streamWord}>{t('chat.steer.action')}</span>
                   </Button>
                 )}
                 {onQueue && (
@@ -222,7 +224,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
                     onClick={() => void submitDuringStream(onQueue)}
                   >
                     <ListPlus strokeWidth={2} />
-                    <span className="hidden @sm:inline">{t('chat.queue.action')}</span>
+                    <span className={streamWord}>{t('chat.queue.action')}</span>
                   </Button>
                 )}
                 <button type="button" className="send stop" aria-label={t('chat.composer.stop')} onClick={onStop} onClickCapture={onBeforeStop}>
