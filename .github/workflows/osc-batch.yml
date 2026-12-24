@@ -82,6 +82,7 @@ jobs:
       if: success() && (success() || failure())
       env:
         TARGETS: post_phase_b_error_cancels_ask_run_and_cleans_tick_families feed_reply_enforces_always_ask_schedules_channel_isolation_and_steering
+        RUST_TEST_THREADS: '4'
       run: |
         set +e
         bin=$(cat "$RUNNER_TEMP/testbin")
