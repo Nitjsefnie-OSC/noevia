@@ -116,19 +116,32 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       say('approval_over', { request: a.request, result });
       return result;
     };
+    const began = Date.now();
+    let steps = 0;
+    /** One thing she does, as both forms of it: `tool`, which goes some day, and `step`. */
+    const uses = async (name, kind, title, detail) => {
+      const step = { step: id('s'), kind, title, detail, since: Date.now() };
+      steps += 1;
+      say('tool', { name, state: 'started' }); say('step', { ...step, state: 'started' });
+      await wait(stepMs * 10);
+      say('tool', { name, state: 'completed' }); say('step', { ...step, state: 'done' });
+    };
     say('accepted', { run: run.id });
     if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); }
     if (has('cut')) run.hangUp();
     if (has('silent')) { run.listening = false; run.quiet = true; await wait(3600000); }
     if (has('newer')) say('mood', { colour: 'green', text: MARKER });
     if (has('extra')) { say('session_meta', { text: MARKER }); say('tool', { name: 'terminal', state: 'started', args: MARKER, preview: MARKER, output: MARKER }); say('text', { add: 'Hm. ', messages: [MARKER] }); }
-    if (has('tool')) { say('aside', { text: 'Let me look that up.' }); say('tool', { name: 'memory', state: 'started' }); await wait(stepMs * 10); say('tool', { name: 'memory', state: 'completed' }); }
+    if (has('tool')) { say('aside', { text: 'Let me look that up.' }); await uses('memory', 'memory', 'Remembering', null); }
+    if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
+    if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
+    if (has('dozes')) { await words('Let me think. '); say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 40); }
     let answer = 'All good here. Nothing on fire, nothing waiting on you. What\u2019s up with you?';
-    let result = 'completed';
+    let result = 'completed', code = null;
     if (/lemon/i.test(his)) answer = 'Bertha, of course.';
     if (has('foreign')) answer = FOREIGN;
     if (has('slow')) answer = Array.from({ length: 400 }, (_, i) => `word${i + 1}`).join(' ');
-    if (has('fail')) { answer = 'I was about to say'; result = 'failed'; }
+    if (has('fail')) { answer = 'I was about to say'; result = 'failed'; code = (/#fail-([a-z_]+)/.exec(his) || [])[1] || 'failed'; if (/#fail-\S+ #quiet/.test(his)) answer = ''; }
     if (has('command') || has('long') || has('unreadable')) {
       await words('I want to clear out a folder. ');
       const said = await ask(has('long') ? LONG : has('unreadable') ? '' : COMMAND, 'deletes a folder with everything in it', has('unreadable') ? ['deny'] : undefined);
@@ -136,9 +149,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     }
     if (!(await words(answer)) || run.stopped) result = 'stopped';
     const all = run.said.trim();
-    door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: all, cut: false, pictures: 0 });
+    const hers = (t) => door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: 0 });
+    if (result !== 'failed') code = null;
+    if (!code || code === 'limit') hers(all);
+    // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
+    if (code === 'kept') { const i = door.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = door.history.splice(i, 1); setTimeout(() => { door.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
+    if (code === 'away' && !has('never')) setTimeout(() => hers('I had it after all.'), stepMs * 60);
     runs.delete(run.id);
-    say('reply', { run: run.id, result, text: all, cut: false, pictures: 0, ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
+    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: 0, steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
     run.end();
   }
 
@@ -161,7 +179,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (body.step === 'begin') return [challenge('once', bound)];
       if (body.choice === 'once') touched(body, 'once', bound);
       a.answer(body.choice);
-      return [{ event: 'answered', request: a.request, choice: body.choice }];
+      return [{ event: 'answered', request: a.request, choice: body.choice, ...door.falsely?.answered }];
     },
     history(body) {
       needPass(body);
@@ -182,7 +200,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   /** One request. `write(line)` gets each line of the answer; `done()` closes the line. */
   door.handle = (line, write, done) => {
     let n = 0, name = null;
-    const out = (body) => { write(`${JSON.stringify({ v: door.version ?? 1, id: name, n, ...body })}\n`); n += 1; };
+    const out = (body) => {
+      if (door.older) { // a door from before steps and reasons
+        if (body.event === 'step') return;
+        if (body.event === 'reply') { const { code, steps, seconds, ...rest } = body; body = rest; }
+      }
+      write(`${JSON.stringify({ v: door.version ?? 1, id: name, n, ...body })}\n`);
+      n += 1;
+    };
     const fail = (e) => { out(e instanceof Problem ? e.line : new Problem('door_failed').line); done(); };
     try {
       let body;
@@ -214,7 +239,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 

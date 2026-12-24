@@ -15,7 +15,7 @@ import { CodeChoices } from './CodeChoices';
 /** Why no task starts, in one sentence, and the way to the switch. */
 export function PausedNotice() {
   const t = useT();
-  return <p role="status" data-code-paused="" className="code-box-note">{codePaused()} <button type="button" onClick={() => openSettingsPage('Account')}>{t('projects.code.pausedOpen')}</button></p>;
+  return <p role="status" data-code-paused="" className="code-box-note">{codePaused()} <button type="button" onClick={() => openSettingsPage('Service tokens')}>{t('projects.code.pausedOpen')}</button></p>;
 }
 
 /** The message box: what to do, in which project; the choices behind one word. While a task works it can be written in, not sent. Over it stands only what is wrong. */

@@ -17,7 +17,7 @@ import {
 } from './layout';
 import {
   AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, RADII, UI_FONTS,
-  RICH_PRESETS, contrastIssues, parseHex, readPresetColors,
+  contrastIssues, parseHex, readPresetColors,
   type Appearance, type CustomColors, type ThemeChoice, type useTheme,
 } from './theme';
 import { Later, lazyNamed } from './lazy';
@@ -81,6 +81,7 @@ import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutP
 import { LogoPicker } from './LogoPicker';
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
+import { useColorSource } from './color-source';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
@@ -205,18 +206,19 @@ function ScreenLayout() {
   );
 }
 
-function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme> }) {
+function AppearancePane({ themeState, modsState }: { themeState: ReturnType<typeof useTheme>; modsState: ReturnType<typeof useMods> }) {
   const t = useT();
   const userId = useSession().user.id;
   const [syncFailed, setSyncFailed] = useState(false);
   const { theme, setTheme, appearance, setAppearance, mode } = themeState;
   const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => setAppearance({ ...appearance, [key]: v });
   const custom = appearance.custom;
-  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack, appearance.rich);
+  const colors = useColorSource(themeState, modsState);
+  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack);
   const issues = custom ? contrastIssues(custom) : [];
   const editColor = (key: keyof CustomColors, hex: string) => {
     const base = custom ?? current;
-    if (base) setAppearance({ ...appearance, custom: { ...base, [key]: hex } });
+    if (base) { colors.take(); setAppearance({ ...appearance, custom: { ...base, [key]: hex } }); }
   };
 
   return (
@@ -234,6 +236,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
               data-theme-choice={id}
               aria-pressed={theme === id}
               onClick={() => {
+                colors.take(true); // a change that sets the page would keep it light or dark
                 if (custom) setAppearance({ ...appearance, custom: null });
                 const choice = id as ThemeChoice;
                 setTheme(choice);
@@ -252,14 +255,7 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
       <ScreenLayout />
 
       <Section title={t('settings.theme.title')}>
-        <ThemePicker themeState={themeState} />
-        {!custom && RICH_PRESETS.includes(appearance.preset) && (
-          <SettingCard>
-            <SettingRow label={t('settings.theme.rich')}>
-              <Switch data-testid="settings-rich" aria-label={t('settings.theme.rich')} checked={appearance.rich} onCheckedChange={(v) => set('rich', v)} />
-            </SettingRow>
-          </SettingCard>
-        )}
+        <ThemePicker themeState={themeState} colors={colors} />
       </Section>
 
       <LogoPicker />
@@ -773,7 +769,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const renderSectionPane = (cat: string) => {
     if (!canSeePage(cat)) return null;
-    if (cat === 'Appearance') return <AppearancePane themeState={themeState} />;
+    if (cat === 'Appearance') return <AppearancePane themeState={themeState} modsState={activeMods} />;
     if (cat === 'Layout') return <><LayoutPane layoutState={layoutState} /><UnfinishedRow /></>;
     if (cat === 'Mods') return <ModsPane modsState={activeMods} />;
     return (

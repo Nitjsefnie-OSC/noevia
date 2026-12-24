@@ -11,8 +11,10 @@ test.after(async () => { await server.close(); });
 async function open(d) {
   const { ThemePicker } = await d.ssr('/src/v2/shell/ThemePicker.tsx');
   const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
+  const { useMods } = await d.ssr('/src/v2/shell/mods.ts');
+  const { useColorSource } = await d.ssr('/src/v2/shell/color-source.ts');
   let state;
-  const Host = ({ shown = true }) => { const themeState = useTheme(); state = themeState; return shown ? d.React.createElement(ThemePicker, { themeState }) : null; };
+  const Host = ({ shown = true }) => { const mods = useMods(); const themeState = useTheme(mods.activeThemeOverrides); const colors = useColorSource(themeState, mods); state = themeState; return shown ? d.React.createElement(ThemePicker, { themeState, colors }) : null; };
   await d.mount(d.React.createElement(Host));
   await d.settle();
   const root = d.w.document.documentElement;

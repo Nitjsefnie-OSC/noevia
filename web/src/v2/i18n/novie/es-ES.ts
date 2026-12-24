@@ -71,4 +71,13 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.newQuestion": "Novie tiene una pregunta para ti",
   "novie.noLine": "Sin conexión",
   "novie.lostAnswer": "Se perdió la conexión. Su respuesta aparecerá aquí cuando vuelva.",
+  "novie.failed.kept": "Novie se está reiniciando. Tiene tu mensaje y responderá en cuanto vuelva.",
+  "novie.failed.away": "Se cortó la conexión con Novie. Puede que aún esté respondiendo; si es así, aparecerá aquí.",
+  "novie.failed.gone": "Se cortó la conexión con Novie y no llegó ninguna respuesta. Puedes preguntarle de nuevo.",
+  "novie.failed.model": "Su modelo falló antes de que pudiera terminar. Puedes preguntarle de nuevo.",
+  "novie.failed.tooLong": "Esto tardó más de tres horas, así que se detuvo. Puedes preguntarle de nuevo, quizá en partes más pequeñas.",
+  "novie.goesOnAt": "Duerme hasta las {time}. Después sigue.",
+  "novie.failed.back": "Tiene tu mensaje. Su respuesta aparecerá aquí cuando llegue a él.",
+  "novie.failed.silent": "Tiene tu mensaje, pero no ha llegado ninguna respuesta en más de una hora.",
+  "novie.foundAsleep": "Duerme hasta las {time}. Tiene tu mensaje, y entonces continúa.",
 };

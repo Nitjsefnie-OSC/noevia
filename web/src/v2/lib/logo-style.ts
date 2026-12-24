@@ -75,7 +75,7 @@ export function applyLogo(doc: Document = document): void {
 export function startLogo(): () => void {
   applyLogo();
   const watch = new MutationObserver(() => paintLogo(document));
-  watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-rich', 'data-oled', 'style'] });
+  watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'style'] });
   return () => watch.disconnect();
 }
 
