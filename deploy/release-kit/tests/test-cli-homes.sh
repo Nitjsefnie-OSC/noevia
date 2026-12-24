@@ -296,6 +296,30 @@ conf "$HOMES" "$LIVE_INCL"; cset '.extraScripts = "own" | .extraPreRunScript = "
 check "the extra schedule's own scripts must name the entry too" '[ $rc = 1 ] && grep -q "extra schedule has its own scripts" <<<"$out"'
 cset '.extraPreRunScript = "'"$ENTRY"'"'; bc
 check "and pass when they do" '[ $rc = 0 ]'
+# The host's backup guard may sit in the plugin's one pre-run place, but only when it really calls the entry.
+G=$B/guard; mkdir -p "$G"; chmod 755 "$G"
+gset() { rm -rf "$G"/*; printf '#!/bin/bash\n' >"$G/backup-guard.sh"; chmod 755 "$G/backup-guard.sh"; printf '%s\n' "$@" >"$G/ops-safety.conf"; chmod 600 "$G/ops-safety.conf"; }
+gbc() { bc CLI_HOMES_BACKUP_GUARD="$G/backup-guard.sh" CLI_HOMES_ROOT_UID="$(id -u)" "$@"; }
+gno() { gbc; check "$1" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'; }
+conf "$HOMES" "$LIVE_INCL"; cset '.preRunScript = "'"$G/backup-guard.sh"'"'
+gset OPS_STATE=/x "OPS_NEXT_PRERUN=$ENTRY" OPS_NEXT_POSTRUN=/y; gbc
+check "the backup guard that calls the entry: ok" '[ $rc = 0 ] && grep -qx "cli-homes: backup_check=ok" <<<"$out"'
+bc CLI_HOMES_ROOT_UID="$(id -u)"
+check "another script in its place is refused, whatever its settings say" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'
+if [ "$(id -u)" != 4242 ]; then gbc CLI_HOMES_ROOT_UID=4242; check "a guard that is not root's is refused" '[ $rc = 1 ] && grep -q "pre-run script must be" <<<"$out"'; fi
+gset OPS_STATE=/x; gno "a guard that calls nothing is refused"
+gset "#OPS_NEXT_PRERUN=$ENTRY"; gno "a commented-out setting does not count"
+gset "OPS_NEXT_PRERUN=$ENTRY.old"; gno "a guard that calls something else is refused"
+gset OPS_NEXT_PRERUN= "OPS_NEXT_PRERUN=$ENTRY"; gno "a setting given twice is refused (the guard takes the first one)"
+gset "OPS_NEXT_PRERUN=$ENTRY"; rm "$G/ops-safety.conf"; gno "a guard without settings is refused"
+gset "OPS_NEXT_PRERUN=$ENTRY"; chmod 644 "$G/backup-guard.sh"; gno "a guard the plugin would skip (not executable) is refused"
+gset "OPS_NEXT_PRERUN=$ENTRY"; chmod 775 "$G/backup-guard.sh"; gno "a guard others can change is refused"
+gset "OPS_NEXT_PRERUN=$ENTRY"; chmod 622 "$G/ops-safety.conf"; gno "settings others can change are refused"
+gset "OPS_NEXT_PRERUN=$ENTRY"; mv "$G/ops-safety.conf" "$G/c"; ln -s c "$G/ops-safety.conf"; gno "settings behind a symlink are refused"
+gset "OPS_NEXT_PRERUN=$ENTRY"; chmod 777 "$G"; gno "a guard in a directory others can change is refused"; chmod 755 "$G"
+cset '.preRunScript = "'"$ENTRY"'" | .extraScripts = "own" | .extraPreRunScript = "'"$G/backup-guard.sh"'"'
+gset "OPS_NEXT_PRERUN=$ENTRY"; gbc; check "the extra schedule may name the guard too" '[ $rc = 0 ]'
+gset OPS_STATE=/x; gbc; check "but not one that calls nothing" '[ $rc = 1 ] && grep -q "extra schedule has its own scripts" <<<"$out"'
 # T2 prod-prep R1: the named entry must exist and be executable, or the plugin skips it: a loud warning, not a refusal
 # (the exclusion still protects the homes; a missing boot install must not lock everyone out).
 NE=$B/notify; printf '#!/bin/bash\necho "$*" >>"%s"\n' "$B/notify.log" >"$NE"; chmod +x "$NE"; : >"$B/notify.log"
