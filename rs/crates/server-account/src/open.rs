@@ -69,7 +69,7 @@ pub fn open(acct: &Account, req: &Request, now: i64) -> Result<Option<Outcome>, 
             accept_invite(acct, req, &read_object(req)?, now)?
         }
         ("/api/auth/recovery/complete", "POST") => {
-            let result = read_object(req).and_then(|body| complete_recovery(acct, &body, now));
+            let result = read_object(req).and_then(|body| complete_recovery(acct, req, &body, now));
             match result {
                 Ok(true) => Reply::json(200, &JValue::obj([("ok", JValue::from(true))])).into(),
                 Ok(false) => Reply::error(400, "recovery link is invalid or expired").into(),
@@ -165,7 +165,7 @@ fn setup(acct: &Account, req: &Request, body: &JValue, now: i64) -> Handled {
         return Ok(Reply::error(409, "setup already complete").into());
     }
     let limited = acct.rate.lock().map_err(|_| Fault::Internal)?.limited(
-        &format!("setup:{}", req.client_ip),
+        &format!("setup:{}", acct.limit_address(req)),
         DEFAULT_LIMIT,
         DEFAULT_WINDOW,
         now,
@@ -284,7 +284,7 @@ fn store_fault(f: Fault) -> StoreError {
 
 /// auth.cjs `passwordLogin(req, res, body)`.
 fn password_login(acct: &Account, req: &Request, body: &JValue, now: i64) -> Handled {
-    let address = req.client_ip.as_str();
+    let address = acct.limit_address(req);
     let username = util::js_string_or(body.get("username"), "")?.to_lowercase();
     let key = format!("login:{address}:{username}");
     let failures = format!("login-failed:{address}");
@@ -358,7 +358,7 @@ fn password_login(acct: &Account, req: &Request, body: &JValue, now: i64) -> Han
             "auth.password",
             Some(&id),
             Some(&id),
-            &JValue::obj::<&str>([]),
+            &req.seen(JValue::obj::<&str>([])),
             now,
         )
     })?;
@@ -456,7 +456,12 @@ fn accept_invite(acct: &Account, req: &Request, body: &JValue, now: i64) -> Hand
 }
 
 /// auth.cjs `completeRecovery(body)`: `Ok(true)` once the account's credentials are replaced.
-fn complete_recovery(acct: &Account, body: &JValue, now: i64) -> Result<bool, Fault> {
+fn complete_recovery(
+    acct: &Account,
+    req: &Request,
+    body: &JValue,
+    now: i64,
+) -> Result<bool, Fault> {
     let token = util::js_string_or(body.get("token"), "")?;
     let row = acct.writer.read(|r| {
         r.row(
@@ -516,7 +521,7 @@ fn complete_recovery(acct: &Account, body: &JValue, now: i64) -> Result<bool, Fa
             "recovery.complete",
             Some(&user_id),
             Some(&user_id),
-            &JValue::obj([("revoked", revoked.clone())]),
+            &req.seen(JValue::obj([("revoked", revoked.clone())])),
             now,
         )?;
         Ok(Some(revoked))

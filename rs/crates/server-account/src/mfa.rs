@@ -487,7 +487,7 @@ pub(crate) fn handle(
     if needs_code
         && (limited(
             acct,
-            &format!("mfa-ip:{}", req.client_ip),
+            &format!("mfa-ip:{}", acct.limit_address(req)),
             ATTEMPTS_PER_ADDRESS,
             now,
         )? || limited(acct, &attempt_key, ATTEMPTS_PER_ACCOUNT, now)?)
@@ -722,7 +722,7 @@ pub(crate) fn login(acct: &Account, req: &Request, body: &JValue, now: i64) -> H
     let code = util::js_string_or(body.get("code"), "")?;
     if limited(
         acct,
-        &format!("mfa-ip:{}", req.client_ip),
+        &format!("mfa-ip:{}", acct.limit_address(req)),
         ATTEMPTS_PER_ADDRESS,
         now,
     )? {
@@ -792,7 +792,7 @@ pub(crate) fn login(acct: &Account, req: &Request, body: &JValue, now: i64) -> H
             action,
             Some(&uid),
             Some(&uid),
-            &JValue::obj::<&str>([]),
+            &req.seen(JValue::obj::<&str>([])),
             now,
         )?;
         Ok(crate::open::signed_in(200, user, issued))

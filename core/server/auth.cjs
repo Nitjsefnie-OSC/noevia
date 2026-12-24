@@ -290,6 +290,8 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
   };
   let relyingPartyId = rpFor(origin);
   if (!db.prepare('PRAGMA table_info(passkeys)').all().some((c) => c.name === 'rp_id')) db.exec('ALTER TABLE passkeys ADD COLUMN rp_id TEXT');
+  // noevia#4561: the browser line a passkey was made with; the Rust front writes and reads it (crates/boot-schema adds it the same way).
+  if (!db.prepare('PRAGMA table_info(passkeys)').all().some((c) => c.name === 'made_with')) db.exec('ALTER TABLE passkeys ADD COLUMN made_with TEXT');
   db.prepare('UPDATE passkeys SET rp_id=? WHERE rp_id IS NULL').run(setting('passkey_rp_id') || relyingPartyId);
   db.prepare("DELETE FROM settings WHERE key='passkey_rp_id'").run();
   // A random, public id so noevia can tell whether a new address really reaches this server.

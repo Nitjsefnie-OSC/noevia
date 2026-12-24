@@ -118,7 +118,8 @@ pub fn account(
             )
         })?;
         let (passkeys, sessions) = acct.writer.read(|r| {
-            let pk = rows_js(r, "SELECT id,name,device_type AS deviceType,backed_up AS backedUp,created_at AS createdAt,last_used_at AS lastUsedAt FROM passkeys WHERE user_id=?1 ORDER BY created_at", [uid])?;
+            let made_with = if crate::passkeys::keeps_made_with(r)? { "made_with" } else { "NULL" };
+            let pk = rows_js(r, &format!("SELECT id,name,device_type AS deviceType,backed_up AS backedUp,created_at AS createdAt,last_used_at AS lastUsedAt,{made_with} AS madeWith FROM passkeys WHERE user_id=?1 ORDER BY created_at"), [uid])?;
             let ss = rows_js(r, "SELECT id_hash AS id,created_at AS createdAt,last_seen_at AS lastSeenAt,MIN(expires_at,last_seen_at+?2) AS expiresAt,user_agent AS userAgent,ip FROM sessions WHERE user_id=?1 AND expires_at>?3 AND last_seen_at+?2>?3 ORDER BY last_seen_at DESC", (uid, SESSION_IDLE_MS, now))?;
             Ok((pk, ss))
         })?;
@@ -240,7 +241,7 @@ pub fn account(
     if p == "/api/auth/passkeys/register/verify" && m == "POST" {
         let body = read_object(req)?;
         return Ok(Some(crate::passkeys::registration_verify(
-            acct, uid, &body, now,
+            acct, req, uid, &body, now,
         )?));
     }
     if let Some(raw) = segment(p, "/api/auth/passkeys/") {
@@ -668,7 +669,7 @@ fn admin(
                 "INSERT INTO recoveries(token_hash,user_id,created_by,expires_at,created_at) VALUES(?1,?2,?3,?4,?5)",
                 (util::digest(&token), &target, actor, expires, now),
             )?;
-            audit(tx, "recovery.create", Some(actor), Some(&target), &JValue::obj::<&str>([]), now)?;
+            audit(tx, "recovery.create", Some(actor), Some(&target), &req.seen(JValue::obj::<&str>([])), now)?;
             Ok(true)
         })?;
         return reply(if made {

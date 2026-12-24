@@ -276,3 +276,172 @@ async fn a_leftover_retired_switch_never_hands_them_back_to_node() {
         assert!(hits.lock().unwrap().is_empty(), "{value:?}");
     }
 }
+
+const PASSWORD: &str = "synthetic front password";
+/// The test's own connection stands for the TLS proxy, this address for the tunnel program before it.
+const TUNNEL: &str = "192.0.2.20";
+const BOTH: &[(&str, &str)] = &[
+    ("TRUST_PROXY", "true"),
+    ("NOEVIA_TRUSTED_PROXIES", "127.0.0.1,192.0.2.20"),
+];
+
+struct Site {
+    data: tempfile::TempDir,
+    addr: SocketAddr,
+}
+
+impl Site {
+    async fn new(env: &[(&'static str, &str)]) -> Self {
+        let data = tempfile::tempdir().unwrap();
+        seed(data.path());
+        let (up, _) = upstream().await;
+        let addr = front(up, data.path(), env).await;
+        let site = Site { data, addr };
+        let setup = format!(
+            r#"{{"setupCode":"{CODE}","username":"owner","password":"{PASSWORD}","diaryEnabled":false}}"#
+        );
+        let (s, body) = site.post("/api/setup/complete", &[], &setup).await;
+        assert_eq!(s, 201, "{body}");
+        site
+    }
+
+    async fn post(&self, path: &str, forwarded: &[&str], body: &str) -> (u16, String) {
+        let mut headers = vec![
+            ("origin", "http://127.0.0.1:18021"),
+            ("content-type", "application/json"),
+            ("user-agent", "Synthetic/1 (Test)"),
+        ];
+        headers.extend(forwarded.iter().map(|f| ("x-forwarded-for", *f)));
+        let (s, _, text) = call(self.addr, "POST", path, &headers, body).await;
+        (s, text)
+    }
+
+    async fn sign_in(&self, forwarded: &[&str], password: &str) -> u16 {
+        let body = format!(r#"{{"username":"owner","password":"{password}"}}"#);
+        self.post("/api/auth/login/password", forwarded, &body)
+            .await
+            .0
+    }
+
+    /// The newest sign-in's address: with its session, and in the audit log beside the browser line.
+    fn newest(&self) -> String {
+        let c = Connection::open(server_store::db_path(self.data.path())).unwrap();
+        let one = |sql: &str| c.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+        let ip = one("SELECT ip FROM sessions ORDER BY rowid DESC LIMIT 1");
+        let detail = one(
+            "SELECT detail FROM audit_events WHERE action='auth.password' ORDER BY id DESC LIMIT 1",
+        );
+        assert_eq!(
+            detail,
+            format!(r#"{{"address":"{ip}","userAgent":"Synthetic/1 (Test)"}}"#)
+        );
+        ip
+    }
+}
+
+/// noevia#4561, through the whole front.
+#[tokio::test]
+async fn a_sign_in_keeps_the_visitors_own_address() {
+    let long = format!("{}203.0.113.7, {TUNNEL}", "198.51.100.1, ".repeat(300));
+    let site = Site::new(BOTH).await;
+    for (sent, want) in [
+        (&["203.0.113.7, 192.0.2.20"][..], "203.0.113.7"),
+        (
+            &["198.51.100.1, 203.0.113.7, 192.0.2.20"],
+            "203.0.113.7",
+        ),
+        (
+            &["198.51.100.1", "junk", "203.0.113.7, 192.0.2.20"],
+            "203.0.113.7",
+        ),
+        (&[long.as_str()], "203.0.113.7"),
+        (&["2001:db8::7, 192.0.2.20"], "2001:db8::7"),
+        // Past the tunnel: still nobody's choice.
+        (&["198.51.100.1, 203.0.113.7"], "203.0.113.7"),
+        (&["203.0.113.7, junk"], "127.0.0.1"),
+        (&[], "127.0.0.1"),
+    ] {
+        assert_eq!(site.sign_in(sent, PASSWORD).await, 200);
+        assert_eq!(site.newest(), want, "{sent:?}");
+    }
+    // One proxy.
+    let one = Site::new(&[
+        ("TRUST_PROXY", "true"),
+        ("NOEVIA_TRUSTED_PROXIES", "127.0.0.1"),
+    ])
+    .await;
+    assert_eq!(one.sign_in(&["198.51.100.1, 203.0.113.7"], PASSWORD).await, 200);
+    assert_eq!(one.newest(), "203.0.113.7");
+    // Somebody connects directly, not through the named proxy.
+    let direct = Site::new(&[
+        ("TRUST_PROXY", "true"),
+        ("NOEVIA_TRUSTED_PROXIES", "192.0.2.10"),
+    ])
+    .await;
+    assert_eq!(direct.sign_in(&["198.51.100.1"], PASSWORD).await, 200);
+    assert_eq!(direct.newest(), "127.0.0.1");
+}
+
+/// Unset, everything stays as it was: the last entry with TRUST_PROXY, the connection without.
+#[tokio::test]
+async fn without_the_setting_the_address_is_what_it_was() {
+    for (env, want) in [
+        (&[("TRUST_PROXY", "true")][..], TUNNEL),
+        (
+            &[("TRUST_PROXY", "true"), ("NOEVIA_TRUSTED_PROXIES", "")],
+            TUNNEL,
+        ),
+        (&[], "127.0.0.1"),
+    ] {
+        let site = Site::new(env).await;
+        assert_eq!(
+            site.sign_in(&["203.0.113.7, 192.0.2.20"], PASSWORD).await,
+            200
+        );
+        assert_eq!(site.newest(), want);
+    }
+}
+
+#[tokio::test]
+async fn the_limit_counts_visitors_and_nobody_picks_a_new_address() {
+    let site = Site::new(BOTH).await;
+    for n in 0..5 {
+        let sent = format!("198.51.100.{n}, 203.0.113.7, {TUNNEL}");
+        assert_eq!(site.sign_in(&[&sent], "wrong password 0001").await, 401);
+    }
+    let sent = format!("198.51.100.77, 203.0.113.7, {TUNNEL}");
+    assert_eq!(site.sign_in(&[&sent], PASSWORD).await, 429);
+    // Everybody else still gets in.
+    assert_eq!(
+        site.sign_in(&["203.0.113.8, 192.0.2.20"], PASSWORD).await,
+        200
+    );
+    // One IPv6 network is one visitor, however many addresses it has.
+    for n in 0..5 {
+        let sent = format!("2001:db8:1:2::{n}, {TUNNEL}");
+        assert_eq!(site.sign_in(&[&sent], "wrong password 0001").await, 401);
+    }
+    assert_eq!(
+        site.sign_in(&["2001:db8:1:2:ffff::1, 192.0.2.20"], PASSWORD)
+            .await,
+        429
+    );
+    assert_eq!(
+        site.sign_in(&["2001:db8:1:3::1, 192.0.2.20"], PASSWORD)
+            .await,
+        200
+    );
+
+    // Without the setting all visitors share the tunnel's count.
+    let shared = Site::new(&[("TRUST_PROXY", "true")]).await;
+    for _ in 0..5 {
+        let sent = ["203.0.113.7, 192.0.2.20"];
+        assert_eq!(shared.sign_in(&sent, "wrong password 0001").await, 401);
+    }
+    assert_eq!(
+        shared
+            .sign_in(&["203.0.113.8, 192.0.2.20"], PASSWORD)
+            .await,
+        429
+    );
+}

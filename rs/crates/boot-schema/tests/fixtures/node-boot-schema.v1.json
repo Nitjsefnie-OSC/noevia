@@ -2,7 +2,7 @@
  "generator": "crates/boot-schema/tests/record_schema.cjs",
  "sources": {
   "server/index.cjs": "2ed1aa62b739b3b3cb40eee246b75a25bb4ac9ad517a695b48062a6dde89e234",
-  "server/auth.cjs": "eb4db4aff4e83872c3ed3b2e75d2193db785da5420238ae03ef3df88326c48a0",
+  "server/auth.cjs": "e2767922539c946113b1dd7489d304a2db772ff8b307685a9c6c666c19e4b675",
   "server/rust-auth.cjs": "246f7607f0e6a3018109f579f1347009201195790f8d2ecfe0c615657a915426",
   "server/device-auth.cjs": "ed7f06de2e4a3a239512bf2e8b8bec108dc2b92550f8867b4f97f1eca1395dbe",
   "server/app-passwords.cjs": "3cf8bbed29e87bce6748704ba94728697e596931ce179992e96259a77ca419db",
@@ -295,7 +295,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -673,7 +673,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -1048,7 +1048,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -1462,7 +1462,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -1870,7 +1870,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -2287,7 +2287,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -2704,7 +2704,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -3120,7 +3120,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -3538,7 +3538,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -3956,7 +3956,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -4344,7 +4344,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -4715,7 +4715,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -5129,7 +5129,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -5543,7 +5543,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",
@@ -5949,7 +5949,7 @@
       "type": "table",
       "name": "passkeys",
       "tbl_name": "passkeys",
-      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT)"
+      "sql": "CREATE TABLE passkeys(\n      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      name TEXT NOT NULL, public_key BLOB NOT NULL, webauthn_user_id TEXT NOT NULL,\n      counter INTEGER NOT NULL, device_type TEXT NOT NULL, backed_up INTEGER NOT NULL,\n      transports TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER\n    , rp_id TEXT, made_with TEXT)"
      },
      {
       "type": "table",

@@ -294,6 +294,7 @@ pub mod tool_runner;
 pub mod toolbox_picker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod toolbox_routes;
+mod trusted_proxies;
 pub mod turn_fence;
 pub mod turn_fence_routes;
 pub mod turn_log;
@@ -1389,8 +1390,9 @@ impl http_body::Body for Guarded {
 async fn handle(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
-    req: Request<Body>,
+    mut req: Request<Body>,
 ) -> Response<Body> {
+    trusted_proxies::settle(&app, conn.peer.ip(), req.headers_mut());
     let guard = app.agents.as_ref().and_then(|agents| {
         let whatwg = identity::whatwg_pathname_of(req.uri());
         let path = whatwg.as_deref().unwrap_or_else(|| req.uri().path());

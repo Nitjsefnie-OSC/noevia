@@ -1,5 +1,6 @@
 //! Environment, read with the same key names and meanings as core server/index.cjs:
 //! UI_HOST (default 0.0.0.0), UI_PORT (default 8021), TRUST_PROXY (exactly "true" enables it),
+//! NOEVIA_TRUSTED_PROXIES (see trusted_proxies.rs; a malformed value stops startup),
 //! STAMP_VERSION (the /api/ready version fallback). New keys: NOEVIA_LEGACY_UPSTREAM (the Node
 //! server, loopback http only) and NOEVIA_WEB_DIST (the built web client, default ./dist, which
 //! is /app/dist in the web image, the directory Node serves). COWORK_CODE_NET_ADDR as in core
@@ -165,6 +166,9 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub trust_proxy: bool,
+    /// `NOEVIA_TRUSTED_PROXIES`: the proxies whose word on the visitor's address counts (see
+    /// trusted_proxies.rs). Unset: the rightmost entry with TRUST_PROXY, as before.
+    pub trusted_proxies: Option<server_account::proxies::TrustedProxies>,
     pub upstream: Upstream,
     /// `NOEVIA_FRONT_ONLY=1`: the web supervisor started this front without Node (its native mode,
     /// which ran `--ensure-secrets-key` and `--ensure-schema` first). The front then answers
@@ -1498,6 +1502,7 @@ impl Config {
             host,
             port,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
+            trusted_proxies: server_account::proxies::TrustedProxies::from_lookup(&get)?,
             retrieval: std::sync::Arc::new(crate::native_retrieval::Retrieval::from_lookup(&get)?),
             research,
             approval_revocation: {
@@ -1863,6 +1868,30 @@ mod tests {
         .unwrap();
         assert!(!c.trust_proxy);
         assert_eq!(c.upstream.authority(), "[::1]:9021");
+    }
+
+    #[test]
+    fn a_wrong_list_of_proxies_stops_the_start() {
+        let with = |trust: &str, proxies: &str| {
+            cfg(&[
+                ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+                DATA,
+                ("TRUST_PROXY", trust),
+                ("NOEVIA_TRUSTED_PROXIES", proxies),
+            ])
+        };
+        assert!(with("true", "").unwrap().trusted_proxies.is_none());
+        let on = with("true", "192.0.2.10,192.0.2.20").unwrap();
+        assert!(on.trusted_proxies.is_some());
+        assert!(on.account.unwrap().limit_by_network);
+        assert_eq!(
+            with("true", "192.0.2.10,2").err().unwrap(),
+            "NOEVIA_TRUSTED_PROXIES: entry 2 is not an IP address"
+        );
+        assert_eq!(
+            with("false", "192.0.2.10").err().unwrap(),
+            "NOEVIA_TRUSTED_PROXIES needs TRUST_PROXY=true"
+        );
     }
 
     /// Chat executor slice 1: NOEVIA_RUST_CHAT_BRIDGES is strict (unset, empty or 0 off, exactly 1 on, anything

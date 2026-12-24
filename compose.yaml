@@ -284,6 +284,9 @@ services:
       # NOEVIA_OWNER_LOOP_USER: "<admin-user-uuid>"
       # NOEVIA_OWNER_LOOP_STATE_DIR: /var/lib/noevia-owner-loop
       # NOEVIA_BACKUP_WINDOW_TZ: "<IANA zone of the 04:10 backup, e.g. America/New_York>"
+      # Behind two or more proxies: the addresses of all of them, so that sign-in limits and the audit log
+      # see the visitor (needs TRUST_PROXY=true; docs/client-address.md):
+      # NOEVIA_TRUSTED_PROXIES: "<address of the TLS proxy>,<address of the tunnel program>"
       # Read-only "Novie's Place" workspace tab (default OFF; deploy/novies-place/INSTALL.md):
       # NOEVIA_WORKSPACE_NOVIE_PLACE: "1"
       # NOEVIA_WORKSPACE_NOVIE_PLACE_DIR: /srv/novies-place

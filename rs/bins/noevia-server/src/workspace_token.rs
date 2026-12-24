@@ -164,7 +164,7 @@ fn limited(
     limit: u64,
 ) -> bool {
     let now = identity::now_ms();
-    let key = crate::legacy_proxy::client_address(app.config.trust_proxy, peer.ip(), h);
+    let key = crate::trusted_proxies::limit_key(app, peer.ip(), h);
     match slot.lock() {
         Ok(mut l) => l.charge(&key, limit, MINUTE_MS, now).limited,
         Err(_) => true,
@@ -175,7 +175,7 @@ fn limited(
 /// next one is not looked up at all.
 pub(crate) fn throttled(app: &App, h: &HeaderMap, peer: SocketAddr) -> Option<Response<Body>> {
     let now = identity::now_ms();
-    let key = crate::legacy_proxy::client_address(app.config.trust_proxy, peer.ip(), h);
+    let key = crate::trusted_proxies::limit_key(app, peer.ip(), h);
     let blocked = app
         .hermes_limits
         .failures

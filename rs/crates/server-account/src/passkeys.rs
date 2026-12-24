@@ -93,6 +93,17 @@ fn key_rows(r: &Reader<'_>, sql: &str, param: &str) -> Result<Vec<KeyRow>, Fault
     })?)
 }
 
+/// Whether `passkeys` has `made_with`, the browser line a passkey was made with (noevia#4561). The
+/// start-up adds it; a database that was last opened by an older version may not have it yet.
+pub fn keeps_made_with(r: &Reader<'_>) -> Result<bool, server_store::StoreError> {
+    Ok(r.row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='passkeys' AND instr(sql,'made_with')>0",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?
+    .is_some())
+}
+
 const KEY_COLS: &str = "id, user_id, public_key, counter, transports, rp_id";
 
 /// `key.rp_id || relyingPartyId`.
@@ -205,7 +216,13 @@ pub fn registration_options(acct: &Account, user_id: &str, now: i64) -> Handled 
 
 /// auth.cjs `registrationVerify(userId, body)` (POST /api/auth/passkeys/register/verify): every
 /// thrown message is the route's 400.
-pub fn registration_verify(acct: &Account, user_id: &str, body: &JValue, now: i64) -> Handled {
+pub fn registration_verify(
+    acct: &Account,
+    req: &Request,
+    user_id: &str,
+    body: &JValue,
+    now: i64,
+) -> Handled {
     let fail = |m: &str| -> Handled { Ok(Reply::error(400, m).into()) };
     let epoch = acct.writer.read(|r| users::credential_epoch(r, user_id))?;
     let token = util::js_string_or(body.get("challengeToken"), "")?;
@@ -264,7 +281,16 @@ pub fn registration_verify(acct: &Account, user_id: &str, body: &JValue, now: i6
             ),
         );
         match inserted {
-            Ok(_) => Ok(Saved::Ok),
+            Ok(_) => {
+                let browser = req.browser();
+                if !browser.is_empty() && keeps_made_with(&tx.reader())? {
+                    tx.execute(
+                        "UPDATE passkeys SET made_with=?1 WHERE id=?2",
+                        (&browser, &cred.id),
+                    )?;
+                }
+                Ok(Saved::Ok)
+            }
             // A thrown SQLite error inside the transaction: its message is the 400.
             Err(server_store::StoreError::Sqlite(m)) => Ok(Saved::Failed(m)),
             Err(e) => Err(e),
@@ -281,7 +307,7 @@ pub fn registration_verify(acct: &Account, user_id: &str, body: &JValue, now: i6
             "passkey.add",
             Some(user_id),
             Some(user_id),
-            &JValue::obj([("credentialId", JValue::from(cred.id.as_str()))]),
+            &req.seen(JValue::obj([("credentialId", JValue::from(cred.id.as_str()))])),
             now,
         )
     })?;
@@ -333,7 +359,7 @@ pub fn authentication_options(
 ) -> Handled {
     if acct.settings.trust_proxy {
         let limited = acct.rate.lock().map_err(|_| Fault::Internal)?.limited(
-            &format!("passkey-opt:{}", req.client_ip),
+            &format!("passkey-opt:{}", acct.limit_address(req)),
             OPTIONS_PER_ADDRESS,
             users::CHALLENGE_MS,
             now,
@@ -487,7 +513,7 @@ pub fn authentication_verify(
             "auth.passkey",
             Some(&key.user_id),
             Some(&key.user_id),
-            &JValue::obj([("credentialId", JValue::from(key.id.as_str()))]),
+            &req.seen(JValue::obj([("credentialId", JValue::from(key.id.as_str()))])),
             now,
         )
     })?;

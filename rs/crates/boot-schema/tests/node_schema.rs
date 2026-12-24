@@ -178,6 +178,32 @@ fn recorded_node_boots() {
     }
 }
 
+/// noevia#4561: a database of an earlier version keeps its passkeys and gets the column, empty.
+#[test]
+fn an_older_database_gets_made_with_and_loses_nothing() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("ui-data");
+    let mut fill = |buf: &mut [u8]| buf.fill(7);
+    ensure(&dir, &Context::default(), &mut fill).unwrap();
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE passkeys DROP COLUMN made_with;
+         INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at)
+           VALUES('u','qa','qa','QA','admin','x','w',1,1);
+         INSERT INTO passkeys(id,user_id,name,public_key,webauthn_user_id,counter,device_type,backed_up,transports,created_at,last_used_at,rp_id)
+           VALUES('k','u','QA key',x'0102','w',3,'singleDevice',0,'[]',4,5,'qa.test');",
+    )
+    .unwrap();
+    let before = rows(&db, "SELECT * FROM passkeys");
+    ensure(&dir, &Context::default(), &mut fill).unwrap();
+    let mut after = rows(&db, "SELECT * FROM passkeys");
+    assert_eq!(
+        after[0].as_object_mut().unwrap().remove("made_with"),
+        Some(Value::Null)
+    );
+    assert_eq!(after, before);
+}
+
 /// A run that fails after the setup code's file was made leaves neither the file nor anything else:
 /// the next run makes a code whose hash is saved (Node's start could always be restarted; once it is
 /// gone, a stuck first-run setup could only be repaired by hand).

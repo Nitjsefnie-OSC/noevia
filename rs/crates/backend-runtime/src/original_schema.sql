@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS app_passwords(
   ); CREATE INDEX IF NOT EXISTS app_passwords_user ON app_passwords(user_id);
 ALTER TABLE users ADD COLUMN credential_epoch INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE passkeys ADD COLUMN rp_id TEXT;
+ALTER TABLE passkeys ADD COLUMN made_with TEXT;
 ALTER TABLE storage_connections ADD COLUMN region TEXT NOT NULL DEFAULT 'us-east-1';
 ALTER TABLE user_features ADD COLUMN insights_badge INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE user_features ADD COLUMN insights_seen_at INTEGER;

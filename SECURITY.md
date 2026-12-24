@@ -32,7 +32,9 @@ section).
   the `Origin` header is validated against the configured public origin.
 - Setup and sign-in routes are rate-limited per client address. Set
   `TRUST_PROXY=true` behind a reverse proxy so per-IP limits and audit logs
-  see the real client IP (rightmost `X-Forwarded-For` entry).
+  see the real client IP (rightmost `X-Forwarded-For` entry). Behind two or
+  more proxies, name them in `NOEVIA_TRUSTED_PROXIES` as well
+  ([docs/client-address.md](docs/client-address.md)).
 
 ## Diary sidecar trust model (hard requirement)
 

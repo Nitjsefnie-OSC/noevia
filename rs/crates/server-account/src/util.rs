@@ -254,9 +254,11 @@ pub fn slice16(s: &str, n: usize) -> String {
 
 /// device-auth.cjs `cleanClientName`: printable, single-line, at most 60 units, trimmed.
 pub fn clean_client_name(v: &JValue) -> String {
-    let Some(raw) = v.as_str() else {
-        return String::new();
-    };
+    v.as_str().map_or_else(String::new, |raw| single_line(raw, 60))
+}
+
+/// Printable, single-line, at most `units` UTF-16 units, trimmed.
+pub fn single_line(raw: &str, units: usize) -> String {
     // [\p{C}\p{Zl}\p{Zp}] -> ' ' (u flag: code points).
     let replaced: String = raw
         .chars()
@@ -283,7 +285,7 @@ pub fn clean_client_name(v: &JValue) -> String {
         }
     }
     let t = js_trim(&collapsed);
-    js_trim(&slice16(t, 60)).to_string()
+    js_trim(&slice16(t, units)).to_string()
 }
 
 /// device-auth.cjs USER_CODE_ALPHABET.
@@ -417,5 +419,10 @@ mod tests {
             "My Mac Pro"
         );
         assert_eq!(clean_client_name(&JValue::from(5.0)), "");
+        assert_eq!(
+            single_line("Browser\r\n\u{1b}[31m/1 \u{202e}x", 300),
+            "Browser [31m/1 x"
+        );
+        assert_eq!(single_line(&"b".repeat(5000), 300).len(), 300);
     }
 }

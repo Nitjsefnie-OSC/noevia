@@ -386,7 +386,12 @@ fn start(
             now,
         )?
         || (acct.settings.trust_proxy
-            && limited(acct, &format!("device-code:address:{address}"), 10, now)?)
+            && limited(
+                acct,
+                &format!("device-code:address:{}", acct.limit_address(req)),
+                10,
+                now,
+            )?)
     {
         return Ok(too_many("sign-in requests"));
     }
@@ -570,7 +575,7 @@ fn token(
     })?;
     if !known {
         let bucket = if acct.settings.trust_proxy {
-            format!("device-token:unknown:{}", req.client_ip)
+            format!("device-token:unknown:{}", acct.limit_address(req))
         } else {
             "device-token:unknown".to_string()
         };
@@ -1353,6 +1358,7 @@ mod issuance_tests {
             public_origin: ORIGIN.into(),
             webauthn_rp_id: String::new(),
             trust_proxy: true,
+            limit_by_network: false,
             data_dir: dir.path().to_owned(),
             dav_available: false,
             dav: crate::DavEnv::default(),

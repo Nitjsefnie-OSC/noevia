@@ -550,6 +550,7 @@ mod tests {
             public_origin: ORIGIN.into(),
             webauthn_rp_id: String::new(),
             trust_proxy: true,
+            limit_by_network: false,
             data_dir: dir.path().to_owned(),
             dav_available: false,
             dav: DavEnv::default(),

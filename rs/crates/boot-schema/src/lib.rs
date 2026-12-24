@@ -517,6 +517,11 @@ fn steps(
     if !has_column(db, "passkeys", "rp_id")? {
         db.execute_batch("ALTER TABLE passkeys ADD COLUMN rp_id TEXT")?;
     }
+    // noevia#4561: the browser line a passkey was made with. Optional: an older version names its columns
+    // and never sees it.
+    if !has_column(db, "passkeys", "made_with")? {
+        db.execute_batch("ALTER TABLE passkeys ADD COLUMN made_with TEXT")?;
+    }
     let backfill = setting(db, "passkey_rp_id")?.unwrap_or(relying_party);
     db.execute(
         "UPDATE passkeys SET rp_id=? WHERE rp_id IS NULL",

@@ -40,6 +40,7 @@ pub mod memory_settings;
 mod open;
 pub mod operator;
 mod passkeys;
+pub mod proxies;
 mod service_tokens;
 mod sharing;
 mod users;
@@ -162,6 +163,24 @@ impl From<Reply> for Outcome {
 
 type Handled = Result<Outcome, Fault>;
 
+impl Request {
+    /// The browser line as the audit log and a passkey keep it.
+    fn browser(&self) -> String {
+        util::single_line(&self.user_agent, 300)
+    }
+
+    /// `detail` with where the request came from, for the audit log.
+    fn seen(&self, detail: JValue) -> JValue {
+        let mut items = match detail {
+            JValue::Obj(items) => items,
+            _ => Vec::new(),
+        };
+        items.push(("address".into(), JValue::from(self.client_ip.as_str())));
+        items.push(("userAgent".into(), JValue::from(self.browser())));
+        JValue::Obj(items)
+    }
+}
+
 /// The environment the routes read, with core index.cjs's names.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -171,6 +190,9 @@ pub struct Settings {
     pub webauthn_rp_id: String,
     /// TRUST_PROXY === 'true'.
     pub trust_proxy: bool,
+    /// [`proxies::SETTING`] is set, so addresses are the visitors' own: the per-address limits then
+    /// count an IPv6 network as one ([`proxies::limit_address`]).
+    pub limit_by_network: bool,
     /// UI_DATA_DIR.
     pub data_dir: PathBuf,
     /// dav-settings.cjs `configuration(env).available`: `Number(COWORK_DAV_PORT || 0)` is set.
@@ -186,6 +208,7 @@ impl Settings {
             public_origin: get("PUBLIC_ORIGIN").unwrap_or_default(),
             webauthn_rp_id: get("WEBAUTHN_RP_ID").unwrap_or_default(),
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
+            limit_by_network: get(proxies::SETTING).is_some_and(|v| !v.is_empty()),
             data_dir,
             dav_available: port != 0.0 && !port.is_nan(),
             dav: DavEnv::from_lookup(&get),
@@ -230,6 +253,15 @@ pub const PUBLIC_AUTH_ROUTES: &[&str] = &[
 ];
 
 impl Account {
+    /// What a per-address limit counts `req` by.
+    fn limit_address(&self, req: &Request) -> String {
+        if self.settings.limit_by_network {
+            proxies::limit_address(&req.client_ip)
+        } else {
+            req.client_ip.clone()
+        }
+    }
+
     /// Project memory is supplied by the existing project authority under the same session fence.
     pub fn chat_system_parts_with_memories(
         &self,

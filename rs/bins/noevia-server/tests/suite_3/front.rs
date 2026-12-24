@@ -525,6 +525,37 @@ async fn headers_cookies_and_forwarded_for() {
     );
 }
 
+/// noevia#4561: behind named proxies Node gets the visitor's address too, in both headers.
+#[tokio::test]
+async fn node_gets_the_visitor_from_behind_named_proxies() {
+    let (_up, up_addr) = start_upstream().await;
+    let dist = dist_dir("trusted-proxies");
+    let extra = [
+        ("TRUST_PROXY", "true"),
+        ("NOEVIA_TRUSTED_PROXIES", "127.0.0.1,192.0.2.20"),
+    ];
+    let front = start_front_with(up_addr, &dist, &extra, Limits::default(), "127.0.0.1").await;
+    let (res, _c) = call(
+        front,
+        "GET",
+        "/api/model-manager",
+        &[
+            ("x-forwarded-for", "198.51.100.1, 203.0.113.7, 192.0.2.20"),
+            ("x-noevia-client-ip", "198.51.100.1"),
+        ],
+        b"",
+    )
+    .await;
+    let echo: serde_json::Value = serde_json::from_str(&text(res).await).unwrap();
+    for name in ["x-forwarded-for", "x-noevia-client-ip"] {
+        assert_eq!(
+            echo["headers"][name],
+            serde_json::json!(["203.0.113.7"]),
+            "{name}"
+        );
+    }
+}
+
 /// noevia-rs#679: a cookie-session write the front forwards to Node (whose originValid accepts one
 /// without an Origin) is refused by the front, before Node is contacted, when it carries neither an
 /// Origin nor `Sec-Fetch-Site: same-origin`. With either header, or with a bearer token instead of

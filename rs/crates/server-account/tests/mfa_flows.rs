@@ -54,6 +54,7 @@ fn world() -> World {
         public_origin: ORIGIN.into(),
         webauthn_rp_id: String::new(),
         trust_proxy: true,
+        limit_by_network: false,
         data_dir: dir.path().to_path_buf(),
         dav_available: false,
         dav: server_account::DavEnv::default(),
@@ -298,6 +299,18 @@ fn a_recovery_code_signs_in_once() {
     let typed = codes[3].replace('-', "").to_uppercase();
     let (s, _) = mfa_step(&w, &mut b, &token, &typed, at);
     assert_eq!(s, 200);
+    let detail: String = w
+        .node
+        .query_row(
+            "SELECT detail FROM audit_events WHERE action='auth.mfa.recovery'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        detail,
+        r#"{"address":"198.51.100.8","userAgent":"synthetic-test"}"#
+    );
     let (_, v, _) = call(&w, &mut b, "GET", "/api/auth/mfa", "", at);
     assert_eq!(v["recoveryRemaining"], 9);
     // The same code on a new sign-in is spent.

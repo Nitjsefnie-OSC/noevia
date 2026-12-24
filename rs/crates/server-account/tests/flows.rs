@@ -34,6 +34,10 @@ fn world(native: bool) -> World {
 }
 
 fn world_with(native: bool, dav: server_account::DavEnv) -> World {
+    world_limits(native, dav, false)
+}
+
+fn world_limits(native: bool, dav: server_account::DavEnv, limit_by_network: bool) -> World {
     let dir = tempfile::tempdir().unwrap();
     let node = Connection::open(server_store::db_path(dir.path())).unwrap();
     node.execute_batch(SCHEMA).unwrap();
@@ -62,6 +66,7 @@ fn world_with(native: bool, dav: server_account::DavEnv) -> World {
         public_origin: ORIGIN.into(),
         webauthn_rp_id: String::new(),
         trust_proxy: true,
+        limit_by_network,
         data_dir: dir.path().to_path_buf(),
         dav_available: false,
         dav,
@@ -136,6 +141,8 @@ struct Browser {
     no_origin: bool,
     /// The `Sec-Fetch-Site` header, as a browser sends it.
     fetch_site: Option<String>,
+    /// The browser line, `synthetic-test` unless a test sets one.
+    agent: Option<String>,
 }
 
 impl Browser {
@@ -173,7 +180,7 @@ fn call(
             sec_fetch_site: b.fetch_site.clone(),
             method: method.into(),
         },
-        user_agent: "synthetic-test".into(),
+        user_agent: b.agent.clone().unwrap_or_else(|| "synthetic-test".into()),
         content_type: "application/json".into(),
         client_ip: b.ip.clone(),
         body: Body {
@@ -650,6 +657,34 @@ fn password_sign_in_and_its_limits() {
     );
 }
 
+/// noevia#4561: with the visitors' own addresses, one IPv6 network counts as one; without, as before.
+/// The session keeps the whole address either way.
+#[test]
+fn password_limits_by_ipv6_network() {
+    let right = format!(r#"{{"username":"owner","password":"{PASSWORD}"}}"#);
+    let wrong = r#"{"username":"owner","password":"not the password at all"}"#;
+    for (by_network, last) in [(true, 429), (false, 200)] {
+        let w = world_limits(false, server_account::DavEnv::default(), by_network);
+        setup(&w, &mut Browser::new("192.0.2.1"));
+        let mut sign_in = |ip: &str, body: &str| {
+            let mut b = Browser::new(ip);
+            call(&w, &mut b, "POST", "/api/auth/login/password", body, T0).0
+        };
+        for n in 0..5 {
+            assert_eq!(sign_in(&format!("2001:db8:1:2::{n}"), wrong), 401);
+        }
+        assert_eq!(sign_in("2001:db8:1:2::99", &right), last);
+        assert_eq!(sign_in("2001:db8:1:3::99", &right), 200);
+        assert_eq!(
+            count(
+                &w,
+                "SELECT count(*) FROM sessions WHERE ip='2001:db8:1:3::99'"
+            ),
+            1
+        );
+    }
+}
+
 /// noevia-rs#517: the `invite.create` audit records the role the invitation grants. A role
 /// other than "admin" (a junk string, a number, null) creates a member invitation and is
 /// logged as "member", never as the raw request value.
@@ -700,7 +735,7 @@ fn invitation_audit_records_the_stored_role() {
 #[test]
 fn invitations_disable_and_recovery() {
     let w = world(false);
-    let mut owner = Browser::new("10.0.0.1");
+    let mut owner = Browser::new("192.0.2.1");
     let owner_id = setup(&w, &mut owner);
     let (s, v, _) = call(
         &w,
@@ -712,7 +747,7 @@ fn invitations_disable_and_recovery() {
     );
     assert_eq!(s, 201);
     let token = v["token"].as_str().unwrap().to_string();
-    let mut member = Browser::new("10.0.0.2");
+    let mut member = Browser::new("192.0.2.2");
     let body = format!(r#"{{"token":"{token}","username":"Member","password":"{PASSWORD}"}}"#);
     let (s, v, _) = call(
         &w,
@@ -728,7 +763,7 @@ fn invitations_disable_and_recovery() {
     // Single use.
     let (s, _, _) = call(
         &w,
-        &mut Browser::new("10.0.0.3"),
+        &mut Browser::new("192.0.2.3"),
         "POST",
         "/api/auth/invitations/accept",
         &body,
@@ -777,7 +812,7 @@ fn invitations_disable_and_recovery() {
     );
     assert_eq!(s, 200);
     // A recovery link replaces the password and revokes every other credential.
-    let mut again = Browser::new("10.0.0.2");
+    let mut again = Browser::new("192.0.2.2");
     let login = format!(r#"{{"username":"member","password":"{PASSWORD}"}}"#);
     assert_eq!(
         call(
@@ -812,7 +847,7 @@ fn invitations_disable_and_recovery() {
     let rec = v["token"].as_str().unwrap().to_string();
     let (s, v, _) = call(
         &w,
-        &mut Browser::new("10.0.0.4"),
+        &mut Browser::new("192.0.2.4"),
         "POST",
         "/api/auth/recovery/complete",
         &format!(r#"{{"token":"{rec}","password":"short"}}"#),
@@ -825,7 +860,7 @@ fn invitations_disable_and_recovery() {
     let new_pw = "a brand new synthetic password";
     let (s, _, _) = call(
         &w,
-        &mut Browser::new("10.0.0.4"),
+        &mut Browser::new("192.0.2.4"),
         "POST",
         "/api/auth/recovery/complete",
         &format!(r#"{{"token":"{rec}","password":"{new_pw}"}}"#),
@@ -863,7 +898,11 @@ fn invitations_disable_and_recovery() {
         .unwrap();
     assert_eq!(
         detail,
-        r#"{"revoked":{"recoveries":0,"passkeys":0,"appPasswords":1,"diaryConnectors":0}}"#
+        r#"{"revoked":{"recoveries":0,"passkeys":0,"appPasswords":1,"diaryConnectors":0},"address":"192.0.2.4","userAgent":"synthetic-test"}"#
+    );
+    assert_eq!(
+        audit_detail(&w, "recovery.create"),
+        r#"{"address":"192.0.2.1","userAgent":"synthetic-test"}"#
     );
     let (s, _, _) = call(&w, &mut again, "GET", "/api/profile", "", T0 + 12);
     assert_eq!(s, 401);
@@ -871,7 +910,7 @@ fn invitations_disable_and_recovery() {
     assert_eq!(
         call(
             &w,
-            &mut Browser::new("10.0.0.5"),
+            &mut Browser::new("192.0.2.5"),
             "POST",
             "/api/auth/login/password",
             &login,
@@ -1237,13 +1276,41 @@ fn app_passwords_appearance_and_records() {
     );
 }
 
+fn audit_detail(w: &World, action: &str) -> String {
+    w.node
+        .query_row(
+            "SELECT detail FROM audit_events WHERE action=?1 ORDER BY id DESC LIMIT 1",
+            [action],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// noevia#4561: on a database the start-up has given the new column.
 #[test]
 fn a_passkey_registers_and_signs_in() {
+    passkey_round(true);
+}
+
+/// The same on a database as every earlier version left it.
+#[test]
+fn a_passkey_registers_and_signs_in_on_an_older_database() {
+    passkey_round(false);
+}
+
+fn passkey_round(new_column: bool) {
     use p256::ecdsa::signature::Signer;
     use passkey::cbor::{encode, Cbor};
     use sha2::Digest;
     let w = world(false);
-    let mut owner = Browser::new("10.0.0.1");
+    if new_column {
+        w.node
+            .execute_batch("ALTER TABLE passkeys ADD COLUMN made_with TEXT")
+            .unwrap();
+    }
+    let mut owner = Browser::new("192.0.2.1");
+    owner.agent = Some(format!("Laptop\r\n\u{1b}[2J{}", "b".repeat(9000)));
+    let kept = format!("Laptop [2J{}", "b".repeat(290));
     setup(&w, &mut owner);
     let (s, v, _) = call(
         &w,
@@ -1327,8 +1394,26 @@ fn a_passkey_registers_and_signs_in() {
         (stored.0.as_str(), stored.1, stored.2.as_str()),
         ("noevia.example.test", key, r#"["internal"]"#)
     );
+    assert_eq!(
+        audit_detail(&w, "passkey.add"),
+        serde_json::json!({"credentialId": id, "address": "192.0.2.1", "userAgent": kept})
+            .to_string()
+    );
+    let listed = |owner: &mut Browser| {
+        let (_, v, _) = call(&w, owner, "GET", "/api/profile", "", T0 + 5);
+        v["passkeys"][0].clone()
+    };
+    let made_with = if new_column {
+        serde_json::json!(kept)
+    } else {
+        serde_json::Value::Null
+    };
+    let row = listed(&mut owner);
+    assert_eq!(row["madeWith"], made_with);
+    assert!(row.as_object().unwrap().contains_key("madeWith"));
+    assert_eq!(row["lastUsedAt"], serde_json::Value::Null);
     // Sign in with it, from another browser.
-    let mut anon = Browser::new("10.0.0.7");
+    let mut anon = Browser::new("192.0.2.7");
     let (s, v, _) = call(
         &w,
         &mut anon,
@@ -1366,10 +1451,18 @@ fn a_passkey_registers_and_signs_in() {
     assert_eq!(s, 200, "{}", r.body);
     assert_eq!(v["user"]["username"], "Owner");
     assert_eq!(count(&w, "SELECT counter FROM passkeys"), 1);
+    assert_eq!(
+        audit_detail(&w, "auth.passkey"),
+        serde_json::json!({"credentialId": id, "address": "192.0.2.7", "userAgent": "synthetic-test"})
+            .to_string()
+    );
+    let row = listed(&mut owner);
+    assert_eq!(row["lastUsedAt"], T0 + 4);
+    assert_eq!(row["madeWith"], made_with, "what it was made with stays");
     // A replay of the same assertion is refused (the challenge is gone).
     let (s, _, _) = call(
         &w,
-        &mut Browser::new("10.0.0.8"),
+        &mut Browser::new("192.0.2.8"),
         "POST",
         "/api/auth/login/passkey/verify",
         &body.to_string(),
