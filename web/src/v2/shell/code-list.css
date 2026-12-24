@@ -1,0 +1,14 @@
+/* Code's list (CodeList.tsx) uses the rows of the other menus. Only its ends, its notes, and the phone's first page are its own. */
+.recent > .code-end { max-width: 45%; overflow: hidden; color: var(--text-subtle); text-overflow: ellipsis }
+.code-list-note { margin: 0; padding: var(--sp-2) var(--sp-3); color: var(--text-subtle); font-size: 13px; line-height: 19px }
+.code-list-note > button { min-height: 32px; color: var(--text); text-decoration: underline; text-underline-offset: 3px }
+@media (pointer: coarse) { .code-list-note > button { min-height: 44px } }
+/* The tab is black from edge to edge: its menu too. */
+.side[data-rail-mode="code"], .side[data-rail-mode="code"] .side-label { background: var(--bg) }
+
+.code-home { display: flex; flex-direction: column; padding: var(--sp-1) var(--sp-1) var(--sp-6) }
+.code-home :is(.nav-i, .recent) { min-height: 48px; gap: var(--sp-3); padding-inline: var(--sp-3); border-radius: var(--radius-lg); color: var(--text); font-size: 16px; text-align: start; -webkit-tap-highlight-color: transparent }
+.code-home .nav-i > .i { width: 20px; height: 20px }
+.code-home :is(.nav-i, .recent):active { background: var(--selected) }
+.code-home .side-label { min-height: 28px; margin-top: var(--sp-4); padding-inline: var(--sp-3); font-size: 13px }
+.code-home .code-end { font-size: 13px }

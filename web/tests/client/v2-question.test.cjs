@@ -1,0 +1,134 @@
+'use strict';
+// The question that takes the place of the message box in Code (owner, 23 Dec 2026: "Answer where you write"). It stays an approval: only the app draws it, what
+// it is about can be read whole above it, without the whole there is no Allow, the answers and rules are TaskApproval.tsx's. And it is polite: it never takes the
+// focus, never interrupts writing, never counts a press that was meant for the box, and what he was writing is still there afterwards. jsdom through Vite SSR.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { resolve, contrastOf } = require('./css-color-eval.cjs');
+const { startServer } = require('./v2-dom-harness.cjs');
+const { openCode } = require('./v2-project-world.cjs');
+const { task, APPROVAL, codeServer } = require('./v2-code-fixtures.cjs');
+
+const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+const model = () => server.ssrLoadModule('/src/v2/lib/question-model.ts');
+const ask = (over = {}) => ({ ...APPROVAL, ...over });
+const edit = (diff, over = {}) => ask({ action: 'edit_file', title: 'Edit a.js', command: '', arguments: null, paths: ['a.js'], diff: { path: 'a.js', ...diff }, ...over });
+const FLAGS = { codeHarness: true };
+const box = (d) => d.q('textarea[aria-label="What the task should do"]');
+
+test('its colours are its own and readable, dark and light', () => {
+  const css = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const block = (sel) => { const at = css.indexOf(`\n${sel} {`); assert.ok(at >= 0, sel); return Object.fromEntries([...css.slice(css.indexOf('{', at), css.indexOf('}', at)).matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()])); };
+  const dark = block('.nv-question');
+  for (const [name, vars] of Object.entries({ dark, light: { ...dark, ...block('[data-theme="light"] .nv-question') } })) {
+    const c = (k) => { assert.doesNotMatch(vars[k], /var\(/, `${name} ${k}`); return resolve(vars[k], vars); };
+    for (const k of ['--text', '--text-muted', '--text-subtle', '--danger']) assert.ok(contrastOf(c(k), c('--surface')) >= 4.5, `${name} ${k}`);
+    assert.ok(contrastOf(c('--ask-fg'), c('--ask')) >= 4.5, `${name}: the filled button`);
+    assert.ok(contrastOf(c('--ask'), c('--surface')) >= 3, `${name}: the shield`);
+  }
+});
+
+test('only Question.tsx draws it, and nothing the model writes can', () => {
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
+  const users = walk(V2).filter((f) => /\.tsx?$/.test(f) && fs.readFileSync(f, 'utf8').replace(/\/\/.*$/gm, '').includes('nv-question')).map((f) => path.relative(V2, f));
+  assert.deepEqual(users, ['components/Question.tsx']);
+  for (const f of walk(path.join(V2, 'genui'))) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /components\/Question|nv-question/, path.basename(f));
+});
+
+test('without the whole action there is no Allow, of either kind; Decline is always there', async () => {
+  const { questionWords } = await model();
+  const long = 'x'.repeat(4000);
+  const cannot = { 'new text cut by the server': edit({ oldText: 'a', newText: long }), 'old text cut': edit({ oldText: long, newText: 'a' }), 'an edit with no text': edit({}, { diff: null }), 'a command nobody handed over': ask({ command: '', arguments: null }), 'a plan with nothing in it': ask({ action: 'approve_plan', plan: null, arguments: null }) };
+  for (const [why, a] of Object.entries(cannot)) {
+    const w = questionWords(a);
+    assert.deepEqual([w.approve, w.standing, w.decline, w.whole], [null, null, 'Decline', false], why);
+    assert.match(w.detail, /can.t be shown, so it can.t be allowed here/, why);
+  }
+  const can = { 'a whole edit': edit({ oldText: 'a', newText: 'b' }), 'a new file': edit({ oldText: null, newText: 'b' }), 'cut, but the call itself holds the whole text': edit({ oldText: 'a', newText: long }, { arguments: { path: 'a.js', content: `${long}and more` } }), 'a command': ask() };
+  for (const [why, a] of Object.entries(can)) assert.deepEqual([questionWords(a).approve, questionWords(a).whole], ['Allow once', true], why);
+});
+
+test('nothing of the call is lost: what is not a repetition of what is shown is shown', async () => {
+  const { actionParts } = await model();
+  const long = 'y'.repeat(4000);
+  assert.deepEqual(actionParts(edit({ oldText: 'a', newText: 'b' }, { arguments: { path: 'a.js', old: 'a', new: 'b', mode: 'create' } })).rest, [['mode', 'create']]);
+  assert.deepEqual(actionParts(edit({ oldText: 'a', newText: long }, { arguments: { content: `${long}end` } })).rest.map(([k, v]) => [k, v.length]), [['content', 4003]]);
+  assert.equal(actionParts(edit({ oldText: 'a', newText: long }, { arguments: { content: long } })).rest.length, 1, 'a text that may be cut never counts as shown');
+  assert.deepEqual(actionParts(ask({ arguments: { command: 'npm test', cwd: '/repo', env: { A: 1 } } })).rest, [['cwd', '/repo'], ['env', '{\n  "A": 1\n}']]);
+  assert.deepEqual(actionParts(ask({ action: 'network', command: '', arguments: 'https://example.org/x' })).rest.map((r) => r[1]), ['https://example.org/x']);
+  assert.deepEqual(actionParts(edit({ oldText: 'a', newText: 'b' }, { paths: ['a.js', 'b.js'] })).paths, ['a.js', 'b.js']);
+});
+
+test('"Allow for this task" only where today\'s card offers it', async () => {
+  const { questionWords } = await model();
+  const { hasStandingAnswer } = await server.ssrLoadModule('/src/v2/lib/task-model.ts');
+  for (const action of ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push', 'open_browser', 'external_account', 'none', 'review_change', 'approve_plan', 'something_new']) {
+    const a = ask({ action, plan: { goal: 'x', steps: [] } });
+    assert.equal(!!questionWords(a).standing, hasStandingAnswer(a), action);
+    assert.ok(questionWords(a).title.endsWith('?'), action);
+  }
+});
+
+const waiting = task({ status: 'waiting_approval', approval: APPROVAL });
+test('the question stands in the place of the box, is announced, and leaves the focus where it is', async () => {
+  const c = codeServer({ tasks: [task()] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+    assert.ok(box(d) && !d.question());
+    const link = d.button('Stop this task…'); link.focus();
+    c.tasks = [waiting];
+    await d.waitFor(() => d.question(), { what: 'the question' });
+    assert.equal(box(d), null);
+    assert.equal(d.w.document.activeElement, link);
+    assert.equal(d.q('.code-act [role="status"]').textContent, 'Approval needed: Run this command? ');
+    assert.equal(d.q('[data-question]').getAttribute('role'), 'group');
+    assert.equal(d.w.document.getElementById(d.q('[data-question]').getAttribute('aria-labelledby')).textContent, 'Run this command?');
+  });
+});
+
+test('in the middle of writing it only says that it is there; it comes when he stops, and his words are back after the answer', async () => {
+  const c = codeServer({ tasks: [task()] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes, options: false }, async (d) => {
+    await d.act(async () => { box(d).focus(); });
+    await d.setValue(box(d), 'and then the footer');
+    c.tasks = [waiting];
+    await d.waitFor(() => /Run this command\?/.test(d.q('[data-code-box]')?.textContent ?? ''), { what: 'the note in the box' });
+    assert.equal(d.question(), null);
+    assert.equal(d.w.document.activeElement, box(d), 'he goes on writing');
+    assert.match(d.q('.code-act [role="status"]').textContent, /Run this command/, 'a screen reader hears it now');
+    await d.act(async () => { box(d).blur(); });
+    assert.ok(d.question());
+    await d.click(d.button('Decline'));
+    await d.waitFor(() => box(d), { what: 'the box again' });
+    assert.equal(box(d).value, 'and then the footer');
+    assert.deepEqual(c.decisions.map((x) => x.decision), ['deny']);
+  });
+});
+
+test('a press in the moment it appears was meant for the box, and is no answer', async () => {
+  const c = codeServer({ tasks: [waiting] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
+    const { ARM } = await d.ssr('/src/v2/components/Question.tsx');
+    ARM.ms = 60_000;
+    try { for (const b of ['Allow once', 'Decline', 'Allow for this task']) await d.click(d.button(b)); assert.equal(c.decisions.length, 0); } finally { ARM.ms = 0; }
+    await d.click(d.button('Allow for this task'));
+    await d.settle(60);
+    assert.deepEqual(c.decisions, [{ decision: 'approve_all', approvalId: 'a1' }]);
+  });
+  assert.match(fs.readFileSync(path.join(V2, 'components', 'Question.tsx'), 'utf8'), /ARM = \{ ms: [1-9]\d{2} \}/);
+});
+
+test('answered with the keyboard, the focus goes to the talk and not to nowhere', async () => {
+  const c = codeServer({ tasks: [waiting] });
+  await openCode(server, { flags: FLAGS, task: 't1', routes: c.routes }, async (d) => {
+    d.button('Allow once').focus();
+    await d.click(d.button('Allow once'));
+    await d.waitFor(() => !d.question(), { what: 'the answer' });
+    await d.settle(40);
+    assert.equal(d.w.document.activeElement, d.q('.code-scroll'));
+  });
+});

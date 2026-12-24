@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
-const { openProject } = require('./v2-project-world.cjs');
+const { openCode } = require('./v2-project-world.cjs');
 const { codeServer } = require('./v2-code-fixtures.cjs');
 const CATALOG = require('../../../rs/contracts/features/catalog.json').features;
 
@@ -84,14 +84,14 @@ test('every place in Settings really draws its switches, on a wide screen and on
   }
 });
 
-test('the switches of code tasks are on a project\'s Code page: only while they are on, for an administrator only', async () => {
+test('the switches of code tasks are on the Code page: only while they are on, for an administrator only', async () => {
   const { FEATURE_HOMES } = await lib();
   const code = Object.keys(FEATURE_HOMES).filter((id) => FEATURE_HOMES[id].place === 'Code').sort();
   assert.ok(code.length > 0 && !code.includes('codeHarness'), 'Code mode itself is not on the page it opens');
   for (const [role, on, shows] of [['admin', true, code], ['admin', false, []], ['member', true, []]]) {
     const st = world(answer(on));
     const c = codeServer({ tasks: [] });
-    await openProject(server, { role, flags: { codeHarness: true }, tab: 'code', routes: (rel, method, body, requests, w) => (rel.startsWith('/api/admin/features') ? st.handler(rel, method, body) : c.routes(rel, method, body, requests, w)) }, async (d) => {
+    await openCode(server, { role, flags: { codeHarness: true }, routes: (rel, method, body, requests, w) => (rel.startsWith('/api/admin/features') ? st.handler(rel, method, body) : c.routes(rel, method, body, requests, w)) }, async (d) => {
       await d.settle(200);
       assert.deepEqual(drawn(d), shows, `${role}, ${on ? 'on' : 'off'}`);
       if (role === 'member') { assert.deepEqual(d.requests.filter((r) => r.url.startsWith('/api/admin/')), []); return; }
