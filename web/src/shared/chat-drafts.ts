@@ -65,6 +65,11 @@ export function readDraft(chatId: string): string {
   return readStore()[chatId]?.text ?? '';
 }
 
+/** Every draft that is held, the one touched last first. */
+export function heldDrafts(): { id: string; text: string }[] {
+  return Object.entries(readStore()).sort((a, b) => b[1].updatedAt - a[1].updatedAt).map(([id, d]) => ({ id, text: d.text }));
+}
+
 /** Save the draft for `chatId`. An empty string clears it (same as `clearDraft`)
  *  rather than storing an empty entry, so an untouched or just-sent chat never
  *  counts against the retention cap. Evicts the least-recently-touched other

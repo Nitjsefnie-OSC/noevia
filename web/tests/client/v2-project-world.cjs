@@ -54,7 +54,7 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     return undefined;
   };
   return withDom(server, { role, hash: hash ?? `#/code/p1${task ? `/${task}` : ''}`, handler }, async (d) => {
-    for (const k of Object.keys({ ...d.w.localStorage })) if (/codeChoices|codeFolder|code-new/.test(k)) d.w.localStorage.removeItem(k);
+    for (const k of Object.keys({ ...d.w.localStorage })) if (/codeChoices|codeFolder|codeDraftTaken|codeProject|chat-drafts/.test(k)) d.w.localStorage.removeItem(k);
     if (folder) { const { writePref } = await d.ssr('/src/v2/lib/persist.ts'); writePref('codeFolder.u1', folder); }
     seed(d);
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');

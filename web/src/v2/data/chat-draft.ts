@@ -16,11 +16,12 @@ function claimOnce(userId: string | undefined): void {
 export function resetDraftClaim(): void { claimedFor = null; }
 
 /** The composer text for `key` (a chat's id). Changing `key` swaps in that chat's own saved draft in the same render, so one
- *  chat's text is never shown, or saved, under another chat. No `key` (project page, Agents) keeps nothing. */
-export function useDraft(key: string | undefined): { text: string; setText: (text: string) => void; clear: () => void } {
+ *  chat's text is never shown, or saved, under another chat. No `key` (project page, Agents) keeps nothing.
+ *  `before` runs once, when the account is claimed and before the first read. */
+export function useDraft(key: string | undefined, before?: () => void): { text: string; setText: (text: string) => void; clear: () => void } {
   const session = useContext(SessionContext);
   claimOnce(session?.user.id);
-  const [state, setState] = useState(() => ({ key, text: key ? readDraft(key) : '' }));
+  const [state, setState] = useState(() => { before?.(); return { key, text: key ? readDraft(key) : '' }; });
   let current = state;
   if (state.key !== key) { current = { key, text: key ? readDraft(key) : '' }; setState(current); }
   return {

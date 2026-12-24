@@ -109,6 +109,32 @@ test('the folder used last is there for the next task, so it is only write and S
   await openCode(server, { flags: FLAGS, routes: codeServer().routes, folder: 'gone' }, async (d) => assert.match(d.q('[data-code-folder-choice]').textContent, /Choose a folder/));
 });
 
+test('text written before the update is still there: the draft of the project used last, else the newest other one, once; a newer draft is never overwritten', async () => {
+  const at = Date.now();
+  const open = (drafts, last, fn, c = codeServer()) => openCode(server, { flags: FLAGS, routes: c.routes, hash: '#/code/new', seed: (d) => {
+    d.w.localStorage.setItem('noevia:chat-drafts-owner', 'u1');
+    d.w.localStorage.setItem('noevia:chat-drafts', JSON.stringify(Object.fromEntries(Object.entries(drafts).map(([k, text], i) => [k, { text, updatedAt: at + i }]))));
+    if (last) d.w.localStorage.setItem('noevia.v2.codeProject', JSON.stringify(last));
+  } }, (d) => fn(d, c, () => JSON.parse(d.w.localStorage.getItem('noevia:chat-drafts'))));
+  const OLD = { 'code-p1': 'Water the beans', 'code-p2': 'Fix the bike', 'code-p3': ' ', 'a-chat': 'Hello' };
+  const { resetDraftClaim } = await server.ssrLoadModule('/src/v2/data/chat-draft.ts');
+  resetDraftClaim();
+  await open(OLD, 'p1', async (d, c, held) => {
+    assert.equal(d.q(WHAT).value, 'Water the beans', 'of the project used last, though another is newer');
+    assert.deepEqual(Object.keys(OLD).map((k) => held()[k].text), Object.values(OLD), 'the old ones stay stored');
+    await d.click(d.button('Start task')); await d.settle(100);
+    c.tasks = [{ ...c.tasks[0], status: 'completed' }]; await d.goTo('#/code/new');
+    assert.deepEqual([c.starts.length, d.q(WHAT).value], [1, ''], 'sent, and it does not come back');
+    assert.equal(held()['code-p2'].text, 'Fix the bike');
+  });
+  await open(OLD, 'p3', async (d) => assert.equal(d.q(WHAT).value, 'Fix the bike', 'nothing there: the newest other one, never a chat\'s'));
+  await open({ ...OLD, 'code-new': 'Mine' }, 'p1', async (d, _c, held) => {
+    assert.equal(d.q(WHAT).value, 'Mine');
+    assert.deepEqual([held()['code-new'].text, held()['code-p1'].text], ['Mine', 'Water the beans']);
+  });
+  await open({ 'a-chat': 'Hello' }, '', async (d) => assert.equal(d.q(WHAT).value, ''));
+});
+
 test('a task whose folder nobody told this device says nothing of it; a server that says it is believed', async () => {
   await openCode(server, { flags: FLAGS, task: 'q1', routes: codeServer({ tasks: [task({ id: 'q1' })] }).routes }, async (d) => assert.ok(!d.q('[data-code-folder]')));
   await openCode(server, { flags: FLAGS, task: 'q2', routes: codeServer({ tasks: [task({ id: 'q2', folder: { id: 'f1', name: 'Garden plan' } })] }).routes }, async (d) => assert.equal(d.q('[data-code-folder]').textContent, 'Works in Garden plan'));

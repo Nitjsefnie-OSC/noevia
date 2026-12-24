@@ -4,6 +4,7 @@ import { effectivePreparationId, offeredPreparations } from '../../shared/code-p
 import { domainList, needsDomains, needsNetwork } from '../lib/code-tab-model';
 import { readPref, writePref } from '../lib/persist';
 import { useDraft } from './chat-draft';
+import { CODE_DRAFT, takeOldDraft } from './code-draft';
 import { keepFolder, lastFolder, rememberFolder } from './code-folder';
 import type { CodeProject } from './code-project';
 import { SessionContext } from './session';
@@ -25,8 +26,8 @@ const forOneTask = (c: Choices): Choices => ({ ...c, domains: undefined, capabil
 /** What the box holds and what is sent from it. No look: surfaces/CodeBox.tsx and CodeChoices.tsx draw it. There is one draft for the next task, wherever he writes it: it outlives a question
  *  that takes the box's place, and a change of the project it is listed under. */
 export function useCodeForm(projectId: string, state: CodeState, code: CodeProject, onStarted: (taskId: string) => void) {
-  const draft = useDraft('code-new');
   const user = useContext(SessionContext)?.user.id ?? '';
+  const draft = useDraft(CODE_DRAFT, () => takeOldDraft(user));
   const keyOf = (id: string) => `codeChoices.${user}.${id}`;
   const key = keyOf(projectId);
   const [folder, setFolder] = useState(() => lastFolder(user));
