@@ -58,7 +58,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.pine": "Skogstall",
   "settings.preset.slate": "Nordisk skiffer",
   "settings.preset.violet": "Obsidianviolett",
-  "settings.preset.espresso": "Bärnstensespresso",
+  "settings.preset.espresso": "Mörk espresso",
   "settings.preset.rose": "Rosenkvarts",
   "settings.preset.graphite": "Monografit",
   "settings.preset.matcha": "Matchapapper",

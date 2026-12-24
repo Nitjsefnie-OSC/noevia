@@ -58,7 +58,7 @@ export const ES_ES_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.pine": "Pino del bosque",
   "settings.preset.slate": "Pizarra nórdica",
   "settings.preset.violet": "Violeta obsidiana",
-  "settings.preset.espresso": "Espresso ámbar",
+  "settings.preset.espresso": "Espresso oscuro",
   "settings.preset.rose": "Cuarzo rosa",
   "settings.preset.graphite": "Grafito mono",
   "settings.preset.matcha": "Papel matcha",

@@ -58,7 +58,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.pine": "Waldkiefer",
   "settings.preset.slate": "Nordischer Schiefer",
   "settings.preset.violet": "Obsidianviolett",
-  "settings.preset.espresso": "Bernstein-Espresso",
+  "settings.preset.espresso": "Dunkler Espresso",
   "settings.preset.rose": "Rosenquarz",
   "settings.preset.graphite": "Mono-Graphit",
   "settings.preset.matcha": "Matcha-Papier",

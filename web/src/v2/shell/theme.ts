@@ -13,7 +13,7 @@ export const PRESETS = [
   { id: 'pine', label: 'Forest Pine' },
   { id: 'slate', label: 'Nordic Slate' },
   { id: 'violet', label: 'Obsidian Violet' },
-  { id: 'espresso', label: 'Amber Espresso' },
+  { id: 'espresso', label: 'Dark Espresso' },
   { id: 'rose', label: 'Rose Quartz' },
   { id: 'graphite', label: 'Mono Graphite' },
   { id: 'matcha', label: 'Matcha Paper' },

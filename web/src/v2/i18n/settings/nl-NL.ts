@@ -58,7 +58,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.pine": "Bosden",
   "settings.preset.slate": "Noords leisteen",
   "settings.preset.violet": "Obsidiaanviolet",
-  "settings.preset.espresso": "Amber espresso",
+  "settings.preset.espresso": "Donkere espresso",
   "settings.preset.rose": "Rozenkwarts",
   "settings.preset.graphite": "Mono-grafiet",
   "settings.preset.matcha": "Matchapapier",

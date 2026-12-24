@@ -12,7 +12,7 @@ const PORT = Number(process.env.QA_PORT || 31897);
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
-const TEN = [['burgundy', 'Noevia Burgundy'], ['cobalt', 'Midnight Cobalt'], ['terracotta', 'Warm Terracotta'], ['pine', 'Forest Pine'], ['slate', 'Nordic Slate'], ['violet', 'Obsidian Violet'], ['espresso', 'Amber Espresso'], ['rose', 'Rose Quartz'], ['graphite', 'Mono Graphite'], ['matcha', 'Matcha Paper']];
+const TEN = [['burgundy', 'Noevia Burgundy'], ['cobalt', 'Midnight Cobalt'], ['terracotta', 'Warm Terracotta'], ['pine', 'Forest Pine'], ['slate', 'Nordic Slate'], ['violet', 'Obsidian Violet'], ['espresso', 'Dark Espresso'], ['rose', 'Rose Quartz'], ['graphite', 'Mono Graphite'], ['matcha', 'Matcha Paper']];
 let failed = 0;
 const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}: ${m}`); };
 const file = (name) => path.join(SHOTS, `${name}.png`);
@@ -44,6 +44,7 @@ const CASES = {
         const m = await p.evaluate(() => ({ page: getComputedStyle(document.querySelector('.dock') ?? document.body).backgroundColor, side: document.documentElement.scrollWidth - document.documentElement.clientWidth }));
         if (mode === 'dark') check(m.page === 'rgb(0, 0, 0)', `${preset}-${w}: the page is true black (${m.page})`);
         check(m.side <= 0, `${preset}-${w}-${mode}: nothing sideways`);
+        const own = await p.evaluate(() => { const x = document.createElement('i'); x.style.color = 'var(--bubble)'; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return [getComputedStyle(document.querySelector('.msg-u')).backgroundColor, c]; }); check(own[0] === own[1], `${preset}-${w}-${mode}: his own message carries the theme (${own[0]})`);
         await shot(p, `chat-${preset}-${w}-${mode}`);
         if (phone || preset === 'burgundy' || preset === 'espresso') {
           await p.goto(`${BASE}/ui-v2.html#/settings/appearance`); await p.locator('.preset-grid').waitFor({ timeout: 15000 }); await p.locator('.preset-grid').evaluate((el) => el.scrollIntoView({ block: 'center' })); await p.waitForTimeout(350); await shot(p, `settings-${preset}-${w}-${mode}`);
@@ -60,7 +61,7 @@ const CASES = {
       await page.screenshot({ path: file(`SHEET-${name}-${mode}`), fullPage: true }); await page.close();
     }
     // What a click paints.
-    const painted = (p) => p.evaluate(() => { const cs = getComputedStyle(document.documentElement); const el = (q, k) => getComputedStyle(document.querySelector(q))[k]; const v = (k) => { const x = document.createElement('i'); x.style.color = `var(--${k})`; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return c; }; void cs; return { card: el('.swatch', 'backgroundColor'), line: v('border'), accent: v('accent'), text: v('text'), dot: document.documentElement.dataset.preset ?? 'burgundy' }; });
+    const painted = (p) => p.evaluate(() => { const cs = getComputedStyle(document.documentElement); const el = (q, k) => getComputedStyle(document.querySelector(q))[k]; const v = (k) => { const x = document.createElement('i'); x.style.color = `var(--${k})`; document.body.append(x); const c = getComputedStyle(x).color; x.remove(); return c; }; void cs; return { card: el('.swatch', 'backgroundColor'), line: v('border'), message: v('bubble'), accent: v('accent'), text: v('text'), dot: document.documentElement.dataset.preset ?? 'burgundy' }; });
     for (const theme of ['dark', 'light', 'system']) for (const [name, c] of Object.entries(CASES)) {
       const ctx = await context(390, 844, true, theme === 'light' ? 'light' : 'dark'); const p = await ctx.newPage(); p.on('pageerror', (e) => check(false, `${name}: page error ${e.message}`));
       await start(p, theme, { preset: 'slate', ...c.appearance }, c.mods);
@@ -70,7 +71,7 @@ const CASES = {
       if (c.mods && theme === 'dark') { await says.evaluate((el) => el.scrollIntoView({ block: 'center' })); await p.waitForTimeout(200); await shot(p, `line-${name.replace(/ /g, '-')}`); }
       const looks = [];
       for (const [id] of TEN) { await p.locator(`.swatch:has(i[data-preset="${id}"])`).tap(); await p.waitForTimeout(260); looks.push(await painted(p)); }
-      for (const k of ['card', 'line', 'accent']) check(new Set(looks.map((l) => l[k])).size === 10, `${at}: ten themes, ten kinds of ${k}`);
+      for (const k of ['card', 'line', 'message', 'accent']) check(new Set(looks.map((l) => l[k])).size === 10, `${at}: ten themes, ten kinds of ${k}`);
       check(looks.every((l, i) => l.dot === TEN[i][0]), `${at}: each is the one that was tapped`);
       await p.reload(); await p.locator('.preset-grid').waitFor({ timeout: 15000 }); await p.waitForTimeout(300);
       const after = await painted(p); check(JSON.stringify(after) === JSON.stringify(looks[9]), `${at}: the same after a reload`);

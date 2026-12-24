@@ -57,7 +57,7 @@ export const EN_GB_SETTINGS = {
   "settings.preset.pine": "Forest Pine",
   "settings.preset.slate": "Nordic Slate",
   "settings.preset.violet": "Obsidian Violet",
-  "settings.preset.espresso": "Amber Espresso",
+  "settings.preset.espresso": "Dark Espresso",
   "settings.preset.rose": "Rose Quartz",
   "settings.preset.graphite": "Mono Graphite",
   "settings.preset.matcha": "Matcha Paper",

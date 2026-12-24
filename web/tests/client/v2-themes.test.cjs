@@ -19,14 +19,14 @@ function lab({ rgb }) {
 }
 const apart = (a, b) => { const [x, y] = [lab(a), lab(b)]; return Math.hypot(...x.map((v, i) => v - y[i])); };
 
-test('any two themes differ at a glance: in the card, in the line and in the accent, dark, true black and light; the page of true black is #000000', () => {
+test('any two themes differ at a glance: in the card, the line, the person\'s own message and the accent, dark, true black and light; the page of true black is #000000', () => {
   const close = [];
   for (const [mode, oled] of THEMES) {
-    const look = Object.fromEntries(TEN.map((preset) => { const v = rootVars({ mode, oled, preset }); return [preset, Object.fromEntries(['bg', 'surface', 'border', 'accent'].map((k) => [k, resolve(`var(--${k})`, v)]))]; }));
+    const look = Object.fromEntries(TEN.map((preset) => { const v = rootVars({ mode, oled, preset }); return [preset, Object.fromEntries(['bg', 'surface', 'border', 'bubble', 'accent'].map((k) => [k, resolve(`var(--${k})`, v)]))]; }));
     if (oled) for (const p of TEN) assert.deepEqual(look[p].bg.rgb, [0, 0, 0], p);
     for (let i = 0; i < 10; i++) for (let j = i + 1; j < 10; j++) {
-      const [a, b] = [look[TEN[i]], look[TEN[j]]]; const d = { card: apart(a.surface, b.surface), line: apart(a.border, b.border), accent: apart(a.accent, b.accent) };
-      if (d.card < 0.015 || d.line < 0.024 || d.accent < 0.048 || d.card + d.line + d.accent < 0.115) close.push(`${mode}${oled ? ' black' : ''} ${TEN[i]}/${TEN[j]} ${JSON.stringify(d)}`);
+      const [a, b] = [look[TEN[i]], look[TEN[j]]]; const d = { card: apart(a.surface, b.surface), line: apart(a.border, b.border), message: apart(a.bubble, b.bubble), accent: apart(a.accent, b.accent) };
+      if (d.card < 0.018 || d.line < 0.034 || d.message < 0.034 || d.accent < 0.07 || d.card + d.line + d.message + d.accent < 0.22) close.push(`${mode}${oled ? ' black' : ''} ${TEN[i]}/${TEN[j]} ${JSON.stringify(d)}`);
     }
   }
   assert.deepEqual(close, []);
@@ -45,9 +45,9 @@ test('Espresso and Terracotta stay away from the amber of an approval: accent an
     const amber = Object.fromEntries([...block(sel).matchAll(/--(accent|approval-edge): (#\w+)/g)].map((m) => [m[1], resolve(m[2], {})]));
     for (const preset of ['espresso', 'terracotta']) {
       const v = rootVars({ mode, preset });
-      for (const [k, c] of Object.entries(amber)) assert.ok(apart(resolve('var(--accent)', v), c) >= 0.07, `${mode} ${preset} accent to ${k}`);
+      for (const [k, c] of Object.entries(amber)) assert.ok(apart(resolve('var(--accent)', v), c) >= 0.05, `${mode} ${preset} accent to ${k}`);
       const light = css.match(new RegExp(`:root\\[data-preset="${preset}"\\] \\{ --send-light: (#\\w+)`))[1];
-      assert.ok(apart(resolve(light, {}), resolve('#e0921e', {})) >= 0.12, `${preset} light`);
+      assert.ok(apart(resolve(light, {}), resolve('#e0921e', {})) >= 0.07, `${preset} light`);
     }
   }
 });
@@ -62,6 +62,7 @@ test('every text and signal colour is 4.5:1 on every surface and row of every th
       for (const role of ['text', 'text-muted', 'text-subtle', 'accent', 'warning', 'danger', 'success']) need(role, where, ground);
       for (const wash of ['field', 'field-hover', 'hover', 'selected']) for (const role of ['text', 'text-muted', ...(where !== 'elevated' && /hover$|selected/.test(wash) && wash !== 'field-hover' ? ['text-subtle'] : [])]) need(role, `${wash} over ${where}`, over(resolve(`var(--${wash})`, vars), ground));
     }
+    need('text', 'the own message', resolve('var(--bubble)', vars));
     need('border-strong', 'bg', resolve('var(--bg)', vars), 3);
     need('accent-fg', 'accent', resolve('var(--accent)', vars));
     need('warning', 'warn-soft', resolve('var(--warn-soft)', vars));

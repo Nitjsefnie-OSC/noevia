@@ -58,7 +58,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.preset.pine": "Skogfuru",
   "settings.preset.slate": "Nordisk skifer",
   "settings.preset.violet": "Obsidianfiolett",
-  "settings.preset.espresso": "Rav-espresso",
+  "settings.preset.espresso": "Mørk espresso",
   "settings.preset.rose": "Rosenkvarts",
   "settings.preset.graphite": "Monografitt",
   "settings.preset.matcha": "Matchapapir",

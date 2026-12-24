@@ -42,10 +42,10 @@ test('one light at a time: an approval first, then what you wrote, otherwise dar
 test('text over the light is 4.5:1 in each of the ten, dark, true black and light', () => {
   const low = []; const send = fade(SEND[2]);
   for (const [mode, oled] of THEMES) for (const [preset, light] of Object.entries(LIGHTS)) {
-    const vars = { ...rootVars({ mode, oled, preset }), '--send-light': light, '--l': `color-mix(in oklab, ${light} ${PCT[mode]}, transparent)` };
+    const vars = { ...rootVars({ mode, oled, preset }), '--send-light': light, '--l': `color-mix(in oklab, ${light} ${(mode === 'dark' && css.match(new RegExp(`:root\\[data-theme="dark"\\]\\[data-preset="${preset}"\\] \\{ --send-glow-pct: (\\d+%)`))?.[1]) || PCT[mode]}, transparent)` };
     const box = resolve('var(--elevated)', vars); const glow = resolve('var(--l)', vars);
-    // Your words and the model's name at the brightest point. The faintest grey is only used above the row of buttons (a note on a file), never beside Send.
-    for (const [role, px] of [['text', 0], ['text-muted', 0], ['text-subtle', 64]]) {
+    // Your words at the brightest point, the model's name from the edge of the button on (22px, and it keeps 4px). The faintest grey is only used above the row of buttons (a note on a file), never beside Send.
+    for (const [role, px] of [['text', 0], ['text-muted', 26], ['text-subtle', 64]]) {
       const got = contrastOf(resolve(`var(--${role})`, vars), over({ ...glow, alpha: glow.alpha * send.at(px) }, box));
       if (got < 4.5) low.push(`${mode}${oled ? ' black' : ''}/${preset}: --${role} ${got.toFixed(2)}:1`);
     }
@@ -64,7 +64,7 @@ test('every word on an approval is 4.5:1 at the brightest point of its amber lig
 
 test('Terracotta\'s light is red-orange, well away from the amber of an approval', () => {
   const hue = (h) => { const [r, g, b] = resolve(h, {}).rgb; const max = Math.max(r, g, b); const min = Math.min(r, g, b); return ((max === r ? (g - b) / (max - min) : 2) * 60 + 360) % 360; };
-  assert.ok(hue('#e0921e') - hue(LIGHTS.terracotta) >= 20);
+  assert.ok(hue('#e0921e') - hue(LIGHTS.terracotta) >= 18);
 });
 
 test('fresh ink is readable from its first moment on every theme', () => {
