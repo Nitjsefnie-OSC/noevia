@@ -25,7 +25,7 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "rail.noChats": "Nog geen chats",
   "rail.archivedChats": "Gearchiveerde chats",
   "age.now": "nu",
-  "settingsPage.appearance": "Thema’s",
+  "settingsPage.appearance": "Weergave",
   "settingsPage.layout": "Indeling",
   "settingsPage.mods": "Mods",
   "settingsPage.account": "Account",

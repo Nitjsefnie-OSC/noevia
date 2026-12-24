@@ -46,7 +46,7 @@ test('Espresso and Terracotta stay away from the amber of an approval: accent an
     for (const preset of ['espresso', 'terracotta']) {
       const v = rootVars({ mode, preset });
       for (const [k, c] of Object.entries(amber)) assert.ok(apart(resolve('var(--accent)', v), c) >= 0.05, `${mode} ${preset} accent to ${k}`);
-      const light = css.match(new RegExp(`:root\\[data-preset="${preset}"\\] \\{ --send-light: (#\\w+)`))[1];
+      const light = css.match(new RegExp(`\\[data-preset="${preset}"\\] \\{ --send-light: (#\\w+)`))[1];
       assert.ok(apart(resolve(light, {}), resolve('#e0921e', {})) >= 0.07, `${preset} light`);
     }
   }
@@ -72,11 +72,11 @@ test('every text and signal colour is 4.5:1 on every surface and row of every th
 });
 
 test('no theme sets a warning, danger or success colour, touches the approval card, or changes Stop', () => {
-  const blocks = [...css.matchAll(/\n(\[data-theme="(?:dark|light)"\](?:\[data-preset="[a-z]+"\]|:not\(\[data-preset\]\):not\(\[data-custom\]\))) \{([^{}]*)\}/g)];
+  const blocks = [...css.matchAll(/\n(\[data-theme="(?:dark|light)"\](?:\[data-preset="[a-z]+"\]|:not\(\[data-preset\]\):not\(\[data-custom\]\), \[data-theme="(?:dark|light)"\]\[data-preset="burgundy"\])) \{([^{}]*)\}/g)];
   assert.equal(blocks.length, 20, 'ten themes, dark and light');
   for (const [, sel, body] of blocks) assert.doesNotMatch(body, /--(warning|danger|success|approval-\w+)\s*:/, sel);
   assert.match(css, /\.composer \.send\.stop\.stop \{ background-color: color-mix\(in oklab, var\(--text\) 11%, transparent\); \}/);
-  assert.doesNotMatch(css, /data-rich/); assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'SettingsPage.tsx'), 'utf8'), /settings-rich/);
+  assert.doesNotMatch(css, /data-rich/); assert.doesNotMatch(fs.readFileSync(path.join(V2, 'shell', 'AppearancePage.tsx'), 'utf8'), /settings-rich/);
 });
 
 let server;

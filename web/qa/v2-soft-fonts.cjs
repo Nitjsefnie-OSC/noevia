@@ -52,8 +52,8 @@ const TALK = (end) => [
         await shot(p, `${name}-${at}`);
       }
       await p.goto(`${BASE}/ui-v2.html#/settings/appearance`);
-      const set = p.getByRole('radiogroup', { name: 'Font', exact: true }); await set.waitFor({ timeout: 15000 }); await set.evaluate((el) => el.scrollIntoView({ block: 'center' })); await p.waitForTimeout(350);
-      check((await set.getByRole('radio').evaluateAll((b) => Math.min(...b.map((x) => x.getBoundingClientRect().height)))) >= (phone ? 44 : 28), `${at}: big enough to tap`);
+      await p.locator('[data-ap="fonts"] h3 button').click(); const set = p.getByRole('radiogroup', { name: 'Fonts', exact: true }); await set.waitFor({ timeout: 15000 }); await p.waitForTimeout(350);
+      check((await set.getByRole('radio').evaluateAll((b) => Math.min(...b.map((x) => x.getBoundingClientRect().height)))) >= 44, `${at}: big enough to tap`);
       await shot(p, `settings-${at}`);
       if (phone && mode === 'dark' && font === 'soft') {
         await p.goto(`${BASE}/ui-v2.html#/diary`); await p.waitForTimeout(1200); await shot(p, 'diary-soft-390-dark');

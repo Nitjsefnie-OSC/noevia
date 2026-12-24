@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle, Archive, ArrowDown, ArrowUp, Bot, Brain, Check, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
-  MessageSquare, Monitor, Moon, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, Sun, User, Users,
-  Workflow, type LucideIcon,
+  Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
+  MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
+  type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Switch } from '../components/ui/switch';
@@ -15,14 +15,9 @@ import {
   DENSITY, INSPECTOR_DEFAULT, RAIL_SECTIONS, SHOW_HIDE,
   moveRailSection, reorderRail, setRailVisible, type Layout, type RailSectionId, type useLayout,
 } from './layout';
-import {
-  AMBIENTS, CUSTOM_KEYS, DISPLAY_FONTS, MONO_FONTS, RADII, UI_FONTS,
-  FONT_SETS, type FontSet, contrastIssues, parseHex, readPresetColors,
-  type Appearance, type CustomColors, type ThemeChoice, type useTheme,
-} from './theme';
+import type { useTheme } from './theme';
 import { Later, lazyNamed } from './lazy';
 import { SurfaceLayout } from './SurfaceLayout';
-import { ThemePicker } from './ThemePicker';
 import { SettingsDialog } from './SettingsDialog';
 import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
@@ -52,7 +47,6 @@ const AboutPane = lazyNamed(() => import('./MorePanes'), 'AboutPane');
 const EnvironmentsPane = lazyNamed(() => import('./EnvironmentsPane'), 'EnvironmentsPane');
 const AgentPane = lazyNamed(() => import('./AgentPane'), 'AgentPane');
 import { useSession } from '../data/session';
-import { saveAccountTheme } from '../lib/appearance-import';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useFeature } from '../data/features';
@@ -75,20 +69,18 @@ import {
   type SettingsGroupId,
   type SettingsPageName,
 } from '../lib/settings-search';
-import { SettingCard, SettingRow } from './settings-ui';
 import { useSettingsValues } from './settings-values';
 import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
-import { useColorSource } from './color-source';
+import { AppearancePage } from './AppearancePage';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
 import '../i18n/common';
 import '../i18n/shell';
 import '../i18n/settings';
-import { useT, type Translate, type V2Key } from '../i18n';
-import { formatCount, formatFixed } from '../i18n/format';
+import { useT, type V2Key } from '../i18n';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { scrollPaneTo } from '../lib/scroll-pane';
 
@@ -110,21 +102,6 @@ const PAGE_ICONS: Record<SettingsPageName, LucideIcon> = {
   Environments: Server, Devices: Smartphone, 'Web address': Globe, Members: Users, 'Service tokens': KeyRound,
   Backups: HardDriveDownload, Archive, About: Info,
 };
-const COLOR_KEYS = { bg: 'settings.color.bg', surface: 'settings.color.surface', text: 'settings.color.text', accent: 'settings.color.accent' } as const satisfies Record<(typeof CUSTOM_KEYS)[number], V2Key>;
-/** The contrast checks (theme.ts names them in English) by the key that says them in the interface language. */
-const CONTRAST_KEYS: Record<string, V2Key> = {
-  'Text on background': 'settings.contrast.name.textOnBg', 'Text on surface': 'settings.contrast.name.textOnSurface', 'Muted text': 'settings.contrast.name.muted',
-  'Muted text on surface': 'settings.contrast.name.mutedOnSurface', 'Muted text on chip': 'settings.contrast.name.mutedOnChip',
-  'Muted text on raised card': 'settings.contrast.name.mutedOnRaised', 'Role chip text': 'settings.contrast.name.roleChip',
-  'Subtle text': 'settings.contrast.name.subtle', 'Accent on background': 'settings.contrast.name.accentOnBg',
-};
-/** Font choices: a brand name (Inter, Fraunces, JetBrains Mono) is shown as it is; the descriptive ones are translated. */
-const FONT_KEYS: Record<string, V2Key> = {
-  'ui:system': 'settings.font.systemSans', 'ui:geometric': 'settings.font.geometric', 'ui:technical': 'settings.font.technical',
-  'display:editorial': 'settings.font.editorial', 'display:sans': 'settings.font.cleanSans', 'mono:system': 'settings.font.systemMono',
-};
-const fontOptions = <T extends string>(t: Translate, group: string, list: readonly { id: T; label: string }[]) => list.map((o) => ({ id: o.id, label: FONT_KEYS[`${group}:${o.id}`] ? t(FONT_KEYS[`${group}:${o.id}`]) : o.label }));
-
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-3">
@@ -161,38 +138,6 @@ function Segmented<T extends string>({ label, options, value, onChange }: {
   );
 }
 
-function ColorField({ label, value, onChange }: { label: string; value: string; onChange: (hex: string) => void }) {
-  const t = useT();
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  return (
-    <label className="flex items-center gap-3 rounded-lg bg-surface p-2">
-      <input
-        type="color"
-        aria-label={t('settings.color.aria', { label })}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="size-8 shrink-0 cursor-pointer rounded-md bg-field p-0"
-      />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="text-xs text-fg-muted">{label}</span>
-        <input
-          aria-label={t('settings.color.hexAria', { label })}
-          value={draft}
-          spellCheck={false}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            const v = e.target.value.trim();
-            if (parseHex(v)) onChange((v.startsWith('#') ? v : `#${v}`).toLowerCase());
-          }}
-          onBlur={() => setDraft(value)}
-          className="w-full bg-transparent font-mono text-sm text-fg outline-none"
-        />
-      </span>
-    </label>
-  );
-}
-
 /** A5: Automatic, Phone layout or Desktop layout, saved in this browser (the same choice classic keeps). */
 function ScreenLayout() {
   const t = useT();
@@ -205,125 +150,13 @@ function ScreenLayout() {
   );
 }
 
-function AppearancePane({ themeState, modsState }: { themeState: ReturnType<typeof useTheme>; modsState: ReturnType<typeof useMods> }) {
-  const t = useT();
-  const userId = useSession().user.id;
-  const [syncFailed, setSyncFailed] = useState(false);
-  const { theme, setTheme, appearance, setAppearance, mode } = themeState;
-  const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => setAppearance({ ...appearance, [key]: v });
-  const custom = appearance.custom;
-  const colors = useColorSource(themeState, modsState);
-  const current: CustomColors | null = custom ?? readPresetColors(appearance.preset, mode, appearance.trueBlack);
-  const issues = custom ? contrastIssues(custom) : [];
-  const editColor = (key: keyof CustomColors, hex: string) => {
-    const base = custom ?? current;
-    if (base) { colors.take(); setAppearance({ ...appearance, custom: { ...base, [key]: hex } }); }
-  };
-
-  return (
-    <>
-      <Section title={t('settings.mode.title')} hint={custom ? t('settings.mode.customHint') : syncFailed ? t('settings.mode.syncFailed') : t('settings.mode.syncHint')}>
-        <div className="tiles">
-          {([
-            ['system', t('common.system'), Monitor],
-            ['light', t('settings.mode.light'), Sun],
-            ['dark', t('settings.mode.dark'), Moon],
-          ] as const).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              data-theme-choice={id}
-              aria-pressed={theme === id}
-              onClick={() => {
-                colors.take(true); // a change that sets the page would keep it light or dark
-                if (custom) setAppearance({ ...appearance, custom: null });
-                const choice = id as ThemeChoice;
-                setTheme(choice);
-                setSyncFailed(false);
-                void saveAccountTheme(userId, choice).then((ok) => { if (!ok) setSyncFailed(true); });
-              }}
-              className="tile"
-            >
-              <Icon className="i" strokeWidth={1.6} />
-              {label}
-            </button>
-          ))}
-        </div>
-      </Section>
-
-      <ScreenLayout />
-
-      <Section title={t('settings.theme.title')}>
-        <ThemePicker themeState={themeState} colors={colors} />
-      </Section>
-
-      <Section title={t('settings.studio.title')} hint={t('settings.studio.hint')}>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {CUSTOM_KEYS.map((k) => (
-            <ColorField key={k} label={t(COLOR_KEYS[k])} value={current?.[k] ?? ''} onChange={(hex) => editColor(k, hex)} />
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {custom ? (
-            issues.length ? (
-              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-warning bg-warning/10">
-                <AlertTriangle className="size-3.5" strokeWidth={2} />
-                {t('settings.contrast.low', { issues: issues.map((i) => t('settings.contrast.issue', { name: CONTRAST_KEYS[i.label] ? t(CONTRAST_KEYS[i.label]) : i.label.toLowerCase(), ratio: formatFixed(i.ratio, 1), floor: formatCount(i.floor, t.locale, 1) })).join(' · ') })}
-              </span>
-            ) : (
-              <span role="status" className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs text-success bg-success/10">
-                <Check className="size-3.5" strokeWidth={2} /> {t('settings.contrast.ok')}
-              </span>
-            )
-          ) : (
-            <span className="text-xs text-fg-subtle">{t('settings.studio.showing', { preset: t(`settings.preset.${appearance.preset}` as V2Key) })}</span>
-          )}
-          <button
-            type="button"
-            disabled={!custom}
-            onClick={() => set('custom', null)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-sm text-fg-muted hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-50 bg-field"
-          >
-            <RotateCcw className="size-3.5" strokeWidth={1.75} /> {t('settings.studio.reset')}
-          </button>
-        </div>
-      </Section>
-
-      <Section title={t('settings.type.title')}>
-        <Segmented label={t('settings.type.set')} options={(Object.keys(FONT_SETS) as FontSet[]).map((id) => ({ id, label: id === 'onest' ? 'Onest' : id === 'suse' ? 'SUSE' : t(`settings.type.${id}` as V2Key) }))} value={appearance.font} onChange={(v) => set('font', v)} />
-        {appearance.font === 'classic' && <>
-        <Segmented label={t('settings.type.ui')} options={fontOptions(t, 'ui', UI_FONTS)} value={appearance.fontUi} onChange={(v) => set('fontUi', v)} />
-        <Segmented label={t('settings.type.display')} options={fontOptions(t, 'display', DISPLAY_FONTS)} value={appearance.fontDisplay} onChange={(v) => set('fontDisplay', v)} />
-        <Segmented label={t('settings.type.code')} options={fontOptions(t, 'mono', MONO_FONTS)} value={appearance.fontMono} onChange={(v) => set('fontMono', v)} />
-        </>}
-      </Section>
-
-      <Section title={t('settings.surface.title')}>
-        <Segmented label={t('settings.surface.ambient')} options={AMBIENTS.map((o) => ({ id: o.id, label: o.id === 'off' ? t('common.off') : t(`settings.ambient.${o.id}` as V2Key) }))} value={appearance.ambient} onChange={(v) => set('ambient', v)} />
-        <Segmented label={t('settings.surface.radius')} options={RADII.map((o) => ({ id: o.id, label: t(`settings.radius.${o.id}` as V2Key) }))} value={appearance.radius} onChange={(v) => set('radius', v)} />
-      </Section>
-
-      <SettingCard>
-        <SettingRow label={t('settings.motion.title')} hint={t('settings.motion.hint')} isDefault={!appearance.reduceMotion} onReset={() => set('reduceMotion', false)}>
-          <Switch aria-label={t('settings.motion.title')} checked={appearance.reduceMotion} onCheckedChange={(v) => set('reduceMotion', v)} />
-        </SettingRow>
-        <SettingRow label={t('settings.oled.title')} hint={t('settings.oled.hint')} isDefault={appearance.trueBlack} onReset={() => set('trueBlack', true)}>
-          <Switch data-testid="settings-true-black" aria-label={t('settings.oled.title')} checked={appearance.trueBlack} onCheckedChange={(v) => set('trueBlack', v)} />
-        </SettingRow>
-      </SettingCard>
-    </>
-  );
-}
-
-/** "Restore defaults" in the page header: confirms first, then resets theme, appearance and layout. */
-function ResetUiButton({ onReset }: { onReset: () => void }) {
+/** "Restore defaults", in the header of Layout and as the last line of Appearance > Colors: confirms first, then resets theme, appearance and layout. */
+function ResetUiButton({ onReset, line = false }: { onReset: () => void; line?: boolean }) {
   const t = useT();
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button variant="outline" size="sm" data-restore-defaults="" className="text-danger hover:bg-hover bg-danger/10 max-md:bg-transparent max-md:-mr-2">
-          <RotateCcw strokeWidth={1.75} /> {t('settings.restoreDefaults')}
-        </Button>
+        {line ? <button type="button" data-restore-defaults="" className="ap-text">{t('settings.restoreDefaults')}</button> : <Button variant="outline" size="sm" data-restore-defaults="" className="text-danger hover:bg-hover bg-danger/10 max-md:bg-transparent max-md:-mr-2"> <RotateCcw strokeWidth={1.75} /> {t('settings.restoreDefaults')} </Button>}
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
@@ -368,6 +201,8 @@ function LayoutPane({ layoutState }: { layoutState: ReturnType<typeof useLayout>
     <>
       <LayoutHistoryBar layoutState={layoutState} />
       <LayoutPreview layout={layout} />
+
+      <ScreenLayout />
 
       <Section title={t('settings.layout.startFrom')} hint={t('settings.layout.startFromHint')}>
         <LayoutPresetTiles layoutState={layoutState} />
@@ -769,7 +604,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const renderSectionPane = (cat: string) => {
     if (!canSeePage(cat)) return null;
-    if (cat === 'Appearance') return <AppearancePane themeState={themeState} modsState={activeMods} />;
+    if (cat === 'Appearance') return <AppearancePage themeState={themeState} modsState={activeMods} restore={<ResetUiButton onReset={onResetUi} line />} />;
     if (cat === 'Layout') return <><LayoutPane layoutState={layoutState} /><UnfinishedRow /></>;
     if (cat === 'Mods') return <ModsPane modsState={activeMods} />;
     return (
@@ -834,7 +669,8 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   );
 
   const pageTitle = isMobile ? groupLabel(activeGroup) : pageLabel(view.page);
-  const appearancePage = isMobile ? activeGroup === 'appearance' : view.page === 'Appearance' || view.page === 'Layout';
+  // Appearance has it as the last line of Colors; a phone shows Layout under it on the same page.
+  const restoreInHead = !isMobile && view.page === 'Layout';
 
   // Keeps the open page's entry inside the list's own scroll box (scrollIntoView would move the boxes above it too).
   const revealCurrent = useCallback((list: HTMLElement | null) => {
@@ -940,7 +776,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
               {isMobile && <p className="text-sm text-fg-muted">{t(GROUP_META[activeGroup].subtitle)}</p>}
             </div>
             <span className="sp" />
-            {appearancePage && !noMatch && <ResetUiButton onReset={onResetUi} />}
+            {restoreInHead && !noMatch && <ResetUiButton onReset={onResetUi} />}
           </div>
           <p className="sr-only">{t('settings.pageDescription', { page: pageTitle })}</p>
           <div className="flex flex-col gap-6 pt-5">{pane}</div>

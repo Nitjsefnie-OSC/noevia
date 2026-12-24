@@ -286,7 +286,7 @@ async function runViewport(browser, opts) {
           return { h: Math.round(r.height), ok: misses.length === 0, name: `${e.getAttribute('aria-label') || e.id || ''} (${misses.join(' ')})` };
         }));
       }
-      if (page === 'appearance') {
+      if (page === 'layout') {
         // web#308: every Screen layout segment keeps its label inside its own pill and inside the screen.
         const seg = await p.locator('[role="radiogroup"][aria-label="Screen layout"] [role="radio"]').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, spill: e.scrollWidth > e.clientWidth + 1, out: r.left < 0 || r.right > window.innerWidth }; }));
         check(seg.length === 3 && seg.every((x) => !x.spill && !x.out), `${tag}: web#308 Screen layout labels stay inside their pills (${seg.map((x) => `${x.t}${x.spill ? ' spills' : ''}${x.out ? ' off-screen' : ''}`).join(' | ')})`);

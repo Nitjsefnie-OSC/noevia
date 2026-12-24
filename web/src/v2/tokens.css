@@ -191,7 +191,7 @@
 /* The ten themes, drawn on 2026-12-24. Each colours six things, also on true black: cards, lines, the person's own message (--bubble), the quiet greys, the accent and the
    light at Send. Approvals, warnings and Stop take nothing from here. Burgundy is the default and the absence of a data-preset; a person's own colours (data-custom) start
    from the two blocks above and have no --bubble. How far apart any two are, the distance to the approval's amber, and every contrast: tests/client/v2-themes.test.cjs. */
-[data-theme="dark"]:not([data-preset]):not([data-custom]) {
+[data-theme="dark"]:not([data-preset]):not([data-custom]), [data-theme="dark"][data-preset="burgundy"] {
   --bg: #180609;
   --surface: #290c13;
   --elevated: #34131a;
@@ -212,7 +212,7 @@
   --glass-field: color-mix(in oklab, var(--glass-base) 85%, #fec2cc);
   --glass-chosen: color-mix(in oklab, var(--glass-base) 82%, #fec2cc);
 }
-[data-theme="light"]:not([data-preset]):not([data-custom]) {
+[data-theme="light"]:not([data-preset]):not([data-custom]), [data-theme="light"][data-preset="burgundy"] {
   --bg: #fff8f9;
   --surface: #fbdbe0;
   --elevated: #ffffff;
@@ -585,21 +585,22 @@
 /* The light behind Send, in the theme's colour. A person's own colours have none. */
 :root { --send-glow: color-mix(in oklab, var(--send-light, transparent) var(--send-glow-pct), transparent); --send-glow-pct: 27%; }
 :root[data-theme="light"] { --send-glow-pct: 17%; }
-:root:not([data-preset]):not([data-custom]) { --send-light: #d4284f; }
-:root[data-preset="cobalt"] { --send-light: #326af3; }
-:root[data-preset="terracotta"] { --send-light: #e65018; }
-:root[data-preset="pine"] { --send-light: #09a976; }
-:root[data-preset="slate"] { --send-light: #64b1cb; }
-:root[data-preset="violet"] { --send-light: #8747e5; }
-:root[data-preset="espresso"] { --send-light: #cda273; }
-:root[data-preset="rose"] { --send-light: #f08dba; }
-:root[data-preset="graphite"] { --send-light: #dedede; }
-:root[data-preset="matcha"] { --send-light: #b0ca6c; }
+:root:not([data-preset]):not([data-custom]), [data-preset="burgundy"] { --send-light: #d4284f; }
+[data-preset="cobalt"] { --send-light: #326af3; }
+[data-preset="terracotta"] { --send-light: #e65018; }
+[data-preset="pine"] { --send-light: #09a976; }
+[data-preset="slate"] { --send-light: #64b1cb; }
+[data-preset="violet"] { --send-light: #8747e5; }
+[data-preset="espresso"] { --send-light: #cda273; }
+[data-preset="rose"] { --send-light: #f08dba; }
+[data-preset="graphite"] { --send-light: #dedede; }
+[data-preset="matcha"] { --send-light: #b0ca6c; }
 :root[data-theme="dark"][data-preset="graphite"] { --send-glow-pct: 19%; } /* a white light is brighter: the model's name beside it stays readable */
 
 /* True black (Settings > Appearance, dark only): the page is #000 for every theme and for Theme Studio colours. A theme keeps its own cards on it; for a person's own
    colours the cards step up from black in their text tint (the oklab mix is perceptual, so 20% and 26% land near sRGB 20 and 34). */
 :root[data-theme="dark"][data-oled] { --bg: #000000; }
+[data-theme="dark"][data-preset][data-black] { --bg: #000000; } /* a theme's little picture in Settings */
 :root[data-theme="dark"][data-oled][data-custom] {
   --surface: color-mix(in oklab, #000000 80%, var(--text));
   --elevated: color-mix(in oklab, #000000 74%, var(--text));
@@ -608,11 +609,12 @@
 
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
 [data-theme="light"]:not([data-custom]) :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
+.swatch { --mini-ring: var(--accent); }
 .composer .send.stop.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
 /* The glow behind Send: a small light at the button, inside the message box, still. One light at a time: an approval has it first (amber, at the shield), then what you
    wrote, otherwise it is dark. Never behind Stop. The fade is the drawn one (reach 101px), measured from it. */
 :root:not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
-  background-image: radial-gradient(circle 101px at right 30px bottom 28px, var(--send-glow) 0%, color-mix(in oklab, var(--send-glow) 100%, transparent) 20%, color-mix(in oklab, var(--send-glow) 74%, transparent) 30%, color-mix(in oklab, var(--send-glow) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow) 22%, transparent) 55%, color-mix(in oklab, var(--send-glow) 7%, transparent) 70%, transparent 100%);
+  background-image: radial-gradient(circle var(--send-reach, 101px) at right 30px bottom 28px, var(--send-glow) 0%, color-mix(in oklab, var(--send-glow) 100%, transparent) 20%, color-mix(in oklab, var(--send-glow) 74%, transparent) 30%, color-mix(in oklab, var(--send-glow) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow) 22%, transparent) 55%, color-mix(in oklab, var(--send-glow) 7%, transparent) 70%, transparent 100%);
 }
 
 /* Theme Studio: four picked colours (inline on :root), everything else derived so text stays legible. */
@@ -630,7 +632,7 @@
 
 /* Ambient glow strength (the empty-home radial). */
 :root[data-ambient="off"] { --ambient-pct: 0%; }
-:root[data-ambient="vivid"] { --ambient-pct: 30%; }
+:root[data-ambient="vivid"] { --ambient-pct: 30%; --send-reach: 126px; }
 :root[data-ambient="vivid"][data-theme="light"] { --ambient-pct: 18%; }
 
 :root {
@@ -674,8 +676,9 @@
 }
 
 /* Corner radius choice. */
-:root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
-:root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
+.shape-mini[data-radius="default"] { --radius-lg: 14px; --radius-xl: 16px; }
+.shape-mini[data-radius="sharp"], :root[data-radius="sharp"] { --radius-sm: 2px; --radius-md: 3px; --radius-lg: 6px; --radius-xl: 8px; }
+.shape-mini[data-radius="soft"], :root[data-radius="soft"] { --radius-sm: 9px; --radius-md: 12px; --radius-lg: 20px; --radius-xl: 24px; }
 /* Settings → Layout → Interface density: tighter rows, topbar and controls. */
 :root[data-density="compact"] { --row-h: 28px; --topbar-h: 42px; --control-h: 32px; --tabbar-h: 54px; }
 
@@ -685,12 +688,16 @@
 :root[data-font-ui="technical"] { --ui-font: "IBM Plex Sans", "Helvetica Neue", Arial, system-ui, sans-serif; }
 :root[data-font-display="editorial"] { --display-font: "Iowan Old Style", Charter, "Palatino Linotype", Palatino, Georgia, serif; --diary-font: var(--display-font); }
 :root[data-font-display="sans"] { --display-font: var(--ui-font); --diary-font: var(--ui-font); }
+/* The classic faces by name, for the samples in Settings: there they stand inside a page that may use another set. */
+[data-font-ui="inter"] { --ui-font: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+[data-font-display="fraunces"] { --display-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable", "Iowan Old Style", Georgia, serif; }
+[data-font-mono="jetbrains"] { --mono-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
 /* The softer sets (shell/theme.ts FONT_SETS). Kodchasan has one weight and is for titles only. */
-:root[data-font-ui="onest"] { --ui-font: Onest, "Onest Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
-:root[data-font-ui="suse"] { --ui-font: SUSE, "SUSE Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
-:root[data-font-display="kodchasan"] { --display-font: Kodchasan, "Kodchasan Stand-in", var(--ui-font); --title-font: var(--display-font); }
-:root[data-font-display="plain"] { --display-font: var(--ui-font); }
-:root[data-font-mono="suse"] { --mono-font: "SUSE Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+[data-font-ui="onest"] { --ui-font: Onest, "Onest Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
+[data-font-ui="suse"] { --ui-font: SUSE, "SUSE Stand-in", system-ui, -apple-system, "Segoe UI", sans-serif; }
+[data-font-display="kodchasan"] { --display-font: Kodchasan, "Kodchasan Stand-in", var(--ui-font); --title-font: var(--display-font); }
+[data-font-display="plain"] { --display-font: var(--ui-font); }
+[data-font-mono="suse"] { --mono-font: "SUSE Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
 :root:is([data-font-display="kodchasan"], [data-font-display="plain"]) :is(.display, .sbody h1, .font-display, .journal-heading) { font-weight: var(--font-weight-heading); letter-spacing: 0; }
 :root[data-font-mono="system"] { --mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
@@ -1035,8 +1042,8 @@
 @utility rounded-inherit { border-radius: inherit; }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility pt-safe { padding-top: env(safe-area-inset-top); }
-/* design-lint: allow font-weight — spec C1: the display greeting is weight 300 at opsz 48 */
 @utility font-diary { font-family: var(--diary-font); }
+/* design-lint: allow font-weight — spec C1: the display greeting is weight 300 at opsz 48 */
 @utility font-display-greeting { font-variation-settings: "opsz" 48; font-weight: 300; }
 @utility font-display-body { font-variation-settings: "opsz" 14; }
 
@@ -2165,6 +2172,20 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 @media (prefers-reduced-transparency: reduce) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 @media (forced-colors: active) { :root:root:root .composer.composer.composer.composer.composer, :root:root .nv-approval.nv-approval { background-image: none; } }
 /* A bottom sheet has no bottom edge. */
+/* Settings > Transparency. Off: solid. More: lets more of the page through; the quiet greys and the signal words step up with it, so every word stays at AA over the worst
+   page there can be (tests/client/v2-glass.test.cjs measures it on every theme). */
+:root:root[data-transparency="off"] .nv-glass { background: var(--glass-base); -webkit-backdrop-filter: none; backdrop-filter: none; }
+:root[data-transparency="more"]:not([data-custom]) { --glass-strength: 48%; }
+:root[data-transparency="more"][data-theme="light"]:not([data-custom]) { --glass-strength: 62%; }
+:root[data-transparency="more"]:not([data-custom]) .nv-glass { --text-muted: var(--text); --text-subtle: var(--text); --danger: color-mix(in oklab, var(--danger-lift) 65%, var(--text)); --warning: color-mix(in oklab, var(--warning-lift) 48%, var(--text)); --success: color-mix(in oklab, var(--success-lift) 48%, var(--text)); }
+/* The little pictures of it: a sheet over a page, with the strengths above. */
+.glass-mini em { position: absolute; inset: 44px 6px 6px; border-radius: 9px; border: 1px solid var(--glass-edge); background: color-mix(in oklab, var(--glass-base) var(--t), transparent); }
+.glass-mini { --t: 64%; }
+[data-theme="light"] .glass-mini { --t: 74%; }
+.glass-mini[data-t="more"] { --t: 48%; }
+[data-theme="light"] .glass-mini[data-t="more"] { --t: 62%; }
+.glass-mini[data-t="off"] em { background: var(--glass-base); }
+.glass-mini:not([data-t="off"]) em { -webkit-backdrop-filter: blur(5px) saturate(2.2); backdrop-filter: blur(5px) saturate(2.2); }
 .nv-drawer.nv-glass { border-bottom: 0; }
 /* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
 .nv-glass :is(.bg-danger\/10, .bg-danger\/15):not(.max-md\:bg-transparent, .hover\:bg-hover:hover) { background-color: color-mix(in oklab, var(--danger) 12%, var(--surface)); }

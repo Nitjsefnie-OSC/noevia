@@ -285,8 +285,8 @@ test('a computer showing the phone layout counts as a phone for the shell, and s
   });
 });
 
-test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, says what it does here, and saves the choice', async () => {
-  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
+test('Settings > Layout offers Automatic, Phone layout and Desktop layout, says what it does here, and saves the choice', async () => {
+  await withDom(server, { hash: '#/settings/layout',}, async (d) => {
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
@@ -318,7 +318,6 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     const sw = () => d.q('[data-testid="settings-true-black"]');
     assert.ok(sw(), 'the switch is on the Appearance page');
     assert.equal(sw().getAttribute('aria-label'), 'True black (OLED)');
-    assert.match(d.text(), /Dark mode only/);
     assert.equal(sw().getAttribute('aria-checked'), 'true', 'true black is on by default');
     assert.equal(d.w.document.documentElement.dataset.oled, 'on');
     await d.click(sw());
@@ -386,7 +385,7 @@ test('search by task word: a name or a task word matches, and a word match says 
   assert.ok(m.searchSettings(PAGES, 'password').some((x) => x.id === 'Devices'), 'app passwords too');
   assert.ok(m.searchSettings(PAGES, 'forget').some((x) => x.id === 'Memory'));
   assert.ok(m.searchSettings(PAGES, 'dark').some((x) => x.id === 'Appearance'));
-  assert.ok(m.searchSettings(PAGES, 'phone').some((x) => x.id === 'Appearance'), 'the screen layout choice is findable');
+  assert.ok(m.searchSettings(PAGES, 'phone').some((x) => x.id === 'Layout'), 'the screen layout choice is findable');
   assert.deepEqual(m.searchSettings(PAGES, 'zzzz'), []);
   assert.deepEqual(m.searchSettings(['Account'], 'google drive'), [], 'a page not offered is never found');
   assert.ok(m.searchSettings(PAGES, 'google drive').some((x) => x.id === 'Integrations'), 'text that spans two words matches the phrase');

@@ -273,12 +273,5 @@
   .back { min-height: var(--tap) }
 }
 
-/* Theme presets: compact two-column rows, dot + name, a check on the chosen one (prototype .swatch / .preset-grid). */
-.swatch { display: flex; align-items: center; gap: var(--row-gap); min-height: var(--tap); padding: var(--sp-2) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); font-size: 14px; text-align: left }
+/* A theme can be held to see it (ThemePicker.tsx); its picture is in shell/appearance.css. */
 .hold-to-see { touch-action: pan-y; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none }
-.swatch[data-held] { background: var(--selected) }
-.swatch[data-shown] { box-shadow: inset 0 0 0 2px var(--accent) }
-.swatch i { width: 12px; height: 12px; flex: none; border-radius: var(--radius-full); background: var(--accent) }
-.swatch[aria-pressed="true"]::after { content: ""; flex: none; margin-left: auto; width: 9px; height: 5px; border: solid var(--accent); border-width: 0 0 1.5px 1.5px; transform: translateY(-2px) rotate(-45deg) }
-.preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3) }
-@media (max-width: 480px) { .swatch { padding: var(--sp-2) var(--sp-3); gap: var(--sp-2); font-size: var(--fs-row) } }

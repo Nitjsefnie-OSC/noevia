@@ -1,5 +1,5 @@
 'use strict';
-// The app loads its fonts itself (src/v2/fonts.css + src/v2/fonts/). Four sets under Settings > Themes > Font: Soft (the default), Onest, SUSE and Classic
+// The app loads its fonts itself (src/v2/fonts.css + src/v2/fonts/). Four sets under Settings > Appearance > Fonts: Soft space (the default), Calm (Onest), Clear (SUSE) and Classic
 // (the app as it was). Only the chosen set's files are asked for, before the page paints, and a stand-in with the same measurements holds their place.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -61,14 +61,14 @@ test('before paint only the chosen set is asked for, and somebody\'s own fonts f
 test('the Diary\'s entries keep their serif in every set', () => {
   for (const f of ['DiaryEditor.tsx', 'DiaryFileEditor.tsx']) { const s = read(`src/v2/surfaces/${f}`); assert.match(s, /font-diary font-display-/); assert.doesNotMatch(s, /font-display font-display-/); }
   assert.match(tokens, /--diary-font: "Fraunces Variable", Fraunces, "Source Serif 4 Variable"/);
-  for (const m of tokens.matchAll(/:root\[data-font-display="(kodchasan|plain)"\] \{([^}]*)\}/g)) assert.doesNotMatch(m[2], /--diary-font/, m[1]);
+  for (const m of tokens.matchAll(/\[data-font-display="(kodchasan|plain)"\] \{([^}]*)\}/g)) assert.doesNotMatch(m[2], /--diary-font/, m[1]);
 });
 
 let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-test('Settings: four choices; Classic brings back the three choices of before; the page and the script before it agree; nine languages', async () => {
+test('Settings: one choice of a whole set; the page and the script before it agree; nine languages', async () => {
   await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler: () => json({}, 404) }, async (d) => {
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme, resolveAppearance, FONT_SETS } = await d.ssr('/src/v2/shell/theme.ts');
@@ -77,19 +77,30 @@ test('Settings: four choices; Classic brings back the three choices of before; t
     await d.mount(d.React.createElement(Host)); await d.settle(80);
     const root = d.w.document.documentElement;
     const roles = () => [root.dataset.fontUi, root.dataset.fontDisplay, root.dataset.fontMono];
-    const group = (name) => d.qa('[role="radiogroup"]').find((g) => g.getAttribute('aria-label') === name);
-    const pick = (name) => d.click([...group('Font').querySelectorAll('[role="radio"]')].find((b) => b.textContent.trim() === name));
-    assert.deepEqual([...group('Font').querySelectorAll('[role="radio"]')].map((b) => b.textContent.trim()), ['Soft', 'Onest', 'SUSE', 'Classic']);
-    assert.deepEqual(roles(), ['onest', 'kodchasan', 'suse']); assert.equal(group('UI font'), undefined);
-    await pick('SUSE'); assert.deepEqual(roles(), ['suse', 'plain', 'suse']);
-    await pick('Classic'); assert.deepEqual(roles(), ['inter', 'fraunces', 'jetbrains']); assert.ok(group('UI font') && group('Code font'));
+    const all = () => d.qa('[data-font-set]'); const pick = (id) => d.click(d.q(`[data-font-set="${id}"]`));
+    assert.deepEqual(all().map((b) => b.getAttribute('aria-label')), ['Classic', 'Soft space', 'Calm', 'Clear']);
+    assert.equal(d.q('[data-font-set][aria-checked="true"]').dataset.fontSet, 'soft');
+    assert.deepEqual(roles(), ['onest', 'kodchasan', 'suse']);
+    await pick('suse'); assert.deepEqual(roles(), ['suse', 'plain', 'suse']);
+    await pick('classic'); assert.deepEqual(roles(), ['inter', 'fraunces', 'jetbrains']);
     for (const saved of [{}, { font: 'suse' }, { fontMono: 'system' }, { font: 'nope' }]) {
       const a = resolveAppearance(saved); const set = FONT_SETS[a.font];
       assert.deepEqual([set?.ui ?? a.fontUi, set?.display ?? a.fontDisplay, set?.mono ?? a.fontMono], boot(saved).roles, JSON.stringify(saved));
     }
   });
   const dir = path.join(ROOT, 'src/v2/i18n/settings');
-  for (const f of fs.readdirSync(dir).filter((x) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(x) && x !== 'en-US.ts')) for (const k of ['set', 'soft', 'classic']) assert.match(fs.readFileSync(path.join(dir, f), 'utf8'), new RegExp(`"settings\\.type\\.${k}": "[^"]+"`), `${f} ${k}`);
+  for (const f of fs.readdirSync(dir).filter((x) => /^[a-z]{2}-[A-Z]{2}\.ts$/.test(x) && x !== 'en-US.ts')) for (const k of ['soft', 'calm', 'clear', 'classic', 'mix', 'sample']) assert.match(fs.readFileSync(path.join(dir, f), 'utf8'), new RegExp(`"settings\\.type\\.${k}": "[^"]+"`), `${f} ${k}`);
+});
+
+test('what somebody had mixed by hand stays as "Your mix" until they pick a set', async () => {
+  await withDom(server, { role: 'admin', hash: '#/settings/appearance', handler: () => json({}, 404) }, async (d) => {
+    d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify({ fontUi: 'geometric', fontMono: 'system' }));
+    const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx'); const { useTheme } = await d.ssr('/src/v2/shell/theme.ts'); const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
+    await d.mount(d.React.createElement(() => d.React.createElement(SettingsPage, { themeState: useTheme(), layoutState: useLayout(), onResetUi() {} }))); await d.settle(80);
+    const root = d.w.document.documentElement; const roles = () => [root.dataset.fontUi, root.dataset.fontDisplay, root.dataset.fontMono];
+    assert.deepEqual(roles(), ['geometric', 'fraunces', 'system']); assert.equal(d.q('[data-ap-value="fonts"]').textContent, 'Your mix'); assert.equal(d.qa('[data-font-set]').length, 5);
+    await d.click(d.q('[data-font-set="onest"]')); assert.deepEqual(roles(), ['onest', 'plain', 'suse']); assert.equal(d.qa('[data-font-set]').length, 4);
+  });
 });
 
 test('the build emits the files under hashed names and keeps the list for the script', { skip: !fs.existsSync(path.join(ROOT, 'dist/ui-v2.html')) && 'run npm run build first' }, () => {
