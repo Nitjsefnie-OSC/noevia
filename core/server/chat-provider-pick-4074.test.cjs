@@ -297,6 +297,16 @@ test('Cloud routing keeps a chat that read the Diary on this box, and a Diary ch
   }
 });
 
+test('Cloud routing to a subscription row hands on no name, never the leftover one of the project', async (t) => {
+  const seen = await fakeStore(t);
+  const routingModes = { enabled: () => true, settings: () => ({ mode: 'cloud', whenSensitive: 'local', cloud: { providerId: 'claude-cli', fast: 'cloud-fast', smart: 'cloud-smart' } }),
+    sensitivity: async () => ({ flagged: false }), chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'cloud' }), setChatFlags() {} };
+  const project = { id: 'p-auto', name: 'Auto', files: [], chats: [], routing: 'auto', model: 'leftover-local-model' };
+  const r = await send(t, { roles: { fast: 'synthetic-fast', smart: 'synthetic-smart' }, deps: { routingModes, getProject: (id) => (id === 'p-auto' ? project : null) }, body: { projectId: 'p-auto', routing: undefined } });
+  assert.equal(r.refusal, undefined, JSON.stringify(r.replies).slice(0, 600));
+  assert.deepEqual(seen.map((s) => s.body), [{ userId: 'alice', prompt: 'What I typed' }]);
+});
+
 test('a Diary chat context is refused as a Diary scope: by its chat id, or by naming its context project', async (t) => {
   const seen = await fakeStore(t);
   const context = (id) => ({ id, name: 'Chat context', files: [], chats: [], provider: 'alice-ext', model: 'm' });

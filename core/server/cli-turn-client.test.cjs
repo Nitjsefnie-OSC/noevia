@@ -274,5 +274,8 @@ test('the picked model is named in the turn, the row id is not, and one the acco
     const r = await ask({ model: 'gone' });
     assert.equal(r.status, 409);
     assert.match((await r.json()).error.message, /does not offer the model picked/);
+    answer = JSON.stringify({ error: 'x', code: 'not_signed_in' });
+    const out = await ask({ model: 'opus' });
+    assert.equal((await out.json()).error.message, 'Claude is signed out. Sign in again in Settings → Providers.');
   } finally { store.server.close(); }
 });

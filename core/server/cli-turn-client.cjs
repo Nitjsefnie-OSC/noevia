@@ -156,11 +156,12 @@ function fetchFor(ownerId, { providerId = PROVIDER_ID, model: picked = null, pro
     }
     if (!r.ok || !r.body) {
       // A 409 is "not installed" unless the front says the account switched this sign-in off (Settings > Providers), or
-      // that it does not have the picked model.
+      // that it does not have the picked model or is signed out.
       if (r.status === 409) {
         let code = '';
         try { code = String((await readCappedJson(r, 16 * 1024))?.code || ''); } catch { /* an empty, oversized, or odd body is the old 409 */ }
         if (code === 'provider_disabled') return errorResponse(409, `${row.name} is turned off in Settings. Turn it on in Settings > Providers, or choose another provider in the model popup.`);
+        if (code === 'not_signed_in') return errorResponse(409, STOPPED.not_signed_in(row));
         if (code === 'chat_model_unavailable') return errorResponse(409, `${row.name} does not offer the model picked for this chat. Nothing was sent. Pick another model.`);
       }
       return errorResponse(r.status >= 400 ? r.status : 502, REFUSALS[r.status] || `${row.name} did not answer.`);
