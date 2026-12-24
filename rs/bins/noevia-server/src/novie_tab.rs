@@ -56,6 +56,8 @@ pub const SIGN_OUT: &str = "/api/auth/logout";
 /// The door takes five messages at once; one more may ask and be told so.
 const TALKS: usize = 6;
 const SHORTS: usize = 8;
+/// Her door takes five for one answer; one more may ask and be told so.
+const HINTS: usize = 6;
 /// Stop, Deny and the lock have places of their own, so that nothing else can be in their way.
 const URGENT: usize = 8;
 const PLACE: Duration = Duration::from_secs(5);
@@ -79,6 +81,7 @@ pub struct Settings {
     talks: Arc<Semaphore>,
     shorts: Arc<Semaphore>,
     urgent: Arc<Semaphore>,
+    hints: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -124,6 +127,7 @@ impl Settings {
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
             urgent: Arc::new(Semaphore::new(URGENT)),
+            hints: Arc::new(Semaphore::new(HINTS)),
         }))
     }
 
@@ -370,6 +374,16 @@ enum Unlock {
 struct Send {
     message_id: String,
     text: String,
+    /// Not a message of its own but a hint for the answer `run`, which she is giving now.
+    #[serde(rename = "while")]
+    meanwhile: Option<Meanwhile>,
+    run: Option<Id>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Meanwhile {
+    Steer,
 }
 
 #[derive(Deserialize)]
@@ -510,9 +524,11 @@ fn refuse(why: &Refusal) -> Response<Body> {
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
             Code::TouchRefused => StatusCode::FORBIDDEN,
-            Code::ChallengeOver | Code::NotFound | Code::ApprovalOver | Code::AlreadySent => {
-                StatusCode::CONFLICT
-            }
+            Code::ChallengeOver
+            | Code::NotFound
+            | Code::ApprovalOver
+            | Code::AlreadySent
+            | Code::NotRead => StatusCode::CONFLICT,
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
             Code::Away | Code::DoorFailed => StatusCode::SERVICE_UNAVAILABLE,
         },
@@ -599,6 +615,9 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         novie,
         wakes,
         runs,
+        waiting,
+        steer,
+        added,
         approval,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
@@ -612,7 +631,8 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         return Ok(res);
     }
     ok(
-        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "approval": approval}),
+        json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting,
+            "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "approval": approval}),
     )
 }
 
@@ -773,7 +793,12 @@ async fn send(
     pass: Option<Pass>,
     body: Body,
 ) -> Result<Response<Body>, Refusal> {
-    let Send { message_id, text } = body_of(body).await?;
+    let Send {
+        message_id,
+        text,
+        meanwhile,
+        run,
+    } = body_of(body).await?;
     if !is_uuid(&message_id) || text.trim().is_empty() || text.contains('\0') {
         return Err(bad_request());
     }
@@ -781,13 +806,22 @@ async fn send(
         return Err(Refusal::code(Code::TooLarge));
     }
     let pass = need(pass)?;
-    let place = Arc::clone(&settings.talks)
+    let mut fields = json!({"pass": pass.secret(), "message_id": message_id, "text": text});
+    let lane = match (meanwhile, run, fields.as_object_mut()) {
+        (None, None, _) => &settings.talks,
+        // A hint has places of its own: five answers under way must not be in its way.
+        (Some(Meanwhile::Steer), Some(run), Some(o)) => {
+            o.insert("while".into(), json!("steer"));
+            o.insert("run".into(), json!(run));
+            &settings.hints
+        }
+        // A hint without its answer, or an answer without a hint.
+        _ => return Err(bad_request()),
+    };
+    let place = Arc::clone(lane)
         .try_acquire_owned()
         .map_err(|_| too_many())?;
-    let ask = Ask::new(
-        "send",
-        json!({"pass": pass.secret(), "message_id": message_id, "text": text}),
-    );
+    let ask = Ask::new("send", fields);
     let (page, events) = mpsc::channel::<Bytes>(PAGE_BEHIND);
     let settings = settings.clone();
     // Its own task from the first byte: hyper drops a request's future with its connection, and she must not notice.
