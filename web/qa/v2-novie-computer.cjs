@@ -347,14 +347,21 @@ async function corners(browser) {
 
 /** The longest words there are: everything can still be reached and read, with the keyboard, the warning and the whole phone. */
 async function languages(browser) {
-  await Promise.all([PHONES[1], PHONES[2]].map(async (phone) => { const on = await stub('live'); try { for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
+  await Promise.all([PHONES[1], PHONES[2]].map(async (phone) => { const on = await stub('live'); try {
+    // Signed in once, in English: the words on that page are found by name.
+    const door = await browser.newContext();
+    const way = await door.newPage();
+    await way.goto(`${on.base}/`);
+    await signIn(way);
+    await way.locator('.slim-menu').waitFor();
+    const storageState = await door.storageState();
+    await door.close();
+    for (const lang of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     const at = `words/${phone.name}/${lang}`;
-    const ctx = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, colorScheme: 'dark', locale: lang, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+    const ctx = await browser.newContext({ viewport: { width: phone.width, height: phone.height }, colorScheme: 'dark', locale: lang, storageState, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
     const page = await ctx.newPage();
     const [top, right, bottom, left] = phone.edge;
     await (await ctx.newCDPSession(page)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
-    await page.goto(`${on.base}/`);
-    await signIn(page);
     await page.goto(`${on.base}/${ADDRESS}`);
     await live(page);
     await hand(on.base, 'yours');
