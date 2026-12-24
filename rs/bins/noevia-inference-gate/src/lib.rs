@@ -23,6 +23,8 @@
 //!   is served by class, `user > agent > background`, then in arrival order; a running generation is
 //!   never cancelled. Agents and background jobs yield to people by polling the web server's
 //!   `GET /api/inference/queue`: `waiting > 0` means somebody is queued, so pause between steps;
+//! - `GET /gate/v1/events` and `GET /gate/v1/state`: the live status of a request and of the engine
+//!   (`INFERENCE_GATE_LIVE_STATUS`; no such routes when it is off), see `live.rs`;
 //! - `GET /gate/v1/agent-status`, admin only: the always-online agent's status (counts only,
 //!   rebuilt from the file `GATE_AGENT_STATUS_FILE` names; no such route when it is unset), see
 //!   `agent_status.rs`;
@@ -64,6 +66,7 @@ pub(crate) mod eof_watch;
 mod forward;
 pub mod identity;
 mod leases;
+pub mod live;
 pub mod prefill_policy;
 mod queue;
 mod respond;
@@ -91,15 +94,17 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 /// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
 /// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
 /// and a path used only as a match pattern can be compiled away.
-pub const ROUTES: [&str; 12] = [
+pub const ROUTES: [&str; 14] = [
     "/gate/v1",
     "/gate/v1/agent-status",
+    "/gate/v1/events",
     "/gate/v1/health",
     "/gate/v1/leases",
     "/gate/v1/maintenance",
     "/gate/v1/metrics",
     "/gate/v1/queue",
     "/gate/v1/scheduled-wake",
+    "/gate/v1/state",
     "/gate/v1/status",
     "/gate/v1/user-active",
     "/gate/v1/user-waiting",
@@ -126,6 +131,10 @@ pub struct GateConfig {
     pub agent_status_file: Option<std::path::PathBuf>,
     /// `POST /gate/v1/scheduled-wake`. `None`: the route does not exist.
     pub scheduled_wake: Option<scheduled_wake::ScheduledWake>,
+    /// `GET /gate/v1/events` and `GET /gate/v1/state` (`INFERENCE_GATE_LIVE_STATUS`). `None`: the
+    /// routes do not exist and requests are forwarded and logged as without them. While it is on, a
+    /// ticket opens a feed, so no log line carries one.
+    pub live_status: Option<live::LiveStatus>,
     /// Optional Ed25519 signing identity loaded from `INFERENCE_GATE_IDENTITY_KEY_FILE`.
     /// When set, health and owner-activity responses carrying a valid `x-noevia-gate-nonce`
     /// header are signed with `x-noevia-gate-sig` and `x-noevia-gate-pubkey` (`noevia#4143`).
@@ -265,6 +274,7 @@ impl GateConfig {
             admin_token: None,
             agent_status_file: None,
             scheduled_wake: None,
+            live_status: None,
             identity_key: None,
             admission: Config::default(),
             max_body_bytes: 64 * 1024 * 1024,
@@ -336,6 +346,8 @@ pub(crate) struct WaiterLog {
     pub(crate) client: String,
     pub(crate) by_hold: bool,
     pub(crate) owner_hold: bool,
+    /// The live status of a wait for a lease (a request keeps its own).
+    pub(crate) turn: Option<live::Turn>,
 }
 
 struct Inner {
@@ -466,6 +478,8 @@ pub(crate) struct Gate {
     unknown_reads: AtomicU64,
     /// Cached per-model `reasoning_effort` template capabilities (10 min TTL; cleared on unload/reload).
     pub(crate) effort_caps: chat_template_caps::reasoning_effort::EffortCapsCache,
+    /// The live status feeds; `None` while they are switched off.
+    pub(crate) live: Option<Arc<live::Live>>,
 }
 
 impl Gate {
@@ -483,7 +497,12 @@ impl Gate {
             .max_buffered_bytes
             .div_ceil(buffer_unit)
             .clamp(1, Semaphore::MAX_PERMITS);
+        let start = Instant::now();
         Arc::new(Self {
+            live: cfg
+                .live_status
+                .clone()
+                .map(|limits| live::Live::new(limits, start)),
             inner: Mutex::new(Inner {
                 sched: {
                     let mut sched = Scheduler::new(cfg.admission.clone());
@@ -511,7 +530,7 @@ impl Gate {
                 slot_busy_global_gen: 0,
             }),
             cfg,
-            start: Instant::now(),
+            start,
             client,
             buffer: Arc::new(Semaphore::new(permits)),
             buffer_unit,
@@ -574,7 +593,12 @@ impl Gate {
                     grant,
                     waited_ms,
                 } => {
-                    let wlog = inner.waiter_log.remove(&waiter);
+                    let mut wlog = inner.waiter_log.remove(&waiter);
+                    if let (Grant::Lease(k), Some(turn)) =
+                        (&grant, wlog.as_mut().and_then(|w| w.turn.take()))
+                    {
+                        turn.leased(*k);
+                    }
                     let model = match &grant {
                         Grant::Request(t) => Some(t.model.clone()),
                         Grant::Lease(k) => inner.sched.lease_model(*k).map(str::to_owned),
@@ -602,7 +626,7 @@ impl Gate {
                         ("client", client.into()),
                         ("owner_hold", owner_hold.into()),
                     ];
-                    if let Some(ticket) = ticket {
+                    if let Some(ticket) = ticket.filter(|_| self.logs_tickets()) {
                         fields.push(("ticket", ticket.into()));
                     }
                     self.emit_log("gate.grant", &fields);
@@ -626,7 +650,9 @@ impl Gate {
                     refusal,
                     waited_ms,
                 } => {
-                    inner.waiter_log.remove(&waiter);
+                    if let Some(turn) = inner.waiter_log.remove(&waiter).and_then(|w| w.turn) {
+                        turn.refused(refusal);
+                    }
                     log(
                         "gate.refuse",
                         &[
@@ -1473,6 +1499,11 @@ pub(crate) fn log(event: &str, fields: &[(&str, serde_json::Value)]) {
 }
 
 impl Gate {
+    /// With the live status on, a ticket opens the feed of its request, so it stays out of the log.
+    pub(crate) fn logs_tickets(&self) -> bool {
+        self.live.is_none()
+    }
+
     pub(crate) fn emit_log(&self, event: &str, fields: &[(&str, serde_json::Value)]) {
         let obj = log_object(event, fields);
         if let Some(sink) = &self.cfg.log_sink {
@@ -1572,6 +1603,8 @@ pub(crate) struct InflightGuard {
     finish: FinishKind,
     /// Keeps the per-connection EOF/RST watcher active until this guarded request ends or drops.
     eof_watch: Option<eof_watch::EofWatchGuard>,
+    /// Its live status, while that is switched on.
+    live: Option<live::LiveCall>,
 }
 
 impl InflightGuard {
@@ -1595,7 +1628,24 @@ impl InflightGuard {
             phase: ClientGonePhase::AwaitHeaders,
             finish: FinishKind::ClientGone,
             eof_watch: None,
+            live: None,
         }
+    }
+
+    /// Starts the live status of this chat request, followed (`turn`) or not.
+    pub(crate) fn begin_live(&mut self, turn: Option<live::Turn>) {
+        if let (Some(live), Some(ticket)) = (&self.gate.live, &self.ticket) {
+            let inner = self.gate.lock();
+            self.live = Some(live.run(&inner.sched, &ticket.model, ticket.class, turn));
+        }
+    }
+
+    pub(crate) fn live(&mut self) -> Option<&mut live::LiveCall> {
+        self.live.as_mut()
+    }
+
+    pub(crate) fn live_ref(&self) -> Option<&live::LiveCall> {
+        self.live.as_ref()
     }
 
     /// Whether this request runs at `Priority::User` — either by its request class or by its
@@ -1694,6 +1744,9 @@ impl InflightGuard {
         if let Some(id) = self.ticket_id.as_deref() {
             self.gate.lock().prefill.remove(id);
         }
+        if let Some(live) = self.live.as_mut() {
+            live.word(None);
+        }
     }
 
     /// The model the request runs on.
@@ -1779,6 +1832,7 @@ impl Drop for SlotLease {
 impl Drop for InflightGuard {
     fn drop(&mut self) {
         let _ = self.reserved_slot.take();
+        let live = self.live.take();
         if let Some(ticket) = self.ticket.take() {
             let completed = self.finish == FinishKind::Completed;
             let client_gone = self.finish == FinishKind::ClientGone;
@@ -1802,6 +1856,10 @@ impl Drop for InflightGuard {
                 }
                 elapsed
             });
+            // Only now: whoever reads that it is over finds the slot free.
+            if let Some(live) = live {
+                live.conclude(self.finish);
+            }
             if client_gone {
                 let gone_fields: Vec<(&str, serde_json::Value)> = vec![
                     ("class", ticket.class.as_str().into()),
@@ -1825,7 +1883,11 @@ impl Drop for InflightGuard {
             if preempted {
                 done_fields.push(("yielded_for_user", true.into()));
             }
-            if let Some(id) = self.ticket_id.as_deref() {
+            if let Some(id) = self
+                .ticket_id
+                .as_deref()
+                .filter(|_| self.gate.logs_tickets())
+            {
                 done_fields.push(("ticket", id.into()));
             }
             if self.gate.cfg.log_cache_stats {
@@ -2004,6 +2066,9 @@ async fn run_with_splitter(
             loop {
                 interval.tick().await;
                 gate.with(|_, _| ());
+                if let Some(live) = &gate.live {
+                    live.sweep(&gate.lock());
+                }
             }
         })
     };
@@ -2215,6 +2280,7 @@ pub(crate) async fn admit_request(
     client: &str,
     client_source: ClientSource,
     following: Option<bool>,
+    turn: Option<&live::Turn>,
 ) -> Result<Option<InflightGuard>, Refusal> {
     if following.is_none() && !gate.known(model).await {
         return Err(Refusal::ModelNotFound);
@@ -2282,8 +2348,12 @@ pub(crate) async fn admit_request(
                             by_hold: by_hold.is_some(),
                             owner_hold: by_hold.is_none()
                                 && inner.sched.waits_for_owner_hold(now, *waiter),
+                            turn: None,
                         },
                     );
+                    if let Some(turn) = turn {
+                        turn.queued(*waiter);
+                    }
                 }
             }
             let rx = match &arrival {
@@ -2306,6 +2376,9 @@ pub(crate) async fn admit_request(
             gate.count_refusal(Refusal::GateBusy);
             return Err(Refusal::GateBusy);
         };
+        if let Some(turn) = turn {
+            turn.held();
+        }
         if !wait_for_hold_end(gate, wait.saturating_sub(started.elapsed())).await {
             gate.count_refusal(Refusal::MaintenanceHeld);
             return Err(Refusal::MaintenanceHeld);
@@ -2331,7 +2404,7 @@ pub(crate) async fn admit_request(
                 ("class", meta.class.as_str().into()),
                 ("client", client.into()),
             ];
-            if let Some(id) = claimed_ticket.as_deref() {
+            if let Some(id) = claimed_ticket.as_deref().filter(|_| gate.logs_tickets()) {
                 fields.push(("ticket", id.into()));
             }
             gate.emit_log("gate.queue", &fields);
@@ -2869,6 +2942,7 @@ fn gate_start_fields(cfg: &GateConfig) -> Vec<(&'static str, serde_json::Value)>
     start_fields.push(("log_cache_stats", cfg.log_cache_stats.into()));
     start_fields.push(("emit_no_persist", cfg.emit_no_persist.into()));
     start_fields.push(("eof_watch_ms", cfg.eof_watch_ms.into()));
+    start_fields.push(("live_status", cfg.live_status.is_some().into()));
     start_fields.push(("hold_exempt_clients", cfg.hold_exempt_clients.len().into()));
     start_fields
 }
