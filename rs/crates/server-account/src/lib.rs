@@ -132,6 +132,14 @@ impl Reply {
         Self::json(status, &JValue::obj([("error", JValue::from(message))]))
     }
 
+    /// The session gate's 401.
+    fn unauthorized() -> Self {
+        let mut r = Self::error(401, "unauthorized");
+        r.headers
+            .push(("WWW-Authenticate".into(), "Bearer realm=\"cowork\"".into()));
+        r
+    }
+
     fn with_cookies(mut self, cookies: Vec<String>) -> Self {
         self.cookies = cookies;
         self
@@ -345,10 +353,7 @@ impl Account {
             None
         };
         if api && !PUBLIC_AUTH_ROUTES.contains(&req.path.as_str()) && authn.is_none() {
-            let mut r = Reply::error(401, "unauthorized");
-            r.headers
-                .push(("WWW-Authenticate".into(), "Bearer realm=\"cowork\"".into()));
-            return Ok(r.into());
+            return Ok(Reply::unauthorized().into());
         }
         let Some(authn) = authn else {
             return Ok(Outcome::Pass);
