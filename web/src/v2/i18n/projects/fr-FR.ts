@@ -253,6 +253,7 @@ export const FR_FR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Refuser",
   "projects.approval.allowTask": "Autoriser pour cette tâche",
   "projects.approval.advice": "Le verdict du relecteur n’est qu’un avis. Seule votre réponse accepte la modification, une à la fois. Une carte sans réponse compte comme un refus.",
+  "projects.approval.acceptInCode": "Les lignes modifiées se trouvent dans Code. Ouvrez-le là pour accepter la modification ; ici, vous pouvez seulement la refuser.",
   "projects.approval.everyTime": "Ce type d’autorisation est demandé à chaque fois.",
   "projects.approval.files": "Fichiers",
   "projects.approval.scopeTitle": "Ce que fait chaque réponse",

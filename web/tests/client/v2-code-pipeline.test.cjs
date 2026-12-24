@@ -147,7 +147,10 @@ test('the same cards show in the chat: a pipeline task started from Task mode sh
     await d.settle(150);
     assert.ok(d.q('ol[aria-label="Stages of this task"]'));
     assert.ok(d.q('section[aria-label="Evidence for revision 2"]'));
-    assert.match(d.q('[role="group"][aria-label="Accept the finished change"]').textContent, /Accept and merge into main/);
+    const card = d.q('[role="group"][aria-label="Accept the finished change"]');
+    assert.deepEqual([...card.querySelectorAll('button')].map((b) => b.textContent), ['Decline', 'Open in Code'], 'no accept where the changed lines are not');
+    assert.match(card.textContent, /The changed lines are in Code\. Open it there to accept the change/);
+    assert.doesNotMatch(card.textContent, /Only your answer accepts/);
     assert.deepEqual([...d.qa('ul[aria-label="What the reviewer found"] li')].map((li) => li.textContent), ['Minor · a.js: Rename x', 'Blocker: Missing test']);
     await d.click(d.byText('button', 'Open in Code'));
     assert.equal(d.w.location.hash, '#/code/p1/t9', 'where the change itself can be read');

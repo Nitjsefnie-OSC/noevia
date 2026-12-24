@@ -253,6 +253,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Avslå",
   "projects.approval.allowTask": "Tillat for denne oppgaven",
   "projects.approval.advice": "Vurderingen fra gjennomgangen er et råd. Bare svaret ditt godtar endringen, én endring om gangen. Et kort som blir stående ubesvart, regnes som avslag.",
+  "projects.approval.acceptInCode": "De endrede linjene står i Kode. Åpne der for å godta endringen; her kan du bare avslå den.",
   "projects.approval.everyTime": "Denne typen tillatelse spørres det om hver gang.",
   "projects.approval.files": "Filer",
   "projects.approval.scopeTitle": "Hva hvert svar gjør",

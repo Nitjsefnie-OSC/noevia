@@ -253,6 +253,7 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Rifiuta",
   "projects.approval.allowTask": "Consenti per questa attività",
   "projects.approval.advice": "Il verdetto del revisore è un consiglio. Solo la tua risposta accetta la modifica, una alla volta. Una scheda senza risposta conta come rifiuto.",
+  "projects.approval.acceptInCode": "Le righe modificate sono in Codice. Apri lì per accettare la modifica; qui puoi solo rifiutarla.",
   "projects.approval.everyTime": "Questo tipo di permesso viene chiesto ogni volta.",
   "projects.approval.files": "File",
   "projects.approval.scopeTitle": "Cosa fa ogni risposta",

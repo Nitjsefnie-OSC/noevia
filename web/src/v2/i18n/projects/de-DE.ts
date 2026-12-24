@@ -253,6 +253,7 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Ablehnen",
   "projects.approval.allowTask": "Für diese Aufgabe erlauben",
   "projects.approval.advice": "Das Urteil des Prüfers ist ein Rat. Nur deine Antwort nimmt die Änderung an, eine Änderung nach der anderen. Eine unbeantwortete Karte gilt als Ablehnung.",
+  "projects.approval.acceptInCode": "Die geänderten Zeilen stehen in Code. Öffne es dort, um die Änderung anzunehmen; hier kannst du sie nur ablehnen.",
   "projects.approval.everyTime": "Diese Art von Berechtigung wird jedes Mal abgefragt.",
   "projects.approval.files": "Dateien",
   "projects.approval.scopeTitle": "Was jede Antwort bewirkt",

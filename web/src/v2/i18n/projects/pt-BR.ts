@@ -253,6 +253,7 @@ export const PT_BR_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Recusar",
   "projects.approval.allowTask": "Permitir para esta tarefa",
   "projects.approval.advice": "O veredito do revisor é um conselho. Só a sua resposta aceita a alteração, uma de cada vez. Um cartão sem resposta conta como recusa.",
+  "projects.approval.acceptInCode": "As linhas alteradas estão em Código. Abra lá para aceitar a alteração; aqui você só pode recusá-la.",
   "projects.approval.everyTime": "Este tipo de permissão é pedido todas as vezes.",
   "projects.approval.files": "Arquivos",
   "projects.approval.scopeTitle": "O que cada resposta faz",

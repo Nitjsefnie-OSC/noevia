@@ -253,6 +253,7 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Rechazar",
   "projects.approval.allowTask": "Permitir para esta tarea",
   "projects.approval.advice": "El veredicto del revisor es un consejo. Solo tu respuesta acepta el cambio, un cambio cada vez. Una tarjeta sin respuesta cuenta como rechazo.",
+  "projects.approval.acceptInCode": "Las líneas cambiadas están en Código. Ábrelo allí para aceptar el cambio; aquí solo puedes rechazarlo.",
   "projects.approval.everyTime": "Este tipo de permiso se pide siempre.",
   "projects.approval.files": "Archivos",
   "projects.approval.scopeTitle": "Qué hace cada respuesta",

@@ -252,6 +252,7 @@ export const EN_GB_PROJECTS = {
   "projects.approval.decline": "Decline",
   "projects.approval.allowTask": "Allow for this task",
   "projects.approval.advice": "The reviewer’s verdict is advice. Only your answer accepts the change, one change at a time. A card left unanswered counts as a decline.",
+  "projects.approval.acceptInCode": "The changed lines are in Code. Open it there to accept the change; here you can only decline it.",
   "projects.approval.everyTime": "This kind of permission is asked every time.",
   "projects.approval.files": "Files",
   "projects.approval.scopeTitle": "What each answer does",

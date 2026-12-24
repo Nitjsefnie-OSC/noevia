@@ -253,6 +253,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Weigeren",
   "projects.approval.allowTask": "Toestaan voor deze taak",
   "projects.approval.advice": "Het oordeel van de beoordelaar is een advies. Alleen jouw antwoord accepteert de wijziging, één wijziging tegelijk. Een kaart zonder antwoord geldt als weigering.",
+  "projects.approval.acceptInCode": "De gewijzigde regels staan in Code. Open het daar om de wijziging te accepteren; hier kun je die alleen weigeren.",
   "projects.approval.everyTime": "Dit soort toestemming wordt elke keer gevraagd.",
   "projects.approval.files": "Bestanden",
   "projects.approval.scopeTitle": "Wat elk antwoord doet",

@@ -253,6 +253,7 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.approval.decline": "Avvisa",
   "projects.approval.allowTask": "Tillåt för den här uppgiften",
   "projects.approval.advice": "Granskarens utlåtande är ett råd. Bara ditt svar godtar ändringen, en ändring i taget. Ett obesvarat kort räknas som ett nej.",
+  "projects.approval.acceptInCode": "De ändrade raderna finns i Kod. Öppna där för att godkänna ändringen; här kan du bara avböja den.",
   "projects.approval.everyTime": "Den här typen av tillstånd frågas det efter varje gång.",
   "projects.approval.files": "Filer",
   "projects.approval.scopeTitle": "Vad varje svar gör",
