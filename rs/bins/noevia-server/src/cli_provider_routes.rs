@@ -1475,8 +1475,7 @@ async fn picked_model(
         return Err(Box::new(unavailable()));
     };
     let one = Some(cli);
-    let (facts, installed) =
-        tokio::join!(facts_of(app, user, cli), installed_facts(paths, one));
+    let (facts, installed) = tokio::join!(facts_of(app, user, cli), installed_facts(paths, one));
     let Some(facts) = facts.map(|f| as_installed(f, &installed)) else {
         return Err(Box::new(unavailable()));
     };
