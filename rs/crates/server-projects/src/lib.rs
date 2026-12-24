@@ -72,6 +72,7 @@ pub mod config;
 pub mod context;
 pub mod context_window;
 pub mod diary_context;
+pub mod diary_folder;
 pub mod document_ingest;
 pub mod document_pages;
 pub mod extract;

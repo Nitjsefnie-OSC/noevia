@@ -24,6 +24,7 @@
 //! The documents are read by Docling alone: one whose worker is down is queued durably in
 //! `extraction-jobs.db` (`document.extraction: "queued"`) and read when it is back; there is no in-process
 //! PDF reader. A stored result is never extracted again.
+use crate::diary_folder::Diary;
 use crate::extract::{self, Budgeted, Engine, Limits, OcrBudget};
 use crate::lifecycle::Catalogue;
 use crate::source_reply as reply;
@@ -56,6 +57,9 @@ const TEXT_EXTENSIONS: [&str; 15] = [
     ".html",
     ".css",
 ];
+const DIARY_STAYS_OUT: &str = "Your Diary folder is never copied into a project.";
+const DIARY_UNREADABLE: &str =
+    "Where your Diary is could not be read, so nothing was refreshed. Try again shortly.";
 const BUSY_CODE: &str = "large-document-busy";
 const BUSY: &str = "Large-document processing is busy; refresh to retry.";
 pub const QUEUE_FAILED: &str =
@@ -76,6 +80,10 @@ pub struct SyncEnv<'a> {
     /// How long to wait for the project's source lock when another operation holds it, before answering
     /// 429 (a request that waited without end would pile up threads and bodies).
     pub lock_wait: Duration,
+    /// Where the account's Diary is now; asked when the refresh starts and again when it saves, because the
+    /// setting can change while storage is read. Nothing in that folder is copied (#4557).
+    /// `None`: it can't be read just now, and then nothing is refreshed.
+    pub diary: &'a dyn Fn() -> Option<Diary>,
 }
 
 /// The refusal an automatic sync meets before it starts (#1429): the latch holds this account's
@@ -378,6 +386,17 @@ impl Run<'_> {
         self.skip(fields);
     }
 
+    /// What is in the Diary folder is not copied; the answer says so once per place.
+    fn skip_diary(&mut self, folder: &str, at: &str) {
+        self.skip(vec![
+            ("folder", s(folder)),
+            ("file", s(at)),
+            ("reason", s(DIARY_STAYS_OUT)),
+            ("code", s("diary")),
+            ("retained", JValue::Bool(false)),
+        ]);
+    }
+
     /// A document that arrived: queued ones get their job written before the save.
     fn note_document(&mut self, file: &JValue, queued: bool, name: &str) {
         if !file.get("document").truthy() {
@@ -579,7 +598,19 @@ fn run_locked(env: &SyncEnv<'_>, engine: &Budgeted<'_>) -> Result<(Reply, Stats,
             None,
         ));
     }
-    let files_now = files_of(&project);
+    let Some(diary) = (env.diary)() else {
+        return Err(reply::error_reply(503, DIARY_UNREADABLE, None));
+    };
+    // Copies of an earlier version go first, with all that belongs to them.
+    if let Err(e) = crate::diary_folder::drop_copies(ctx, &diary) {
+        eprintln!("noevia-server: copies from the Diary folder could not be taken out: {e}");
+        return Err(reply::error_reply(503, DIARY_UNREADABLE, None));
+    }
+    // A copy of something in the Diary folder that an earlier version made is not kept, whatever else fails.
+    let files_now: Vec<JValue> = files_of(&project)
+        .into_iter()
+        .filter(|f| !diary.copied(&project, f))
+        .collect();
     let project_folder = project
         .get("projectFolder")
         .as_str()
@@ -605,6 +636,10 @@ fn run_locked(env: &SyncEnv<'_>, engine: &Budgeted<'_>) -> Result<(Reply, Stats,
         _ => 0,
     };
     for folder in &folders {
+        if diary.keeps_out_folder(&project, folder) {
+            run.skip_diary(folder, folder);
+            continue;
+        }
         let previous_of = |files: &[JValue]| -> Vec<JValue> {
             files
                 .iter()
@@ -633,12 +668,21 @@ fn run_locked(env: &SyncEnv<'_>, engine: &Budgeted<'_>) -> Result<(Reply, Stats,
         // folder meets must not rewrite what an earlier one said (core built the entry on the spot).
         type DirError = (String, StorageError, Halt);
         let dir_errors: std::cell::RefCell<Vec<DirError>> = Default::default();
+        let kept_out: std::cell::RefCell<Vec<String>> = Default::default();
         let tree = {
             let mut list = |d: &str| -> Result<Vec<Entry>, StorageError> {
                 if let Some((why, _)) = halted.borrow().as_ref() {
                     return Err(StorageError::new(502, why.clone()));
                 }
-                storage.list(d)
+                let mut entries = storage.list(d)?;
+                entries.retain(|e| {
+                    let out = diary.leaves_out(&project, &e.path);
+                    if out {
+                        kept_out.borrow_mut().push(e.path.clone());
+                    }
+                    !out
+                });
+                Ok(entries)
             };
             let mut on_err = |d: &str, e: &StorageError| {
                 halt_for(env, storage_ref, e, &mut halted.borrow_mut());
@@ -648,6 +692,9 @@ fn run_locked(env: &SyncEnv<'_>, engine: &Budgeted<'_>) -> Result<(Reply, Stats,
             };
             folder_import::list_tree(&mut list, folder, &exclude, &mut on_err)
         };
+        for path in kept_out.into_inner() {
+            run.skip_diary(folder, &path);
+        }
         // A listing that failed at the root halts through the same latch.
         run.halted = halted.into_inner();
         for (d, e, halted_then) in dir_errors.into_inner() {
@@ -1129,6 +1176,9 @@ fn finish(
             return (Err(changed()), false);
         };
         let prev = files_of(p);
+        let Some(diary) = (env.diary)() else {
+            return (Err(reply::error_reply(503, DIARY_UNREADABLE, None)), false);
+        };
         // An upload or folder edit may have completed while storage was being read. Preserve current
         // uploads and never reattach a detached folder.
         let current: BTreeSet<String> = strs(p.get("sourceFolders")).into_iter().collect();
@@ -1140,6 +1190,7 @@ fn finish(
                     .as_str()
                     .is_some_and(|x| current.contains(x))
                     && !folders.iter().any(|x| f.get("source").as_str() == Some(x))
+                    && !diary.copied(p, f)
             })
             .collect();
         let synced: Vec<&JValue> = from_folders
@@ -1148,6 +1199,7 @@ fn finish(
                 f.get("source")
                     .as_str()
                     .is_some_and(|x| current.contains(x))
+                    && !diary.copied(p, f)
             })
             .collect();
         // Existing uploads and other folders' sources are never dropped here; only newly synced files
@@ -1361,6 +1413,7 @@ mod tests {
         user: &'static str,
         engine: FakeEngine,
         storage: FakeStorage,
+        diary: Option<Diary>,
     }
 
     /// A fresh account id per rig, in the shape of [`USER`].
@@ -1390,6 +1443,7 @@ mod tests {
                     ..Default::default()
                 },
                 storage: FakeStorage::default(),
+                diary: Some(Diary::Unknown),
             }
         }
         fn dir(&self) -> std::path::PathBuf {
@@ -1418,6 +1472,7 @@ mod tests {
                 project_root: "root",
                 progress: &progress,
                 lock_wait: Duration::from_secs(5),
+                diary: &|| self.diary.clone(),
             });
             let Body::Json(text) = &reply.body else {
                 panic!()
@@ -1658,6 +1713,101 @@ mod tests {
             extract_queue::pending(&rig.dir(), "proj-a", "docs/r.pdf").is_none(),
             "its job is done"
         );
+    }
+
+    /// noevia#4557: made-up names; "docs" is linked and holds the Diary folder.
+    #[test]
+    fn the_diary_folder_in_a_linked_folder_is_never_read_or_copied() {
+        let mut rig = Rig::new(PROJECT);
+        rig.storage.put("docs/plan.md", b"plan");
+        rig.storage.put("docs/Diary/2031-01.md", b"entry");
+        rig.storage.put("docs/Diary/old/2030.md", b"entry");
+        rig.sync();
+        assert_eq!(
+            rig.names().len(),
+            3,
+            "without a Diary folder it is a folder like any other"
+        );
+        rig.diary = Some(Diary::of("webdav", "Docs/diary"));
+        let before = rig.storage.log().len();
+        let (reply, body) = rig.sync();
+        assert_eq!(reply.status, 200);
+        assert_eq!(rig.names(), ["docs/plan.md"], "earlier copies go too");
+        let log = rig.storage.log();
+        assert!(
+            !log[before..].iter().any(|l| l.contains("Diary")),
+            "nothing in it is listed or read: {:?}",
+            &log[before..]
+        );
+        let skips = skipped(&body);
+        assert_eq!(skips.len(), 1);
+        assert_eq!(skips[0].get("code").as_str(), Some("diary"));
+        assert_eq!(skips[0].get("file").as_str(), Some("docs/Diary"));
+        // The linked folder is the Diary folder itself: it is not even listed.
+        rig.diary = Some(Diary::of("nextcloud", "docs"));
+        let before = rig.storage.log().len();
+        let (_, body) = rig.sync();
+        assert_eq!(rig.names(), Vec::<String>::new());
+        assert_eq!(rig.storage.log().len(), before);
+        assert_eq!(skipped(&body)[0].get("code").as_str(), Some("diary"));
+    }
+
+    /// The project's own folder is what the person chose as Diary folder: only what Noevia sorted there is read.
+    #[test]
+    fn a_refresh_of_a_project_folder_that_is_the_diary_folder_reads_the_uploads_only() {
+        let mut rig = Rig::new(
+            r#"{"id":"proj-a","name":"A","chats":[],"instructionSkills":{},"projectFolder":"docs","sourceFolders":["docs"]}"#,
+        );
+        rig.storage.put("docs/2031-01.md", b"made-up entry");
+        rig.storage.put("docs/2031/02.md", b"made-up entry");
+        rig.storage.put("docs/Text/up.md", b"upload");
+        rig.diary = Some(Diary::of("webdav", "docs"));
+        assert_eq!(rig.sync().0.status, 200);
+        assert_eq!(rig.names(), ["docs/Text/up.md"]);
+        assert!(!rig
+            .storage
+            .log()
+            .iter()
+            .any(|l| l.contains("2031-01") || l.contains("2031/02")));
+    }
+
+    #[test]
+    fn without_knowing_where_the_diary_is_nothing_is_refreshed() {
+        let mut rig = Rig::new(PROJECT);
+        rig.storage.put("docs/plan.md", b"plan");
+        rig.diary = None;
+        assert_eq!(rig.sync().0.status, 503);
+        assert!(rig.names().is_empty() && rig.storage.log().is_empty());
+    }
+
+    /// The Diary folder is chosen while the storage is being read.
+    #[test]
+    fn a_diary_folder_chosen_during_a_refresh_counts_when_it_saves() {
+        let rig = Rig::new(PROJECT);
+        rig.storage.put("docs/plan.md", b"plan");
+        rig.storage.put("docs/Diary/2031-01.md", b"entry");
+        let asked = std::cell::Cell::new(0);
+        let progress = |_: &str| {};
+        let reply = run(&SyncEnv {
+            ctx: rig.ctx(),
+            project: "proj-a",
+            storage: &Storage::Remote(&rig.storage),
+            engine: &rig.engine,
+            limits: &LIMITS,
+            catalogue: None,
+            project_root: "root",
+            progress: &progress,
+            lock_wait: Duration::from_secs(5),
+            diary: &|| {
+                asked.set(asked.get() + 1);
+                Some(Diary::of(
+                    "webdav",
+                    if asked.get() == 1 { "" } else { "docs/Diary" },
+                ))
+            },
+        });
+        assert_eq!(reply.status, 200);
+        assert_eq!(rig.names(), ["docs/plan.md"]);
     }
 
     #[test]

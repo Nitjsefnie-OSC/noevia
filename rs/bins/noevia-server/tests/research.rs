@@ -1356,12 +1356,15 @@ async fn native_retrieval_answers_a_job_when_on_and_runs_beside_the_bridge_in_sh
         ("NOEVIA_FEATURE_RAG_RERANK", "1".to_owned()),
         ("RERANK_BASE_URL", "http://127.0.0.1:9".to_owned()),
     ];
-    for (mode, extra, shared) in [
-        ("on", &[][..], false),
-        ("shadow", &[][..], false),
-        ("off", &[][..], false),
-        ("on", &rerank[..], false),
-        ("on", &[][..], true),
+    // `listed`: the project still has the file the hits are from. Without it the index is behind the list, and
+    // nothing of the file is used (noevia#4557).
+    for (mode, extra, shared, listed) in [
+        ("on", &[][..], false, true),
+        ("on", &[][..], false, false),
+        ("shadow", &[][..], false, true),
+        ("off", &[][..], false, true),
+        ("on", &rerank[..], false, true),
+        ("on", &[][..], true, true),
     ] {
         let deferred = shared;
         let vector: Arc<Mutex<Vec<f64>>> = Arc::default();
@@ -1386,6 +1389,14 @@ async fn native_retrieval_answers_a_job_when_on_and_runs_beside_the_bridge_in_sh
         )
         .await;
         *vector.lock().unwrap() = seed_index(&f.user_dir().join("rag").join("p1.db"));
+        if listed {
+            let file = f.user_dir().join("projects.json");
+            let mut projects: Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            projects["projects"][0]["files"] =
+                json!([{"name": "qa-long-a.md", "content": "made up"}]);
+            std::fs::write(&file, projects.to_string()).unwrap();
+        }
         std::fs::write(
             f.data.join("embedding-config.json"),
             json!({"version": 1, "active": {"model": "qa-embed-map", "profile": "embeddinggemma-2",
@@ -1409,7 +1420,11 @@ async fn native_retrieval_answers_a_job_when_on_and_runs_beside_the_bridge_in_sh
             .as_str()
             .unwrap()
             .contains("qa-long-a.md");
-        assert_eq!(cited, mode == "on" && !deferred, "{mode}: {done}");
+        assert_eq!(
+            cited,
+            mode == "on" && !deferred && listed,
+            "{mode} {listed}: {done}"
+        );
         let bridge = f.node.count("POST /internal/research/retrieve");
         if mode == "shadow" {
             // The native search runs beside the bridge, detached: it may finish after the job.
