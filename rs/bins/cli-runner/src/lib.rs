@@ -47,6 +47,10 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
 /// The longest a request waits for the start-up version probes. Under the front's 10 s limit on a runner call, so
 /// that its "starting" answer arrives.
 const PROBE_WAIT: Duration = Duration::from_secs(8);
+/// How long a finished sign-in can still be read after its time, so that a reader that comes back gets how it ended.
+const KEEP_FINISHED_MS: i64 = 2 * 60 * 1000;
+/// An account that was refused a sign-in for want of a slot waits for one this long after it last asked.
+const WAIT_MS: i64 = 60 * 1000;
 /// The most a status command may print.
 const STATUS_MAX: usize = 64 * 1024;
 
@@ -81,7 +85,11 @@ struct Inner {
     key: [u8; KEY_LEN],
     state: Mutex<State>,
     gate: Gate,
+    /// The one-time values of capabilities already used, until they expire.
+    used: Mutex<HashMap<String, i64>>,
     logins: Mutex<HashMap<String, Arc<Login>>>,
+    /// Who waits for a sign-in slot of a CLI.
+    waiting: Mutex<HashMap<Cli, Waiter>>,
     last_refresh: Mutex<HashMap<(u32, Cli), i64>>,
     in_flight: Mutex<HashSet<(u32, Cli)>>,
     /// A CLI's version, read once (`--version` is the same for every account).
@@ -102,6 +110,21 @@ struct Inner {
     turn_gate: tokio::sync::Mutex<()>,
     /// `true` once the start-up version probes are done: until then they may hold a CLI's only process slot.
     probed: tokio::sync::watch::Sender<bool>,
+}
+
+/// The account that waits for a CLI's sign-in slot.
+struct Waiter {
+    hash: String,
+    /// When it last asked.
+    asked: i64,
+    /// A sign-in ended for it: nobody else starts one before the waiter had its chance.
+    gave_way: bool,
+}
+
+impl Waiter {
+    fn still_waits(&self) -> bool {
+        now_ms() - self.asked < WAIT_MS
+    }
 }
 
 /// The turn an account runs now.
@@ -433,7 +456,9 @@ pub async fn start(mut cfg: Config) -> std::io::Result<Handle> {
         cfg,
         key,
         state: Mutex::new(state),
+        used: Mutex::new(HashMap::new()),
         logins: Mutex::new(HashMap::new()),
+        waiting: Mutex::new(HashMap::new()),
         last_refresh: Mutex::new(HashMap::new()),
         in_flight: Mutex::new(HashSet::new()),
         versions: Mutex::new(HashMap::new()),
@@ -666,8 +691,10 @@ impl Inner {
             write_line(&mut write, &Answer::refused(Refusal::BadRequest)).await;
             return;
         };
-        let cap = match cli_runner_proto::verify(&self.key, &req.cap, now_ms()) {
-            Ok(c) if Some(c.op) == req.op && c.cli == req.cli => c,
+        // One time for both checks: what is still good for the first is remembered by the second.
+        let now = now_ms();
+        let cap = match cli_runner_proto::verify(&self.key, &req.cap, now) {
+            Ok(c) if c.covers(&req) && self.first_use(&c, now) => c,
             _ => {
                 write_line(&mut write, &Answer::refused(Refusal::Forbidden)).await;
                 return;
@@ -699,6 +726,15 @@ impl Inner {
         let answer = self.dispatch(&hash, &cap, req).await;
         log(&hash, cap.cli, op_name(cap.op), None, started, bytes);
         write_line(&mut write, &answer).await;
+    }
+
+    /// Whether this capability was not used before (and marks it used). An expired one is refused anyway, so only those
+    /// still good are remembered.
+    fn first_use(&self, cap: &Capability, now: i64) -> bool {
+        self.used.lock().is_ok_and(|mut used| {
+            used.retain(|_, exp| *exp >= now);
+            used.insert(cap.nonce.clone(), cap.exp).is_none()
+        })
     }
 
     /// `false`: the start-up version probes have not finished within `limit`.
@@ -1190,8 +1226,9 @@ impl Inner {
         let Ok(dir) = home::ensure_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) else {
             return Answer::refused(Refusal::Internal);
         };
-        let Ok(permit) = self.gate.admit(cli) else {
-            return Answer::refused(Refusal::Busy);
+        let permit = match self.sign_in_slot(hash, cli) {
+            Some(permit) => permit,
+            None => return Answer::refused(Refusal::Busy),
         };
         let args: Vec<OsString> = match cli {
             Cli::Claude => vec!["auth".into(), "login".into()],
@@ -1288,6 +1325,51 @@ impl Inner {
         }
     }
 
+    /// A process slot for a sign-in. An account that finds none free is remembered as waiting for one.
+    fn sign_in_slot(&self, hash: &str, cli: Cli) -> Option<admission::Permit> {
+        let mut waiting = self.waiting.lock().ok()?;
+        waiting.retain(|_, w| w.still_waits());
+        let other = waiting.get(&cli).filter(|w| w.hash != hash);
+        if other.is_some_and(|w| w.gave_way) {
+            return None;
+        }
+        match self.gate.admit(cli) {
+            Ok(permit) => {
+                if other.is_none() {
+                    waiting.remove(&cli);
+                }
+                Some(permit)
+            }
+            Err(admission::Busy::Processes) => {
+                let asked = now_ms();
+                waiting
+                    .entry(cli)
+                    .and_modify(|w| {
+                        if w.hash == hash {
+                            w.asked = asked;
+                        }
+                    })
+                    .or_insert_with(|| Waiter {
+                        hash: hash.to_owned(),
+                        asked,
+                        gave_way: false,
+                    });
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Whether `l`, which had its share of time, ends now for another account that waits. One sign-in ends per waiter.
+    fn gives_way(&self, l: &Login) -> bool {
+        self.waiting.lock().is_ok_and(|mut waiting| {
+            let waiter = waiting
+                .get_mut(&l.cli)
+                .filter(|w| w.still_waits() && w.hash != l.owner && !w.gave_way);
+            waiter.map(|w| w.gave_way = true).is_some()
+        })
+    }
+
     async fn pump(
         self: Arc<Self>,
         l: Arc<Login>,
@@ -1300,6 +1382,9 @@ impl Inner {
         let mut bytes = 0usize;
         let expiry = tokio::time::Instant::now()
             + Duration::from_millis(u64::try_from((l.expires_at - now_ms()).max(0)).unwrap_or(0));
+        let shared = tokio::time::Instant::now()
+            + Duration::from_millis(u64::try_from(self.cfg.login_shared_ms).unwrap_or(0));
+        let mut share = tokio::time::interval_at(shared, Duration::from_millis(500));
         let mut code: Option<i32> = None;
         let mut drain_until: Option<tokio::time::Instant> = None;
         let mut reader_open = true;
@@ -1333,6 +1418,12 @@ impl Inner {
                 () = tokio::time::sleep_until(expiry), if code.is_none() && !l.timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
                     l.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
                     spawn::kill_group(l.pid);
+                },
+                _ = share.tick(), if code.is_none() && !l.timed_out.load(std::sync::atomic::Ordering::SeqCst) => {
+                    if self.gives_way(&l) {
+                        l.timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                        spawn::kill_group(l.pid);
+                    }
                 },
                 () = tokio::time::sleep(Duration::from_millis(50)), if drain_until.is_some() => {},
             }
@@ -1535,7 +1626,7 @@ impl Inner {
             Cli::Agy => home::sweep_agy_home,
             _ => home::sweep_codex_home,
         };
-        if sweep(&dirs.cli_home).is_err() {
+        if sweep(&dirs.cli_home, self.cfg.privileged.then_some(uid)).is_err() {
             eprintln!(
                 "cli-runner: a {} home could not be emptied after a turn",
                 cli.as_str()
@@ -1708,7 +1799,8 @@ impl Inner {
             }
             revoke = self.cli_logout(uid, cli).await;
             // Local home is always deleted even when remote revoke failed or timed out (#4110).
-            if home::remove_cli_home(&self.cfg.homes, uid, cli.as_str()).is_err() {
+            let owner = self.cfg.privileged.then_some(uid);
+            if home::remove_cli_home(&self.cfg.homes, uid, cli.as_str(), owner).is_err() {
                 return Answer::refused(Refusal::Internal);
             }
             let mut k = self.known(uid, cli).unwrap_or_default();
@@ -1763,7 +1855,8 @@ impl Inner {
     /// local home existed and the provider revoke did not complete cleanly (#4110).
     async fn cli_logout(&self, uid: u32, cli: Cli) -> Result<(), RevokeFailure> {
         let dir = home::cli_dir(&self.cfg.homes, uid, cli.as_str());
-        if !dir.is_dir() {
+        let owner = self.cfg.privileged.then_some(uid);
+        if !home::has_cli_home(&self.cfg.homes, uid, cli.as_str(), owner) {
             return Ok(());
         }
         if !is_executable(&self.cfg.bin(cli)) {
@@ -1866,7 +1959,8 @@ impl Inner {
                     unconfirmed.push(cli);
                 }
             }
-            if home::remove_account(&self.cfg.homes, uid).is_err() {
+            let owner = self.cfg.privileged.then_some(uid);
+            if home::remove_account(&self.cfg.homes, uid, owner).is_err() {
                 return Answer::refused(Refusal::Internal);
             }
         }
@@ -1886,9 +1980,10 @@ impl Inner {
         }
     }
 
-    /// Finished logins are kept for reattach until they expire, then forgotten.
+    /// Finished logins are kept for reattach until a little after they expire (one that ran out of time ends right at
+    /// that moment), then forgotten.
     fn purge_logins(&self) {
-        let now = now_ms();
+        let now = now_ms() - KEEP_FINISHED_MS;
         if let Ok(mut m) = self.logins.lock() {
             m.retain(|_, l| !l.is_finished() || l.expires_at > now);
         }
@@ -1968,6 +2063,82 @@ mod tests {
         // A web uid set inside the account range is still refused.
         cfg.peer_uid = Some(cfg.uid_base + 5);
         assert!(!peer_allowed(&cfg, Ok(cfg.uid_base + 5)));
+    }
+
+    fn test_config(root: &Path) -> Config {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bin");
+        let mut cfg = Config::defaults(root.join("homes"), root.join("run"), fixtures);
+        cfg.admission.meminfo = root.join("no-meminfo");
+        cfg.admission.cgroup_dir = root.join("no-cgroup");
+        cfg
+    }
+
+    async fn within(what: &str, mut done: impl AsyncFnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done().await {
+            assert!(Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_that_ran_out_of_time_can_still_be_read() {
+        let t = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(t.path());
+        cfg.login_ttl_ms = 300;
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        assert!(inner.probed_within(Duration::from_secs(15)).await);
+        let a = inner.login("a", Cli::Claude).await;
+        let id = a.login_id.unwrap();
+        let find = || inner.find("a", Cli::Claude, Some(&id));
+        within("it did not end", async || find().unwrap().is_finished()).await;
+        assert!(now_ms() > a.expires_at.unwrap());
+        inner.purge_logins();
+        let l = find().unwrap();
+        assert!(l.attach(None).done);
+        runner.shutdown();
+    }
+
+    /// agy and codex run one process at a time for everybody. A sign-in left waiting at its prompt ends for the next
+    /// account once it had its share of time, not before, and does not take the slot back first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_waiting_sign_in_gives_way_to_the_next_account() {
+        let t = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(t.path());
+        cfg.login_shared_ms = 2500;
+        let runner = start(cfg).await.unwrap();
+        let inner = Arc::clone(&runner.inner);
+        assert!(inner.probed_within(Duration::from_secs(15)).await);
+        let begun = Instant::now();
+        let first = inner.login("a", Cli::Agy).await.login_id.unwrap();
+        let first = inner.find("a", Cli::Agy, Some(&first)).unwrap();
+        assert_eq!(
+            inner.login("b", Cli::Agy).await.refusal,
+            Some(Refusal::Busy)
+        );
+        within("the first never gave way", async || first.is_finished()).await;
+        assert!(begun.elapsed() >= Duration::from_millis(2400), "too soon");
+        let ended = first.attach(None).events;
+        assert!(ended.iter().any(|e| matches!(
+            e,
+            Event::Exit {
+                reason: cli_runner_proto::ExitReason::Timeout,
+                ..
+            }
+        )));
+        // The slot is free: neither the one that gave way nor a third gets it, the one that waits does.
+        for other in ["a", "c"] {
+            let answer = inner.login(other, Cli::Agy).await;
+            assert_eq!(answer.refusal, Some(Refusal::Busy), "{other}");
+        }
+        let second = inner.login("b", Cli::Agy).await;
+        assert!(second.ok, "{second:?}");
+        // Nobody waits any more (the refusals above did not count as waiting): it keeps its time.
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        let second = inner.find("b", Cli::Agy, second.login_id.as_deref());
+        assert!(!second.unwrap().is_finished());
+        runner.shutdown();
     }
 
     /// T2 #4063 M1: sign-out and account deletion claim the home in one step, so neither a turn nor a sign-in can

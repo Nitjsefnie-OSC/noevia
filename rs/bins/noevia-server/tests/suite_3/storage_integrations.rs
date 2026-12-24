@@ -2475,3 +2475,59 @@ async fn storage_space_finds_the_personal_space_address() {
     assert!(proofs(d.path()).is_none());
     f.stop().await;
 }
+
+/// noevia#4557: made-up files. A project holds copies of what the person now makes their Diary folder.
+#[tokio::test]
+async fn copies_leave_the_projects_when_a_diary_folder_is_chosen_and_at_start_up() {
+    let d = tempfile::tempdir().unwrap();
+    let db = seed(d.path());
+    let dir = d.path().join("users").join(A);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = || {
+        std::fs::write(
+            dir.join("projects.json"),
+            serde_json::json!({"projects":[{"id":"qa","name":"QA","sourceFolders":["Notes"],"files":[
+                {"name":"Notes/plan.md","source":"Notes","content":"plan"},
+                {"name":"Notes/Diary/2031-01.md","source":"Notes","content":"made-up entry"},
+                {"name":"upload.md","content":"upload"},
+            ]}]})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let names = || -> Vec<String> {
+        let all = j(&std::fs::read_to_string(dir.join("projects.json")).unwrap());
+        let files = all["projects"][0]["files"].as_array().unwrap();
+        files
+            .iter()
+            .map(|f| f["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let left = ["Notes/plan.md", "upload.md"];
+    write();
+    let dav = upstream(false).await;
+    dav.set(|_: &Seen| now(reply("207 Multi-Status", "", "")));
+    let f = front(d.path()).await;
+    let save = |root: &str| {
+        format!(
+            r#"{{"kind":"webdav","baseUrl":"{}/dav","username":"alice","secret":"synthetic-secret","corpusRoot":"{root}"}}"#,
+            dav.base("http")
+        )
+    };
+    assert_eq!(put(f.addr, ADMIN, &save("Elsewhere")).await.0, 200);
+    assert_eq!(names().len(), 3, "another folder: nothing goes");
+    assert_eq!(put(f.addr, ADMIN, &save("Notes/Diary")).await.0, 200);
+    assert_eq!(names(), left);
+    // Copies an earlier version left behind go before anybody is served.
+    write();
+    let env = std::collections::HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".to_string()),
+        ("UI_DATA_DIR", d.path().display().to_string()),
+    ]);
+    let app = noevia_server::App::new(
+        noevia_server::config::Config::from_lookup(|k| env.get(k).cloned()).unwrap(),
+    );
+    noevia_server::source_startup::run(&app).await;
+    assert_eq!(names(), left);
+    assert_eq!(row(&db, A).unwrap().4, "Notes/Diary");
+}

@@ -87,7 +87,7 @@ test('typing in the ⌘K palette also lists places, Settings pages and project f
     assert.equal(d.w.location.hash, '#/projects/p1/file/dinner-plan.md', 'a file opens in its project');
     await d.act(async () => { d.w.dispatchEvent(new d.w.Event(PALETTE_EVENT)); });
     await d.setValue(d.q('input[aria-label^="Search chats"]'), 'zzzz');
-    await d.waitFor(() => /No chats match “zzzz”/.test(d.text()), { what: 'the no-match line, once the files were asked too' });
+    await d.waitFor(() => /Nothing matches “zzzz”/.test(d.text()), { what: 'the no-match line, once the files were asked too' });
     assert.doesNotMatch(d.text(), /but see above/);
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/admin/')).length, 0);
   });
@@ -121,7 +121,7 @@ test('the usage event adds the first-word time and the speed-up share; nothing t
 });
 
 const sse = (...evs) => new Response(evs.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } });
-test('a reply\'s speed line shows what the stream reported, in words; it is not saved with the chat', async () => {
+test('a reply\'s speed line shows what the stream reported, in words; the first word\'s time is saved with it, the rest is not', async () => {
   const saved = [];
   const h = (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: 'c1', title: 'T', updatedAt: 1, createdAt: 1 }] };
@@ -146,6 +146,9 @@ test('a reply\'s speed line shows what the stream reported, in words; it is not 
     assert.match(d.text(), /41\.2 tok\/s · 18 tokens/);
     assert.match(d.text(), /first word in 0\.80 s · speed-up guesses 60% right/);
     const last = saved[saved.length - 1];
-    assert.doesNotMatch(JSON.stringify(last), /firstWord|speed-up|replyExtras|firstTokenSeconds|mtpRate/, 'a session-only figure is not written into the saved chat');
+    assert.doesNotMatch(JSON.stringify(last), /firstWord|speed-up|replyExtras|mtpRate/, 'a session-only figure is not written into the saved chat');
+    const reply = last.history[last.history.length - 1];
+    assert.equal(reply.stats.firstTokenSeconds, 0.8, 'noevia#4498: the first word\'s time is');
+    assert.equal(reply.stats.completionTokens, 18);
   });
 });

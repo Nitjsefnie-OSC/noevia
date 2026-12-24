@@ -6,6 +6,7 @@
     clippy::indexing_slicing
 )]
 
+use js_json::JValue;
 use serde_json::Value;
 
 pub const FIXTURE: &str = include_str!("../fixtures/node-turns.v1.json");
@@ -71,4 +72,33 @@ pub fn same_json(a: &Value, b: &Value) -> bool {
 /// The length JavaScript gives a string: UTF-16 code units.
 pub fn js_len(s: &str) -> usize {
     s.encode_utf16().count()
+}
+
+/// Named difference (noevia#4498): a saved reply keeps its note and the time to its first word; Node's kept neither.
+/// Both are taken off before the comparison (tests/record_notes_4498.rs asserts them).
+pub fn without_notes(v: &JValue) -> JValue {
+    let JValue::Obj(items) = v else {
+        return v.clone();
+    };
+    let reply = v.get("role").as_str() == Some("assistant");
+    let mut out = Vec::new();
+    for (k, x) in items {
+        let kept = match (k.as_str(), x) {
+            ("warning", _) if reply => continue,
+            ("stats", JValue::Obj(figures)) if reply => {
+                let figures: Vec<_> = figures
+                    .iter()
+                    .filter(|(name, _)| name != "firstTokenSeconds")
+                    .cloned()
+                    .collect();
+                if figures.is_empty() {
+                    continue;
+                }
+                JValue::Obj(figures)
+            }
+            _ => without_notes(x),
+        };
+        out.push((k.clone(), kept));
+    }
+    JValue::Obj(out)
 }

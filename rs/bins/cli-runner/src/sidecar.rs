@@ -17,6 +17,7 @@
 //!   framing and closes), and relays only the event kinds the glue emits ([`relay_line`]).
 
 use crate::config::Config;
+use crate::home::as_account;
 use cli_runner_proto::Cli;
 use std::collections::HashMap;
 use std::os::unix::fs::FileTypeExt;
@@ -54,9 +55,29 @@ pub struct Endpoint {
     pub check_uid: bool,
 }
 
+impl Endpoint {
+    /// Whose file rights reach the socket ([`as_account`]).
+    fn owner(&self) -> Option<u32> {
+        self.check_uid.then_some(self.uid)
+    }
+
+    /// Connects with the account's own rights. Never waits: an account that does not accept gets an error at once.
+    fn connect(&self) -> std::io::Result<UnixStream> {
+        use rustix::net::{connect, socket_with, AddressFamily, SocketFlags, SocketType};
+        let addr = rustix::net::SocketAddrUnix::new(&self.socket)?;
+        let socket = as_account(self.owner(), || {
+            let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+            let socket = socket_with(AddressFamily::UNIX, SocketType::STREAM, flags, None)?;
+            connect(&socket, &addr)?;
+            Ok(socket)
+        })?;
+        UnixStream::from_std(socket.into())
+    }
+}
+
 /// Whether `path` is itself a socket: lstat, so a symlink the account put there is never followed.
-fn is_socket(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+fn is_socket(path: &Path, owner: Option<u32>) -> bool {
+    as_account(owner, || std::fs::symlink_metadata(path)).is_ok_and(|m| m.file_type().is_socket())
 }
 
 /// Whether the peer of a connection to `ep` is that account's sidecar.
@@ -178,6 +199,7 @@ impl Sidecars {
     /// symlink or anything else the account put in its place).
     pub async fn ensure(&self, cfg: &Config, uid: u32, home: &Path) -> std::io::Result<Endpoint> {
         let socket = socket_path(home);
+        let owner = cfg.privileged.then_some(uid);
         let started;
         {
             let mut procs = self
@@ -185,7 +207,7 @@ impl Sidecars {
                 .lock()
                 .map_err(|_| std::io::Error::other("lock"))?;
             if let Some(p) = procs.get_mut(&uid) {
-                if matches!(p.child.try_wait(), Ok(None)) && is_socket(&p.socket) {
+                if matches!(p.child.try_wait(), Ok(None)) && is_socket(&p.socket, owner) {
                     p.last_used = Instant::now();
                     return Ok(p.endpoint(uid));
                 }
@@ -194,7 +216,7 @@ impl Sidecars {
                     .ok_or_else(|| std::io::Error::other("gone"))?;
                 old.end();
             }
-            let _ = std::fs::remove_file(&socket);
+            let _ = as_account(owner, || std::fs::remove_file(&socket));
             let child = command(cfg, uid, home).spawn()?;
             started = child.id();
             procs.insert(
@@ -208,7 +230,7 @@ impl Sidecars {
             );
         }
         let deadline = Instant::now() + START_WAIT;
-        while !is_socket(&socket) {
+        while !is_socket(&socket, owner) {
             if Instant::now() > deadline {
                 self.stop(uid);
                 return Err(std::io::Error::new(
@@ -258,7 +280,8 @@ impl Sidecars {
         let p = self.procs.lock().ok().and_then(|mut m| m.remove(&uid));
         if let Some(mut p) = p {
             p.end();
-            let _ = std::fs::remove_file(&p.socket);
+            let owner = p.check_uid.then_some(uid);
+            let _ = as_account(owner, || std::fs::remove_file(&p.socket));
         }
     }
 
@@ -302,7 +325,7 @@ pub async fn request(
     path: &str,
     body: &[u8],
 ) -> std::io::Result<(u16, BufReader<UnixStream>)> {
-    if !is_socket(&ep.socket) {
+    if !is_socket(&ep.socket, ep.owner()) {
         eprintln!(
             "cli-runner: refusing the sidecar socket of uid {}: it is not a socket (a symlink or something else)",
             ep.uid
@@ -312,7 +335,7 @@ pub async fn request(
             "not the sidecar's socket",
         ));
     }
-    let mut s = UnixStream::connect(&ep.socket).await?;
+    let mut s = ep.connect()?;
     let cred = s.peer_cred()?;
     if !peer_is_sidecar(cred.pid(), cred.uid(), ep) {
         eprintln!(

@@ -118,6 +118,30 @@ test('the end of what is approved is never out of sight without saying so', asyn
   });
 });
 
+test('#4465: an agent\'s proposed change follows the same rule: no scroll box, and a cut is said out loud', async () => {
+  const lines = (n) => [{ kind: 'del', text: 'keep the backups' }, ...Array.from({ length: n }, (_, i) => ({ kind: 'same', text: `line ${i}` })), { kind: 'add', text: 'delete everything' }];
+  await withDom(server, {}, async (d) => {
+    const { WholeDiff } = await d.ssr('/src/v2/components/ApprovalCard.tsx');
+    await d.mount(d.React.createElement('div', null,
+      d.React.createElement(WholeDiff, { file: 'short.sh', lines: lines(60) }), d.React.createElement(WholeDiff, { file: 'long.sh', lines: lines(300) }),
+      d.React.createElement(WholeDiff, { file: 'wide.sh', lines: [{ kind: 'add', text: 'x'.repeat(9000) }, { kind: 'add', text: 'delete everything' }] })));
+    const [short, long, wide] = d.qa('[data-approval-diff]');
+    assert.match(short.textContent, /− *keep the backups/);
+    assert.match(short.textContent, /\+ *delete everything/, 'all of a short change is there');
+    for (const box of [short, long]) assert.doesNotMatch(box.outerHTML, /max-h-|overflow-|class="diff"/, 'nothing scrolls out of view');
+    for (const box of [long, wide]) {
+      assert.doesNotMatch(box.textContent, /delete everything/);
+      assert.match(box.textContent, /The rest is not shown\./);
+      await d.click(box.querySelector('[data-approval-show-all]'));
+      assert.match(box.textContent, /delete everything/);
+      assert.doesNotMatch(box.textContent, /The rest is not shown/);
+    }
+  });
+  const fs = require('node:fs'), path = require('node:path');
+  const page = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/Agents.tsx'), 'utf8');
+  assert.equal(page.split('renderDiff={(diff) => <WholeDiff {...diff} />}').length - 1, 2, 'both agent pages draw it with this component');
+});
+
 test('a page draft and raw arguments follow the same rule', async () => {
   const long = `start${'\n'.repeat(300)}last line`;
   await withDom(server, { role: 'member', handler: () => undefined }, async (d) => {

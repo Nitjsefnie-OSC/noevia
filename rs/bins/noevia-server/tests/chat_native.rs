@@ -17,6 +17,8 @@
 //! - a number under `updatedAt`, `observedAt`, `compactedAt`, `savedAt` or `startedAt` that lies inside
 //!   this case's run reads as the recording's fixed instant;
 //! - a number under `timeToFirstToken` or `elapsedMs` below a minute reads as 0;
+//! - a saved reply's `warning` and `stats.firstTokenSeconds` are taken off: Node kept neither (noevia#4498; asserted in
+//!   chat-turn's tests/record_notes_4498.rs);
 //! - the signed-in user's id reads as `qa-user`;
 //! - a uuid v4 string, bare or after `ap-` or `gate-`, reads as `<uuid>` (on both sides), and a `gate-` uuid
 //!   inside an engine request body is numbered by first appearance (`gate-<1>`).
@@ -297,8 +299,8 @@ const REGISTRY_CASES: &[(&str, &str)] = &[
     ("tool_approved", "approve"),
     ("tool_declined", "deny"),
     ("edit_approved", "approve_all"),
-    // The client leaves when the card shows: the question stays open (#2936); declined from another tab, the
-    // turn ends as recorded (stopped, nothing run), and a second answer finds nothing.
+    // The client leaves when the card shows: the question stays open (#2936); declined from another tab, nothing runs, the
+    // reply says that it was declined (#2968; Node recorded it as interrupted), and a second answer finds nothing.
     ("approval_left", "leave"),
     // #2936, #2490: approved from another tab after the client left, the one call runs and is kept.
     ("approval_left", "leave_approve"),
@@ -616,9 +618,10 @@ async fn a_detached_turn_outlives_its_client(
         .map_err(|e| format!("detached turn: {e}"))
 }
 
-/// noevia-rs#918 review m1: the recorded card turn asked to outlive its client, its client gone as the card shows
-/// (with the front's own registry). The card is withdrawn and the turn ends at once, not after the card's 5 minutes.
-async fn a_detached_turns_card_is_withdrawn_when_its_client_left(
+/// The recorded card turn asked to outlive its client, its client gone as the card shows (with the front's own registry).
+/// The gate gets its lease back at once, not after the card's 5 minutes (noevia-rs#918 review m1), and the card stays open
+/// (#2968): declined or approved by the reloaded page it does what it says, and an explicit Stop withdraws it.
+async fn a_detached_turns_card_outlives_its_client(
     fixture: &JValue,
     cases: &[JValue],
     current: &Arc<Mutex<Option<Shared>>>,
@@ -631,16 +634,16 @@ async fn a_detached_turns_card_is_withdrawn_when_its_client_left(
     let mut input = case.get("input").clone();
     js::set(&mut input, "detach", JValue::Bool(true));
     js::set(&mut case, "input", input);
-    run_case(
-        fixture,
-        &case,
-        current,
-        Some("leave_detached"),
-        false,
-        false,
-    )
-    .await
-    .map_err(|e| format!("detached card turn: {e}"))
+    for how in [
+        "leave_detached",
+        "leave_detached_approve",
+        "leave_detached_stop",
+    ] {
+        run_case(fixture, &case, current, Some(how), false, false)
+            .await
+            .map_err(|e| format!("detached card turn, {how}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// noevia-rs#918 review M1: the recorded `plain` turn asked to be detached but sent without its chat id: the front
@@ -2146,6 +2149,19 @@ fn gate_ids(text: &str) -> String {
 fn settle(v: &mut JValue, user: &str, window: (f64, f64)) {
     match v {
         JValue::Obj(pairs) => {
+            let reply = pairs
+                .iter()
+                .any(|(k, x)| k == "role" && x.as_str() == Some("assistant"));
+            if reply && !user.is_empty() {
+                for (k, x) in pairs.iter_mut() {
+                    if let ("stats", JValue::Obj(figures)) = (k.as_str(), x) {
+                        figures.retain(|(name, _)| name != "firstTokenSeconds");
+                    }
+                }
+                pairs.retain(|(k, x)| {
+                    k != "warning" && !(k == "stats" && matches!(x, JValue::Obj(f) if f.is_empty()))
+                });
+            }
             for (k, x) in pairs.iter_mut() {
                 if let JValue::Num(n) = x {
                     let at = matches!(
@@ -2463,9 +2479,7 @@ async fn the_native_executor_answers_as_the_recorded_node_turns() {
         }
         // Last: before review m1 its turn held the gate for the card's 5 minutes, which starved every later turn.
         noevia_server::chat_native::install_approvals(None);
-        if let Err(e) =
-            a_detached_turns_card_is_withdrawn_when_its_client_left(&fixture, &cases, &current)
-                .await
+        if let Err(e) = a_detached_turns_card_outlives_its_client(&fixture, &cases, &current).await
         {
             failures.push(e);
         }
@@ -2734,41 +2748,51 @@ async fn run_case(
         if decision == "leave_approve" {
             return approved_after_leaving(&f, &script, &decided, chat_id.as_deref()).await;
         }
-        // noevia-rs#918 review m1: a kept detached turn whose client left at its card has the card withdrawn (nobody
-        // can answer it, and the turn must not hold the gate for the card's 5 minutes); the turn ends.
-        if decision == "leave_detached" {
-            let chat = chat_id.as_deref().ok_or("no chat")?;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-            loop {
-                let open = f
-                    .approvals
-                    .open_in(&f.user, chat)
-                    .map_err(|e| format!("{e:?}"))?;
-                let released = model_lease_released(&script.lock().unwrap());
-                if open.is_empty() && released {
-                    break;
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(format!(
-                        "detached, client gone at the card: {} card(s) still open, lease released {released}",
-                        open.len()
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            for (id, _) in &decided {
-                let late = decide_card(&f, id, "approve").await;
-                if late != 404 {
-                    return Err(format!("{id}: the withdrawn card answered {late}"));
-                }
-            }
+        // noevia-rs#918 review m1, #2968: a kept detached turn whose client left at its card gives the lease back and keeps
+        // the card open.
+        if decision.starts_with("leave_detached") {
             if told != [true] {
                 return Err(format!(
                     "detach: told {told:?} (want [true]), kept header {kept_header}; the stream: {}",
                     sse.chars().take(4000).collect::<String>()
                 ));
             }
-            return Ok(());
+            let chat = chat_id.as_deref().ok_or("no chat")?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while !model_lease_released(&script.lock().unwrap()) {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("detached, client gone at the card: the lease is still held".into());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let open = f
+                .approvals
+                .open_in(&f.user, chat)
+                .map_err(|e| format!("{e:?}"))?;
+            if open.len() != 1 {
+                return Err(format!("detached, client gone at the card: {open:?}"));
+            }
+            return match decision {
+                "leave_detached_approve" => {
+                    approved_after_leaving(&f, &script, &decided, Some(chat)).await
+                }
+                "leave_detached_stop" => {
+                    let answer = stop_turn(&f, chat).await;
+                    let kept = kept_reply(&f, chat).await?;
+                    let late = decide_card(&f, &decided[0].0, "approve").await;
+                    if answer != (200, true)
+                        || kept.get("stopped") != &JValue::Bool(true)
+                        || late != 404
+                    {
+                        return Err(format!(
+                            "stopped {answer:?}, the card then {late}, kept {}",
+                            js::stringify(&kept)
+                        ));
+                    }
+                    Ok(())
+                }
+                _ => declined_after_leaving(&f, &script, &decided, chat).await,
+            };
         }
         if decision == "leave_resent" {
             return approved_after_resend(&f, &script, &decided, chat_id.as_deref()).await;
@@ -2790,25 +2814,12 @@ async fn run_case(
         }
         // #2936: the card a leaving client had open is still answerable (from another tab).
         if decision == "leave" {
-            for (id, _) in &decided {
-                let late = decide_card(&f, id, "deny").await;
-                if late != 200 {
-                    return Err(format!("{id}: the card left open answered {late}"));
-                }
-            }
+            let chat = chat_id.as_deref().ok_or("no chat")?;
+            return declined_after_leaving(&f, &script, &decided, chat).await;
         }
         // An answered card's question is gone: a second answer finds nothing (404).
         for (id, _) in &decided {
-            let again = decide_card(
-                &f,
-                id,
-                if decision == "leave" {
-                    "approve_all"
-                } else {
-                    decision
-                },
-            )
-            .await;
+            let again = decide_card(&f, id, decision).await;
             if again != 404 {
                 return Err(format!("{id} answered again: {again}"));
             }
@@ -2860,7 +2871,26 @@ async fn run_case(
         .into_iter()
         .find(|s| s.get("op").as_str() == Some("transcripts.appendIfLast"))
         .filter(|_| chat_id.is_some() && input.get("appendOutcome").as_str().is_none())
-        .map(|kept| texts(&[kept.get("entry").clone()], "", (0.0, 0.0)));
+        .map(|kept| {
+            let mut entry = kept.get("entry").clone();
+            // Named difference (noevia#2968): Node kept a reply whose client left at its card as interrupted. Here the card
+            // runs out unanswered, and the reply says so.
+            if case.get("name").as_str() == Some("approval_left") {
+                let mut call = arr(entry.get("toolCalls"))[0].clone();
+                js::set(&mut call, "status", js::s("denied"));
+                js::set(&mut call, "result", js::s("ERROR: the user did not respond in time, so drive_trash_file was not run. Ask before trying again."));
+                js::set(&mut entry, "toolCalls", JValue::Arr(vec![call]));
+                if let JValue::Obj(fields) = &mut entry {
+                    fields.retain(|(k, _)| k != "interrupted");
+                }
+                js::set(&mut entry, "paused", js::obj([
+                    ("reason", js::s("unanswered")),
+                    ("applied", js::n(0.0)),
+                    ("declined", JValue::Arr(vec![js::s("drive_trash_file")])),
+                ]));
+            }
+            texts(&[entry], "", (0.0, 0.0))
+        });
     let kept_now = |window: (f64, f64)| -> Result<Vec<String>, String> {
         let chat = chat_id.as_deref().unwrap_or_default();
         let now = server_projects::transcript::read(&f.data, &f.user, chat)
@@ -2962,8 +2992,20 @@ async fn run_case(
     // `meta` carries what the earlier rounds left (2040 after a round that thought 8 tokens), where Node at the
     // recorded pin gave every round the whole cap (2048). The cap's numbers are asserted in chat-turn's #3570 tests
     // (native_turns.rs); the rest of each `meta` event is compared here.
+    // Named difference: once a load is done the front says that the model is ready (`modelReady`); Node said nothing.
+    let count = |id: &str| got.iter().filter(|e| e.contains(id)).count();
+    let (loads, ready) = (
+        count(r#""id":"loadingModel""#),
+        count(r#""id":"modelReady""#),
+    );
+    if loads != ready {
+        return Err(format!("{loads} loads were said, {ready} said to be ready"));
+    }
     let (got, want): (Vec<String>, Vec<String>) = (
-        got.iter().map(|e| without_round_cap(e)).collect(),
+        got.iter()
+            .filter(|e| !e.contains(r#""id":"modelReady""#))
+            .map(|e| without_round_cap(e))
+            .collect(),
         want.iter().map(|e| without_round_cap(e)).collect(),
     );
     if got != want {
@@ -3190,6 +3232,64 @@ async fn run_case(
     Ok(())
 }
 
+/// The reply the chat keeps, once there is one.
+async fn kept_reply(f: &Front, chat: &str) -> Result<JValue, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let now = server_projects::transcript::read(&f.data, &f.user, chat)
+            .map_err(|e| format!("{e:?}"))?;
+        let last = arr(&now.history).last().cloned().unwrap_or(JValue::Null);
+        if last.get("role").as_str() == Some("assistant") {
+            return Ok(last);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("the chat kept no reply".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// #2968: the client left while the card was open, and the reloaded page declines it: nothing runs, and the reply reads as a
+/// declined one, exactly as without the reload, never as interrupted or stopped.
+async fn declined_after_leaving(
+    f: &Front,
+    script: &Shared,
+    decided: &[(String, u16)],
+    chat: &str,
+) -> Result<(), String> {
+    let [(id, _)] = decided else {
+        return Err(format!("cards: {decided:?}"));
+    };
+    let status = decide_card(f, id, "deny").await;
+    if status != 200 {
+        return Err(format!("the card left open answered {status}"));
+    }
+    let kept = kept_reply(f, chat).await?;
+    let paused = kept.get("paused");
+    let call = arr(kept.get("toolCalls")).first().cloned();
+    if paused.get("reason").as_str() != Some("declined")
+        || js::stringify(paused.get("declined")) != r#"["drive_trash_file"]"#
+        || call.and_then(|c| c.get("status").as_str().map(str::to_owned)) != Some("denied".into())
+        || kept.get("interrupted") != &JValue::Undefined
+        || kept.get("stopped") != &JValue::Undefined
+    {
+        return Err(format!("the kept reply: {}", js::stringify(&kept)));
+    }
+    if decide_card(f, id, "approve_all").await != 404 {
+        return Err("answered twice".into());
+    }
+    let sc = script.lock().unwrap();
+    if !sc.executions.is_empty() || !sc.errors.is_empty() || sc.engine_bodies.len() != 1 {
+        return Err(format!(
+            "ran {:?}, errors {:?}, {} model rounds",
+            sc.executions,
+            sc.errors,
+            sc.engine_bodies.len()
+        ));
+    }
+    Ok(())
+}
+
 /// #2936, #2490: the client left while the card was open, and another tab approves it: the turn runs that one
 /// call (the card's own target check, then the tool), keeps the reply with its result, and asks the model nothing
 /// more. The card's content was listed for the other tab while it waited.
@@ -3262,6 +3362,12 @@ async fn approved_after_leaving(
         .unwrap_or(JValue::Null);
     if call.get("result").as_str() != Some(RESULT) || call.get("status").as_str() != Some("done") {
         return Err(format!("the kept reply: {}", js::stringify(&kept)));
+    }
+    // It ended there, whole: marked interrupted, the page would offer a Retry that runs the call again.
+    if kept.get("interrupted") != &JValue::Undefined
+        || js::stringify(kept.get("paused")) != r#"{"reason":"approved","applied":1}"#
+    {
+        return Err(format!("the kept reply's end: {}", js::stringify(&kept)));
     }
     {
         let sc = script.lock().unwrap();

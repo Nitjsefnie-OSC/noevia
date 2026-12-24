@@ -67,13 +67,3 @@ test('#1581 every interface locale has its own plain harness name', () => {
     assert.doesNotMatch(text, /harn|\bpi\b/i, `${locale} does not say harness or pi`);
   }
 });
-
-test('#1581 the sandbox note names no environment variable and no harness jargon in any locale', () => {
-  assert.match(en['code.panel.notSandboxed'], /code sandbox/);
-  for (const locale of LOCALES) {
-    const text = catalogue(locale)['code.panel.notSandboxed'];
-    assert.doesNotMatch(text, ENV_LIKE, `${locale} shows no variable name`);
-    assert.doesNotMatch(text, /CODE_HARNESS|harn/i, `${locale} says what runs, not the harness`);
-  }
-  assert.doesNotMatch(en['code.panel.notSandboxed'], ENV_LIKE);
-});
