@@ -21,6 +21,8 @@
 
 .code-said { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-1) }
 .code-said > div { max-width: 89%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--elevated); overflow-wrap: anywhere; white-space: pre-wrap }
+/* As in chat: in the dark look its tone alone is too close to the page. */
+[data-theme="dark"]:not([data-oled]) .code-said > div { box-shadow: inset 0 0 0 1px var(--border) }
 .code-said > p, .code-quiet, .code-did, .code-fold, .code-about { color: var(--text-subtle); font-size: 14px; line-height: 21px }
 .code-answer { overflow-wrap: anywhere }
 .code-did ol { display: grid; gap: var(--sp-2); margin: 0; padding: 0; list-style: none }
