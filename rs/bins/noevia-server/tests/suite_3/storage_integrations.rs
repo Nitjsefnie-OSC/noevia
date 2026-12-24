@@ -1397,16 +1397,13 @@ async fn put_connection_validates_checks_and_saves() {
         &format!(r#"{{"kind":"local","region":"","userId":"{B}"}}"#),
     )
     .await;
-    let mut body = body;
-    if let Some(id) = body.pointer_mut("/formerFolders/0/id") {
-        *id = "ID".into();
-    }
+    // The folder left behind is noted; it is shown once there is a storage it could be read in.
     assert_eq!(
         (status, body),
         (
             200,
             j(
-                r#"{"kind":"local","baseUrl":"","bucket":"","region":"us-east-1","username":"","corpusRoot":"","secretConfigured":false,"secretNeedsReauth":false,"formerFolders":[{"id":"ID","name":"Notes","all":false}]}"#
+                r#"{"kind":"local","baseUrl":"","bucket":"","region":"us-east-1","username":"","corpusRoot":"","secretConfigured":false,"secretNeedsReauth":false}"#
             )
         )
     );
@@ -2758,8 +2755,8 @@ async fn a_mistyped_diary_folder_is_refused_and_changes_nothing() {
         assert_eq!(status, 400, "{root:?}");
         assert_eq!(body["code"], "storageFolderRefused", "{root:?}");
         assert_eq!(row(&db, A), before, "{root:?}");
-        // The sign-in trims what was typed, so a space at its end is none.
-        if root == "Diary " {
+        // The sign-in trims what was typed, so a space around it is none.
+        if root.trim() != root {
             continue;
         }
         let poll = serde_json::json!({"flowId":"none","corpusRoot":root}).to_string();
