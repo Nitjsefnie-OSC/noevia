@@ -8,7 +8,7 @@ import { StatusDot } from '../components/StatusDot';
 import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/textarea';
 import { useFeature } from '../data/features';
-import { Hearing, putIn, type HearWhy } from '../data/hearing';
+import { Hearing, putIn, type HearDeps, type HearWhy } from '../data/hearing';
 import { SessionContext } from '../data/session';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
@@ -293,8 +293,8 @@ function Ask({ card, state, tab, scroller, locked = false }: { card: Card; state
 }
 
 /** Speaking into the box, while this page is in view and unlocked. What was said goes where the cursor is. */
-function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, given?: Hearing) {
-  const [hearing] = useState(() => given ?? new Hearing((sound, signal) => tab.hear(sound, signal), (heard) => {
+function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, deps?: HearDeps) {
+  const [hearing] = useState(() => new Hearing((sound, signal) => tab.hear(sound, signal), (heard) => {
     if (tab.snapshot().at !== 'open') return;
     const { draft } = tab.snapshot();
     const el = box.current;
@@ -304,7 +304,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, g
     tab.type(text);
     // A keyboard goes on from there. On a phone nothing is focused, or its keyboard would cover what he wants to read.
     if (el && window.matchMedia?.('(pointer: fine)').matches) requestAnimationFrame(() => { el.focus(); el.setSelectionRange(end, end); });
-  }));
+  }, deps));
   const state = useSyncExternalStore(hearing.subscribe, hearing.snapshot, hearing.snapshot);
   useEffect(() => {
     const hidden = () => { if (document.visibilityState === 'hidden') hearing.hidden(); };
@@ -320,14 +320,14 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, g
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers it holds what he types next, and its button is Stop. While it is empty, the button is the microphone. */
-export function Box({ state, tab, hearing: given }: { state: NovieState; tab: NovieTab; hearing?: Hearing }) {
+export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note } = state;
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   const box = useRef<HTMLTextAreaElement>(null);
-  const { hearing, at, seconds, why } = useHearing(tab, box, given);
-  const mayHear = useFeature('novieHears').on || !!given;
+  const { hearing, at, seconds, why } = useHearing(tab, box, deps);
+  const mayHear = useFeature('novieHears').on || !!deps;
   // Her answer has begun: its Stop needs the button.
   const answering = !!live && !live.lost;
   useEffect(() => { if (answering) void hearing.finish(); }, [answering, hearing]);

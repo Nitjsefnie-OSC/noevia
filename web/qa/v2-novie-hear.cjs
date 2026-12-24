@@ -1,0 +1,206 @@
+#!/usr/bin/env node
+// Browser check and screenshots of speaking into Novie's box (switch `novieHears`), on the stub server's made-up door and made-up listening service, with
+// Chrome's made-up microphone (a beep a second) and under the app's own headers (rs/bins/noevia-server/src/reply.rs).
+// - the microphone in the empty box; listening with the seconds; the words in the box, where he can change them; nothing sent by itself
+// - what arrives is plain 16 kHz sound with something in it; the browser says the microphone is shut afterwards, after Cancel and when the page is left
+// - a service that says no; a page without leave for the microphone, a reload, and it works; no switch, no microphone
+// - no request elsewhere, nothing blocked by the page's rules, no word in the browser's stores
+'use strict';
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'novie-hear'));
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const SIZES = [
+  { name: '1280x720', width: 1280, height: 720 }, { name: '1440x900', width: 1440, height: 900 }, { name: '390x844', width: 390, height: 844, phone: true },
+  { name: '568x320', width: 568, height: 320, phone: true }, { name: '820x1180', width: 820, height: 1180, touch: true },
+];
+const LANGUAGES = ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
+const WORDS = 'Novie, water the lemon tree.';
+let failed = 0, passed = 0;
+const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
+
+async function stub(hears) {
+  const port = await new Promise((r) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], { env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_TAB: '1', QA_NOVIE_HEAR: hears ? '1' : '' }, stdio: 'ignore' });
+  const base = `http://localhost:${port}`;
+  for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* not up yet */ } await new Promise((r) => setTimeout(r, 100)); }
+  throw new Error('stub server did not start');
+}
+const door = async (base, set) => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set }) })).json();
+
+
+/** His passkey in this browser, or none. */
+async function passkey(ctx, page, base) {
+  const { key } = await door(base);
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+}
+
+
+/** Counts the microphones this page has open. */
+const watchMicrophones = () => {
+  window.__open = [];
+  const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async (c) => { const s = await ask(c); window.__open.push(...s.getTracks()); return s; };
+  document.addEventListener('securitypolicyviolation', (e) => { (window.__blocked ??= []).push(e.violatedDirective); });
+};
+const live = (page) => page.evaluate(() => window.__open.filter((t) => t.readyState === 'live').length);
+
+async function openChat(browser, base, size, scheme, locale = 'en-GB') {
+  const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, locale, isMobile: !!size.phone, hasTouch: !!(size.phone || size.touch), reducedMotion: 'reduce' });
+  await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
+  await ctx.addInitScript(watchMicrophones);
+  const page = await ctx.newPage(), wrong = [];
+  page.on('pageerror', (e) => wrong.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error' && !/^Failed to load resource/.test(m.text())) wrong.push(m.text()); });
+  page.on('request', (r) => { if (!r.url().startsWith(base) && !/^(data|blob):/.test(r.url())) wrong.push(`elsewhere: ${r.url()}`); });
+  const login = await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+  if (login.status() !== 200) throw new Error(`login ${login.status()}`);
+  await page.goto(`${base}/#/agents`);
+  await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 30000 });
+  await passkey(ctx, page, base);
+  await page.locator('[data-novie-unlock]').click();
+  await page.locator('[data-novie-hello], [data-novie-said]').first().waitFor({ timeout: 15000 });
+  return { ctx, page, wrong };
+}
+const speak = '[data-novie-speak]';
+
+async function walk(browser, size, scheme) {
+  const at = `${size.name}/${scheme}`;
+  const { child, base } = await stub(true);
+  let ctx;
+  try {
+    const opened = await openChat(browser, base, size, scheme);
+    ctx = opened.ctx;
+    const { page, wrong } = opened;
+    const shot = (name) => page.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-${name}.png`) });
+    const press = (sel) => (size.phone || size.touch ? page.locator(sel).tap() : page.locator(sel).click());
+    const fits = async (what) => {
+      const l = await page.evaluate(() => {
+        const all = [...document.querySelectorAll('.nt-box button, .nt-box textarea, .nt-hear, .nt-note')].filter((b) => b.getClientRects().length).map((b) => ({ r: b.getBoundingClientRect(), button: b.tagName === 'BUTTON', name: b.getAttribute('aria-label') || b.textContent.trim() }));
+        return { over: document.documentElement.scrollWidth - innerWidth, out: all.filter((b) => b.r.left < -1 || b.r.right > innerWidth + 1 || b.r.bottom > innerHeight + 1).length, small: all.filter((b) => b.button && (b.r.height < 44 || b.r.width < 44)).map((b) => b.name), unnamed: all.filter((b) => b.button && !b.name).length };
+      });
+      check(l.over <= 1 && l.out === 0 && l.unnamed === 0, `${at}: ${what}: all of it is in view and has a name`, l);
+      if (size.phone || size.touch) check(l.small.length === 0, `${at}: ${what}: big enough for a thumb`, l.small);
+    };
+    const box = page.locator('[data-novie-box]');
+
+    check(await page.locator(speak).getAttribute('aria-label') === 'Speak instead of typing' && await page.evaluate(() => window.__open.length) === 0, `${at}: a microphone in the empty box, and nothing listens yet`);
+    await fits('empty');
+    await shot('1-empty');
+    await press(speak);
+    await page.locator('.nt-hear').waitFor();
+    await page.waitForTimeout(2300);
+    check(await live(page) === 1 && /Listening.*0:02 of 2:00/s.test(await page.locator('.nt-hear').innerText()), `${at}: it listens and says so`, await page.locator('.nt-hear').innerText());
+    await fits('listening');
+    await shot('2-listening');
+    await press(speak);
+    await page.getByText('Writing it down…').first().waitFor();
+    check(await live(page) === 0, `${at}: the second press shuts the microphone at once`);
+    await shot('3-writing');
+    await page.waitForFunction((w) => document.querySelector('[data-novie-box]').value === w, WORDS, { timeout: 8000 });
+    check(await page.locator('[data-novie-send]').isEnabled() && await page.locator('[data-novie-said]').count() === 0, `${at}: the words are in the box; he sends them himself`);
+    await fits('words');
+    await shot('4-words');
+    const [sound] = (await door(base)).sounds;
+    check(sound.type === 'application/octet-stream' && sound.bytes % 2 === 0 && sound.bytes > 2 * 32000 && sound.bytes < 4 * 32000 && sound.loudest > 300, `${at}: plain sound of the right length with something in it`, sound);
+
+    await box.fill('');
+    await press(speak);
+    await page.locator('.nt-hear').waitFor();
+    await press('[data-novie-hear-cancel]');
+    await page.waitForTimeout(400);
+    check(await live(page) === 0 && await box.inputValue() === '' && (await door(base)).sounds.length === 1, `${at}: Cancel shuts it, and nothing is sent`);
+
+    await door(base, { ear: 'no_room' });
+    await press(speak);
+    await page.waitForTimeout(700);
+    await press(speak);
+    await page.locator('[data-novie-hear-why="no_room"]').waitFor();
+    await fits('no room');
+    await shot('5-no-room');
+    await door(base, { ear: 'ok' });
+
+    // Another page, while it listens.
+    await press(speak);
+    await page.locator('.nt-hear').waitFor();
+    await page.evaluate(() => { window.location.hash = '#/chat'; });
+    await page.waitForTimeout(500);
+    check(await live(page) === 0, `${at}: leaving the page shuts the microphone`);
+
+    // Loaded without leave for the microphone, as when he signs in on a page that was already there.
+    await door(base, { closed: true });
+    await page.goto('about:blank');
+    await page.goto(`${base}/#/agents`);
+    await page.locator(speak).waitFor({ timeout: 15000 });
+    await press(speak);
+    await page.locator('[data-novie-hear-why="reload"]').waitFor();
+    await fits('reload');
+    await shot('6-reload');
+    await door(base, { closed: false });
+    await press('.nt-reload');
+    await page.waitForTimeout(1200);
+    await page.locator(speak).waitFor({ timeout: 15000 });
+    await press(speak);
+    await page.locator('.nt-hear').waitFor({ timeout: 5000 });
+    check(await live(page) === 1, `${at}: after the reload it listens`);
+    await press('[data-novie-hear-cancel]');
+
+    const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+    check(!stored.includes('lemon'), `${at}: no word in the browser's stores`);
+    check(await page.evaluate(() => !window.__blocked), `${at}: nothing was blocked by the page's rules`, await page.evaluate(() => window.__blocked));
+    check(wrong.length === 0, `${at}: no error and no request elsewhere`, wrong.slice(0, 4));
+  } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx?.pages()[0]?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {}); } finally { await ctx?.close(); child.kill(); }
+}
+
+/** The longest words on the smallest phone. */
+async function languages(browser) {
+  const { child, base } = await stub(true);
+  try {
+    for (const locale of LANGUAGES) {
+      const { ctx, page } = await openChat(browser, base, { width: 320, height: 568, phone: true }, 'light', locale);
+      const over = () => page.evaluate(() => [...document.querySelectorAll('.nt-box *')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().right > innerWidth + 1).length);
+      await page.locator(speak).tap();
+      await page.locator('.nt-hear').waitFor();
+      const out = await over();
+      await page.screenshot({ path: path.join(OUT, `320x568-${locale}-listening.png`) });
+      await door(base, { ear: 'no_room' });
+      await page.waitForTimeout(500);
+      await page.locator(speak).tap();
+      const note = page.locator('[data-novie-hear-why="no_room"]');
+      await note.waitFor();
+      check(out === 0 && await over() === 0 && !/wasn’t kept/.test(await note.innerText()), `${locale}: its own words, and they fit at 320`);
+      await page.screenshot({ path: path.join(OUT, `320x568-${locale}-no-room.png`) });
+      await door(base, { ear: 'ok' });
+      await ctx.close();
+    }
+  } catch (e) { check(false, `languages: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
+}
+
+async function off(browser) {
+  const { child, base } = await stub(false);
+  try {
+    const { ctx, page } = await openChat(browser, base, { width: 1280, height: 720 }, 'dark');
+    await page.waitForTimeout(500);
+    check(await page.locator(speak).count() === 0 && await page.locator('[data-novie-send]').count() === 1, 'switched off: no microphone, Send as before');
+    check(!/novieHears/.test(await (await fetch(`${base}/api/features`)).text()), 'switched off: no hint in the feature list');
+    await ctx.close();
+  } catch (e) { check(false, `off: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  try {
+    const wanted = SIZES.filter((s) => !process.env.QA_SIZE || process.env.QA_SIZE.split(',').includes(s.name));
+    await Promise.all([off(browser), languages(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+  } finally { await browser.close(); }
+  console.log(`${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})();
