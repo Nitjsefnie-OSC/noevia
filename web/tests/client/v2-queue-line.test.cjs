@@ -156,3 +156,41 @@ test('the line writes no model names, respects reduced motion, and the German wo
   assert.match(queueLine(de, { state: 'queued', position: 2, etaS: 40 }), /Warteschlange.*2.*40 s/);
   assert.match(queueLine(de, { state: 'swapping', position: 1, etaS: null }), /Modell wird gewechselt/);
 });
+
+const wait = (d, id) => d.q(`[role="status"][data-wait="${id}"]`);
+const LOADING = (more = {}) => ({ type: 'status', id: 'loadingModel', text: 'Loading the selected model synth-chat-27B-Q4_K_M and checking its context allocation…', detail: { model: 'synth-chat-27B-Q4_K_M', ...more } });
+
+test('a model that has to be loaded says so: the old place in line goes, then the load, then that it is reading, then the reply', async () => {
+  const s = held();
+  await withDom(server, { hash: '#/chat/c1', handler: world(s) }, async (d) => {
+    await send(d, 'hi');
+    await feed(d, s, { type: 'queue', state: 'swapping', position: 1, etaS: 8 });
+    assert.equal(line(d).textContent, 'Switching model, about 8 s — #1 in line');
+    await feed(d, s, LOADING({ expectedSeconds: 38 }));
+    assert.equal(line(d), null, 'the turn has left the line');
+    assert.equal(wait(d, 'loadingModel').textContent, 'Loading synth-chat-27B, usually about 38 s.');
+    await feed(d, s, LOADING());
+    assert.equal(wait(d, 'loadingModel').textContent, 'Loading synth-chat-27B. The first reply takes a little longer.', 'no wait measured: none invented');
+    await feed(d, s, { type: 'status', id: 'waitingEngine', text: 'Waiting for the engine…', detail: { model: 'synth-chat-27B-Q4_K_M' } });
+    assert.equal(wait(d, 'waitingEngine').textContent, 'The engine is busy with another request. Yours goes through as soon as it is free.');
+    await feed(d, s, { type: 'status', id: 'modelReady', text: 'The model is ready and is reading your message…' });
+    assert.equal(wait(d, 'modelReady').textContent, 'The model is ready and is reading your message…');
+    await feed(d, s, { type: 'delta', text: 'Hello.' });
+    assert.ok(!d.q('[data-wait]'));
+    assert.match(d.text(), /Hello\./);
+    s.end();
+  });
+});
+
+test('once the model has the message, the place in line is gone also without a load', async () => {
+  const s = held();
+  await withDom(server, { hash: '#/chat/c1', handler: world(s) }, async (d) => {
+    await send(d, 'hi');
+    await feed(d, s, { type: 'queue', state: 'queued', position: 1, etaS: 18 });
+    assert.ok(line(d));
+    await feed(d, s, { type: 'queue', state: 'prefill', position: 0, etaS: null });
+    assert.equal(line(d), null);
+    assert.match(d.text(), /Waiting for the model…/);
+    s.end();
+  });
+});

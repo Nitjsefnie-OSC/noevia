@@ -42,7 +42,7 @@ async function signIn(p) {
 }
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   try {
     for (const width of [1440, 390]) {
       const { child, base } = await startStub();

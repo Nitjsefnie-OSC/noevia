@@ -5,8 +5,11 @@
 //!   `exit` and `status` event; it lives in memory only.
 //! - A resume (`after`) gets every logged event with a greater id when none after it was evicted.
 //!   Any other attach gets: the latest `url` (fresh id), one `out` with the whole kept buffer and
-//!   `"replay": true` (fresh id), the `exit` and `status` if they happened (fresh ids), then live.
+//!   `"replay": true` (fresh id), the `exit` and `status` if they happened (fresh ids, which the log
+//!   takes over, so a reader that drops before them still gets them on its next resume), then live.
 //! - PTY bytes are never logged. Output is redacted ([`crate::redact`]) before it is kept.
+//! - A line the person sent (the sign-in code) is taken out of what the terminal shows of it: neither
+//!   the log nor a replay holds it.
 
 use crate::redact;
 use cli_runner_proto::{Event, ExitReason, Facts, REPLAY_BYTES};
@@ -28,12 +31,88 @@ struct Log {
     exit: Option<Event>,
     status: Option<Event>,
     seen_urls: HashSet<String>,
+    /// The line being typed, and the lines sent (also as [`redact::redact`] leaves them): never shown again.
+    typing: String,
+    sent: Vec<String>,
 }
+
+/// A shorter line is a menu choice or an answer, not a code: it stays visible.
+const MIN_SENT: usize = 8;
+/// The most sent lines remembered.
+const MAX_SENT: usize = 8;
 
 impl Log {
     fn alloc(&mut self) -> u64 {
         self.last += 1;
         self.last
+    }
+
+    /// `event`, which the log holds, under a new id there too.
+    fn renumber(&mut self, event: &Event) -> Event {
+        let old = event.id();
+        self.events.retain(|e| e.id() != old);
+        let id = self.alloc();
+        let event = event.with_id(id);
+        self.events.push_back(event.clone());
+        event
+    }
+
+    /// Follows what is typed into the terminal, to know each line that is sent.
+    fn typed(&mut self, bytes: &[u8]) {
+        let text = String::from_utf8_lossy(bytes)
+            .replace("\x1b[200~", "")
+            .replace("\x1b[201~", "");
+        for c in text.chars() {
+            match c {
+                '\r' | '\n' => {
+                    let line = std::mem::take(&mut self.typing);
+                    let line = line.trim();
+                    if line.len() >= MIN_SENT {
+                        for shown in [line.to_owned(), redact::redact(line)] {
+                            if !self.sent.contains(&shown) {
+                                self.sent.push(shown);
+                            }
+                        }
+                        let over = self.sent.len().saturating_sub(MAX_SENT);
+                        self.sent.drain(..over);
+                    }
+                }
+                '\x7f' | '\x08' => {
+                    self.typing.pop();
+                }
+                c if !c.is_control() && self.typing.len() < cli_runner_proto::MAX_INPUT_BYTES => {
+                    self.typing.push(c);
+                }
+                _ => {}
+            }
+        }
+        self.forget_sent();
+    }
+
+    /// Takes every sent line out of the kept output, also where its echo came in pieces.
+    fn forget_sent(&mut self) {
+        for line in &self.sent {
+            let all: String = self.events.iter().filter_map(out_text).collect();
+            let found: Vec<(usize, usize)> = all
+                .match_indices(line.as_str())
+                .map(|(at, m)| (at, at + m.len()))
+                .collect();
+            if found.is_empty() {
+                continue;
+            }
+            let mut start = 0;
+            for e in &mut self.events {
+                let Event::Out { d, .. } = e else { continue };
+                let mut at = start;
+                start += d.len();
+                d.retain(|c| {
+                    let here = at;
+                    at += c.len_utf8();
+                    !found.iter().any(|(from, to)| (*from..*to).contains(&here))
+                });
+            }
+            self.out_bytes = self.events.iter().filter_map(out_text).map(str::len).sum();
+        }
     }
 
     fn push(&mut self, make: impl FnOnce(u64) -> Event) -> Event {
@@ -47,6 +126,9 @@ impl Log {
             Event::End => {}
         }
         self.events.push_back(e.clone());
+        if matches!(e, Event::Out { .. }) {
+            self.forget_sent();
+        }
         while self.out_bytes > REPLAY_BYTES {
             let Some(i) = self
                 .events
@@ -61,6 +143,13 @@ impl Log {
             }
         }
         e
+    }
+}
+
+fn out_text(e: &Event) -> Option<&str> {
+    match e {
+        Event::Out { d, .. } => Some(d.as_str()),
+        _ => None,
     }
 }
 
@@ -225,6 +314,10 @@ impl Login {
     pub fn status(&self, facts: Facts) {
         self.finished.store(true, Ordering::SeqCst);
         self.push(|id| Event::Status { id, facts });
+        if let Ok(mut log) = self.log.lock() {
+            log.typing.clear();
+            log.sent.clear();
+        }
     }
 
     pub fn attach(&self, after: Option<u64>) -> Attach {
@@ -254,23 +347,22 @@ impl Login {
             let id = log.alloc();
             events.push(u.with_id(id));
         }
-        let buffer: String = log
-            .events
-            .iter()
-            .filter_map(|e| match e {
-                Event::Out { d, .. } => Some(d.as_str()),
-                _ => None,
-            })
-            .collect();
+        let buffer: String = log.events.iter().filter_map(out_text).collect();
         let id = log.alloc();
         events.push(Event::Out {
             id,
             d: buffer,
             replay: true,
         });
-        for e in [log.exit.clone(), log.status.clone()].into_iter().flatten() {
-            let id = log.alloc();
-            events.push(e.with_id(id));
+        if let Some(e) = log.exit.take() {
+            let e = log.renumber(&e);
+            log.exit = Some(e.clone());
+            events.push(e);
+        }
+        if let Some(e) = log.status.take() {
+            let e = log.renumber(&e);
+            log.status = Some(e.clone());
+            events.push(e);
         }
         Attach {
             events,
@@ -300,10 +392,13 @@ impl Login {
         }
     }
 
-    /// Writes `bytes` to the CLI's terminal as they are (never parsed, logged or kept).
+    /// Writes `bytes` to the CLI's terminal as they are (never logged; a sent line is remembered until the sign-in
+    /// ends, only to take its echo out of the output).
     pub fn input(&self, bytes: &[u8]) -> Result<(), InputError> {
         let mut guard = self.pty.lock().map_err(|_| InputError::Io)?;
         let f = guard.as_mut().ok_or(InputError::Ended)?;
+        // Before the write: the echo can be back at once.
+        self.log.lock().map_err(|_| InputError::Io)?.typed(bytes);
         f.write_all(bytes).map_err(|_| InputError::Io)?;
         f.flush().map_err(|_| InputError::Io)
     }
@@ -551,7 +646,57 @@ mod tests {
         assert!(matches!(&a.events[3], Event::Status { id: 9, .. }));
         // A later resume from a fresh id is still a resume.
         assert!(l.attach(Some(9)).events.is_empty());
+        // A reader that dropped before the end gets the rest, from any id it may have stopped at.
+        let ends = |after| {
+            let ids = l.attach(Some(after)).events;
+            ids.iter().filter_map(Event::id).collect::<Vec<_>>()
+        };
+        assert_eq!(ends(6), [8, 9]);
+        assert_eq!(ends(7), [8, 9]);
+        assert_eq!(ends(8), [9]);
         assert_eq!(l.input(b"x"), Err(InputError::Ended));
+    }
+
+    fn shown(l: &Login) -> String {
+        let events = l.attach(None).events;
+        events.iter().filter_map(out_text).collect()
+    }
+
+    #[test]
+    fn a_sent_code_is_neither_kept_nor_replayed() {
+        // Pasted with Enter, its echo in two reads.
+        let l = login();
+        l.output("Paste code > ", vec![]);
+        l.input(b"\x1b[200~4/0Ab-synthetic\x1b[201~\r").unwrap();
+        l.output("4/0Ab-syn", vec![]);
+        l.output("thetic\r\nChecking\r\n", vec![]);
+        assert_eq!(shown(&l), "Paste code > \r\nChecking\r\n");
+        // Typed key by key with a correction, echoed as typed, before Enter.
+        let l = login();
+        l.output("Code: ", vec![]);
+        for key in ["a", "b", "x", "\x7f", "c", "d", "e", "f", "g", "h"] {
+            l.input(key.as_bytes()).unwrap();
+        }
+        for c in "abcdefgh".chars() {
+            l.output(&c.to_string(), vec![]);
+        }
+        assert_eq!(shown(&l), "Code: abcdefgh");
+        l.input(b"\r").unwrap();
+        assert_eq!(shown(&l), "Code: ");
+        assert_eq!(l.log.lock().unwrap().out_bytes, "Code: ".len());
+        // One that the token shapes already cut keeps nothing of its rest either.
+        let l = login();
+        l.input(b"1//0gAbcdefgh#state\r").unwrap();
+        l.output(&redact::redact("> 1//0gAbcdefgh#state\n"), vec![]);
+        assert_eq!(shown(&l), "> \n");
+        // A short answer stays, and nothing typed outlives the sign-in.
+        let l = login();
+        l.input(b"2\rlong-enough\r").unwrap();
+        l.output("choice 2\n", vec![]);
+        assert_eq!(shown(&l), "choice 2\n");
+        l.exited(0);
+        l.status(facts());
+        assert!(l.log.lock().unwrap().sent.is_empty());
     }
 
     #[test]

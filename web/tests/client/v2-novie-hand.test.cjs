@@ -295,3 +295,43 @@ test('nothing he does goes out before her computer says he has it, nor after the
     assert.equal(line.sent.length, 5);
   });
 });
+
+test('without a live picture nothing he types, taps or pastes goes out, not later either, and the page says so', async () => {
+  for (const [name, code] of [['the hour is over', 4005], ['the line is lost', 1006]]) {
+    await withDom(server, { handler: flags(true) }, async (d) => {
+      const p = await inHand(d);
+      const [line] = p.lines;
+      const box = () => d.q('.her-screen-keys');
+      const paste = () => d.qa('button').find((b) => b.textContent.trim() === 'Paste');
+      d.w.navigator.clipboard ??= {};
+      Object.defineProperty(global.navigator, 'clipboard', { configurable: true, value: { readText: async () => 'pasted' } });
+      // A key and the pointer are held when the picture goes.
+      p.views[0].line.send(Uint8Array.of(4, 1, 0, 0, 0, 0, 0xff, 0xe1));
+      p.views[0].line.send(Uint8Array.of(5, 1, 0, 9, 0, 9));
+      await d.act(() => { box().focus(); });
+      const before = line.sent.length;
+      await d.act(() => { const e = new d.w.Event('close'); e.code = code; p.views[0].line.dispatchEvent(e); });
+      assert.deepEqual(plain(line.sent.slice(before)), [keyOf(0xffe1, 0), [2, 0, 5, 0, 9, 0, 9, 0]], `${name}: what he held is let go, nothing else`);
+      const quietFrom = line.sent.length;
+      assert.match(d.q('.her-screen-off').textContent, /Nothing you type is sent\./, name);
+      assert.doesNotMatch(p.status(), /You have it/, name);
+      await d.setValue(box(), box().value + 'pw');
+      await d.act(() => { box().dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })); });
+      await d.click(paste());
+      await d.act(quiet);
+      assert.match(box().value, /^_+$/, `${name}: and it does not stay in the hidden field either`);
+      assert.equal(line.sent.length, quietFrom, `${name}: nothing goes out`);
+      await d.waitFor(() => p.views.length === 2, { what: 'the next view', timeout: 4000 });
+      p.views[1].line.send(Uint8Array.of(4, 1, 0, 0, 0, 0, 0, 65));
+      assert.equal(line.sent.length, quietFrom, `${name}: a new view that shows nothing yet counts as none`);
+      await d.act(() => { for (let i = 0; i < 2; i += 1) p.views[1].line.dispatchEvent(new d.w.Event('message')); });
+      assert.match(p.status(), /You have it/, name);
+      assert.equal(line.sent.length, quietFrom, `${name}: and nothing is sent later in one go`);
+      await d.setValue(box(), box().value + 'x');
+      assert.deepEqual(line.sent.slice(quietFrom).map((m) => [m[0], textOf(m)]), [[4, 'x']], `${name}: live again, only the new letter`);
+      await d.act(() => { const e = new d.w.Event('close'); e.code = code; p.views[1].line.dispatchEvent(e); });
+      await d.click(p.go());
+      assert.deepEqual([...line.sent.at(-1)], [6, 0, 0], `${name}: giving back always works`);
+    });
+  }
+});

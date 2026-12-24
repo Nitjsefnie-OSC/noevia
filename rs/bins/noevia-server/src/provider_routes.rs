@@ -1326,7 +1326,8 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
         },
     };
     let ai_providers = app.config.ai_providers;
-    let (driver, machine_id, enabled) = if ai_providers {
+    // `shown_machine`: the same machine by the id `/api/ai/machines` lists, for the answer.
+    let (driver, machine_id, shown_machine, enabled) = if ai_providers {
         let drv = match body.get("driver") {
             JValue::Undefined | JValue::Null => None,
             JValue::Str(v) => {
@@ -1346,7 +1347,10 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
                 let d = data_dir.clone();
                 let stored = tokio::task::spawn_blocking(move || {
                     let state = read_machines_state(&app_clone);
-                    resolve_machine_id(&state, &m, &IdKey::of(load_keys(&d).as_ref()))
+                    let key = IdKey::of(load_keys(&d).as_ref());
+                    let stored = resolve_machine_id(&state, &m, &key)?;
+                    let shown = public_machine_id(&stored, &key);
+                    Some((stored, shown))
                 })
                 .await
                 .ok()
@@ -1363,9 +1367,10 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
             JValue::Bool(b) => *b,
             _ => return error(400, "enabled must be a boolean"),
         };
-        (drv, mid, en)
+        let (mid, shown) = mid.unzip();
+        (drv, mid, shown, en)
     } else {
-        (None, None, true)
+        (None, None, None, true)
     };
     let id = new_provider_id();
     let masked = mask_key(&api_key);
@@ -1387,8 +1392,8 @@ async fn create(app: &Arc<App>, data_dir: PathBuf, who: Who, body: Body) -> Resp
         if ai_providers {
             let eff_driver = driver.as_deref().unwrap_or("openai-compatible");
             items.push(("driver".into(), JValue::Str(eff_driver.into())));
-            let eff_machine = match &machine_id {
-                Some(m) => JValue::Str(m.clone()),
+            let eff_machine = match shown_machine {
+                Some(m) => JValue::Str(m),
                 None if crate::provider_drivers::is_cloud(eff_driver) => JValue::Str("web".into()),
                 None => JValue::Null,
             };

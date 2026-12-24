@@ -66,6 +66,8 @@ pub struct Config {
     pub admission: Admission,
     /// Login PTY life, ms (contract §4: 10 minutes).
     pub login_ttl_ms: i64,
+    /// How long a sign-in may keep its CLI's process slot, ms, once another account waits for one.
+    pub login_shared_ms: i64,
     /// Logout command timeout (#4110: defaults to 20 s; tests may lower it).
     pub logout_timeout: Duration,
     /// A file that must exist in `homes` before the runner starts (`CLI_RUNNER_HOMES_MARKER`): the
@@ -156,6 +158,7 @@ impl Config {
                 ]),
             },
             login_ttl_ms: cli_runner_proto::LOGIN_TTL_MS,
+            login_shared_ms: 3 * 60 * 1000,
             logout_timeout: Duration::from_secs(20),
             homes_marker: None,
         }
@@ -268,7 +271,7 @@ impl Config {
         let root = rustix::process::geteuid().is_root();
         let test = get("CLI_RUNNER_UNPRIVILEGED_TEST").as_deref() == Some("1");
         if !root && !test {
-            return Err("cli-runner must run as root (with only CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_DAC_OVERRIDE) so each account's CLI gets its own uid".into());
+            return Err("cli-runner must run as root (with only CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_KILL) so each account's CLI gets its own uid".into());
         }
         if root && test {
             return Err("CLI_RUNNER_UNPRIVILEGED_TEST is for tests without root; unset it".into());

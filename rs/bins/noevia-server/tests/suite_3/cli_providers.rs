@@ -793,6 +793,34 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
     assert!(!w.homes.join(format!("{FIRST_UID}/claude")).exists());
 }
 
+/// The terminal's stream is held to where a write may come from: this server's own pages, or no browser at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sign_in_stream_is_read_from_our_own_pages_only() {
+    let w = World::new();
+    let runner = w.runner().await;
+    let addr = front(&w, true).await;
+    let login = "/api/cli-providers/claude/login";
+    let r = call(addr, "POST", login, MEMBER, "{}").await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let id = r.json()["loginId"].as_str().unwrap().to_owned();
+    let own = format!("Origin: http://{addr}\r\n");
+    for (headers, want) in [
+        ("", 200),
+        (own.as_str(), 200),
+        ("Sec-Fetch-Site: same-origin\r\n", 200),
+        ("Origin: https://other.example\r\n", 403),
+        ("Origin: null\r\nSec-Fetch-Site: same-origin\r\n", 403),
+        ("Sec-Fetch-Site: cross-site\r\n", 403),
+        ("Sec-Fetch-Site: same-site\r\n", 403),
+    ] {
+        let path = events_path("claude", &id);
+        let (status, text) = sse(addr, &path, MEMBER, headers, "\"t\":", 10).await;
+        assert_eq!(status, want, "{headers}: {text}");
+        assert_eq!(text.contains("\"t\":"), want == 200, "{headers}: {text}");
+    }
+    runner.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn another_accounts_login_is_not_found_for_every_route() {
     let w = World::new();

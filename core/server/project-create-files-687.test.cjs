@@ -134,6 +134,7 @@ function world(t) {
 // ── The chat loop ──
 
 async function chat(t, w, p, { rounds, onApproval, chatWide = false, router = null }) {
+  p.routing = 'manual';
   p.model = 'answer-model';
   const events = [], res = new EventEmitter(), audits = [], requests = [], approvals = [];
   let reply = null;
