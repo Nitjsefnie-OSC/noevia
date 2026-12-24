@@ -507,5 +507,11 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.unavailableNotServable": "Kan ikke brukes akkurat nå",
   "chat.model.unavailableProvider": "Leverandøren er ikke klar",
   "chat.model.searchPlaceholder": "Søk i modeller…",
-  "chat.model.projectChatsOnly": "Kommer til vanlige samtaler",
+  "chat.model.projectChatsOnly": "Bare som et prosjekts egen modell",
+  "chat.model.oldConnection": "{name} (gammel tilkobling)",
+  "chat.model.standard": "{name}, standardmodellen",
+  "chat.model.accountsFailed": "Kunne ikke laste modellene fra kontoene dine.",
+  "chat.model.gone": "{name} er ikke tilgjengelig her lenger. Velg en annen modell.",
+  "chat.model.accountsOff": "Kontoene dine kan ikke svare i samtaler akkurat nå: det er slått av på denne serveren, eller den gir ikke svar om det.",
+  "chat.model.accountsNoChoice": "På denne serveren kan en samtale ikke velge sin egen modell, så kontoene dine kan bare svare i et prosjekt.",
 };

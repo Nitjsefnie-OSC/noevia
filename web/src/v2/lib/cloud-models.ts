@@ -1,6 +1,7 @@
 import type { Provider } from '../../shared/types';
 import type { ProviderStatusEntry } from '../../shared/providers-api';
-import { CLAUDE_CLI, CODEX_CLI, cliName, isCliProviderRow, isKnownCliRowId } from './model-pick';
+import type { CliProvider } from '../../shared/cli-providers-api';
+import { CLAUDE_CLI, CODEX_CLI, GEMINI_CLI, cliName, isCliProviderRow, isKnownCliRowId } from './model-pick';
 import { modelChoice, sourceChoice, type ChatModelChoice } from './chat-model-choice';
 
 // Connected cloud and subscription models for the chat model picker:
@@ -40,7 +41,8 @@ export function serverSupportsChatSource(
 
 /** Display name for a cloud or subscription chip: subscription rows show their short account name rather than the wire id. */
 export function cloudChipName(id: string, source?: string): string {
-  if (source?.startsWith('cli:')) return cliName(id) ?? cliName(source.slice('cli:'.length)) ?? id;
+  // An account's own model goes by its own name; the row's id stands for the account as a whole.
+  if (source?.startsWith('cli:')) return cliName(id) ?? (id || (cliName(source.slice('cli:'.length)) ?? id));
   if (source?.startsWith('provider:')) return isCloudModel(id) ? cloudModelName(id) : id;
   if (isCloudModel(id)) {
     const rest = id.slice(CLOUD_PREFIX.length);
@@ -91,13 +93,28 @@ export function choiceMatchesCloudEntry(choice: ChatModelChoice | null, entry: P
   return !choice.source && choice.model === entry.id;
 }
 
+/** A CLI provider's row id in `/api/providers`, so the two lists name one account the same way. */
+export function cliProviderRowId(cli: CliProvider['cli']): string {
+  return cli === 'agy' ? GEMINI_CLI : `${cli}-cli`;
+}
+
+/** The models the server lists for a signed-in account, or null when it lists none: the account then has the one row that stands for it. */
+function accountModels(rowId: string, chatSource: string | undefined, accounts: readonly CliProvider[] | undefined): CloudModelEntry[] | null {
+  const listed = accounts?.find((a) => cliProviderRowId(a.cli) === rowId)?.models ?? [];
+  const out = listed.flatMap((m) => {
+    const id = chatSource ? `${chatSource}/${m.id}` : cloudModelId(rowId, m.id);
+    return id ? [{ id, name: m.name, ...(chatSource ? { chatSource } : {}), wireModel: m.id }] : [];
+  });
+  return out.length ? out : null;
+}
+
 /** The pickable cloud and subscription groups for the flat picker.
  *  Pass `projectDefault: true` when building the list for setting a project's default provider/model (where any
  *  configured CLI subscription or ready provider can be picked directly). */
 export function cloudGroups(
   providers: Provider[] | null | undefined,
   status: ProviderStatusEntry[] | null | undefined,
-  opts?: { projectDefault?: boolean },
+  opts?: { projectDefault?: boolean; accounts?: readonly CliProvider[] },
 ): CloudGroup[] {
   if (!providers) return [];
   const projectDefault = !!opts?.projectDefault;
@@ -123,7 +140,8 @@ export function cloudGroups(
             label: p.label,
             subscription: subKind,
             ...(chatSource ? { chatSource } : {}),
-            models: [{ id, name: cliName(p.id, p.label) ?? p.label, ...(chatSource ? { chatSource } : {}), wireModel: p.id }],
+            models: accountModels(p.id, chatSource, opts?.accounts)
+              ?? [{ id, name: cliName(p.id, p.label) ?? p.label, ...(chatSource ? { chatSource } : {}), wireModel: p.id }],
           });
         }
       }

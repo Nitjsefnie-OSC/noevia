@@ -507,5 +507,11 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.unavailableNotServable": "Kan inte användas just nu",
   "chat.model.unavailableProvider": "Leverantören är inte redo",
   "chat.model.searchPlaceholder": "Sök modeller…",
-  "chat.model.projectChatsOnly": "Kommer snart till vanliga chattar",
+  "chat.model.projectChatsOnly": "Bara som ett projekts egen modell",
+  "chat.model.oldConnection": "{name} (gammal anslutning)",
+  "chat.model.standard": "{name}, standardmodellen",
+  "chat.model.accountsFailed": "Det gick inte att läsa in modellerna från dina konton.",
+  "chat.model.gone": "{name} finns inte här längre. Välj en annan modell.",
+  "chat.model.accountsOff": "Dina konton kan inte svara i chattar just nu: det är avstängt på den här servern, eller så ger den inget svar om det.",
+  "chat.model.accountsNoChoice": "På den här servern kan en chatt inte välja sin egen modell, så dina konton kan bara svara i ett projekt.",
 };

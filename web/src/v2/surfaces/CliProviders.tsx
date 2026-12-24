@@ -32,9 +32,9 @@ import {
 } from '../components/ui/alert-dialog';
 import { Button, buttonVariants } from '../components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
-import { fetchProviders } from '../../shared/api';
-import { serverSupportsChatSource } from '../lib/cloud-models';
+import { SignInGives as Gives } from '../components/SignInGives';
 import { useFeature } from '../data/features';
+import { useSignInGives } from '../data/sign-in-gives';
 import { useT, type V2Key } from '../i18n';
 import '../i18n/chat';
 import '../i18n/common';
@@ -52,6 +52,7 @@ import {
 } from '../lib/cli-provider-status';
 import { cn } from '../lib/utils';
 import { Later, lazyNamed } from '../shell/lazy';
+import { OldChatGpt } from './OldChatGpt';
 import type { CliTerminalHandle } from './CliSignInTerminal';
 
 const CliSignInTerminal = lazyNamed(() => import('./CliSignInTerminal'), 'CliSignInTerminal');
@@ -66,6 +67,8 @@ const BUSY_RETRIES = 3;
 const LOGIN_MS = 10 * 60 * 1000;
 
 const status = (err: unknown) => (err as CliApiError | null)?.status;
+
+const NONE: CliProvider[] = [];
 
 /** The caller's sign-in rows: null while unread, [] when hidden (switch off, 404, or nothing to show). */
 export function useCliProviders(paneOn: boolean) {
@@ -94,13 +97,19 @@ export function useCliProviders(paneOn: boolean) {
     void reload();
   }, [enabled, reload]);
 
+  const visible = enabled && !hidden;
+  const shown = visible ? providers ?? NONE : NONE;
+  const gives = useSignInGives(shown);
+  const { again } = gives;
+
   const update = useCallback((next: CliProvider) => {
     setProviders((cur) => (cur ? cur.map((p) => (p.cli === next.cli ? next : p)) : cur));
-  }, []);
+    again();
+  }, [again]);
+  const reloadAll = useCallback(() => { again(); return reload(); }, [again, reload]);
 
-  const visible = enabled && !hidden;
   const loading = paneOn && (!flag.known || (visible && providers === null && !error));
-  return { providers: visible ? providers ?? [] : [], visible, loading, error: visible && error, reload, update, hide: () => setHidden(true) };
+  return { providers: shown, gives, visible, loading, error: visible && error, reload: reloadAll, update, hide: () => setHidden(true) };
 }
 
 /** The row title and subtitle from the page's own words by `cli`; the server's text only if this build does not know the cli. */
@@ -142,16 +151,17 @@ export function ProviderMark({ cli, signedIn }: { cli: CliName; signedIn: boolea
   );
 }
 
-function CardStatusDot({ state, dot }: { state: CliProvider['state']; dot: 'warning' | 'error' | null }) {
+/** Green is for an account that can be used somewhere, not for a sign-in alone. */
+function CardStatusDot({ usable, dot }: { usable: boolean; dot: 'warning' | 'error' | null }) {
   const cls =
-    state === 'signed_in'
+    usable
       ? 'bg-success'
       : dot === 'error'
         ? 'bg-danger'
         : dot === 'warning'
           ? 'bg-warning'
           : 'bg-fg-subtle';
-  return <span aria-hidden data-status-dot={state === 'signed_in' ? 'ok' : (dot ?? 'idle')} className={cn('size-2 shrink-0 rounded-full', cls)} />;
+  return <span aria-hidden data-status-dot={usable ? 'ok' : (dot ?? 'idle')} className={cn('size-2 shrink-0 rounded-full', cls)} />;
 }
 
 function fallbackProvider(cli: CliName): CliProvider {
@@ -177,6 +187,7 @@ function fallbackProvider(cli: CliName): CliProvider {
  *  - Moves non-subscription / terminal-only tools (e.g. Freebuff) below into a quiet "Other tools" row. */
 export function CliProviderCards({
   providers,
+  gives,
   onProvider,
   reload,
   onGone,
@@ -187,6 +198,7 @@ export function CliProviderCards({
   /** The Providers page's detail pane shows one account at a time. */
   only?: CliName;
   providers: CliProvider[];
+  gives: ReturnType<typeof useSignInGives>;
   onProvider: (p: CliProvider) => void;
   reload: () => Promise<CliProvider[] | null>;
   onGone: () => void;
@@ -210,28 +222,6 @@ export function CliProviderCards({
   const [sheetCli, setSheetCli] = useState<CliName | null>(null);
   const [confirmOutCli, setConfirmOutCli] = useState<CliName | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-
-  // Which signed-in accounts the model picker already offers (a `<cli>-cli` provider row, listed only while chat turns are on).
-  const signedIn = providers.filter((p) => p.state === 'signed_in').map((p) => p.cli).join(',');
-  const [chatKinds, setChatKinds] = useState<ReadonlySet<string>>(new Set());
-  const [plainChatSupported, setPlainChatSupported] = useState(false);
-  useEffect(() => {
-    if (!signedIn) return;
-    let alive = true;
-    fetchProviders()
-      .then((res) => {
-        if (!alive) return;
-        const rows = res?.providers ?? [];
-        setChatKinds(new Set(rows.map((row) => String(row.kind ?? ''))));
-        setPlainChatSupported(serverSupportsChatSource(rows, null));
-      })
-      .catch(() => {
-        if (!alive) return;
-        setChatKinds(new Set());
-        setPlainChatSupported(false);
-      });
-    return () => { alive = false; };
-  }, [signedIn]);
 
   const byCli = new Map(providers.map((p) => [p.cli, p]));
   const primaryProviders = SUBSCRIPTION_CLIS.filter((cli) => !only || cli === only).map((cli) => byCli.get(cli) ?? fallbackProvider(cli));
@@ -311,6 +301,8 @@ export function CliProviderCards({
       <div data-cli-cards="" role="list" aria-label={t('ai.cli.group')} className="flex flex-col gap-3">
         {primaryProviders.map((p) => {
           const line = cliStatusLine(p);
+          const given = gives.of(p);
+          const nothing = given?.verdict === 'none' || given?.verdict === 'failed';
           const title = words.title(p);
           const accountKey = CLI_ACCOUNT_KEY[p.cli];
           const rowError = errorByCli[p.cli];
@@ -322,21 +314,21 @@ export function CliProviderCards({
           // Follow the real stored state from the status API: Sign out is offered when signed in, needing attention, or checked-but-unreadable (unknown with checkedAt != null).
           const showSignOut = Boolean(accountKey && canSignOut(p) && !p.loginId);
           // Spell out "Check again" only when there is no Sign in action to offer; otherwise keep the refresh control compact and consistent across cards.
-          const labelledCheck = !showSignIn && (p.state === 'unknown' || p.state === 'not_installed') && !p.loginId;
+          const labelledCheck = !showSignIn && (nothing || p.state === 'unknown' || p.state === 'not_installed') && !p.loginId;
           const check = isReal && (
             <Button
               type="button"
               size="sm"
-              variant={!labelledCheck ? 'ghost' : showSignIn ? 'secondary' : 'brand'}
+              variant={!labelledCheck ? 'ghost' : showSignIn || nothing ? 'secondary' : 'brand'}
               data-cli-refresh=""
               className={labelledCheck ? "max-md:min-h-touch" : "max-md:min-h-touch sm:w-8 sm:px-0"}
               disabled={isRefreshing}
-              aria-label={t('ai.cli.refreshNamed', { provider: title })}
+              aria-label={nothing ? `${t('common.tryAgain')}: ${title}` : t('ai.cli.refreshNamed', { provider: title })}
               title={t('ai.cli.refreshNamed', { provider: title })}
               onClick={() => void refresh(p)}
             >
               <RefreshCw aria-hidden strokeWidth={1.75} className={cn('size-3.5', isRefreshing && 'motion-safe:animate-spin')} />
-              <span className={labelledCheck ? undefined : 'sm:sr-only'}>{t('ai.cli.refresh')}</span>
+              <span className={labelledCheck ? undefined : 'sm:sr-only'}>{t(nothing ? 'common.tryAgain' : 'ai.cli.refresh')}</span>
             </Button>
           );
 
@@ -359,7 +351,7 @@ export function CliProviderCards({
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
                     <span className="inline-flex items-center gap-1.5 font-medium text-fg-muted" aria-live="polite">
-                      <CardStatusDot state={p.state} dot={line.dot} />
+                      <CardStatusDot usable={given?.verdict === 'gives'} dot={given?.verdict === 'none' ? 'warning' : line.dot} />
                       <span data-cli-status="" data-cli-detail-status="">{statusText(p)}</span>
                     </span>
                     {p.state === 'signed_in' && p.plan && p.cli !== 'agy' && (
@@ -370,13 +362,7 @@ export function CliProviderCards({
                       <span data-cli-email="" hidden={p.state === 'signed_in'} className="truncate text-xs text-fg-subtle">{p.email}</span>
                     )}
                   </div>
-                  {p.state === 'signed_in' && p.enabled && accountKey && (
-                    <p data-cli-use-next="" className="max-w-prose text-xs text-fg-muted">
-                      {chatKinds.has(p.cli === 'agy' ? 'gemini-cli' : `${p.cli}-cli`)
-                        ? t(plainChatSupported ? 'ai.cli.useInAnyChat' : 'ai.cli.useInProject', { account: t(accountKey) })
-                        : t('ai.cli.useNext', { account: t(accountKey) })}
-                    </p>
-                  )}
+                  {given && accountKey && <Gives gives={given} account={t(accountKey)} />}
                   {!isReal && (
                     <p id={`cli-unreported-${p.cli}`} data-cli-unreported="" className="max-w-prose text-xs text-fg-muted">
                       {t('ai.cli.unreported')}
@@ -451,6 +437,7 @@ export function CliProviderCards({
                   </Button>
                 )}
               </div>
+              {p.cli === 'codex' && Array.isArray(gives.rows) && <OldChatGpt rows={gives.rows} gives={given} onChanged={gives.again} />}
             </div>
           );
         })}

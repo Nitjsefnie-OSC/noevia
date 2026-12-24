@@ -507,5 +507,11 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.unavailableNotServable": "Kan nu niet worden gebruikt",
   "chat.model.unavailableProvider": "Provider is niet gereed",
   "chat.model.searchPlaceholder": "Modellen zoeken…",
-  "chat.model.projectChatsOnly": "Binnenkort beschikbaar in gewone chats",
+  "chat.model.projectChatsOnly": "Alleen als eigen model van een project",
+  "chat.model.oldConnection": "{name} (oude verbinding)",
+  "chat.model.standard": "{name}, het standaardmodel",
+  "chat.model.accountsFailed": "Kan de modellen van je accounts niet laden.",
+  "chat.model.gone": "{name} is hier niet meer beschikbaar. Kies een ander model.",
+  "chat.model.accountsOff": "Je accounts kunnen nu niet antwoorden in chats: dat staat uit op deze server, of de server geeft er geen antwoord over.",
+  "chat.model.accountsNoChoice": "Op deze server kan een chat geen eigen model kiezen, dus je accounts kunnen alleen in een project antwoorden.",
 };

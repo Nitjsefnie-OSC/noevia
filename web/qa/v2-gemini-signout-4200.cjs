@@ -296,7 +296,9 @@ const VIEWPORTS = [
       const card = p.locator('[data-cli-card="agy"]').first();
       const signOutCount = await card.locator('[data-cli-signout]').count();
       const signInCount = await card.locator('[data-cli-signin]').count();
-      const useNextText = (await card.locator('[data-cli-use-next]').innerText()).trim();
+      const line = card.locator('[data-cli-gives] button');
+      await line.click();
+      const useNextText = (await card.locator('[data-cli-gives]').innerText()).trim();
       check(signOutCount === 1 && signInCount === 0, `signed-in agy: Sign out shown (${signOutCount}) and Sign in hidden (${signInCount})`);
       check(/any chat/i.test(useNextText), `signed-in agy: accurate any-chat copy ("${useNextText}")`);
       await shot(p, 'signed-in-1280x720-dark');

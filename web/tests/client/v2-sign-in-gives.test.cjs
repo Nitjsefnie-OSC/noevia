@@ -1,0 +1,258 @@
+'use strict';
+// What a signed-in account gives, and where (owner, Dec 24): one source for the card, the lists and the picker. The state these start from is a real
+// one: the old ChatGPT connection connected, three new sign-ins listed by the server, projects still on the old one. All names are made up.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const account = (cli, over = {}) => ({ cli, title: cli, via: '', installed: true, version: '1', state: 'signed_in', plan: null, email: 's…@example.invalid', checkedAt: 1, canSignIn: true, enabled: true, loginId: null, ...over });
+const row = (id, chat = true) => ({ id, label: id, kind: id, external: true, ...(chat ? { chatSource: `cli:${id}` } : {}) });
+const HOME = { id: 'default', label: 'Home', driver: 'noevia-engine', isDefault: true, managed: true };
+const OLD = { id: 'prov-old', label: 'ChatGPT', kind: 'chatgpt-oauth', connection: 'connected', chatSource: 'provider:prov-old' };
+const LISTED = [HOME, OLD, row('claude-cli'), row('codex-cli'), row('gemini-cli')];
+const project = (id, over = {}) => ({ id, name: `Project ${id}`, goal: '', instructions: '', memories: [], files: [], chats: [], createdAt: 1, updatedAt: 1, provider: 'prov-old', routing: 'manual', model: 'synth-one', ...over });
+const say = (s, d) => Object.assign((k, p) => `${k}${p?.where ? ` ${p.where}` : ''}`, { plural: (k, n, p) => `${n} ${k} ${p.where}` });
+
+function world(st) {
+  st.puts = [];
+  return (rel, method, body) => {
+    const p = rel.split('?')[0];
+    if (p === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: true, perChatModel: true, chatgptOAuth: true, codeHarness: !!st.harnesses, ...st.flags } };
+    if (p === '/api/workspace') return { projects: st.projects ?? [], freeChats: st.freeChats ?? [] };
+    if (p === '/api/models/installed') return [{ name: 'Synth-Home-8B', sizeGB: 4, loaded: true, labels: [] }];
+    if (p === '/api/providers') return st.fail ? json({ error: 'boom' }, 500) : { providers: st.rows ?? LISTED };
+    if (p === '/api/providers/status') return { providers: [{ id: 'prov-old', status: 'ready', checkedAt: 1, models: [], chatSource: 'provider:prov-old' }] };
+    if (p === '/api/providers/drivers') return { drivers: [] };
+    if (p === '/api/cli-providers') return { providers: st.accounts ?? [account('claude'), account('agy'), account('codex')] };
+    if (p === '/api/code/harnesses') return { harnesses: st.harnesses ?? [] };
+    if (p === '/api/routing-mode') return st.routing ?? { enabled: true, mode: 'local' };
+    if (p === '/api/providers/chatgpt' && method === 'DELETE') { st.removed = true; st.rows = (st.rows ?? LISTED).filter((r) => r.id !== 'prov-old'); return { ok: true }; }
+    const m = /^\/api\/projects\/([^/]+)\/config$/.exec(p);
+    if (m && method === 'POST') {
+      if (st.refuse === m[1]) return json({ error: 'no' }, 500);
+      st.puts.push([m[1], body]); Object.assign(st.projects.find((x) => x.id === m[1]), body); return { ok: true };
+    }
+    return method === 'GET' ? undefined : { ok: true };
+  };
+}
+
+async function fresh(d) {
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+  const h = await d.ssr('/src/shared/harnesses-api.ts'); h.resetHarnessesProbe();
+}
+async function inside(d, node, ai = { available: true, settled: true }) {
+  const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+  const { AiAvailabilityOverride } = await d.ssr('/src/v2/data/ai-availability.tsx');
+  await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(AiAvailabilityOverride, { value: ai }, node)));
+  await d.settle(200);
+}
+async function cards(d, until = '[data-cli-card="claude"]') {
+  await fresh(d);
+  const { CliProviderCards, useCliProviders } = await d.ssr('/src/v2/surfaces/CliProviders.tsx');
+  function Page() {
+    const cli = useCliProviders(true);
+    return cli.providers.length ? d.React.createElement(CliProviderCards, { providers: cli.providers, gives: cli.gives, onProvider: cli.update, reload: cli.reload, onGone: () => {} }) : null;
+  }
+  await inside(d, d.React.createElement(Page));
+  await d.waitFor(() => d.q(until), { what: 'the cards' });
+}
+async function picker(d, props, ai) {
+  await fresh(d);
+  const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+  await inside(d, d.React.createElement(ModelPicker, props), ai);
+  await d.click(d.q('button[aria-label^="Model "]'));
+  await d.waitFor(() => d.q('[data-slot="popover-content"]'), { what: 'the picker' });
+  await d.settle(200);
+}
+const line = (d, cli) => d.q(`[data-cli-card="${cli}"] [data-cli-gives]`)?.textContent;
+const dot = (d, cli) => d.q(`[data-cli-card="${cli}"] [data-status-dot]`)?.getAttribute('data-status-dot');
+
+test('the verdict comes from answers, never from the sign-in alone', async () => {
+  const { signInGives, givesLine, reasonWords } = await server.ssrLoadModule('/src/v2/lib/sign-in-gives.ts');
+  const a = account('claude');
+  const t = say();
+  assert.equal(signInGives(account('claude', { state: 'signed_out' }), LISTED, null), null);
+  assert.equal(signInGives(account('claude', { enabled: false }), LISTED, null), null);
+  assert.equal(signInGives(account('freebuff'), LISTED, null), null);
+  assert.equal(signInGives(a, 'loading', 'loading').verdict, 'checking');
+  assert.equal(signInGives(a, 'failed', null).verdict, 'failed');
+  assert.equal(signInGives(a, [HOME], null).verdict, 'none');
+  assert.deepEqual([signInGives(a, LISTED, null).verdict, signInGives(a, LISTED, null).chat], ['gives', 'any']);
+  assert.equal(signInGives(a, [HOME, row('claude-cli', false)], null).chat, 'project');
+  assert.equal(signInGives(a, LISTED, null, false).chat, 'project', 'chats leave accounts out: only a project can have it');
+  assert.equal(signInGives(a, [{ ...row('claude-cli'), enabled: false }], null).verdict, 'none');
+  // Code: only the assistant this server runs, signed in.
+  const harness = (over) => [{ id: 'claude-code', label: 'x', available: true, reason: null, authModes: [], signedIn: true, localEndpoint: true, version: '1', ...over }];
+  assert.equal(signInGives(a, [HOME], harness()).verdict, 'gives');
+  assert.equal(givesLine(t, signInGives(a, [HOME], harness())), 'ai.cli.gives.standard ai.cli.gives.inCode');
+  const not = signInGives(a, LISTED, harness({ available: false, reason: 'not_installed' }));
+  assert.deepEqual([not.code, not.codeReason], ['no', 'not_installed']);
+  assert.equal(signInGives(account('agy'), LISTED, harness()).code, null, 'no assistant signs in with it: nothing is said');
+  // Numbers, reasons and Novie only from the server.
+  assert.equal(signInGives(a, LISTED, null).models, null);
+  assert.equal(signInGives(a, LISTED, null).novie, null);
+  const said = account('claude', { models: [{ id: 'm1', name: 'M 1' }, { id: 'm2', name: 'M 2' }], uses: { chat: { ok: false, reason: 'runner_old' }, novie: { ok: false, reason: null } } });
+  assert.equal(givesLine(t, signInGives(said, LISTED, null)), '2 ai.cli.gives.models ai.cli.gives.inChat');
+  assert.equal(signInGives(said, LISTED, null).chatReason, null, 'usable: no reason to give');
+  assert.equal(signInGives(said, [HOME], null).chatReason, 'runner_old');
+  assert.equal(signInGives(said, LISTED, null).novie, false);
+  assert.equal(reasonWords(t, 'something_new'), '', 'an unknown code is not dressed up as a reason');
+  assert.equal(reasonWords(t, 'constructor'), '');
+});
+
+test('the new fields are read strictly, and an older server gives none', async () => {
+  const { parseCliProvider } = await server.ssrLoadModule('/src/shared/cli-providers-api.ts');
+  const plain = parseCliProvider(account('claude'));
+  assert.equal('models' in plain, false); assert.equal('uses' in plain, false);
+  const p = parseCliProvider(account('claude', { models: [{ id: 'a', name: 'A' }, { id: 'a' }, { id: 'b' }, null, { name: 'x' }], uses: { chat: { ok: false, reason: 'turns_off' }, code: { ok: 'yes' }, novie: { ok: true, reason: 'x' } } }));
+  assert.deepEqual(p.models, [{ id: 'a', name: 'A' }, { id: 'b', name: 'b' }]);
+  assert.deepEqual(p.uses, { chat: { ok: false, reason: 'turns_off' }, novie: { ok: true, reason: null } });
+  assert.equal('models' in parseCliProvider(account('claude', { models: null })), false);
+});
+
+test('the card and the picker name exactly the same models', async () => {
+  const models = [{ id: 'synth-large', name: 'Synth Large' }, { id: 'synth-small', name: 'Synth Small' }];
+  const st = { accounts: [account('claude', { models }), account('agy'), account('codex')] };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d);
+    await d.waitFor(() => /2 models: in Chat/.test(line(d, 'claude') ?? ''), { what: 'the number' });
+    assert.equal(dot(d, 'claude'), 'ok');
+    await d.click(d.q('[data-cli-card="claude"] [data-cli-gives] button'));
+    assert.deepEqual(d.qa('[data-cli-models] li').map((e) => e.textContent), ['Synth Large', 'Synth Small']);
+    assert.equal(line(d, 'agy'), 'Its standard model: in Chat', 'no list from the server: no number');
+    assert.doesNotMatch(d.text(), /Novie/);
+  });
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
+    await picker(d, { chatModel: { choice: null, onChoose: (c) => picks.push(c) } });
+    const rows = d.qa('[data-subscription-row="claude-cli"]');
+    assert.deepEqual(rows.map((r) => r.querySelector('.font-medium').textContent), ['Synth Large', 'Synth Small']);
+    assert.match(d.q('[data-subscription-row="gemini-cli"]').textContent, /^Gemini, its standard model/);
+    await d.click(rows[1]);
+    assert.deepEqual(picks, [{ routing: 'manual', source: 'cli:claude-cli', model: 'synth-small' }]);
+  });
+});
+
+test('ChatGPT stands once in the picker; the old connection only where this project or chat is still set to it', async () => {
+  const rail = (d) => d.qa('[data-provider-rail] [data-rail-item]').map((b) => b.getAttribute('data-rail-item'));
+  await withDom(server, { hash: '#/chat', handler: world({}) }, async (d) => {
+    await picker(d, { chatModel: { choice: null, onChoose() {} } });
+    assert.equal(rail(d).includes('prov-old'), false);
+    assert.equal(rail(d).filter((id) => id === 'codex-cli').length, 1);
+    assert.match(d.q('[data-subscription-row="codex-cli"]').textContent, /^ChatGPT, its standard model/);
+  });
+  const pr = project('p1');
+  await withDom(server, { hash: '#/chat', handler: world({ projects: [pr] }) }, async (d) => {
+    await picker(d, { project: pr });
+    assert.ok(rail(d).includes('prov-old') && rail(d).includes('codex-cli'));
+    assert.match(d.q('[data-rail-item="prov-old"]').getAttribute('aria-label') ?? '', /old connection/);
+  });
+  // Without the new sign-in the old one stays what it was.
+  await withDom(server, { hash: '#/chat', handler: world({ rows: [HOME, OLD], accounts: [] }) }, async (d) => {
+    await picker(d, { chatModel: { choice: null, onChoose() {} } });
+    assert.ok(rail(d).includes('prov-old'));
+  });
+});
+
+test('a failed request is a failed request, with Try again, on the card and in the picker', async () => {
+  const st = { fail: true };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d);
+    await d.waitFor(() => line(d, 'claude') === 'Signed in. Could not check what it gives.', { what: 'the failure' });
+    assert.equal(dot(d, 'claude'), 'idle');
+  });
+  await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
+    await picker(d, { chatModel: { choice: { routing: 'manual', source: 'cli:claude-cli', model: 'claude-cli' }, onChoose() {} } });
+    assert.ok(d.q('[data-accounts-failed]'));
+    assert.equal(d.q('[data-model-gone]'), null, 'a failed list does not say a model is gone');
+    st.fail = false;
+    await d.click(d.q('[data-accounts-failed] button'));
+    await d.waitFor(() => d.q('[data-subscription-row="claude-cli"]'), { what: 'the models after Try again' });
+    assert.equal(d.q('[data-accounts-failed]'), null);
+  });
+});
+
+test('where the server leaves accounts out of chats altogether, the picker says so', async () => {
+  await withDom(server, { hash: '#/chat', handler: world({}) }, async (d) => {
+    await picker(d, {});
+    assert.match(d.q('[data-accounts-why]').textContent, /can only answer in a project/);
+  });
+  await withDom(server, { hash: '#/chat', handler: world({}) }, async (d) => {
+    await picker(d, { chatModel: { choice: null, onChoose() {} } }, { available: false, settled: true });
+    assert.match(d.q('[data-accounts-why]').textContent, /switched off or gives no answer/);
+  });
+});
+
+test('a choice whose account is gone says so and is not changed by itself', async () => {
+  const picks = [];
+  await withDom(server, { hash: '#/chat', handler: world({ rows: LISTED.filter((r) => r.id !== 'prov-old') }) }, async (d) => {
+    await picker(d, { chatModel: { choice: { routing: 'manual', source: 'provider:prov-old', model: 'synth-one' }, onChoose: (c) => picks.push(c) } });
+    assert.equal(d.q('[data-model-gone]').textContent, 'synth-one is not available here any more. Choose another model.');
+    assert.ok(d.q('[data-subscription-row="codex-cli"]'), 'others are offered');
+    assert.deepEqual(picks, []);
+  });
+});
+
+test('old connection: names the projects, moves them on one press, each to the same model, and only then can be removed', async () => {
+  const models = [{ id: 'synth-one', name: 'Synth One' }, { id: 'synth-two', name: 'Synth Two' }];
+  const st = { accounts: [account('claude'), account('agy'), account('codex', { models })], projects: [project('p1'), project('p2'), project('p3', { provider: 'default' })], freeChats: [{ id: 'c1', title: 'x', updatedAt: 1, source: 'provider:prov-old', model: 'synth-one' }] };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d);
+    await d.waitFor(() => d.q('[data-old-used]'), { what: 'the old connection' });
+    assert.equal(d.qa('[data-old-chatgpt]').length, 1);
+    assert.ok(d.q('[data-cli-card="codex"] [data-old-chatgpt]'), 'a line on the ChatGPT card, not a card');
+    assert.equal(d.q('[data-old-used]').textContent, '2 projects still use the old connection.');
+    assert.deepEqual(d.qa('[data-old-project]').map((e) => e.getAttribute('data-old-project')), ['p1', 'p2']);
+    assert.equal(d.q('[data-old-remove]'), null);
+    assert.deepEqual(st.puts, [], 'nothing moves by itself');
+    st.refuse = 'p2';
+    await d.click(d.q('[data-old-move]'));
+    await d.waitFor(() => d.q('[data-old-error]'), { what: 'the one that did not move' });
+    assert.match(d.q('[data-old-error]').textContent, /Project p2/);
+    assert.deepEqual(d.qa('[data-old-project]').map((e) => e.getAttribute('data-old-project')), ['p2']);
+    assert.equal(d.q('[data-old-remove]'), null);
+    st.refuse = '';
+    await d.click(d.q('[data-old-move]'));
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove once nothing uses it' });
+    assert.deepEqual(st.puts, [['p1', { provider: 'codex-cli', routing: 'manual', model: 'synth-one' }], ['p2', { provider: 'codex-cli', routing: 'manual', model: 'synth-one' }]]);
+    await d.click(d.q('[data-old-remove]'));
+    assert.equal(st.removed, undefined, 'removing asks first');
+    await d.waitFor(() => d.q('[data-old-remove-yes]'), { what: 'the question' });
+    assert.match(d.text(), /1 chat was set to it: you can still read it/);
+    await d.click(d.q('[data-old-remove-yes]'));
+    await d.waitFor(() => st.removed && !d.q('[data-old-chatgpt]'), { what: 'the line gone' });
+  });
+});
+
+test('old connection: a model the new sign-in does not have is chosen by the person; without names it is the standard model; a default blocks removal', async () => {
+  const lib = await server.ssrLoadModule('/src/v2/lib/old-chatgpt.ts');
+  const two = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+  assert.equal(lib.targetFor({ model: 'a' }, two), 'a');
+  assert.equal(lib.targetFor({ model: 'gone' }, two), '');
+  assert.equal(lib.targetFor({}, two), '');
+  assert.deepEqual(lib.newModels(null, 'Std'), [{ id: 'codex-cli', name: 'Std' }]);
+  assert.equal(lib.targetFor({ model: 'gone' }, lib.newModels(null, 'Std')), 'codex-cli');
+  await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex', { models: two })], projects: [project('p1')] }) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    assert.equal(d.q('[data-old-move]').disabled, true, 'no choice yet: nothing to press');
+  });
+  await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex')], projects: [project('p1')] }) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    assert.match(d.q('[data-old-project="p1"]').textContent, /synth-one becomes ChatGPT, its standard model/);
+    assert.equal(d.q('[data-old-move]').disabled, false);
+  });
+  await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex', { state: 'signed_out' })], rows: [HOME, OLD], projects: [project('p1')] }) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    assert.equal(d.q('[data-old-move]'), null, 'nowhere to move to');
+  });
+  await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex')], routing: { enabled: true, cloud: { providerId: 'prov-old', fast: '', smart: '', code: '' } } }) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-default]'), { what: 'the default that still uses it' });
+    assert.equal(d.q('[data-old-remove]'), null);
+  });
+});

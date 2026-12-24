@@ -507,5 +507,11 @@ export const DE_DE_CHAT: Record<ChatKey, string> = {
   "chat.model.unavailableNotServable": "Derzeit nicht bereitstellbar",
   "chat.model.unavailableProvider": "Anbieter ist nicht bereit",
   "chat.model.searchPlaceholder": "Modelle suchen…",
-  "chat.model.projectChatsOnly": "Bald für einfache Chats verfügbar",
+  "chat.model.projectChatsOnly": "Nur als eigenes Modell eines Projekts",
+  "chat.model.oldConnection": "{name} (alte Verbindung)",
+  "chat.model.standard": "{name}, Standardmodell",
+  "chat.model.accountsFailed": "Die Modelle deiner Konten konnten nicht geladen werden.",
+  "chat.model.gone": "{name} ist hier nicht mehr verfügbar. Wähle ein anderes Modell.",
+  "chat.model.accountsOff": "Deine Konten können in Chats gerade nicht antworten: Das ist auf diesem Server ausgeschaltet, oder er gibt keine Auskunft darüber.",
+  "chat.model.accountsNoChoice": "Auf diesem Server kann ein Chat kein eigenes Modell wählen, deshalb können deine Konten nur in einem Projekt antworten.",
 };

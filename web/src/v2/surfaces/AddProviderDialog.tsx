@@ -70,7 +70,9 @@ export function AddProviderDialog({
 }: AddProviderDialogProps) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
-  const chatgptOAuthOn = useFeature('chatgptOAuth').on;
+  const signIns = useFeature('cliSignIn');
+  // One way per provider: with the accounts' own sign-ins on, ChatGPT is signed in to on its card, not here.
+  const chatgptOAuthOn = useFeature('chatgptOAuth').on && signIns.known && !signIns.on;
   const [pickedDriver, setPickedDriver] = useState<ProviderDriver | null>(null);
   const [showMore, setShowMore] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
