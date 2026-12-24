@@ -362,12 +362,16 @@ test('after a reload the page shows what waits in his own words, and what she ke
     const m = madeUp();
     Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 2400000).toISOString(), runs: ['r_2'], waiting: [wait(1, 'Kept one', { why: 'kept' }), wait(2, 'Good night', { why: 'asleep' })] });
     const { tab } = await page(d, m);
-    assert.deepEqual([texts(tab), waits(tab)], [['him Kept one', 'novie kept', 'him Good night'], []]);
+    assert.deepEqual([texts(tab), waits(tab)], [['him Kept one', 'novie back', 'him Good night'], []]);
     assert.match(d.q('.nt-doing').textContent, /Kept for her/);
     assert.equal(d.q('[data-novie-take-back]'), null);
+    // Once she has read it and sleeps over it, the list no longer has it: then she goes on.
+    m.she.waiting = [wait(1, 'Kept one', { why: 'kept' })];
+    await d.act(async () => { await tab.open(); await tick(); });
+    assert.match(d.q('.nt-doing').textContent, /She goes on then/);
     // The next look doesn't list them twice.
     await d.act(async () => { await tab.open(); await tick(); });
-    assert.deepEqual(texts(tab), ['him Kept one', 'novie kept', 'him Good night']);
+    assert.deepEqual(texts(tab), ['him Kept one', 'novie back', 'him Good night']);
   });
   await withDom(server, {}, async (d) => {
     // Only the beginning of a long one: shown as that, and not taken back, because the rest would be lost.
@@ -484,7 +488,7 @@ test('asleep, and found again: the page says until when, and stops saying it whe
     Object.assign(m.she, { novie: 'asleep', wakes: new Date(Date.now() + 2400000).toISOString(), runs: ['r_1'], messages: [line('m_1', 'him', 'Good night')] });
     await page(d, m);
     assert.match(d.q('.nt-head p').textContent, /Asleep until/);
-    assert.match(d.q('.nt-doing').textContent, /Kept for her/);
+    assert.match(d.q('.nt-doing').textContent, /^Asleep until \d\d:\d\d\. She has your message, and it goes on then\.$/, 'whether she had begun, nobody says');
     assert.deepEqual(m.waiting(), [60000]);
     await d.click(d.q('[data-novie-stop]'));
     await d.act(async () => { await tick(); });
@@ -534,8 +538,8 @@ test('asleep, and found again: the page says until when, and stops saying it whe
 });
 
 /** He says "Hello" and her answer fails, for this reason. */
-async function ends(m, tab, code, text = 'Half') {
-  tab.type('Hello');
+async function ends(m, tab, code, text = 'Half', words = 'Hello') {
+  tab.type(words);
   const done = tab.send();
   await tick();
   m.say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: 'Half' }, { event: 'reply', run: 'r_1', result: 'failed', ...(code === undefined ? {} : { code }), text, cut: false, pictures: 0 }, { event: 'end' });
@@ -562,7 +566,9 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     m.she.novie = 'awake';
     m.she.messages.push(line('m_1', 'him', 'Hello'));
     await d.act(async () => { await m.next(30000); });
-    assert.deepEqual([texts(tab), m.waiting()], [['novie Before.', 'him Hello', 'novie kept'], [30000]]);
+    assert.deepEqual([texts(tab), m.waiting()], [['novie Before.', 'him Hello', 'novie back'], [30000]]);
+    assert.doesNotMatch(d.q('.nt').textContent, /restarting|again/i, 'she is there, so nothing says that she is restarting');
+    assert.match(d.q('[data-novie-failed="back"]').textContent, /^She has your message\./);
     m.she.messages.push(line('m_2', 'novie', 'Here I am.'));
     await d.act(async () => { await m.next(30000); });
     assert.deepEqual([texts(tab), m.waiting()], [['novie Before.', 'him Hello', 'novie Here I am.'], []]);
@@ -581,16 +587,61 @@ test('she keeps his message: it is never offered again, it stays on the page, an
     const later = (s) => new Date(Date.now() + s * 1000).toISOString();
     m.she.messages = [{ ...line('m_3', 'him', 'And?'), at: later(5) }, { ...line('m_4', 'novie', 'Yes.'), at: later(6) }];
     await m.next(30000);
-    assert.deepEqual(texts(tab), ['him Hello', 'novie kept', 'him And?', 'novie Yes.']);
+    assert.deepEqual(texts(tab), ['him Hello', 'novie back', 'him And?', 'novie Yes.']);
     // Taken over into the history, and still not answered: the answer to the next message is not hers to this one.
     const mine = { ...line('m_1', 'him', 'Hello'), at: later(1) };
     m.she.messages = [mine, ...m.she.messages];
     await m.next(30000);
-    assert.deepEqual([texts(tab), m.waiting()], [['him Hello', 'novie kept', 'him And?', 'novie Yes.'], [30000]]);
+    assert.deepEqual([texts(tab), m.waiting()], [['him Hello', 'novie back', 'him And?', 'novie Yes.'], [30000]]);
     m.she.messages = m.she.messages.slice(1);
     m.she.messages.push({ ...line('m_5', 'him', 'Hello'), at: later(60) }, { ...line('m_6', 'novie', 'Hi.'), at: later(61) });
     await m.next(30000);
     assert.deepEqual([texts(tab), m.waiting()], [['him And?', 'novie Yes.', 'him Hello', 'novie Hi.'], []]);
+  });
+});
+
+test('two kept at once are both answered, a refused message does not call the looking off, and after an hour the page says that nothing came', async () => {
+  const at = (s) => new Date(Date.now() + s * 1000).toISOString();
+  await withDom(server, {}, async (d) => {
+    const NovieTab = await load(d);
+    let m = madeUp(), tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    await ends(m, tab, 'kept', '');
+    await ends(m, tab, 'kept', '', 'And?');
+    const his = [{ ...line('m_1', 'him', 'Hello'), at: at(1) }, { ...line('m_2', 'him', 'And?'), at: at(2) }];
+    m.she.messages = [...his, { ...line('m_3', 'novie', 'One.'), at: at(3) }];
+    await m.next(30000);
+    assert.equal(tab.snapshot().lines.filter((l) => l.why === 'back').length, 1, 'one answer for two: she is not done');
+    m.she.messages = [...his, { ...line('m_3', 'novie', 'One.'), at: at(3) }, { ...line('m_4', 'novie', 'Two.'), at: at(4) }];
+    await m.next(30000);
+    assert.deepEqual([texts(tab), m.waiting()], [['him Hello', 'him And?', 'novie One.', 'novie Two.'], []]);
+
+    for (const code of ['too_many', 'door_failed', 'too_large', 'away']) {
+      m = madeUp(); tab = new NovieTab('u1', m.deps);
+      await tab.open();
+      await ends(m, tab, 'kept', '');
+      m.she.send = () => refuse(code, 503);
+      tab.type('And?'); await tab.send();
+      assert.deepEqual([m.waiting(), tab.snapshot().draft], [[30000], 'And?'], code);
+      m.she.messages = [line('m_1', 'him', 'Hello'), line('m_2', 'novie', 'Here I am.')];
+      await m.next(30000);
+      assert.deepEqual([texts(tab), tab.snapshot().draft], [['him Hello', 'novie Here I am.'], 'And?'], code);
+    }
+  });
+  await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    const { tab } = await page(d, m);
+    m.she.messages = [line('m_1', 'him', 'Hello')];
+    await d.act(async () => { await ends(m, tab, 'kept', ''); });
+    let looks = 0;
+    await d.act(async () => { while (m.waiting().length && looks < 200) { looks += 1; await m.next(m.waiting()[0]); } });
+    assert.equal(looks, 120);
+    assert.match(d.q('[data-novie-failed="silent"]').textContent, /no answer has come for over an hour/);
+    assert.doesNotMatch(d.q('.nt').textContent, /restarting|again/i);
+    // It comes after all.
+    m.she.messages.push(line('m_2', 'novie', 'Late.'));
+    await d.act(async () => { await tab.open(); });
+    assert.deepEqual(texts(tab), ['him Hello', 'novie Late.']);
   });
 });
 
@@ -890,6 +941,26 @@ test('scrolled up: a line says that there is something new, and a question of he
       await d.act(async () => { m.say({ event: 'aside', text: 'Hm.' }); await tick(); });
       assert.deepEqual(went, []);
     } finally { d.w.HTMLElement.prototype.getBoundingClientRect = rect; delete d.w.HTMLElement.prototype.offsetTop; }
+  });
+});
+
+test('scrolled up when the line breaks: found again, his message has another number, and he stays where he is', async () => {
+  for (const words of [true, false]) await withDom(server, {}, async (d) => {
+    const m = madeUp();
+    m.she.messages = Array.from({ length: 30 }, (_, i) => line(`m_${i}`, i % 2 ? 'novie' : 'him', `Line ${i}`));
+    const { tab } = await page(d, m);
+    const el = d.q('.nt-scroll');
+    let top = 100;
+    Object.defineProperties(el, { scrollHeight: { get: () => 3000 }, clientHeight: { get: () => 600 }, scrollTop: { get: () => top, set: (v) => { top = Math.max(0, Math.min(v, 2400)); } } });
+    const scrollTo = (y) => d.act(async () => { el.scrollTop = y; el.dispatchEvent(new d.w.Event('scroll')); });
+    await scrollTo(100);
+    await d.act(async () => { tab.type('Hello'); void tab.send(); await tick(); m.say({ event: 'accepted', run: 'r_1' }, ...(words ? [{ event: 'text', add: 'One ' }] : [])); await tick(); });
+    assert.equal(top, 2400, 'what he sends takes him to the end');
+    await scrollTo(100);
+    m.she.runs = ['r_1'];
+    m.she.messages = [...m.she.messages, line('m_30', 'him', 'Hello')];
+    await d.act(async () => { m.cut(); await tick(30); });
+    assert.deepEqual([tab.snapshot().live.run, tab.snapshot().lines.at(-1).id, top], ['r_1', 'm_30', 100]);
   });
 });
 

@@ -25,7 +25,7 @@ const WHY = {
   touch_refused: 'novie.why.refused', challenge_over: 'novie.why.late', approval_over: 'novie.why.over', too_many: 'novie.why.tooMany', away: 'novie.why.away', lost: 'novie.why.lost',
   update: 'novie.why.update', cancelled: 'novie.why.cancelled', full: 'novie.why.full', no_passkey: 'novie.why.noPasskey',
 } as const satisfies Record<Code, string>;
-const FAILED = { kept: 'novie.failed.kept', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
+const FAILED = { kept: 'novie.failed.kept', back: 'novie.failed.back', silent: 'novie.failed.silent', away: 'novie.failed.away', gone: 'novie.failed.gone', model: 'novie.failed.model', too_long: 'novie.failed.tooLong', door: 'novie.failed', failed: 'novie.failed' } as const satisfies Record<Failed, string>;
 const OUTCOME = { once: 'novie.over.once', deny: 'novie.over.deny', expired: 'novie.over.expired', stopped: 'novie.over.stopped' } as const;
 
 export function NovieChat({ tab: given }: { tab?: NovieTab }) {
@@ -103,9 +103,9 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   const atEnd = useRef(true);
   const height = useRef<number | null>(null);
   const asked = useRef<string | null>(null);
-  const followed = useRef<string | null>(null);
+  const followed = useRef(state.sent);
   const top = useRef(0);
-  const { lines, live, card, waiting } = state;
+  const { lines, live, card, waiting, sent } = state;
   const lastWaiting = waiting[waiting.length - 1]?.id;
   const days = useMemo(() => lines.map((_, i) => dayBefore(lines, i)), [lines]);
   const last = lines[lines.length - 1];
@@ -136,11 +136,6 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (started.current && !atEnd.current) fresh.current = true;
     started.current = true;
   }, [newest, words]);
-  // What he has just sent is in view, also while it waits.
-  useLayoutEffect(() => {
-    const el = scroll.current;
-    if (el && lastWaiting && !card) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
-  }, [lastWaiting]); // eslint-disable-line react-hooks/exhaustive-deps -- only when one is added
   // Follows her words while he is at the end; never pulls him down when he has scrolled up, and never past a question to its end (it must be read there).
   useLayoutEffect(() => {
     const el = scroll.current;
@@ -149,13 +144,14 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
     if (card) { // once for each question: he may be reading its end
       const ask = asked.current === card.request ? null : el.querySelector<HTMLElement>('[data-novie-ask]');
       asked.current = card.request;
+      followed.current = sent; // what he sends now waits below; he stays with her question
       if (ask && atEnd.current) { el.scrollTop = Math.min(ask.offsetTop - 24, el.scrollHeight); atEnd.current = false; }
       return;
     }
-    const justSent = last?.kind === 'said' && last.who === 'him' && !!live && followed.current !== last.id;
-    followed.current = last?.id ?? null;
+    const justSent = followed.current !== sent;
+    followed.current = sent;
     if (atEnd.current || justSent) { el.scrollTop = el.scrollHeight; atEnd.current = true; }
-  }, [newest, last, live, card]);
+  }, [newest, last, live, card, sent]);
   useLayoutEffect(lookBelow, [lookBelow, newest, live, card, lastWaiting]);
   const goBelow = () => {
     const el = scroll.current;
@@ -213,7 +209,7 @@ function Doing({ state }: { state: NovieState }) {
   const live = state.live!;
   const words = live.stopping ? t('novie.stopping')
     : live.lost ? t('novie.lostAnswer')
-    : live.asleepUntil ? t(live.began ? 'novie.goesOnAt' : 'novie.keptUntil', { time: formatClock(new Date(live.asleepUntil)) })
+    : live.asleepUntil ? t(live.began ? 'novie.goesOnAt' : live.began === null ? 'novie.foundAsleep' : 'novie.keptUntil', { time: formatClock(new Date(live.asleepUntil)) })
     : state.card ? t('novie.waitsForYou')
     : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
     : live.run && !live.attached ? t('novie.stillAnswering')

@@ -70,6 +70,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0 };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   let refused = 0;
+  /** `older`: true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6). */
+  const lacks = (what) => door.older === true || (door.older === 'days' && what !== 'steps' && what !== 'days');
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
@@ -142,9 +144,9 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       void before.then(next);
       return;
     }
-    run.begun = true;
+    run.begun = !has('asleep');
     door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: 0 });
-    if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); }
+    if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); run.begun = true; }
     if (has('cut')) run.hangUp();
     if (has('silent')) { run.listening = false; run.quiet = true; await wait(3600000); }
     if (has('newer')) say('mood', { colour: 'green', text: MARKER });
@@ -211,7 +213,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(door.older ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
     },
   };
 
@@ -219,7 +221,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.handle = (line, write, done) => {
     let n = 0, name = null;
     const out = (body) => {
-      if (door.older) { // a door from before steps and reasons
+      if (lacks('steps')) {
         if (body.event === 'step') return;
         if (body.event === 'reply') { const { code, steps, seconds, ...rest } = body; body = rest; }
       }

@@ -85,4 +85,7 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.waits.more.one": "Er wacht nog 1 bericht van je op haar.",
   "novie.waits.more.other": "Er wachten nog {count} berichten van je op haar.",
   "novie.why.full": "Ze heeft al vijf berichten. Dit blijft in het veld.",
+  "novie.failed.back": "Ze heeft je bericht. Haar antwoord verschijnt hier zodra ze eraan toekomt.",
+  "novie.failed.silent": "Ze heeft je bericht, maar er is al meer dan een uur geen antwoord gekomen.",
+  "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
 };
