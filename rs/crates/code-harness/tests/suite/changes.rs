@@ -441,7 +441,7 @@ fn the_session_writes_files_and_lines_of_a_finished_call_into_the_journal() {
     let (_host, session) = session_in(dir.path());
     let update = |id: &str, kind: &str, status: &str, content: JValue| {
         session
-            .update(&JValue::obj([
+            .session_update(&JValue::obj([
                 ("sessionUpdate", s(kind)),
                 ("toolCallId", s(id)),
                 ("kind", s("edit")),
