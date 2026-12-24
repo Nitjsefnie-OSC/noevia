@@ -97,8 +97,29 @@ impl World {
 
     /// With the account sidecars of slice 3a: the fake sidecar under python3 (no egress proxy in tests).
     async fn runner_with(&self, sidecar: bool) -> cli_runner::Handle {
+        self.runner_from(sidecar, fixtures()).await
+    }
+
+    /// The fake CLIs, saying they are the versions `deploy/cli-runner/pins.env` names.
+    async fn pinned_runner(&self) -> cli_runner::Handle {
+        let bin = self.data.with_file_name("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (name, said, pin) in [
+            ("claude", "9.9.9", "CLAUDE_VERSION"),
+            ("codex", "9.8.7", "CODEX_VERSION"),
+            ("agy", "1.4.2", "AGY_VERSION"),
+        ] {
+            std::fs::copy(fixtures().join(name), bin.join(name)).unwrap();
+            let text = std::fs::read_to_string(bin.join(name)).unwrap();
+            assert!(text.contains(said), "{name}");
+            std::fs::write(bin.join(name), text.replace(said, pin_of(pin))).unwrap();
+        }
+        self.runner_from(true, bin).await
+    }
+
+    async fn runner_from(&self, sidecar: bool, bin: PathBuf) -> cli_runner::Handle {
         let mut cfg =
-            cli_runner::config::Config::defaults(self.homes.clone(), self.run.clone(), fixtures());
+            cli_runner::config::Config::defaults(self.homes.clone(), self.run.clone(), bin);
         cfg.admission.meminfo = self.meminfo.clone();
         cfg.admission.cgroup_dir = self.run.join("no-cgroup");
         if sidecar {
@@ -113,6 +134,13 @@ impl World {
     fn token(&self, uid: u32, cli: &str) -> String {
         std::fs::read_to_string(self.homes.join(format!("{uid}/{cli}/token.canary"))).unwrap()
     }
+}
+
+fn pin_of(key: &str) -> &'static str {
+    include_str!("../../../../../deploy/cli-runner/pins.env")
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        .unwrap()
 }
 
 fn python3() -> PathBuf {
@@ -1349,6 +1377,29 @@ async fn a_project_takes_the_claude_row_only_where_the_listing_shows_it() {
     assert_eq!(stored["projects"][0]["provider"], "claude-cli", "{stored}");
 }
 
+/// Signs the member in to codex: the fake's device code, approved.
+async fn approve_codex(w: &World, on: std::net::SocketAddr) {
+    let r = call(on, "POST", "/api/cli-providers/codex/login", MEMBER, "").await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    // The fake's browser step: approve the device code.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let home = loop {
+        let found = std::fs::read_dir(&w.homes)
+            .unwrap()
+            .map(|e| e.unwrap().path().join("codex"))
+            .find(|p| p.join("flags.seen").exists());
+        if let Some(home) = found {
+            break home;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "codex login did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    std::fs::write(home.join("approve"), b"").unwrap();
+}
+
 /// Codex turns: the row and the project pick appear only for the account signed in to codex, and the browser and
 /// internal turn paths run on codex.
 #[tokio::test(flavor = "multi_thread")]
@@ -1370,25 +1421,7 @@ async fn a_codex_subscription_shows_its_row_and_runs_a_turn() {
     let r = call(on, "POST", PATH, MEMBER, PICK).await;
     assert_eq!(r.status, 400, "not signed in: {}", r.body);
 
-    let r = call(on, "POST", "/api/cli-providers/codex/login", MEMBER, "").await;
-    assert_eq!(r.status, 201, "{}", r.body);
-    // The fake's browser step: approve the device code.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let home = loop {
-        let found = std::fs::read_dir(&w.homes)
-            .unwrap()
-            .map(|e| e.unwrap().path().join("codex"))
-            .find(|p| p.join("flags.seen").exists());
-        if let Some(home) = found {
-            break home;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "codex login did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    std::fs::write(home.join("approve"), b"").unwrap();
+    approve_codex(&w, on).await;
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         let listed = call(on, "GET", "/api/providers", MEMBER, "").await.body;
@@ -2207,4 +2240,289 @@ async fn logout_and_account_delete_report_unconfirmed_provider_revoke_without_to
         !w.homes.join(FIRST_UID.to_string()).exists(),
         "account homes must still be deleted"
     );
+}
+
+// ---- A57: what each sign-in is good for, its models, and the model a chat picks ----
+
+fn entry(list: &[Value], cli: &str) -> Value {
+    list.iter().find(|p| p["cli"] == cli).unwrap().clone()
+}
+
+/// Whether `GET /api/providers` lists `row`.
+async fn lists_row(addr: std::net::SocketAddr, cookie: &str, row: &str) -> bool {
+    let r = call(addr, "GET", "/api/providers", cookie, "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let rows = r.json()["providers"].as_array().unwrap().clone();
+    rows.iter().any(|p| p["id"] == row)
+}
+
+fn ids(models: &Value) -> Vec<&str> {
+    let list = models.as_array().unwrap();
+    list.iter().map(|m| m["id"].as_str().unwrap()).collect()
+}
+
+/// `uses.chat.ok` says what the listing does in every state, with the reason when it says no; `models` are the pinned
+/// version's own names, for a signed-in account only. The fields from before stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_says_what_a_sign_in_is_good_for_and_which_models_it_has() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let on = front_with(&w, true, true).await;
+    let turns_off = front_with(&w, true, false).await;
+    let nothing = serde_json::json!({"ok": false, "reason": null});
+    let because = |why: &str| serde_json::json!({"ok": false, "reason": why});
+
+    let before = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(before["uses"]["chat"], nothing, "signed out: {before}");
+    assert_eq!(before["models"], Value::Null, "signed out: {before}");
+    assert!(!lists_row(on, MEMBER, "claude-cli").await);
+
+    signed_in_to_claude(on).await;
+    let list = cli_list(on, MEMBER).await;
+    let claude = entry(&list, "claude");
+    assert_eq!(
+        claude["uses"]["chat"],
+        serde_json::json!({"ok": true, "reason": null}),
+        "{claude}"
+    );
+    assert!(lists_row(on, MEMBER, "claude-cli").await);
+    assert_eq!(
+        claude["models"],
+        serde_json::json!([
+            {"id": "opus", "name": "Opus"}, {"id": "sonnet", "name": "Sonnet"},
+            {"id": "haiku", "name": "Haiku"}, {"id": "fable", "name": "Fable"}
+        ])
+    );
+    for (field, is) in [
+        ("state", "signed_in"),
+        ("title", "Claude (your subscription)"),
+        ("email", "s\u{2026}@example.com"),
+    ] {
+        assert_eq!(claude[field], is, "{claude}");
+    }
+    assert_eq!(claude["enabled"], true);
+    assert_eq!(entry(&list, "codex")["uses"]["chat"], nothing);
+    assert_eq!(
+        entry(&list, "freebuff")["uses"]["chat"],
+        because("not_installed")
+    );
+    // A refresh answers the same entry.
+    let r = call(
+        on,
+        "POST",
+        "/api/cli-providers/claude/refresh",
+        MEMBER,
+        "{}",
+    )
+    .await;
+    assert_eq!(r.json()["uses"], claude["uses"], "{}", r.body);
+    assert_eq!(r.json()["models"], claude["models"], "{}", r.body);
+    // Another account's is its own.
+    let theirs = entry(&cli_list(on, ADMIN).await, "claude");
+    assert_eq!(theirs["uses"]["chat"], nothing);
+    assert_eq!(theirs["models"], Value::Null);
+
+    let off = entry(&cli_list(turns_off, MEMBER).await, "claude");
+    assert_eq!(off["uses"]["chat"], because("turns_off"), "{off}");
+    assert!(!lists_row(turns_off, MEMBER, "claude-cli").await);
+
+    let r = call(on, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let off = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(off["uses"]["chat"], because("switched_off"), "{off}");
+    assert!(!lists_row(on, MEMBER, "claude-cli").await);
+
+    // Codex: its own catalogue.
+    approve_codex(&w, on).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let codex = loop {
+        let codex = entry(&cli_list(on, MEMBER).await, "codex");
+        if codex["state"] == "signed_in" {
+            break codex;
+        }
+        assert!(Instant::now() < deadline, "{codex}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(codex["uses"]["chat"]["ok"], true, "{codex}");
+    assert!(lists_row(on, MEMBER, "codex-cli").await);
+    assert_eq!(ids(&codex["models"]).len(), 12, "{codex}");
+    assert!(ids(&codex["models"]).contains(&"gpt-6-sol"), "{codex}");
+}
+
+/// A version nobody read the names of has no list, rather than another version's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_of_another_version_has_no_model_list() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner().await));
+    let on = front_with(&w, true, true).await;
+    signed_in_to_claude(on).await;
+    let claude = entry(&cli_list(on, MEMBER).await, "claude");
+    assert_eq!(claude["uses"]["chat"]["ok"], true, "{claude}");
+    assert_eq!(claude["models"], Value::Null, "{claude}");
+}
+
+/// Code runs the one harness its deployment names; a sign-in is good for it only where that harness signs in with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_is_good_for_code_only_where_its_harness_runs() {
+    let w = World::new();
+    let _runner = w.runner().await;
+    let name = |n: &str| vec![("CODE_HARNESS_NAME", n.to_string())];
+    let code_off = front_env(&w, true, true, &name("claude-code")).await;
+    signed_in_to_claude(code_off).await;
+    let code = |list: Vec<Value>, cli: &str| entry(&list, cli)["uses"]["code"].clone();
+    let because = |why: &str| serde_json::json!({"ok": false, "reason": why});
+    assert_eq!(
+        code(cli_list(code_off, MEMBER).await, "claude"),
+        because("not_installed"),
+        "Code itself is off"
+    );
+    code_mode_on(&w);
+    let other = front_env(&w, true, true, &name("opencode")).await;
+    assert_eq!(
+        code(cli_list(other, MEMBER).await, "claude"),
+        because("not_installed")
+    );
+    assert_eq!(
+        code(cli_list(other, MEMBER).await, "codex"),
+        because("cannot_pin")
+    );
+    assert_eq!(
+        code(cli_list(other, MEMBER).await, "agy"),
+        because("not_installed")
+    );
+    let runs = front_env(&w, true, true, &name("claude-code")).await;
+    assert_eq!(
+        code(cli_list(runs, MEMBER).await, "claude"),
+        serde_json::json!({"ok": true, "reason": null})
+    );
+    assert_eq!(
+        code(cli_list(runs, ADMIN).await, "claude"),
+        serde_json::json!({"ok": false, "reason": null}),
+        "not signed in"
+    );
+    let r = call(runs, "PUT", SWITCH, MEMBER, r#"{"enabled":false}"#).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        code(cli_list(runs, MEMBER).await, "claude"),
+        because("switched_off")
+    );
+}
+
+/// A runner from before codex's and agy's turns: the account is signed in, no row is listed, and the list says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_too_old_for_turns_is_named_as_the_reason() {
+    let w = World::new();
+    std::fs::create_dir_all(&w.run).unwrap();
+    std::fs::write(w.run.join("cap.key"), [7u8; 32]).unwrap();
+    let listener = tokio::net::UnixListener::bind(w.run.join("runner.sock")).unwrap();
+    // The three facts as such a runner writes them: no `turns`.
+    let facts: Vec<Value> = ["claude", "codex", "agy"]
+        .iter()
+        .map(|cli| {
+            serde_json::json!({"cli": cli, "installed": true, "version": "0.0.1", "state": "signed_in",
+                "plan": null, "email": null, "checkedAt": 1, "loginId": null})
+        })
+        .collect();
+    let answer = format!(
+        "{}\n",
+        serde_json::json!({"ok": true, "providers": facts})
+    );
+    let old = tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(answer.as_bytes()).await;
+        }
+    });
+    let on = front_with(&w, true, true).await;
+    let list = cli_list(on, MEMBER).await;
+    for (cli, row) in [("codex", "codex-cli"), ("agy", "gemini-cli")] {
+        assert_eq!(
+            entry(&list, cli)["uses"]["chat"],
+            serde_json::json!({"ok": false, "reason": "runner_old"}),
+            "{cli}"
+        );
+        assert!(!lists_row(on, MEMBER, row).await, "{cli}");
+    }
+    assert_eq!(entry(&list, "claude")["uses"]["chat"]["ok"], true);
+    assert!(lists_row(on, MEMBER, "claude-cli").await);
+    old.abort();
+}
+
+/// The model a chat picked reaches the program; the row's own id is the program's default; a name the account does not
+/// have is refused as an unknown model is, and nothing reaches the runner. The member effort cap still applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picked_model_reaches_the_program_only_if_the_account_has_it() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let on = front_with(&w, true, true).await;
+    let router = store_router(&w, true);
+    let ask = |cli: &str, model: &str| {
+        serde_json::json!({"userId": B, "prompt": "hi", "cli": cli, "model": model}).to_string()
+    };
+    let turns = sidecar_home(&w).join("turns.jsonl");
+    let refused = |(status, body): (u16, String)| {
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("chat_model_unavailable"), "{body}");
+    };
+    // Signed out: no model is the account's.
+    refused(internal_turn(&router, Some(STORE_TOKEN), &ask("claude", "opus")).await);
+    signed_in_to_claude(on).await;
+    for unknown in ["claude-opus-9", "Opus", "gpt-6-sol", "codex-cli", "default"] {
+        refused(internal_turn(&router, Some(STORE_TOKEN), &ask("claude", unknown)).await);
+    }
+    assert!(!turns.exists(), "nothing reached a sidecar");
+    for model in ["opus", "claude-cli"] {
+        let (status, body) =
+            internal_turn(&router, Some(STORE_TOKEN), &ask("claude", model)).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let sent: Vec<Value> = std::fs::read_to_string(&turns)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["model"], "opus");
+    assert!(sent[1].get("model").is_none(), "the default: {}", sent[1]);
+
+    approve_codex(&w, on).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !lists_row(on, MEMBER, "codex-cli").await {
+        assert!(Instant::now() < deadline, "no codex row");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    refused(internal_turn(&router, Some(STORE_TOKEN), &ask("codex", "opus")).await);
+    let thread = w.homes.join(format!("{FIRST_UID}/codex.thread"));
+    assert!(!thread.exists(), "nothing reached codex");
+    let (status, body) =
+        internal_turn(&router, Some(STORE_TOKEN), &ask("codex", "gpt-6-sol")).await;
+    assert_eq!(status, 200, "{body}");
+    let thread: Value = serde_json::from_str(&std::fs::read_to_string(thread).unwrap()).unwrap();
+    assert_eq!(thread["params"]["model"], "gpt-6-sol", "{thread}");
+}
+
+/// `POST /api/chat` with a pick the account does not have is answered here with 409, before anything is relayed; a
+/// pick it has, and the row's own id, go on to core (which these tests do not run: 502).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_with_a_model_the_subscription_lacks_is_refused_before_the_relay() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.pinned_runner().await));
+    let per_chat = [("NOEVIA_FEATURE_PER_CHAT_MODEL", "1".to_string())];
+    let on = front_env(&w, true, true, &per_chat).await;
+    signed_in_to_claude(on).await;
+    let chat = |source: &str, model: &str| {
+        serde_json::json!({"message": "hi", "chatId": "synthetic-chat", "source": source, "model": model})
+            .to_string()
+    };
+    let r = call(on, "POST", "/api/chat", MEMBER, &chat("cli:claude-cli", "gpt-6-sol")).await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert_eq!(r.json()["code"], "chat_model_unavailable", "{}", r.body);
+    for model in ["opus", "claude-cli"] {
+        let r = call(on, "POST", "/api/chat", MEMBER, &chat("cli:claude-cli", model)).await;
+        assert_eq!(r.status, 502, "{model}: {}", r.body);
+    }
+    // Another provider's model is not this check's.
+    let r = call(on, "POST", "/api/chat", MEMBER, &chat("provider:p-1", "gpt-6-sol")).await;
+    assert_eq!(r.status, 502, "{}", r.body);
 }

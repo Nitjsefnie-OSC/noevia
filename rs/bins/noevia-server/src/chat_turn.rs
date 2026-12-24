@@ -516,6 +516,20 @@ async fn turn(
             lease.release().await;
             return chat_model::held_response(held);
         }
+        // A57: a subscription's model that is not one of the account's is refused here, as an unknown model of this box
+        // is. A sign-in answers its owner's own browser only; core refuses every other caller.
+        if app.config.per_chat_model && crate::provider_routes::is_browser(&authn.credential) {
+            if let Some((row, model)) = crate::chat_prepare_native::relayed_cli_pick(&bytes) {
+                let refused =
+                    crate::cli_provider_routes::refused_pick(app, &authn.user.id, &row, &model)
+                        .await;
+                if let Some(res) = refused {
+                    turn_guard.finish(crate::turn_log::TurnOutcome::Error);
+                    lease.release().await;
+                    return res;
+                }
+            }
+        }
     }
     let token = app.config.research.front_token().and_then(sensitive);
     let (Some(token), Some(user), Some(lease_id)) = (
