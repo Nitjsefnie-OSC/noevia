@@ -438,7 +438,7 @@ export function CliProviderCards({
                   </Button>
                 )}
               </div>
-              {p.cli === 'codex' && Array.isArray(gives.rows) && <OldChatGpt rows={gives.rows} gives={given} onChanged={gives.again} />}
+              {p.cli === 'codex' && Array.isArray(gives.rows) && <OldChatGpt rows={gives.rows} gives={given} signedIn={p.state === 'signed_in'} onChanged={gives.again} />}
             </div>
           );
         })}

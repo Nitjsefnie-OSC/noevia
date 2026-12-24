@@ -22,6 +22,7 @@ function world(st) {
   return (rel, method, body) => {
     const p = rel.split('?')[0];
     if (p === '/api/features') return { flags: { aiPane: true, aiProviders: true, cliSignIn: true, perChatModel: true, chatgptOAuth: true, codeHarness: !!st.harnesses, ...st.flags } };
+    if (p === '/api/workspace' && st.failWorkspace) return json({ error: 'boom' }, 500);
     if (p === '/api/workspace') return { projects: st.projects ?? [], freeChats: st.freeChats ?? [] };
     if (p === '/api/models/installed') return [{ name: 'Synth-Home-8B', sizeGB: 4, loaded: true, labels: [] }];
     if (p === '/api/providers') return st.fail ? json({ error: 'boom' }, 500) : { providers: st.rows ?? LISTED };
@@ -29,6 +30,11 @@ function world(st) {
     if (p === '/api/providers/drivers') return { drivers: [] };
     if (p === '/api/cli-providers') return { providers: st.accounts ?? [account('claude'), account('agy'), account('codex')] };
     if (p === '/api/code/harnesses') return { harnesses: st.harnesses ?? [] };
+    if (p === '/api/routing-mode' && method === 'PUT') {
+      // As the server: cloud needs a provider and a model; a mode an administrator did not allow is refused.
+      if (st.refuseRouting || (body.mode === 'cloud' && !body.cloud.providerId)) return json({ error: 'An administrator has not allowed this routing mode.' }, 403);
+      (st.saved ??= []).push(body); st.routing = { ...st.routing, ...body, storedMode: body.mode }; return st.routing;
+    }
     if (p === '/api/routing-mode') return st.routing ?? { enabled: true, mode: 'local' };
     if (p === '/api/providers/chatgpt' && method === 'DELETE') { st.removed = true; st.rows = (st.rows ?? LISTED).filter((r) => r.id !== 'prov-old'); return { ok: true }; }
     const m = /^\/api\/projects\/([^/]+)\/config$/.exec(p);
@@ -233,7 +239,7 @@ test('old connection: names the projects, moves them on one press, each to the s
   });
 });
 
-test('old connection: a model the new sign-in does not have is chosen by the person; without names it is the standard model; a default blocks removal', async () => {
+test('old connection: a model the new sign-in does not have is chosen by the person; without names it is the standard model', async () => {
   const lib = await server.ssrLoadModule('/src/v2/lib/old-chatgpt.ts');
   const two = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
   assert.equal(lib.targetFor({ model: 'a' }, two), 'a');
@@ -255,11 +261,7 @@ test('old connection: a model the new sign-in does not have is chosen by the per
     await cards(d, '[data-old-chatgpt]');
     assert.equal(d.q('[data-old-move]'), null, 'nowhere to move to');
   });
-  await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex')], routing: { enabled: true, cloud: { providerId: 'prov-old', fast: '', smart: '', code: '' } } }) }, async (d) => {
-    await cards(d, '[data-old-chatgpt]');
-    await d.waitFor(() => d.q('[data-old-default]'), { what: 'the default that still uses it' });
-    assert.equal(d.q('[data-old-remove]'), null);
-  });
+});
 });
 
 test('the answer of the server part (noevia#4663) reads as it is meant', async () => {
@@ -301,4 +303,92 @@ test('a named model in a project is saved, shown and checked by its name; one th
       assert.equal(d.q('[data-model-gone]')?.textContent ?? null, gone);
     });
   }
+});
+
+const routing = (mode, over = {}) => ({ enabled: true, mode, storedMode: mode, whenSensitive: 'local', allowed: ['local', 'cloud', 'hybrid'], cloud: { providerId: 'prov-old', fast: 'synth-one', smart: 'synth-one', code: '' }, ...over });
+const HOME_NOW = { mode: 'local', whenSensitive: 'local', cloud: { providerId: '', fast: '', smart: '', code: '' } };
+
+test('old connection: with only the default left there is a way out, from Hybrid, Cloud and Local to removed', async () => {
+  for (const [mode, says] of [['hybrid', /Auto sends the whole conversation/], ['cloud', /Auto answers with your models at home\./], ['local', /answers with your models at home already, so nothing changes/]]) {
+    const st = { accounts: [account('codex')], routing: routing(mode) };
+    await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+      await cards(d, '[data-old-chatgpt]');
+      await d.waitFor(() => d.q('[data-old-clear]'), { what: `the way out in ${mode}` });
+      assert.equal(d.q('[data-old-used]').textContent, 'Your default for cloud models still uses the old connection.');
+      assert.match(d.q('[data-old-default]').textContent, says, 'what happens is said before he presses');
+      assert.equal(d.q('[data-old-remove]'), null);
+      assert.equal(st.saved, undefined, 'nothing is cleared by itself');
+      await d.click(d.q('[data-old-clear]'));
+      await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove' });
+      assert.deepEqual(st.saved, [HOME_NOW]);
+      await d.click(d.q('[data-old-remove]'));
+      await d.waitFor(() => d.q('[data-old-remove-yes]'), { what: 'the question' });
+      await d.click(d.q('[data-old-remove-yes]'));
+      await d.waitFor(() => st.removed && !d.q('[data-old-chatgpt]'), { what: 'the line gone' });
+    });
+  }
+});
+
+test('old connection: the default and projects are both named, and each has its own way', async () => {
+  const st = { accounts: [account('codex')], routing: routing('hybrid'), projects: [project('p1'), project('p2'), project('p3', { provider: undefined, routing: 'auto', model: undefined, routingMode: { mode: 'cloud', whenSensitive: 'ask' } })] };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default' });
+    assert.equal(d.q('[data-old-used]').textContent, '2 projects and your default for cloud models still use the old connection.');
+    assert.match(d.q('[data-old-cloud-only]').textContent, /Project p3/, 'a project that answers only through the cloud is named first');
+    await d.click(d.q('[data-old-move]'));
+    await d.waitFor(() => !d.q('[data-old-project]'), { what: 'the projects moved' });
+    assert.equal(st.saved, undefined, 'the default is his own press');
+    assert.equal(d.q('[data-old-remove]'), null);
+    assert.equal(d.q('[data-old-used]').textContent, 'Your default for cloud models still uses the old connection.');
+    await d.click(d.q('[data-old-clear]'));
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove' });
+  });
+});
+
+test('old connection: a refused default stays, with the reason, and can be tried again; where home is not allowed no mode is asked for', async () => {
+  const st = { accounts: [account('codex')], routing: routing('hybrid', { allowed: ['hybrid'] }), refuseRouting: true };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-clear]'), { what: 'the default' });
+    await d.click(d.q('[data-old-clear]'));
+    await d.waitFor(() => d.q('[data-old-error]'), { what: 'the refusal' });
+    assert.match(d.q('[data-old-error]').textContent, /An administrator has not allowed this routing mode/);
+    assert.ok(d.q('[data-old-clear]')); assert.equal(d.q('[data-old-remove]'), null);
+    st.refuseRouting = false;
+    await d.click(d.q('[data-old-clear]'));
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove' });
+    assert.equal(st.saved[0].mode, null);
+    assert.equal(d.q('[data-old-error]'), null);
+  });
+});
+
+test('old connection: Remove looks once more first, a failed read says so, and without a new sign-in the question does not promise one', async () => {
+  const st = { accounts: [account('codex')], projects: [project('p1', { provider: 'default' })] };
+  await withDom(server, { hash: '#/settings', handler: world(st) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove' });
+    st.projects = [project('p1')]; // set on another device meanwhile
+    await d.click(d.q('[data-old-remove]'));
+    await d.waitFor(() => d.q('[data-old-project="p1"]'), { what: 'the project that uses it again' });
+    assert.equal(d.q('[data-old-remove-yes]'), null, 'no question while something uses it');
+    await d.click(d.q('[data-old-move]'));
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove again' });
+    assert.equal(d.q('[data-old-remove-yes]'), null, 'and it does not open by itself');
+    st.failWorkspace = true;
+    await d.click(d.q('[data-old-remove]'));
+    await d.waitFor(() => d.q('[data-old-check-failed]'), { what: 'the failed read' });
+    assert.equal(d.q('[data-old-remove]'), null);
+    st.failWorkspace = false;
+    await d.click(d.q('[data-old-check-failed] button'));
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove after Try again' });
+  });
+  await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex', { state: 'signed_out' })], rows: [HOME, OLD] }) }, async (d) => {
+    await cards(d, '[data-old-chatgpt]');
+    await d.waitFor(() => d.q('[data-old-remove]'), { what: 'Remove' });
+    await d.click(d.q('[data-old-remove]'));
+    await d.waitFor(() => d.q('[data-old-remove-yes]'), { what: 'the question' });
+    assert.match(d.text(), /ChatGPT is not signed in here any more after that/);
+    assert.doesNotMatch(d.text(), /The new sign-in stays as it is/);
+  });
 });

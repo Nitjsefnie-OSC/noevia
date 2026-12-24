@@ -19,8 +19,19 @@ export const projectsOn = (old: OldRow, projects: readonly Project[]): Project[]
 export const chatsOn = (old: OldRow, chats: readonly Pick<ChatMeta, 'source' | 'model'>[]): number =>
   chats.filter((c) => c.source === `provider:${old.id}` || c.model?.startsWith(`provider:${old.id}/`)).length;
 
-/** Whether the account's cloud choice for every chat (Settings > Privacy) is the old connection. */
+/** Whether the account's stored cloud choice, which Auto uses, is the old connection. It stays stored while Auto answers at home. */
 export const isCloudDefault = (old: OldRow, routing: RoutingModeSettings): boolean => names(old, routing.cloud?.providerId);
+
+/** The mode Auto really runs in with this choice: only then does clearing it change an answer. */
+export const autoUsesCloud = (routing: RoutingModeSettings): boolean => ['cloud', 'hybrid'].includes(routing.mode ?? '');
+
+/** Projects set to answer through the cloud alone and with nothing chosen of their own: they use the account's cloud choice. */
+export const cloudOnlyProjects = (projects: readonly Project[]): Project[] => projects.filter((p) => p.routingMode?.mode === 'cloud' && p.routing !== 'manual');
+
+/** What is saved to clear it. The mode goes home with it, as cloud needs a choice; where home is not allowed there is no mode at all. */
+export function clearedRouting(routing: RoutingModeSettings): { mode: RoutingModeSettings['mode']; whenSensitive: 'ask' | 'local'; cloud: { providerId: string; fast: string; smart: string; code: string } } {
+  return { mode: (routing.allowed ?? ['local']).includes('local') ? 'local' : null, whenSensitive: routing.whenSensitive ?? 'ask', cloud: { providerId: '', fast: '', smart: '', code: '' } };
+}
 
 export interface NewModel { id: string; name: string }
 

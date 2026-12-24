@@ -113,6 +113,18 @@ async function run(browser, { width, height, scheme }) {
   check(/Not in Code\. This server uses a different coding assistant\./.test(await words(c)), `${tag}: today: why not in Code`);
   await shot('2-today-claude-open');
 
+  // The default for cloud models points at the old one too: named beside the projects, with its own way out.
+  c = await card({ ...NOW, cloudDefault: 'qa-old-gpt', routingMode: 'hybrid' }, 'codex');
+  await p.locator('[data-old-clear]').waitFor({ timeout: 8000 });
+  check(await words(p.locator('[data-old-used]')) === '5 projects and your default for cloud models still use the old connection.', `${tag}: projects and default named together`);
+  await p.locator('[data-old-clear]').scrollIntoViewIfNeeded();
+  await touch('[data-old-clear], [data-old-move]', 'both ways');
+  await fits('projects and default');
+  await shot('14-default-and-projects');
+  await tap(p.locator('[data-old-clear]'));
+  await p.locator('[data-old-clear]').waitFor({ state: 'detached', timeout: 8000 });
+  check(await words(p.locator('[data-old-used]')) === '5 projects still use the old connection.', `${tag}: the default is cleared, the projects stay his`);
+
   // With the server's list of models.
   c = await card(NAMED, 'claude');
   check(await words(c.locator('[data-cli-gives]')) === '4 models: in Chat, in Code', `${tag}: the number and both places`);
