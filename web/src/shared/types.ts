@@ -58,7 +58,8 @@ export interface Message {
   /** #1551: on the reply of the current turn: the context meter the server measured for it, and how many
    *  characters of its prose that measurement already counted. Kept in this session; never saved. */
   contextMeter?: { meter: ContextMeter; replyBytes: number };
-  /** C16: what the stream reported about speed beyond the saved figures (seconds to the first word, how many of the model's speed-up guesses were right). This session only, never saved. */
+  /** C16: what the stream reported about speed beyond the token counts (seconds to the first word, how many of the model's speed-up guesses were right). This session only, except the
+   *  first word's time, which is saved as `stats.firstTokenSeconds` (noevia#4498). */
   replyExtras?: { firstTokenSeconds: number | null; mtpRate: number | null; contextUsed?: number | null; contextSize?: number | null };
   content: string;
   /** Generative UI (render_ui), assistant turns: the card the reply carries. Its spec is untrusted and checked again before it is drawn. */
@@ -86,6 +87,7 @@ export interface Message {
   failure?: string;
   /** #3505: a button the failure card offers beside Retry: 'auto-roles' opens Settings where the Automatic roles are chosen; 'chat-model' (#223) takes this chat's own model choice away. */
   failureAction?: 'auto-roles' | 'chat-model';
+  /** A note about how this reply was made (thinking cut at its budget, tools off…), shown under it and saved with it (noevia#4498). */
   warning?: string;
   /** Toolboxes the router picked for this reply, shown as "Using: …". */
   toolScope?: string;
@@ -144,6 +146,8 @@ export interface ReplyVariant {
   reasoningMs?: number;
   toolCalls?: ToolCallView[];
   stats?: MessageStats;
+  /** The answer's note (see Message.warning). */
+  warning?: string;
   senderLabel?: string;
   routingDecision?: RoutingDecision;
   routeFallbacks?: RouteFallback[];
@@ -190,6 +194,8 @@ export interface MessageStats {
   totalTokens?: number;
   tokensPerSecond?: number;
   elapsedMs?: number;
+  /** Seconds until the first word (noevia#4498). Only on a saved reply: a live one has it in `replyExtras`. */
+  firstTokenSeconds?: number;
 }
 
 export interface ToolCallView {
@@ -472,6 +478,8 @@ export interface HistoryEntry {
   reasoningMs?: number;
   toolCalls?: ToolCallView[];
   stats?: MessageStats;
+  /** Assistant turns (noevia#4498): the reply's note (Message.warning). Read back with storedWarning. */
+  warning?: unknown;
   coworkTask?: CodeTaskRef;
   sources?: SourceRef[];
   /** User turns only (#571): the exact Skill pin the message was sent with. */

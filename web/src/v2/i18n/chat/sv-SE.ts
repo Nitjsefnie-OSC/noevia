@@ -150,6 +150,8 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.askAdminToAdd": "Be en administratör att lägga till en.",
   "chat.homePlaceholder": "Vad jobbar vi med?",
   "chat.suggestions": "Förslag",
+  "chat.archived.one": "{count} äldre meddelande arkiverat",
+  "chat.archived.other": "{count} äldre meddelanden arkiverade",
   "chat.loadingChat": "Läser in chatten …",
   "chat.dropFiles": "Släpp filer eller bilder här för att bifoga dem till ditt nästa meddelande",
   "chat.composer.placeholder": "Svara Noevia …",

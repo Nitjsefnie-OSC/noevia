@@ -1212,192 +1212,8 @@ fn clean(values: &JValue) -> Vec<(String, JValue)> {
         .collect()
 }
 
-#[derive(Clone, Copy)]
-enum Tok {
-    Lit(char),
-    /// `[-_. ]?`
-    Sep,
-    /// `(?:^|[^a-z0-9])`
-    StartOrOther,
-    /// `(?:\d|[^a-z0-9]|$)`
-    DigitOrOtherOrEnd,
-}
-
-fn other(c: char) -> bool {
-    !(c.is_ascii_alphanumeric())
-}
-
-fn match_at(s: &[char], i: usize, pat: &[Tok]) -> bool {
-    let Some((tok, rest)) = pat.split_first() else {
-        return true;
-    };
-    match *tok {
-        Tok::Lit(c) => {
-            s.get(i).is_some_and(|x| x.to_ascii_lowercase() == c) && match_at(s, i + 1, rest)
-        }
-        Tok::Sep => {
-            (s.get(i).is_some_and(|x| matches!(x, '-' | '_' | '.' | ' '))
-                && match_at(s, i + 1, rest))
-                || match_at(s, i, rest)
-        }
-        Tok::StartOrOther => {
-            (i == 0 && match_at(s, i, rest))
-                || (s.get(i).is_some_and(|c| other(*c)) && match_at(s, i + 1, rest))
-        }
-        Tok::DigitOrOtherOrEnd => {
-            if i >= s.len() {
-                return match_at(s, i, rest);
-            }
-            s.get(i).is_some_and(|c| c.is_ascii_digit() || other(*c)) && match_at(s, i + 1, rest)
-        }
-    }
-}
-
-fn find(model: &str, pat: &[Tok]) -> bool {
-    let s: Vec<char> = model.chars().collect();
-    (0..=s.len()).any(|i| match_at(&s, i, pat))
-}
-
-fn lits(word: &str) -> Vec<Tok> {
-    word.chars().map(Tok::Lit).collect()
-}
-
-fn join(parts: &[&[Tok]]) -> Vec<Tok> {
-    parts.iter().flat_map(|p| p.iter().copied()).collect()
-}
-
-/// One model family's published sampling values (FAMILIES, in the table's order).
-pub struct Family {
-    pub id: &'static str,
-    pub label: &'static str,
-    values: &'static [(&'static str, f64)],
-    pub quirks: &'static [(&'static str, Quirk)],
-    pub note: Option<(&'static str, &'static str)>,
-}
-
-#[derive(Clone, Copy)]
-pub enum Quirk {
-    Bool(bool),
-    Str(&'static str),
-    Num(f64),
-}
-
-const FAMILIES: &[Family] = &[
-    Family {
-        id: "gpt-oss",
-        label: "GPT-OSS",
-        values: &[("temperature", 1.0), ("top_p", 1.0), ("top_k", 0.0)],
-        quirks: &[
-            ("harmony", Quirk::Bool(true)),
-            ("reasoningEffort", Quirk::Str("low")),
-            ("qualityBudget", Quirk::Num(512.0)),
-        ],
-        note: None,
-    },
-    Family {
-        id: "deepseek-r1",
-        label: "DeepSeek R1 distill",
-        values: &[("temperature", 0.6), ("top_p", 0.95)],
-        quirks: &[],
-        note: None,
-    },
-    Family {
-        id: "qwen3.5",
-        label: "Qwen3.5",
-        values: &[
-            ("temperature", 1.0),
-            ("top_p", 0.95),
-            ("top_k", 20.0),
-            ("min_p", 0.0),
-        ],
-        quirks: &[],
-        note: Some(("thinking-mode values", "thinking-mode")),
-    },
-    Family {
-        id: "qwen3",
-        label: "Qwen3",
-        values: &[
-            ("temperature", 0.6),
-            ("top_p", 0.95),
-            ("top_k", 20.0),
-            ("min_p", 0.0),
-        ],
-        quirks: &[],
-        note: Some(("thinking-mode values", "thinking-mode")),
-    },
-    Family {
-        id: "llama-3",
-        label: "Llama 3",
-        values: &[("temperature", 0.6), ("top_p", 0.9)],
-        quirks: &[],
-        note: None,
-    },
-    Family {
-        id: "gemma-4",
-        label: "Gemma 4",
-        values: &[("temperature", 1.0), ("top_p", 0.95), ("top_k", 64.0)],
-        quirks: &[],
-        note: None,
-    },
-    Family {
-        id: "gemma-3",
-        label: "Gemma 3",
-        values: &[
-            ("temperature", 1.0),
-            ("top_p", 0.95),
-            ("top_k", 64.0),
-            ("min_p", 0.0),
-        ],
-        quirks: &[],
-        note: None,
-    },
-    Family {
-        id: "devstral",
-        label: "Devstral / Mistral",
-        values: &[("temperature", 0.2)],
-        quirks: &[],
-        note: None,
-    },
-    Family {
-        id: "phi-4",
-        label: "Phi-4",
-        values: &[("temperature", 0.8), ("top_p", 0.95), ("top_k", 50.0)],
-        quirks: &[],
-        note: None,
-    },
-];
-
-fn family_matches(id: &str, model: &str) -> bool {
-    let sep = [Tok::Sep];
-    match id {
-        "gpt-oss" => find(
-            model,
-            &join(&[
-                &[Tok::StartOrOther],
-                &lits("gpt"),
-                &sep,
-                &lits("oss"),
-                &[Tok::DigitOrOtherOrEnd],
-            ]),
-        ),
-        "deepseek-r1" => find(model, &join(&[&lits("deepseek"), &sep, &lits("r1")])),
-        "qwen3.5" => find(
-            model,
-            &join(&[&lits("qwen"), &sep, &lits("3"), &sep, &lits("5")]),
-        ),
-        "qwen3" => find(model, &join(&[&lits("qwen"), &sep, &lits("3")])),
-        "llama-3" => find(model, &join(&[&lits("llama"), &sep, &lits("3")])),
-        "gemma-4" => find(model, &join(&[&lits("gemma"), &sep, &lits("4")])),
-        "gemma-3" => find(model, &join(&[&lits("gemma"), &sep, &lits("3")])),
-        "devstral" => find(model, &lits("devstral")) || find(model, &lits("mistral")),
-        "phi-4" => find(model, &join(&[&lits("phi"), &sep, &lits("4")])),
-        _ => false,
-    }
-}
-
-pub fn family_of(model: &str) -> Option<&'static Family> {
-    FAMILIES.iter().find(|f| family_matches(f.id, model))
-}
+/// The family table is `model_family::TABLE`, shared with the reasoning switch and the Code roles.
+pub use model_family::{family_of, Quirk};
 
 fn preset_values(id: &str) -> Vec<(String, JValue)> {
     let n = |k: &str, v: f64| (k.to_owned(), JValue::Num(v));
@@ -1419,6 +1235,7 @@ pub fn sampling_plan(model: &str, source_values: &JValue, source_provenance: &JV
     let family = family_of(model);
     let quirks = JValue::Obj(
         family
+            .and_then(|f| f.sampling.as_ref())
             .map(|f| {
                 f.quirks
                     .iter()
@@ -1437,7 +1254,8 @@ pub fn sampling_plan(model: &str, source_values: &JValue, source_provenance: &JV
             .unwrap_or_default(),
     );
     let card = clean(source_values);
-    let family_values: Vec<(String, JValue)> = family
+    let sampling = family.and_then(|f| f.sampling.as_ref());
+    let family_values: Vec<(String, JValue)> = sampling
         .map(|f| {
             clean(&JValue::Obj(
                 f.values
@@ -1464,10 +1282,12 @@ pub fn sampling_plan(model: &str, source_values: &JValue, source_provenance: &JV
             "family".to_owned(),
             format!("{} family table", f.map_or("", |f| f.label)),
             "family-table",
-            f.and_then(|f| f.note)
+            sampling
+                .and_then(|s| s.note)
                 .map_or(JValue::Null, |(_, id)| JValue::Str(id.into())),
             family_values,
-            f.and_then(|f| f.note)
+            sampling
+                .and_then(|s| s.note)
                 .map_or(JValue::Null, |(n, _)| JValue::Str(n.into())),
             JValue::Null,
         )

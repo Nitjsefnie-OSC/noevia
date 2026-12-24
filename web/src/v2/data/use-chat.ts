@@ -103,6 +103,9 @@ const pinOf = (m: Message): { skill?: SkillPin } => { const pin = storablePin(m.
  *  account's), `invalid` (the server refused the answer itself) or `failed` (it did not get through). */
 export type UiAnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
 
+/** noevia#4499: how many of each chat's oldest messages the server has archived, as last read. */
+const archivedCounts = new Map<string, number>();
+
 /** `modelChoice` (#223) is the model chosen for this chat (a free chat, `perChatModel` on): every turn sends it and the chat's saved record keeps it. Null sends and saves nothing. */
 export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null, modelChoice: ChatModelChoice | null = null) {
   const { upsertChat, patchChat, findChat } = useWorkspace();
@@ -112,6 +115,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
   const [saveErrorState, setSaveError] = useState<string | null>(null);
   const [historyFailedState, setHistoryFailed] = useState(false);
   const historyFailedRef = useRef(false);
+  const [archived, setArchived] = useState(0);
   const ref = useRef<Message[]>([]);
   const revBox = useRef<{ chatId: string; rev: string | null }>({ chatId, rev: null });
   const saves = useRef<Promise<void>>(Promise.resolve());
@@ -172,6 +176,7 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     historyFailedRef.current = false;
     setHistoryFailed(false);
     setSaveError(null);
+    setArchived(archivedCounts.get(chatId) ?? 0);
     if (hasChatStream(chatId)) {
       setLoading(false);
       setMessages([]);
@@ -201,7 +206,9 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       }).catch(() => undefined);
     };
     fetchChatHistoryRevision(chatId)
-      .then(({ history, revision: rev }) => {
+      .then(({ history, revision: rev, archived: moved }) => {
+        archivedCounts.set(chatId, moved);
+        if (live) setArchived(moved);
         if (!live || hasChatStream(chatId)) return;
         box.rev = rev;
         const loaded = withStoredAnswers(history.map((h) => messageFromEntry(h, uid())), uid);
@@ -487,5 +494,5 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
     }, [chatId, setMessages]),
   });
 
-  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
+  return { chatId, messages, loading, streaming, saveError, historyFailed, tooLong, archived, approvalsElsewhere, genUi, send, sendTask, rerunTask, stop, stopForSteer, retry, continueReply, regenerate, editAndRerun, chooseAnswer, chooseVersion, decideTool, decideRouting, answerUi };
 }

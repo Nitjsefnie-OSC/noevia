@@ -411,6 +411,40 @@ fn archive(file: &Path, entries: &[JValue]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How many of the first entries of a save are already in the chat's archive (sbstndalton/noevia#4499): a page
+/// that still shows messages the chat cap archived sends them again with its next save, and archiving them again
+/// would double them. Exact: those entries are the archive's last ones, in order, and the entry after them is the
+/// first the transcript holds. Anything else is 0, and nothing is left out.
+fn already_archived(file: &Path, next: &[JValue], stored: &JValue) -> usize {
+    use std::os::unix::fs::OpenOptionsExt;
+    let first = match stored {
+        JValue::Arr(items) => items.first(),
+        _ => None,
+    };
+    let Some(first) = first.filter(|f| next.first() != Some(*f)) else {
+        return 0;
+    };
+    let mut text = String::new();
+    let read = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file)
+        .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text));
+    if read.is_err() {
+        return 0;
+    }
+    let old: Vec<&str> = text.lines().collect();
+    (1..next.len())
+        .filter(|k| *k <= old.len() && next.get(*k) == Some(first))
+        .find(|k| {
+            let tail = old.get(old.len() - k..).unwrap_or(&[]);
+            tail.iter()
+                .zip(next)
+                .all(|(line, entry)| wtf16::stringify(entry).as_deref() == Some(*line))
+        })
+        .unwrap_or(0)
+}
+
 fn store_text(file: &Path, chat: &str, next: &[JValue]) -> Result<String, StoreError> {
     let mut doc = vec![("history", JValue::Arr(next.to_vec()))];
     // noevia#4088: an assistant's conversation that ever used a personal tool says so, and keeps saying it.
@@ -600,6 +634,7 @@ pub(crate) fn write_as_held(
         Base::Revision(r) => *r == now.revision,
         Base::Absent => !now.exists,
     };
+    next.drain(..already_archived(&archive_file(&dir, &safe), &next, &now.history));
     let report = bound_against(
         &mut next,
         match &now.history {
@@ -1679,6 +1714,33 @@ mod tests {
             back.iter().map(lead).collect::<Vec<_>>(),
             ["00", "01", "02"]
         );
+    }
+
+    /// noevia#4499: the page that made the chat too long still shows the archived messages and sends them again.
+    #[test]
+    fn a_page_that_still_shows_archived_messages_does_not_archive_them_twice() {
+        let (root, dir) = setup();
+        let mut shown = long_turns().clone();
+        let save = |entries: &[JValue]| {
+            let saved = write(root.path(), USER, "c1", entries, &Base::Any, None).unwrap();
+            assert!(matches!(saved, Saved::Saved { .. }));
+            archived(&dir, "c1")
+                .iter()
+                .map(lead)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(save(&shown), ["00", "01"]);
+        assert_eq!(save(&shown), ["00", "01"]);
+        shown.push(turn(31));
+        assert_eq!(save(&shown), ["00", "01", "02"]);
+        // The same text in a chat that does not follow on from the archive is a message of its own: kept.
+        let own = vec![turn(1), turn(5)];
+        save(&own);
+        let JValue::Arr(kept) = read(root.path(), USER, "c1").unwrap().history else {
+            panic!("not a list")
+        };
+        assert_eq!(kept, own);
     }
 
     #[test]

@@ -99,7 +99,10 @@ async function checkPublic(p, tag, phone, tap, when) {
   const row = p.locator(SOURCES).last();
   await row.locator('a[data-web-source]').first().waitFor({ state: 'visible', timeout: 10000 });
   const sites = await row.locator('a[data-web-source]').allInnerTexts();
-  check(sites[0] === 'herodevs.com' && sites.includes('nodejs.org') && sites.includes('en.wikipedia.org'), `${tag} ${when}: the Sources row lists the searched sites (${sites.join(', ')})`);
+  // #4034: a source is named by its page title where the search gave one, so the site is read from the address.
+  const hosts = await row.locator('a[data-web-source]').evaluateAll((els) => els.map((e) => new URL(e.href).hostname.replace(/^www\./, '')));
+  check(hosts[0] === 'herodevs.com' && hosts.includes('nodejs.org') && hosts.includes('en.wikipedia.org'), `${tag} ${when}: the Sources row lists the searched sites (${hosts.join(', ')})`);
+  check(/^Node\.js Versions/.test(sites[0]) && new Set(sites).size === sites.length, `${tag} ${when}: each source has its own name, the page title where there is one (${sites.join(', ')})`);
   check(!(await row.innerText()).includes('nas.local'), `${tag} ${when}: no private address in the Sources row`);
   const chips = await linkFacts(row.locator('a[data-web-source]'));
   check(chips.every((x) => x.target === '_blank' && x.rel === 'noopener noreferrer'), `${tag} ${when}: source links open a new tab with no opener`);

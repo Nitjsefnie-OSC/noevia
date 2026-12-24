@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+model-family = { path = "../model-family" }
 js-json = { path = "../js-json" }
 role-context = { path = "../role-context" }
 stream-guard = { path = "../stream-guard" }
