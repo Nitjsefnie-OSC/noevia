@@ -67,9 +67,10 @@ const FOREIGN = '<img src=x onerror="window.__bad=1"><script>window.__bad=1</scr
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], passes: new Map(), away: false, touches: 0, left: 0 };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0 };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   let refused = 0;
+  const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096 });
   /** She reads one message after the other, in the order they came. */
   let turn = Promise.resolve();
 
@@ -141,6 +142,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       void before.then(next);
       return;
     }
+    run.begun = true;
     door.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: 0 });
     if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); }
     if (has('cut')) run.hangUp();
@@ -168,7 +170,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (result !== 'failed') code = null;
     if (!code || code === 'limit') hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
-    if (code === 'kept') { const i = door.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = door.history.splice(i, 1); setTimeout(() => { door.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
+    if (code === 'kept') { const i = door.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = door.history.splice(i, 1); const it = waits(run, 'kept'); door.kept.push(it); setTimeout(() => { door.kept = door.kept.filter((k) => k !== it); door.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
     if (code === 'away' && !has('never')) setTimeout(() => hers('I had it after all.'), stepMs * 60);
     runs.delete(run.id);
     say('reply', { run: run.id, result, code, text: all, cut: false, pictures: 0, steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
@@ -209,7 +211,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
       const open = [...runs.values()];
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), approval: open.map(card).find(Boolean) ?? null }];
+      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(door.older ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), approval: open.map(card).find(Boolean) ?? null }];
     },
   };
 
@@ -242,7 +244,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (before) throw new Problem('already_sent', { run: before });
       if (door.away || rest.text.includes('#away')) throw new Problem('away');
       if (runs.size >= 5) throw new Problem('too_many', { retry_after: 10 });
-      const run = { id: id('r'), said: '', listening: true, tell(x) { if (run.listening) out(x); } };
+      const run = { id: id('r'), message_id: rest.message_id, his: rest.text, since: Date.now(), begun: false, said: '', listening: true, tell(x) { if (run.listening) out(x); } };
       const alive = setInterval(() => run.tell({ event: 'alive' }), aliveMs);
       run.hangUp = () => { run.listening = false; clearInterval(alive); done(); };
       run.end = () => { if (run.listening) out({ event: 'end' }); run.hangUp(); };

@@ -61,7 +61,10 @@ other and never two together. Her door takes five at once: the one she is at and
   old one. If she had begun on it in that very moment, the message stays.
 - A message that may not have arrived when the network went is sent once more under the same number. The door
   says a number twice only as "already sent", with its run.
-- A page that is opened later knows how many messages wait (`runs` in `status`), but not their words, and says so.
+- A page that is opened later, or on another device, gets what waits from `status`: `waiting` with the run, the
+  number, his own words and why (`behind`, `asleep`, `kept`). What she keeps over a restart can't be taken back. Of a
+  very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
+  door has no such list; then the page says how many wait.
 
 ## When an answer fails, and what she is doing
 

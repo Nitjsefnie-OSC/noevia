@@ -258,6 +258,9 @@ async function walk(browser, size, scheme) {
     check(/She reads this next\./.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: what waits says which comes next`);
     await fits('waiting');
     await shot('19-waiting');
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits="there"]').length === 2, null, { timeout: 15000 });
+    check(/and how is my lemon tree\?/.test(await page.locator('[data-novie-waits]').first().innerText()), `${at}: after a reload what waits is there, in his words`);
     const back = page.locator('[data-novie-take-back]').last();
     if (size.phone || size.touch) await back.tap(); else await back.click();
     await page.waitForFunction(() => document.querySelectorAll('[data-novie-waits]').length === 1, null, { timeout: 8000 });

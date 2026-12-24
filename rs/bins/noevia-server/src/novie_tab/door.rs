@@ -261,6 +261,29 @@ pub enum Mood {
     Away,
 }
 
+/// Why she hasn't read a message yet.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotYet {
+    Asleep,
+    /// Over a restart of hers. Its run is over, so it can't be taken back.
+    Kept,
+    /// Another one is before it. Also every reason this version does not know.
+    #[serde(other)]
+    Behind,
+}
+
+/// A message of his that she has and hasn't read, with his own words.
+#[derive(Serialize, Deserialize)]
+pub struct Waits {
+    run: Id,
+    message_id: Id,
+    since: u64,
+    why: NotYet,
+    text: String,
+    cut: bool,
+}
+
 /// What the door wants signed. Not `Serialize` on purpose: a browser only ever gets [`Options::for_browser`].
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -443,6 +466,9 @@ pub enum Event {
         wakes: Option<Time>,
         #[serde(default)]
         runs: Vec<Id>,
+        /// Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        waiting: Option<Vec<Waits>>,
         approval: Option<Card>,
     },
     Error {

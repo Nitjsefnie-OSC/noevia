@@ -229,7 +229,8 @@ function Waits({ it, first, tab }: { it: Waiting; first: boolean; tab: NovieTab 
       <div dir="auto" className="msg-u forced-outline whitespace-pre-wrap break-words">{it.text}</div>
       <p className="nt-over">
         <span>{t(it.taking ? 'novie.waits.taking' : !it.run ? 'novie.sending' : first ? 'novie.waits.next' : 'novie.waits.then')}</span>
-        {it.run && <button type="button" data-novie-take-back="" disabled={it.taking} aria-label={t('novie.waits.takeBackThis', { text: it.text.slice(0, 60) })} onClick={() => void tab.takeBack(it.id)}>{t('novie.waits.takeBack')}</button>}
+        {it.cut && <span>{t('novie.cut')}</span>}
+        {it.run && !it.cut && <button type="button" data-novie-take-back="" disabled={it.taking} aria-label={t('novie.waits.takeBackThis', { text: it.text.slice(0, 60) })} onClick={() => void tab.takeBack(it.id)}>{t('novie.waits.takeBack')}</button>}
       </p>
     </div>
   );
