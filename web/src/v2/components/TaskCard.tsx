@@ -6,7 +6,7 @@ import { isDecisionStale } from '../../shared/code/decision-guard';
 import { TASK_FINAL } from '../../shared/chat-mode';
 import type { CodeTaskRef } from '../../shared/types';
 import { plainError } from '../lib/errors';
-import { cancelFailed, decisionFailed, readFailed, taskStatus } from '../lib/task-model';
+import { cancelFailed, decisionFailed, neverBegan, readFailed, taskStatus } from '../lib/task-model';
 import { staleDecision } from '../lib/code-tab-model';
 import '../i18n/common';
 import '../i18n/projects';
@@ -70,12 +70,13 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
       )}
       {full && <PipelineDetails task={full} />}
       {output && <pre aria-label={t('projects.task.output')} className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg p-2 font-mono text-xs">{output.length > 1200 ? `…${output.slice(-1200)}` : output}</pre>}
-      {full?.approval && full.status === 'waiting_approval' && <TaskApproval approval={full.approval} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', ref.projectId, ref.taskId)} />}
+      {full?.approval && full.status === 'waiting_approval' && <TaskApproval approval={full.approval} empty={neverBegan(full)} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', ref.projectId, ref.taskId)} />}
       {(full?.error || full?.needsReconcile) && <p role="alert" className="text-xs text-danger">{full.error ? plainError(new Error(full.error), full.needsReconcile ? t('projects.code.needsReconcile') : t('projects.task.stopped')) : t('projects.code.needsReconcile')}</p>}
+      {full && final && !full.error && !full.needsReconcile && neverBegan(full) && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {task && !final && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancel()}><Ban /> {t('projects.task.cancel')}</Button>}
-        {task && final && task.status !== 'completed' && !unreadable && <Button size="sm" variant="secondary" disabled={disabled} onClick={onRetry}>{t('projects.task.retry')}</Button>}
+        {task && final && !unreadable && (task.status !== 'completed' || (full && neverBegan(full))) && <Button size="sm" variant="secondary" disabled={disabled} onClick={onRetry}>{t('projects.task.retry')}</Button>}
         {full?.branch && <span className="min-w-0 break-all text-xs text-fg-muted">{t('projects.pipe.branch')} <code>{full.branch}</code></span>}
       </div>
     </section>

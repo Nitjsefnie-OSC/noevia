@@ -16,7 +16,7 @@ const STEPS = 6;
 const refusedSites = (task: CodeTask): string => (!isActiveCode(task) && task.result?.network ? networkLines(task.result.network)?.refused ?? '' : '');
 
 /** A task as talk: his message, what the assistant said, what it did as quiet lines, and what went wrong. */
-export function CodeTalk({ task }: { task: CodeTask }) {
+export function CodeTalk({ task, empty }: { task: CodeTask; /** It did nothing at all. */ empty: boolean }) {
   const t = useT();
   const [allSteps, setAllSteps] = useState(false);
   const active = isActiveCode(task);
@@ -45,7 +45,8 @@ export function CodeTalk({ task }: { task: CodeTask }) {
       )}
       {problem && <p role="alert" className="code-problem">{problem}</p>}
       {net && <p className="code-problem">{t('projects.code.netRefused', { hosts: net })}</p>}
-      {!active && task.review && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task) && <p>{reviewDecision(task)}</p>}</section>}
+      {!active && !problem && empty && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
+      {!active && task.review && !empty && <section aria-label={t('projects.pipe.reviewerFound')} className="code-about"><ReviewVerdict review={task.review} />{reviewDecision(task) && <p>{reviewDecision(task)}</p>}</section>}
     </>
   );
 }

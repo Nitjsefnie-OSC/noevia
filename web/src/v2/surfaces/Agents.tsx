@@ -23,7 +23,7 @@ import { Badge } from '../components/ui/badge';
 import { WholeDiff } from '../components/ApprovalCard';
 import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
-import { actionName } from '../lib/task-model';
+import { actionName, neverBegan } from '../lib/task-model';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -398,6 +398,7 @@ const liveStatus = (status: string): string => (status === 'queued' ? t('agents.
 function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: string; updatedAt: number }; onDone: () => void }) {
   const t = useT();
   const [approval, setApproval] = useState<CodeApproval | null | undefined>(undefined);
+  const [empty, setEmpty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const live = useRef(true);
@@ -413,7 +414,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
       const next = isUnreadableTask(got) ? null : got.approval;
       if (now.current.failed) setError(null);
       now.current = { at: mine, open: !!next, failed: false };
-      setApproval(next);
+      setApproval(next); setEmpty(!isUnreadableTask(got) && neverBegan(got));
     } catch (e) {
       if (!last() || now.current.open) return; // a reading that fails takes away no question that still waits
       now.current.failed = true;
@@ -433,7 +434,7 @@ function CodeApprovalCard({ task, onDone }: { task: { id: string; projectId: str
   if (!approval) return <p role={error ? 'alert' : undefined} className="pb-2 text-xs text-fg-muted">{error || t('agents.code.notWaiting')}</p>;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <TaskApproval key={approval.id} approval={approval} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
+      <TaskApproval key={approval.id} approval={approval} empty={empty} busy={busy} onDecide={(d, id) => void decide(d, id)} onOpen={() => goPath('code', task.projectId, task.id)} />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </div>
   );

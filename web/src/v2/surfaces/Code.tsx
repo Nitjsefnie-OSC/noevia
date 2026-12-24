@@ -15,7 +15,11 @@ import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
 import { patchRows } from '../lib/code-diff';
-import { isActiveCode, rowEnd, taskTitle, whereWorkLies } from '../lib/code-tab-model';
+import { isActiveCode, rowEnd, taskTitle, wayOut, whereWorkLies } from '../lib/code-tab-model';
+import { neverBegan } from '../lib/task-model';
+import { rememberStart, startAgain } from '../data/code-again';
+import { CODE_DRAFT } from '../data/code-draft';
+import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
 import { goPath, useHashParts } from '../shell/routes';
@@ -142,6 +146,8 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
   const { read, again } = useChanges(project.id, task, !!task && (!isActiveCode(task) || approval?.action === 'review_change'), canAct);
   const changes = read.state === 'ready' && read.changes.available ? read.changes : null;
+  // No step, no word and no change: it never began. Lines that are there say otherwise.
+  const empty = !!task && neverBegan(task) && !(read.changes?.available && read.changes.files.length > 0);
   const lies = task ? whereWorkLies(task, read.changes) : '';
   const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLSpanElement>(null);
@@ -183,10 +189,11 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             )}
             {state && taskId && !found && <div role="status" className="code-note"><p>{t('projects.code.taskGone')}</p><Button variant="secondary" onClick={() => goPath('code', project.id)}>{t(canAct ? 'projects.code.newTask' : 'shell.nav.code')}</Button></div>}
             {found && !task && <p>{t('projects.code.unreadable')}</p>}
-            {task && <CodeTalk task={task} />}
-            {task && <ChangesNote read={read} again={again} />}
-            {approval && !canAct && <p className="code-about">{questionWords(approval).title}</p>}
-            {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}><ActionWords approval={approval} /></div>)}
+            {task && <CodeTalk task={task} empty={empty} />}
+            {task && canAct && state && <Again task={task} state={state} code={code} onStarted={onStarted} />}
+            {task && !empty && <ChangesNote read={read} again={again} />}
+            {approval && !canAct && <p className="code-about">{questionWords(approval, empty).title}</p>}
+            {approval && (inCode ? <ActionWords approval={approval} /> : <div ref={start}><ActionWords approval={approval} empty={empty} /></div>)}
             {approval && !inCode && !lined && endMark}
             {!split && block}
             {lies && <p data-work-lies="" className="code-lies">{lies}</p>}
@@ -221,7 +228,7 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
   const [writing, setWriting] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
-  const asks = approval ? questionWords(approval) : null;
+  const asks = approval ? questionWords(approval, !!task && neverBegan(task)) : null;
   const without = asks?.approve && (lines === 'cut' || lines === 'none') ? lines : '';
   const words = asks && without ? { ...asks, whole: false, approve: null, standing: null, detail: t(without === 'cut' ? 'projects.code.q.linesCut' : 'projects.code.q.linesMissing') } : asks;
   const later = !!words && writing && !!form.text.trim();
@@ -253,6 +260,24 @@ function Bottom({ project, projects, code, state, task, scroller, seen, length, 
               : live ? <AtWork live={live} projectId={project.id} here={!elsewhere} /> : undefined} />}
     </div>
   );
+}
+
+/** A task that failed, was cut off or never began: once more with the same words, folder and permissions, in one press. A way out to the network is named on the button, for
+ *  it reaches its sites without asking. Where only the words are known, they go into the box and he chooses the rest. */
+function Again({ task, state, code, onStarted }: { task: CodeTask; state: CodeState; code: CodeProject; onStarted: (id: string) => void }) {
+  const t = useT();
+  const user = useContext(SessionContext)?.user.id ?? '';
+  if (isActiveCode(task) || !(task.status === 'failed' || task.status === 'interrupted' || neverBegan(task))) return null;
+  const again = startAgain(user, task, state);
+  if (!again) return null;
+  if ('words' in again) {
+    const toBox = () => { const now = readDraft(CODE_DRAFT).trim(); writeDraft(CODE_DRAFT, now ? `${now}\n\n${again.words}` : again.words); goPath('code', 'new'); };
+    return <div data-again="box"><Button variant="secondary" className="phone:min-h-touch" onClick={toBox}>{t('projects.code.toBox')}</Button></div>;
+  }
+  const { body } = again;
+  const out = body.domains.length > 0 || body.capabilities.includes('network') ? wayOut(body.domains) : '';
+  const start = async () => { const id = await code.start(body); if (id) { rememberStart(user, id, body); onStarted(id); } };
+  return <div data-again="start"><Button variant="secondary" className="h-auto max-w-full whitespace-normal py-2 text-start phone:min-h-touch" disabled={code.running || !!code.busy} onClick={() => void start()}>{t('common.tryAgain')}{out && ` · ${out}`}</Button></div>;
 }
 
 /** A task of this project is at work: which one, and the way to it. */

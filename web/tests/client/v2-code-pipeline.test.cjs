@@ -172,6 +172,88 @@ test('a finished task says where its work lies: on its own copy, and the next ta
   await openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task()], changes: LINES }).routes }, async (d) => assert.ok(!d.q('[data-work-lies]'), 'not while it works'));
 });
 
+const NOTHING = { steps: [], assistantOutput: null, meta: null, result: null };
+const NEVER = 'The task ended before it began.';
+const SAID = 'The engine was busy with something else. Try again in a moment.';
+
+test('a task that ended without a step or a word never "made no changes": it ended before it began, in Code, in chat, and where a reviewer asks about nothing', async () => {
+  const none = { available: false, code: 'no_change' };
+  const open = (over, fn, changes = none) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ ...NOTHING, status: 'completed', ...over })], changes }).routes }, fn);
+  for (const [over, changes] of [[{}, none], [{}, undefined], [{ status: 'failed', error: null }, none], [{ status: 'cancelled' }, none], [{ review: { status: 'failed', reviewer: 'planner', code: 'no_change', reason: 'The task made no changes.' }, result: { review: { reviewed: false, verdict: null, accepted: false, decision: 'deny', headSha: null } } }, none]]) {
+    await open(over, async (d) => {
+      assert.equal(d.q('[data-never-began]').textContent, NEVER, JSON.stringify(over));
+      assert.doesNotMatch(d.text(), /no changes|changed no files|no change to accept|Finished/, JSON.stringify(over));
+    }, changes);
+  }
+  // One that did something and changed nothing still says that, and lines that are there count as work.
+  await open({ assistantOutput: { text: 'All is well.', truncated: false } }, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.match(d.text(), /This task changed no files\./); });
+  await open({}, async (d) => { assert.ok(!d.q('[data-never-began]')); assert.ok(d.q('[data-work-lies]')); }, LINES);
+  const asks = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { baseSha: 'same', headSha: 'same' }, diff: null, review: { status: 'failed', reviewer: 'planner', code: 'no_change' } };
+  await open({ status: 'waiting_approval', approval: asks }, async (d) => {
+    assert.deepEqual([d.question().title, d.question().answers], [NEVER, ['Close']]);
+    assert.doesNotMatch(d.text(), /made no changes|no change to accept/);
+  });
+  for (const over of [{ status: 'waiting_approval', approval: asks }, { status: 'completed', approval: null }]) {
+    const t = task({ ...NOTHING, ...over });
+    await withDom(server, { role: 'admin', hash: '#/chat', handler: (rel) => (rel === '/api/projects/p1/code/t1' ? t : rel === '/api/features' ? { flags: FLAGS } : undefined) }, async (d) => {
+      const { TaskCard } = await d.ssr('/src/v2/components/TaskCard.tsx');
+      await d.mount(d.React.createElement(TaskCard, { task: { projectId: 'p1', taskId: 't1', repository: 'web' }, onRetry() {}, disabled: false }));
+      await d.settle(150);
+      assert.ok(d.text().includes(NEVER), over.status);
+      assert.doesNotMatch(d.text(), /made no changes/);
+    });
+  }
+});
+
+test('a task the server ended with a sentence: it stands there as it came, and Try again starts the same once more, in one press', async () => {
+  const WHAT = 'textarea[aria-label="What the task should do"]';
+  const long = `Plan the beds. ${'Mind the frost. '.repeat(20)}`.trim();
+  const again = (d) => d.q('[data-again] button');
+  const c = codeServer({ changes: { available: false, code: 'no_change' } });
+  const fails = () => { c.tasks = c.tasks.map((x) => ({ ...x, ...NOTHING, task: x.task?.slice(0, 120) ?? long.slice(0, 120), status: 'failed', error: SAID })); };
+  await openCode(server, { flags: FLAGS, routes: c.routes, folder: 'web' }, async (d) => {
+    await d.open('may'); await d.press('Run commands'); await d.shut('may');
+    await d.setValue(d.q(WHAT), long); await d.click(d.button('Start task')); await d.settle(100);
+    fails(); await d.goTo('#/code/new'); await d.goTo(`#/code/p1/${c.tasks[0].id}`); await d.settle(100);
+    assert.ok(d.qa('[role="alert"]').some((x) => x.textContent === SAID), 'as it came');
+    assert.doesNotMatch(d.text(), /changed no files|made no changes/);
+    assert.equal(again(d).textContent, 'Try again');
+    await d.click(again(d)); await d.settle(150);
+    assert.equal(c.starts.length, 2);
+    assert.deepEqual(c.starts[1], c.starts[0], 'words, folder, permissions, all of it');
+    assert.equal(c.starts[1].prompt, long);
+  });
+});
+
+test('Try again: a way out is named on the button and never kept on the device; where only the words are known they go to the box; where not even those, there is none', async () => {
+  const WHAT = 'textarea[aria-label="What the task should do"]';
+  const { forgetStarts } = await server.ssrLoadModule('/src/v2/data/code-again.ts');
+  const c = codeServer();
+  let kept;
+  await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
+    await d.open('may'); await d.press('Reach the network'); await d.setValue(d.q('input[aria-label="Sites it may reach"]'), 'pypi.org'); await d.shut('may');
+    await d.setValue(d.q(WHAT), 'Fetch it'); await d.click(d.button('Start task')); await d.settle(100);
+    c.tasks = c.tasks.map((x) => ({ ...x, ...NOTHING, task: 'Fetch it', status: 'failed', error: SAID })); await d.goTo('#/code/new'); await d.goTo(`#/code/p1/${c.tasks[0].id}`); await d.settle(100);
+    assert.equal(d.q('[data-again="start"] button').textContent, 'Try again · network: pypi.org');
+    kept = { ...d.w.localStorage };
+    assert.doesNotMatch(JSON.stringify(kept), /pypi|"network"|\\"network/);
+  });
+  forgetStarts();
+  const seed = (d) => { for (const [k, v] of Object.entries(kept)) d.w.localStorage.setItem(k, v); };
+  await openCode(server, { flags: FLAGS, routes: c.routes, seed, task: c.tasks[0].id }, async (d) => {
+    assert.ok(!d.q('[data-again="start"]'), 'not without the way out it had, unsaid');
+    await d.click(d.q('[data-again="box"] button')); await d.settle(100);
+    assert.equal(d.w.location.hash, '#/code/new');
+    assert.equal(d.q(WHAT).value, 'Fetch it');
+    assert.equal(c.starts.length, 1, 'nothing is started');
+  });
+  const bare = (over) => codeServer({ tasks: [task({ id: 'other', ...NOTHING, status: 'failed', error: SAID, ...over })] }).routes;
+  await openCode(server, { flags: FLAGS, routes: bare({ task: 'Short words' }), task: 'other' }, async (d) => assert.ok(d.q('[data-again="box"]'), 'started elsewhere: the server has all the words'));
+  await openCode(server, { flags: FLAGS, routes: bare({ task: 'x'.repeat(120) }), task: 'other' }, async (d) => assert.ok(!d.q('[data-again]'), 'only the start of the message is known'));
+  await openCode(server, { flags: FLAGS, routes: bare({ status: 'completed', error: null, task: 'Done well', assistantOutput: { text: 'Done.', truncated: false } }), task: 'other' }, async (d) => assert.ok(!d.q('[data-again]'), 'one that worked'));
+  await openCode(server, { role: 'member', flags: FLAGS, routes: bare({ task: 'Short words' }), task: 'other' }, async (d) => assert.ok(!d.q('[data-again]'), 'a member starts nothing'));
+});
+
 test('an unreviewed change, a task with no commits, and a proposed plan each ask their own question', async () => {
   const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })], changes: LINES }).routes }, fn);
   const plain = { id: 'r1', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/x', baseSha: 'a1', headSha: 'b2' }, diff: null, review: { status: 'failed', reviewer: 'planner', reason: 'The reviewer did not answer.' } };

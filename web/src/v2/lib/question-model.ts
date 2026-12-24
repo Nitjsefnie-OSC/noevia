@@ -214,10 +214,11 @@ function titleOf(a: CodeApproval): string {
   }
 }
 
-export function questionWords(a: CodeApproval): QuestionWords {
+/** `empty`: the task that asks did nothing at all, so it is not said to have made no change. */
+export function questionWords(a: CodeApproval, empty = false): QuestionWords {
   const review = a.action === 'review_change';
   const plan = a.action === 'approve_plan';
-  if (review && isNoChange(a)) return { title: t('projects.code.noChange'), detail: '', approve: null, decline: t('common.close'), standing: null, whole: true };
+  if (review && isNoChange(a)) return { title: t(empty ? 'projects.code.neverBegan' : 'projects.code.noChange'), detail: '', approve: null, decline: t('common.close'), standing: null, whole: true };
   const whole = isWhole(a);
   const { changes } = actionParts(a);
   const standing = !review && !plan && hasStandingAnswer(a);

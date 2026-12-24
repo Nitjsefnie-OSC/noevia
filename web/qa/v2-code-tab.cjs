@@ -57,10 +57,12 @@ const TASKS = {
       approval: { id: 'ap-r8', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/translate', baseSha: 'a1', headSha: 'b2' }, diff: null } },
     { ...base, id: 'r2', status: 'failed', createdAt: now - 1700 * min, updatedAt: now - 1650 * min, task: 'Print one recipe on one page', steps: [], assistantOutput: null },
   ],
-  bikes: [{ ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
+  // One the server ended before it began, with its sentence.
+  bikes: [{ ...base, id: 'b2', status: 'failed', error: 'The engine was busy with something else. Try again in a moment.', createdAt: now - 3 * min, updatedAt: now - 3 * min, task: 'Show the longest ride first', steps: [], assistantOutput: null },
+    { ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
-const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
+const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'b2'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
 const STATE = (id) => ({ repositories: [{ id: `${id}-app` }, { id: `${id}-notes` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
   promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
 
@@ -166,6 +168,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check(lies && lies.y > 0 && lies.y + lies.height <= act.y + 1, `${at}: where the work of a finished task lies is said in view, over the box`);
       const next = await p.evaluate(() => { const may = document.querySelector('[data-code-may]'); const lines = Math.round(may.querySelector('span').getBoundingClientRect().height / parseFloat(getComputedStyle(may).lineHeight)); const row = document.querySelector('[data-code-box] .comp-row').getBoundingClientRect(); const send = document.querySelector('[data-code-box] .send').getBoundingClientRect(); return { lines, right: Math.round(row.right - send.right), below: send.top >= may.getBoundingClientRect().bottom }; });
       check(next.lines <= (w < 360 ? 2 : 1) && next.right <= 12 && !next.below, `${at}: what the next task may do is on one line (two at 320), Send in its corner (${JSON.stringify(next)})`);
+      await go('#/code/bikes/b2', '[data-again] button'); await shot('never-began'); await measure('a task that never began');
+      check(/^The engine was busy with something else\. Try again in a moment\.$/.test((await p.locator('.code-column [role="alert"]').innerText()).trim()) && await p.locator('[data-again] button').isEnabled(), `${at}: the server's sentence stands there, and it can be tried again`);
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .code-row'); await shot('list'); check((await p.locator('[data-code-page="list"] .code-row').count()) === 6, `${at}: the list is the first page`); }
       await go('#/code/new', '[data-code-page="new"] [data-code-box]'); await shot('new'); await measure('a new task');

@@ -3,7 +3,7 @@
 import type { CodeAction, CodeChanges, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import type { ActiveTask } from '../../shared/code/active-tasks';
 import { plainError } from './errors';
-import { actionName } from './task-model';
+import { actionName, neverBegan } from './task-model';
 export { actionName };
 import { formatSpan } from './pipeline-model';
 import '../i18n/projects';
@@ -24,6 +24,7 @@ export function taskOutcome(task: CodeTask): string {
   const startedAgent = (task.stages || []).some((m) => m.to === 'implementing');
   if (task.status === 'waiting_approval') return task.approval ? t('projects.code.waitingFor', { action: actionName(task.approval.action) }) : t('projects.code.status.waiting_approval');
   if (taskNotAccepted(task)) return t('projects.code.finishedNotAccepted');
+  if (task.status === 'completed' && neverBegan(task)) return t('projects.code.ended');
   if (task.status === 'completed') return task.result?.tools ? tPlural('projects.code.finishedAfter', task.result.tools) : t('projects.code.status.completed');
   if (taskBlocked(task)) return startedAgent ? t('projects.code.blockedFinish') : t('projects.code.blockedBefore');
   if (task.status === 'failed') return t('projects.code.status.failed');
@@ -66,7 +67,7 @@ export function metaLine(meta: NonNullable<CodeTask['meta']>): string {
 }
 export function reviewDecision(task: CodeTask): string {
   const d = task.result?.review;
-  if (!d || !task.review) return '';
+  if (!d || !task.review || neverBegan(task)) return '';
   return d.accepted ? t('projects.code.accepted') : task.review.code === 'no_change' ? t('projects.code.noChange') : d.decision === 'timeout' ? t('projects.code.timeout') : t('projects.code.notAcceptedSentence');
 }
 
@@ -122,6 +123,8 @@ export function rowEnd(status: CodeTask['status'], project: string): string {
 }
 /** The server keeps the first 120 characters of a message as the task's name, and nothing more of it. */
 export const isMessageStart = (task: Pick<CodeTask, 'task'>): boolean => (task.task?.length ?? 0) >= 120;
+/** That a task has a way out to the network, and where to. */
+export const wayOut = (sites: readonly string[]): string => `${t('projects.code.may.network')}${sites.length === 0 ? '' : `: ${sites.length === 1 ? sites[0] : tPlural('projects.code.sitesCount', sites.length)}`}`;
 /** Where the work of a stopped task lies. The next one starts from the folder as it is, and only a merge puts a finished task's work into it (hub lanes/ui/PLAN-code-import.md, 7).
  *  Nothing is said where nobody can tell whether there is work: the changes were not read, or there are none. */
 export function whereWorkLies(task: CodeTask, changes: CodeChanges | null): string {

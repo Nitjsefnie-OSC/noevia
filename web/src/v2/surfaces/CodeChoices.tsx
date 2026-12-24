@@ -5,7 +5,7 @@ import type { Project } from '../../shared/types';
 import { ChoiceSheet } from '../components/ChoiceSheet';
 import { Input } from '../components/ui/input';
 import type { CodeForm } from '../data/code-form';
-import { actionName, harnessLabel, needsNetwork, prepWords } from '../lib/code-tab-model';
+import { actionName, harnessLabel, needsNetwork, prepWords, wayOut } from '../lib/code-tab-model';
 import { KNOWN_ACTIONS, actionLabel } from '../lib/task-model';
 import '../i18n/common';
 import '../i18n/projects';
@@ -59,7 +59,7 @@ export function MayChoice({ state, form: f }: { state: CodeState; form: CodeForm
   const [open, setOpen] = useState(false);
   const reads = f.capabilities.filter((a) => f.online || !needsNetwork(a)).every((a) => a === 'read_repository');
   // The button also says that the next task has a way out, and where to.
-  const out = f.network ? `${t('projects.code.may.network')}${f.sites.length === 0 ? '' : `: ${f.sites.length === 1 ? f.sites[0] : t.plural('projects.code.sitesCount', f.sites.length)}`}` : '';
+  const out = f.network ? wayOut(f.sites) : '';
   const allowed = (a: CodeAction): string => {
     if (!f.online && needsNetwork(a)) return t(state.networkState === 'unavailable' ? 'projects.code.may.notNow' : 'projects.code.may.notHere');
     // The server lets a task reach the sites he names without asking, and no others (code-actions `decide`, the grant in code-harness `claim`). An installation

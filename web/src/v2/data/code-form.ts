@@ -1,11 +1,12 @@
 import { useContext, useState } from 'react';
-import { PLANNER_PREPARATION, type CodeAction, type CodeState } from '../../shared/code/api';
+import { PLANNER_PREPARATION, type CodeAction, type CodeState, type StartTask } from '../../shared/code/api';
 import { effectivePreparationId, offeredPreparations } from '../../shared/code-panel-copy';
 import { domainList, needsDomains, needsNetwork } from '../lib/code-tab-model';
 import { readPref, writePref } from '../lib/persist';
 import { useDraft } from './chat-draft';
 import { CODE_DRAFT, takeOldDraft } from './code-draft';
-import { keepFolder, lastFolder, rememberFolder } from './code-folder';
+import { rememberStart } from './code-again';
+import { keepFolder, lastFolder } from './code-folder';
 import type { CodeProject } from './code-project';
 import { SessionContext } from './session';
 
@@ -50,11 +51,12 @@ export function useCodeForm(projectId: string, state: CodeState, code: CodeProje
   const ready = could && !!repository;
   const start = async () => {
     if (!ready) return;
-    const id = await code.start({
+    const body: StartTask = {
       repository, prompt: draft.text, capabilities: capabilities.filter((a) => online || !needsNetwork(a)), harness, promptPreparation: preparation,
       ...(preparation === PLANNER_PREPARATION && readPlan ? { approvePlan: true } : {}), domains: sites,
-    });
-    if (id) { rememberFolder(user, id, repository); keepFolder(user, repository); draft.clear(); setChoices(forOneTask); onStarted(id); }
+    };
+    const id = await code.start(body);
+    if (id) { rememberStart(user, id, body); draft.clear(); setChoices(forOneTask); onStarted(id); }
   };
   return {
     text: draft.text, setText: draft.setText, choose, repository, chooseFolder: (id: string) => { setFolder(id); keepFolder(user, id); },
