@@ -73,6 +73,11 @@ const PENDING = [{ id: 'qa-ap-1', kind: 'write', card: { id: 'qa-ap-1', name: 'w
             await p.locator('.composer textarea').fill('Great');
             await p.evaluate(() => document.querySelector('.composer [data-control="send"]').classList.add('stop'));
             check((await look()).glow === 'none', `${at}: out while Stop shows`);
+            const face = () => p.evaluate(() => { const cs = getComputedStyle(document.querySelector('.composer .send.stop')); return `${cs.width} ${cs.backgroundClip}`; });
+            const stop = await face();
+            await p.evaluate(() => { const r = document.documentElement; r.dataset.was = r.dataset.rich; delete r.dataset.rich; });
+            check(stop === await face(), `${at}: Stop is the size it always was (${stop})`);
+            await p.evaluate(() => { const r = document.documentElement; r.dataset.rich = r.dataset.was; delete r.dataset.was; document.querySelector('.composer .send.stop').classList.remove('stop'); });
           }
           check(m.side <= 0, `${at}: nothing sideways`);
 

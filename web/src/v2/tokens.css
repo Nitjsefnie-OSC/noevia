@@ -534,7 +534,7 @@
 :root[data-theme="dark"][data-oled][data-rich] { --bg: #000000; }
 /* An amber notice on a tinted card would lose contrast, so its ground is its own. */
 [data-theme="light"][data-rich] :is(.bg-warning\/10, .bg-warning\/15) { background-color: var(--warn-soft); }
-:root[data-rich] .composer .send.stop { background: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
+:root[data-rich] .composer .send.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
 /* The glow behind Send: a small light at the button, inside the message box, still. It is there only when there is something to send, never behind Stop. */
 :root[data-rich]:not([data-ambient="off"]) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
   background-image: radial-gradient(circle 112px at right 30px bottom 28px, var(--send-glow, transparent) 0%, color-mix(in oklab, var(--send-glow, transparent) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow, transparent) 14%, transparent) 72%, transparent 100%);
