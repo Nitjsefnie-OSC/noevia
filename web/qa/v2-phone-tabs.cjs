@@ -74,26 +74,22 @@ const flat = (f, tag) => {
   check(f.onIn, `${tag}: the open tab is in view`);
 };
 /** Scrolls the page to its end and says how far the last thing on it stays above the bottom bar (or the edge of the screen when there is no bar). */
-const endGap = (p) => p.evaluate/** The other sizes the UI gates name: a phone on its side, a tablet and a small computer window. */
-async function otherSizes(browser, base) {
-  for (const [name, opts] of [['568x320', { ...IPHONE, viewport: { width: 568, height: 320 } }], ['820x1180', { viewport: { width: 820, height: 1180 }, hasTouch: true }], ['1280x720', { viewport: { width: 1280, height: 720 } }]]) {
-    const { ctx, p } = await open(browser, base, { ...opts, colorScheme: 'dark' });
-    await goTo(p, base, PROJECT, '[data-project-instructions]');
-    check(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `${name}: nothing sideways`);
-    await shot(p, `size-${name}`);
-    await ctx.close();
-  }
-}
-
-(async () => {
-  const view = [...document.querySelectorAll('[data-slot="scroll-area-viewport"]')].find((v) => v.querySelector('[data-column]') && v.getClientRects().length);
-  view.scrollTop = view.scrollHeight;
-  await new Promise((r) => setTimeout(r, 200));
-  const bar = document.querySelector('nav[data-phone-tabs]');
-  const floor = bar ? bar.getBoundingClientRect().top : window.innerHeight;
-  const all = [...view.querySelectorAll('[data-column] :is(button, a, p, [data-slot="card"])')].filter((e) => e.getClientRects().length && !e.closest('.sr-only'));
-  return Math.round(floor - Math.max(...all.map((e) => e.getBoundingClientRect().bottom)));
-});
+const endGap = async (p) => {
+  const r = await p.evaluate(async () => {
+    const views = [...document.querySelectorAll('[data-slot="scroll-area-viewport"]')].filter((v) => v.getClientRects().length);
+    const view = views.find((v) => v.querySelector('[data-project-instructions]'));
+    view.scrollTop = view.scrollHeight;
+    const asked = view.scrollTop;
+    await new Promise((done) => setTimeout(done, 200));
+    const bar = document.querySelector('nav[data-phone-tabs]');
+    const floor = bar ? bar.getBoundingClientRect().top : window.innerHeight;
+    const all = [...view.querySelectorAll('[data-column] :is(button, a, p, [data-slot="card"])')].filter((e) => e.getClientRects().length && !e.closest('.sr-only'));
+    const last = all.reduce((x, e) => (e.getBoundingClientRect().bottom > x.getBoundingClientRect().bottom ? e : x));
+    return { gap: Math.round(floor - last.getBoundingClientRect().bottom), asked, at: view.scrollTop, height: view.scrollHeight, room: view.clientHeight, floor, last: `${last.tagName} ${last.textContent.slice(0, 40)}`, views: views.map((v) => `${v.querySelector('[data-column]') ? 'column ' : ''}${v.scrollHeight}/${v.clientHeight}`) };
+  });
+  if (r.gap < 16 || r.at < r.asked) console.log(`page end: ${JSON.stringify(r)}`);
+  return r.at < r.asked ? -1 : r.gap;
+};
 
 async function phone(browser, base, colorScheme) {
   const { ctx, p } = await open(browser, base, { ...IPHONE, colorScheme });
