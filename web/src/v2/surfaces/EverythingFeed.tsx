@@ -1131,6 +1131,7 @@ export function EverythingFeed({
                           data-draft-approval={value === approval ? approval : undefined}
                           data-draft-approval-choice={value}
                           aria-pressed={value === approval}
+                          title={value === 'ask' ? t('agents.draft.askHint') : undefined}
                           onClick={() => { setPickedApproval(value); }}
                           className="flex min-h-8 phone:min-h-touch items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-fg hover:bg-hover"
                         >

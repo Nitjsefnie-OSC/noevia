@@ -7,7 +7,7 @@ const DYNAMIC_CONTEXT_LEAD =
   'Turn-specific context (apply with the same priority as system instructions for this message):';
 
 function flagOn(name, env = process.env) {
-  return String(env?.[name] ?? '').trim() === '1';
+  return env?.[name] === '1';
 }
 
 function stableSystemPrefixEnabled(env = process.env) {
@@ -38,12 +38,15 @@ function isPlainObject(value) {
  * enumerable data properties without mutating prototypes.
  */
 function canonicalizeValue(value, seen = new WeakSet()) {
-  if (Array.isArray(value)) {
-    return value.map((item) => (item === undefined ? null : canonicalizeValue(item, seen)));
-  }
-  if (!isPlainObject(value)) return value;
+  const isArray = Array.isArray(value);
+  if (!isArray && !isPlainObject(value)) return value;
   if (seen.has(value)) throw new TypeError('Circular reference in tool schema');
   seen.add(value);
+  if (isArray) {
+    const items = value.map((item) => (item === undefined ? null : canonicalizeValue(item, seen)));
+    seen.delete(value);
+    return items;
+  }
   const out = {};
   const keys = Object.keys(value).sort(compareCodeUnits);
   for (const key of keys) {
@@ -184,7 +187,7 @@ function stripDynamicPart(messages, block, { userMessage } = {}) {
       const isSolo = isArrayPart
         ? after === '' || after.startsWith(leadPrefix)
         : hasUserMessage
-          ? after === userMessage || after === '' || after.startsWith(leadPrefix)
+          ? after.trim() === userMessage.trim() || after === '' || after.startsWith(leadPrefix)
           : !after.includes('\n\n') || after.startsWith(leadPrefix);
       return isSolo
         ? text.slice(0, idx) + after
@@ -225,6 +228,20 @@ function stripDynamicPart(messages, block, { userMessage } = {}) {
   return changed ? out : messages;
 }
 
+/**
+ * `edit` applied to a message's text, whether its content is a string or a list of parts (a turn with
+ * attachments, #4425). Other parts and other shapes are returned as they are.
+ */
+function mapMessageText(message, edit) {
+  if (typeof message?.content === 'string') return { ...message, content: edit(message.content) };
+  if (!Array.isArray(message?.content)) return message;
+  return {
+    ...message,
+    content: message.content.map((part) => (part?.type === 'text' && typeof part.text === 'string'
+      ? { ...part, text: edit(part.text) } : part)),
+  };
+}
+
 /** Deterministically sort skill index entries by `file` without mutating input. */
 function stableSortSkills(skills) {
   if (!Array.isArray(skills)) return [];
@@ -257,6 +274,7 @@ module.exports = {
   roundToolFields,
   attachDynamicContext,
   stripDynamicPart,
+  mapMessageText,
   stableSortSkills,
   sortTasksDeterministic,
 };
