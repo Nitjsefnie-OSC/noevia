@@ -32,9 +32,9 @@ async function openProject(server, { role = 'admin', flags = {}, tab = '', proje
     return fn({ ...d, world, press, tabs, openTab, button, dialogButton });
   });
 }
-/** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `options` opens the box's Options, where most of what a task may do is set.
+/** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `options` opens the choices of the box.
  *  `button` finds a button by its words or by its name: the box's Start and Stop are pictures. */
-async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, options = true, inView = true, hash, projects = [PROJECT] } = {}, fn) {
+async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, options = true, inView = true, seed = () => undefined, hash, projects = [PROJECT] } = {}, fn) {
   const world = { flags };
   const handler = (rel, method, body, requests) => {
     if (rel === '/api/features') return { flags: world.flags };
@@ -45,6 +45,8 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     return undefined;
   };
   return withDom(server, { role, hash: hash ?? `#/code/p1${task ? `/${task}` : ''}`, handler }, async (d) => {
+    for (const k of Object.keys({ ...d.w.localStorage })) if (k.includes('codeChoices')) d.w.localStorage.removeItem(k);
+    seed(d);
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });
     const { ARM } = await d.ssr('/src/v2/components/Question.tsx'); ARM.ms = 0;
@@ -61,10 +63,13 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     const dialogButton = (label) => d.qa('[role="alertdialog"] button').find((b) => b.textContent.trim() === label);
     const optionsButton = button('Options');
     if (options && optionsButton) { await d.click(optionsButton); await d.settle(30); }
+    /** The lines of the choices, name and value; `choose('What this task may do')` opens one, `choose('Edit files')` presses one inside. */
+    const choices = () => d.qa('#code-choices button:not([data-choice-back]):not([data-feature-switch])').map((b) => [...b.querySelectorAll('span')].map((x) => x.textContent));
+    const choose = async (name) => { await d.click(d.qa('#code-choices button').find((b) => b.querySelector('span')?.textContent === name)); await d.settle(30); };
     const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); }); await d.settle(200); };
     /** The question in the box's place: its words and its answers. */
     const question = () => { const q = d.q('[data-question]'); return q && { el: q, title: q.querySelector('p').textContent, detail: q.querySelectorAll('p')[1]?.textContent ?? '', answers: [...q.querySelectorAll('button')].map((b) => b.textContent) }; };
-    try { return await fn({ ...d, world, button, dialogButton, goTo, question, reveal }); } finally { globalThis.IntersectionObserver = before; }
+    try { return await fn({ ...d, world, button, dialogButton, goTo, question, reveal, choices, choose }); } finally { globalThis.IntersectionObserver = before; }
   });
 }
 const count = (requests, re, method) => requests.filter((r) => re.test(r.url) && (!method || r.method === method)).length;

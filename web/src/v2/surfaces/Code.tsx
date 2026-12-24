@@ -8,17 +8,16 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { SessionContext } from '../data/session';
-import { useWorkspace } from '../data/workspace';
+import { shortAge, useWorkspace } from '../data/workspace';
 import { useCodeForm } from '../data/code-form';
 import { useCodeProject, type CodeProject } from '../data/code-project';
 import { useCodeTasks } from '../data/code-tasks';
-import { isActiveCode, taskTitle } from '../lib/code-tab-model';
+import { isActiveCode, rowEnd, taskBadge, taskTitle } from '../lib/code-tab-model';
 import { actionLines, questionWords } from '../lib/question-model';
 import { usePref } from '../lib/persist';
 import { goPath, useHashParts } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
-import { CodeFeatureRows } from '../shell/FeatureRows';
 import { CodeList } from '../shell/CodeList';
 import '../i18n/common';
 import '../i18n/projects';
@@ -86,7 +85,7 @@ export function CodeSurface() {
   return (
     <SurfaceLayout bare calm ownHeading title={title} actions={stop}>
       <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
-        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLast(id); goPath('code', id); }} />
+        project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} own={!!projectId} onProject={(id) => { setLast(id); goPath('code', 'new'); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -134,8 +133,9 @@ function useSeen(id: string, end: React.RefObject<HTMLElement | null>, split: bo
   return seen === id ? 'seen' : below === id ? 'below' : 'unknown';
 }
 
-function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject }: {
-  head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
+function CodePage({ head, project, projects, code, canAct, taskId, found, task, own, onProject }: {
+  /** The address names this project. */
+  own: boolean; head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void;
 }) {
   const t = useT();
   const { state, missing, error } = code;
@@ -181,7 +181,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
             {approval && !inCode && endMark}
             {!split && block}
             {task && <div className="code-foot">{approval && canAct && <AnswersMean approval={approval} />}<TaskDetails task={task} /></div>}
-            {state && !taskId && <NewTask project={project} state={state} canAct={canAct} />}
+            {state && !taskId && <NewTask project={project} state={state} canAct={canAct} own={own} />}
           </div>
         </div>
         <div className="code-bottom">
@@ -236,27 +236,24 @@ function Bottom({ project, projects, code, state, task, scroller, seen, onRead, 
   );
 }
 
-/** Before a task (for a member: Code itself). The tasks are in the list; here only what it does not hold: records nobody can read, and on a server without the full
- *  list the finished tasks of this project. */
-function NewTask({ project, state, canAct }: { project: Project; state: CodeState; canAct: boolean }) {
+/** Before a task there is only the box. A project's own address also lists the tasks it has, as its page and old links promise, and so does a server without the full
+ *  list. What the list cannot hold, a record nobody can read, is said here. A member reads which repositories there are. */
+function NewTask({ project, state, canAct, own }: { project: Project; state: CodeState; canAct: boolean; own: boolean }) {
   const t = useT();
   const { unfinishedOnly } = useCodeTasks();
   const damaged = state.tasks.filter(isUnreadableTask);
-  const rows = unfinishedOnly ? state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && !isActiveCode(x)) : [];
+  const rows = own || unfinishedOnly ? state.tasks.filter((x): x is CodeTask => !isUnreadableTask(x) && (own || !isActiveCode(x))) : [];
   return (
     <>
-      <div className="code-intro">
-        {canAct ? <p>{t('projects.code.intro')}</p> : state.repositories.length > 0 && <p>{t('projects.code.repository')} {state.repositories.map((r) => r.id).join(', ')}</p>}
-        {state.tasks.length === 0 && <p data-code-empty="">{t(canAct ? 'projects.code.noTasks' : 'projects.code.noTasksMember')}</p>}
-      </div>
+      {!canAct && state.repositories.length > 0 && <p className="code-quiet">{t('projects.code.repository')} {state.repositories.map((r) => r.id).join(', ')}</p>}
+      {!canAct && state.tasks.length === 0 && <p data-code-empty="" className="code-quiet">{t('projects.code.noTasksMember')}</p>}
       {rows.length > 0 && (
-        <section aria-label={t('projects.code.tasksOf', { project: project.name })} className="code-rows">
+        <section aria-label={t('projects.code.tasksOf', { project: project.name })} className="code-choices">
           <h2>{t('projects.code.tasksOf', { project: project.name })}</h2>
-          {rows.map((x) => <button key={x.id} type="button" data-task-id={x.id} onClick={() => goPath('code', project.id, x.id)}>{taskTitle(x)}</button>)}
+          {rows.map((x) => <button key={x.id} type="button" data-task-id={x.id} onClick={() => goPath('code', project.id, x.id)}><span dir="auto">{taskTitle(x)}</span><span>{isActiveCode(x) ? taskBadge(x) : rowEnd(x.status, shortAge(x.updatedAt))}</span></button>)}
         </section>
       )}
       {damaged.map((x) => <p key={x.id} data-task-id={x.id} className="code-quiet">{t('projects.code.unreadable')}</p>)}
-      {canAct && <CodeFeatureRows />}
     </>
   );
 }

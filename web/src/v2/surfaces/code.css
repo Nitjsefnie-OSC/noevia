@@ -54,12 +54,8 @@
 .code-foot dl { max-width: 60ch }
 
 .code-note { display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: var(--sp-9) var(--sp-4); color: var(--text-muted); text-align: center }
-/* Before a task the words stand right over the box, where he looks. */
+/* Before a task only what belongs over the box, and right over it. */
 [data-code-page="new"] .code-column { justify-content: flex-end; min-height: 100% }
-.code-intro { display: flex; flex-direction: column; gap: var(--sp-3); max-width: 60ch; color: var(--text-muted) }
-.code-intro p + p { color: var(--text-subtle); font-size: 14px }
-.code-rows h2 { margin: 0; color: var(--text-subtle); font-size: 13px; font-weight: 500 }
-.code-rows button { display: block; width: 100%; min-height: 44px; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap }
 
 .code-act { display: flex; flex-direction: column; gap: var(--sp-2) }
 .code-act .composer textarea { font-size: 16px }
@@ -76,26 +72,31 @@
 .code-word { flex: none; height: var(--control-sm); padding-inline: var(--sp-2); border-radius: var(--radius-md) }
 .code-word[aria-expanded="true"] { color: var(--text) }
 :is(.code-pick select, .code-word):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
-@media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-pick:has(select:enabled)):hover { color: var(--text) } .code-rows button:hover { color: var(--text-muted) } }
+@media (hover: hover) and (pointer: fine) { :is(.code-word, .code-stop, .code-pick:has(select:enabled)):hover { color: var(--text) } }
 [data-shell="phone"] :is(.code-pick, .code-word) { height: var(--tap) }
 [data-shell="phone"] .code-word { font-size: 16px }
 
-.code-options { display: flex; flex-direction: column; gap: var(--sp-4); max-height: max(120px, min(46dvh, calc(100dvh - 380px))); margin-bottom: var(--sp-3); overflow: hidden auto; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-1) var(--sp-4); border-bottom: 1px solid var(--border); color: var(--text); font-size: 14px; line-height: 21px }
-.code-options :is(p, label > span:not(.sr-only)) { margin: 0 }
-.code-options p { color: var(--text-subtle); font-size: 13px; line-height: 19px }
-.code-options :is(div, fieldset) > label:not(.sr-only) + p { margin-top: var(--sp-2) }
-.code-options label { display: flex; flex-direction: column; gap: var(--sp-1) }
-.code-options select { width: 100%; height: var(--control-h); padding-inline: var(--sp-2); border-radius: var(--radius-md); background: var(--field); color: var(--text) }
-.code-options option { background: var(--elevated) }
-.code-options select:focus-visible { outline: 2px solid var(--accent) }
-.code-options fieldset { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; margin: 0; padding: 0; border: 0 }
-.code-options legend { padding: 0 }
-.code-options .code-check { flex-direction: row; align-items: center; gap: var(--sp-2); min-height: 32px }
-.code-options input[type="checkbox"] { flex: none; width: 16px; height: 16px; accent-color: var(--accent) }
-.code-checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); column-gap: var(--sp-4) }
-[data-shell="phone"] .code-options select { height: var(--tap) }
+/* One line per choice, in the look of the list: name left, what it is now right. */
+.code-choices, .code-choice-open { display: flex; flex-direction: column; min-width: 0 }
+.code-bottom .code-choices { max-height: max(148px, calc(100dvh - 330px)); overflow: hidden auto; overscroll-behavior: contain; margin-inline: calc(-1 * var(--sp-2)) }
+.code-choices h2 { margin: 0 0 var(--sp-1); color: var(--text-subtle); font-size: 13px; font-weight: 400 }
+.code-choices button:not([data-feature-switch]) { display: flex; flex: none; align-items: center; gap: var(--sp-4); width: 100%; min-height: 40px; padding-inline: var(--sp-2); border-radius: var(--radius-lg); color: var(--text); font-size: 15px; text-align: start }
+.code-choices button > span:first-of-type { flex: 1 0 auto; max-width: 70%; min-width: 0; overflow-wrap: anywhere }
+.code-choices button > span + span { flex: 0 1 auto; min-width: 0; margin-inline-start: auto; overflow: hidden; color: var(--text-subtle); font-size: 13px; text-overflow: ellipsis; white-space: nowrap }
+.code-choices button[role="switch"][aria-checked="true"] > span + span, .code-choices button > svg { color: var(--text-muted) }
+.code-choices button > svg { flex: none; width: 18px; height: 18px }
+.code-choices button:disabled { cursor: default }
+.code-choices button:disabled > span:first-of-type { color: var(--text-subtle) }
+.code-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.code-choices button[data-choice-back] { gap: var(--sp-2); color: var(--text-subtle); font-size: 13px }
+.code-choices button[data-choice-back] > svg { width: 16px; height: 16px; color: inherit }
+.code-choices .code-choice-open > input { margin: var(--sp-1) var(--sp-2) var(--sp-2); width: auto }
+.code-column > .code-choices { margin-inline: calc(-1 * var(--sp-2)) }
+.code-column > .code-choices > h2 { padding-inline: var(--sp-2) }
+[data-shell="phone"] .code-choices button:not([data-feature-switch]) { min-height: 48px; font-size: 16px }
+@media (hover: hover) and (pointer: fine) { .code-choices button:not([data-feature-switch]):enabled:hover { background: var(--hover) } }
 @media (pointer: coarse) {
-  .code-options .code-check, .code-foot > details > summary, .code-did > button, .code-file { min-height: 44px }
+  .code-foot > details > summary, .code-did > button, .code-file { min-height: 44px }
   :is(.code-box-note, .code-box-busy) button { min-height: 44px }
   :is(.code-box-note, .code-box-busy) button { margin-block: -12px }
 }

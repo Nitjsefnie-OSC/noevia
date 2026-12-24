@@ -64,12 +64,6 @@ export function FeatureRowsFailed({ from }: { from: ServerSwitches }) {
   );
 }
 
-/** The switches of code tasks, at the end of a project's Code page. */
-export function CodeFeatureRows() {
-  const from = useServerSwitches(useSession().user.role === 'admin');
-  return <FeatureRows place="Code" from={from} />;
-}
-
 /** "Show unfinished features" (this browser only): there while it is on, so it can be switched off; it stays until the page is left. */
 export function UnfinishedRow() {
   const t = useT();

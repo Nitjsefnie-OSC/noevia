@@ -43,7 +43,7 @@ const TASKS = {
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
 const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
-const STATE = (id) => ({ repositories: [{ id: `${id}-app` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
+const STATE = (id) => ({ repositories: [{ id: `${id}-app` }, { id: `${id}-notes` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
   promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
 
 async function mock(p, { oldServer = false, paused = false } = {}) {
@@ -117,7 +117,13 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .recent'); await shot('list'); check((await p.locator('[data-code-page="list"] .recent').count()) === 6, `${at}: the list is the first page`); }
       await go('#/code/new', '[data-code-page="new"] [data-code-box]'); await shot('new'); await measure('a new task');
-      await p.locator('.code-word').click(); await p.locator('#code-options').waitFor(); await p.waitForTimeout(200); await shot('options'); await measure('options');
+      check((await p.locator('.code-column').innerText()).trim() === '', `${at}: nothing but the box on New task`);
+      await p.locator('.code-word').click(); await p.locator('#code-choices').waitFor(); await p.waitForTimeout(400); await shot('choices'); await measure('choices');
+      await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(200); await shot('may'); await measure('what it may do');
+      await p.locator('[data-may="execute_command"]').click(); await p.locator('[data-choice-back]').click();
+      await go('#/projects/garden', '[data-project-code]'); await shot('project');
+      check((await p.locator('main [role="tablist"]').count()) === 0, `${at}: a project page without a pill`);
+      await p.locator('[data-project-code]').click(); await p.locator('.code-column [data-task-id]').first().waitFor(); await p.waitForTimeout(300); await shot('from-project'); await measure('the tasks of a project');
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
       await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('paused');
       check((await p.locator('[role="alert"]').count()) === 0, `${at}: an older server is no error`);

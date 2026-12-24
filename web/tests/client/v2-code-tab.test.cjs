@@ -218,8 +218,7 @@ test('the project is chosen in the box and kept for the next task; from a finish
     const pick = d.q('select[aria-label="Project"]');
     await d.act(async () => { Object.getOwnPropertyDescriptor(d.w.HTMLSelectElement.prototype, 'value').set.call(pick, 'p2'); pick.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
     await d.settle(100);
-    assert.equal(d.w.location.hash, '#/code/p2');
-    await d.goTo('#/code/new');
+    assert.equal(d.w.location.hash, '#/code/new', 'only the box, in the other project');
     assert.equal(d.q('select[aria-label="Project"]').value, 'p2');
   });
 });
