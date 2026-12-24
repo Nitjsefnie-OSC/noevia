@@ -67,4 +67,8 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.why.noPasskey": "Questo dispositivo non ha potuto usare la tua passkey.",
   "novie.why.kept": "Il tuo messaggio è di nuovo nella casella.",
   "novie.asleepShort": "Dorme fino alle {time}",
+  "novie.new": "Novità da Novie",
+  "novie.newQuestion": "Novie ha una domanda per te",
+  "novie.noLine": "Nessuna connessione",
+  "novie.lostAnswer": "La connessione è caduta. La sua risposta apparirà qui appena torna.",
 };

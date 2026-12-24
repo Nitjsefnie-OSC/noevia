@@ -67,4 +67,8 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.why.noPasskey": "Denne enheten kunne ikke bruke tilgangsnøkkelen din.",
   "novie.why.kept": "Meldingen din er tilbake i feltet.",
   "novie.asleepShort": "Sover til {time}",
+  "novie.new": "Nytt fra Novie",
+  "novie.newQuestion": "Novie har et spørsmål til deg",
+  "novie.noLine": "Ingen forbindelse",
+  "novie.lostAnswer": "Forbindelsen er borte. Svaret hennes kommer her når den er tilbake.",
 };

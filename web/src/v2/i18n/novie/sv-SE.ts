@@ -67,4 +67,8 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.why.noPasskey": "Den här enheten kunde inte använda din passnyckel.",
   "novie.why.kept": "Ditt meddelande är tillbaka i rutan.",
   "novie.asleepShort": "Sover till {time}",
+  "novie.new": "Nytt från Novie",
+  "novie.newQuestion": "Novie har en fråga till dig",
+  "novie.noLine": "Ingen förbindelse",
+  "novie.lostAnswer": "Förbindelsen är borta. Hennes svar visas här när den är tillbaka.",
 };

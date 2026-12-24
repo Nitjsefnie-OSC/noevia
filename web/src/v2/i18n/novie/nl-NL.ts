@@ -67,4 +67,8 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.why.noPasskey": "Dit apparaat kon je toegangssleutel niet gebruiken.",
   "novie.why.kept": "Je bericht staat weer in het vak.",
   "novie.asleepShort": "Slaapt tot {time}",
+  "novie.new": "Nieuw van Novie",
+  "novie.newQuestion": "Novie heeft een vraag voor je",
+  "novie.noLine": "Geen verbinding",
+  "novie.lostAnswer": "De verbinding is weg. Haar antwoord verschijnt hier zodra die terug is.",
 };

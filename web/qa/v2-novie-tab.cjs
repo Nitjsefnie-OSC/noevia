@@ -3,7 +3,8 @@
 // ceremony (Chrome's virtual authenticator holding the door's made-up key).
 // - locked with one button, the sentence about the finger once; hello; a plain chat; small talk stays talk
 // - her question: whole command, "Allow once" only after its end was in view and with a touch of its own, "Deny" without one, the time that runs out
-// - Stop, asleep, not reachable, his words back in the box; a reload in mid-answer finds the answer again
+// - Stop, asleep, not reachable, his words back in the box; a reload in mid-answer finds the answer again, and so does a connection that comes back
+// - her question while he reads further up
 // - without the switch nothing of it: no name, no request. No word of a chat in the browser's stores, no request elsewhere, no script of hers
 'use strict';
 const fs = require('node:fs');
@@ -197,6 +198,45 @@ async function walk(browser, size, scheme) {
     await answered(8);
     check((await door(base)).heard.filter((h) => h.do === 'send').at(-1).message_id === last, `${at}: sent again under the same number`);
 
+    // The line breaks and nothing gets through: what she had said stays, and her answer is there once it does.
+    await page.route('**/api/novie-tab/status', (r) => r.abort());
+    await say('#cut What is my lemon tree called?');
+    await page.getByText('The connection is gone.').waitFor({ timeout: 8000 });
+    check(await page.locator('[data-novie-him]').last().innerText() === '#cut What is my lemon tree called?' && await box.inputValue() === '', `${at}: without a connection his message stays where it is`);
+    await fits('no connection');
+    await shot('14-no-connection');
+    await page.unroute('**/api/novie-tab/status');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await answered(9);
+    check(/Bertha, of course\./.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: and her answer comes by itself`);
+
+    // Asleep, and the page opened again.
+    await door(base, { novie: 'asleep' });
+    await say('#asleep #slow for tomorrow');
+    await page.getByText(/Kept for her\./).waitFor({ timeout: 5000 });
+    await page.reload();
+    await page.getByText(/Kept for her\./).waitFor({ timeout: 15000 });
+    check(/Asleep until|until/.test(await page.locator(size.phone ? '.nt-bar small' : '.nt-head p').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
+    await page.locator('[data-novie-stop]').click();
+    await answered(10);
+    await door(base, { novie: 'awake' });
+    await page.reload();
+    await answered(10);
+
+    // Her question while he reads further up.
+    await say('#command while I read');
+    await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = 0; });
+    const pill = page.locator('[data-novie-below="question"]');
+    await pill.waitFor({ timeout: 8000 });
+    check(/question/.test(await pill.innerText()), `${at}: a question below is said to be one`);
+    await fits('question below');
+    await shot('15-question-below');
+    if (size.phone || size.touch) await pill.tap(); else await pill.click();
+    await pill.waitFor({ state: 'detached', timeout: 5000 });
+    check(await ask.evaluate((c) => { const r = c.getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return r.top < v.bottom - 40 && r.bottom > v.top + 40; }), `${at}: one press and it is there`);
+    await page.locator('[data-novie-deny]').click();
+    await answered(11);
+
     await door(base, { gone: true });
     await page.reload();
     await page.locator('[data-novie-retry]').waitFor({ timeout: 15000 });
@@ -205,7 +245,7 @@ async function walk(browser, size, scheme) {
     await shot('11-unreachable');
     await door(base, { gone: false });
     await page.locator('[data-novie-retry]').click();
-    await answered(8);
+    await answered(11);
     await door(base, { approvalMs: 2500 });
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });

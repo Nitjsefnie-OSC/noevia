@@ -66,5 +66,9 @@ export const EN_GB_NOVIE = {
   "novie.why.noPasskey": "This device couldn’t use your passkey.",
   "novie.why.kept": "Your message is back in the box.",
   "novie.asleepShort": "Asleep until {time}",
+  "novie.new": "New from Novie",
+  "novie.newQuestion": "Novie has a question for you",
+  "novie.noLine": "No connection",
+  "novie.lostAnswer": "The connection is gone. Her answer appears here once it is back.",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;
