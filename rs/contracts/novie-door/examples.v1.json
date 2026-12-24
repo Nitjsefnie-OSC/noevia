@@ -61,6 +61,12 @@
   {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":2,"event":"page","older":null},
   {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":3,"event":"end"}
  ]},
+{"name":"days",
+ "request":{"v":1,"id":"7f8a9b0c-7878-4a0f-9c2b-1a0f9e8d7c10","do":"days","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","zone":"America/New_York"},
+ "answer":[
+  {"v":1,"id":"7f8a9b0c-7878-4a0f-9c2b-1a0f9e8d7c10","n":0,"event":"days","days":[{"day":"2026-12-24","messages":14,"before":null},{"day":"2026-12-23","messages":52,"before":"m_9Kc2vT8kZr4WnB1sXy6LpA"}],"more":false},
+  {"v":1,"id":"7f8a9b0c-7878-4a0f-9c2b-1a0f9e8d7c10","n":1,"event":"end"}
+ ]},
 {"name":"status",
  "request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
  "answer":[

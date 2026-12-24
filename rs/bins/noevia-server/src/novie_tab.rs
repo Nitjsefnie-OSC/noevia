@@ -416,6 +416,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/days") => (
+            "days",
+            days(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
@@ -601,6 +605,36 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
     }
     let older = end.ok_or(Refusal::Odd)?;
     ok(json!({"messages": messages, "older": older}))
+}
+
+/// The most days her door names.
+const DAYS: usize = 400;
+
+/// Which days have messages, in his time zone. A door from before this says `bad_request`, and the page shows no list.
+async fn days(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut asked = url::form_urlencoded::parse(query.as_bytes());
+    let zone = match (asked.next(), asked.next()) {
+        (Some((name, zone)), None) if name == "zone" && is_zone(&zone) => zone.into_owned(),
+        _ => return Err(bad_request()),
+    };
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("days", json!({"pass": pass.secret(), "zone": zone}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Days { days, more } if days.len() <= DAYS => ok(json!({"days": days, "more": more})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// The shape of a name like `America/New_York`; whether there is such a zone, the door knows.
+fn is_zone(v: &str) -> bool {
+    v.len() <= 64
+        && v.split('/').all(|part| {
+            part.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b))
+        })
 }
 
 async fn unlock(

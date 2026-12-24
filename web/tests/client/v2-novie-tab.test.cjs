@@ -179,6 +179,59 @@ test('the phone was gone in mid-answer: the page finds the answer again', async 
   });
 });
 
+test('earlier days: opened where they end, back to now, and a mark her door forgot is asked for once more by itself', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), tab = new (await load(d))('u1', m.deps);
+    m.she.messages = [line('m_9', 'novie', 'Now.')];
+    await tab.open();
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone, asked = `/days?zone=${encodeURIComponent(zone)}`;
+    const json = (v) => () => new Response(JSON.stringify(v), { status: 200 });
+    const list = (mark) => ({ days: [{ day: '2026-12-24', messages: 1, before: null }, { day: '2026-12-23', messages: 2, before: mark }], more: false });
+    m.she.answer[asked] = json(list('p_1'));
+    await tab.loadDays();
+    assert.deepEqual([tab.snapshot().days.map((x) => x.day), tab.snapshot().past], [['2026-12-24', '2026-12-23'], null]);
+    m.she.answer['/history?limit=50&before=p_1'] = json({ messages: [line('m_2', 'him', 'Then.')], older: 'p_0' });
+    m.she.answer['/history?limit=50&before=p_0'] = json({ messages: [line('m_1', 'him', 'Before then.')], older: null });
+    await tab.openDay('2026-12-23');
+    await tab.loadOlder();
+    assert.deepEqual([tab.snapshot().past.lines.map((l) => l.text), tab.snapshot().past.older, texts(tab)], [['Before then.', 'Then.'], null, ['novie Now.']], 'now is left as it is');
+    tab.backToNow();
+    assert.equal(tab.snapshot().past, null);
+
+    // The mark is gone.
+    m.she.answer['/history?limit=50&before=p_1'] = () => refuse('not_found');
+    m.she.answer[asked] = json(list('p_2'));
+    m.she.answer['/history?limit=50&before=p_2'] = json({ messages: [line('m_2', 'him', 'Then.')], older: null });
+    m.asked.length = 0;
+    await tab.openDay('2026-12-23');
+    assert.deepEqual([m.asked.map((a) => a.p), tab.snapshot().past.lines.length, tab.snapshot().note], [['/history?limit=50&before=p_1', asked, '/history?limit=50&before=p_2'], 1, null]);
+    // Gone again: once is enough, and he is told.
+    m.she.answer['/history?limit=50&before=p_2'] = () => refuse('not_found');
+    m.asked.length = 0;
+    await tab.openDay('2026-12-23');
+    assert.deepEqual([m.asked.length, tab.snapshot().note.code], [3, 'not_found']);
+
+    // What he writes is said now. And the newest day is now.
+    m.she.answer['/history?limit=50&before=p_2'] = json({ messages: [], older: null });
+    await tab.openDay('2026-12-23');
+    assert.ok(tab.snapshot().past);
+    await tab.openDay('2026-12-24');
+    assert.equal(tab.snapshot().past, null);
+    await tab.openDay('2026-12-23');
+    tab.type('Hello'); void tab.send(); await tick();
+    assert.equal(tab.snapshot().past, null);
+    tab.close();
+  });
+  await withDom(server, {}, async (d) => {
+    // A door from before this: no list, and not a word about it.
+    const NovieTab = await load(d), m = madeUp(), tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    m.she.answer[`/days?zone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`] = () => refuse('bad_request', 400);
+    await tab.loadDays();
+    assert.deepEqual([tab.snapshot().days, tab.snapshot().note, tab.snapshot().at], [null, null, 'open']);
+  });
+});
+
 test('back on the page he writes at once: no older answer takes his message, her words or Stop away', async () => {
   await withDom(server, {}, async (d) => {
     const NovieTab = await load(d);

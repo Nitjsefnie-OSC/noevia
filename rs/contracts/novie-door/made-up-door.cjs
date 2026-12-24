@@ -41,6 +41,7 @@ const SHAPES = {
   approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
     [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass]],
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }]],
+  days: [[{ zone: text(64), ...pass }]],
   status: [[{}, pass]],
 };
 
@@ -205,6 +206,22 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (start > 0) { older = id('m'); pages.set(older, start); }
       return [...door.history.slice(start, end).map((m) => ({ event: 'message', ...m })), { event: 'page', older }];
     },
+    days(body) {
+      needPass(body);
+      let day;
+      try { const f = new Intl.DateTimeFormat('en-CA', { timeZone: body.zone, year: 'numeric', month: '2-digit', day: '2-digit' }); day = (at) => f.format(new Date(at)); } catch { throw new Problem('bad_request'); }
+      const days = [];
+      for (let i = door.history.length - 1; i >= 0; i -= 1) {
+        const name = day(door.history[i].at);
+        if (days.at(-1)?.day !== name) {
+          let before = null;
+          if (days.length) { before = id('m'); pages.set(before, i + 1); }
+          days.push({ day: name, messages: 0, before });
+        }
+        days.at(-1).messages += 1;
+      }
+      return [{ event: 'days', days: days.slice(0, 400), more: days.length > 400 }];
+    },
     status(body) {
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
@@ -232,6 +249,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
+      if (door.older && what === 'days') throw new Problem('bad_request');
       if (v !== 1 || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
@@ -255,7 +273,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
+  door.set = (what) => { for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older']) if (k in what) door[k] = what[k]; if (what.forget) door.passes.clear(); if (what.forgetPages) pages.clear(); if (what.approvalMs) approvalMs = what.approvalMs; if (what.challengeMs) challengeMs = what.challengeMs; };
   return door;
 }
 

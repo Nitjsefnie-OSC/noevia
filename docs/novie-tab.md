@@ -31,6 +31,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | Route under `/api/novie-tab` | Does |
 |---|---|
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs; what was said |
+| `GET /days?zone=` | The days that have messages in that time zone, each with the `before` of its page of history |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |

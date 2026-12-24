@@ -47,6 +47,11 @@ export type Line =
 type Said = Extract<Line, { kind: 'said' }>;
 export interface Live { run: string | null; text: string; aside: string; tool: string | null; asleepUntil: string | null; /** She had started on it, so she goes on rather than begins when she wakes. */ began: boolean; stopping: boolean; /** Read from her line; otherwise found again and asked after. */ attached: boolean; /** The connection is gone; she is asked after as soon as it is back. */ lost: boolean }
 
+/** A day of this chat; `before` opens the page of history that ends with it, null is the newest one. */
+export interface Day { day: string; messages: number; before: string | null }
+/** An earlier day, open instead of now. */
+export interface Past { day: string; lines: Line[]; older: string | null }
+
 /** A message of his that she hasn't begun on. `run` is there once she has it; from then on it can be taken back. */
 export interface Waiting { id: string; text: string; run: string | null; taking: boolean }
 
@@ -59,6 +64,10 @@ export interface NovieState {
   older: string | null;
   loadingOlder: boolean;
   live: Live | null;
+  /** The days with messages, newest first; null until asked, and with a door that doesn't tell. */
+  days: Day[] | null;
+  moreDays: boolean;
+  past: Past | null;
   waiting: Waiting[];
   /** How many more of his wait that this page doesn't have the words of: it was opened after he sent them. */
   more: number;
@@ -126,7 +135,7 @@ interface Talk {
 interface Unsent { userId: string; draft: string; kept: { id: string; text: string } | null }
 
 const START: NovieState = {
-  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
+  at: 'checking', why: null, mood: 'awake', wakes: null, lines: [], older: null, loadingOlder: false, live: null, days: null, moreDays: false, past: null, waiting: [], more: 0, card: null, cardEnds: 0, cardBusy: false, cardWhy: null,
   unlocking: false, unlockWhy: null, draft: '', note: null,
 };
 const newLive = (over: Partial<Live> = {}): Live => ({ run: null, text: '', aside: '', tool: null, asleepUntil: null, began: false, stopping: false, attached: true, lost: false, ...over });
@@ -159,6 +168,8 @@ export class NovieTab {
   /** Every asking has a number; an older one no longer speaks. */
   private turn = 0;
   private asking = false;
+  /** The day he asked for last. */
+  private wanted: string | null = null;
   private waiting: (() => void) | null = null;
   private owed: Owed[] = [];
   private polls = 0;
@@ -369,23 +380,61 @@ export class NovieTab {
   private lock(): void {
     this.hush();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
-    this.set({ at: 'locked', note: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null }) });
+    this.wanted = null;
+    this.set({ at: 'locked', note: null, days: null, past: null, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null }) });
   }
 
   async loadOlder(): Promise<void> {
-    const { older, loadingOlder } = this.state;
+    const { past, loadingOlder } = this.state;
+    const older = (past ?? this.state).older;
     if (!older || loadingOlder) return;
+    // He may have gone to another day, or back to now, before it comes.
+    const still = () => this.state.past?.day === past?.day && (this.state.past ?? this.state).older === older;
+    const put = (more: Line[], next: string | null) => { const { past: open } = this.state; this.set(open ? { past: { ...open, lines: [...more, ...open.lines], older: next } } : { lines: [...more, ...this.state.lines], older: next }); };
     this.set({ loadingOlder: true });
     try {
       const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(older)}`);
-      if (this.state.older === older) this.set({ lines: [...page.messages.map(said), ...this.state.lines], older: page.older });
+      if (still()) put(page.messages.map(said), page.older);
     } catch (e) {
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') this.lock();
-      else if (code === 'not_found') this.set({ older: null }); // her door was restarted and no longer knows the page; a reload starts afresh
+      else if (code === 'not_found') { if (still()) put([], null); } // her door was restarted and no longer knows the page; a reload starts afresh
       else this.set({ note: { code, cameBack: false, retryAfter } });
     } finally { this.set({ loadingOlder: false }); }
   }
+
+  // ── Earlier days ──────────────────────────────────────────────────────────────────────────
+
+  /** Which days there are. A door from before this, or one that doesn't answer, leaves the list away. */
+  async loadDays(): Promise<void> {
+    if (this.state.at !== 'open') return;
+    try {
+      const { days, more } = await this.ask<{ days: Day[]; more: boolean }>('GET', `/days?zone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`);
+      if (this.state.at === 'open') this.set({ days, moreDays: more });
+    } catch (e) { if (codeOf(e).code === 'locked') this.lock(); }
+  }
+  /** Opens the talk where that day ends. */
+  async openDay(day: string): Promise<void> {
+    this.wanted = day;
+    for (const again of [true, false]) {
+      const found = this.state.days?.find((d) => d.day === day);
+      if (!found?.before) { this.backToNow(); return; }
+      try {
+        const page = await this.ask<HistoryPage>('GET', `/history?limit=${PAGE}&before=${encodeURIComponent(found.before)}`);
+        if (this.wanted === day && this.state.at === 'open') this.set({ past: { day, lines: page.messages.map(said), older: page.older } });
+        return;
+      } catch (e) {
+        const { code, retryAfter } = codeOf(e);
+        if (this.wanted !== day) return;
+        if (code === 'locked') { this.lock(); return; }
+        // With a long history her door forgets old marks: the days are asked for once more before anything is said.
+        if (code === 'not_found' && again) { await this.loadDays(); continue; }
+        this.set({ note: { code, cameBack: false, retryAfter } });
+        return;
+      }
+    }
+  }
+  backToNow(): void { this.wanted = null; this.set({ past: null }); }
 
   // ── The passkey ───────────────────────────────────────────────────────────────────────────
 
@@ -436,7 +485,8 @@ export class NovieTab {
       id, text, line: { kind: 'said', id, who: 'him', at: new Date(at).toISOString(), text, cut: false, pictures: 0 }, since: at + this.skew,
       run: null, posted: false, busy: false, stream: null, early: [], over: false, taking: false, unread: false, fresh: false, asked: false,
     };
-    this.set({ draft: '', note: null });
+    this.wanted = null;
+    this.set({ draft: '', note: null, past: null }); // what he writes is said now
     if (first) {
       // What is being asked just now would be older than this message, so it is dropped and made up for afterwards.
       if (this.asking || (this.unknown && this.unknown.id !== id)) this.gap = true;

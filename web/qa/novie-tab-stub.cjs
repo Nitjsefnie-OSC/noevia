@@ -42,6 +42,7 @@ module.exports = (on, port) => {
       said(200, { messages: lines.filter((l) => l.event === 'message').map(({ event, ...m }) => m), older: lines.find((l) => l.event === 'page').older });
       return;
     }
+    if (route === 'GET /days') { if (!pass) locked(); else await one({ do: 'days', pass, zone: query.get('zone') }, (x) => said(200, x)); return; }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
     if (route === 'POST /approval') {

@@ -1148,6 +1148,46 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     }
 }
 
+/// The days that have messages, in his own zone, each with the way to its page of history.
+#[tokio::test]
+async fn earlier_days_open_where_they_end() {
+    let (_data, door, him) = tab().await;
+    let m = |id: &str, at: &str, text: &str| json!({"message": id, "at": at, "who": "him", "text": text, "cut": false, "pictures": 0});
+    door.set(json!({"history": [
+        m("m_1", "2026-12-22T15:00:00Z", "a"),
+        m("m_2", "2026-12-23T03:00:00Z", "b"),
+        m("m_3", "2026-12-23T15:00:00Z", "c"),
+        m("m_4", "2026-12-24T15:00:00Z", "d"),
+    ]}));
+    let days = him.get("/days?zone=America/New_York").await.json();
+    assert_eq!(days["more"], false);
+    let days = days["days"].as_array().unwrap().clone();
+    let seen: Vec<(&str, u64)> = days
+        .iter()
+        .map(|d| (d["day"].as_str().unwrap(), d["messages"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(seen, [("2026-12-24", 1), ("2026-12-23", 1), ("2026-12-22", 2)]);
+    assert_eq!(days[0]["before"], Value::Null);
+    let before = days[2]["before"].as_str().unwrap();
+    let page = him.get(&format!("/history?before={before}")).await.json();
+    assert_eq!(page["messages"].as_array().unwrap().last().unwrap()["text"], "b");
+    // Another zone, another cut.
+    let utc = him.get("/days?zone=UTC").await.json();
+    assert_eq!(utc["days"][1]["messages"], 2);
+
+    let heard = door.heard().len();
+    for bad in ["/days", "/days?zone=", "/days?zone=../x", "/days?zone=UTC&limit=1", "/days?zone=UTC&zone=UTC"] {
+        assert_eq!(code(&him.get(bad).await), (400, "bad_request".into()), "{bad}");
+    }
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    assert_eq!(code(&him.get("/days?zone=Moon/Crater").await), (400, "bad_request".into()));
+    assert_eq!(code(&Him::new(him.at).get("/days?zone=UTC").await), (423, "locked".into()));
+    door.set(json!({"forgetPages": true}));
+    assert_eq!(code(&him.get(&format!("/history?before={before}")).await), (409, "not_found".into()));
+    door.set(json!({"older": true}));
+    assert_eq!(code(&him.get("/days?zone=UTC").await), (400, "bad_request".into()));
+}
+
 /// He writes while she answers: five at once and no more, one after the other in their order, and what still waits can be
 /// taken back without her ever reading it.
 #[tokio::test]

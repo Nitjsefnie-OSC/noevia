@@ -98,6 +98,33 @@ impl Time {
     }
 }
 
+/// `2026-12-24` and nothing else.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Date(String);
+
+impl TryFrom<String> for Date {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = v.len() == 10 && chrono::NaiveDate::parse_from_str(&v, "%Y-%m-%d").is_ok();
+        good.then_some(Date(v)).ok_or("not a day")
+    }
+}
+
+impl From<Date> for String {
+    fn from(v: Date) -> String {
+        v.0
+    }
+}
+
+/// A day with messages, and where the page of history that ends with it begins to look back from (`None`: the newest).
+#[derive(Serialize, Deserialize)]
+pub struct Day {
+    day: Date,
+    messages: u32,
+    before: Option<Id>,
+}
+
 /// What a touch is for.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -436,6 +463,10 @@ pub enum Event {
     Page {
         older: Option<Id>,
     },
+    Days {
+        days: Vec<Day>,
+        more: bool,
+    },
     State {
         unlocked: bool,
         until: Option<Time>,
@@ -519,6 +550,7 @@ impl Event {
             | Event::Answered { .. }
             | Event::Message { .. }
             | Event::Page { .. }
+            | Event::Days { .. }
             | Event::State { .. }
             | Event::Unknown => return None,
         })
@@ -578,7 +610,7 @@ impl Refusal {
     }
 }
 
-/// One of the six requests. `fields` is put together by this app, never taken over from a page.
+/// One of the seven requests. `fields` is put together by this app, never taken over from a page.
 pub struct Ask {
     pub id: String,
     line: Vec<u8>,
