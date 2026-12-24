@@ -90,7 +90,7 @@ test('the glow: 160px at most, inside the message box, 12% and 8%, none for Terr
     assert.ok(Math.abs(alpha('cobalt', mode) - 0.12) < 1e-6 && Math.abs(alpha('pine', mode) - 0.08) < 1e-6);
     assert.equal(alpha('terracotta', mode), 0);
   }
-  for (const q of ['prefers-reduced-transparency: reduce', 'forced-colors: active']) assert.ok(new RegExp(`@media \\(${q}\\) \\{ :root:root\\[data-rich\\] \\.composer[^{]*\\{ background-image: none; \\} \\}`).test(css), q);
+  for (const q of ['prefers-reduced-transparency: reduce', 'forced-colors: active']) assert.ok(new RegExp(`@media \\(${q}\\) \\{ (?::root){3}\\[data-rich\\] (?:\\.composer){5} \\{ background-image: none; \\} \\}`).test(css), q);
 });
 
 test('all nine languages have the words', () => {

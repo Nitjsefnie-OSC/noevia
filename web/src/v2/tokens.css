@@ -2051,8 +2051,8 @@ body { font: 15px/1.5 var(--ui-font); -webkit-font-smoothing: antialiased; caret
 }
 @media (forced-colors: active) { :root:root:root .nv-glass { background: Canvas; border: 1px solid CanvasText; -webkit-backdrop-filter: none; backdrop-filter: none; } }
 /* The glow behind Send (richer colors, above) goes with it. */
-@media (prefers-reduced-transparency: reduce) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
-@media (forced-colors: active) { :root:root[data-rich] .composer.composer.composer { background-image: none; } }
+@media (prefers-reduced-transparency: reduce) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
+@media (forced-colors: active) { :root:root:root[data-rich] .composer.composer.composer.composer.composer { background-image: none; } }
 /* A bottom sheet has no bottom edge. */
 .nv-drawer.nv-glass { border-bottom: 0; }
 /* A tint carries text too (a notice, "Restore defaults"), so on the glass it sits on the solid card colour. A button keeps its own hover and phone look. */
