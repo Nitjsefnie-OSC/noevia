@@ -204,6 +204,19 @@ test('own colours come back after several picks too, and after "Back to the them
   });
 });
 
+for (const [way, press] of [['Light', '[data-theme-choice="light"]'], ['Dark', '[data-theme-choice="dark"]'], ['System', '[data-theme-choice="system"]'], ['another theme', null], ['"Back to the theme"', '[data-colors-back]']])
+  test(`a change that is off keeps its Undo when own colours were made since and then left: by ${way}`, async () => {
+    const own = { bg: '#203040', surface: '#2a3a4a', text: '#eeeeee', accent: '#33aa55' };
+    await withDom(server, world, async (d) => {
+      const p = await open(d, [mod('Night', { bg: '#101020', text: '#ffffff' })], { preset: 'pine', trueBlack: false });
+      await d.click(p.tile('rose')); assert.ok(p.stored()[0].colorsOff, 'the pick switched it off');
+      await d.act(async () => { p.set({ custom: own }); }); assert.ok(p.undo(), 'still there with own colours');
+      await d.click(press ? d.q(press) : p.tile('slate')); assert.equal(p.look().custom, null);
+      assert.match(d.q('[data-theme-mod="off"]').textContent, /Night/, 'it is still said'); assert.ok(d.q('[data-own-off]'), 'and the own colours too');
+      await d.click(p.undo()); assert.ok(p.stored().every((m) => !m.colorsOff), 'its colours are on again'); assert.deepEqual(p.look().custom, own, 'and the own ones are back'); assert.equal(p.undo(), null);
+    });
+  });
+
 test('holding a theme and Compare show what they say while a change sets the colours', async () => {
   await withDom(server, world, async (d) => {
     const p = await open(d, [mod('Sea', { accent: '#00aaff' })], { preset: 'slate' });

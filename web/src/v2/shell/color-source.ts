@@ -18,7 +18,8 @@ export function useColorSource(themeState: ReturnType<typeof useTheme>, modsStat
   const [taken, setTaken] = useState<Taken | null>(null);
   const setting = coloringMods(mods);
   // Switched on again, or removed, elsewhere: nothing to undo here. The same for own colours that are there again.
-  const names = taken ? taken.names.filter((_, i) => mods.some((m) => m.id === taken.ids[i] && m.colorsOff)) : [];
+  const still = taken ? taken.ids.map((id, i) => ({ id, name: taken.names[i] })).filter(({ id }) => mods.some((m) => m.id === id && m.colorsOff)) : [];
+  const names = still.map((m) => m.name);
   const own = taken !== null && taken.own && appearance.custom === null;
   const off = taken && (names.length > 0 || own) ? { names, own } : null;
 
@@ -29,8 +30,9 @@ export function useColorSource(themeState: ReturnType<typeof useTheme>, modsStat
     const putsAway = leavesOwn && appearance.custom !== null;
     if (!mine.length && !putsAway) return now; // an earlier choice can still be undone
     const goesOn = off && taken && appearance.custom === null; // nothing new of one's own since: the way back leads to where it began
+    // A change that is still off keeps its way back whatever happened to own colours in between; only the look to go back to begins anew with them.
     setTaken({
-      ids: [...(goesOn ? taken.ids : []), ...mine.map((m) => m.id)], names: [...(goesOn ? taken.names : []), ...mine.map((m) => m.name)],
+      ids: [...still, ...mine].map((m) => m.id), names: [...still, ...mine].map((m) => m.name),
       own: (goesOn ? taken.own : false) || putsAway, before: goesOn ? taken.before : { ...now, theme },
     });
     if (!mine.length) return now;
