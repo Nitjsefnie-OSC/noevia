@@ -39,6 +39,8 @@ const MAX_CODE_PLAN_ENTRY_BYTES: usize = 200;
 const MAX_TAIL_VIEW: usize = 16 * 1024;
 const MAX_NETWORK_REPORTS: usize = 32;
 const LIFECYCLE_DEPTH: usize = 64;
+/// The most tool calls [`work_view`] hands out, the newest.
+const MAX_WORK_STEPS: usize = 200;
 
 /// Which journals a route reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,8 @@ pub struct Job {
     pub status: JValue,
     pub stage: JValue,
     pub steps: Vec<JValue>,
+    /// The assistant's tool calls, oldest first; only [`work_view`] hands them out.
+    pub work: Vec<Call>,
     pub artifacts: Vec<JValue>,
     pub plan: JValue,
     pub assistant_output: JValue,
@@ -80,6 +84,17 @@ pub struct Job {
     pub review: Option<JValue>,
     /// `Some` only on a journal with lifecycle authority events.
     pub authoritative: Option<Authority>,
+}
+
+/// One tool call as the journal recorded it: numbers and times. What was not recorded is `Null`.
+#[derive(Debug, Clone)]
+pub struct Call {
+    id: JValue,
+    from: JValue,
+    to: JValue,
+    failed: JValue,
+    files: JValue,
+    lines: JValue,
 }
 
 #[derive(Debug, Clone)]
@@ -510,6 +525,7 @@ fn empty_job() -> Job {
         status: JValue::Undefined,
         stage: JValue::Undefined,
         steps: Vec::new(),
+        work: Vec::new(),
         artifacts: Vec::new(),
         plan: JValue::Undefined,
         assistant_output: JValue::Undefined,
@@ -523,6 +539,11 @@ fn empty_job() -> Job {
         review: None,
         authoritative: None,
     }
+}
+
+/// A number, or `Null` for anything else.
+fn number(v: &JValue) -> JValue {
+    v.as_num().map_or(JValue::Null, JValue::Num)
 }
 
 fn nullish_or(v: &JValue, or: JValue) -> JValue {
@@ -798,6 +819,29 @@ pub fn derive(rows: &[JValue]) -> Job {
                 }
             }
             "tool.uncertain" => job.uncertain.push(d.clone()),
+            "tool.started" => job.work.push(Call {
+                id: d.get("id").clone(),
+                from: number(at),
+                to: JValue::Null,
+                failed: JValue::Null,
+                files: JValue::Null,
+                lines: JValue::Null,
+            }),
+            // An end without an id is a file read or written through the app's own door, not a call.
+            "tool.completed" if d.get("id").truthy() => {
+                let open = |c: &&mut Call| strict_eq(&c.id, d.get("id")) && c.to == JValue::Null;
+                if let Some(call) = job.work.iter_mut().rev().find(open) {
+                    call.to = number(at);
+                    let wrong = d.get("exitCode").as_num().is_some_and(|n| n != 0.0);
+                    call.failed = match d.get("failed") {
+                        JValue::Bool(failed) => JValue::Bool(*failed || wrong),
+                        _ if wrong => JValue::Bool(true),
+                        _ => JValue::Null,
+                    };
+                    call.files = number(d.get("files"));
+                    call.lines = number(d.get("lines"));
+                }
+            }
             "artifact.created" => job.artifacts.push(d.clone()),
             "plan.proposed" | "plan.edited" if job.kind.as_str() == Some("code") => {
                 job.plan = bound_code_plan(kind.strip_prefix("plan.").unwrap_or(kind), d);
@@ -1146,6 +1190,26 @@ pub fn code_view(job: &Job, approval: &JValue) -> JValue {
         }
     }
     obj(v)
+}
+
+/// The `work` of one Code task's own answer: per tool call when it began and ended, whether it failed, and how
+/// many files and lines it changed. Numbers, times and true/false only: no title, path, command or text. `total`
+/// is the true number of calls; the newest [`MAX_WORK_STEPS`] are listed, oldest first.
+pub fn work_view(job: &Job) -> JValue {
+    let skip = job.work.len().saturating_sub(MAX_WORK_STEPS);
+    let steps = job.work.iter().skip(skip).map(|c| {
+        obj(vec![
+            ("from", c.from.clone()),
+            ("to", c.to.clone()),
+            ("failed", c.failed.clone()),
+            ("files", c.files.clone()),
+            ("lines", c.lines.clone()),
+        ])
+    });
+    obj(vec![
+        ("total", JValue::Num(job.work.len() as f64)),
+        ("steps", JValue::Arr(steps.collect())),
+    ])
 }
 
 /// A stub (an unreadable journal) has no steps at all, as core's view of one has none.

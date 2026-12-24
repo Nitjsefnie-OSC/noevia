@@ -467,10 +467,14 @@ fn task_view(
     facts: &JValue,
 ) -> Response<Body> {
     match journals::get(data_dir, user, surface, project, task) {
-        Ok(Found::Task(job)) => answer(
-            StatusCode::OK,
-            &view_of(surface, &job, &card_of(facts, &job)),
-        ),
+        Ok(Found::Task(job)) => {
+            let mut view = view_of(surface, &job, &card_of(facts, &job));
+            // Only here, not in the lists.
+            if let (Surface::Code, JValue::Obj(items)) = (surface, &mut view) {
+                items.push(("work".to_owned(), journals::work_view(&job)));
+            }
+            answer(StatusCode::OK, &view)
+        }
         Ok(Found::Missing) => reply::error(StatusCode::NOT_FOUND, "Task not found", true),
         Ok(Found::Unreadable) => reply::error(
             StatusCode::CONFLICT,
