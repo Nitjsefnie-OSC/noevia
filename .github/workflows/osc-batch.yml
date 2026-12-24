@@ -3,7 +3,7 @@
 # Jobs kept (verbatim, except the two sanctioned adaptations:
 # checkout pinned to ${{ inputs.target_ref }}, and the inserted
 # Provenance step):
-#   - agents-tests [test-run steps: Agents tests once / cargo test --locked -p noevia-server --lib agents_]
+#   - agents-tests [test-run steps: Agents tests once / cargo test --locked -p noevia-server --lib agents_; Agents tests under load / set +e]
 # DELIBERATELY EXCLUDED (loud):
 #   - none
 
@@ -48,7 +48,7 @@ jobs:
   agents-tests:
     name: ${{ matrix.mutant }} noevia-server agents tests
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: rs
@@ -78,19 +78,61 @@ jobs:
     - name: Agents tests once
       run: cargo test --locked -p noevia-server --lib agents_
       id: osc_test_run
+    - name: Agents tests under load
+      if: success() && (success() || failure())
+      env:
+        TARGETS: post_phase_b_error_cancels_ask_run_and_cleans_tick_families feed_reply_enforces_always_ask_schedules_channel_isolation_and_steering
+      run: |
+        set +e
+        bin=$(cat "$RUNNER_TEMP/testbin")
+        logs="$RUNNER_TEMP/load"
+        mkdir -p "$logs"
+        cd bins/noevia-server
+        nproc
+        taskset -cp 0 $$; for i in 1 2; do yes > /dev/null & done
+        burners=$(jobs -p)
+        loops=()
+        for lane in 1 2 3; do
+          (for n in $(seq 27); do timeout 900 "$bin" agents_ > "$logs/suite-$lane-$n.log" 2>&1; done) &
+          loops+=($!)
+        done
+        wait "${loops[@]}"
+        echo "suite runs: $(ls "$logs"/suite-*.log | wc -l)"
+        echo "suite runs with a result line: $(grep -l '^test result:' "$logs"/suite-*.log | wc -l)"
+        echo "failures per test in the suite runs:"
+        grep -h '^test .* FAILED$' "$logs"/suite-*.log | sort | uniq -c | sort -rn || true
+        bad=0
+        for t in $TARGETS; do
+          f=0
+          for n in $(seq 50); do
+            timeout 120 "$bin" "$t" > "$logs/alone-$t-$n.log" 2>&1 || f=$((f + 1))
+            grep -q '^test result: .* 1 passed\|^test result: FAILED' "$logs/alone-$t-$n.log" || { echo "no single test ran for $t"; f=$((f + 1)); }
+          done
+          s=$(grep -h "^test .*$t .*FAILED\$" "$logs"/suite-*.log | wc -l)
+          echo "$t: alone under load $f of 50 failed, suite $s failed"
+          [ "$f" -eq 0 ] && [ "$s" -eq 0 ] || bad=1
+        done
+        kill $burners || true
+        grep -h -A4 'panicked at' "$logs"/*.log | sort | uniq -c | sort -rn | head -40 || true
+        test "$(grep -l '^test result:' "$logs"/suite-*.log | wc -l)" -eq 81
+        exit $bad
+      id: osc_test_run_2
     - name: Mutant verdict (killed)
-      if: always() && steps.osc_test_run.outcome == 'failure'
+      if: always() && (steps.osc_test_run.outcome == 'failure' || steps.osc_test_run_2.outcome
+        == 'failure')
       shell: bash
       run: |
         printf 'MUTANT %s: killed\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"
     - name: Mutant verdict (survived)
-      if: success() && steps.osc_test_run.outcome == 'success'
+      if: success() && steps.osc_test_run.outcome == 'success' && steps.osc_test_run_2.outcome
+        == 'success'
       shell: bash
       run: |
         printf 'MUTANT %s: survived\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"
     - name: Mutant verdict (error)
-      if: always() && steps.osc_test_run.outcome != 'failure' && !(success() && steps.osc_test_run.outcome
-        == 'success')
+      if: always() && steps.osc_test_run.outcome != 'failure' && steps.osc_test_run_2.outcome
+        != 'failure' && !(success() && steps.osc_test_run.outcome == 'success' &&
+        steps.osc_test_run_2.outcome == 'success')
       shell: bash
       run: |
         printf 'MUTANT %s: error\n' "${{ matrix.mutant }}" | tee -a "$GITHUB_STEP_SUMMARY" "$GITHUB_WORKSPACE/osc-mutant-results.txt"
