@@ -1413,7 +1413,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
                         onClick={() => (compactOptions ? setCompactEffortExpanded : setMobileEffortExpanded)((v) => !v)}
                         className="model-picker-options-row min-h-11"
                       >
-                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span className={cn('inline-flex min-w-0 items-center gap-x-1.5', !compactOptions && 'flex-wrap')}>
                           <span className="truncate text-sm font-medium text-fg">{t('chat.model.thinkingLevel')}</span>
                           {!project && (memberPlainPerChat ? (
                             <span data-this-chat-effort-tag className="model-picker-default-badge">{t('chat.model.sectionThisChat')}</span>

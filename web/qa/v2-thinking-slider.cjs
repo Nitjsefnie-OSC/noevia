@@ -122,7 +122,7 @@ async function walk(browser, size, scheme) {
     await fits('high'); await shot(p, `slider-${size.name}-${scheme}-3-high`);
     await p.mouse.click(x(0), y); await p.waitForTimeout(500);
     check(puts.at(-1) === 'low' && low.test(await words.innerText()), `${at}: a press on a dot goes there`);
-    await shot(p, `slider-${size.name}-${scheme}-4-low`);
+    await fits('low'); await shot(p, `slider-${size.name}-${scheme}-4-low`);
     await p.locator(slider).focus(); await p.keyboard.press('Home'); await p.keyboard.press('End'); await p.waitForTimeout(800);
     check(puts.length === 3 && puts.at(-1) === 'high' && high.test(await p.locator(slider).getAttribute('aria-valuetext')), `${at}: keys: two presses are one choice, and a screen reader hears its name (${JSON.stringify(puts)})`);
     await shot(p, `slider-${size.name}-${scheme}-5-focus`);

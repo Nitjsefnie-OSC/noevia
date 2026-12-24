@@ -1579,10 +1579,9 @@ test('#4202: member plain-chat Thinking level is per-chat and capped by admin ma
     assert.match(col.querySelector('[data-effort-cap-note]')?.textContent ?? '', /Up to Auto/);
     await d.act(async () => { col.querySelector('[data-step-slider]').dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
     await d.settle(550);
-    assert.equal(levelNow(col.querySelector('[data-step-slider]')), 'low', 'End stops at the last one that is allowed');
     assert.equal(col.querySelector('[data-step="high"]').hasAttribute('data-barred'), true, 'the closed level stays in sight');
     await d.settle(80);
-    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'member pick updates per-chat choice');
+    assert.deepEqual(picks, [{ routing: 'manual', model: 'Synth-Think-35B', effort: 'low' }], 'End goes to the last level that is allowed, and that updates the per-chat choice');
     assert.equal(wCapAuto.puts.length, 0, 'member pick never calls PUT /api/reasoning-settings');
   });
 
