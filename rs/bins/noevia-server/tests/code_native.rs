@@ -468,6 +468,8 @@ const MANAGEMENT: [(&str, &str); 6] = [
     ("POST", "/slots/0"),
 ];
 
+const FROM_THE_SANDBOX: &str = "qa-token-from-the-sandbox";
+
 /// [`Agent::Relay`]: the agent's own calls to the engine noevia pinned for it.
 async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
     let pinned: Value = serde_json::from_str(
@@ -492,6 +494,10 @@ async fn use_the_engine(tree: &str, state: &Arc<Mutex<Sandbox>>) {
         .post(format!("{base}/chat/completions"))
         .bearer_auth(&key)
         .header("content-type", "application/json")
+        // noevia#4659: a lane of the inference gate, asked for from inside the sandbox. It goes nowhere.
+        .header("x-noevia-class", "user")
+        .header("x-noevia-class-token", FROM_THE_SANDBOX)
+        .header("x-noevia-ticket", "q-from-the-sandbox")
         .body(json!({"model": "qa-agent-picked", "messages": [{"role": "user", "content": "QA hello"}]}).to_string())
         .send()
         .await
@@ -3252,6 +3258,84 @@ async fn local_relay_on_a_planner_task_s_executor_also_gets_the_relay() {
         assert!(token.starts_with("ncr_"));
         assert_eq!(r.sandbox.lock().unwrap().relayed[1].0, 200);
         assert_eq!(r.sandbox.lock().unwrap().managed, vec![404; MANAGEMENT.len()]);
+    })
+    .await;
+}
+
+const USER_LANE: &str = "qa-synthetic-user-lane-secret";
+
+/// The headers of one kept request that start with `x-noevia-`, by name.
+fn lane_of(whole: &str) -> std::collections::BTreeMap<String, String> {
+    let head = whole.split("\r\n\r\n").next().unwrap_or("");
+    head.lines()
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .filter(|(k, _)| k.starts_with("x-noevia-"))
+        .collect()
+}
+
+/// noevia#4659: a task its person started waits in the person's lane. The secret of that lane goes to the
+/// engine's own address and stays out of the sandbox, the logs and everything the task leaves behind; what
+/// the sandbox asks for itself is dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_s_task_goes_to_the_engine_in_the_person_s_lane() {
+    within(async {
+        for (env, lane) in [
+            (
+                &[
+                    ("MODEL_MANAGER_KIND", "llamacpp"),
+                    ("INFERENCE_GATE_USER_TOKEN", USER_LANE),
+                ][..],
+                true,
+            ),
+            (&[][..], false),
+        ] {
+            let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+            let router = machine(Arc::clone(&seen)).await;
+            let held = free_port();
+            let r = rig(Opts {
+                relay: true,
+                local_relay: true,
+                relay_port: Some(held.port),
+                router: Some(router),
+                env,
+                ..Opts::default()
+            })
+            .await;
+            *r.agent.lock().unwrap() = Agent::Relay;
+            let (status, started) = r
+                .start(json!({"repository": "qa-repo", "prompt": RUN}))
+                .await;
+            assert_eq!(status, 202, "{started}");
+            let end = r.ended(started["taskId"].as_str().unwrap()).await;
+            assert_eq!(end["status"], json!("completed"), "{end}");
+            let got = seen.lock().unwrap().clone();
+            let chat: Vec<&String> = got
+                .iter()
+                .filter(|w| w.starts_with("POST /v1/chat/completions "))
+                .collect();
+            assert_eq!(chat.len(), 1, "{chat:?}");
+            let headers = lane_of(chat[0]);
+            if lane {
+                assert_eq!(headers["x-noevia-class"], "user");
+                assert_eq!(headers["x-noevia-class-token"], USER_LANE);
+                assert!(headers["x-noevia-ticket"].len() == 33, "{headers:?}");
+            } else {
+                assert!(!headers.contains_key("x-noevia-class-token"), "{headers:?}");
+            }
+            assert!(!chat[0].contains("from-the-sandbox"), "{}", chat[0]);
+            let mut found = Vec::new();
+            holding(r._dir.path(), USER_LANE, &mut found);
+            assert!(found.is_empty(), "{found:?}");
+            let sandbox = r.sandbox.lock().unwrap();
+            for shown in [
+                format!("{:?} {:?}", sandbox.relayed, sandbox.engine),
+                format!("{:?}", r.relay_logs.lock().unwrap()),
+                end.to_string(),
+            ] {
+                assert!(!shown.contains(USER_LANE), "{shown}");
+            }
+        }
     })
     .await;
 }
