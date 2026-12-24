@@ -160,7 +160,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (has('tool')) { say('aside', { text: 'Let me look that up.' }); await uses('memory', 'memory', 'Remembering', null); }
     if (has('thinks')) await wait(stepMs * 25); // one long thought, and then the steps
     if (has('steps')) for (let i = 0; i < 6 && !run.stopped; i += 1) await uses('search_files', 'searching', 'Searching', `folder ${i + 1}`);
-    if (has('longstep')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // until he stops it
+    if (has('tillstop')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // until he stops it
     if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
     if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
     if (has('dozes')) { await words('Let me think. '); say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 40); }

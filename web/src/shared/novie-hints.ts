@@ -1,5 +1,5 @@
 // The one thing of the talk with Novie that this browser writes down: something he has told her in the middle of an answer and she hasn't read yet
-// (v2/data/novie-tab.ts `told`). Her door holds it in its memory only, so after a restart of the door nobody else has his words. From the press until she has read
+// (`told` on her page). Her door holds it in its memory only, so after a restart of the door nobody else has his words. From the press until she has read
 // it, it has become a message of its own, or it is back in his box; for his account only, and gone with a sign-out.
 import { safeLocal } from './safe-storage';
 

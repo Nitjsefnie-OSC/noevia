@@ -268,7 +268,7 @@ async function walk(browser, size, scheme) {
     const talk = await page.locator('[data-novie-him], [data-novie-said]').allInnerTexts();
     check(/that helped: Look in the left folder/.test(talk.at(-1)) && /Look in the left folder/.test(talk.at(-2)) && /#steps/.test(talk.at(-3)), `${at}: his hint stands before the answer it went into`, talk.slice(-3));
     // Stopped in the middle of a step: she has it with his next message.
-    await say('#longstep and stop');
+    await say('#tillstop please');
     await page.locator('[data-novie-stop]:not([disabled])').waitFor({ timeout: 8000 });
     await box.fill('And in the right one');
     if (size.phone || size.touch) await page.locator('[data-novie-tell]').tap(); else await page.locator('[data-novie-tell]').click();
@@ -368,6 +368,7 @@ async function narrow(browser) {
     const { child, base } = await stub(true);
     const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, colorScheme: 'dark', isMobile: true, hasTouch: true, reducedMotion: 'reduce', locale: 'en-GB' });
     try {
+      await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
       await ctx.addInitScript(() => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify('dark')); } catch { /* none */ } });
       const page = await ctx.newPage();
       await page.goto(`${base}/#/agents`);
