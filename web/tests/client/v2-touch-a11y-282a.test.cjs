@@ -120,7 +120,7 @@ test('item 4: the Settings page has an h1 heading that names it, and focus moves
     assert.equal(d.q('[role="dialog"]'), null, 'and it is not a dialog');
     const h1 = page.querySelector('h1');
     assert.ok(h1, 'Settings page has an h1 heading');
-    assert.equal(h1.textContent.trim(), 'Themes');
+    assert.equal(h1.textContent.trim(), 'Appearance');
     assert.equal(h1.getAttribute('tabindex'), '-1', 'the heading can take focus without joining the tab order');
     assert.equal(d.w.document.activeElement, h1, 'focus moves to the page heading on open');
     // The list of pages is a labelled nav of real buttons: reachable by Tab and operated by Enter or Space, which a button turns into a click.

@@ -61,6 +61,19 @@ They are licensed under the SIL Open Font License, Version 1.1:
 https://openfontlicense.org/open-font-license-official-text/. The fonts are bundled with the
 web app unmodified and are not sold on their own.
 
+## Onest, Kodchasan, SUSE and SUSE Mono (SIL Open Font License 1.1)
+
+`web/src/v2/fonts/` self-hosts latin subsets of these fonts. The licence text is beside them
+(`OFL-onest.txt`, `OFL-kodchasan.txt`, `OFL-suse.txt`):
+
+- Onest, Copyright 2021 The Onest Project Authors (https://github.com/googlefonts/onest).
+- Kodchasan, Copyright 2018 The Kodchasan Project Authors (https://github.com/cadsondemak/Kodchasan).
+- SUSE and SUSE Mono, Copyright 2025 The SUSE Project Authors (https://github.com/SUSE/suse-font).
+
+They are licensed under the SIL Open Font License, Version 1.1:
+https://openfontlicense.org/open-font-license-official-text/. They were cut down to the latin
+characters and converted to WOFF2, and are not sold on their own.
+
 ## KaTeX (MIT) and KaTeX fonts (SIL Open Font License 1.1)
 
 noevia-web renders chat math with KaTeX (npm `katex` 0.16.22), https://katex.org, Copyright (c)

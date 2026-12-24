@@ -8,7 +8,7 @@
     <meta name="noevia-shell" content="v2" />
     <meta name="description" content="noevia — a focused space for conversation, journaling, and code." />
     <!-- Light and dark get their own colour so the browser chrome matches the page. v2-boot.js keeps both in step with the chosen theme. -->
-    <meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#fff8f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href="/v2-assets/logo/planet/tab.svg" type="image/svg+xml" sizes="any" />
     <link rel="icon" href="/v2-assets/logo/planet/tab-32.png" type="image/png" sizes="32x32" />
@@ -17,8 +17,11 @@
     <link rel="manifest" href="/v2-assets/logo/planet/manifest.webmanifest" />
     <meta name="apple-mobile-web-app-title" content="noevia" />
     <!-- Run before the page paints, so there is no flash of the wrong theme or layout. Same-origin files, not inline script. -->
-    <!-- The one regular face the first paint needs; the wide-Latin file and the serif load only when a character or the display text asks for them. -->
-    <link rel="preload" href="/src/v2/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- The faces the first paint may need, by font set. Only listed here: v2-boot.js turns the chosen set's into a preload, the others are never fetched. -->
+    <link rel="font-of-set" data-set="soft onest" href="/src/v2/fonts/onest-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="font-of-set" data-set="soft" href="/src/v2/fonts/kodchasan-latin-600.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="font-of-set" data-set="suse" href="/src/v2/fonts/suse-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="font-of-set" data-set="classic" href="/src/v2/fonts/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
     <script src="/v2-boot.js"></script>
     <script src="/layout-mode.js"></script>
     <!-- iOS: follows the visible viewport when the keyboard opens (--visible-viewport-height) and puts back a page iOS scrolled to lift a field. Same file classic loads. -->

@@ -80,6 +80,6 @@ test('honours STAMP_VERSION as an override', () => {
   });
   assert.equal(run.status, 0, run.stderr);
   const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
-  assert.match(html, /href="\/icon\.svg\?v=20a24c2"/);
+  assert.match(html, /href="\/v2-assets\/logo\/planet\/tab\.svg\?v=20a24c2"/);
   fs.rmSync(dir, { recursive: true, force: true });
 });

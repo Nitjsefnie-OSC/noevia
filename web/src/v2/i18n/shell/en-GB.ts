@@ -24,7 +24,7 @@ export const EN_GB_SHELL = {
   "rail.noChats": "No chats yet",
   "rail.archivedChats": "Archived chats",
   "age.now": "now",
-  "settingsPage.appearance": "Themes",
+  "settingsPage.appearance": "Appearance",
   "settingsPage.layout": "Layout",
   "settingsPage.mods": "Mods",
   "settingsPage.account": "Account",

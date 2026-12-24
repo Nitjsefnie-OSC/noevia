@@ -25,7 +25,7 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "rail.noChats": "Ingen chatter ennå",
   "rail.archivedChats": "Arkiverte chatter",
   "age.now": "nå",
-  "settingsPage.appearance": "Temaer",
+  "settingsPage.appearance": "Utseende",
   "settingsPage.layout": "Oppsett",
   "settingsPage.mods": "Utvidelser",
   "settingsPage.account": "Konto",

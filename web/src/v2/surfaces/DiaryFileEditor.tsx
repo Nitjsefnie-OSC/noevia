@@ -244,7 +244,7 @@ export function DiaryFileEditor({ userId, path, known, listing, managed, onOpen,
       <div className="flex items-start gap-2">
         <Button variant="ghost" size="sm" className="md:hidden" onClick={onBack}>{t('diary.fe.backToFiles')}</Button>
         <div className="flex min-w-0 flex-1 flex-col">
-          <h2 className="truncate font-display font-display-greeting text-xl" title={path}>{titleOf(path)}</h2>
+          <h2 className="truncate font-diary font-display-greeting text-xl" title={path}>{titleOf(path)}</h2>
           <p className="break-all text-xs text-fg-subtle">{path}</p>
         </div>
       </div>
