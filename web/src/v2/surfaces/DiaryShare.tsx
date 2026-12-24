@@ -10,6 +10,7 @@ import { createConnector, listConnectors, revokeConnector, type Connector, type 
 import { sharingFailed, connectState, needsCleartextOk } from '../lib/devices-model';
 import { formatDay } from '../i18n/format';
 import { useSharingHidden } from '../data/diary-sharing';
+import { useSession } from '../data/session';
 import { useT } from '../i18n';
 import '../i18n/diary';
 import '../i18n/common';
@@ -32,13 +33,15 @@ export function DiaryShare() {
 }
 
 /**
- * Settings > Devices, unless the Diary is on this server for sure and has its own Sharing entry (data/diary-sharing.ts): the connectors, which work wherever the Diary is kept, and
- * file sharing if it is still switched on from before. What has access is always in view and can be taken away.
+ * Settings > Devices, unless the Diary is on this server for sure and has its own Sharing entry (data/diary-sharing.ts): the connectors, which work wherever
+ * the Diary is kept, and file sharing if it is still switched on from before. What has access is always in view and can be taken away. With the Diary switched
+ * off for the account there is no Diary menu, so this is the only place: it lists what is left, wherever the Diary is kept, and adds nothing.
  */
 export function DiaryAccess() {
   const t = useT();
+  const off = useSession().user.diaryEnabled === false;
   const hidden = useSharingHidden();
-  const here = hidden === true || hidden === null;
+  const here = off || hidden === true || hidden === null;
   const [on, setOn] = useState(false);
   useEffect(() => {
     if (!here) return;
@@ -48,10 +51,11 @@ export function DiaryAccess() {
     return () => { live = false; };
   }, [here]);
   if (!here) return null;
-  return <div data-diary-access="" className="flex flex-col gap-8">{on && <SharingSection />}<ConnectorsSection title={t('diary.sh.connAria')} /></div>;
+  return <div data-diary-access="" className="flex flex-col gap-8 empty:hidden">{on && <SharingSection inDevices />}<ConnectorsSection title={t('diary.sh.connAria')} leftOnly={off} /></div>;
 }
 
-function SharingSection() {
+/** `inDevices`: drawn on Settings > Devices itself, so it points up the page instead of to it. */
+function SharingSection({ inDevices }: { inDevices?: boolean }) {
   const t = useT();
   const shell = useContext(ShellContext);
   const [sharing, setSharing] = useState<Sharing | null>(null);
@@ -136,11 +140,12 @@ function SharingSection() {
           {on && sharing.url && (
             <>
               <SecretRow label={t('diary.sh.address')} value={sharing.url} />
-              <p className={note}>{t('diary.sh.signIn')} {shell ? t('diary.sh.makeOne') : ''}</p>
-              {shell && <Button size="sm" variant="outline" className="self-start" onClick={() => shell.openSettings('Devices')}>{t('diary.sh.openDevicesMake')}</Button>}
+              <p className={note}>{t('diary.sh.signIn')} {inDevices ? t('diary.sh.makeHere') : shell ? t('diary.sh.makeOne') : ''}</p>
+              {shell && !inDevices && <Button size="sm" variant="outline" className="self-start" onClick={() => shell.openSettings('Devices')}>{t('diary.sh.openDevicesMake')}</Button>}
             </>
           )}
-          {!on && state === 'ready' && shell && (
+          {!on && state === 'ready' && inDevices && <p className={note}>{t('diary.sh.alsoUseHere')}</p>}
+          {!on && state === 'ready' && shell && !inDevices && (
             <>
               <p className={note}>{t('diary.sh.alsoUse')}</p>
               <Button size="sm" variant="ghost" className="self-start" onClick={() => shell.openSettings('Devices')}>{t('diary.sh.openDevices')}</Button>
@@ -162,8 +167,8 @@ function SharingSection() {
   );
 }
 
-/** `title` where the page around it is not the Diary's. */
-function ConnectorsSection({ title }: { title?: string }) {
+/** `title` where the page around it is not the Diary's. `leftOnly`: only what still has access, with Revoke; nothing to add, and nothing at all when there is none. */
+function ConnectorsSection({ title, leftOnly }: { title?: string; leftOnly?: boolean }) {
   const t = useT();
   const [items, setItems] = useState<Connector[] | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -172,6 +177,9 @@ function ConnectorsSection({ title }: { title?: string }) {
   const [error, setError] = useState('');
   const [made, setMade] = useState<(MadeConnector & { name: string }) | null>(null);
   const [asking, setAsking] = useState<Connector | null>(null);
+  // Once something was listed the section stays, so taking the last one away ends with "No app is connected" and not with a gap.
+  const listed = useRef(false);
+  if (items?.length) listed.current = true;
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
@@ -204,6 +212,7 @@ function ConnectorsSection({ title }: { title?: string }) {
     finally { if (live.current) setBusy(false); }
   };
 
+  if (leftOnly && !listed.current && !loadError) return null;
   return (
     <section aria-label={t('diary.sh.connAria')} className="flex flex-col gap-3 border-t border-border pt-6">
       <h2 className="text-sm font-medium text-fg">{title ?? t('diary.sh.connTitle')}</h2>
@@ -227,11 +236,13 @@ function ConnectorsSection({ title }: { title?: string }) {
         </ul>
       )}
 
-      <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void create(); }}>
-        <label htmlFor="diary-connector-name" className="sr-only">{t('diary.sh.nameIt')}</label>
-        <Input id="diary-connector-name" className="min-w-0 flex-1" value={name} maxLength={80} disabled={busy} placeholder={t('diary.sh.namePlaceholder')} onChange={(e) => setName(e.target.value)} />
-        <Button type="submit" variant="outline" disabled={busy || !name.trim()}>{busy ? t('diary.sh.working') : t('diary.sh.addConn')}</Button>
-      </form>
+      {!leftOnly && (
+        <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+          <label htmlFor="diary-connector-name" className="sr-only">{t('diary.sh.nameIt')}</label>
+          <Input id="diary-connector-name" className="min-w-0 flex-1" value={name} maxLength={80} disabled={busy} placeholder={t('diary.sh.namePlaceholder')} onChange={(e) => setName(e.target.value)} />
+          <Button type="submit" variant="outline" disabled={busy || !name.trim()}>{busy ? t('diary.sh.working') : t('diary.sh.addConn')}</Button>
+        </form>
+      )}
 
       {made && (
         <section aria-label={t('diary.sh.newAria')} className="flex flex-col gap-3 rounded-lg p-3 bg-brand/10">

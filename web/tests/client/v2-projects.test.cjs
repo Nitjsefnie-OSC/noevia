@@ -149,6 +149,60 @@ test('instructions: a failed save keeps the typed text, says so in plain words, 
   });
 });
 
+const onPhone = (w) => { w.matchMedia = (query) => ({ matches: /max-width: 767px/.test(query), addEventListener() {}, removeEventListener() {} }); };
+const instrRow = (q) => q('[data-project-instructions] button[aria-expanded]');
+
+test('instructions on a phone: one row while there are none; it opens in place, and Save is there only with a change', async () => {
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world, w }) => {
+    onPhone(w);
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    assert.equal(q('textarea'), null, 'no empty box');
+    assert.equal(instrRow(q).textContent, 'InstructionsNone yet');
+    assert.equal(instrRow(q).getAttribute('aria-expanded'), 'false');
+    await click(instrRow(q));
+    assert.equal(instrRow(q).getAttribute('aria-expanded'), 'true');
+    assert.ok(q('textarea[aria-label="Project instructions"]').closest(`[id="${instrRow(q).getAttribute('aria-controls')}"]`), 'the row names what it opened');
+    assert.equal(byText('button', 'Save instructions'), undefined, 'nothing to save, no Save');
+    await setValue(q('textarea'), 'Answer briefly.');
+    byText('button', 'Save instructions').focus();
+    await click(byText('button', 'Save instructions'));
+    await settle();
+    assert.equal(world.projects[0].instructions, 'Answer briefly.');
+    assert.equal(q('[role=status]').textContent, 'Saved.');
+    assert.equal(byText('button', 'Save instructions'), undefined);
+    assert.equal(w.document.activeElement, instrRow(q), 'the focus is not dropped with the button');
+    await click(instrRow(q));
+    assert.equal(q('[data-instructions-preview]').textContent, 'Answer briefly.');
+  });
+});
+
+test('instructions on a phone: closing the row, or taking the card down, keeps what was typed until it is saved or discarded', async () => {
+  await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world, w }) => {
+    onPhone(w);
+    const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    await click(instrRow(q));
+    await setValue(q('textarea'), 'Half typed');
+    await click(instrRow(q));
+    assert.equal(q('textarea'), null);
+    assert.match(instrRow(q).textContent, /Half typed.*not saved yet/);
+    await mount(React.createElement('p', null, 'another tab'));
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    assert.equal(q('textarea').value, 'Half typed', 'back, and open where it was left');
+    assert.equal(world.requests.filter((r) => r.method === 'POST').length, 0, 'nothing was saved on its own');
+    await click(byText('button', 'Discard'));
+    assert.equal(q('textarea').value, '');
+    await mount(React.createElement('p', null, 'another tab'));
+    await mount(React.createElement(live(InstructionsCard)));
+    await settle();
+    assert.equal(instrRow(q).textContent, 'InstructionsNone yet', 'discarded words do not come back');
+  });
+});
+
 test('instructions: Discard puts the saved text back; an outside change shows unless there is unsaved typing', async () => {
   await withDom(async ({ React, load, mount, live, settle, setValue, click, q, byText, world, w }) => {
     const { InstructionsCard } = await load('/src/v2/surfaces/ProjectCards.tsx');

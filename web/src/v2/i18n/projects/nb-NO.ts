@@ -48,6 +48,7 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.tabs.sections": "Prosjektdeler",
   "projects.cards.instrSaveFailed": "Instruksjonene kunne ikke lagres. Teksten din er fortsatt her, så prøv igjen.",
   "projects.cards.instructions": "Instruksjoner",
+  "projects.cards.instrNone": "Ingen ennå",
   "projects.cards.instrHint": "Fortell assistenten hvordan den skal jobbe i dette prosjektet. Alle chatter her følger dem.",
   "projects.cards.instrPlaceholder": "For eksempel: Svar kort, og vis alltid kommandoene jeg skal kjøre.",
   "projects.cards.instrAria": "Prosjektinstruksjoner",

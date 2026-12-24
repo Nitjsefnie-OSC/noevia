@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Lock, Pencil, Trash2 } from 'lucide-react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { ChevronDown, Lock, Pencil, Trash2 } from 'lucide-react';
 import { plainError } from '../lib/errors';
 import { archivePatch, isDirty, memoryText, memoryWithout, parseMemory } from '../lib/projects-model';
 import { Button } from '../components/ui/button';
@@ -9,6 +9,9 @@ import { Textarea } from '../components/ui/textarea';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
+import { cn } from '../lib/utils';
+import { useIsMobile } from '../lib/use-mobile';
+import { SessionContext } from '../data/session';
 import { useWorkspace } from '../data/workspace';
 import { saveProjectConfig } from '../../shared/api';
 import type { Project } from '../../shared/types';
@@ -33,9 +36,12 @@ export function useProjectSave() {
   return { busy, error, run, clearError: () => setError(null) };
 }
 
+/** Typing that is not saved yet, by person and project, for as long as the page is open: opening another tab or chat takes the card down, not the words. */
+const unsaved = new Map<string, string>();
+
 /** A text box for a value saved on the project. Follows the saved value until the person starts typing. */
-function useDraft(saved: string) {
-  const [draft, setDraft] = useState(saved);
+function useDraft(saved: string, key: string) {
+  const [draft, setDraft] = useState(() => unsaved.get(key) ?? saved);
   const base = useRef(saved);
   useEffect(() => {
     if (base.current === saved) return;
@@ -43,41 +49,87 @@ function useDraft(saved: string) {
     if (!isDirty(base.current, draft)) setDraft(saved);
     base.current = saved;
   }, [saved]);
+  useEffect(() => { if (isDirty(saved, draft)) unsaved.set(key, draft); else unsaved.delete(key); }, [key, saved, draft]);
   return [draft, setDraft] as const;
 }
 
+/**
+ * The project's instructions. On a computer the box is always there. On a phone it is one quiet row (none yet, or the first lines) that opens the box in
+ * place; closing it keeps what was typed, and Save is there only when there is something to save.
+ */
 export function InstructionsCard({ project }: { project: Project }) {
+  // A card belongs to one project: its text never follows the page to another one.
+  return <Instructions key={project.id} project={project} />;
+}
+
+function Instructions({ project }: { project: Project }) {
   const t = useT();
+  const phone = useIsMobile();
+  const userId = useContext(SessionContext)?.user.id ?? '';
   const saved = project.instructions || '';
-  const [draft, setDraft] = useDraft(saved);
+  const [draft, setDraft] = useDraft(saved, `${userId}/${project.id}`);
   const { busy, error, run, clearError } = useProjectSave();
   const [justSaved, setJustSaved] = useState(false);
   const dirty = isDirty(saved, draft);
+  const [open, setOpen] = useState(dirty);
+  const bodyId = useId();
+  const row = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
+  // Save and Discard go away once used on a phone: a keyboard or screen reader carries on from the row, not from the top of the page.
+  const leaveActions = () => { if (phone && document.activeElement !== box.current) row.current?.focus({ preventScroll: true }); };
   const save = async () => {
     if (!dirty || busy) return;
-    if (await run(project.id, { instructions: draft.replace(/\s+$/, '') }, t('projects.cards.instrSaveFailed'))) setJustSaved(true);
+    if (await run(project.id, { instructions: draft.replace(/\s+$/, '') }, t('projects.cards.instrSaveFailed'))) { setJustSaved(true); leaveActions(); }
   };
+  // Phone: Save appears under the box while the on-screen keyboard is up, so bring it above the keyboard, now and when the keyboard changes the room there is.
+  useEffect(() => {
+    if (!phone || !open || !dirty) return;
+    const reveal = () => { if (document.activeElement === box.current) actions.current?.scrollIntoView?.({ block: 'nearest' }); };
+    reveal();
+    window.addEventListener('noevia:viewport', reveal);
+    return () => window.removeEventListener('noevia:viewport', reveal);
+  }, [phone, open, dirty]);
+  const first = draft.trim().slice(0, 160).replace(/\s+/g, ' ');
+  const status = dirty ? t('projects.cards.unsaved') : justSaved ? t('projects.cards.saved') : '';
   return (
-    <Card>
-      <CardHeader><CardTitle>{t('projects.cards.instructions')}</CardTitle></CardHeader>
-      <p className="text-xs text-fg-subtle">{t('projects.cards.instrHint')}</p>
-      <Textarea
-        value={draft}
-        onChange={(e) => { setDraft(e.target.value); setJustSaved(false); clearError(); }}
-        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void save(); } }}
-        rows={4}
-        placeholder={t('projects.cards.instrPlaceholder')}
-        aria-label={t('projects.cards.instrAria')}
-        className={BOX}
-      />
-      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      <div className="flex items-center justify-between gap-2">
-        <span role="status" className="text-xs text-fg-subtle">{dirty ? t('projects.cards.unsaved') : justSaved ? t('projects.cards.saved') : ''}</span>
-        <span className="flex gap-2">
-          {dirty && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(saved); clearError(); }}>{t('projects.cards.discard')}</Button>}
-          <Button size="sm" variant="brand" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveInstr')}</Button>
-        </span>
-      </div>
+    <Card data-project-instructions="">
+      {phone ? (
+        <button ref={row} type="button" aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => setOpen((v) => !v)} className="-mx-4 -mt-4 -mb-2 flex items-center gap-3 rounded-lg px-4 pt-4 pb-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span data-slot="card-title" className="text-sm font-medium text-fg">{t('projects.cards.instructions')}</span>
+            {!open && first && <span data-instructions-preview="" className="line-clamp-2 break-words text-sm text-fg-muted">{first}</span>}
+            {!open && dirty && <span className="text-xs text-fg-subtle">{t('projects.cards.unsaved')}</span>}
+          </span>
+          {!open && !first && <span className="text-sm text-fg-subtle">{t('projects.cards.instrNone')}</span>}
+          <ChevronDown aria-hidden strokeWidth={1.75} className={cn('size-4 shrink-0 text-fg-subtle transition-transform duration-sm ease-standard motion-reduce:transition-none', open && 'rotate-180')} />
+        </button>
+      ) : <CardHeader><CardTitle>{t('projects.cards.instructions')}</CardTitle></CardHeader>}
+      {(!phone || open) && (
+        <div id={bodyId} className="flex flex-col gap-3">
+          <p className="text-xs text-fg-subtle">{t('projects.cards.instrHint')}</p>
+          <Textarea
+            ref={box}
+            value={draft}
+            onChange={(e) => { setDraft(e.target.value); setJustSaved(false); clearError(); }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void save(); } }}
+            rows={4}
+            placeholder={t('projects.cards.instrPlaceholder')}
+            aria-label={t('projects.cards.instrAria')}
+            className={BOX}
+          />
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          <div ref={actions} className={cn('flex items-center justify-between gap-2', phone && 'scroll-mb-4 flex-wrap', phone && status === '' && 'sr-only')}>
+            <span role="status" className={cn('text-xs text-fg-subtle', phone && 'w-full')}>{status}</span>
+            {(!phone || dirty) && (
+              <span className={cn('flex gap-2', phone && 'w-full flex-wrap justify-end')}>
+                {dirty && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setDraft(saved); clearError(); leaveActions(); }}>{t('projects.cards.discard')}</Button>}
+                <Button size="sm" variant="brand" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveInstr')}</Button>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </Card>
   );
 }

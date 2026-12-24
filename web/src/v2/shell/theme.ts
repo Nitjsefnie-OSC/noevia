@@ -20,6 +20,9 @@ export const PRESETS = [
 ] as const;
 export type PresetId = (typeof PRESETS)[number]['id'];
 
+/** The presets that also come in richer colours: page, cards and lines in their own tint, and for some a glow behind Send (tokens.css `[data-rich]`). */
+export const RICH_PRESETS: readonly PresetId[] = ['cobalt', 'pine', 'terracotta'];
+
 export const UI_FONTS = [
   { id: 'inter', label: 'Inter' },
   { id: 'system', label: 'System Sans' },
@@ -61,13 +64,15 @@ export type Appearance = {
   reduceMotion: boolean;
   /** Dark mode only: the page background is pure black (OLED) and surfaces step up from it (tokens.css `[data-oled]`). */
   trueBlack: boolean;
+  /** Richer colours for the presets that have them (RICH_PRESETS); the others look the same either way. */
+  rich: boolean;
 };
 
 /** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true,
+  preset: 'burgundy', custom: null, fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', radius: 'default', reduceMotion: false, trueBlack: true, rich: false,
 };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
@@ -312,10 +317,12 @@ export function readScreenColors(): CustomColors | null {
 }
 
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
-export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false): CustomColors | null {
+export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false, rich = false): CustomColors | null {
   const probe = document.createElement('div');
   probe.dataset.theme = mode;
   if (preset !== 'burgundy') probe.dataset.preset = preset;
+  const richer = rich && RICH_PRESETS.includes(preset);
+  if (richer) probe.dataset.rich = preset;
   probe.hidden = true;
   document.body.appendChild(probe);
   const cs = getComputedStyle(probe);
@@ -324,7 +331,7 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
   const out = Object.fromEntries(CUSTOM_KEYS.map((k) => {
     const raw = oled && k === 'bg'
       ? BLACK_HEX
-      : oled && k === 'surface'
+      : oled && k === 'surface' && !richer
         ? `color-mix(in oklab, ${BLACK_HEX} 80%, var(--text))`
         : cs.getPropertyValue(`--${k}`);
     const trimmed = raw.trim();
@@ -391,7 +398,7 @@ export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): Cu
   return out.every(([, v]) => v) ? (Object.fromEntries(out) as CustomColors) : null;
 }
 
-/** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own. */
+/** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion, true black and richer colours are settings of their own. */
 export type Look = Pick<Appearance, 'preset' | 'custom'>;
 
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
@@ -417,7 +424,7 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
       const ds = root.dataset;
       // A mod that changes the page, the cards or the text is a palette of its own: light or dark, the quiet greys, the lines and the warnings follow
       // it, as they do for the person's own colours. Otherwise a light look on the dark theme would keep the dark theme's light greys.
-      const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
+      const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack, appearance.rich));
       const state = modded ? customRootState(modded, false) : custom ? customRootState(custom, appearance.trueBlack) : null;
       const resolved = state ? state.mode : resolveMode(theme, mql.matches);
       const oled = !modded && appearance.trueBlack && resolved === 'dark';
@@ -436,6 +443,7 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
         for (const k of SEG_KEYS) root.style.removeProperty(k);
       }
+      if (!state && appearance.rich && RICH_PRESETS.includes(appearance.preset)) ds.rich = appearance.preset; else delete ds.rich;
       ds.fontUi = appearance.fontUi;
       ds.fontDisplay = appearance.fontDisplay;
       ds.fontMono = appearance.fontMono;
@@ -443,6 +451,8 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
       ds.radius = appearance.radius;
       if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
       root.style.removeProperty('--accent-fg');
+      // The glow is the theme's own colour: behind a Send in another colour it would only look like a stain.
+      if (modOverrides?.accent) root.style.setProperty('--send-glow', 'transparent'); else root.style.removeProperty('--send-glow');
       if (modOverrides) {
         if (modOverrides.bg) root.style.setProperty('--bg', modOverrides.bg);
         if (modOverrides.surface) root.style.setProperty('--surface', modOverrides.surface);
@@ -466,7 +476,7 @@ export function useTheme(modOverrides: ThemeModTokens | null = null): {
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides]);
+  }, [theme, custom, appearance.preset, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.radius, appearance.reduceMotion, appearance.trueBlack, appearance.rich, modOverrides]);
 
   return { theme, setTheme, appearance: saved, setAppearance, mode, peek };
 }

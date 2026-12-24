@@ -435,3 +435,73 @@ test('a storage look-up that does not answer: nothing is drawn too early in the 
     assert.ok(d.q(REVOKE));
   });
 });
+
+// ── The Diary switched off for the account, and the words on the Devices page ────────────────
+
+const SHARING_ON = { available: true, scope: 'lan', endpointScope: 'lan', cleartext: true, url: 'https://files.example.invalid/dav/sam', eligible: false };
+/** The list in Settings > Devices, for an account with the Diary on or off, inside the shell. */
+async function devicesList(d, diaryEnabled) {
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  const { DiaryAccess } = await d.ssr('/src/v2/surfaces/DiaryShare.tsx');
+  const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+  const { ShellContext } = await d.ssr('/src/v2/shell/shell-context.tsx');
+  const h = d.React.createElement;
+  const session = { user: { id: 'u1', username: 'sam', displayName: 'Sam', role: 'member', diaryEnabled }, signOut: async () => {}, setDiaryEnabled() {} };
+  const shell = { isMobile: false, isTablet: false, inspectorOpen: false, setInspectorOpen() {}, openHistory() {}, openSettings() {}, layout: {}, setLayout() {} };
+  await d.mount(h(SessionContext.Provider, { value: session }, h(ShellContext.Provider, { value: shell }, h(DiaryAccess))));
+  await d.settle(200);
+}
+// Yes or no, not the element: a failing comparison would try to print the whole page.
+const addForm = (d) => !!d.q('#diary-connector-name');
+
+test('the Diary switched off: Devices lists what still has access, wherever the Diary is kept, with Revoke and without Add', async () => {
+  for (const storageKind of ['webdav', 'local']) {
+    await withDom(server, { role: 'member', handler: withApp({ storageKind, sharing: SHARING_ON }).handler }, async (d) => {
+      await devicesList(d, false);
+      assert.ok(d.q(REVOKE), storageKind);
+      assert.equal(addForm(d), false, 'no Add');
+      assert.equal(!!button(d, 'Add connector'), false);
+      assert.equal(toggle(d)?.getAttribute('aria-checked'), 'true', 'sharing that is still on is there too');
+      await d.click(d.q(REVOKE));
+      await d.click(d.qa('[role=alertdialog] button').at(-1));
+      await d.settle(100);
+      assert.ok(d.requests.some((r) => r.method === 'DELETE' && r.url === '/api/profile/diary-connectors/c1'));
+      assert.match(d.text(), /No app is connected/);
+    });
+  }
+  await withDom(server, { role: 'member', handler: world({ storageKind: 'webdav' }).handler }, async (d) => {
+    await devicesList(d, false);
+    assert.equal(d.q('[data-diary-access]')?.childNodes.length, 0, 'nothing has access, nothing is shown');
+  });
+});
+
+test('the Diary switched off and the list cannot be read: that is said, not left out', async () => {
+  const w = withApp();
+  const handler = (rel, method, body, requests) => (rel === '/api/profile/diary-connectors' && method === 'GET' ? failing() : w.handler(rel, method, body, requests));
+  await withDom(server, { role: 'member', handler }, async (d) => {
+    await devicesList(d, false);
+    assert.ok(d.qa('[role=alert]').length > 0);
+    assert.equal(addForm(d), false);
+  });
+});
+
+test('the Diary on, in own storage: Devices still offers Add, and its words do not send you to the page you are on', async () => {
+  await withDom(server, { role: 'member', handler: withApp({ sharing: SHARING_ON }).handler }, async (d) => {
+    await devicesList(d, true);
+    assert.ok(d.q(REVOKE));
+    assert.ok(addForm(d));
+    assert.match(d.text(), /You can make one further up on this page/);
+    assert.doesNotMatch(d.text(), /Settings › System › Devices/);
+    assert.equal(d.qa('button').some((b) => /^Open Devices/.test(b.textContent.trim())), false);
+  });
+  // Unknown storage: sharing may be switched on here as well.
+  const w = withApp({ sharing: { ...SHARING_ON, eligible: true } });
+  await withDom(server, { role: 'member', handler: looking(w, { up: failing }) }, async (d) => {
+    await devicesList(d, true);
+    await d.click(toggle(d));
+    await d.click(d.qa('[role=alertdialog] button').at(-1));
+    await d.settle(100);
+    assert.match(d.text(), /“Connect a device” at the top of this page/);
+    assert.doesNotMatch(d.text(), /Settings › System › Devices/);
+  });
+});

@@ -563,7 +563,7 @@ export function ConstitutionPane() {
             <p className="text-xs text-fg-muted">{t('settings.constitution.tier1Hint')}</p>
           </div>
           {canEdit && (
-            <div role="tablist" aria-label={t('settings.constitution.viewModeLabel')} className="flex w-full shrink-0 gap-1 rounded-lg bg-field p-1 sm:w-fit">
+            <div role="tablist" data-flat-tabs="" aria-label={t('settings.constitution.viewModeLabel')} className="flex w-full shrink-0 gap-1 rounded-lg bg-field p-1 sm:w-fit">
               <button
                 type="button"
                 role="tab"
