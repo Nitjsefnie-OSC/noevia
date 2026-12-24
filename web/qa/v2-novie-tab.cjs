@@ -210,6 +210,20 @@ async function walk(browser, size, scheme) {
     await say('#command and I do nothing');
     await page.getByText('The 5 minutes are over. Nothing ran.').waitFor({ timeout: 9000 });
     check(true, `${at}: without an answer it ends by itself`);
+    if (!size.phone && !size.touch) {
+      // Out, and in again with the password only, while her door is out of reach: nothing of the old chat may show.
+      check((await page.locator('.nt').innerText()).includes('lemon'), `${at}: the chat is on the page before he signs out`);
+      await door(base, { gone: true });
+      await page.getByRole('button', { name: /QA Tester/ }).last().click();
+      await page.getByRole('menuitem', { name: 'Sign out' }).click();
+      await page.locator('input[autocomplete^="username"], button:has-text("Use a password instead")').first().waitFor({ timeout: 15000 });
+      await signIn(page);
+      await page.evaluate(() => { window.location.hash = '#/agents'; });
+      await page.locator('[data-novie-retry]').waitFor({ timeout: 15000 });
+      const left = await page.locator('body').innerHTML();
+      check(!left.includes('lemon') && !left.includes(WORD) && !left.includes('word12'), `${at}: after a sign-out no old line is there`);
+      await shot('13-signed-in-again');
+    }
     check(wrong.length === 0, `${at}: no error, no request elsewhere, no word in the console`, wrong.slice(0, 4));
   } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await ctx.pages()[0]?.screenshot({ path: path.join(OUT, `${size.name}-${scheme}-broken.png`) }).catch(() => {}); } finally { await ctx.close(); child.kill(); }
 }

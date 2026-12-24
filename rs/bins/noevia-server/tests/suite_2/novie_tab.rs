@@ -199,7 +199,10 @@ fn environment(data: &Path, door: Option<&Door>) -> HashMap<&'static str, String
 }
 
 async fn front(data: &Path, door: Option<&Door>) -> SocketAddr {
-    let env = environment(data, door);
+    front_of(environment(data, door)).await
+}
+
+async fn front_of(env: HashMap<&'static str, String>) -> SocketAddr {
     let app = noevia_server::App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -688,6 +691,75 @@ async fn for_everybody_else_the_address_does_not_exist() {
         .execute("UPDATE users SET role='member' WHERE id=?1", [A])
         .unwrap();
     assert!(he.get("/status").await.status >= 400);
+}
+
+/// Stands where the app passes on what it doesn't answer itself, and keeps every byte that arrives.
+async fn the_old_part() -> (SocketAddr, std::sync::Arc<std::sync::Mutex<String>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (at, keeps) = (listener.local_addr().unwrap(), heard.clone());
+    tokio::spawn(async move {
+        while let Ok((mut io, _)) = listener.accept().await {
+            let keeps = keeps.clone();
+            tokio::spawn(async move {
+                let mut piece = [0u8; 4096];
+                // Until nothing more comes for a moment: the whole request, body included.
+                while let Ok(Ok(n)) =
+                    tokio::time::timeout(Duration::from_millis(300), io.read(&mut piece)).await
+                {
+                    if n == 0 {
+                        break;
+                    }
+                    let text = String::from_utf8_lossy(&piece[..n]).into_owned();
+                    keeps.lock().unwrap().push_str(&text);
+                }
+                let _ = io
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                    .await;
+            });
+        }
+    });
+    (at, heard)
+}
+
+/// His session has just run out, or it is somebody else: his words and the unlock stay in the app.
+#[tokio::test]
+async fn a_request_that_is_turned_down_leaves_its_words_and_the_unlock_behind() {
+    let (data, door, him) = tab().await;
+    let pass = him.cookie.rsplit("; ").next().unwrap().to_owned();
+    let secret = pass.split('.').nth(1).unwrap().to_owned();
+    let (old, heard) = the_old_part().await;
+    let mut env = environment(data.path(), Some(&door));
+    env.insert("NOEVIA_LEGACY_UPSTREAM", format!("http://{old}"));
+    let at = front_of(env).await;
+    let body = json!({"message_id": UUID, "text": MARKER}).to_string();
+    for session in ["run-out", "other-admin-token", "member-token"] {
+        heard.lock().unwrap().clear();
+        let cookie = format!("a=1; cowork_session={session}; {pass}; cowork_csrf=csrf");
+        let headers = [
+            ("cookie", cookie.as_str()),
+            ("origin", OURS),
+            ("x-csrf-token", "csrf"),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+        ];
+        let said = call(at, "POST", "/api/novie-tab/send", &headers, &body).await;
+        assert_eq!(said.status, 401, "{session}: {}", said.text);
+        let heard = heard.lock().unwrap().clone();
+        assert!(heard.starts_with("POST /api/novie-tab/send "), "{heard}");
+        for word in [MARKER, UUID, "noevia_novie_pass", secret.as_str()] {
+            assert!(!heard.contains(word), "{session}: {word} went on: {heard}");
+        }
+        // The rest is as it was.
+        let kept = format!("cookie: a=1; cowork_session={session}; cowork_csrf=csrf");
+        assert!(heard.to_lowercase().contains(&kept), "{heard}");
+    }
+    // The stand-in does hear a body when one is passed on.
+    heard.lock().unwrap().clear();
+    let headers = [("cookie", "cowork_session=run-out"), ("origin", OURS)];
+    call(at, "POST", "/api/novie-tap/send", &headers, &body).await;
+    assert!(heard.lock().unwrap().contains(MARKER));
 }
 
 #[tokio::test]

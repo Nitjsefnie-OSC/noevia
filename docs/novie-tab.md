@@ -54,7 +54,8 @@ again can never say it twice.
 Nothing of what is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; the one thing stored is that the
-note about the passkey was read.
+note about the passkey was read. A sign-out, a session that is gone or another account in the browser
+empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel
 if you use one.

@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
+import { registerNovieClearer } from './streaming-state';
 
 const BASE = '/api/novie-tab';
 export const FIVE_MINUTES = 300_000;
@@ -120,7 +121,7 @@ export class NovieTab {
     for (const fn of [...this.listeners]) fn();
   }
 
-  /** Forgets everything (another account, a sign-out). */
+  /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
   close(): void { this.closed = true; this.stream?.abort(); this.stopPolling?.(); this.state = START; this.kept = null; }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
@@ -396,7 +397,8 @@ export function novieTabOf(userId: string): NovieTab {
   if (current?.userId !== userId) { current?.close(); current = new NovieTab(userId); }
   return current;
 }
-if (typeof window !== 'undefined') window.addEventListener('noevia:unauthorized', () => { current?.close(); current = null; });
+// Wherever the ordinary chats are forgotten, so is this one: a sign-out, a session that is gone, another account in this browser.
+registerNovieClearer(() => { current?.close(); current = null; });
 
 export function useNovieTab(userId: string, given?: NovieTab): [NovieState, NovieTab] {
   const tab = useMemo(() => given ?? novieTabOf(userId), [userId, given]);

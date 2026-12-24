@@ -5,6 +5,7 @@ import { safeSession } from '../../shared/safe-storage';
 const streaming = new Set<string>();
 let clearStreamsHook: (() => void) | null = null;
 let clearQueuesHook: (() => void) | null = null;
+let clearNovieHook: (() => void) | null = null;
 /** web#369: this tab's sessionStorage copy of each chat's queued messages (use-steer-queue.ts). */
 export const QUEUE_STORE_PREFIX = 'noevia:steer-queue:';
 
@@ -30,10 +31,15 @@ export function registerChatStreamClearer(fn: () => void): void {
 export function registerQueueClearer(fn: () => void): void {
   clearQueuesHook = fn;
 }
+/** The chat in Novie's tab (novie-tab.ts), once that page has been opened. */
+export function registerNovieClearer(fn: () => void): void {
+  clearNovieHook = fn;
+}
 /** Clears all active background streams on sign-out, 401 or account switch without pulling chat i18n into the sign-in chunk. */
 export function clearChatStreams(): void {
   clearStreamsHook?.();
   clearQueuesHook?.();
+  clearNovieHook?.();
   // Queued messages are this account's typed text. Removed here too, for a page that never loaded the chat screen.
   for (const key of safeSession.keys()) if (key.startsWith(QUEUE_STORE_PREFIX)) safeSession.remove(key);
 }

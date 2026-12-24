@@ -1538,7 +1538,7 @@ async fn handle_request_inner(
     answer(app, conn, req).await
 }
 
-async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Response<Body> {
+async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Response<Body> {
     // R9 ONE top-level deny-by-default gate (covers ALL Rust and Node routes alike, independent
     // of NOEVIA_RUST_* switches, and refuses any non-canonical raw != norm path): when the caller
     // is Diary-tainted (or unbound/legacy while any tenant is tainted), ONLY strictly canonical
@@ -1554,9 +1554,14 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
     };
     // Her door in the Agents tab, the same way.
     let talker = match novie_tab::knock(&app, &req) {
-        Some(creds) => novie_tab::who(&app, &creds, req.uri().path())
-            .await
-            .map(|him| (him, creds)),
+        Some(creds) => {
+            let path = req.uri().path().to_owned();
+            let him = novie_tab::who(&app, &creds, &path).await;
+            if him.is_none() {
+                novie_tab::turned_down(&mut req);
+            }
+            him.map(|him| (him, creds))
+        }
         None => None,
     };
     let top_raw_path = req.uri().path();

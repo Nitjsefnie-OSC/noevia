@@ -343,6 +343,83 @@ test('nothing said here is written down in the browser', async () => {
   });
 });
 
+/** The whole way through the account: the real session, sign-in and sign-out, and her page inside them. The account's server answers; hers can be made to. */
+async function account(d, she) {
+  const { SessionGate, useSession } = await d.ssr('/src/v2/data/session.tsx');
+  const { NovieChat } = await d.ssr('/src/v2/surfaces/NovieChat.tsx');
+  (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+  const at = {};
+  function Inside() { at.session = useSession(); return d.React.createElement(NovieChat); }
+  await d.mount(d.React.createElement(SessionGate, { signIn: (p) => { at.signIn = p; return d.React.createElement('p', { 'data-out': '' }, 'Signed out'); } }, d.React.createElement(Inside)));
+  await d.waitFor(() => d.q(`[data-novie-tab="${she.first ?? 'open'}"]`), { what: 'her page' });
+  return at;
+}
+const me = { id: 'u1', username: 'someone', displayName: 'Someone', role: 'admin', disabled: false, diaryEnabled: false, onboarded: true };
+const accountServer = (she) => (p, method, body) => {
+  if (p === '/api/auth/session') return { user: me };
+  if (p === '/api/auth/logout') return { ok: true };
+  if (p === '/api/auth/login/password') return { user: me };
+  if (p.startsWith('/api/novie-tab')) return she.answer(p.slice('/api/novie-tab'.length), body);
+  return undefined;
+};
+
+test('signing out forgets the chat: after signing in with the password only, and her door out of reach, no old line is on the page', async () => {
+  let fail;
+  const out = new Promise((_, no) => { fail = () => no(new TypeError('Failed to fetch')); });
+  const she = { down: false, answer(p) {
+    if (she.down) return out;
+    if (p === '/status') return { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null };
+    return { messages: [{ message: 'm_1', at: soon(), who: 'him', text: `My ${WORD}`, cut: false, pictures: 0 }, { message: 'm_2', at: soon(), who: 'novie', text: `Your ${WORD}`, cut: false, pictures: 0 }], older: null };
+  } };
+  await withDom(server, { hash: '#/agents', handler: accountServer(she) }, async (d) => {
+    const at = await account(d, she);
+    assert.equal(d.text().split(WORD).length, 3, 'two lines are there');
+    await d.setValue(d.q('[data-novie-box]'), `draft ${WORD}`);
+    await d.act(async () => { await at.session.signOut(); });
+    await d.waitFor(() => d.q('[data-out]'), { what: 'the sign-in page' });
+    she.down = true;
+    await d.act(async () => { await at.signIn.onSubmit('someone', 'made-up-password'); });
+    await d.waitFor(() => d.q('[data-novie-tab]'), { what: 'her page again' });
+    assert.equal(d.q('[data-novie-tab]').dataset.novieTab, 'checking', 'nothing is known yet');
+    assert.ok(!d.q('#root').innerHTML.includes(WORD), 'not even before her door has answered');
+    await d.act(async () => { fail(); });
+    await d.waitFor(() => d.q('[data-novie-tab="unreachable"]'), { what: 'the answer that failed' });
+    assert.ok(!d.q('#root').innerHTML.includes(WORD), 'and not when it does not answer');
+  });
+});
+
+test('an answer that runs is no longer read once he is signed out, however that comes about', async () => {
+  const ways = {
+    'a sign-out': (d, at) => at.session.signOut(),
+    'a session that is gone': (d) => d.w.dispatchEvent(new d.w.Event('noevia:unauthorized')),
+    'another account in this browser': async (d) => d.w.dispatchEvent(new d.w.Event((await d.ssr('/src/shared/account-session.ts')).ACCOUNT_CHANGED_EVENT)),
+  };
+  for (const [how, leave] of Object.entries(ways)) {
+    let line, stopped = false;
+    const she = { answer(p) {
+      if (p === '/status') return { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], approval: null };
+      if (p.startsWith('/history')) return { messages: [], older: null };
+      return new Response(new ReadableStream({ start(c) { line = c; }, cancel() { stopped = true; } }), { status: 200 });
+    } };
+    await withDom(server, { hash: '#/agents', handler: accountServer(she) }, async (d) => {
+      const at = await account(d, she);
+      const { novieTabOf } = await d.ssr('/src/v2/data/novie-tab.ts');
+      const tab = novieTabOf('u1');
+      await d.setValue(d.q('[data-novie-box]'), 'Hello');
+      await d.click(d.q('[data-novie-send]'));
+      await d.waitFor(() => line, { what: 'the line' });
+      const say = (...e) => line.enqueue(new TextEncoder().encode(frames(...e)));
+      await d.act(async () => { say({ event: 'accepted', run: 'r_1' }, { event: 'text', add: WORD }); await tick(); });
+      assert.equal(tab.snapshot().live.text, WORD);
+      await d.act(async () => { await leave(d, at); await tick(); });
+      assert.equal(stopped, true, `${how}: it is still being read`);
+      assert.ok(!JSON.stringify(tab.snapshot()).includes(WORD), `${how}: her words are still in memory`);
+      assert.notEqual(novieTabOf('u1'), tab, `${how}: the old chat comes back`);
+      novieTabOf('u1').close();
+    });
+  }
+});
+
 test('the names: Novie only when the server says so for this account, never from what the browser remembers', async () => {
   for (const [flags, want] of [[{ agents: true }, 'Agents'], [{ agents: true, novieTab: true }, 'Novie']]) {
     let say;

@@ -260,6 +260,31 @@ pub async fn who(app: &Arc<App>, creds: &Creds, path: &str) -> Option<Him> {
     })
 }
 
+/// A request that goes on as if the address meant nothing leaves his words and the unlock behind: his session may
+/// just have run out, and nothing the app passes requests on to is to see them.
+pub fn turned_down(req: &mut Request<Body>) {
+    *req.body_mut() = Body::empty();
+    let headers = req.headers_mut();
+    headers.remove(header::CONTENT_LENGTH);
+    headers.remove(header::TRANSFER_ENCODING);
+    let ours = |part: &&str| part.split('=').next().map(str::trim) == Some(COOKIE);
+    let kept: Vec<HeaderValue> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|line| {
+            // A line that isn't plain text can't be taken apart, so none of it goes on.
+            let parts = line.to_str().ok()?.split(';');
+            let rest: Vec<&str> = parts.filter(|part| !ours(part)).map(str::trim).collect();
+            HeaderValue::from_str(&rest.join("; ")).ok()
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    headers.remove(header::COOKIE);
+    for line in kept {
+        headers.append(header::COOKIE, line);
+    }
+}
+
 /// The unlock in the cookie, if it was made in this session. After a new sign-in she asks for a touch again.
 fn pass_of(creds: &Creds, him: &Him) -> Option<Pass> {
     let cookie = creds.cookie(COOKIE)?;
