@@ -185,6 +185,8 @@ async fn the_examples_of_the_format_are_understood() {
             "history" => "history",
             "days" => "days",
             "stop_all" => "stop_all",
+            "file" => "file",
+            "picture" => "picture",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -251,6 +253,7 @@ async fn the_examples_of_the_format_are_understood() {
             want.as_object_mut().unwrap().remove(own);
         }
         want["code"] = code;
+        want["shown"] = json!([]);
         want["steps"] = Value::Null;
         want["seconds"] = Value::Null;
         assert_eq!(page(line).await, want);
@@ -269,7 +272,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 11);
+    assert_eq!(words.len(), 15);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -545,6 +548,43 @@ fn something_that_is_left_is_never_kept_quiet() {
     );
     for none in [json!(null), json!({"kind": "own_time"}), json!("own"), json!({"kind": "own", "done": "many"})] {
         assert_eq!(doing(none.clone()), Value::Null, "{none}");
+    }
+}
+
+#[test]
+fn a_picture_is_what_its_first_bytes_say() {
+    let of = |b: &[u8]| Picture::of(b).map(Picture::word);
+    assert_eq!(of(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+    assert_eq!(of(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
+    assert_eq!(of(b"GIF89a"), Some("image/gif"));
+    assert_eq!(of(b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some("image/webp"));
+    for none in [b"".as_slice(), b"<svg onload=x>", b"RIFF\x01\x02\x03\x04WAVE", b"<html>GIF89a", b"\0\0\0\x18ftypheic"] {
+        assert_eq!(of(none), None);
+    }
+}
+
+#[test]
+fn a_file_is_named_once_and_whole() {
+    let sha = "a".repeat(64);
+    let said = |name: &str, size: &str, sha: &str| format!("name={name}&size={size}&sha256={sha}");
+    let good = Named::of(&said("a%20b.pdf", "7", &sha)).unwrap();
+    assert_eq!((good.name.as_str(), good.size), ("a b.pdf", 7));
+    let long = "a".repeat(256);
+    for bad in [
+        String::new(),
+        said("", "7", &sha),
+        said(&long, "7", &sha),
+        said("a%00", "7", &sha),
+        said("a%0A", "7", &sha),
+        said("a", "0", &sha),
+        said("a", "-1", &sha),
+        said("a", "x", &sha),
+        said("a", "7", "abc"),
+        said("a", "7", &"A".repeat(64)),
+        format!("{}&name=b", said("a", "7", &sha)),
+        format!("{}&path=/etc", said("a", "7", &sha)),
+    ] {
+        assert!(Named::of(&bad).is_none(), "{bad}");
     }
 }
 

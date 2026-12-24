@@ -21,7 +21,8 @@ use crate::{egress, identity, reply, web_address_routes, App};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
-use door::{Ask, Choice, Code, Event, Id, Pass, Purpose, Refusal};
+use door::{Ask, Choice, Code, Event, Id, Pass, Picture, Purpose, Refusal};
+use http_body_util::BodyExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use server_auth::{Credential, Creds, Role};
@@ -64,6 +65,17 @@ const LONGEST_PASS_S: i64 = 12 * 3600;
 const TEXT: usize = 64 * 1024;
 /// 64 KiB of text with every byte escaped, and the fields around it.
 const BODY: usize = 400 * 1024;
+/// `name=&size=&sha256=`, written like a query.
+const FILE_HEADER: &str = "x-novie-file";
+/// The largest file her door takes, and the most files with one message.
+const FILE: u64 = 25 * 1024 * 1024;
+const FILES: usize = 10;
+/// Files on their way at the same time.
+const CARRIES: usize = 3;
+/// The largest picture she shows, with some room.
+const PICTURE: usize = 6 * 1024 * 1024;
+/// How long the browser may be silent in the middle of a file; her door waits no longer either.
+const BETWEEN: Duration = Duration::from_secs(25);
 /// Events held for a page that is slow. A page further behind than this has gone (a phone asleep in a pocket).
 const PAGE_BEHIND: usize = 1024;
 
@@ -80,6 +92,7 @@ pub struct Settings {
     talks: Arc<Semaphore>,
     shorts: Arc<Semaphore>,
     urgent: Arc<Semaphore>,
+    carries: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -138,6 +151,7 @@ impl Settings {
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
             urgent: Arc::new(Semaphore::new(URGENT)),
+            carries: Arc::new(Semaphore::new(CARRIES)),
         }))
     }
 
@@ -329,6 +343,8 @@ enum Unlock {
 struct Send {
     message_id: String,
     text: String,
+    #[serde(default)]
+    files: Vec<Id>,
 }
 
 #[derive(Deserialize)]
@@ -426,6 +442,16 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ),
         ("POST", "/unlock") => ("unlock", unlock(app, &settings, &him, pass, body).await),
         ("POST", "/stop") => ("stop", stop(&settings, body).await),
+        ("POST", "/file") => {
+            // Not in the address: a file's name can say a lot, and addresses end up in logs.
+            let said = parts.headers.get(FILE_HEADER);
+            let said = said.and_then(|v| v.to_str().ok()).unwrap_or_default();
+            ("file", file(&settings, pass, said, body).await)
+        }
+        ("GET", "/picture") => (
+            "picture",
+            picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("POST", "/stop_all") => ("stop_all", stop_all(&settings, pass, body).await),
         ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
         ("POST", "/send") => match send(&settings, pass, body).await {
@@ -471,7 +497,10 @@ fn refuse(why: &Refusal) -> Response<Body> {
                 StatusCode::CONFLICT
             }
             Code::TooMany => StatusCode::TOO_MANY_REQUESTS,
-            Code::Away | Code::DoorFailed => StatusCode::SERVICE_UNAVAILABLE,
+            Code::Unfinished | Code::FileBroken => StatusCode::CONFLICT,
+            Code::NoRoom | Code::NoFolder | Code::Away | Code::DoorFailed => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         },
         Refusal::Lost | Refusal::Update | Refusal::Odd => StatusCode::SERVICE_UNAVAILABLE,
     };
@@ -603,8 +632,11 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 text,
                 cut,
                 pictures,
+                files,
+                shown,
             } if end.is_none() => messages.push(
-                json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures}),
+                json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
+                    "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()}),
             ),
             Event::Page { older } if end.is_none() => end = Some(older),
             _ => return Err(Refusal::Odd),
@@ -642,6 +674,153 @@ fn is_zone(v: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b))
         })
+}
+
+/// What the page says about a file before it sends it.
+struct Named {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+impl Named {
+    fn of(said: &str) -> Option<Self> {
+        let (mut name, mut size, mut sha256) = (None, None, None);
+        for (k, v) in url::form_urlencoded::parse(said.as_bytes()) {
+            let taken = match k.as_ref() {
+                "name" => name.replace(v.into_owned()).is_some(),
+                "size" => size.replace(v.parse().ok()?).is_some(),
+                "sha256" => sha256.replace(v.into_owned()).is_some(),
+                _ => return None,
+            };
+            if taken {
+                return None;
+            }
+        }
+        let (name, size, sha256) = (name?, size?, sha256?);
+        let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+        let good = (1..=255).contains(&name.chars().count())
+            && !name.chars().any(char::is_control)
+            && size > 0
+            && sha256.len() == 64
+            && sha256.bytes().all(hex);
+        good.then_some(Named { name, size, sha256 })
+    }
+}
+
+/// One file to her, straight through and in pieces: the app keeps none of it, on no disk and not in memory as a whole.
+async fn file(settings: &Settings, pass: Option<Pass>, said: &str, mut body: Body) -> Reply {
+    let named = Named::of(said).ok_or_else(bad_request);
+    let left = named.as_ref().map_or(FILE, |n| n.size.min(FILE));
+    let mut read = 0;
+    let done = match named {
+        Ok(named) if named.size > FILE => Err(Refusal::code(Code::TooLarge)),
+        Ok(named) => carry(settings, pass, named, &mut body, &mut read).await,
+        Err(why) => Err(why),
+    };
+    // A browser that is still sending would take an early answer for a broken line. So the rest is read and dropped.
+    let rest = async {
+        while read < left {
+            let Some(Ok(frame)) = body.frame().await else {
+                return;
+            };
+            read += frame.data_ref().map_or(0, |d| d.len() as u64);
+        }
+    };
+    let _ = tokio::time::timeout(BETWEEN, rest).await;
+    ok(json!({"file": done?}))
+}
+
+async fn carry(
+    settings: &Settings,
+    pass: Option<Pass>,
+    named: Named,
+    body: &mut Body,
+    read: &mut u64,
+) -> Result<Id, Refusal> {
+    let pass = need(pass)?;
+    let _place = place(&settings.carries).await?;
+    let Named { name, size, sha256 } = named;
+    let ask = Ask::new(
+        "file",
+        json!({"pass": pass.secret(), "name": name, "size": size, "sha256": sha256}),
+    );
+    let (mut answer, mut say) = door::open_to_say_more(settings, ask).await?;
+    // Her door says where to go on: a transfer that broke off isn't begun again.
+    let (id, mut have) = match answer.next(door::SHORT).await? {
+        Event::File { file, have } if have <= size => (file, have),
+        Event::Error { code, retry_after, run } => return Err(Refusal::Door { code, retry_after, run }),
+        _ => return Err(Refusal::Odd),
+    };
+    let mut held: Vec<u8> = Vec::with_capacity(door::PIECE);
+    while have < size {
+        let next = tokio::time::timeout(BETWEEN, body.frame()).await;
+        let Ok(Some(Ok(frame))) = next else {
+            return Err(Refusal::code(Code::Unfinished));
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        let from = *read;
+        *read += data.len() as u64;
+        if *read > size {
+            return Err(bad_request());
+        }
+        // What her door has already is passed over.
+        let over = if held.is_empty() { have.saturating_sub(from) } else { 0 };
+        let over = usize::try_from(over).unwrap_or(usize::MAX);
+        held.extend_from_slice(data.get(over..).unwrap_or_default());
+        while held.len() >= door::PIECE || (*read == size && !held.is_empty()) {
+            let piece: Vec<u8> = held.drain(..held.len().min(door::PIECE)).collect();
+            let said = door::say_piece(&mut say, &piece).await;
+            have += piece.len() as u64;
+            match answer.next(door::SHORT).await? {
+                Event::File { file, have: there } if file == id && there == have => said?,
+                Event::Error { code, retry_after, run } => return Err(Refusal::Door { code, retry_after, run }),
+                _ => return Err(Refusal::Odd),
+            }
+        }
+    }
+    match answer.next(door::SHORT).await? {
+        Event::End => Ok(id),
+        Event::Error { code, retry_after, run } => Err(Refusal::Door { code, retry_after, run }),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// A picture of this chat, by the id her door gave it. What it is, its own first bytes say; anything else is no picture.
+async fn picture(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut asked = url::form_urlencoded::parse(query.as_bytes());
+    let id = match (asked.next(), asked.next()) {
+        (Some((name, id)), None) if name == "picture" => {
+            Id::try_from(id.into_owned()).map_err(|_| bad_request())?
+        }
+        _ => return Err(bad_request()),
+    };
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("picture", json!({"pass": pass.secret(), "picture": id}));
+    let mut bytes: Vec<u8> = Vec::new();
+    for event in door::once(settings, ask).await? {
+        match event {
+            Event::Piece { at, data } if at == bytes.len() as u64 && bytes.len() <= PICTURE => {
+                bytes.extend(door::bytes_of(&data).ok_or(Refusal::Odd)?);
+            }
+            _ => return Err(Refusal::Odd),
+        }
+    }
+    let kind = Picture::of(&bytes).ok_or(Refusal::Odd)?;
+    let mut res = Response::new(Body::from(bytes));
+    let h = res.headers_mut();
+    reply::security_headers(h, true);
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.word()));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Opened by itself it is still only a picture: nothing in it may run or load.
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; sandbox"),
+    );
+    Ok(res)
 }
 
 async fn unlock(
@@ -778,8 +957,14 @@ async fn send(
     pass: Option<Pass>,
     body: Body,
 ) -> Result<Response<Body>, Refusal> {
-    let Send { message_id, text } = body_of(body).await?;
-    if !is_uuid(&message_id) || text.trim().is_empty() || text.contains('\0') {
+    let Send {
+        message_id,
+        text,
+        files,
+    } = body_of(body).await?;
+    let twice = (1..files.len()).any(|i| files.get(i).is_some_and(|f| files.iter().take(i).any(|g| g == f)));
+    let empty = text.trim().is_empty() && files.is_empty();
+    if !is_uuid(&message_id) || empty || text.contains('\0') || twice || files.len() > FILES {
         return Err(bad_request());
     }
     if text.len() > TEXT {
@@ -789,10 +974,11 @@ async fn send(
     let place = Arc::clone(&settings.talks)
         .try_acquire_owned()
         .map_err(|_| too_many())?;
-    let ask = Ask::new(
-        "send",
-        json!({"pass": pass.secret(), "message_id": message_id, "text": text}),
-    );
+    let mut fields = json!({"pass": pass.secret(), "message_id": message_id, "text": text});
+    if let (false, Some(o)) = (files.is_empty(), fields.as_object_mut()) {
+        o.insert("files".into(), json!(files));
+    }
+    let ask = Ask::new("send", fields);
     let (page, events) = mpsc::channel::<Bytes>(PAGE_BEHIND);
     let settings = settings.clone();
     // Its own task from the first byte: hyper drops a request's future with its connection, and she must not notice.

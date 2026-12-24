@@ -1148,6 +1148,102 @@ async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     }
 }
 
+fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Him {
+    /// Sends a file the way the page does: what it is in a header, the bytes as they are.
+    async fn file(&self, name: &str, size: usize, sha: &str, bytes: &str) -> Said {
+        let said = format!("name={name}&size={size}&sha256={sha}");
+        let mut headers = self.headers();
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+        headers.push(("content-type", "application/octet-stream"));
+        headers.push(("x-novie-file", &said));
+        call(self.at, "POST", "/api/novie-tab/file", &headers, bytes).await
+    }
+    async fn whole_file(&self, name: &str, bytes: &str) -> Value {
+        let said = self.file(name, bytes.len(), &sha256(bytes), bytes).await;
+        assert_eq!(said.status, 200, "{}", said.text);
+        said.json()["file"].clone()
+    }
+}
+
+/// Files go straight through in pieces, on where they broke off, and are there when he sends them. Her pictures come back
+/// as pictures and as nothing else.
+#[tokio::test]
+async fn files_go_to_her_and_pictures_come_back() {
+    let (data, door, him) = tab().await;
+    let long = format!("{MARKER}{}", "0123456789".repeat(60_000));
+    door.set(json!({"breakFile": 2}));
+    let broke = him.file("list%20one.txt", long.len(), &sha256(&long), &long).await;
+    assert_eq!(code(&broke), (503, "lost".into()));
+    let list = him.whole_file("list%20one.txt", &long).await;
+    assert_eq!(him.whole_file("list%20one.txt", &long).await, list, "it is all there already");
+    let dot = him.whole_file("dot.gif", "GIF89a made up").await;
+    let body = json!({"message_id": uuid(), "text": "", "files": [list, dot]});
+    let said = events(&him.post("/send", body).await.text);
+    assert_eq!(said.last().unwrap()["event"], "end");
+    let kept = him.get("/history").await.json();
+    let mine = &kept["messages"][0];
+    assert_eq!((&mine["files"], &mine["pictures"]), (&json!(["list one.txt"]), &json!(1)));
+    assert_eq!((&mine["shown"][0]["type"], &mine["shown"][0]["size"]), (&json!("image/gif"), &json!(14)));
+    let id = mine["shown"][0]["picture"].as_str().unwrap().to_owned();
+    let picture = him.get(&format!("/picture?picture={id}")).await;
+    let header = |name: &str| picture.headers.iter().find(|(k, _)| k == name).unwrap().1.clone();
+    assert_eq!((picture.status, picture.text.as_str()), (200, "GIF89a made up"));
+    assert_eq!(header("content-type"), "image/gif");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(header("content-security-policy"), "default-src 'none'; sandbox");
+    assert!(header("cache-control").starts_with("no-store"));
+    let hers = him.say("#draw me something").await;
+    let reply = hers.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!((&reply["pictures"], reply["shown"].as_array().unwrap().len()), (&json!(1), 1));
+
+    // Used up; another content than was said; too much, too little, too large; a door without room.
+    let again = json!({"message_id": uuid(), "text": "x", "files": [dot]});
+    assert_eq!(events(&him.post("/send", again).await.text)[0]["code"], "not_found");
+    let wrong = him.file("a", 2, &sha256("ho"), "hi").await;
+    assert_eq!(code(&wrong), (409, "file_broken".into()));
+    assert_eq!(code(&him.file("a", 2, &sha256("hi"), "hi!").await), (400, "bad_request".into()));
+    assert_eq!(code(&him.file("a", 3, &sha256("hi!"), "hi").await), (409, "unfinished".into()));
+    let large = him.file("a", 26 * 1024 * 1024, &sha256("hi"), "hi").await;
+    assert_eq!(code(&large), (413, "too_large".into()));
+    door.set(json!({"fileFail": "no_room"}));
+    assert_eq!(code(&him.file("a", 2, &sha256("hi"), "hi").await), (503, "no_room".into()));
+    door.set(json!({"fileFail": null}));
+
+    let heard = door.heard().len();
+    for bad in ["/picture", "/picture?picture=../x", "/picture?picture=p_1&x=1"] {
+        assert_eq!(code(&him.get(bad).await), (400, "bad_request".into()), "{bad}");
+    }
+    let id_twice = json!({"message_id": uuid(), "text": "x", "files": ["f_1", "f_1"]});
+    assert_eq!(code(&him.post("/send", id_twice).await), (400, "bad_request".into()));
+    let eleven: Vec<String> = (0..11).map(|i| format!("f_{i}")).collect();
+    let eleven = json!({"message_id": uuid(), "text": "x", "files": eleven});
+    assert_eq!(code(&him.post("/send", eleven).await), (400, "bad_request".into()));
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    door.set(json!({"forgetPictures": true}));
+    assert_eq!(code(&him.get(&format!("/picture?picture={id}")).await), (409, "not_found".into()));
+
+    // Nobody else, and not without an unlock.
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.file("a", 2, &sha256("hi"), "hi").await), (423, "locked".into()));
+    assert_eq!(code(&locked.get(&format!("/picture?picture={id}")).await), (423, "locked".into()));
+    assert_eq!(files_with(data.path().to_path_buf(), MARKER), Vec::<PathBuf>::new());
+
+    // The door that was installed first, and one from before it: no files, no pictures, and the talk goes on.
+    for older in [json!("days"), json!(true)] {
+        door.set(json!({"older": older}));
+        assert_eq!(code(&him.file("a", 2, &sha256("hi"), "hi").await), (400, "bad_request".into()));
+        assert_eq!(code(&him.get(&format!("/picture?picture={id}")).await), (400, "bad_request".into()));
+        let old = him.get("/history").await.json();
+        assert_eq!((&old["messages"][0]["files"], &old["messages"][0]["shown"]), (&json!([]), &json!([])));
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
+}
+
 /// One stop for everything, without an unlock, and the truth about what goes on.
 #[tokio::test]
 async fn stop_everything_says_what_it_could_not_stop() {

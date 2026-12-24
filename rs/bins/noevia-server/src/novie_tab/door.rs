@@ -6,7 +6,7 @@
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
 use super::Settings;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -14,17 +14,19 @@ use sha2::{Digest, Sha256};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
 /// The door says something at least every 15 s; after this long without a word the line counts as broken.
 pub const SILENCE: Duration = Duration::from_secs(45);
 /// A short request is over by then or not at all.
-const SHORT: Duration = Duration::from_secs(30);
+pub const SHORT: Duration = Duration::from_secs(30);
 /// The longest line: 512 KiB of her text with every byte escaped.
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// The most one short answer may hold (a page of history ends at 4 MiB of text by itself).
 const LONGEST_ANSWER: usize = 32 * 1024 * 1024;
+/// How much of a file goes in one line.
+pub const PIECE: usize = 256 * 1024;
 /// The name the pinned host key is filed under, so it does not depend on the address.
 pub const HOST_ALIAS: &str = "novie-door";
 
@@ -308,6 +310,50 @@ pub struct Doing {
     since: Option<u64>,
 }
 
+/// The kinds of picture that are shown, by their content and never by what somebody says of them.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Picture {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/webp")]
+    Webp,
+    #[serde(rename = "image/gif")]
+    Gif,
+}
+
+impl Picture {
+    pub fn of(bytes: &[u8]) -> Option<Self> {
+        let webp = bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP");
+        match bytes {
+            b if b.starts_with(b"\x89PNG\r\n\x1a\n") => Some(Picture::Png),
+            b if b.starts_with(b"\xff\xd8\xff") => Some(Picture::Jpeg),
+            b if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") => Some(Picture::Gif),
+            _ if webp => Some(Picture::Webp),
+            _ => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Picture::Png => "image/png",
+            Picture::Jpeg => "image/jpeg",
+            Picture::Webp => "image/webp",
+            Picture::Gif => "image/gif",
+        }
+    }
+}
+
+/// A picture of this chat that can be fetched by its id.
+#[derive(Serialize, Deserialize)]
+pub struct Shown {
+    picture: Id,
+    #[serde(rename = "type")]
+    kind: Picture,
+    size: u64,
+}
+
 /// Where something of hers still runs after "stop everything".
 #[derive(Serialize, Deserialize)]
 pub struct Left {
@@ -430,6 +476,13 @@ pub enum Code {
     AlreadySent,
     TooMany,
     Away,
+    /// A file isn't all there.
+    Unfinished,
+    /// All of it came, and it is another one than was said.
+    FileBroken,
+    NoRoom,
+    /// Only pictures work: there is no place for other files.
+    NoFolder,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -448,6 +501,10 @@ impl Code {
             Code::AlreadySent => "already_sent",
             Code::TooMany => "too_many",
             Code::Away => "away",
+            Code::Unfinished => "unfinished",
+            Code::FileBroken => "file_broken",
+            Code::NoRoom => "no_room",
+            Code::NoFolder => "no_folder",
             Code::DoorFailed => "door_failed",
         }
     }
@@ -506,6 +563,9 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// Those that can be fetched. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        shown: Option<Vec<Shown>>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
         #[serde(default, deserialize_with = "if_good")]
@@ -531,6 +591,21 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// The names of the files he sent with it, pictures left out.
+        #[serde(default, deserialize_with = "if_good")]
+        files: Option<Vec<Words<120>>>,
+        #[serde(default, deserialize_with = "if_good")]
+        shown: Option<Vec<Shown>>,
+    },
+    /// A file on its way to her: how much of it has arrived.
+    File {
+        file: Id,
+        have: u64,
+    },
+    /// A part of a picture.
+    Piece {
+        at: u64,
+        data: String,
     },
     Page {
         older: Option<Id>,
@@ -599,6 +674,7 @@ impl Event {
                 text,
                 cut,
                 pictures,
+                shown,
                 code,
                 steps,
                 seconds,
@@ -606,7 +682,7 @@ impl Event {
                 let failed = matches!(result, Ending::Failed);
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
                 json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
-                    "steps": steps, "seconds": seconds})
+                    "shown": shown.as_deref().unwrap_or_default(), "steps": steps, "seconds": seconds})
             }
             Event::Alive => json!({"event": "alive"}),
             Event::End => json!({"event": "end"}),
@@ -626,6 +702,8 @@ impl Event {
             | Event::Stopping { .. }
             | Event::Answered { .. }
             | Event::Message { .. }
+            | Event::File { .. }
+            | Event::Piece { .. }
             | Event::Page { .. }
             | Event::Days { .. }
             | Event::State { .. }
@@ -790,8 +868,27 @@ impl Answer {
     }
 }
 
-/// Starts the line and says the request.
+/// Starts the line, says the request and has nothing more to say.
 pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
+    let (answer, mut say) = open_to_say_more(settings, ask).await?;
+    let _ = timeout(SHORT, say.shutdown()).await;
+    Ok(answer)
+}
+
+/// The pieces of a file go on the line after the request.
+pub async fn say_piece(to: &mut ChildStdin, piece: &[u8]) -> Result<(), Refusal> {
+    let line = format!("{{\"data\":\"{}\"}}\n", STANDARD.encode(piece));
+    match timeout(SHORT, to.write_all(line.as_bytes())).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Refusal::Lost),
+    }
+}
+
+/// Starts the line and says the request; more can be said on it.
+pub async fn open_to_say_more(
+    settings: &Settings,
+    ask: Ask,
+) -> Result<(Answer, ChildStdin), Refusal> {
     let mut ssh = Command::new("ssh")
         .args(ssh_arguments(settings))
         .env_clear()
@@ -806,17 +903,15 @@ pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
         return Err(Refusal::Lost);
     };
     let Ask { id, line } = ask;
-    let said = timeout(SHORT, async {
-        say.write_all(&line).await?;
-        say.shutdown().await
-    });
     // An `ssh` that is already gone shows as an answer that never begins.
-    let _ = said.await;
-    drop(say);
-    Ok(Answer {
-        _ssh: ssh,
-        lines: Lines::new(BufReader::new(hear), id),
-    })
+    let _ = timeout(SHORT, say.write_all(&line)).await;
+    let lines = Lines::new(BufReader::new(hear), id);
+    Ok((Answer { _ssh: ssh, lines }, say))
+}
+
+/// The bytes of a piece.
+pub fn bytes_of(data: &str) -> Option<Vec<u8>> {
+    STANDARD.decode(data).ok()
 }
 
 /// A short request: everything it answered before its `end`, or why not.
