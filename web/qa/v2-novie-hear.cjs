@@ -106,7 +106,7 @@ async function walk(browser, size, scheme) {
     await fits('empty');
     await shot('1-empty');
     await press(speak);
-    await page.locator('.nt-hear').waitFor();
+    await page.locator('[data-novie-hears="listening"]').waitFor();
     await page.waitForTimeout(2300);
     check(await live(page) === 1 && /Listening.*0:02 of 2:00/s.test(await page.locator('.nt-hear').innerText()), `${at}: it listens and says so`, await page.locator('.nt-hear').innerText());
     await fits('listening');
@@ -126,7 +126,7 @@ async function walk(browser, size, scheme) {
 
     await box.fill('');
     await press(speak);
-    await page.locator('.nt-hear').waitFor();
+    await page.locator('[data-novie-hears="listening"]').waitFor();
     await press('[data-novie-hear-cancel]');
     await page.waitForTimeout(400);
     check(await live(page) === 0 && await box.inputValue() === '' && (await door(base)).sounds.length === 1, `${at}: Cancel shuts it, and nothing is sent`);
@@ -142,7 +142,7 @@ async function walk(browser, size, scheme) {
 
     // Another page, while it listens.
     await press(speak);
-    await page.locator('.nt-hear').waitFor();
+    await page.locator('[data-novie-hears="listening"]').waitFor();
     await page.evaluate(() => { window.location.hash = '#/chat'; });
     await page.waitForTimeout(500);
     check(await live(page) === 0, `${at}: leaving the page shuts the microphone`);
@@ -162,8 +162,9 @@ async function walk(browser, size, scheme) {
     await page.waitForTimeout(1200);
     await page.locator(speak).waitFor({ timeout: 15000 });
     await press(speak);
-    await page.locator('.nt-hear').waitFor({ timeout: 5000 });
-    check(await live(page) === 1, `${at}: after the reload it listens`);
+    await page.locator('[data-novie-hears="listening"]').waitFor({ timeout: 5000 });
+    const open = await live(page);
+    check(open === 1, `${at}: after the reload it listens`, open);
     await press('[data-novie-hear-cancel]');
 
     const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
@@ -181,7 +182,7 @@ async function languages(browser) {
       const { ctx, page } = await openChat(browser, base, { width: 320, height: 568, phone: true }, 'light', locale);
       const over = () => page.evaluate(() => [...document.querySelectorAll('.nt-box *')].filter((b) => b.getClientRects().length && b.getBoundingClientRect().right > innerWidth + 1).length);
       await page.locator(speak).tap();
-      await page.locator('.nt-hear').waitFor();
+      await page.locator('[data-novie-hears="listening"]').waitFor();
       const out = await over();
       const high = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.nt-hear > span')].map((e) => e.getBoundingClientRect().height)));
       await page.screenshot({ path: path.join(OUT, `320x568-${locale}-listening.png`) });
@@ -221,7 +222,7 @@ async function themed(browser) {
       };
       await look('empty');
       await page.locator(speak).tap();
-      await page.locator('.nt-hear').waitFor();
+      await page.locator('[data-novie-hears="listening"]').waitFor();
       await page.waitForTimeout(1200);
       await look('listening');
       await page.locator(speak).tap();
@@ -276,7 +277,7 @@ async function shutting(browser) {
     }
     await page.evaluate(() => { window.__hold = 'asking'; });
     await page.locator(speak).tap();
-    await page.locator('.nt-hear').waitFor();
+    await page.locator('[data-novie-hears="asking"]').waitFor();
     await page.screenshot({ path: path.join(OUT, '390x844-dark-1b-asking.png') });
     check(wrong.length === 0, 'every way out: no error', wrong.slice(0, 3));
     await ctx.close();

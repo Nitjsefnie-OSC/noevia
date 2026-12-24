@@ -24,7 +24,7 @@ function browser(d, steps = {}) {
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
     async close() { this.state = 'closed'; }
   };
-  global.AudioWorkletNode = class { constructor() { const n = this; this.port = { onmessage: null, postMessage() { n.port.onmessage?.({ data: new Float32Array(48000).fill(0.1) }); n.port.onmessage?.({ data: null }); } }; } connect() {} disconnect() {} };
+  global.AudioWorkletNode = class { constructor() { const n = this; this.port = { onmessage: null, postMessage() { if (b.mute) return; n.port.onmessage?.({ data: new Float32Array(48000).fill(0.1) }); n.port.onmessage?.({ data: null }); } }; } connect() {} disconnect() {} };
   b.live = () => b.tracks.filter((t) => t.live).length;
   b.closed = () => b.contexts.every((c) => c.state === 'closed');
   b.back = () => { [global.AudioContext, global.AudioWorkletNode] = saved; };
@@ -142,6 +142,23 @@ test('getting ready takes too long, or the device goes meanwhile: shut, and said
       } finally { READY.ms = was; b.back(); }
     });
   }
+});
+
+test('Stop: the microphone is shut within the press, also when the audio thread never gives its last piece', async () => {
+  await withDom(server, {}, async (d) => {
+    const b = browser(d, { mute: true }), said = [];
+    try {
+      const { Hearing } = await d.ssr('/src/v2/data/hearing.ts');
+      const it = new Hearing(async () => ({ text: 'x' }), () => {});
+      await it.start();
+      assert.deepEqual([it.snapshot().at, b.live()], ['listening', 2], 'control: open');
+      it.subscribe(() => said.push([it.snapshot().at, b.live()]));
+      const done = it.finish();
+      assert.deepEqual([it.snapshot().at, b.live(), said], ['writing', 0, [['writing', 0]]], 'within the press itself');
+      await done;
+      assert.deepEqual([b.live(), b.closed()], [0, true]);
+    } finally { b.back(); }
+  });
 });
 
 test('Cancel and a new press while the browser still asks: the late yes to the first is shut, the second listens', async () => {
