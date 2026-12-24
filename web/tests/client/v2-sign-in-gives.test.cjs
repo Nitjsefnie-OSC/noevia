@@ -262,7 +262,6 @@ test('old connection: a model the new sign-in does not have is chosen by the per
     assert.equal(d.q('[data-old-move]'), null, 'nowhere to move to');
   });
 });
-});
 
 test('the answer of the server part (noevia#4663) reads as it is meant', async () => {
   const { parseCliProvider } = await server.ssrLoadModule('/src/shared/cli-providers-api.ts');
