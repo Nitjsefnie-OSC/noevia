@@ -107,7 +107,9 @@ async function walk(browser, size, scheme) {
     await page.getByText('Writing it down…').first().waitFor();
     check(await live(page) === 0, `${at}: the second press shuts the microphone at once`);
     await shot('3-writing');
-    await page.waitForFunction((w) => document.querySelector('[data-novie-box]').value === w, WORDS, { timeout: 8000 });
+    // Looked at from here: the page's rules let nobody run a text as a script, not even this check.
+    for (let i = 0; i < 80 && await box.inputValue() !== WORDS; i += 1) await page.waitForTimeout(100);
+    check(await box.inputValue() === WORDS, `${at}: his words are in the box`, await box.inputValue());
     check(await page.locator('[data-novie-send]').isEnabled() && await page.locator('[data-novie-said]').count() === 0, `${at}: the words are in the box; he sends them himself`);
     await fits('words');
     await shot('4-words');
@@ -172,13 +174,14 @@ async function languages(browser) {
       await page.locator(speak).tap();
       await page.locator('.nt-hear').waitFor();
       const out = await over();
+      const high = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.nt-hear > span')].map((e) => e.getBoundingClientRect().height)));
       await page.screenshot({ path: path.join(OUT, `320x568-${locale}-listening.png`) });
       await door(base, { ear: 'no_room' });
       await page.waitForTimeout(500);
       await page.locator(speak).tap();
       const note = page.locator('[data-novie-hear-why="no_room"]');
       await note.waitFor();
-      check(out === 0 && await over() === 0 && !/wasn’t kept/.test(await note.innerText()), `${locale}: its own words, and they fit at 320`);
+      check(high < 30 && out === 0 && await over() === 0 && !/wasn’t kept/.test(await note.innerText()), `${locale}: its own words, and they fit at 320, the listening line in one row`, { high, out });
       await page.screenshot({ path: path.join(OUT, `320x568-${locale}-no-room.png`) });
       await door(base, { ear: 'ok' });
       await ctx.close();

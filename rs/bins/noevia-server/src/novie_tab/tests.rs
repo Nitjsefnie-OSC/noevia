@@ -166,8 +166,9 @@ fn speaking(dir: &Path) -> HashMap<&'static str, String> {
 
 #[test]
 fn speaking_is_off_by_default_and_has_a_key_and_an_account_of_its_own() {
+    let plain = tempfile::tempdir().unwrap();
+    assert!(!read(&good(plain.path())).unwrap().unwrap().hears());
     let dir = tempfile::tempdir().unwrap();
-    assert!(!read(&good(dir.path())).unwrap().unwrap().hears());
     let env = speaking(dir.path());
     assert!(read(&env).unwrap().unwrap().hears());
     for off in ["", "0", " "] {

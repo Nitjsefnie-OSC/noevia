@@ -369,7 +369,7 @@ export function Box({ state, tab, deps }: { state: NovieState; tab: NovieTab; /*
             <div className="nt-hear">
               <span aria-hidden>{listening && <i />}{t(listening ? 'novie.hear.listening' : 'novie.hear.writing')}</span>
               {listening && <span role="timer" aria-live="off">{t('novie.hear.time', { time: clock(seconds), max: clock(LONGEST_S) })}</span>}
-              <Button type="button" variant="ghost" size="sm" data-novie-hear-cancel="" onClick={() => hearing.cancel()}><X aria-hidden /> {t('common.cancel')}</Button>
+              <Button type="button" variant="ghost" size="sm" className="pointer-coarse:min-h-touch" data-novie-hear-cancel="" onClick={() => hearing.cancel()}><X aria-hidden /> {t('common.cancel')}</Button>
             </div>
           )}
         </>
