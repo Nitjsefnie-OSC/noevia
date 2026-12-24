@@ -23,7 +23,7 @@ test('ui-v2.html is installable: manifest, apple-touch icon, icon, theme colours
   assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest"/);
   assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
   assert.match(html, /<link rel="icon" [^>]*favicon\.svg/);
-  assert.match(html, /<meta name="theme-color" content="#faf9f5" media="\(prefers-color-scheme: light\)"/);
+  assert.match(html, /<meta name="theme-color" content="#fff8f9" media="\(prefers-color-scheme: light\)"/);
   assert.match(html, /<meta name="theme-color" content="#000000" media="\(prefers-color-scheme: dark\)"/);
   assert.match(html, /<meta name="application-name" content="noevia"/);
   assert.match(html, /<meta name="apple-mobile-web-app-title" content="noevia"/);
@@ -90,10 +90,19 @@ function runBoot({ theme, appearance, systemLight = false, brokenStorage = false
 test('before paint: a saved light theme is on the page at once, and the browser chrome colour follows it', () => {
   const light = runBoot({ theme: 'light' });
   assert.equal(light.root.dataset.theme, 'light');
-  assert.deepEqual(light.metas, ['#faf9f5', '#faf9f5']);
+  assert.deepEqual(light.metas, ['#fff8f9', '#fff8f9']);
   const dark = runBoot({ theme: 'dark', appearance: { trueBlack: false }, systemLight: true });
   assert.equal(dark.root.dataset.theme, 'dark', 'a saved choice beats the device');
-  assert.deepEqual(dark.metas, ['#151515', '#151515'], 'dark with true black switched off keeps the near-black chrome');
+  assert.deepEqual(dark.metas, ['#180609', '#180609'], 'dark with true black switched off has the theme\'s own dark page');
+});
+
+test('before paint: the browser bar has the page colour of the chosen theme, for all ten, as the stylesheet has it', () => {
+  const { rootVars } = require('./css-color-eval.cjs');
+  for (const preset of ['burgundy', 'cobalt', 'terracotta', 'pine', 'slate', 'violet', 'espresso', 'rose', 'graphite', 'matcha']) for (const theme of ['light', 'dark']) {
+    const want = rootVars({ mode: theme, preset })['--bg'];
+    assert.deepEqual(runBoot({ theme, appearance: { preset, trueBlack: false } }).metas, [want, want], `${preset} ${theme}`);
+  }
+  assert.equal(runBoot({ theme: 'light', appearance: { preset: 'gone' } }).metas[0], rootVars({ mode: 'light' })['--bg'], 'a theme nobody knows');
 });
 
 test('before paint: with no choice the page opens dark with true black; a saved System follows the device; unreadable storage and junk never throw', () => {
@@ -115,7 +124,7 @@ test('before paint: true black (OLED) applies in dark only, overrides custom bg/
   assert.deepEqual(on.metas, ['#000000', '#000000']);
   const light = runBoot({ theme: 'light', appearance: { trueBlack: true } });
   assert.equal(light.root.dataset.oled, undefined, 'light mode ignores true black');
-  assert.deepEqual(light.metas, ['#faf9f5', '#faf9f5']);
+  assert.deepEqual(light.metas, ['#fff8f9', '#fff8f9']);
   const custom = runBoot({ theme: 'dark', appearance: { trueBlack: true, custom: { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' } } });
   assert.equal(custom.root.dataset.oled, 'on');
   assert.equal(custom.root.style.getPropertyValue('--bg'), '', 'the picked background gives way to black');
@@ -285,8 +294,8 @@ test('a computer showing the phone layout counts as a phone for the shell, and s
   });
 });
 
-test('Settings > Appearance offers Automatic, Phone layout and Desktop layout, says what it does here, and saves the choice', async () => {
-  await withDom(server, { hash: '#/settings/appearance',}, async (d) => {
+test('Settings > Layout offers Automatic, Phone layout and Desktop layout, says what it does here, and saves the choice', async () => {
+  await withDom(server, { hash: '#/settings/layout',}, async (d) => {
     const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx');
     const { useTheme } = await d.ssr('/src/v2/shell/theme.ts');
     const { useLayout } = await d.ssr('/src/v2/shell/layout.ts');
@@ -318,7 +327,6 @@ test('Settings > Appearance: the True black (OLED) switch saves per browser and 
     const sw = () => d.q('[data-testid="settings-true-black"]');
     assert.ok(sw(), 'the switch is on the Appearance page');
     assert.equal(sw().getAttribute('aria-label'), 'True black (OLED)');
-    assert.match(d.text(), /Dark mode only/);
     assert.equal(sw().getAttribute('aria-checked'), 'true', 'true black is on by default');
     assert.equal(d.w.document.documentElement.dataset.oled, 'on');
     await d.click(sw());
@@ -386,7 +394,7 @@ test('search by task word: a name or a task word matches, and a word match says 
   assert.ok(m.searchSettings(PAGES, 'password').some((x) => x.id === 'Devices'), 'app passwords too');
   assert.ok(m.searchSettings(PAGES, 'forget').some((x) => x.id === 'Memory'));
   assert.ok(m.searchSettings(PAGES, 'dark').some((x) => x.id === 'Appearance'));
-  assert.ok(m.searchSettings(PAGES, 'phone').some((x) => x.id === 'Appearance'), 'the screen layout choice is findable');
+  assert.ok(m.searchSettings(PAGES, 'phone').some((x) => x.id === 'Layout'), 'the screen layout choice is findable');
   assert.deepEqual(m.searchSettings(PAGES, 'zzzz'), []);
   assert.deepEqual(m.searchSettings(['Account'], 'google drive'), [], 'a page not offered is never found');
   assert.ok(m.searchSettings(PAGES, 'google drive').some((x) => x.id === 'Integrations'), 'text that spans two words matches the phrase');

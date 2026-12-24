@@ -1,11 +1,12 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Bot, BookOpen, Cpu, FileText, FolderKanban, MessageCircle, Search, Settings, SquarePen, Users, type LucideIcon } from 'lucide-react';
+import { Bot, BookOpen, Cpu, FileText, FolderKanban, MessageCircle, Search, Settings, SquarePen, Sunrise, Users, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../components/ui/dialog';
 import { projectFileTextSearchOffered, searchChatText, searchProjectFileText } from '../../shared/api';
 import { FILE_RESULTS_MAX, SEARCH_MAX_QUERY, highlightSegments, mergeProjectFileHits, type ProjectFileTextSearch } from '../../shared/sidebar-search';
 import { useWorkspace } from '../data/workspace';
 import { useNavFacts } from './nav-facts';
+import { useNovieHome } from './novie-home';
 import { ShellContext } from './shell-context';
 import { go, goPath } from './routes';
 import { destinationHits, fileHits, type Place } from '../lib/rail-search';
@@ -39,6 +40,7 @@ export function CommandPalette() {
   const t = useT();
   const shell = useContext(ShellContext);
   const facts = useNavFacts();
+  const novie = useNovieHome().on;
   const { chats, projects } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -90,19 +92,21 @@ export function CommandPalette() {
   const [groups, filesCut] = useMemo((): [{ label: string; items: Item[] }[], boolean] => {
     const places = (QUICK_PLACES as Place[]).filter((id) => surfaceVisible(id, facts));
     const settingsPages = SETTINGS_PAGE_LIST.filter((n) => facts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
-    const names = { place: (id: Place) => surfaceLabel(t, id), settings: (page: string) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page: string) => settingsPageLabel(t, page) };
+    const names = { place: (id: Place) => (novie && id === 'agents' ? t('shell.mode.novie') : surfaceLabel(t, id)), settings: (page: string) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page: string) => settingsPageLabel(t, page) };
+    const placeIcon = (id: Place) => (novie && id === 'agents' ? Sunrise : PLACE_ICON[id]);
     const live = chats.filter((c) => !c.archived);
     const out: { label: string; items: Item[] }[] = [];
     const chatItem = (c: (typeof live)[number]): Item => ({ key: `chat:${c.id}`, label: c.title || t('rail.untitledChat'), hint: projects.find((p) => p.id === c.projectId)?.name, icon: MessageCircle, run: () => go('chat', c.id) });
     // The things you do and the Settings front door: listed when nothing is typed, and found by their name when something is (so "sett" finds Settings).
     const newChat: Item = { key: 'new-chat', label: t('rail.newChat'), icon: SquarePen, run: () => go('chat') };
-    const newTask: Item[] = surfaceVisible('agents', facts) ? [{ key: 'new-task', label: t('rail.agent.newTask'), icon: SquarePen, run: () => go('agents') }] : [];
+    // With Novie there is no box that makes a task of what is typed.
+    const newTask: Item[] = !novie && surfaceVisible('agents', facts) ? [{ key: 'new-task', label: t('rail.agent.newTask'), icon: SquarePen, run: () => go('agents') }] : [];
     const settingsRoot: Item = { key: 'settings', label: t('common.settings'), icon: Settings, run: () => { if (shell) shell.openSettings(); else window.location.hash = '/settings'; } };
     if (!q) {
       const jump: Item[] = [
         newChat,
         ...newTask,
-        ...places.map((id): Item => ({ key: `place:${id}`, label: surfaceLabel(t, id), icon: PLACE_ICON[id], run: () => go(id) })),
+        ...places.map((id): Item => ({ key: `place:${id}`, label: names.place(id), icon: placeIcon(id), run: () => go(id) })),
         settingsRoot,
       ];
       out.push({ label: t('rail.goTo'), items: jump });
@@ -117,7 +121,7 @@ export function CommandPalette() {
     if (matchedProjects.length) out.push({ label: surfaceLabel(t, 'projects'), items: matchedProjects });
     const dest = destinationHits(q, places.concat(surfaceVisible('spaces', facts) ? ['spaces'] : []), settingsPages, names)
       .map((d): Item => d.kind === 'place'
-        ? { key: `place:${d.id}`, label: d.label, icon: PLACE_ICON[d.id], run: () => go(d.id) }
+        ? { key: `place:${d.id}`, label: d.label, icon: placeIcon(d.id), run: () => go(d.id) }
         : { key: `settings:${d.id}`, label: d.label, hint: d.via ? t('rail.matchesWord', { word: d.via }) : undefined, icon: Settings, run: () => openSettings(d.slug) });
     const actions = q.length >= 2 ? [newChat, ...newTask, settingsRoot].filter((i) => i.label.toLowerCase().includes(q)) : [];
     if (actions.length || dest.length) out.push({ label: t('rail.goTo'), items: [...actions, ...dest] });
@@ -126,7 +130,7 @@ export function CommandPalette() {
     const files = found.slice(0, FILE_RESULTS_MAX).map((f): Item => ({ key: `file:${f.id}`, label: f.name, hint: f.projectName, title: t('rail.fileInProject', { file: f.name, project: f.projectName }), excerpt: f.excerpt, icon: FileText, run: () => goPath('projects', f.projectId, 'file', f.name) }));
     if (files.length) out.push({ label: t('rail.filesInProjects'), items: files });
     return [out, found.length > FILE_RESULTS_MAX];
-  }, [q, chats, projects, facts, textHits, fileAnswer, t, shell]);
+  }, [q, chats, projects, facts, novie, textHits, fileAnswer, t, shell]);
 
   const flat = groups.flatMap((g) => g.items);
   const safeActive = Math.min(active, Math.max(0, flat.length - 1));
