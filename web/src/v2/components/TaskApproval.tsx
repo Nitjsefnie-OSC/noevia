@@ -7,10 +7,10 @@ import { KNOWN_ACTIONS, actionLabel, hasStandingAnswer, isNoChange } from '../li
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
-import { isPipelineCard, planView } from '../lib/pipeline-model';
+import { isPipelineCard, isPlan, planParts } from '../lib/pipeline-model';
 import { actionLines, isWhole } from '../lib/question-model';
 import { ActionCode } from './ActionCode';
-import { AcceptSummary, AcceptWhat, ReviewVerdict } from './PipelineCards';
+import { AcceptSummary, AcceptWhat, PlanBody, ReviewVerdict } from './PipelineCards';
 import { useSeen } from './use-seen';
 
 const hasDetails = (a: unknown) => a !== null && a !== undefined && !(typeof a === 'object' && Object.keys(a as object).length === 0);
@@ -39,15 +39,10 @@ export function AnswerScope({ standing }: { standing: boolean }) {
 /** The plan a planner proposes, to read before anything runs. */
 export function PlanApproval({ approval }: { approval: CodeApproval }) {
   const t = useT();
-  const plan = planView(approval.plan) ?? planView(approval.arguments);
-  if (!plan) return null;
-  return (
-    <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-1.5 text-sm">
-      {plan.goal && <p><strong className="font-medium">{t('projects.pipe.goal')}</strong> {plan.goal}</p>}
-      {plan.steps.length > 0 && <ol className="flex list-decimal flex-col gap-1 pl-5">{plan.steps.map((s, i) => <li key={i} className="break-words">{s.text}{s.doneWhen && <span className="block text-xs text-fg-muted">{t('projects.pipe.doneWhen', { text: s.doneWhen })}</span>}</li>)}</ol>}
-      {plan.constraints.length > 0 && <><p className="font-medium">{t('projects.pipe.rules')}</p><ul className="flex list-disc flex-col gap-0.5 pl-5">{plan.constraints.map((c, i) => <li key={i} className="break-words">{c}</li>)}</ul></>}
-    </div>
-  );
+  // Without the plan itself the call names a part of it: shown, but not to be approved (`isWhole`).
+  const parts = isPlan(approval.plan) ? planParts(approval.plan) : planParts(approval.arguments);
+  if (!parts.length) return null;
+  return <div aria-label={t('projects.approval.plan')} role="group" className="flex flex-col gap-2 text-sm"><PlanBody parts={parts} /></div>;
 }
 
 /** What the task asks permission for, with the answers classic offers: Allow once, Decline and (where it applies) Allow for this task. A finished,

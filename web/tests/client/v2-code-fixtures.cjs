@@ -26,6 +26,9 @@ const pipelineTask = (over = {}) => task({
 });
 
 /** An in-memory code harness for /api/projects/p1/code (and the task routes). */
+/** A plan with all ten fields the server asks of every plan (code-pipeline planner.rs `ARTIFACT_KEYS`). */
+const PLAN = { goal: 'GOAL', context: ['CONTEXT'], constraints: ['CONSTRAINT'], investigation: ['INVESTIGATE'], steps: [{ n: 1, do: 'STEP', done_when: 'STEPDONE' }], capabilities: ['network'], approval_boundaries: ['BOUNDARY'], verification: ['VERIFY'], completion: 'COMPLETION', non_goals: ['NONGOAL'] };
+const PLAN_CARD = (plan = PLAN) => ({ id: 'pl1', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: '', arguments: { planHash: 'h', goal: plan?.goal, steps: ['STEP'] }, diff: null, plan });
 /** A finished change whose lines are all there. */
 const LINES = { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'a.js', patch: 'diff --git a/a.js b/a.js\n@@ -1 +1 @@\n-old\n+new', truncated: false }] };
 function codeServer(over = {}) {
@@ -56,4 +59,4 @@ function codeServer(over = {}) {
   };
   return c;
 }
-module.exports = { task, APPROVAL, TESTS_FAIL, TESTS_PASS, REVIEW, AUDIT, PIPELINE_APPROVAL, pipelineTask, LINES, codeServer };
+module.exports = { task, APPROVAL, TESTS_FAIL, TESTS_PASS, REVIEW, AUDIT, PIPELINE_APPROVAL, pipelineTask, LINES, PLAN, PLAN_CARD, codeServer };

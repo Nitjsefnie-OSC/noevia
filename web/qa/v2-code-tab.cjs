@@ -37,12 +37,17 @@ const TASKS = {
       approval: { id: 'ap-r3', action: 'execute_command', title: 'Run the search tests', kind: 'execute', command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', paths: [], reason: 'To see what works today', arguments: { command: 'npm test --workspace search -- --grep "ingredient" --reporter spec', cwd: 'packages/search' }, diff: null } },
     { ...base, id: 'r4', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Sort the old recipes', steps: [], assistantOutput: { text: 'I move them into folders by season.', truncated: false },
       approval: { id: 'ap-r4', action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') + '\nls recipes', paths: [], reason: '', arguments: null, diff: null } },
+    { ...base, id: 'r7', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Plan the search', steps: [], assistantOutput: null,
+      approval: { id: 'ap-r7', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: 'Approving lets the coding agent start on it; every write it makes still asks.', arguments: { planHash: 'h', goal: 'x', steps: ['x'] }, diff: null,
+        plan: { goal: 'Find recipes by what is in the kitchen', context: ['Recipes are stored as text files'], constraints: ['Keep the old search working'], investigation: ['How ingredients are written today'], steps: [{ n: 1, do: 'Read the ingredients of every recipe', done_when: 'A list per recipe exists' }, { n: 2, do: 'Add a search by ingredient', done_when: 'Typing "leek" finds the soup' }], capabilities: ['read_repository', 'edit_file'], approval_boundaries: ['Installing a new library'], verification: ['The search tests pass'], completion: 'The search box finds recipes by ingredient', non_goals: ['Shopping lists'] } } },
+    { ...base, id: 'r8', status: 'waiting_approval', createdAt: now - 2 * min, updatedAt: now - 1 * min, task: 'Translate the recipes', steps: [], assistantOutput: { text: 'Both files are translated.', truncated: false },
+      approval: { id: 'ap-r8', action: 'review_change', title: 'Accept', kind: 'review', command: '', paths: [], reason: '', arguments: { branch: 'task/translate', baseSha: 'a1', headSha: 'b2' }, diff: null } },
     { ...base, id: 'r2', status: 'failed', createdAt: now - 1700 * min, updatedAt: now - 1650 * min, task: 'Print one recipe on one page', steps: [], assistantOutput: null },
   ],
   bikes: [{ ...base, id: 'b1', status: 'completed', createdAt: now - 4400 * min, updatedAt: now - 4300 * min, task: 'Export all rides as a table', steps: [], assistantOutput: null, result: { tools: 5 } }],
 };
 const NAMES = { garden: 'Garden site', recipes: 'Recipe box', bikes: 'Bike log' };
-const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
+const ROWS = Object.entries(TASKS).flatMap(([projectId, list]) => list.filter((t) => !['r3', 'r4', 'r7', 'r8'].includes(t.id)).map((t) => ({ id: t.id, projectId, projectName: NAMES[projectId], title: t.task, status: t.status, stage: null, updatedAt: t.updatedAt, approvalAction: t.approval?.action ?? null })));
 const STATE = (id) => ({ repositories: [{ id: `${id}-app` }, { id: `${id}-notes` }], capabilities: ['read_repository', 'edit_file', 'execute_command', 'install_dependency', 'network', 'delete', 'git_push'], defaultCapabilities: ['read_repository', 'edit_file'], harnesses: [{ id: 'pi', label: 'pi', version: '1' }],
   promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: 'x' }, { id: 'planner', label: 'y', available: true, reason: 'y' }], sandboxed: true, network: true, networkState: 'ready', tasks: TASKS[id] });
 
@@ -52,7 +57,8 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
   await p.route(/\/api\/code\/tasks$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { tasks: ROWS, total: ROWS.length })));
   await p.route(/\/api\/code\/active$/, (route) => { const t = ROWS.filter((r) => ['running', 'waiting_approval'].includes(r.status)); return j(route, { tasks: t, total: t.length }); });
   await p.route(/\/api\/projects\/(garden|recipes|bikes)\/code$/, (route) => (paused && /garden/.test(route.request().url()) ? j(route, { error: 'diary_tainted_external_refused' }, 403) : j(route, STATE(/projects\/(\w+)/.exec(route.request().url())[1]))));
-  await p.route(/\/api\/projects\/\w+\/code\/\w+\/changes$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'src/calendar.ts', patch: PATCH, truncated: false }] })));
+  const long = (name) => ({ path: name, patch: `diff --git a/${name} b/${name}\n@@ -0,0 +1,201 @@\n${Array.from({ length: 201 }, (_, i) => `+${name} line ${i + 1}`).join('\n')}`, truncated: false });
+  await p.route(/\/api\/projects\/\w+\/code\/\w+\/changes$/, (route) => (/\/r8\//.test(route.request().url()) && !oldServer ? j(route, { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [long('soups.txt'), long('cakes.txt')] }) : oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'src/calendar.ts', patch: PATCH, truncated: false }] })));
   // A chat that started a task: the same question on the card there. The second one is an edit of two files of which an older server hands over one.
   await p.route(/\/api\/chats\/qa-c1\/history$/, (route) => (route.request().method() === 'GET' ? j(route, { revision: 'r1', history: [{ role: 'user', content: 'Update the search library' }, { role: 'assistant', content: 'Started a task.', coworkTask: { projectId: 'recipes', taskId: oldServer ? 'two' : 'r3', repository: 'recipes-app' } }] }) : j(route, { ok: true, revision: 'r2' })));
   await p.route(/\/api\/projects\/recipes\/code\/(r3|two)$/, (route) => { const r3 = TASKS.recipes.find((t) => t.id === 'r3'); return j(route, oldServer ? { ...r3, id: 'two', approval: { id: 'ap-two', action: 'edit_file', title: 'Edit two files', kind: 'edit', command: '', paths: ['src/a.ts', 'src/b.ts'], reason: '', arguments: null, diff: { path: 'src/a.ts', oldText: 'one\n', newText: 'two\n' } } } : r3); });
@@ -119,6 +125,15 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       const endAt = () => p.evaluate(() => { const y = document.querySelector('[data-action-end]').getBoundingClientRect().top; return y > 0 && y < window.innerHeight; });
       const there = await endAt(); await p.waitForTimeout(2600);
       check(there && await endAt(), `${at}: he is still at its end after the page has read again`);
+      const approve = p.locator('[data-answer="approve"]');
+      await go('#/code/recipes/r7', '[data-question]'); await shot('plan'); await measure('a plan');
+      check((await p.locator('[data-plan-field]').count()) === 10, `${at}: all ten fields of the plan are there`);
+      if (await p.locator('[data-question-more]').count()) { check(await approve.isDisabled(), `${at}: a plan that goes on below cannot be approved yet`); await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 }); await shot('plan-end'); }
+      check(await approve.isEnabled(), `${at}: with its end in view it can`);
+      await go('#/code/recipes/r8', '[data-changes] [data-line]'); await shot('finished'); await measure('a long finished change');
+      check((await p.locator('[data-changes] [data-line]').count()) === 402 && await approve.isDisabled(), `${at}: all 402 lines are open, and it cannot be accepted from the top`);
+      await p.locator('[data-question-more]').click(); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
+      check(await approve.isEnabled() && await endAt(), `${at}: at the end of its lines it can`); await shot('finished-end');
       await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .recent'); await shot('list'); check((await p.locator('[data-code-page="list"] .recent').count()) === 6, `${at}: the list is the first page`); }
