@@ -32,15 +32,10 @@
 .code-fold > div { display: flex; flex-direction: column; gap: var(--sp-2); padding-block: var(--sp-1) var(--sp-2) }
 .code-fold ul { margin: 0; padding-inline-start: var(--sp-4); list-style: disc }
 .code-about { display: flex; flex-direction: column; gap: var(--sp-2); color: var(--text-muted) }
-.code-parts { display: flex; flex-direction: column; gap: var(--sp-6) }
-.code-parts p { margin: 0; color: var(--text-muted); font-size: 14px }
-.code-parts .code-head { margin-bottom: var(--sp-2) }
-.code-end-mark { display: block; height: 1px }
 .code-column > .code-end-mark { margin-top: calc(-1 * var(--sp-5)) }
 .code-paper .code-head { margin-bottom: var(--sp-5) }
 .code-file { display: block; width: 100%; text-align: start }
 .code-file:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm) }
-.code-files { margin: 0; padding: 0; list-style: none; font-family: var(--mono-font); font-size: 13px; line-height: 23px; overflow-wrap: anywhere }
 
 /* Two quiet words under the talk that open: no marks, a small arrow after each. */
 .code-foot { display: flex; flex-wrap: wrap; column-gap: var(--sp-5); color: var(--text-subtle); font-size: 14px; line-height: 21px }

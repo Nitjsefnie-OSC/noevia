@@ -3,7 +3,9 @@ import { SquarePen } from 'lucide-react';
 import { isUnreadableTask, type CodeState, type CodeTask, type UnreadableTask } from '../../shared/code/api';
 import type { Project } from '../../shared/types';
 import { Button } from '../components/ui/button';
+import { ActionCode, hasActionCode } from '../components/ActionCode';
 import { Question } from '../components/Question';
+import { useSeen } from '../components/use-seen';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
@@ -23,7 +25,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
-import { ActionCode, ActionWords, AnswersMean, ChangedCode, ChangesNote, hasActionCode, useChanges } from './CodeAction';
+import { ActionWords, AnswersMean, ChangedCode, ChangesNote, useChanges } from './CodeAction';
 import { CodeBox, PausedNotice } from './CodeBox';
 import { CodeTalk, TaskDetails } from './CodeTalk';
 import './code.css';
@@ -120,21 +122,6 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
     return () => ro.disconnect();
   }, []);
   return [ref, room && !isMobile];
-}
-
-/** Whether the end of the action `id` has been in view, wherever it stands and scrolls: not known in the first moment, then `below` or `seen`. Without a way to tell it
- *  stays `below`. */
-function useSeen(id: string, end: React.RefObject<HTMLElement | null>, split: boolean): 'unknown' | 'below' | 'seen' {
-  const [seen, setSeen] = useState('');
-  const [below, setBelow] = useState('');
-  useEffect(() => {
-    if (!id || seen === id || !end.current) return undefined;
-    if (typeof IntersectionObserver === 'undefined') { setBelow(id); return undefined; }
-    const look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting)) setSeen(id); else setBelow(id); });
-    look.observe(end.current);
-    return () => look.disconnect();
-  }, [id, seen, end, split]);
-  return seen === id ? 'seen' : below === id ? 'below' : 'unknown';
 }
 
 function CodePage({ head, project, projects, code, canAct, taskId, found, task, own, onProject }: {
