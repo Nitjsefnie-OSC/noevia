@@ -149,5 +149,7 @@ test('the same cards show in the chat: a pipeline task started from Task mode sh
     assert.ok(d.q('section[aria-label="Evidence for revision 2"]'));
     assert.match(d.q('[role="group"][aria-label="Accept the finished change"]').textContent, /Accept and merge into main/);
     assert.deepEqual([...d.qa('ul[aria-label="What the reviewer found"] li')].map((li) => li.textContent), ['Minor · a.js: Rename x', 'Blocker: Missing test']);
+    await d.click(d.byText('button', 'Open in Code'));
+    assert.equal(d.w.location.hash, '#/code/p1/t9', 'where the change itself can be read');
   });
 });

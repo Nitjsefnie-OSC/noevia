@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom, json } = require('./v2-dom-harness.cjs');
+const { standInView } = require('./v2-project-world.cjs');
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -89,9 +90,82 @@ test('in a project chat an administrator\'s message is a chat message: it is nev
   });
 });
 
+/** The chat with one waiting question. `inView` false: its end is held back until `reveal()`. */
+async function asked(approval, fn, inView = true) {
+  const w = world({ history: taskHistory('web'), state: task({ status: 'waiting_approval', approval: { ...APPROVAL, ...approval } }) });
+  await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    const { reveal, restore } = standInView(d, inView);
+    try { await screen(d); await fn(d, w, { reveal, card: d.q('[data-approval="open"]'), answers: () => [...d.q('[data-approval="open"]').querySelectorAll('button')].filter((b) => /Allow|Decline|Accept/.test(b.textContent)).map((b) => `${b.textContent}${b.disabled ? ' (off)' : ''}`) }); } finally { restore(); }
+  });
+}
+const EDIT = { action: 'edit_file', title: 'Edit a.js', command: '', arguments: null, paths: ['a.js'], diff: { path: 'a.js', oldText: 'one\ntwo\n', newText: 'one\n2\n' } };
+
+test('the card allows only what is whole on it: a second file, a cut text or a missing change can only be declined, with the way to Code', async () => {
+  const L = 'x'.repeat(4000);
+  for (const [why, a] of Object.entries({
+    'two files, only the first change came': { ...EDIT, paths: ['a.js', 'b.js'] },
+    'the new text may be cut': { ...EDIT, diff: { path: 'a.js', oldText: 'a', newText: L } },
+    'the old text may be cut': { ...EDIT, diff: { path: 'a.js', oldText: L, newText: 'a' } },
+    'an edit without its change': { ...EDIT, diff: null, arguments: { path: 'a.js' } },
+    'a command nobody handed over': { command: '', arguments: null },
+  })) {
+    await asked(a, async (d, w, { card, answers }) => {
+      assert.deepEqual(answers(), ['Decline'], why);
+      assert.match(card.textContent, /can.t be shown in full, so you can only decline it/, why);
+      assert.ok(!card.querySelector('[data-approval-scope]'), `${why}: nothing says what an Allow would do`);
+      await d.click(d.byText('button', 'Open in Code'));
+      assert.equal(d.w.location.hash, '#/code/p1/t1', why);
+      assert.deepEqual(w.decisions, []);
+    });
+  }
+  await asked({ ...EDIT, paths: ['a.js', 'b.js'] }, async (d, w) => { await d.click(d.byText('button', 'Decline')); await d.settle(100); assert.deepEqual(w.decisions, [{ decision: 'deny', approvalId: 'a1' }]); });
+});
+
+test('the card shows a whole action as Code does: removed lines too, every file, the rest of the call, all of it plain text', async () => {
+  const PLANT = '<img src=x onerror=alert(1)>';
+  const files = Array.from({ length: 7 }, (_, i) => `f${i}.js`);
+  await asked({ ...EDIT, diff: { path: 'a.js', oldText: 'one\ntwo\n', newText: `one\n${PLANT}\n` }, arguments: { mode: PLANT } }, async (d, w, { card, answers }) => {
+    assert.deepEqual([...card.querySelectorAll('[data-line]')].map((x) => [x.dataset.line, x.querySelector('.code-text').textContent]), [['same', 'one'], ['del', 'two'], ['add', PLANT], ['same', PLANT]]);
+    assert.ok(!card.querySelector('img'));
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+    assert.ok(!d.byText('button', 'Open in Code'));
+  });
+  await asked({ action: 'delete', command: '', arguments: null, paths: files }, async (d, w, { card, answers }) => {
+    assert.deepEqual([...card.querySelectorAll('[data-approval-files] li')].map((x) => x.textContent), files, 'not the first five');
+    assert.deepEqual(answers(), ['Allow once', 'Decline']);
+  });
+});
+
+test('a server that lists every change: the card shows them all and allows them; what is cut, also in a note, can only be declined', async () => {
+  const one = (path, oldText, newText, over = {}) => ({ path, oldText, newText, oldCut: false, newCut: false, ...over });
+  const two = [one('a.js', 'a\n', 'b\n'), one('b.js', null, 'new\n')];
+  await asked({ ...EDIT, paths: ['a.js', 'b.js'], changes: two, changesTotal: 2 }, async (d, w, { card, answers }) => {
+    assert.deepEqual([...card.querySelectorAll('[data-action-change] .code-head > span:first-child')].map((x) => x.textContent), ['a.js', 'b.js']);
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+  });
+  await asked({ ...EDIT, changes: [two[0]], changesTotal: 2 }, async (d, w, { card, answers }) => { assert.match(card.textContent, /1 more change isn.t listed/); assert.deepEqual(answers(), ['Decline']); });
+  await asked({ arguments: null, changes: [], changesTotal: 0, notes: [{ text: 'It on', cut: true }] }, async (d, w, { card, answers }) => { assert.match(card.textContent, /The rest of this note is missing/); assert.deepEqual(answers(), ['Decline']); });
+});
+
+test('until the end of a long command was in view the card only takes a Decline, and says how far it goes on', async () => {
+  const command = Array.from({ length: 161 }, (_, i) => `echo ${i}`).join('\n');
+  await asked({ command, arguments: null }, async (d, w, { reveal, card, answers }) => {
+    assert.deepEqual(answers(), ['Allow once (off)', 'Decline', 'Allow for this task (off)']);
+    assert.equal(card.querySelector('[data-question-more]').textContent, 'It goes on below: 161 lines in all');
+    assert.equal(card.querySelectorAll('[data-line]').length, 161, 'none of it folded away');
+    await reveal();
+    assert.deepEqual(answers(), ['Allow once', 'Decline', 'Allow for this task']);
+    assert.ok(!card.querySelector('[data-question-more]'));
+    await d.click(d.byText('button', 'Allow once')); await d.settle(100);
+    assert.deepEqual(w.decisions, [{ decision: 'approve', approvalId: 'a1' }]);
+  }, false);
+});
+
 test('a saved task: the card shows, and the permission question has the three classic answers', async () => {
   const w = world({ history: taskHistory('web') });
   await withDom(server, { role: 'admin', hash: '#/chat/c1', handler: w.handler }, async (d) => {
+    const { restore } = standInView(d);
+    try {
     await screen(d);
     const card = d.q('section[aria-label="Task in web"]');
     assert.ok(card, 'the task card shows');
@@ -106,6 +180,7 @@ test('a saved task: the card shows, and the permission question has the three cl
     assert.match(d.q('section[aria-label="Task in web"]').textContent, /Completed/);
     assert.match(d.q('section[aria-label="Task in web"]').textContent, /All done/);
     assert.equal(d.byText('button', 'Cancel task'), undefined, 'no Cancel once it has finished');
+    } finally { restore(); }
   });
 });
 

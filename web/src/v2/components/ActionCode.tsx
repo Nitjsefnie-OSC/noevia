@@ -1,0 +1,42 @@
+import type { CodeApproval } from '../../shared/code/api';
+import { showDirectionControls } from '../../shared/visible-controls';
+import { plainRows } from '../lib/code-diff';
+import { actionParts } from '../lib/question-model';
+import '../i18n/projects';
+import { useT } from '../i18n';
+import { CodeHead, CodeLines, LineCount } from './CodeLines';
+
+/** Whether the action has anything to read as code. */
+export function hasActionCode(a: CodeApproval): boolean {
+  const p = actionParts(a);
+  return a.action !== 'approve_plan' && a.action !== 'review_change' && !!(p.command || p.notes.length || p.changes.length || p.unlisted || p.paths.length || p.rest.length);
+}
+
+/** The action itself, whole: the command, every change, the files, and whatever else the call carries. Nothing here is ever cut or folded away; what the server cut is said
+ *  where it is missing. */
+export function ActionCode({ approval }: { approval: CodeApproval }) {
+  const t = useT();
+  const { command, notes, changes, unlisted, paths, rest } = actionParts(approval);
+  return (
+    <div className="code-parts" data-action-code="">
+      {command && <section><CodeHead name={t('projects.approval.command')} /><CodeLines plain label={t('projects.approval.command')} rows={plainRows(command)} /></section>}
+      {notes.map((n, i) => (
+        <section key={`note ${i}`} data-action-note="">
+          <CodeHead name={t('projects.code.q.note')} />
+          <p dir="auto" className="code-words">{showDirectionControls(n.text)}</p>
+          {n.cut && <p className="code-missing" data-action-cut="">{t('projects.code.q.noteCut')}</p>}
+        </section>
+      ))}
+      {changes.map((c, i) => (
+        <section key={`change ${i}`} data-action-change="">
+          {c.path !== null && <CodeHead name={c.path}>{c.known && <LineCount rows={c.rows} />}</CodeHead>}
+          {c.rows.length > 0 && <CodeLines plain={!c.known} label={t('projects.approval.changesTo', { path: c.path ?? '' })} rows={c.rows} />}
+          {c.cut && <p className="code-missing" data-action-cut="">{t(c.path === null ? 'projects.code.q.changeUnshown' : 'projects.code.q.changeCut')}</p>}
+        </section>
+      ))}
+      {unlisted > 0 && <p className="code-missing" data-action-cut="">{t.plural('projects.code.q.unlisted', unlisted)}</p>}
+      {paths.length > 0 && <section data-approval-files=""><CodeHead name={t('projects.approval.files')} /><ul className="code-files">{paths.map((p, i) => <li key={`${i}:${p}`}>{showDirectionControls(p)}</li>)}</ul></section>}
+      {rest.map(([name, text]) => <section key={name} data-action-rest=""><CodeHead name={name} /><CodeLines plain label={name} rows={plainRows(text)} /></section>)}
+    </div>
+  );
+}

@@ -62,6 +62,9 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
   await p.route(/\/api\/code\/active$/, (route) => { const t = ROWS.filter((r) => ['running', 'waiting_approval'].includes(r.status)); return j(route, { tasks: t, total: t.length }); });
   await p.route(/\/api\/projects\/(garden|recipes|bikes)\/code$/, (route) => (paused && /garden/.test(route.request().url()) ? j(route, { error: 'diary_tainted_external_refused' }, 403) : j(route, STATE(/projects\/(\w+)/.exec(route.request().url())[1]))));
   await p.route(/\/api\/projects\/\w+\/code\/\w+\/changes$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'src/calendar.ts', patch: PATCH, truncated: false }] })));
+  // A chat that started a task: the same question on the card there. The second one is an edit of two files of which an older server hands over one.
+  await p.route(/\/api\/chats\/qa-c1\/history$/, (route) => (route.request().method() === 'GET' ? j(route, { revision: 'r1', history: [{ role: 'user', content: 'Update the search library' }, { role: 'assistant', content: 'Started a task.', coworkTask: { projectId: 'recipes', taskId: oldServer ? 'two' : 'r3', repository: 'recipes-app' } }] }) : j(route, { ok: true, revision: 'r2' })));
+  await p.route(/\/api\/projects\/recipes\/code\/(r3|two)$/, (route) => { const r3 = TASKS.recipes.find((t) => t.id === 'r3'); return j(route, oldServer ? { ...r3, id: 'two', approval: { id: 'ap-two', action: 'edit_file', title: 'Edit two files', kind: 'edit', command: '', paths: ['src/a.ts', 'src/b.ts'], reason: '', arguments: null, diff: { path: 'src/a.ts', oldText: 'one\n', newText: 'two\n' } } } : r3); });
   await p.route(/\/novie-switch$/, (route) => j(route, { available: true, enabled: true, state: 'on', candidateTokens: [], jobsPaused: true }));
 }
 
@@ -152,9 +155,14 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await go('#/code/99999999-9999-4999-8999-999999999999', '.code-note button'); await shot('nowhere');
       check(await p.locator('.code-note').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && e.innerText.trim().length > 20; }), `${at}: an address that leads nowhere says so in view`);
       await go('#/code/g2', '[data-changes] .code-lines'); check((await p.evaluate(() => location.hash)) === '#/code/garden/g2', `${at}: a task's address without its project finds it`);
+      await go('#/chat/qa-c1', '[data-approval="open"]'); await p.locator('[data-approval="open"] button').first().scrollIntoViewIfNeeded(); await p.waitForTimeout(200); await shot('chat');
+      const card = await p.locator('[data-approval="open"]').evaluate((e) => { const b = e.getBoundingClientRect(); return { inside: [...e.querySelectorAll('*')].every((x) => { const c = x.getBoundingClientRect(); return !c.width || (c.left >= b.left - 1 && c.right <= b.right + 1); }), on: [...e.querySelectorAll('button')].filter((x) => !x.disabled).length }; });
+      check(card.inside && card.on === 3, `${at}: in chat, a whole command in view has its three answers, and nothing sticks out (${JSON.stringify(card)})`);
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
       await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('locked');
       check((await p.locator('[role="alert"]').count()) === 0, `${at}: an older server is no error`);
+      await go('#/chat/qa-c1', '[data-approval="open"]'); await p.locator('[data-approval="open"]').scrollIntoViewIfNeeded(); await shot('chat-declines');
+      check(await p.locator('[data-approval="open"] button', { hasText: /Allow|Erlauben/ }).count() === 0 && await p.locator('[data-approval="open"] button').count() === 2, `${at}: in chat, a change that is not whole can only be declined or opened in Code`);
       await go('#/projects/recipes/code', '[data-code-box]');
       check((await p.locator('[data-code-paused]').count()) === 0, `${at}: Novie's Diary switch being on says nothing about his own tasks`);
       check((await p.evaluate(() => location.hash)) === '#/code/recipes', `${at}: the old address opens here`);
