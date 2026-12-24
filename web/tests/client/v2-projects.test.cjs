@@ -617,6 +617,45 @@ test('memory: the same line changed on both sides asks; the new text can be take
   }
 });
 
+test('memory: what he types while it is being saved stays in the box, and a line from elsewhere is not lost with the next save', async () => {
+  const save = held();
+  await withDom(async (d) => {
+    await memoryCard(d, 'One\nTwo\nThree\nFour');
+    await d.click(d.byText('button', 'Save memory'));
+    await d.settle();
+    await d.setValue(d.q('textarea'), 'One\nTwo\nThree\nFour\nFive');
+    // Saved, together with a line another device had added.
+    d.world.projects[0].memories = ['One', 'Two', 'Three', 'Four', 'From elsewhere'];
+    save.answer(json({ ok: true, memories: d.world.projects[0].memories }));
+    await d.settle();
+    assert.equal(d.q('textarea')?.value, 'One\nTwo\nThree\nFour\nFive');
+    save.over = true;
+    await d.click(d.byText('button', 'Save memory'));
+    await d.settle();
+    assert.equal(!!d.q('textarea'), false);
+    assert.deepEqual(d.world.projects[0].memories, ['One', 'Two', 'Three', 'Four', 'Five', 'From elsewhere']);
+  }, { onRequest: (...a) => (save.over ? undefined : save.onRequest(...a)) });
+});
+
+test('memory: more lines, or a longer one, than the server keeps: said, and not saved cut', async () => {
+  const rust = require('node:fs').readFileSync(path.join(ROOT, '..', 'rs', 'crates', 'server-projects', 'src', 'config.rs'), 'utf8');
+  const most = Number(/const MEMORIES_MAX: usize = (\d+);/.exec(rust)[1]), longest = Number(/wtf16::slice\(js::trim\(m\), (\d+)\)/.exec(rust)[1]);
+  await withDom(async (d) => {
+    const lines = (n) => Array.from({ length: n }, (_, i) => `Line ${i}`).join('\n');
+    const over = () => d.q('[data-memory-over]')?.textContent ?? '', off = () => d.byText('button', 'Save memory').disabled;
+    await memoryCard(d, lines(most + 2));
+    assert.deepEqual([over(), off()], [`The memory holds ${most} lines at most. These are ${most + 2}.`, true]);
+    await d.setValue(d.q('textarea'), `${lines(most)}\n\n`);
+    assert.deepEqual([over(), off()], ['', false]);
+    await d.setValue(d.q('textarea'), `One\n${'x'.repeat(longest + 1)}`);
+    assert.match(over(), new RegExp(`A line holds ${longest} characters at most\\. This one is longer: “x{40}…”`));
+    assert.equal(off(), true);
+    await d.setValue(d.q('textarea'), 'x'.repeat(longest));
+    assert.deepEqual([over(), off()], ['', false]);
+    assert.equal(configs(d.world).length, 0);
+  });
+});
+
 test('memory: Forget takes the line that was asked about, also when the list moved under the question', async () => {
   await withDom(async (d) => {
     await memoryCard(d);

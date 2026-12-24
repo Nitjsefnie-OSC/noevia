@@ -48,6 +48,8 @@ const unsaved = new Map<string, Unsaved>();
 const onFailed = new Set<(key: string, message: string) => void>();
 /** What the server keeps of instructions, counted as it counts (UTF-16 units). More could be typed but not saved, so the box ends here. */
 const INSTRUCTIONS_MAX = 8000;
+/** The most lines of a project's memory, and the most characters of one, counted the same way. The server cuts the rest, so it is said before. */
+const MEMORY_LINES = 50, MEMORY_LINE = 500;
 
 /**
  * A text box for a value saved on the project. Follows the saved value until the person starts typing. When the saved value then changes elsewhere (another
@@ -235,8 +237,17 @@ function Memory({ project }: { project: Project }) {
       return answer.saved;
     } });
   };
+  const typed = useRef(draft);
+  typed.current = draft;
+  const lines = parseMemory(draft);
+  const long = lines.find((line) => line.length > MEMORY_LINE);
+  const over = lines.length > MEMORY_LINES ? t('projects.cards.memTooMany', { count: lines.length, max: MEMORY_LINES })
+    : long ? t('projects.cards.memTooLong', { max: MEMORY_LINE, line: `${long.slice(0, 40).trimEnd()}…` }) : '';
   const save = async () => {
-    if (await write(parseMemory(draft), base, t('projects.cards.memSaveFailed'))) setEditing(false);
+    if (!await write(lines, base, t('projects.cards.memSaveFailed'))) return;
+    if (typed.current === draft) { setEditing(false); return; }
+    // He typed on while it was saved: the box stays, and the next save starts from what this one sent, so that lines from elsewhere aren't taken for ones he forgot.
+    setBase(lines);
   };
   const confirmForget = async () => {
     const target = forget;
@@ -257,6 +268,7 @@ function Memory({ project }: { project: Project }) {
       {editing ? (
         <>
           <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={5} aria-label={t('projects.cards.memAria')} placeholder={t('projects.cards.memPlaceholder')} className={BOX} />
+          {over && <p role="alert" data-memory-over="" className="text-sm text-danger">{over}</p>}
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}
           {now && (
             <div role="group" aria-label={t('projects.cards.instrChangedShort')} data-memory-changed="" className="flex flex-col gap-2">
@@ -270,7 +282,7 @@ function Memory({ project }: { project: Project }) {
           )}
           <div className="flex justify-end gap-2">
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(false); setNow(null); clearError(); }}>{t('common.cancel')}</Button>
-            {!now && <Button size="sm" variant="brand" disabled={busy || !isDirty(memoryText(base), draft)} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>}
+            {!now && <Button size="sm" variant="brand" disabled={busy || !!over || !isDirty(memoryText(base), draft)} onClick={() => void save()}>{busy ? t('common.saving') : t('projects.cards.saveMemory')}</Button>}
           </div>
         </>
       ) : (
