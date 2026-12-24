@@ -213,7 +213,7 @@ test('instructions: unsaved words come back beside newer instructions from anoth
     await mount(React.createElement(live(InstructionsCard)));
     await settle();
     await setValue(q('textarea'), 'Mine');
-    assert.equal(choice(q), null, 'nothing changed elsewhere yet');
+    assert.equal(!!choice(q), false, 'nothing changed elsewhere yet');
     await mount(React.createElement('p', null, 'another page'));
     world.projects[0].instructions = 'From the other device';
     w.dispatchEvent(new w.Event('noevia:workspace-changed'));
@@ -222,10 +222,10 @@ test('instructions: unsaved words come back beside newer instructions from anoth
     await settle();
     assert.equal(q('textarea').value, 'Mine');
     assert.match(choice(q).textContent, /changed somewhere else since you started.*From the other device/);
-    assert.equal(byText('button', 'Save instructions'), undefined, 'no way past the question');
+    assert.equal(!!byText('button', 'Save instructions'), false, 'no way past the question');
     await click(byText('button', 'Use the new text'));
     assert.equal(q('textarea').value, 'From the other device');
-    assert.equal(choice(q), null);
+    assert.equal(!!choice(q), false);
     assert.equal(configs(world).length, 0, 'nothing was written over');
   });
 });
@@ -243,7 +243,7 @@ test('instructions: Save looks first; newer text from another device this page h
     assert.equal(configs(world).length, 0);
     assert.match(choice(q).textContent, /removed somewhere else since you started/);
     await click(byText('button', 'Keep mine'));
-    assert.equal(choice(q), null);
+    assert.equal(!!choice(q), false);
     await click(byText('button', 'Save instructions'));
     await settle();
     assert.deepEqual(configs(world).map((r) => r.body), [{ instructions: 'Mine' }]);
@@ -264,7 +264,7 @@ test('instructions: typing on while the save is under way is not taken for a cha
     world.projects[0].instructions = 'One';
     answer(json({ ok: true }));
     await settle();
-    assert.equal(choice(q), null);
+    assert.equal(!!choice(q), false);
     assert.equal(q('textarea').value, 'One and two');
     assert.equal(byText('button', 'Save instructions').disabled, false);
     await click(byText('button', 'Discard'));
@@ -283,10 +283,10 @@ test('instructions on a phone: a save that fails after the row was closed is sai
     await click(byText('button', 'Save instructions'));
     await settle();
     await click(instrRow(q));
-    assert.equal(q('[role=alert]'), null);
+    assert.equal(!!q('[role=alert]'), false);
     answer(json({ error: 'HTTP 500 /api/x' }, 500));
     await settle();
-    assert.equal(q('textarea'), null, 'still closed');
+    assert.equal(!!q('textarea'), false, 'still closed');
     assert.match(q('[role=alert]').textContent, /Could not save the instructions/);
     // The same with the page left before the answer comes.
     await click(instrRow(q));
