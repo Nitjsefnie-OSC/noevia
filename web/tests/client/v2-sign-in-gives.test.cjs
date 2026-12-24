@@ -132,9 +132,11 @@ test('the card and the picker name exactly the same models', async () => {
   await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
     await picker(d, { chatModel: { choice: null, onChoose: (c) => picks.push(c) } });
     const rows = d.qa('[data-subscription-row="claude-cli"]');
-    assert.deepEqual(rows.map((r) => r.querySelector('.font-medium').textContent), ['Synth Large', 'Synth Small']);
+    assert.deepEqual(rows.map((r) => r.querySelector('.font-medium').textContent), ['Claude, its standard model', 'Synth Large', 'Synth Small']);
+    assert.equal(d.q('[data-program-models="claude-cli"]').textContent, 'Claude Code lists these models. Your plan decides which of them answer.');
+    assert.equal(d.qa('[data-program-models]').length, 1, 'no heading where nothing is listed');
     assert.match(d.q('[data-subscription-row="gemini-cli"]').textContent, /Gemini, its standard model/);
-    await d.click(rows[1]);
+    await d.click(rows[2]);
     assert.deepEqual(picks, [{ routing: 'manual', source: 'cli:claude-cli', model: 'synth-small' }]);
   });
 });
@@ -238,6 +240,7 @@ test('old connection: a model the new sign-in does not have is chosen by the per
   assert.equal(lib.targetFor({ model: 'gone' }, two), '');
   assert.equal(lib.targetFor({}, two), '');
   assert.deepEqual(lib.newModels(null, 'Std'), [{ id: 'codex-cli', name: 'Std' }]);
+  assert.deepEqual(lib.newModels(two, 'Std').map((m) => m.id), ['codex-cli', 'a', 'b']);
   assert.equal(lib.targetFor({ model: 'gone' }, lib.newModels(null, 'Std')), 'codex-cli');
   await withDom(server, { hash: '#/settings', handler: world({ accounts: [account('codex', { models: two })], projects: [project('p1')] }) }, async (d) => {
     await cards(d, '[data-old-chatgpt]');
@@ -257,4 +260,45 @@ test('old connection: a model the new sign-in does not have is chosen by the per
     await d.waitFor(() => d.q('[data-old-default]'), { what: 'the default that still uses it' });
     assert.equal(d.q('[data-old-remove]'), null);
   });
+});
+
+test('the answer of the server part (noevia#4663) reads as it is meant', async () => {
+  const { parseCliProvider } = await server.ssrLoadModule('/src/shared/cli-providers-api.ts');
+  const { signInGives } = await server.ssrLoadModule('/src/v2/lib/sign-in-gives.ts');
+  const no = (reason) => ({ ok: false, reason });
+  const yes = { ok: true, reason: null };
+  const harnesses = [{ id: 'claude-code', label: 'Claude Code', available: false, reason: 'not_installed', authModes: [], signedIn: true, localEndpoint: true, version: '' }, { id: 'codex', label: 'Codex', available: false, reason: 'cannot_pin', authModes: [], signedIn: true, localEndpoint: true, version: '' }];
+  const read = (cli, over) => signInGives(parseCliProvider(account(cli, over)), LISTED, harnesses);
+  const claude = read('claude', { uses: { chat: yes, code: no('not_installed') }, models: [{ id: 'opus', name: 'Opus' }] });
+  assert.deepEqual([claude.verdict, claude.chat, claude.code, claude.codeReason, claude.models.length], ['gives', 'any', 'no', 'not_installed', 1]);
+  assert.equal(read('codex', { uses: { chat: yes, code: no('cannot_pin') }, models: null }).codeReason, 'cannot_pin');
+  const agy = read('agy', { uses: { chat: yes, code: no('not_installed') }, models: null });
+  assert.deepEqual([agy.code, agy.codeReason, agy.models], ['no', 'not_installed', null]);
+  // Code itself off: the server says not_installed, the page has no Code to speak of.
+  assert.equal(signInGives(parseCliProvider(account('claude', { uses: { chat: yes, code: no('not_installed') } })), LISTED, null).code, null);
+  const old = signInGives(parseCliProvider(account('codex', { uses: { chat: no('runner_old'), code: no('cannot_pin') }, models: null })), [HOME], harnesses);
+  assert.deepEqual([old.verdict, old.chatReason], ['none', 'runner_old']);
+  assert.equal(signInGives(parseCliProvider(account('claude', { state: 'signed_out', uses: { chat: no(null), code: no(null) }, models: null })), [HOME], harnesses), null, 'not signed in: the state says it');
+});
+
+test('a named model in a project is saved, shown and checked by its name; one the program does not list is said', async () => {
+  const models = [{ id: 'gpt-6-sol', name: 'GPT-6-Sol' }];
+  const accounts = [account('codex', { models })];
+  const pr = project('p1', { provider: 'default', routing: 'auto', model: undefined });
+  const st = { accounts, projects: [pr] };
+  await withDom(server, { hash: '#/chat', handler: world(st) }, async (d) => {
+    await picker(d, { project: pr });
+    const named = d.qa('[data-subscription-row="codex-cli"]').find((r) => /GPT-6-Sol/.test(r.textContent));
+    await d.click(named);
+    assert.deepEqual(st.puts, [['p1', { provider: 'codex-cli', routing: 'manual', model: 'gpt-6-sol' }]]);
+  });
+  for (const [model, chip, on, gone] of [['gpt-6-sol', 'GPT-6-Sol', 'GPT-6-Sol', null], ['codex-cli', 'ChatGPT', 'ChatGPT, its standard model', null], ['gpt-4-old', 'GPT-4-Old', null, 'GPT-4-Old is not available here any more. Choose another model.']]) {
+    const at = project('p1', { provider: 'codex-cli', model });
+    await withDom(server, { hash: '#/chat', handler: world({ accounts, projects: [at] }) }, async (d) => {
+      await picker(d, { project: at });
+      assert.match(d.q('button[aria-label^="Model "]').textContent, new RegExp(`^${chip}`));
+      assert.deepEqual(d.qa('[data-subscription-row][aria-selected="true"] .font-medium').map((e) => e.textContent), on ? [on] : []);
+      assert.equal(d.q('[data-model-gone]')?.textContent ?? null, gone);
+    });
+  }
 });

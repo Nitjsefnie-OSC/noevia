@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { Fragment, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import {AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon, Lock } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useIsMobile } from '../lib/use-mobile';
@@ -21,7 +21,7 @@ import { displayNamer, modelDisplayName } from '../../shared/model-display-name'
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { plainError } from '../lib/errors';
 import { engineHostName } from '../lib/machines-view';
-import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, contextChoiceOffered, isKnownCliRowId, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
+import { CODEX_CLI, PICK_WORDS, activeProviderId, cliName, cliProgram, contextChoiceOffered, isKnownCliRowId, programModelName, machineModels, modelSource, providerPatch, type ModelSource } from '../lib/model-pick';
 import { AUTO_CHOICE, chipName, isExternalSource, modelChoice, roleChoice, sourceChoice, type ChatModelChoice } from '../lib/chat-model-choice';
 import { groupModels, matchesQuery, tierModel } from '../lib/model-tiers';
 import {
@@ -235,6 +235,12 @@ function UnavailableRows({ items }: { items: readonly UnavailableModelItem[] }) 
 
 /** The full name for a screen reader. It always holds the word on the button, so saying that word presses it. */
 export const addName = (short: string, full: string): string => (full.toLowerCase().includes(short.toLowerCase()) ? full : `${short}: ${full}`);
+
+/** Whether `m` is what the project answers with on this account: a name it saved, else the account's standard model. */
+function isProjectAccountModel(project: Project, g: CloudGroup, m: CloudModelEntry): boolean {
+  if (project.provider !== g.providerId) return false;
+  return m.wireModel === (project.routing === 'manual' && project.model ? project.model : g.providerId);
+}
 
 function PickerList({ project, chatModel, isMobile, onDone }: { project: Project | null; chatModel?: ChatModelProp; isMobile: boolean; onDone: () => void }) {
   const t = useT();
@@ -517,9 +523,15 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const rowId = choice
       ? choice.source?.replace(/^(cli|provider):/, '') ?? (isCloudModel(choice.model) ? choice.model.slice('provider:'.length).split('/')[0] : '')
       : effectiveScope === 'project' && project?.provider && project.provider !== 'lemonade' ? project.provider : '';
-    if (!rowId || rowId === 'local' || listedProviders.some((p) => p.id === rowId)) return '';
+    if (!rowId || rowId === 'local') return '';
+    if (listedProviders.some((p) => p.id === rowId)) {
+      // The account is there, but its program does not list this name: the server refuses it.
+      const model = choice ? choice.model : project?.routing === 'manual' ? project.model : null;
+      const group = isKnownCliRowId(rowId) && (!choice || choice.source?.startsWith('cli:')) ? cloud.find((g) => g.providerId === rowId) : undefined;
+      return model && group && !group.models.some((m) => m.wireModel === model) ? programModelName(model) : '';
+    }
     return choice ? cloudChipName(choice.model, choice.source) : cliName(rowId) ?? project?.model ?? rowId;
-  }, [accounts, effectiveScope, activeChoice, project, listedProviders]);
+  }, [accounts, effectiveScope, activeChoice, project, listedProviders, cloud]);
 
   // Why no account is offered in a chat, when it is the server that leaves them out as a whole.
   const accountsWhy = includeCloud || !signInsOn || accounts === 'failed' ? ''
@@ -724,7 +736,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     }
     if (project) {
       if (group.subscription) {
-        void save(providerPatch(providers, group.providerId, projectSource), true);
+        void save(entry.wireModel === group.providerId ? providerPatch(providers, group.providerId, projectSource) : { provider: group.providerId, routing: 'manual', model: entry.wireModel }, true);
       } else {
         void save({ provider: group.providerId, routing: 'manual', model: entry.wireModel }, true);
       }
@@ -734,7 +746,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const isCloudEntryChecked = (group: CloudGroup, entry: CloudModelEntry): boolean => {
     if (effectiveScope === 'chat') return choiceMatchesCloudEntry(activeChoice, entry);
     if (!project) return false;
-    if (group.subscription) return project.provider === group.providerId;
+    if (group.subscription) return isProjectAccountModel(project, group, entry);
     return project.provider === group.providerId && project.routing === 'manual' && project.model === entry.wireModel;
   };
 
@@ -1006,7 +1018,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
   const isLocalDefault = (name: string) => !!project && projectSource === 'local' && project.routing === 'manual' && project.model === name;
   const isCloudDefault = (g: CloudGroup, m: CloudModelEntry) => {
     if (!project) return false;
-    if (g.subscription) return project.provider === g.providerId;
+    if (g.subscription) return isProjectAccountModel(project, g, m);
     return project.provider === g.providerId && project.routing === 'manual' && project.model === m.wireModel;
   };
 
@@ -1017,7 +1029,9 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
     const showDefault = isCloudDefault(g, m);
     const hint = shortcutMap.get(m.id);
     const isFav = favorites.includes(m.id);
-    const subNote = g.subscription === 'claude'
+    const standard = m.wireModel === g.providerId;
+    // Said once for the account, on its first line; the named models stand under their own heading.
+    const subNote = !standard ? null : g.subscription === 'claude'
       ? t('chat.model.claudeNote')
       : g.subscription === 'codex'
         ? t('chat.model.codexNote')
@@ -1026,7 +1040,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
           : null;
     const markLabel = cliName(g.providerId, g.label) ?? g.label;
     // No model is named to the account's program then, so it answers with its standard one: said as a model, not as an account.
-    const name = g.subscription && m.wireModel === g.providerId ? t('chat.model.standard', { name: m.name }) : m.name;
+    const name = g.subscription && standard ? t('chat.model.standard', { name: m.name }) : m.name;
     return (
       <div key={m.id} role="none" data-model-row-group className={cn(rowWrap, checked && 'is-selected')}>
         <button
@@ -1180,7 +1194,15 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 
         {subCloudList.length > 0 && (
           <div role="group" aria-label={t('chat.model.subscriptions')} data-model-subscriptions className="flex flex-col gap-0.5 pt-0.5">
-            {subCloudList.flatMap((g) => g.models.map((m) => renderCloudRow(g, m)))}
+            {subCloudList.map((g) => {
+              const first = g.models.findIndex((m) => m.wireModel !== g.providerId);
+              return g.models.map((m, i) => (
+                <Fragment key={m.id}>
+                  {i === first && <p role="none" data-program-models={g.providerId} className="px-2.5 pt-1.5 pb-0.5 text-xs text-fg-subtle">{t('chat.model.programModels', { program: cliProgram(g.providerId) ?? g.label })}</p>}
+                  {renderCloudRow(g, m)}
+                </Fragment>
+              ));
+            })}
           </div>
         )}
 
@@ -1608,10 +1630,12 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
       ? (shown.source?.startsWith('provider:')
         ? null
         : shown.source?.startsWith('cli:')
-          ? (cliName(shown.model) ?? cliName(shown.source.slice('cli:'.length)))
+          ? cloudChipName(shown.model, shown.source)
           : cliName(legacyCliRow))
       : null)
-    : (project?.provider && isKnownCliRowId(project.provider) ? cliName(project.provider) : null);
+    : (project?.provider && isKnownCliRowId(project.provider)
+      ? (project.routing === 'manual' && project.model && project.model !== project.provider ? programModelName(project.model) : cliName(project.provider))
+      : null);
   const name = perChat || own
     ? chipName(shown, t('chat.model.auto'), (m, src) => (isExternalSource(src) || isCloudModel(m) ? cloudChipName(m, src) : modelDisplayName(m)))
     : onCli ? onCli : project && project.routing === 'manual' && project.model ? modelDisplayName(project.model) : t('chat.model.auto');

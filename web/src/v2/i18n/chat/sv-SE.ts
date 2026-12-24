@@ -510,6 +510,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.projectChatsOnly": "Bara som ett projekts egen modell",
   "chat.model.oldConnection": "{name} (gammal anslutning)",
   "chat.model.standard": "{name}, standardmodellen",
+  "chat.model.programModels": "{program} listar de här modellerna. Din plan avgör vilka av dem som svarar.",
   "chat.model.accountsFailed": "Det gick inte att läsa in modellerna från dina konton.",
   "chat.model.gone": "{name} finns inte här längre. Välj en annan modell.",
   "chat.model.accountsOff": "Dina konton kan inte svara i chattar just nu: det är avstängt på den här servern, eller så ger den inget svar om det.",

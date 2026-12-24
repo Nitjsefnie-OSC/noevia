@@ -1753,6 +1753,9 @@ http.createServer(async (req, res) => {
     state.chatCalls += 1;
     state.lastChat = b;
     // #223: a request that names a model (`routing` 'manual') is answered by that model, and the reply text says which two fields arrived, so a test can read them.
+    // As the server (noevia#4663): a model the account's program does not list is refused before anything is sent to it.
+    const pickedRow = signIns && typeof b.source === 'string' && b.source.startsWith('cli:') ? b.source.slice(4) : '';
+    if (pickedRow && b.model !== pickedRow && !(signIns.accounts?.[pickedRow === 'gemini-cli' ? 'agy' : pickedRow.replace(/-cli$/, '')]?.models || []).some((x) => x.id === b.model)) return json({ error: 'The model chosen for this chat is not available.', code: 'chat_model_unavailable' }, 409);
     const choiceNote = PER_CHAT_MODEL && (b.routing !== undefined || b.model !== undefined) ? ` [routing=${b.routing ?? '-'} model=${b.model ?? '-'}${b.role !== undefined ? ` role=${b.role}` : ''}]` : '';
     const choiceModel = PER_CHAT_MODEL && b.routing === 'manual' && typeof b.model === 'string' ? b.model : undefined;
     // C15 Compact: the chat's memory reads lower afterwards.

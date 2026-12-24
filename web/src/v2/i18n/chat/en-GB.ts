@@ -509,6 +509,7 @@ export const EN_GB_CHAT = {
   "chat.model.projectChatsOnly": "Only as a project's own model",
   "chat.model.oldConnection": "{name} (old connection)",
   "chat.model.standard": "{name}, its standard model",
+  "chat.model.programModels": "{program} lists these models. Your plan decides which of them answer.",
   "chat.model.accountsFailed": "Could not load the models of your accounts.",
   "chat.model.gone": "{name} is not available here any more. Choose another model.",
   "chat.model.accountsOff": "Your accounts cannot answer in chats at the moment: this server has that switched off or gives no answer about it.",

@@ -510,6 +510,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.projectChatsOnly": "Bare som et prosjekts egen modell",
   "chat.model.oldConnection": "{name} (gammel tilkobling)",
   "chat.model.standard": "{name}, standardmodellen",
+  "chat.model.programModels": "{program} har disse modellene. Abonnementet ditt avgjør hvilke av dem som svarer.",
   "chat.model.accountsFailed": "Kunne ikke laste modellene fra kontoene dine.",
   "chat.model.gone": "{name} er ikke tilgjengelig her lenger. Velg en annen modell.",
   "chat.model.accountsOff": "Kontoene dine kan ikke svare i samtaler akkurat nå: det er slått av på denne serveren, eller den gir ikke svar om det.",

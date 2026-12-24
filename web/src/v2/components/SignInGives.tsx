@@ -2,12 +2,14 @@
 import { useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useT } from '../i18n';
+import '../i18n/chat';
 import '../i18n/engine';
+import { cliName, cliProgram } from '../lib/model-pick';
 import { givesLine, reasonWords, type SignInGives as Gives } from '../lib/sign-in-gives';
 import { cn } from '../lib/utils';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './ui/collapsible';
 
-export function SignInGives({ gives, account }: { gives: Gives; account: string }) {
+export function SignInGives({ gives, account, rowId }: { gives: Gives; account: string; rowId: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const line = givesLine(t, gives);
@@ -22,6 +24,9 @@ export function SignInGives({ gives, account }: { gives: Gives; account: string 
         <ChevronRight aria-hidden strokeWidth={1.75} className={cn('size-3.5 shrink-0 transition-transform duration-fast', open && 'rotate-90')} />
       </CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-1.5 pt-1 text-xs text-fg-muted">
+        {/* The same lines as in the picker: the standard model first, then what the program itself lists. */}
+        {gives.models && <p className="text-sm text-fg">{t('chat.model.standard', { name: cliName(rowId) ?? account })}</p>}
+        {gives.models && <p data-cli-models-head="" className="max-w-prose">{t('chat.model.programModels', { program: cliProgram(rowId) ?? account })}</p>}
         {gives.models && (
           <ul data-cli-models="" className="flex flex-col gap-0.5 text-sm text-fg">
             {gives.models.map((m) => <li key={m.id} className="min-w-0 break-words">{m.name}</li>)}

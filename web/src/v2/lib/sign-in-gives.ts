@@ -36,7 +36,7 @@ export function signInGives(p: CliProvider, rows: Read<Provider[]>, harnesses: R
   const waiting = chatsOn === null && listed(false);
   const chat = !Array.isArray(rows) || waiting ? null : chatsOn && listed(false) ? 'any' : listed(true) ? 'project' : 'no';
   const harness = Array.isArray(harnesses) ? harnesses.find((h) => h.id === HARNESS_OF[p.cli]) : undefined;
-  const code = !harness ? null : harness.available && harness.signedIn ? 'yes' : 'no';
+  const code = harness ? (harness.available && harness.signedIn ? 'yes' : 'no') : Array.isArray(harnesses) && p.uses?.code?.ok === false ? 'no' : null;
   const verdict = chat === 'any' || chat === 'project' || code === 'yes' ? 'gives'
     : rows === 'loading' || waiting ? 'checking' : rows === 'failed' ? 'failed' : 'none';
   return {

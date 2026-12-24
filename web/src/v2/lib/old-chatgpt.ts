@@ -24,8 +24,8 @@ export const isCloudDefault = (old: OldRow, routing: RoutingModeSettings): boole
 
 export interface NewModel { id: string; name: string }
 
-/** What a project can move to: the new account's models, or its standard one while the server does not list them. */
-export const newModels = (listed: readonly NewModel[] | null, standard: string): NewModel[] => (listed?.length ? [...listed] : [{ id: CODEX_CLI, name: standard }]);
+/** What a project can move to: the new account's standard model, and the ones the server lists by name. */
+export const newModels = (listed: readonly NewModel[] | null, standard: string): NewModel[] => [{ id: CODEX_CLI, name: standard }, ...(listed ?? [])];
 
 /** The picker's providers: once the new sign-in is listed the old one is left out, except where this project or chat is still set to it. */
 export function withoutOldChatGpt(rows: Provider[], keep: { provider?: string | null; source?: string | null; model?: string | null }): Provider[] {

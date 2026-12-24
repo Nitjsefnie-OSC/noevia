@@ -510,6 +510,7 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.model.projectChatsOnly": "Só como modelo próprio de um projeto",
   "chat.model.oldConnection": "{name} (conexão antiga)",
   "chat.model.standard": "{name}, o modelo padrão",
+  "chat.model.programModels": "O {program} lista estes modelos. Seu plano decide quais deles respondem.",
   "chat.model.accountsFailed": "Não foi possível carregar os modelos das suas contas.",
   "chat.model.gone": "{name} não está mais disponível aqui. Escolha outro modelo.",
   "chat.model.accountsOff": "Suas contas não podem responder nas conversas agora: isso está desativado neste servidor, ou ele não informa nada a respeito.",

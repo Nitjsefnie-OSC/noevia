@@ -50,6 +50,7 @@ import {
   cliStatusLine,
   formatTimeLeft,
 } from '../lib/cli-provider-status';
+import { cliProviderRowId } from '../lib/cloud-models';
 import { cn } from '../lib/utils';
 import { Later, lazyNamed } from '../shell/lazy';
 import { OldChatGpt } from './OldChatGpt';
@@ -362,7 +363,7 @@ export function CliProviderCards({
                       <span data-cli-email="" hidden={p.state === 'signed_in'} className="truncate text-xs text-fg-subtle">{p.email}</span>
                     )}
                   </div>
-                  {given && accountKey && <Gives gives={given} account={t(accountKey)} />}
+                  {given && accountKey && <Gives gives={given} account={t(accountKey)} rowId={cliProviderRowId(p.cli)} />}
                   {!isReal && (
                     <p id={`cli-unreported-${p.cli}`} data-cli-unreported="" className="max-w-prose text-xs text-fg-muted">
                       {t('ai.cli.unreported')}

@@ -15,12 +15,15 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
 const freePort = () => new Promise((res, rej) => { const s = net.createServer(); s.once('error', rej); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); }); });
 
 const signedIn = (email, over = {}) => ({ state: 'signed_in', email, checkedAt: Date.now(), ...over });
+// The server's own numbers (noevia#4663): four names, twelve, and none yet for Gemini. The names are made up.
 const NAMES = {
-  claude: [{ id: 'synth-c-large', name: 'Synth Large' }, { id: 'synth-c-mid', name: 'Synth Middle' }, { id: 'synth-c-small', name: 'Synth Small' }],
-  codex: [{ id: 'synth-one', name: 'Synth One' }, { id: 'synth-two', name: 'Synth Two' }],
-  agy: [{ id: 'synth-g', name: 'Synth G' }],
+  claude: [{ id: 'synth-large', name: 'Synth Large' }, { id: 'synth-middle', name: 'Synth Middle' }, { id: 'synth-small', name: 'Synth Small' }, { id: 'synth-tale', name: 'Synth Tale' }],
+  codex: ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'].map((n) => ({ id: `synth-${n}`, name: `Synth ${n[0].toUpperCase()}${n.slice(1)}` })),
+  agy: null,
 };
-const accounts = (models, uses = {}) => Object.fromEntries(['claude', 'agy', 'codex'].map((c) => [c, signedIn('q…@example.invalid', { ...(models ? { models: NAMES[c] } : {}), ...(uses[c] ? { uses: uses[c] } : {}) })]));
+const OK = { ok: true, reason: null };
+const USES = { claude: { chat: OK, code: { ok: false, reason: 'not_installed' } }, codex: { chat: OK, code: { ok: false, reason: 'cannot_pin' } }, agy: { chat: OK, code: { ok: false, reason: 'not_installed' } } };
+const accounts = (models, uses = {}) => Object.fromEntries(['claude', 'agy', 'codex'].map((c) => [c, signedIn('q…@example.invalid', { ...(models ? { models: NAMES[c], uses: USES[c] } : {}), ...(uses[c] ? { uses: uses[c] } : {}) })]));
 const ALL = ['claude-cli', 'codex-cli', 'gemini-cli'];
 const HARNESS = [{ id: 'claude-code', label: 'Claude Code', available: false, reason: 'not_installed', authModes: ['cli_login'], signedIn: true, localEndpoint: true, version: '' }];
 const NOW = { accounts: accounts(false), rows: ALL, old: true, harnesses: HARNESS };
@@ -112,9 +115,10 @@ async function run(browser, { width, height, scheme }) {
 
   // With the server's list of models.
   c = await card(NAMED, 'claude');
-  check(await words(c.locator('[data-cli-gives]')) === '3 models: in Chat, in Code', `${tag}: the number and both places`);
+  check(await words(c.locator('[data-cli-gives]')) === '4 models: in Chat, in Code', `${tag}: the number and both places`);
   await tap(c.locator('[data-cli-gives] button'));
-  check((await c.locator('[data-cli-models] li').allInnerTexts()).join('|') === 'Synth Large|Synth Middle|Synth Small', `${tag}: names on a press`);
+  check((await c.locator('[data-cli-models] li').allInnerTexts()).join('|') === 'Synth Large|Synth Middle|Synth Small|Synth Tale', `${tag}: names on a press`);
+  check(/Claude, its standard model Claude Code lists these models\. Your plan decides which of them answer\. Synth Large/.test(await words(c)), `${tag}: the standard model first, then the program's own list`);
   await shot('3-named-claude-open');
   c = await card(NAMED, 'codex');
   await p.locator('[data-old-project]').first().waitFor();
@@ -158,8 +162,29 @@ async function run(browser, { width, height, scheme }) {
   check(cut.length === 0, `${tag}: no name is cut (${cut.join('|')})`);
   await post('/api/qa-sign-ins', NAMED);
   await openPicker();
-  check(await rows() === 'Synth Large|Synth Middle|Synth Small|Synth One|Synth Two|Synth G', `${tag}: the picker has the cards' models (${await rows()})`);
+  const want = ['Claude, its standard model', ...NAMES.claude.map((m) => m.name), 'ChatGPT, its standard model', ...NAMES.codex.map((m) => m.name), 'Gemini, its standard model'].join('|');
+  check(await rows() === want, `${tag}: the picker has the cards' models, each account's standard one first (${await rows()})`);
+  check((await p.locator('[data-program-models]').evaluateAll((els) => els.map((e) => e.dataset.programModels))).join() === 'claude-cli,codex-cli', `${tag}: named as the program's list, once each`);
+  await fits('the long list');
   await shot('9-picker-named');
+  await p.locator('[data-program-models="codex-cli"]').scrollIntoViewIfNeeded();
+  await shot('9b-picker-named-chatgpt');
+  // A name the server refuses: its sentence, his words kept, another model and once more.
+  await tap(p.locator('[data-model-cloud-row="cli:codex-cli/synth-two"]'));
+  check(/Synth-Two/.test(await p.locator('button[aria-label^="Model "]').first().innerText()), `${tag}: the button names the model`);
+  await post('/api/qa-sign-ins', { ...NAMED, accounts: { ...NAMED.accounts, codex: { ...NAMED.accounts.codex, models: NAMES.codex.filter((m) => m.id !== 'synth-two') } } });
+  await p.locator('textarea').first().fill('Which stars are up tonight?');
+  await p.locator('textarea').first().press('Enter');
+  await p.getByRole('alert').filter({ hasText: "isn't available right now" }).waitFor({ timeout: 10000 });
+  check(await p.getByText('Which stars are up tonight?').count() >= 1, `${tag}: refused with a sentence, his words are still there`);
+  await shot('12-refused');
+  await tap(p.locator('button[aria-label^="Model "]').first());
+  await p.locator('[data-model-gone]').waitFor({ timeout: 8000 });
+  check(/Synth-Two is not available here any more/.test(await words(p.locator('[data-model-gone]'))), `${tag}: the picker says which name is gone`);
+  await tap(p.locator('[data-model-cloud-row="cli:codex-cli/synth-one"]'));
+  await tap(p.getByRole('button', { name: 'Retry' }).first());
+  await p.getByRole('alert').filter({ hasText: "isn't available right now" }).waitFor({ state: 'detached', timeout: 10000 });
+  check(true, `${tag}: another model, once more, and it goes through`);
   await post('/api/qa-sign-ins', NONE);
   await openPicker();
   await p.locator('[data-model-unavailable="signin-none:claude-cli"]').scrollIntoViewIfNeeded();
