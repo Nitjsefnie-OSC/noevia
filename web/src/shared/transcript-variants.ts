@@ -9,7 +9,7 @@
 // - Edit & re-run: the edited user turn holds `branches` (every version of the turn, each with the chat
 //   that followed it) and `branch` (the version shown). The live messages are the shown version's chat.
 
-import type { HistoryEntry, Message, ReplyVariant, TurnBranch } from './types';
+import type { HistoryEntry, Message, MessageStats, ReplyVariant, TurnBranch } from './types';
 import { persistableMessage, storedFailure, storedPause } from './applied-writes';
 import { interruptedFlag, storedInterrupted } from './interrupted-reply';
 import { settleToolCalls } from './tool-call-state';
@@ -18,6 +18,20 @@ import { capVariants } from './variant-cap';
 import { parseFallbacks } from './route-fallbacks';
 import { parseAnsweredBy, parseOverflow } from './answered-by';
 import { genUiSwitchOn, readUi, savedUi, uiFieldsOf } from './genui-answer';
+
+/** noevia#4498: a reply's figures as they are saved: the usage totals and the time to the first word, which only the tab that
+ *  watched the reply holds in `replyExtras`. */
+function savedStats(m: Message): MessageStats | undefined {
+  const first = m.replyExtras?.firstTokenSeconds;
+  return typeof first === 'number' ? { ...m.stats, firstTokenSeconds: first } : m.stats;
+}
+
+/** The longest note read back from a saved reply (the server's own are one or two sentences). */
+const STORED_WARNING_MAX = 1000;
+/** noevia#4498: the note of a saved reply: a non-empty string, bounded. Anything else is no note. */
+function storedWarning(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, STORED_WARNING_MAX) : undefined;
+}
 
 /** One saved history entry as a message. Used when the transcript loads, when another device's copy
  *  is merged in, and when a stored version of a turn is shown again. */
@@ -41,6 +55,7 @@ export function messageFromEntry(h: HistoryEntry, id: string): Message {
     reasoningMs: h.reasoningMs,
     toolCalls: settleToolCalls(h.toolCalls),
     stats: h.stats,
+    ...(h.role === 'assistant' && storedWarning(h.warning) ? { warning: storedWarning(h.warning) } : {}),
     coworkTask: h.coworkTask,
     sources: h.sources,
     ...(h.role === 'user' && h.skill ? { skill: h.skill } : {}),
@@ -70,7 +85,8 @@ function entryOf(m: Message): HistoryEntry {
     reasoning: m.reasoning || undefined,
     reasoningMs: m.reasoningMs,
     toolCalls: m.toolCalls && m.toolCalls.length ? m.toolCalls : undefined,
-    stats: m.stats,
+    stats: savedStats(m),
+    ...(m.role === 'assistant' && m.warning ? { warning: m.warning } : {}),
     coworkTask: m.coworkTask,
     sources: m.sources && m.sources.length ? m.sources : undefined,
     skill: m.role === 'user' ? m.skill : undefined,
@@ -106,7 +122,8 @@ export function answerOf(m: Message): ReplyVariant {
     ...(m.reasoning ? { reasoning: m.reasoning } : {}),
     ...(m.reasoningMs !== undefined ? { reasoningMs: m.reasoningMs } : {}),
     ...(m.toolCalls?.length ? { toolCalls: m.toolCalls } : {}),
-    ...(m.stats ? { stats: m.stats } : {}),
+    ...(savedStats(m) ? { stats: savedStats(m) } : {}),
+    ...(m.warning ? { warning: m.warning } : {}),
     ...(m.senderLabel ? { senderLabel: m.senderLabel } : {}),
     ...(m.routingDecision ? { routingDecision: m.routingDecision } : {}),
     ...(m.routeFallbacks?.length ? { routeFallbacks: m.routeFallbacks } : {}),
@@ -125,12 +142,14 @@ export function answerFields(v: ReplyVariant): Partial<Message> {
     reasoningMs: v.reasoningMs,
     toolCalls: v.toolCalls,
     stats: v.stats,
+    // The stored figures hold the first word's time; the extras belong to the answer shown before.
+    replyExtras: undefined,
     senderLabel: v.senderLabel,
     routingDecision: v.routingDecision,
     routeFallbacks: v.routeFallbacks,
     sources: v.sources,
     error: undefined,
-    warning: undefined,
+    warning: storedWarning(v.warning),
     paused: undefined,
     interrupted: undefined,
     stopped: v.stopped === true ? true : undefined,

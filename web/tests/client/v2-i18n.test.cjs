@@ -586,7 +586,7 @@ const CONVERTED = [
   { file: 'surfaces/AgentHarnesses.tsx' },
   { file: 'data/agents-parse.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-api.ts', registeredBy: 'surfaces/Agents.tsx' }, { file: 'data/agents-schedules-api.ts', registeredBy: 'surfaces/Agents.tsx' },
   { file: 'surfaces/Engine.tsx' }, { file: 'surfaces/AgentsUsageCard.tsx' },
-  { file: 'surfaces/EngineAdmin.tsx' }, { file: 'surfaces/EngineLive.tsx' }, { file: 'surfaces/EngineCalibration.tsx' }, { file: 'surfaces/EngineDevices.tsx' }, { file: 'surfaces/EngineNow.tsx' }, { file: 'surfaces/EngineAnimation.tsx' }, { file: 'surfaces/EngineDrawer.tsx' }, { file: 'surfaces/LayerStrip.tsx' }, { file: 'data/poll.ts' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
+  { file: 'surfaces/EngineAdmin.tsx' }, { file: 'surfaces/EngineLive.tsx' }, { file: 'surfaces/EngineCalibration.tsx' }, { file: 'surfaces/EngineDevices.tsx' }, { file: 'surfaces/EngineNow.tsx' }, { file: 'surfaces/EngineSlots.tsx' }, { file: 'surfaces/EngineAnimation.tsx' }, { file: 'surfaces/EngineDrawer.tsx' }, { file: 'surfaces/LayerStrip.tsx' }, { file: 'data/poll.ts' }, { file: 'data/engine-api.ts' }, { file: 'data/engine-admin.ts' },
   // Models & connections (2026-12-01): Get a model (the paste field) and Connections (cloud accounts, services, machines).
   { file: 'surfaces/EngineGet.tsx' }, { file: 'surfaces/EngineConnections.tsx' },
   { file: 'surfaces/Spaces.tsx' }, { file: 'surfaces/SpacePageEditor.tsx' }, { file: 'surfaces/space-parts.tsx' }, { file: 'lib/spaces-model.ts' },

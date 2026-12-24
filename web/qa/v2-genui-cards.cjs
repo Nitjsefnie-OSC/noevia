@@ -4,7 +4,7 @@
 //   - "/ui six": every v1 node in one card (choices, table, chart, key-value, progress, confirm), the chart's Show as table, nothing
 //     sideways, every control 44 px on a phone.
 //   - One frame per card: nothing inside a card paints a box of its own; choice rows are 48 px or more with thin rules and no outline.
-//   - "/ui form": filled and submitted; the next user turn holds its "Label: value" lines and the card folds to one line; after a reload
+//   - "/ui form": filled and submitted; the next user turn holds its lines, each label in quotes, and the card folds to one line; after a reload
 //     it is still folded, and opens again on tap with every answer in place (W3).
 //   - "/ui choices": answered with the keyboard only on desktop (Shift+Tab from the composer, Enter), by tap on a phone; the folded line has
 //     no box, holds focus, and opens the card with the pick marked. Another card, never answered, folds to "Not answered".
@@ -183,7 +183,7 @@ async function runOn(p, opts) {
   await form.getByLabel('Model').selectOption('f');
   await tap(form.getByLabel('Keep KV in f16'));
   await tap(form.getByRole('button', { name: 'Start run' }));
-  await p.locator('[data-role="user"]', { hasText: 'Run name: Night run' }).waitFor({ timeout: 10000 });
+  await p.locator('[data-role="user"]', { hasText: '“Run name”: Night run' }).waitFor({ timeout: 10000 });
   await p.locator(STATUS, { hasText: 'You answered Night run' }).last().waitFor({ timeout: 10000 });
   await checkFold(p, tap, tag, 'answered form', 'You answered Night run · 32 · Synthetic-Flash · Keep KV in f16');
   check(await p.evaluate(() => document.activeElement?.hasAttribute('data-genui-fold')), `${tag}: focus moved to the folded line`);

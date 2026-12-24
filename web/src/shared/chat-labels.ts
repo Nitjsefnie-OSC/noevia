@@ -131,16 +131,19 @@ export function messageBodyText(t: Translator, m: BodyMessage): string {
  *  supervision pausing is not a failure, and a reply that failed after saving a change still
  *  saved it; the note says so in the interface language. */
 export function pausedNoteText(t: Translator & { plural: (key: string, count: number, params?: Record<string, string | number>) => string },
-  pause: { reason: 'supervision' | 'stopped' | 'declined' | 'sensitive'; applied: number; declined?: string[] }, formatCount: (n: number) => string = String): string {
+  pause: { reason: 'supervision' | 'stopped' | 'declined' | 'unanswered' | 'approved' | 'sensitive'; applied: number; declined?: string[] }, formatCount: (n: number) => string = String): string {
   const count = formatCount(pause.applied);
-  if (pause.reason === 'declined') {
+  if (pause.reason === 'declined' || pause.reason === 'unanswered') {
     // #666: the person declined a write, so the reply ended with no model text. Tool names are
     // shown as the card showed them (#326: the tool's label, never its raw id).
     const tools = (pause.declined || []).map((name) => toolLabel(t, name)).join(', ');
     // No tool name to show (a malformed event or saved entry): the same facts in general words.
     if (!tools) return pause.applied > 0 ? t.plural('chat.paused.stoppedApplied', pause.applied, { count }) : t('chat.paused.declinedNone');
+    if (pause.reason === 'unanswered') return pause.applied > 0 ? t.plural('chat.paused.stoppedApplied', pause.applied, { count }) : t('chat.paused.unanswered', { tools });
     return pause.applied > 0 ? t.plural('chat.paused.declinedApplied', pause.applied, { count, tools }) : t('chat.paused.declined', { tools });
   }
+  // #2968: approved after the page had gone: the step ran, and no answer in words follows.
+  if (pause.reason === 'approved') return pause.applied > 0 ? t.plural('chat.paused.approvedApplied', pause.applied, { count }) : t('chat.paused.approved');
   // #779 F2: a tool result looked sensitive on a cloud route and was not sent on.
   if (pause.reason === 'sensitive') return t('chat.paused.sensitive');
   if (pause.reason === 'supervision') {

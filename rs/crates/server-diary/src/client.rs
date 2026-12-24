@@ -67,6 +67,23 @@ pub struct Sidecar {
     http: reqwest::Client,
 }
 
+/// `request` with one of the service's headers. All but the content type say who asks, or prove it, so they are marked
+/// sensitive: left out of `Debug` output and header compression. A value that is no header value fails the request when
+/// it is sent, as before.
+fn with_header(
+    request: reqwest::RequestBuilder,
+    name: &str,
+    value: &str,
+) -> reqwest::RequestBuilder {
+    match reqwest::header::HeaderValue::from_str(value) {
+        Ok(mut v) => {
+            v.set_sensitive(name != "Content-Type");
+            request.header(name, v)
+        }
+        Err(_) => request.header(name, value),
+    }
+}
+
 impl Sidecar {
     pub fn new(config: DiaryConfig) -> Result<Self, String> {
         let http = reqwest::Client::builder()
@@ -105,7 +122,7 @@ impl Sidecar {
         }
         let mut request = self.http.request(method.clone(), url.clone());
         for (name, value) in headers {
-            request = request.header(name, value);
+            request = with_header(request, name, &value);
         }
         if let Some(body) = body {
             request = request.body(body.clone());
@@ -240,7 +257,8 @@ impl Sidecar {
             .request(method, url)
             .header("Content-Type", "application/json");
         if !self.config.token().is_empty() {
-            request = request.header("Authorization", format!("Bearer {}", self.config.token()));
+            let value = format!("Bearer {}", self.config.token());
+            request = with_header(request, "Authorization", &value);
         }
         if let Some(body) = body {
             request = request.body(body);
@@ -402,6 +420,21 @@ mod tests {
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn a_header_that_says_who_asks_is_marked_sensitive() {
+        let post = || reqwest::Client::new().post("http://127.0.0.1:9/x");
+        let request = with_header(post(), "Authorization", "Bearer qa-synthetic");
+        let request = with_header(request, "Content-Type", "application/json");
+        let request = request.build().unwrap();
+        assert_eq!(request.headers()["authorization"], "Bearer qa-synthetic");
+        assert!(request.headers()["authorization"].is_sensitive());
+        assert!(!request.headers()["content-type"].is_sensitive());
+        assert!(!format!("{request:?}").contains("qa-synthetic"));
+        assert!(with_header(post(), "Authorization", "bad\nvalue")
+            .build()
+            .is_err());
+    }
 
     async fn check_failure(base: String, http: reqwest::Client, expected: CallError) {
         let sidecar = Sidecar {

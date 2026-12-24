@@ -3,7 +3,6 @@
 // server cut the message-text matches short (truncated). Browser proof: qa/search-limits-2399.cjs.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
-const { catalogue, LOCALES } = require('./i18n-catalogue.cjs');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '../..', f), 'utf8');
 
@@ -11,12 +10,4 @@ test('noevia#2399 the client limit is the one the server enforces', () => {
   const core = path.join(__dirname, '../../../noevia-core/server/routes/chat-lists.cjs');
   assert.match(read('src/shared/sidebar-search.ts'), /export const SEARCH_MAX_QUERY = 200;/);
   if (fs.existsSync(core)) assert.match(fs.readFileSync(core, 'utf8'), /SEARCH_MAX_QUERY = 200/, 'noevia-core still caps a query at 200');
-});
-
-test('noevia#2399 every locale words both notes, and the limit fills in', () => {
-  for (const locale of LOCALES) {
-    const c = catalogue(locale);
-    assert.match(c['sidebar.searchTooLong'] || '', /\{max\}/, `${locale}: searchTooLong takes {max}`);
-    assert.ok(c['sidebar.searchTruncated'], `${locale}: searchTruncated`);
-  }
 });

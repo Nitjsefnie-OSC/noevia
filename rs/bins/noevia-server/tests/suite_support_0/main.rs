@@ -37,6 +37,7 @@ mod model_delete;
 mod model_facts_native;
 mod model_library;
 mod model_manager_proxy;
+mod model_manager_recovers;
 mod model_plan;
 mod model_prune_missing;
 mod model_state_writer;

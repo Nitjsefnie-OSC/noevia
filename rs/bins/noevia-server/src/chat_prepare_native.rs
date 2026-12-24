@@ -2280,8 +2280,8 @@ async fn serve(
     // the stored card. With the switch off it is ignored and the person's line goes through as any message does.
     let answered = if generative_ui && !compact && !body.get("uiAnswer").is_nullish() {
         let chat = raw_chat_id.as_str().unwrap_or("");
-        match crate::chat_card_answer::claim(app, &authn.user.id, chat, body.get("uiAnswer")).await
-        {
+        let card = body.get("uiAnswer");
+        match crate::chat_card_answer::claim(app, &authn.user.id, chat, message, card).await {
             Ok(answered) => Some(answered),
             Err(refused) => return Outcome::Response(card_answer_refusal(refused)),
         }
@@ -4042,11 +4042,9 @@ async fn serve(
             return Outcome::Defer(NEW_PROJECT_CHAT_SAVE);
         }
     }
-    let res = staged.start();
-    // The turn runs: its card is answered for good (every return above gave the claim back).
-    if let Some(a) = answered {
-        a.keep();
-    }
+    // The turn holds its card from here (every return above gave the claim back); it is answered for good once the model
+    // is asked.
+    let res = staged.start(answered);
     for line in &pending_lines {
         println!("{line}");
     }
