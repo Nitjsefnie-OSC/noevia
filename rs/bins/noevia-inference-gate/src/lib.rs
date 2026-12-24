@@ -1240,7 +1240,8 @@ impl Gate {
     /// Reads the router's listing once and feeds it to the scheduler. A refused or failed
     /// connection marks the router unreachable at once; a slow or malformed answer counts as one
     /// failed listing (several in a row mark it unreachable).
-    async fn refresh_listing(self: &Arc<Self>) {
+    /// `true`: the router answered with a listing.
+    pub(crate) async fn refresh_listing(self: &Arc<Self>) -> bool {
         enum Read {
             Listing(inference_admission::Listing),
             Unreachable,
@@ -1286,6 +1287,7 @@ impl Gate {
             }
             Err(_) => Read::Failed,
         };
+        let read_ok = matches!(read, Read::Listing(_));
         let mut spawn_props_for: Option<String> = None;
         self.with(|inner, now| match read {
             Read::Listing(listing) => {
@@ -1334,6 +1336,7 @@ impl Gate {
                 gate.with(|_, _| ());
             });
         }
+        read_ok
     }
 
     /// `model` names a model or alias the router lists; reads the listing again once when the

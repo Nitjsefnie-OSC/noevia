@@ -85,28 +85,36 @@ enum Seen {
     No(u16, &'static str),
 }
 
-/// What the router's last listing says. Embedding and reranking models do not count.
-fn look(gate: &Arc<Gate>, model: &str) -> Seen {
-    let Some(rows) = gate.with(|inner, _| {
-        (!inner.sched.router_down())
-            .then(|| inner.sched.chat_rows())
-            .flatten()
-    }) else {
+/// What a new listing says. Embedding and reranking models do not count. A listing that cannot be read
+/// is a no: an old one may miss a model somebody has just begun to use.
+async fn look(gate: &Arc<Gate>, model: &str) -> Seen {
+    if !gate.refresh_listing().await {
         return Seen::No(503, "engine_unavailable");
-    };
-    if let Some((id, _)) = rows.iter().find(|(_, s)| *s == RowStatus::Loaded) {
-        return Seen::Awake(id.clone());
     }
-    if !rows.iter().any(|(id, _)| id == model) {
+    let (rows, holder) = gate.with(|inner, _| {
+        (
+            inner.sched.slot_rows().unwrap_or_default(),
+            inner.sched.holder().map(str::to_owned),
+        )
+    });
+    if let Some((id, _, chat)) = rows.iter().find(|(_, s, _)| *s == RowStatus::Loaded) {
+        return if *chat {
+            Seen::Awake(id.clone())
+        } else {
+            Seen::No(409, "engine_busy")
+        };
+    }
+    if !rows.iter().any(|(id, _, chat)| id == model && *chat) {
         return Seen::No(409, "model_missing");
     }
     if rows
         .iter()
-        .any(|(id, s)| *s == RowStatus::Sleeping && id != model)
+        .any(|(id, s, _)| *s == RowStatus::Sleeping && id != model)
     {
         return Seen::No(409, "other_model_asleep");
     }
-    if rows.iter().any(|(_, s)| *s == RowStatus::Loading) {
+    // The gate itself may know more than the listing: a model it has just given the slot to.
+    if rows.iter().any(|(_, s, _)| *s == RowStatus::Loading) || holder.is_some_and(|h| h != model) {
         return Seen::No(409, "engine_busy");
     }
     Seen::Go
@@ -163,9 +171,7 @@ pub(crate) async fn serve(gate: Arc<Gate>, request: Request) -> Response {
     let Some(purpose) = purpose else {
         return answer(&gate, "unknown", 400, "invalid_purpose");
     };
-    // Reads the router's listing when there is none yet.
-    let _ = gate.known(&cfg.model).await;
-    match look(&gate, &cfg.model) {
+    match look(&gate, &cfg.model).await {
         Seen::Awake(id) => return awake(&gate, purpose, "already_awake", &id),
         Seen::No(status, code) => return answer(&gate, purpose, status, code),
         Seen::Go => {}
@@ -194,18 +200,35 @@ pub(crate) async fn serve(gate: Arc<Gate>, request: Request) -> Response {
         Some(true) => return answer(&gate, purpose, 409, "gpu_claimed"),
         None => return answer(&gate, purpose, 409, "claims_unknown"),
     }
+    // Once more, now that nobody can start anything through the gate.
+    match look(&gate, &cfg.model).await {
+        Seen::Awake(id) => return awake(&gate, purpose, "already_awake", &id),
+        Seen::No(status, code) => return answer(&gate, purpose, status, code),
+        Seen::Go => {}
+    }
     let woke = tokio::time::timeout(cfg.timeout, wake(&gate, &cfg.model, &hold.token)).await;
     drop(hold);
     match woke {
-        Ok(true) => awake(&gate, purpose, "woken", &cfg.model),
-        Ok(false) => answer(&gate, purpose, 503, "engine_unavailable"),
+        Ok(Woke::Yes) => awake(&gate, purpose, "woken", &cfg.model),
+        Ok(Woke::Refused) => answer(&gate, purpose, 409, "engine_busy"),
+        Ok(Woke::Failed) => answer(&gate, purpose, 503, "engine_unavailable"),
         Err(_) => answer(&gate, purpose, 504, "wake_timeout"),
     }
 }
 
+enum Woke {
+    Yes,
+    /// The gate itself did not let it through.
+    Refused,
+    Failed,
+}
+
 /// One tiny request on the model, as the holder of the hold `token`. It writes nothing and touches no
 /// chat's memory; the engine loads or wakes the model before it answers.
-async fn wake(gate: &Arc<Gate>, model: &str, token: &str) -> bool {
+///
+/// On an idle engine it gets the slot at once. It does not wait for it: what it would wait for is
+/// another model, and that one would be unloaded for it.
+async fn wake(gate: &Arc<Gate>, model: &str, token: &str) -> Woke {
     let body = serde_json::json!({ "model": model, "content": "a" }).to_string();
     let request = Request::builder()
         .method(Method::POST)
@@ -213,17 +236,25 @@ async fn wake(gate: &Arc<Gate>, model: &str, token: &str) -> bool {
         .header("content-type", "application/json")
         .header("x-noevia-client", "scheduled-wake")
         .header("x-noevia-maintenance", token)
+        .header("x-noevia-max-wait-ms", "1")
         .body(Body::from(body));
     let Ok(mut request) = request else {
-        return false;
+        return Woke::Failed;
     };
     // Strict token mode asks every load for a token; the gate has its own.
     if let Some(Ok(admin)) = gate.cfg.admin_token.as_deref().map(HeaderValue::from_str) {
         request.headers_mut().insert("x-noevia-gate-admin", admin);
     }
     let response = crate::forward::proxy(Arc::clone(gate), request).await;
+    if response.headers().contains_key("x-noevia-gate-refusal") {
+        return Woke::Refused;
+    }
     let ok = response.status().is_success();
-    response.into_body().collect().await.is_ok() && ok
+    if response.into_body().collect().await.is_ok() && ok {
+        Woke::Yes
+    } else {
+        Woke::Failed
+    }
 }
 
 #[cfg(test)]
