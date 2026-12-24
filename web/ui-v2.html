@@ -10,11 +10,11 @@
     <!-- Light and dark get their own colour so the browser chrome matches the page. v2-boot.js keeps both in step with the chosen theme. -->
     <meta name="theme-color" content="#fff8f9" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
-    <link rel="icon" href="/src/v2/assets/favicon.svg" type="image/svg+xml" sizes="any" />
-    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
-    <!-- Install as an app: the icons and the manifest are the ones the whole product shares (public/). -->
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/v2-assets/logo/planet/tab.svg" type="image/svg+xml" sizes="any" />
+    <link rel="icon" href="/v2-assets/logo/planet/tab-32.png" type="image/png" sizes="32x32" />
+    <!-- Install as an app. v2-boot.js and lib/logo-style.ts point these four at the chosen logo's folder. -->
+    <link rel="apple-touch-icon" href="/v2-assets/logo/planet/icon-180.png" sizes="180x180" />
+    <link rel="manifest" href="/v2-assets/logo/planet/manifest.webmanifest" />
     <meta name="apple-mobile-web-app-title" content="noevia" />
     <!-- Run before the page paints, so there is no flash of the wrong theme or layout. Same-origin files, not inline script. -->
     <!-- The faces the first paint may need, by font set. Only listed here: v2-boot.js turns the chosen set's into a preload, the others are never fetched. -->

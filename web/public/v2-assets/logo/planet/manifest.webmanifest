@@ -1,0 +1,16 @@
+{
+  "name": "noevia",
+  "short_name": "noevia",
+  "description": "A self-hosted workspace for project-aware chat and a durable diary.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#151515",
+  "theme_color": "#1b1b1a",
+  "icons": [
+    { "src": "/v2-assets/logo/planet/icon.svg", "type": "image/svg+xml", "sizes": "any", "purpose": "any" },
+    { "src": "/v2-assets/logo/planet/icon-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "/v2-assets/logo/planet/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "/v2-assets/logo/planet/icon-maskable-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" },
+    { "src": "/v2-assets/logo/planet/icon-180.png", "type": "image/png", "sizes": "180x180", "purpose": "any" }
+  ]
+}

@@ -561,7 +561,7 @@ const CONVERTED = [
   { file: 'components/SecretInput.tsx' }, { file: 'components/SkillPin.tsx' }, { file: 'components/RouteWhy.tsx' }, { file: 'components/QuickToggles.tsx' }, { file: 'components/ui/dialog.tsx' }, { file: 'components/ui/sheet.tsx' }, { file: 'components/ui/toast.tsx' },
   { file: 'lib/context-model.ts' }, { file: 'lib/model-pick.ts' }, { file: 'lib/chat-attach.ts' }, { file: 'lib/route-why.ts' }, { file: 'lib/reply-stats.ts' }, { file: 'lib/sender-label.ts' },
   { file: 'shell/LayoutEditor.tsx' },
-  { file: 'shell/ModsPane.tsx' }, { file: 'shell/DescribeChange.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
+  { file: 'shell/ModsPane.tsx' }, { file: 'shell/DescribeChange.tsx' }, { file: 'shell/ThemePicker.tsx' }, { file: 'shell/LogoPicker.tsx' }, { file: 'shell/ModsPreview.tsx' },
   { file: 'shell/SettingsPanes.tsx', only: ['PreferencesSection', 'PasskeysSection', 'LanguageSection', 'AccountPane', 'PrivacyPane', 'EnginePane'] },
   // Phase B: Settings (Devices, Assistant, Memory, Your data, Members, Features, Backups, Web address, Integrations), setup and device approval.
   { file: 'shell/lazy.tsx' }, { file: 'shell/AutoRolesEditor.tsx' }, { file: 'shell/DevicesPane.tsx' }, { file: 'shell/SignedInDevices.tsx' }, { file: 'shell/AssistantPane.tsx' }, { file: 'shell/MemoryPane.tsx' }, { file: 'shell/BrainMemorySection.tsx' }, { file: 'data/memory-settings.ts' }, { file: 'shell/NovieDiarySwitch.tsx' }, { file: 'shell/DataPane.tsx' }, { file: 'shell/AdminPanes.tsx' }, { file: 'shell/FeatureRows.tsx' }, { file: 'data/server-switches.ts' }, { file: 'shell/ServiceTokensPane.tsx' }, { file: 'shell/DiaryTaintStatus.tsx' }, { file: 'shell/HermesAppCard.tsx' }, { file: 'shell/KeyExpiry.tsx' }, { file: 'shell/AccountsAiPane.tsx' },
@@ -681,7 +681,7 @@ test('no converted screen writes a date or a number with the browser locale (the
 test('start-up asks for the language before the first screen, keeps <html lang> in step, and the sign-in screen pulls in only the auth area', () => {
   const main = read('src', 'v2', 'main.tsx');
   assert.match(main, /import \{ startLanguage \} from '\.\/i18n'/);
-  assert.match(main, /startSeason\(\);[\s\S]*startLanguage\(\);/);
+  assert.match(main, /startLogo\(\);[\s\S]*startLanguage\(\);/);
   const index = read('src', 'v2', 'i18n', 'index.ts');
   assert.match(index, /document\.documentElement\.lang = locale/);
   assert.match(index, /PREFERENCES_CHANGED/);

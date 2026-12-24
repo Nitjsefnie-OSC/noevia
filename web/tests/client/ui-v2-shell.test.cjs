@@ -343,7 +343,8 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   assert.doesNotMatch(read('components', 'Composer.tsx'), /Attach files in the classic chat for now/);
   assert.match(chat, /chat\.noAnswer/);
   assert.match(read('surfaces', 'Agents.tsx'), /function LiveTools[\s\S]*fetchPermittedTools\(null, 'chat'\)/);
-  assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approval\.id, decision\)/);
+  assert.match(read('surfaces', 'Agents.tsx'), /decideTask\(task\.projectId, task\.id, approvalId, decision\)/);
+  assert.match(read('surfaces', 'Agents.tsx'), /<TaskApproval key=\{approval\.id\} approval=\{approval\} busy=\{busy\} onDecide=\{\(d, id\) => void decide\(d, id\)\}/);
   // There are no sample cards to answer any more, and a project page starts a chat inside its project.
   assert.doesNotMatch(read('surfaces', 'Agents.tsx'), /agents\.sample\.cardNoAgent|setSampleDecided/);
   assert.match(read('surfaces', 'Projects.tsx'), /queueProjectChat\(\{ chatId: id, projectId: project\.id, text \}\)/);
