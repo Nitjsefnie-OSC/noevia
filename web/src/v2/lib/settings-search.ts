@@ -18,7 +18,7 @@ export const PERSONAL_GROUPS: readonly SettingsGroupId[] = ['accounts-ai', 'chat
 export const SETTINGS_ADMIN_ONLY = ['Members', 'Service tokens', 'Backups', 'Web address', 'Agent'] as const;
 
 export const SETTINGS_KEYWORDS: Record<string, string> = {
-  Appearance: 'theme dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
+  Appearance: 'theme logo icon dark light mode colour color palette accent font text motion animation reduce screen layout phone desktop tablet',
   Layout: 'sidebar rail order sections hide show density compact inspector home suggestions workspace',
   Mods: 'mods mod theme tokens json import custom colour color radius font override',
   Account: 'account profile name display password passkey fingerprint sign out sessions login security devices notifications enter send key diary',

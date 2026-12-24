@@ -22,20 +22,18 @@ function fixtureDist() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stamp-icons-'));
   fs.writeFileSync(path.join(dir, 'index.html'), [
     '<!doctype html><html><head>',
-    '<link rel="icon" href="/icon.svg" type="image/svg+xml" />',
-    '<link rel="apple-touch-icon" href="/apple-touch-icon.png" />',
-    '<link rel="manifest" href="/manifest.webmanifest" />',
+    '<link rel="icon" href="/v2-assets/logo/planet/tab.svg" type="image/svg+xml" />',
+    '<link rel="apple-touch-icon" href="/v2-assets/logo/planet/icon-180.png" />',
+    '<link rel="manifest" href="/v2-assets/logo/planet/manifest.webmanifest" />',
+    '<script src="/v2-boot.js"></script>',
     '</head><body></body></html>',
   ].join('\n'));
-  fs.writeFileSync(path.join(dir, 'manifest.webmanifest'), JSON.stringify({
-    name: 'noevia',
-    icons: [
-      { src: '/icon.svg', type: 'image/svg+xml', sizes: 'any' },
-      { src: '/apple-touch-icon.png', type: 'image/png', sizes: '180x180' },
-      { src: '/icon-192.png', type: 'image/png', sizes: '192x192' },
-      { src: '/icon-512.png', type: 'image/png', sizes: '512x512' },
-    ],
-  }));
+  for (const style of ['planet', 'phases']) {
+    fs.mkdirSync(path.join(dir, 'v2-assets', 'logo', style), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'v2-assets', 'logo', style, 'manifest.webmanifest'), JSON.stringify({
+      name: 'noevia', start_url: '/', icons: ['icon.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'].map((f) => ({ src: `/v2-assets/logo/${style}/${f}` })),
+    }));
+  }
   return dir;
 }
 
@@ -45,15 +43,13 @@ test('stamps a version query onto every icon/manifest URL, leaving other filenam
   assert.equal(run.status, 0, run.stderr);
 
   const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
-  assert.match(html, new RegExp(`href="/icon\\.svg\\?v=${pkgVersion}"`));
-  assert.match(html, new RegExp(`href="/apple-touch-icon\\.png\\?v=${pkgVersion}"`));
-  // Not an icon file: untouched.
-  assert.match(html, /href="\/manifest\.webmanifest"/);
-
-  const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.webmanifest'), 'utf8'));
-  for (const icon of manifest.icons) assert.match(icon.src, new RegExp(`\\?v=${pkgVersion}$`));
-  // apple-touch-icon.png must keep its full name, not get truncated to icon.png.
-  assert.ok(manifest.icons.some((i) => i.src.startsWith('/apple-touch-icon.png?v=')));
+  for (const f of ['tab.svg', 'icon-180.png', 'manifest.webmanifest']) assert.ok(html.includes(`href="/v2-assets/logo/planet/${f}?v=${pkgVersion}"`), f);
+  assert.match(html, /src="\/v2-boot\.js"/, 'not a logo file: untouched');
+  for (const style of ['planet', 'phases']) {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'v2-assets', 'logo', style, 'manifest.webmanifest'), 'utf8'));
+    assert.equal(manifest.start_url, '/');
+    for (const icon of manifest.icons) assert.match(icon.src, new RegExp(`^/v2-assets/logo/${style}/[\\w.-]+\\?v=${pkgVersion}$`));
+  }
 
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -73,7 +69,7 @@ test('is idempotent: running twice does not double-stamp the query string', () =
   spawnSync(process.execPath, [script, dir], { env });
   spawnSync(process.execPath, [script, dir], { env });
   const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
-  assert.equal((html.match(/\?v=/g) || []).length, 2); // icon.svg + apple-touch-icon.png, once each
+  assert.equal((html.match(/\?v=/g) || []).length, 3); // tab icon, home-screen icon and manifest, once each
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

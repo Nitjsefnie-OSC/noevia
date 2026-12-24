@@ -28,6 +28,12 @@
     if (typeof appearance[key] === 'string' && /^[a-z0-9-]+$/.test(appearance[key])) root.dataset[attribute] = appearance[key];
   }
   if (appearance.reduceMotion === true) root.dataset.motion = 'reduce';
+  // The chosen logo (src/v2/lib/logo-style.ts): its drawings, the tab icon, and the icon and manifest a phone takes when the app is added.
+  const logo = read('logo') === 'phases' ? 'phases' : 'planet';
+  root.dataset.logo = logo;
+  for (const link of document.querySelectorAll('link[href*="/v2-assets/logo/"]')) {
+    if (logo !== 'planet') link.setAttribute('href', link.getAttribute('href').replace('/logo/planet/', '/logo/' + logo + '/'));
+  }
   // True black (dark only): tokens.css `[data-oled]` takes the page and surface colours, so picked bg/surface are not set inline.
   // On by default; an appearance saved before that default (no boolean) with custom colours keeps its own background (theme.ts resolveAppearance).
   const trueBlack = typeof appearance.trueBlack === 'boolean' ? appearance.trueBlack : !custom;

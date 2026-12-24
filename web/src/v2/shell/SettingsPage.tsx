@@ -78,6 +78,7 @@ import {
 import { SettingCard, SettingRow } from './settings-ui';
 import { useSettingsValues } from './settings-values';
 import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutPreview, LayoutSavedSection } from './LayoutEditor';
+import { LogoPicker } from './LogoPicker';
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
 import { Search } from 'lucide-react';
@@ -260,6 +261,8 @@ function AppearancePane({ themeState }: { themeState: ReturnType<typeof useTheme
           </SettingCard>
         )}
       </Section>
+
+      <LogoPicker />
 
       <Section title={t('settings.studio.title')} hint={t('settings.studio.hint')}>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

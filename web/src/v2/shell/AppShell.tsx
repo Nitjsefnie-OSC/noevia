@@ -25,6 +25,7 @@ import { useAiProbeSettled } from '../data/ai-availability';
 import { useAreas } from '../data/areas';
 import { ShellContext, type ShellState } from './shell-context';
 import { Later, lazyNamed } from './lazy';
+import { applyLogo } from '../lib/logo-style';
 import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
@@ -337,6 +338,7 @@ export function AppShell() {
     setRailCollapsed(false);
     setInspectorOpen(true);
     clearUiPrefs(safeLocal);
+    applyLogo();
     safeLocal.removeItem('noevia.v2.' + startMode.key);
   };
 

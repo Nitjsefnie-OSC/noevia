@@ -1007,8 +1007,6 @@
 /* The Models page's live strip: the status wants the most room, then the memory line, then the load bar. */
 @utility grid-cols-telemetry { grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr) minmax(12rem, 1.3fr); }
 @utility grid-cols-label-value { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
-/* A12: the mark's spark takes the season's colour (src/v2/lib/season.ts sets --logo-spark); without one it is the accent. */
-@utility fill-spark { fill: var(--logo-spark, var(--accent)); }
 /* A5: a computer showing the phone layout (Settings > Appearance > Screen layout, public/layout-mode.js sets these attributes) shows it in a phone-wide column,
    the same honest preview classic draws, while the shell's own phone chrome (src/v2/lib/use-mobile.ts) takes over. */
 :root[data-layout="mobile"][data-device="desktop"] body { display: flex; justify-content: center; background: var(--surface); }

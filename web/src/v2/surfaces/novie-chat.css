@@ -62,7 +62,7 @@
 .nt-box .composer > .comp-row { flex: none; min-height: 44px; margin: 0 }
 @media (pointer: coarse) { .nt-more, .nt-below button { min-height: 44px } }
 /* A phone on its side: the words need the height. */
-@media (max-height: 480px) { .nt-head { min-height: 32px } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) } .nt-middle > svg { display: none }
+@media (max-height: 480px) { .nt-head { min-height: 32px } .nt-middle { gap: var(--sp-2); justify-content: flex-start; padding-block: var(--sp-2) } .nt-middle > .nv-logo { display: none }
   /* Her question needs it too: one row of answers, and the message box waits. */
   .nt[data-asks] .nt-box { display: none }
   .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; padding-block: var(--sp-2) } }
