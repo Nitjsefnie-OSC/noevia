@@ -49,8 +49,9 @@ test('Classic only names the in-app mode, never the retired screen', () => {
     // The mode label, and the Agent rail entry that opens the classic list (it names the same in-app mode).
     if (rel.startsWith('i18n/shell/')) text = text.replace(/"shell[.]mode[.]classic": "[^"]+"/, '').replace(/"rail[.]agent[.]more": "[^"]+"/, '');
     // Settings > Layout names the locked Agent rail rows by their own labels, so it repeats that entry's name.
-    if (rel.startsWith('i18n/settings/')) text = text.replace(/"settings[.]agentRail[.]locked": "[^"]+"/, '');
+    if (rel.startsWith('i18n/settings/')) text = text.replace(/"settings[.]agentRail[.]locked": "[^"]+"/, '').replace(/"settings[.]type[.]classic": "[^"]+"/, ''); // and one of the font sets is called Classic
     if (rel === 'shell/ModeSwitch.tsx' || rel === 'shell/mode-intent.ts') text = text.replace(/'shell[.]mode[.]classic'|'classic'|"classic"/g, '');
+    if (rel === 'shell/AppearancePage.tsx') text = text.replace(/'settings[.]type[.]classic'|'classic'/g, '');
     // The slim menu's tables are keyed by the same mode names.
     if (rel === 'shell/SlimMenu.tsx') text = text.replace(/\bclassic: /g, '');
     return /["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/.test(text);

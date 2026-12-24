@@ -72,16 +72,16 @@
 @font-face {
   font-family: 'Kodchasan Stand-in';
   src: local('Arial Bold'), local('Arial-BoldMT'), local('Roboto Bold');
-  size-adjust: 107.0%;
-  ascent-override: 95.7%;
-  descent-override: 25.8%;
+  size-adjust: 105.9%;
+  ascent-override: 96.7%;
+  descent-override: 26.1%;
   line-gap-override: 0%;
 }
 @font-face {
   font-family: 'SUSE Stand-in';
   src: local('Arial'), local('ArialMT'), local('Roboto');
-  size-adjust: 100.0%;
-  ascent-override: 98.0%;
-  descent-override: 28.0%;
+  size-adjust: 98.4%;
+  ascent-override: 99.6%;
+  descent-override: 28.5%;
   line-gap-override: 0%;
 }

@@ -151,7 +151,7 @@ test('composer: no + menu and no placeholder items, with the switch on or off; t
 
 test('Settings: Reduce motion is a working switch (stored with the appearance, applied as data-motion), and Layout hides the agent pieces when OFF', () => {
   const dialog = read('shell', 'SettingsPage.tsx');
-  assert.match(dialog, /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => set\('reduceMotion', v\)\}/);
+  assert.match(read('shell', 'MorePanes.tsx'), /<Switch aria-label=\{t\('settings\.motion\.title'\)\} checked=\{appearance\.reduceMotion\} onCheckedChange=\{\(v\) => setAppearance\(\{ \.\.\.appearance, reduceMotion: v \}\)\}/, 'in General');
   assert.match(read('shell', 'theme.ts'), /if \(appearance\.reduceMotion\) ds\.motion = 'reduce'; else delete ds\.motion;/);
   assert.match(fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8'), /:root\[data-motion="reduce"\][\s\S]*--dur-fast: 0ms/);
   assert.doesNotMatch(dialog, /Agent workspace mode|AgentModePicker/, 'the workspace-mode picker went with the layouts it chose between (L38 PR 5)');

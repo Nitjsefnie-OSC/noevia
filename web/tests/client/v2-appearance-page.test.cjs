@@ -69,11 +69,10 @@ test('Transparency says so when the device decides', async () => {
 
 test('Colors: own colours, their check and the way back; a change that sets them is named; Restore asks first', async () => {
   await withDom(server, world(), async (d) => {
-    const p = await open(d, { preset: 'pine', trueBlack: false });
-    assert.equal(d.q('[data-colors-back]'), null);
+    const p = await open(d, { preset: 'pine', trueBlack: false, custom: { bg: '#101010', surface: '#1b1b1b', text: '#f0f0f0', accent: '#d97a8b' } });
     await d.setValue(d.qa('[data-ap="colors"] input[aria-label$="hex value"]')[0], '#182030'); await d.settle(40);
-    assert.equal(p.value('colors'), 'Your own'); assert.ok(d.q('[data-ap="colors"] [role="status"]'));
-    await d.click(d.q('[data-colors-back]')); assert.equal(p.value('colors'), 'From the theme'); assert.equal(p.look().custom, null);
+    assert.equal(p.look().custom.bg, '#182030'); assert.equal(p.value('colors'), 'Your own'); assert.ok(d.q('[data-ap="colors"] [role="status"]'));
+    await d.click(d.q('[data-colors-back]')); assert.equal(p.value('colors'), 'From the theme'); assert.equal(p.look().custom, null); assert.equal(d.q('[data-colors-back]'), null);
     await d.click(d.q('[data-restore-defaults]')); assert.ok(d.w.document.querySelector('[role="alertdialog"]')); assert.equal(p.resets(), 0);
   });
   await withDom(server, world(), async (d) => { const p = await open(d, {}, { mods: [{ id: 'm', name: 'Warm evenings', version: '1.0.0', enabled: true, theme: { accent: '#ffaa55' } }] }); assert.equal(p.value('colors'), '“Warm evenings”'); });

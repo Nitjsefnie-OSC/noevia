@@ -153,7 +153,7 @@ test('the line writes no model names, respects reduced motion, and the German wo
   const { translate, whenReady } = await server.ssrLoadModule('/src/v2/i18n/registry.ts');
   await whenReady('de-DE', 30000);
   const de = (key, params) => translate('de-DE', key, params);
-  assert.match(queueLine(de, { state: 'queued', position: 2, etaS: 40 }), /Warteschlange.*2.*40 s/);
+  assert.match(queueLine(de, { state: 'queued', position: 2, etaS: 40 }), /^Ein Chat ist noch vor deinem dran\. Etwa 40 s\.$/);
   assert.match(queueLine(de, { state: 'swapping', position: 1, etaS: null }), /Modell wird gewechselt/);
 });
 
@@ -168,9 +168,9 @@ test('a model that has to be loaded says so: the old place in line goes, then th
     assert.equal(line(d).textContent, 'Switching model, about 8 s — #1 in line');
     await feed(d, s, LOADING({ expectedSeconds: 38 }));
     assert.equal(line(d), null, 'the turn has left the line');
-    assert.equal(wait(d, 'loadingModel').textContent, 'Loading synth-chat-27B, usually about 38 s.');
+    assert.equal(wait(d, 'loadingModel').textContent, 'Just waking up. About 38 s, then I\'m all yours.');
     await feed(d, s, LOADING());
-    assert.equal(wait(d, 'loadingModel').textContent, 'Loading synth-chat-27B. The first reply takes a little longer.', 'no wait measured: none invented');
+    assert.equal(wait(d, 'loadingModel').textContent, 'Just waking up. The first answer takes a little longer.', 'no wait measured: none invented');
     await feed(d, s, { type: 'status', id: 'waitingEngine', text: 'Waiting for the engine…', detail: { model: 'synth-chat-27B-Q4_K_M' } });
     assert.equal(wait(d, 'waitingEngine').textContent, 'The engine is busy with another request. Yours goes through as soon as it is free.');
     await feed(d, s, { type: 'status', id: 'modelReady', text: 'The model is ready and is reading your message…' });
