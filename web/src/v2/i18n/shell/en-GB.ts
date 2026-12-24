@@ -306,5 +306,10 @@ export const EN_GB_SHELL = {
   "rail.hers.awake": "awake",
   "rail.hers.asleep": "asleep",
   "rail.hers.stopLockedBody": "Every earlier task that is running ends now, and none starts until you resume them. Code goes on. To stop Novie herself, unlock her first.",
+  "rail.hers.stopAsleepBody": "Novie is asleep. When she wakes, she won’t go on with your message. Every earlier task that is running ends now, and none starts until you resume them. Code goes on.",
+  "rail.hers.notStopped.one": "Her answer was not stopped. 1 earlier task ended.",
+  "rail.hers.notStopped.other": "Her answer was not stopped. {count} earlier tasks ended.",
+  "rail.hers.onlyHers": "Her answer was stopped, the earlier tasks were not. Try again.",
+  "shell.notLoaded": "This page couldn’t be loaded. Noevia tries again by itself.",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

@@ -156,6 +156,7 @@ export class NovieTab {
   /** The server's clock minus this device's. */
   private skew = 0;
   private readonly answered = new Set<string>();
+  private stopping: Promise<boolean> | null = null;
   /** Her door itself said "not unlocked", and no question of hers waits. */
   private onlyLocked = false;
 
@@ -185,9 +186,9 @@ export class NovieTab {
     const { at, mood, live, card } = this.state;
     const running = at === 'open' && !!live?.run;
     if (this.closed) { tellHer(null); return; }
-    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, stop: this.stopHer });
+    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
   }
-  private readonly stopHer = (): Promise<void> => this.stop();
+  private readonly stopHer = (): Promise<boolean> => this.stop();
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
   close(): void { this.closed = true; this.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.tell(); }
@@ -241,9 +242,9 @@ export class NovieTab {
   /** What is on its way no longer counts, and nothing is asked until somebody says so. */
   private hush(): void { this.turn += 1; this.asking = false; this.waiting?.(); this.waiting = null; }
 
-  /** How she is, now and then: "Awake" must not stand there from hours ago. Not while something else asks or waits. */
+  /** How she is, now and then: "Awake" must not stand there from hours ago. Not while something else asks or waits; the wait until she wakes doesn't count, she may wake sooner. */
   look(): Promise<void> {
-    return this.state.at === 'open' && !this.closed && !this.stream && !this.asking && !this.waiting && this.deps.visible() ? this.refresh(false) : Promise.resolve();
+    return this.state.at === 'open' && !this.closed && !this.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep') && this.deps.visible() ? this.refresh(false) : Promise.resolve();
   }
 
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
@@ -521,19 +522,28 @@ export class NovieTab {
       }
       case 'end': heard.over = true; return;
       case 'error': heard.over = true; throw refusedBy(e);
-      default: // `alive`, or something newer than this page
+      case 'alive': this.tell(); return; // a long quiet step: she is still at it
+      default: // something newer than this page
     }
   }
 
-  async stop(): Promise<void> {
+  /** Whether nothing of hers runs on because of it: true too when there was nothing to stop any more. */
+  async stop(): Promise<boolean> {
     const live = this.state.live;
-    if (!live?.run || live.stopping) return;
+    if (!live?.run) return !live;
+    if (this.stopping) return this.stopping;
+    if (live.stopping) return true;
+    this.stopping = this.askStop(live, live.run).finally(() => { this.stopping = null; });
+    return this.stopping;
+  }
+  private async askStop(live: Live, run: string): Promise<boolean> {
     this.set({ live: { ...live, stopping: true }, note: null });
-    try { await this.ask('POST', '/stop', { run: live.run }); if (!this.stream) await this.refresh(false); } catch (e) {
+    try { await this.ask('POST', '/stop', { run }); if (!this.stream) await this.refresh(false); return true; } catch (e) {
       const { code, retryAfter } = codeOf(e);
-      if (!this.state.live) return;
-      if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.stream) await this.refresh(true); return; }
+      if (!this.state.live) return true;
+      if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.stream) await this.refresh(true); return true; }
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
+      return false;
     }
   }
 

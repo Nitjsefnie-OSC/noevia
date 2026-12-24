@@ -39,7 +39,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
     : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
-    : t('novie.here');
+    : state.mood === 'asleep' ? t('novie.asleep') : t('novie.here');
   // Locked, the page says it itself.
   const how = at === 'locked' ? null : <small>{line}</small>;
   return (

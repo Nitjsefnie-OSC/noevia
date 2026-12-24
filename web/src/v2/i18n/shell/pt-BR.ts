@@ -307,4 +307,9 @@ export const PT_BR_SHELL: Record<ShellKey, string> = {
   "rail.hers.awake": "acordada",
   "rail.hers.asleep": "dormindo",
   "rail.hers.stopLockedBody": "Todas as tarefas anteriores em andamento terminam agora, e nenhuma começa até você retomá-las. Código continua. Para parar a Novie, desbloqueie-a primeiro.",
+  "rail.hers.stopAsleepBody": "A Novie está dormindo. Quando acordar, ela não vai continuar com a sua mensagem. Todas as tarefas anteriores em andamento terminam agora, e nenhuma começa até você retomá-las. Código continua.",
+  "rail.hers.notStopped.one": "A resposta dela não foi parada. 1 tarefa anterior encerrada.",
+  "rail.hers.notStopped.other": "A resposta dela não foi parada. {count} tarefas anteriores encerradas.",
+  "rail.hers.onlyHers": "A resposta dela foi parada, as tarefas anteriores não. Tente de novo.",
+  "shell.notLoaded": "Não foi possível carregar esta página. O Noevia tenta de novo sozinho.",
 };

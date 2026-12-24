@@ -13,7 +13,8 @@ import { ToastViewport } from '../components/ui/toast';
 import { Rail, SURFACE_META, type RailPlace } from './Rail';
 import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
-import { PageLead } from './SurfaceLayout';
+import { PageLead, SurfaceLayout } from './SurfaceLayout';
+import { FEATURES_CHANGED } from '../../shared/features/api';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
@@ -39,8 +40,7 @@ import { usePageSlide } from './use-page-slide';
 import { AGENT_MODE, CLASSIC_MODE, CODE_MODE, DIARY_MODE, modeOfRoute, setModeIntent, useModeIntent } from './mode-intent';
 import { WorkspaceFrame, WorkspaceHead, useActiveWorkspace, useWorkspaceHealth } from './WorkspaceBar';
 import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
-import { useFeature } from '../data/features';
-import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useNovieHome, type Home } from './novie-home';
+import { NovieHomeContext, TAB_ORDER, keepHome, lastHome, useAskNovieHome, useNovieHome, type Home } from './novie-home';
 import { watchOpening } from './novie-opening';
 import { useHer } from '../data/novie-mood';
 import { NovieSays, NovieSign } from '../components/NovieSign';
@@ -78,6 +78,19 @@ const PHONE_TABS = [
   { mode: DIARY_MODE, rail: 'diary', surface: 'diary', label: null },
 ] as const;
 
+/** The server gave no answer to whose page this is. It is asked again by itself; the button asks at once. */
+function NotLoaded() {
+  const t = useT();
+  return (
+    <SurfaceLayout title="Noevia">
+      <div role="alert" data-not-loaded="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+        <p className="text-sm text-fg-muted">{t('shell.notLoaded')}</p>
+        <Button className="pointer-coarse:min-h-touch" onClick={() => window.dispatchEvent(new Event(FEATURES_CHANGED))}>{t('common.tryAgain')}</Button>
+      </div>
+    </SurfaceLayout>
+  );
+}
+
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
   const available = useAgentsAvailable();
@@ -88,7 +101,7 @@ function AgentsRoute() {
   const plain = useSubroute() === '';
   if (novie.on && plain) return <NovieChat />;
   // The old page is not drawn first and then taken away again.
-  if (!novie.known && plain) return null;
+  if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
   // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
   if (failed) return <AgentsUnreachable />;
@@ -129,8 +142,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
 
 /** Asks once whether Noevia is Novie's, for everything below. */
 export function AppShell() {
-  const { on, known } = useFeature('novieTab');
-  const home = useMemo(() => ({ on, known }), [on, known]);
+  const home = useAskNovieHome();
   return <NovieHomeContext.Provider value={home}><Shell /></NovieHomeContext.Provider>;
 }
 

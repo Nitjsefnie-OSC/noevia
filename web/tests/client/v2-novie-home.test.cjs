@@ -197,7 +197,7 @@ test('what stops says exactly what it stops, and her sign forgets what is too ol
         await d.click(d.q('[data-agent-stop] button'));
         assert.match(d.w.document.body.textContent, body);
       };
-      const her = { at: 'open', mood: 'awake', working: false, running: false, stop: async () => { stopped += 1; } };
+      const her = { at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, stop: async () => { stopped += 1; return true; } }
       await says({ ...her, at: 'locked', mood: null }, 'Stop earlier tasks', /To stop Novie herself, unlock her first/);
       await d.click(d.byText('button', 'Cancel'));
       await says(her, 'Stop earlier tasks', /none starts until you resume them\. Code goes on\./);
@@ -219,6 +219,132 @@ test('what stops says exactly what it stops, and her sign forgets what is too ol
   });
 });
 
+// Points of the review of #4624 (its probes A to F).
+const ok = (v) => new Response(JSON.stringify(v), { status: 200 });
+const herDeps = (door) => ({ fetch: async (url, init) => door(url.replace('/api/novie-tab', ''), init), touch: async () => ({}), uuid: () => 'id1', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false } });
+/** Catches the three minutes after which her sign forgets. */
+async function forgetting(fn) {
+  const real = global.setTimeout, armed = [];
+  global.setTimeout = (f, ms, ...a) => { if (ms !== 180_000) return real(f, ms, ...a); armed.push(f); return 0; };
+  try { await fn(armed); } finally { global.setTimeout = real; }
+}
+
+test('Stop from the menu: when her part fails it says so, and the earlier tasks stop all the same', async () => {
+  const cases = [['works', () => ok({}), true, /^Stopped\. 2 tasks ended\.$/], ['refused', () => refuse('away', 503), true, /^Her answer was not stopped\. 2 earlier tasks ended\.$/],
+    ['no connection', () => { throw new TypeError('Failed to fetch'); }, true, /^Her answer was not stopped\./], ['only hers', () => ok({}), false, /^Her answer was stopped, the earlier tasks were not/], ['neither', () => refuse('away', 503), false, /^That did not work/]];
+  for (const [what, stop, tasksStop, want] of cases) {
+    let sent = 0;
+    const handler = (p, m) => {
+      if (!p.startsWith('/api/agents/')) return undefined;
+      if (m === 'POST') { sent += 1; return tasksStop ? { paused: true, cancelled: 2 } : new Response('{}', { status: 502 }); }
+      return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
+    };
+    await withDom(server, { handler }, async (d) => {
+      const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+      const { AgentStopSection } = await d.ssr('/src/v2/shell/Rail.tsx');
+      const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
+      const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+      let running = true;
+      const tab = new NovieTab('u1', herDeps((p) => {
+        if (p === '/status') return ok({ unlocked: true, novie: running ? 'answering' : 'awake', wakes: null, runs: running ? ['r1'] : [], approval: null });
+        if (p.startsWith('/history')) return ok({ messages: [], older: null });
+        const res = stop(); if (res.ok) running = false; return res;
+      }), null, 'press');
+      const E = d.React.createElement;
+      try {
+        await d.mount(E(NovieHomeContext.Provider, { value: { on: true, known: true } }, E(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, E(AgentStopSection, { collapsed: false }))));
+        await d.act(async () => { await tab.open(); });
+        await d.waitFor(() => /Stop her answer and tasks/.test(d.text()), { what: 'the button' });
+        await d.click(d.q('[data-agent-stop] button'));
+        await d.click(d.byText('button', 'Stop all'));
+        const line = await d.waitFor(() => d.q('[data-agent-stop] [role="status"]')?.textContent, { what: 'the line under it' });
+        assert.match(line, want, what);
+        assert.equal(sent, 1, `${what}: the earlier tasks are stopped either way`);
+      } finally { tab.close(); }
+    });
+  }
+});
+
+test('a long quiet step, and a long sleep: the menus go on knowing it, and Stop still means her', async () => {
+  await withDom(server, {}, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    let push, her;
+    const body = new ReadableStream({ start(c) { push = (e) => c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); } });
+    const quiet = { unlocked: true, novie: 'awake', wakes: null, runs: [], approval: null };
+    const tab = new NovieTab('u1', herDeps((p) => (p === '/status' ? ok(quiet) : p.startsWith('/history') ? ok({ messages: [], older: null }) : new Response(body, { status: 200 }))), null, 'press');
+    function Look() { her = useHer(); return null; }
+    await d.mount(d.React.createElement(Look));
+    await forgetting(async (armed) => {
+      try {
+        await d.act(async () => { await tab.open(); tab.type('tidy up'); void tab.send(); await tick(); push({ event: 'accepted', run: 'r1' }); push({ event: 'tool', state: 'started', name: 'terminal' }); await tick(40); });
+        assert.deepEqual([her.running, her.working], [true, true]);
+        for (let i = 0; i < 13; i += 1) { const before = armed.length; await d.act(async () => { push({ event: 'alive' }); await tick(); }); assert.ok(armed.length > before, 'each sign of life counts'); }
+        // She falls asleep over it: what the question says follows.
+        await d.act(async () => { push({ event: 'asleep', until: soon() }); await tick(); });
+        assert.deepEqual([her.running, her.working, her.asleepOver], [true, false, true]);
+      } finally { tab.close(); }
+    });
+  });
+  await withDom(server, {}, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const wakes = new Date(Date.now() + 3 * 3600_000).toISOString();
+    let asked = 0;
+    const tab = new NovieTab('u1', { ...herDeps((p) => { if (p === '/status') { asked += 1; return ok({ unlocked: true, novie: 'asleep', wakes, runs: [], approval: null }); } return ok({ messages: [], older: null }); }), later: () => () => {} }, null, 'press');
+    await forgetting(async (armed) => {
+      try {
+        await tab.open();
+        const was = armed.length;
+        await tab.look();
+        assert.equal(asked, 2, 'asked again while she sleeps');
+        assert.ok(armed.length > was);
+      } finally { tab.close(); }
+    });
+  });
+});
+
+test('asleep: the question before Stop says so, and without a time to wake the page does not say Awake', async () => {
+  await app({ she: { novie: 'asleep', wakes: null } }, async (d) => {
+    await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her page' });
+    assert.equal(d.q('.nt-bar small').textContent, 'Asleep');
+  });
+  await app({ phone: false, she: { novie: 'asleep', wakes: soon(), runs: ['r1'] } }, async (d) => {
+    const button = await d.waitFor(() => d.byText('[data-agent-stop] button', 'Stop her answer and tasks'), { what: 'the button' });
+    await d.click(button);
+    assert.match(d.w.document.body.textContent, /Novie is asleep\. When she wakes, she won’t go on with your message/);
+    assert.doesNotMatch(d.w.document.body.textContent, /she is giving now/);
+  });
+});
+
+test('a question to the server that fails is not an answer: nothing is remembered, her place is kept, and it asks again', async () => {
+  let user;
+  await app({}, async (d, more) => { user = more.user; });
+  const broken = (state) => (p) => (p === '/api/features' && state.down ? new Response('{"error":"x"}', { status: 502 }) : undefined);
+  let state = { down: true };
+  await app({ store: { [user]: 'novie' }, sees: broken(state) }, async (d) => {
+    assert.equal(JSON.parse(d.w.localStorage.getItem(user)), 'novie');
+    assert.deepEqual(bar(d), ['diary', 'classic', 'kept', 'settings']);
+    assert.match(d.q('[data-not-loaded]').textContent, /couldn’t be loaded/);
+    assert.doesNotMatch(d.q('main').textContent, /Novie/, 'and nobody has said her name');
+    state.down = false;
+    await d.click(d.byText('[data-not-loaded] button', 'Try again'));
+    await d.waitFor(() => d.q('[data-novie-tab="open"]'), { what: 'her page' });
+    // Once said, a later question that fails takes nothing back.
+    state.down = true;
+    await d.act(async () => { d.w.dispatchEvent(new d.w.Event('noevia:features-changed')); });
+    await d.settle(200);
+    assert.ok(d.q('[data-novie-tab="open"]') && bar(d).includes('agent'));
+  });
+  // Another account, and by itself: three seconds later it is asked again.
+  state = { down: true };
+  await app({ flags: { agents: true }, store: { [user]: 'agents' }, sees: broken(state) }, async (d) => {
+    assert.equal(JSON.parse(d.w.localStorage.getItem(user)), 'agents');
+    assert.equal(bar(d)[0], 'classic', 'the old order');
+    state.down = false;
+    await d.waitFor(() => bar(d).join() === 'agent,classic,diary,settings', { what: 'the answer, without a press' });
+  });
+});
+
 test('now and then she is asked how she is; not while something else asks, waits or is read', async () => {
   await withDom(server, {}, async (d) => {
     const { tab, w } = await lockedTab(d, { unlocked: true, opening: false });
@@ -232,7 +358,8 @@ test('now and then she is asked how she is; not while something else asks, waits
     await tab.look();
     assert.deepEqual([asked, tab.snapshot().mood], [2, 'asleep']);
     await tab.look();
-    assert.equal(asked, 2, 'a wait is already there');
+    assert.equal(asked, 3, 'the wait until she wakes is no reason not to ask');
+    asked = 2;
     tab.close();
     await tab.look();
     assert.equal(asked, 2);

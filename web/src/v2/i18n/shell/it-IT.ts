@@ -307,4 +307,9 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "rail.hers.awake": "sveglia",
   "rail.hers.asleep": "dorme",
   "rail.hers.stopLockedBody": "Tutte le attività precedenti in corso terminano ora e nessuna parte finché non le riprendi. Codice continua. Per fermare Novie, sbloccala prima.",
+  "rail.hers.stopAsleepBody": "Novie dorme. Quando si sveglia, non riprenderà il tuo messaggio. Tutte le attività precedenti in corso terminano ora e nessuna parte finché non le riprendi. Codice continua.",
+  "rail.hers.notStopped.one": "La sua risposta non è stata fermata. 1 attività precedente terminata.",
+  "rail.hers.notStopped.other": "La sua risposta non è stata fermata. {count} attività precedenti terminate.",
+  "rail.hers.onlyHers": "La sua risposta è stata fermata, le attività precedenti no. Riprova.",
+  "shell.notLoaded": "Non è stato possibile caricare questa pagina. Noevia riprova da sola.",
 };

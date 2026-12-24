@@ -81,4 +81,5 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.failed.back": "Ze heeft je bericht. Haar antwoord verschijnt hier zodra ze eraan toekomt.",
   "novie.failed.silent": "Ze heeft je bericht, maar er is al meer dan een uur geen antwoord gekomen.",
   "novie.foundAsleep": "Slaapt tot {time}. Ze heeft je bericht, en dan gaat het verder.",
+  "novie.asleep": "Slaapt",
 };

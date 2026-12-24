@@ -307,4 +307,9 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "rail.hers.awake": "vaken",
   "rail.hers.asleep": "sover",
   "rail.hers.stopLockedBody": "Alla tidigare uppgifter som pågår avslutas nu, och ingen startar förrän du återupptar dem. Kod fortsätter. För att stoppa Novie själv, lås upp henne först.",
+  "rail.hers.stopAsleepBody": "Novie sover. När hon vaknar går hon inte vidare med ditt meddelande. Alla tidigare uppgifter som pågår avslutas nu, och ingen startar förrän du återupptar dem. Kod fortsätter.",
+  "rail.hers.notStopped.one": "Hennes svar stoppades inte. 1 tidigare uppgift avslutad.",
+  "rail.hers.notStopped.other": "Hennes svar stoppades inte. {count} tidigare uppgifter avslutade.",
+  "rail.hers.onlyHers": "Hennes svar stoppades, men inte de tidigare uppgifterna. Försök igen.",
+  "shell.notLoaded": "Sidan kunde inte läsas in. Noevia försöker igen av sig själv.",
 };

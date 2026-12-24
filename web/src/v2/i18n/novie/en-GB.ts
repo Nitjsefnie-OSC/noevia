@@ -80,5 +80,6 @@ export const EN_GB_NOVIE = {
   "novie.failed.back": "She has your message. Her answer appears here when she gets to it.",
   "novie.failed.silent": "She has your message, but no answer has come for over an hour.",
   "novie.foundAsleep": "Asleep until {time}. She has your message, and it goes on then.",
+  "novie.asleep": "Asleep",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

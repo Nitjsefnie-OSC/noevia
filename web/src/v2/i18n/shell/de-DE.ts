@@ -307,4 +307,9 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "rail.hers.awake": "wach",
   "rail.hers.asleep": "schläft",
   "rail.hers.stopLockedBody": "Jede laufende frühere Aufgabe endet jetzt, und keine startet, bis du sie fortsetzt. Code läuft weiter. Um Novie selbst zu stoppen, entsperre sie zuerst.",
+  "rail.hers.stopAsleepBody": "Novie schläft. Wenn sie aufwacht, macht sie mit deiner Nachricht nicht weiter. Jede laufende frühere Aufgabe endet jetzt, und keine startet, bis du sie fortsetzt. Code läuft weiter.",
+  "rail.hers.notStopped.one": "Ihre Antwort wurde nicht gestoppt. 1 frühere Aufgabe beendet.",
+  "rail.hers.notStopped.other": "Ihre Antwort wurde nicht gestoppt. {count} frühere Aufgaben beendet.",
+  "rail.hers.onlyHers": "Ihre Antwort wurde gestoppt, die früheren Aufgaben nicht. Versuche es noch einmal.",
+  "shell.notLoaded": "Diese Seite konnte nicht geladen werden. Noevia versucht es von selbst noch einmal.",
 };

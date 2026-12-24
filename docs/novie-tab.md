@@ -5,7 +5,8 @@
 `novieTab` in `GET /api/features` decides everything (`web/src/v2/shell/novie-home.ts`): with it, Noevia
 opens on `#/agents`, the phone's bar is Diary, Chat, Novie, Code, Settings, and her menu holds only what
 is hers plus one row for the old tasks. Without it nothing changes. What the browser remembers only keeps
-places free until the server has answered.
+places free until the server has answered. A question that failed is no answer: nothing is
+remembered, and it is asked again.
 
 **Unlocking.** "Noevia asks for your finger or face once when you open it, to unlock Novie. If it asks any
 other time and you didn’t just press something, press Deny." The page asks by itself only right after it

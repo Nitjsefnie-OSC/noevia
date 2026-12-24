@@ -50,8 +50,8 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
     if (readPref<string>(key, 'agent') === 'classic') { setLanding(false); return; }
     if (canOpen) { window.location.replace('#/agents'); setLanding(false); return; }
     // No Agents for this person: the bare visit stays on Chat, its address untouched.
-    if (settled && novie.known) setLanding(false);
-  }, [landing, canOpen, settled, novie.on, novie.known, key, userId]);
+    if (settled && (novie.known || novie.failed)) setLanding(false);
+  }, [landing, canOpen, settled, novie.on, novie.known, novie.failed, key, userId]);
 
   useEffect(() => {
     const remember = () => {
