@@ -26,7 +26,7 @@
 #                  when the lock has no NOEVIA_RS_SHA256 (locks from before M1).
 #   release-refs   NOEVIA_SHA / NOEVIA_WEB_SHA / NOEVIA_CORE_SHA / NOEVIA_SERVICES_SHA /
 #                  NOEVIA_RS_SHA (build/web.Dockerfile reads the first three)
-#   .dockerignore  keeps noevia/ (but build/web-supervisor.sh) and services/ out of the web image
+#   .dockerignore  keeps noevia/ (but build/web-supervisor.sh and THIRD_PARTY_NOTICES.md) and services/ out of the web image
 #                  build context
 #
 # The self-mode path lists match tools/repo-split's map exactly, so a self assembly and one from
@@ -5543,10 +5543,10 @@ done
 
 printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SHA=%s\nNOEVIA_RS_SHA=%s\n' \
   "$sha" "$web_sha" "$core_sha" "$services_sha" "$rs_sha" > "$tree/release-refs"
-# The web image's entrypoint is the one file of noevia/ its build needs.
+# The web image's build needs two files of noevia/: its entrypoint, and the notices a client test reads.
 # Runtime state must never enter an assembled release, even from an old source archive.
 find "$tree" -type d -path '*/server/ui-data' -prune -exec rm -rf {} +
-printf 'noevia\n!noevia/build/web-supervisor.sh\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
+printf 'noevia\n!noevia/build/web-supervisor.sh\n!noevia/THIRD_PARTY_NOTICES.md\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
 if [ "$layout" = monorepo ]; then
   # Only the dav-parse snapshot belongs in the web image context; the other rs-pins/ serve sidecar builds. Each is
   # named (no negated pattern), so the context holds exactly rs-pins/<dav-parse ref>/.

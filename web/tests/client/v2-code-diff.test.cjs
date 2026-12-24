@@ -52,9 +52,12 @@ test('git\'s own form: counts decide what is a line, parts are kept apart, a bin
   const { patchRows } = await lib();
   const patch = 'diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@ fn\n one\n--- two\n+++ two\n three\n@@ -10 +10,2 @@\n ten\n+eleven\n\\ No newline at end of file';
   const rows = patchRows(patch);
-  assert.deepEqual(rows.map(line), [' one', '--- two', '+++ two', ' three', '~', ' ten', '+eleven']);
+  assert.deepEqual(rows.map(line), [' one', '--- two', '+++ two', ' three', '~', ' ten', '+eleven', '!break']);
+  const end = (a, b) => patchRows(`@@ -1 +1 @@\n-x${a}\n+x${b}`).map(line); const no = '\n\\ No newline at end of file';
+  assert.deepEqual([end('', no), end(no, '')], [['-x', '+x', '!break'], ['-x', '!break', '+x']], 'a change of only the last line break says so');
+  assert.deepEqual(patchRows(`@@ -1,2 +1,2 @@\n-a\n+b\n c${no}`).map(line), ['-a', '+b', ' c'], 'not under a line that stays');
   assert.equal(rows[6].after, 11);
-  assert.deepEqual(patchRows('diff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ').map((r) => r.kind), ['note']);
+  assert.deepEqual(patchRows('diff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ').map(line), ['!binary']);
   assert.deepEqual(patchRows('diff --git a/x b/x\nold mode 100644\nnew mode 100755'), []);
 });
 

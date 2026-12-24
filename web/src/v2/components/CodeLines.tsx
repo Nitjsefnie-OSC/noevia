@@ -19,7 +19,7 @@ export function CodeLines({ label, rows, plain = false }: { label: string; rows:
           <span className="code-no" aria-hidden="true">{r.after ?? r.before ?? ''}</span>
           <span className="code-mark" aria-hidden="true">{MARK[r.kind]}</span>
           {(r.kind === 'add' || r.kind === 'del') && <span className="sr-only">{t(r.kind === 'add' ? 'projects.code.lineAdded' : 'projects.code.lineRemoved')}: </span>}
-          <span className="code-text">{r.kind === 'note' ? t('projects.code.binaryFile') : r.kind === 'gap' ? '⋯' : shown(r.text)}</span>
+          <span className="code-text">{r.kind === 'note' ? t(r.text === 'break' ? 'projects.code.noLastBreak' : 'projects.code.binaryFile') : r.kind === 'gap' ? '⋯' : shown(r.text)}</span>
         </div>
       ))}
     </div>

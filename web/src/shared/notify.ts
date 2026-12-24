@@ -30,12 +30,12 @@ export function setNotificationsEnabled(on: boolean): void {
   try { if (on) safeLocal.set(NOTIFY_KEY, '1'); else safeLocal.remove(NOTIFY_KEY); } catch { /* private mode */ }
 }
 
-/** Title is short; body never includes message content (lock screens are not private). */
+/** Title is short; body never includes message content (lock screens are not private). The picture is the chosen logo, the one the page's own icon link holds. */
 export function notifyIfAway(title: string, body: string, tag: string, event: NotifyEvent): void {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (!shouldNotify({ enabled: notificationsEnabled(), eventEnabled: eventEnabled(event), permission: Notification.permission, hidden: document.visibilityState === 'hidden' })) return;
   try {
-    const n = new Notification(title, { body, tag });
+    const n = new Notification(title, { body, tag, icon: document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')?.href });
     n.onclick = () => { window.focus(); n.close(); };
   } catch { /* some browsers only allow notifications from a service worker */ }
 }

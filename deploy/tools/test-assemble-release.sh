@@ -71,6 +71,7 @@ check "release-refs: version is the given sha, web/core the full sha" \
   'grep -qx "NOEVIA_SHA=$sha" "$x/release-refs" && grep -qx "NOEVIA_WEB_SHA=$full" "$x/release-refs" && grep -qx "NOEVIA_CORE_SHA=$full" "$x/release-refs"'
 check ".dockerignore keeps noevia/ out of the context" 'grep -qx noevia "$x/.dockerignore"'
 check ".dockerignore lets the web supervisor in" 'grep -qx "!noevia/build/web-supervisor.sh" "$x/.dockerignore"'
+check ".dockerignore lets the licence notices in" 'grep -qx "!noevia/THIRD_PARTY_NOTICES.md" "$x/.dockerignore"'
 check "a lock without NOEVIA_RS_SHA256 gives an empty rs/ and no NOEVIA_RS_SHA" \
   '[ -d "$x/rs" ] && [ -z "$(ls -A "$x/rs")" ] && grep -qx "NOEVIA_RS_SHA=" "$x/release-refs"'
 

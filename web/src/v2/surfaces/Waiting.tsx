@@ -1,13 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { ChevronRight, ShieldAlert } from 'lucide-react';
 import { useActiveTasks } from '../data/active-tasks';
-import { useFeature } from '../data/features';
 import { useWaiting, WAITING_MS, waitingFrom } from '../data/waiting';
 import { actionName } from '../lib/code-tab-model';
 import { useVisibleInterval } from '../lib/poll';
 import type { WaitingItem } from '../lib/waiting-model';
 import { useModeIntent } from '../shell/mode-intent';
 import { useAgentLabel } from '../shell/ModeSwitch';
+import { useNovieHome } from '../shell/novie-home';
 import { parseHash } from '../shell/routes';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { useShell } from '../shell/shell-context';
@@ -35,7 +35,7 @@ export function WaitingSurface() {
   const came = parseHash(back);
   // Where the tab is Novie, its menu calls the agents' tasks "Earlier tasks". They are not hers, so this list never says that something of Novie's waits.
   const agentLabel = useAgentLabel();
-  const hers = useFeature('novieTab').on;
+  const hers = useNovieHome().on;
   const places = [{ name: surfaceLabel(t, 'code'), read: code }, { name: hers ? t('rail.hers.earlier') : surfaceLabel(t, 'agents'), read: agents }];
   const names = { code: places[0].name, agents: places[1].name };
   const items = [...code.items, ...agents.items];
