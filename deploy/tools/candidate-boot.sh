@@ -22,7 +22,7 @@
 #                               deploy/release-kit/check-code-worktree-helper.sh.
 #   CANDIDATE_CLI_RUNNER_IMAGE=I
 #                               optional cli-runner image (deploy/cli-runner/Dockerfile). Boots cli-runner
-#                               with exact Stage-3 caps (SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL; NO FOWNER),
+#                               with exactly the runner's caps (SETUID, SETGID, CHOWN, KILL; NO DAC_OVERRIDE, NO FOWNER),
 #                               CLI_RUNNER_PEER_UID matching web, and a synthetic /homes marker, and verifies
 #                               web can see cap.key + runner.sock with 0 EPERM/EACCES.
 #   CANDIDATE_TICK_EXECUTOR_IMAGE=I
@@ -820,12 +820,12 @@ if [ -n "$cli_runner_image" ]; then
   cli_vol_id="$(docker volume create "$cli_run_vol")"
   cli_vol_id="${cli_vol_id%$'\r'}"
   created_volumes+=("${cli_vol_id:-$cli_run_vol}")
-  # Exact Stage-3 cli-runner caps: SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL (explicitly NO FOWNER).
+  # Exactly the caps of compose.cli-runner.yaml: SETUID, SETGID, CHOWN, KILL (no DAC_OVERRIDE, no FOWNER).
   start_detached_container "$cli_runner_name" --name "$cli_runner_name" \
     --init --network none --read-only \
     --user 0:0 \
     --cap-drop ALL \
-    --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL \
+    --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add KILL \
     --security-opt no-new-privileges:true \
     --pids-limit 512 --memory 512m \
     --tmpfs /tmp:size=64m,mode=1777 \

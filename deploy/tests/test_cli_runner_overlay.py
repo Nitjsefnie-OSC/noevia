@@ -51,7 +51,7 @@ class CliRunnerOverlay(unittest.TestCase):
     def test_limits_capabilities_and_isolation(self):
         runner = block(OVERLAY, 'cli-runner')
         for line in ('mem_limit: 3g', 'pids_limit: 512', 'cpus: 2.0', 'read_only: true', 'init: true',
-                     'cap_drop: [ALL]', 'cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]',
+                     'cap_drop: [ALL]', 'cap_add: [SETUID, SETGID, CHOWN, KILL]',
                      'security_opt: [no-new-privileges:true]', 'networks: [cli]'):
             self.assertIn('\n    ' + line, runner, line)
         self.assertRegex(OVERLAY, r'networks:\n  # [^\n]*\n  cli:\n    internal: true')

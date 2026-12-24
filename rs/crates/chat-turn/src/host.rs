@@ -317,7 +317,8 @@ pub trait Host: Sync {
     ) -> impl Future<Output = Option<String>> + Send;
     /// Opens the card's question at the front's approval registry (S9 `openApproval`): false when it could not.
     fn open_approval(&self, request: &JValue) -> impl Future<Output = bool> + Send;
-    /// Waits for the person's answer to an approval card: "approve", "deny", "timeout", "aborted" or
+    /// Waits for the person's answer to an approval card: "approve", "deny", "timeout", "withdrawn" (its client left and the
+    /// card could not stay open), "aborted" or
     /// "unavailable".
     fn await_approval(&self, request: &JValue) -> impl Future<Output = String> + Send;
     /// chat.cjs `cardWait.confirm()` (#2952, #2936): the last check before an approved call is dispatched, after
