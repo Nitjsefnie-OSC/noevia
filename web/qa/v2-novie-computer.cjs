@@ -83,7 +83,10 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await hand(on.base, JSON.stringify({ yours: 300 }));
   await page.locator('[data-has-it="mine"]').waitFor();
   await page.waitForTimeout(500);
-  check((await status()).startsWith('You have it. It goes back to Novie after 5 minutes'), `${at}: says that he has it, and until when`, await status());
+  // A phone on its side has room for one of two: until when, or, the first time, how the fingers work.
+  const low = touch && size.height <= 480;
+  check((await status()).startsWith(low ? 'You have it' : 'You have it. It goes back to Novie after 5 minutes'), `${at}: says that he has it, and until when`, await status());
+  if (touch) check(await page.locator('.her-screen-note').evaluate((e) => e.textContent.startsWith('Pinch to zoom') && e.scrollHeight <= e.clientHeight + 1 && e.getBoundingClientRect().bottom <= innerHeight), `${at}: how the fingers work, all of it`);
   await shot('mine');
   const p = await place(page);
   const act = await page.locator('.her-screen-act button:visible').evaluateAll((all) => all.map((b) => { const r = b.getBoundingClientRect(); return { text: b.textContent.trim(), w: r.width, h: r.height, right: r.right, bottom: r.bottom, x: r.x }; }));
@@ -167,7 +170,7 @@ async function takeOver(page, ctx, on, size, at, shot) {
   await shot('soon');
   await tapAt(cx, cy);
   await settle();
-  check((await status()).startsWith('You have it.'), `${at}: a touch keeps it`);
+  check((await status()).startsWith('You have it'), `${at}: a touch keeps it`);
   await hand(on.base);
   await go.click();
   await page.locator('[data-has-it="novie"]').waitFor();

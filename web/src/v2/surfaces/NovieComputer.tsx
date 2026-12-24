@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ClipboardPaste, Keyboard, Maximize2, Minimize2, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '../components/ui/button';
+import { safeLocal } from '../../shared/safe-storage';
 import { StatusDot } from '../components/StatusDot';
 import { useFeature } from '../data/features';
 import { PASTE_MAX, takeOver, type Hand, type HandEnd, type HandState, type HandTools } from '../data/novie-hand';
@@ -28,7 +29,7 @@ const fingers = () => window.matchMedia?.('(pointer: coarse)').matches === true;
 /** One line about pinching and holding, the first time on this device. */
 const HINT_KEY = 'noevia.v2.her-screen-hint';
 const HINT_MS = 12_000;
-const firstTime = () => { try { if (localStorage.getItem(HINT_KEY)) return false; localStorage.setItem(HINT_KEY, '1'); return true; } catch { return false; } };
+const firstTime = () => { if (safeLocal.get(HINT_KEY)) return false; safeLocal.set(HINT_KEY, '1'); return true; };
 
 export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handTools?: HandTools }) {
   const t = useT();
@@ -126,7 +127,8 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
     : live ? t('shell.novieComputer.live')
       : state.at === 'off' ? t('shell.novieComputer.since', { time: formatTime(state.since) })
         : t('shell.novieComputer.connecting');
-  const short = touch && (full || typing) && live && who.at === 'mine' ? (who.backIn === null ? t('shell.novieComputer.mineShort') : t('shell.novieComputer.soonShort', { seconds: who.backIn })) : null;
+  const hint = note === 'shell.novieComputer.fingers';
+  const short = touch && live && who.at === 'mine' && (full || typing || (hint && who.backIn === null)) ? (who.backIn === null ? t('shell.novieComputer.mineShort') : t('shell.novieComputer.soonShort', { seconds: who.backIn })) : null;
   const shape = { '--screen-w': size.width, '--screen-h': size.height } as CSSProperties;
   const soon = who.at === 'mine' && who.backIn !== null;
   const buttons = canTakeOver && (live || who.at !== 'hers');
@@ -186,7 +188,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
         </div>
       )}
       {buttons && <p className="her-screen-before">{t('shell.novieComputer.before')}</p>}
-      <p aria-live="polite" className="her-screen-note">{note && !(typing && note === 'shell.novieComputer.fingers') && t(note)}</p>
+      <p aria-live="polite" className="her-screen-note">{note && !(typing && hint) && t(note)}</p>
     </section>
   );
 }

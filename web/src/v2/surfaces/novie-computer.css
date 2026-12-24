@@ -113,6 +113,7 @@
   .her-screen-line > .contents > * { margin-top: 6px }
   .her-screen-long:has(+ .her-screen-short) { display: none }
   .her-screen-short { display: inline }
+  .her-screen-note { font-size: 12px; line-height: 1.35 }
   /* Above the keyboard there is hardly room for three buttons: the words go beside the first one. */
   .her-screen[data-typing] { row-gap: var(--sp-1) }
   .her-screen[data-typing] .her-screen-head { flex-wrap: nowrap; align-items: center }
