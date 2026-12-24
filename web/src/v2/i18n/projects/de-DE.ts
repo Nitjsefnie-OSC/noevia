@@ -374,8 +374,6 @@ export const DE_DE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.status.failed": "Mit einem Fehler beendet",
   "projects.code.status.cancelled": "Von dir gestoppt",
   "projects.code.status.interrupted": "Unterbrochen",
-  "projects.code.blocked": "Blockiert",
-  "projects.code.notAccepted": "Nicht übernommen",
   "projects.code.waitingFor": "Wartet auf dich: {action}",
   "projects.code.finishedNotAccepted": "Beendet, aber die Änderung wurde nicht übernommen",
   "projects.code.finishedAfter.one": "Nach 1 Werkzeugaufruf abgeschlossen",

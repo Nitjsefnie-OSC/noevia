@@ -41,9 +41,9 @@ function standInView(d, inView = true) {
   const reveal = () => d.act(async () => { for (const o of [...watching]) if (o.el.hasAttribute('data-action-end')) o.cb([{ isIntersecting: true, target: o.el }]); });
   return { reveal, restore: () => { globalThis.IntersectionObserver = before; } };
 }
-/** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `options` opens the choices of the box.
+/** The Code tab (`#/code/p1[/task]`) for `role`, over the same kind of in-memory server. `folder` is the one chosen before (of the fixture's two; empty: none yet).
  *  `button` finds a button by its words or by its name: the box's Start and Stop are pictures. */
-async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, options = true, inView = true, seed = () => undefined, hash, projects = [PROJECT] } = {}, fn) {
+async function openCode(server, { role = 'admin', flags = {}, task = '', routes = () => undefined, folder = 'api', inView = true, seed = () => undefined, hash, projects = [PROJECT] } = {}, fn) {
   const world = { flags };
   const handler = (rel, method, body, requests) => {
     if (rel === '/api/features') return { flags: world.flags };
@@ -55,6 +55,7 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
   };
   return withDom(server, { role, hash: hash ?? `#/code/p1${task ? `/${task}` : ''}`, handler }, async (d) => {
     for (const k of Object.keys({ ...d.w.localStorage })) if (k.includes('codeChoices')) d.w.localStorage.removeItem(k);
+    if (folder) { const { writePref } = await d.ssr('/src/v2/lib/persist.ts'); for (const p of projects) writePref(`codeChoices.u1.${p.id}`, { repository: folder }); }
     seed(d);
     (await d.ssr('/src/shared/request-cache.ts')).invalidateCached('noevia:features');
     const { POLL } = await d.ssr('/src/v2/lib/poll.ts'); Object.assign(POLL, { baseMs: 25, fastMs: 20, maxMs: 60 });
@@ -66,15 +67,17 @@ async function openCode(server, { role = 'admin', flags = {}, task = '', routes 
     await d.settle(250);
     const button = (label) => d.qa('button').find((b) => b.textContent.trim() === label || b.getAttribute('aria-label') === label);
     const dialogButton = (label) => d.qa('[role="alertdialog"] button').find((b) => b.textContent.trim() === label);
-    const optionsButton = button('Options');
-    if (options && optionsButton) { await d.click(optionsButton); await d.settle(30); }
-    /** The lines of the choices, name and value; `choose('What this task may do')` opens one, `choose('Edit files')` presses one inside. */
-    const choices = () => d.qa('#code-choices button:not([data-choice-back]):not([data-feature-switch])').map((b) => [...b.querySelectorAll('span')].map((x) => x.textContent));
-    const choose = async (name) => { await d.click(d.qa('#code-choices button').find((b) => b.querySelector('span')?.textContent === name)); await d.settle(30); };
+    /** What stands behind a word of the page: `open('may')`, `open('folder')`, `open('assistant')`. `press` presses one line in it by its name, `lines` reads them. */
+    const sheet = () => d.q('[data-choice-sheet]');
+    const TRIGGER = { may: '[data-code-may]', folder: '[data-code-folder-choice]', assistant: '[data-code-assistant]' };
+    const open = async (which) => { if (!sheet()) { await d.click(d.q(TRIGGER[which])); await d.waitFor(sheet, { what: `what is behind ${which}` }); await d.settle(30); } };
+    const shut = async (which) => { if (sheet()) { await d.click(d.q(TRIGGER[which])); await d.waitFor(() => !sheet(), { what: 'it to close' }); } };
+    const press = async (name) => { await d.click([...sheet().querySelectorAll('button')].find((b) => b.querySelector('span')?.textContent === name)); await d.settle(40); };
+    const lines = (of = '') => [...sheet().querySelectorAll(`button${of}`)].map((b) => [...b.querySelectorAll('span')].map((x) => x.textContent));
     const goTo = async (to) => { await d.act(async () => { d.w.location.hash = to; d.w.dispatchEvent(new d.w.HashChangeEvent('hashchange')); }); await d.settle(200); };
     /** The question in the box's place: its words and its answers. */
     const question = () => { const q = d.q('[data-question]'); return q && { el: q, title: q.querySelector('p').textContent, detail: q.querySelectorAll('p')[1]?.textContent ?? '', answers: [...q.querySelectorAll('button')].map((b) => b.textContent) }; };
-    try { return await fn({ ...d, world, button, dialogButton, goTo, question, reveal, choices, choose }); } finally { restore(); }
+    try { return await fn({ ...d, world, button, dialogButton, goTo, question, reveal, open, shut, press, lines }); } finally { restore(); }
   });
 }
 const count = (requests, re, method) => requests.filter((r) => re.test(r.url) && (!method || r.method === method)).length;

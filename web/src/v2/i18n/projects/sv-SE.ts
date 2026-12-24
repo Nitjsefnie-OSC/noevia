@@ -374,8 +374,6 @@ export const SV_SE_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.status.failed": "Stoppad av ett fel",
   "projects.code.status.cancelled": "Stoppad av dig",
   "projects.code.status.interrupted": "Oväntat stoppad",
-  "projects.code.blocked": "Blockerad",
-  "projects.code.notAccepted": "Inte godkänd",
   "projects.code.waitingFor": "Väntar på dig: {action}",
   "projects.code.finishedNotAccepted": "Klar, men ändringen godkändes inte",
   "projects.code.finishedAfter.one": "Klar efter 1 verktygsanrop",

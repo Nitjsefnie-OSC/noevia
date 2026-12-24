@@ -33,16 +33,10 @@ test('a project with code tasks says so in one quiet line, which opens them in C
   await openProject(server, { flags: FLAGS, routes: c.routes }, async (d) => {
     assert.equal(d.q('[data-project-code]').textContent, '3 code tasks');
     await d.click(d.q('[data-project-code]'));
-    assert.equal(d.w.location.hash, '#/code/p1');
+    assert.equal(d.w.location.hash, '#/code');
+    const { readPref } = await d.ssr('/src/v2/lib/persist.ts');
+    assert.equal(readPref('codeOnly', ''), 'p1', 'with only this project in the list');
   });
-  await openCode(server, { flags: FLAGS, routes: c.routes, options: false }, async (d) => {
-    assert.deepEqual(d.qa('.code-column [data-task-id]').map((b) => b.querySelector('span').textContent), ['Rename the helper', 'Print one recipe', 'Fix the failing test']);
-    await d.click(d.q('[data-task-id="x"]'));
-    await d.settle(60);
-    assert.equal(d.w.location.hash, '#/code/p1/x');
-    assert.ok(d.q('article, .code-said'));
-  });
-  await openCode(server, { flags: FLAGS, routes: c.routes, hash: '#/code/new', options: false }, async (d) => { assert.equal(d.q('.code-column [data-task-id]'), null, 'New task itself is only the box'); });
 });
 
 test('a project whose code the server does not give, or cannot read, says so in one sentence; the second can be asked again', async () => {
@@ -62,35 +56,87 @@ test('a project whose code the server does not give, or cannot read, says so in 
 });
 
 const SITES = 'input[aria-label="Sites it may reach"]';
-const word = (d) => d.q('.code-word').textContent;
-/** Chooses the network and names sites, with the choices open; then closes them. */
-const wayOut = async (d, sites) => {
-  await d.choose('What this task may do'); await d.choose('Reach the network'); await d.click(d.q('[data-choice-back]'));
-  if (sites) { await d.choose('Sites it may reach'); await d.setValue(d.q(SITES), sites); await d.click(d.q('[data-choice-back]')); }
-};
-test('the network line says what is true: nothing until a site is named, then those sites without asking; the closed word says that it is on', async () => {
+const WHAT = 'textarea[aria-label="What the task should do"]';
+const may = (d) => d.q('[data-code-may]').textContent;
+const network = (d) => d.lines('[data-may]').find(([n]) => n === 'Reach the network')[1];
+const wayOut = async (d, sites) => { await d.open('may'); await d.press('Reach the network'); if (sites) await d.setValue(d.q(SITES), sites); };
+
+test('a new task: one question, the folder under it, the box with what it may do and Send; nothing else', async () => {
+  await openCode(server, { flags: FLAGS, hash: '#/code/new', routes: codeServer().routes }, async (d) => {
+    assert.equal(d.q('.code-column').textContent, 'What should we work on?api');
+    assert.equal(d.qa('h1').length, 1);
+    assert.equal(d.q(WHAT).placeholder, 'Describe the task');
+    assert.deepEqual(d.qa('[data-code-box] :is(select, button)').map((x) => x.getAttribute('aria-label') || x.textContent), ['Asks before changes', 'Start task']);
+    assert.equal(d.button('Start task').disabled, true);
+    assert.equal(count(d.requests, /\/code$/, 'GET'), 1, 'one read');
+    assert.doesNotMatch(d.text(), /Options/);
+  });
+});
+
+test('of several folders none is taken for him: it says so, Send asks for one and starts nothing; one folder needs no choice', async () => {
+  const c = codeServer();
+  await openCode(server, { flags: FLAGS, routes: c.routes, folder: '' }, async (d) => {
+    assert.match(d.q('[data-code-folder-choice]').textContent, /Choose a folder/);
+    assert.equal(d.button('Start task').disabled, true, 'nothing is written yet');
+    await d.setValue(d.q(WHAT), 'Do it');
+    await d.click(d.button('Start task')); await d.settle(60);
+    assert.deepEqual(c.starts, []);
+    assert.deepEqual(d.lines('[data-folder]'), [['api'], ['web']], 'under their real names');
+    await d.press('web');
+    assert.match(d.q('[data-code-folder-choice]').textContent, /web/);
+    await d.click(d.button('Start task')); await d.settle(100);
+    assert.deepEqual(c.starts.map((s) => s.repository), ['web']);
+    assert.equal(d.q('[data-code-folder]').textContent, 'Works in web', 'the task says where it works');
+  });
+  const one = codeServer({ repositories: [{ id: 'only-one' }] });
+  await openCode(server, { flags: FLAGS, routes: one.routes, folder: '' }, async (d) => {
+    assert.match(d.q('[data-code-folder-choice]').textContent, /only-one/, 'he is told which one it is');
+    await d.setValue(d.q(WHAT), 'Do it'); await d.click(d.button('Start task')); await d.settle(100);
+    assert.equal(one.starts[0].repository, 'only-one');
+  });
+});
+
+test('a task whose folder nobody told this device says nothing of it; a server that says it is believed', async () => {
+  await openCode(server, { flags: FLAGS, task: 'q1', routes: codeServer({ tasks: [task({ id: 'q1' })] }).routes }, async (d) => assert.ok(!d.q('[data-code-folder]')));
+  await openCode(server, { flags: FLAGS, task: 'q2', routes: codeServer({ tasks: [task({ id: 'q2', folder: { id: 'f1', name: 'Garden plan' } })] }).routes }, async (d) => assert.equal(d.q('[data-code-folder]').textContent, 'Works in Garden plan'));
+});
+
+test('what it may do: one line each with how it is now, the server\'s defaults and nothing more; its button says it in a few words', async () => {
   await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
-    const line = async () => { await d.choose('What this task may do'); const v = d.choices().find(([n]) => n === 'Reach the network')[1]; await d.click(d.q('[data-choice-back]')); return v; };
+    await d.open('may');
+    assert.deepEqual(d.lines('[data-may]'), [['Read the repository', 'yes'], ['Edit files', 'asks you first'], ['Run commands', 'never'], ['Reach the network', 'never'], ['Install dependencies', 'never'], ['Delete files', 'never'], ['Push to git', 'never']]);
+    await d.press('Run commands');
+    assert.equal(d.q('[data-may="execute_command"]').getAttribute('aria-checked'), 'true');
+    assert.equal(may(d), 'Asks before changes');
+    await d.press('Run commands'); await d.press('Edit files');
+    assert.equal(may(d), 'Only reads');
+    assert.ok(!d.q('[data-code-assistant]'), 'one assistant is no choice');
+  });
+  await openCode(server, { flags: FLAGS, routes: codeServer({ promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: '' }] }).routes }, async (d) => {
+    await d.open('may');
+    assert.ok(!d.q('[data-prepares]'), 'one way to prepare is no choice');
+  });
+});
+
+test('the network line says what is true: nothing until a site is named, then those sites without asking; the button says that it is on', async () => {
+  await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
     await wayOut(d, '');
-    assert.equal(await line(), 'nothing until you name a site');
-    await d.click(d.q('.code-word')); assert.equal(word(d), 'Options · network');
+    assert.equal(network(d), 'nothing until you name a site');
+    assert.equal(may(d), 'Asks before changes · network');
     for (const [sites, said] of [['pypi.org', 'pypi.org'], ['pypi.org, npmjs.org crates.io', '3 sites']]) {
-      await d.click(d.q('.code-word')); assert.equal(word(d), 'Options', 'open, the lines say it');
-      await d.choose('Sites it may reach'); await d.setValue(d.q(SITES), sites); await d.click(d.q('[data-choice-back]'));
-      assert.equal(await line(), 'only the sites you name, without asking');
-      await d.click(d.q('.code-word')); assert.equal(word(d), `Options · network: ${said}`);
+      await d.setValue(d.q(SITES), sites);
+      assert.equal(network(d), 'only the sites you name, without asking');
+      assert.equal(may(d), `Asks before changes · network: ${said}`);
     }
   });
 });
 
 test('an installation with a named site reaches it without asking: the network line says so though the network is off', async () => {
   await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
-    await d.choose('What this task may do'); await d.choose('Install dependencies');
-    const line = () => d.choices().find(([n]) => n === 'Reach the network')[1];
-    assert.equal(line(), 'never');
-    await d.click(d.q('[data-choice-back]')); await d.choose('Sites it may reach'); await d.setValue(d.q(SITES), 'pypi.org'); await d.click(d.q('[data-choice-back]'));
-    await d.choose('What this task may do');
-    assert.equal(line(), 'only the sites you name, without asking');
+    await d.open('may'); await d.press('Install dependencies');
+    assert.equal(network(d), 'never');
+    await d.setValue(d.q(SITES), 'pypi.org');
+    assert.equal(network(d), 'only the sites you name, without asking');
     assert.equal(d.q('[data-may="network"]').getAttribute('aria-checked'), 'false');
   });
 });
@@ -98,62 +144,33 @@ test('an installation with a named site reaches it without asking: the network l
 test('while a task is at work the next one can be set up, not started', async () => {
   const c = codeServer({ tasks: [task()] });
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
-    await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'The next one');
-    await d.choose('What this task may do'); await d.choose('Run commands');
+    await d.setValue(d.q(WHAT), 'The next one');
+    await d.open('may'); await d.press('Run commands');
     assert.equal(d.q('[data-may="execute_command"]').getAttribute('aria-checked'), 'true');
     assert.equal(d.button('Start task').disabled, true);
+    assert.match(d.q('.code-box-busy').textContent, /A task is working\. Open it/);
   });
 });
 
 test('the network and its sites are for one task: the next starts without them, and an older stored choice of them is not taken', async () => {
   const c = codeServer();
   let key; let stored;
-  const write = (d, text) => d.setValue(d.q('textarea[aria-label="What the task should do"]'), text);
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
-    await wayOut(d, 'pypi.org');
-    await d.choose('What this task may do'); await d.choose('Run commands'); await d.click(d.q('[data-choice-back]'));
-    await write(d, 'One'); await d.click(d.button('Start task')); await d.settle(100);
+    await wayOut(d, 'pypi.org'); await d.press('Run commands'); await d.shut('may');
+    await d.setValue(d.q(WHAT), 'One'); await d.click(d.button('Start task')); await d.settle(100);
     [[key, stored]] = Object.entries({ ...d.w.localStorage }).filter(([k]) => k.includes('codeChoices'));
     assert.doesNotMatch(stored, /network|pypi/, 'not kept on the device');
     c.tasks = [{ ...c.tasks[0], status: 'completed' }]; await d.goTo('#/code/new');
-    assert.equal(word(d), 'Options');
-    await write(d, 'Two'); await d.click(d.button('Start task')); await d.settle(100);
+    assert.equal(may(d), 'Asks before changes');
+    await d.setValue(d.q(WHAT), 'Two'); await d.click(d.button('Start task')); await d.settle(100);
   });
   assert.deepEqual(c.starts.map((s) => [s.capabilities, s.domains]), [[['read_repository', 'edit_file', 'network', 'execute_command'], ['pypi.org']], [['read_repository', 'edit_file', 'execute_command'], []]]);
   const old = codeServer();
-  const seed = (d) => d.w.localStorage.setItem(key, JSON.stringify({ capabilities: ['read_repository', 'network', 'delete'], domains: 'evil.example' }));
-  await openCode(server, { flags: FLAGS, routes: old.routes, options: false, seed }, async (d) => {
-    assert.equal(word(d), 'Options');
-    await write(d, 'Three'); await d.click(d.button('Start task')); await d.settle(100);
+  const seed = (d) => d.w.localStorage.setItem(key, JSON.stringify({ repository: 'api', capabilities: ['read_repository', 'network', 'delete'], domains: 'evil.example' }));
+  await openCode(server, { flags: FLAGS, routes: old.routes, seed }, async (d) => {
+    assert.equal(may(d), 'Asks before changes');
+    await d.setValue(d.q(WHAT), 'Three'); await d.click(d.button('Start task')); await d.settle(100);
     assert.deepEqual([old.starts[0].capabilities, old.starts[0].domains], [['read_repository', 'delete'], []], 'the others are remembered');
-  });
-});
-
-test('New task is only the box: a short question, the project, one word for the choices, and Send, off until something is typed', async () => {
-  await openCode(server, { flags: FLAGS, hash: '#/code/new', routes: codeServer().routes, options: false }, async (d) => {
-    assert.equal(d.q('.code-column').textContent, '', 'no paragraph over it');
-    assert.equal(d.q('textarea[aria-label="What the task should do"]').placeholder, 'What shall we build?');
-    assert.deepEqual(d.qa('[data-code-box] :is(select, button)').map((x) => x.getAttribute('aria-label') || x.textContent), ['Project', 'Options', 'Start task']);
-    assert.equal(d.button('Start task').disabled, true);
-    assert.equal(count(d.requests, /\/code$/, 'GET'), 1, 'one read');
-  });
-});
-
-test('the choices are lines, not a form: name and value, one opens alone; a choice with a single answer has no line', async () => {
-  await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
-    assert.deepEqual(d.choices(), [['Repository', 'api'], ['How it prepares', 'Send my request as written'], ['What this task may do', 'read, edit']]);
-    assert.equal(d.qa('#code-choices :is(select, input, fieldset, p)').length, 0);
-    await d.choose('What this task may do');
-    assert.deepEqual(d.choices(), [['Read the repository', 'yes'], ['Edit files', 'asks you first'], ['Run commands', 'never'], ['Reach the network', 'never'], ['Install dependencies', 'never'], ['Delete files', 'never'], ['Push to git', 'never']], 'the server\'s defaults, and nothing more');
-    assert.equal(d.w.document.activeElement, d.q('[data-choice-back]'), 'the way back has the focus');
-    await d.choose('Run commands');
-    assert.equal(d.q('[data-may="execute_command"]').getAttribute('aria-checked'), 'true');
-    await d.click(d.q('[data-choice-back]'));
-    assert.deepEqual(d.choices().at(-1), ['What this task may do', 'read, edit, run commands']);
-    assert.equal(d.w.document.activeElement, d.q('[data-choice="may"]'), 'and back on the line it came from');
-  });
-  await openCode(server, { flags: FLAGS, routes: codeServer({ repositories: [{ id: 'api' }], promptPreparation: [{ id: 'direct', label: 'x', available: true, reason: '' }] }).routes }, async (d) => {
-    assert.deepEqual(d.choices(), [['What this task may do', 'read, edit']]);
   });
 });
 
@@ -162,22 +179,22 @@ test('the last choices are remembered on this device, per project and account; w
   const at = (over, fn) => openCode(server, { flags: FLAGS, routes: c.routes, ...over }, fn);
   let stored;
   await at({}, async (d) => {
-    await d.choose('Repository'); await d.choose('web');
-    await d.choose('What this task may do'); await d.choose('Delete files'); await d.choose('Edit files');
+    await d.open('folder'); await d.press('web');
+    await d.open('may'); await d.press('Delete files'); await d.press('Edit files');
     stored = Object.fromEntries(Object.entries({ ...d.w.localStorage }).filter(([k]) => k.includes('codeChoices')));
     assert.equal(Object.keys(stored).length, 1);
     assert.match(Object.keys(stored)[0], /codeChoices\.[^.]+\.p1$/);
   });
   const seed = (d) => { for (const [k, v] of Object.entries(stored)) d.w.localStorage.setItem(k, v); };
   await at({ seed }, async (d) => {
-    assert.deepEqual(d.choices(), [['Repository', 'web'], ['How it prepares', 'Send my request as written'], ['What this task may do', 'read, delete']]);
+    assert.match(d.q('[data-code-folder-choice]').textContent, /web/);
+    await d.open('may');
+    assert.deepEqual(d.lines('[data-may][aria-checked="true"]').map(([n]) => n), ['Read the repository', 'Delete files']);
   });
   c.capabilities = ['read_repository', 'edit_file']; c.repositories = [{ id: 'api' }];
   await at({ seed }, async (d) => {
-    assert.deepEqual(d.choices().at(-1), ['What this task may do', 'read']);
-    await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it');
-    await d.click(d.button('Start task'));
-    await d.settle(100);
+    assert.equal(may(d), 'Only reads');
+    await d.setValue(d.q(WHAT), 'Do it'); await d.click(d.button('Start task')); await d.settle(100);
     assert.deepEqual([c.starts[0].capabilities, c.starts[0].repository], [['read_repository'], 'api']);
   });
 });
@@ -185,15 +202,9 @@ test('the last choices are remembered on this device, per project and account; w
 test('start: the repository, request, allowed things, harness and site list are sent; the task shows, the form is held while it runs, and polling stops when it ends', async () => {
   const c = codeServer();
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
-    await d.choose('Repository');
-    await d.choose('web');
-    await d.choose('What this task may do');
-    await d.choose('Run commands');
-    await d.choose('Reach the network');
-    await d.click(d.q('[data-choice-back]'));
-    assert.deepEqual(d.choices().at(-1), ['Sites it may reach', 'none yet']);
-    await d.choose('Sites it may reach');
-    await d.setValue(d.q('input[aria-label="Sites it may reach"]'), 'registry.npmjs.org  pypi.org');
+    await d.open('folder'); await d.press('web');
+    await d.open('may'); await d.press('Run commands'); await d.press('Reach the network');
+    await d.setValue(d.q(SITES), 'registry.npmjs.org  pypi.org'); await d.shut('may');
     await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Fix the failing test');
     await d.click(d.button('Start task'));
     await d.settle(100);
@@ -224,16 +235,17 @@ test('the planner preparation can stop for a plan first: approvePlan is sent onl
   const start = async (d) => { await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it'); await d.click(d.button('Start task')); await d.settle(100); };
   const READ = 'Let me read the plan before it runs';
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
-    assert.ok(!d.choices().some(([n]) => n === READ), 'only with the planner');
-    await d.choose('How it prepares');
-    await d.choose('Plan it first');
-    assert.deepEqual(d.choices().find(([n]) => n === READ), [READ, 'yes']);
+    await d.open('may');
+    assert.ok(!d.q('[data-read-plan]'), 'only with the planner');
+    await d.press('Plan it first');
+    assert.deepEqual(d.lines('[data-read-plan]'), [[READ, 'yes']]);
+    await d.shut('may');
     await start(d);
     assert.deepEqual([c.starts[0].promptPreparation, c.starts[0].approvePlan], ['planner', true]);
   });
   c.tasks = [];
   await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
-    await d.choose('How it prepares'); await d.choose('Plan it first'); await d.choose(READ);
+    await d.open('may'); await d.press('Plan it first'); await d.press(READ); await d.shut('may');
     await start(d);
     assert.equal('approvePlan' in c.starts[1], false);
   });
@@ -243,8 +255,9 @@ test('no network proxy, or one that does not answer: network and installs cannot
   for (const [networkState, words] of [['unconfigured', 'not on this server'], ['unavailable', 'not right now']]) {
     const c = codeServer({ network: false, networkState, defaultCapabilities: ['read_repository', 'edit_file', 'network'] });
     await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
-      assert.deepEqual(d.choices().at(-1), ['What this task may do', 'read, edit'], 'no line for sites');
-      await d.choose('What this task may do');
+      assert.equal(may(d), 'Asks before changes');
+      await d.open('may');
+      assert.ok(!d.q(SITES), 'no line for sites');
       for (const a of ['network', 'install_dependency']) { const b = d.q(`[data-may="${a}"]`); assert.deepEqual([b.disabled, b.querySelectorAll('span')[1].textContent], [true, words]); }
       await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it');
       await d.click(d.button('Start task'));
@@ -257,7 +270,7 @@ test('no network proxy, or one that does not answer: network and installs cannot
 test('what is wrong stands over the box, one sentence each: no repository, no sandbox; with everything in order nothing does', async () => {
   const notes = (d) => d.qa('.code-box-note').map((x) => x.textContent);
   await openCode(server, { flags: FLAGS, routes: codeServer({ repositories: [] }).routes }, async (d) => {
-    assert.deepEqual(notes(d), ['No repository is set up on this server yet; an administrator adds one.']);
+    assert.deepEqual(notes(d), ['No folder is set up for Code on this server yet; an administrator adds one.']);
     assert.equal(d.q('textarea[aria-label="What the task should do"]').disabled, true);
     assert.equal(d.button('Start task').disabled, true);
   });

@@ -82,8 +82,7 @@ test('an administrator has every control and no read-only line', async () => {
     assert.equal(d.text().includes(LINE), false);
     assert.ok(d.button('Stop this task…') && d.button('Allow once') && d.button('Decline'), 'the answers');
     await d.goTo('#/code/p1');
-    await d.click(d.button('Options'));
-    assert.deepEqual(d.choices().map(([n]) => n), ['Repository', 'How it prepares', 'What this task may do']);
+    assert.ok(d.q('[data-code-folder-choice]') && d.q('[data-code-may]') && d.button('Start task'), 'and what a new task needs');
   });
 });
 

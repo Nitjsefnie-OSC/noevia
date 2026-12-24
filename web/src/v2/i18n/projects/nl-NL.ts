@@ -374,8 +374,6 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.status.failed": "Gestopt met een fout",
   "projects.code.status.cancelled": "Door jou gestopt",
   "projects.code.status.interrupted": "Onderbroken",
-  "projects.code.blocked": "Geblokkeerd",
-  "projects.code.notAccepted": "Niet geaccepteerd",
   "projects.code.waitingFor": "Wacht op jou: {action}",
   "projects.code.finishedNotAccepted": "Klaar, maar de wijziging is niet geaccepteerd",
   "projects.code.finishedAfter.one": "Voltooid na 1 hulpmiddelaanroep",

@@ -373,8 +373,6 @@ export const EN_GB_PROJECTS = {
   "projects.code.status.failed": "Stopped with an error",
   "projects.code.status.cancelled": "Stopped by you",
   "projects.code.status.interrupted": "Interrupted",
-  "projects.code.blocked": "Blocked",
-  "projects.code.notAccepted": "Not accepted",
   "projects.code.waitingFor": "Waiting for you: {action}",
   "projects.code.finishedNotAccepted": "Finished, but the change was not accepted",
   "projects.code.finishedAfter.one": "Finished after 1 tool call",

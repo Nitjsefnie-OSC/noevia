@@ -374,8 +374,6 @@ export const IT_IT_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.status.failed": "Interrotta da un errore",
   "projects.code.status.cancelled": "Fermata da te",
   "projects.code.status.interrupted": "Interrotta",
-  "projects.code.blocked": "Bloccata",
-  "projects.code.notAccepted": "Non accettata",
   "projects.code.waitingFor": "Aspetta te: {action}",
   "projects.code.finishedNotAccepted": "Terminata, ma la modifica non è stata accettata",
   "projects.code.finishedAfter.one": "Terminata dopo 1 chiamata a strumento",

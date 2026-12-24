@@ -19,9 +19,6 @@ export function taskBlocked(task: CodeTask): boolean { return task.status === 'f
 export function taskNotAccepted(task: CodeTask): boolean {
   return task.status === 'completed' && task.review?.code !== 'no_change' && (task.result?.review ? !task.result.review.accepted : task.result?.pipeline === true && task.result.accepted === false);
 }
-export function taskBadge(task: CodeTask): string {
-  return taskBlocked(task) ? t('projects.code.blocked') : taskNotAccepted(task) ? t('projects.code.notAccepted') : statusWord(task.status);
-}
 export const actionName = (id: string): string => (KNOWN_ACTIONS.has(id) ? actionLabel(id as CodeAction) : id.replace(/_/g, ' '));
 
 export function taskOutcome(task: CodeTask): string {

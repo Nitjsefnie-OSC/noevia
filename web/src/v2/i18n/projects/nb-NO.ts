@@ -374,8 +374,6 @@ export const NB_NO_PROJECTS: Record<ProjectsKey, string> = {
   "projects.code.status.failed": "Stoppet med en feil",
   "projects.code.status.cancelled": "Stoppet av deg",
   "projects.code.status.interrupted": "Avbrutt",
-  "projects.code.blocked": "Blokkert",
-  "projects.code.notAccepted": "Ikke godtatt",
   "projects.code.waitingFor": "Venter på deg: {action}",
   "projects.code.finishedNotAccepted": "Ferdig, men endringen ble ikke godtatt",
   "projects.code.finishedAfter.one": "Ferdig etter 1 verktøykall",
