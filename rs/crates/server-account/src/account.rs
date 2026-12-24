@@ -264,6 +264,9 @@ pub fn account(
             ));
         }
     }
+    if p == OTHER_SESSIONS && m == "DELETE" {
+        return Ok(Some(end_other_sessions(acct, authn, now)?));
+    }
     if let Some(raw) = segment(p, "/api/auth/sessions/") {
         if m == "DELETE" {
             let id = decode_segment(raw).ok_or(Fault::Internal)?;
@@ -283,6 +286,56 @@ pub fn account(
         return admin(acct, req, authn, now);
     }
     Ok(None)
+}
+
+/// "Sign out all other devices". It sits under `/api/auth/sessions/{id}` (a session id is 64 hex
+/// digits, never this word), so it has that route's gate: CSRF, origin, browser session only.
+const OTHER_SESSIONS: &str = "/api/auth/sessions/others";
+
+/// Ends every browser session of this account except the one asking, all or none. Only a browser
+/// session can ask: without one there is nothing to keep. A session that was itself ended between
+/// the gate and this transaction ends nothing and is told it is signed out.
+fn end_other_sessions(acct: &Account, authn: &Identity, now: i64) -> Result<Outcome, Fault> {
+    let Credential::Session { id_hash, .. } = &authn.credential else {
+        return Ok(Reply::error(403, "This needs a signed-in browser session.").into());
+    };
+    let uid = authn.user.id.as_str();
+    let ended = acct.writer.write(|tx| {
+        let still_here = tx
+            .reader()
+            .row(
+                "SELECT id_hash FROM sessions WHERE id_hash=?1 AND user_id=?2",
+                (id_hash, uid),
+                |row| row.get::<_, String>(0),
+            )?
+            .is_some();
+        if !still_here {
+            return Ok(None);
+        }
+        let n = tx.execute(
+            "DELETE FROM sessions WHERE user_id=?1 AND id_hash<>?2",
+            (uid, id_hash),
+        )?;
+        if n > 0 {
+            audit(
+                tx,
+                "session.revoke-others",
+                Some(uid),
+                Some(uid),
+                &JValue::obj([("count", JValue::Num(n as f64))]),
+                now,
+            )?;
+        }
+        Ok(Some(n))
+    })?;
+    Ok(match ended {
+        Some(n) => Reply::json(
+            200,
+            &JValue::obj([("ok", JValue::from(true)), ("ended", JValue::Num(n as f64))]),
+        ),
+        None => Reply::unauthorized(),
+    }
+    .into())
 }
 
 /// appearance.cjs `validateAppearance`.

@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 
 const W = 1280, H = 800;
+const CORNERS = [[0, 0, [240, 60, 60]], [W - 40, 0, [60, 200, 90]], [0, H - 40, [70, 120, 250]], [W - 40, H - 40, [250, 190, 40]]];
 const FORMAT = [32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0];
 const u16 = (n) => [n >> 8, n & 255];
 const u32 = (n) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255];
@@ -27,6 +28,8 @@ function desktop() {
   for (let i = 0; i < 260; i += 1) box(740, 390 - (i >> 1), Math.min(390, Math.round(390 * Math.sqrt(i / 260))), 1, [141, 187, 143]);
   box(840, 250, 70, 60, [233, 201, 160]);
   box(740, 430, 180, 44, [109, 91, 208]);
+  // Something in every corner, as her panel and her clock are: a corner that is cut off shows.
+  for (const [x, y, c] of CORNERS) { box(x, y, 40, 40, c); box(x + 14, y + 14, 12, 12, [255, 255, 255]); }
   return { px, box };
 }
 const rect = (px, x, y, w, h) => {

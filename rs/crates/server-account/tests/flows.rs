@@ -2521,3 +2521,207 @@ fn the_operator_invitation_refuses_an_empty_store_and_a_store_without_an_active_
     assert_eq!(Role::parse("Admin"), None);
     assert_eq!(Role::parse(""), None);
 }
+
+// "Sign out all other devices": DELETE /api/auth/sessions/others.
+const OTHERS: &str = "/api/auth/sessions/others";
+
+#[test]
+fn signing_out_the_other_devices_ends_only_this_accounts_other_sessions() {
+    let w = world(false);
+    let mut here = Browser::new("198.51.100.7");
+    let id = setup(&w, &mut here);
+    let mut phone = password_sign_in(&w, "198.51.100.8", T0 + 1_000);
+    let mut laptop = password_sign_in(&w, "198.51.100.9", T0 + 2_000);
+    add_user(&w, "other-d13");
+    add_session(&w, "other-live-d13", "other-d13", T0, T0, T0 + 20 * DAY_MS);
+    let at = T0 + 3_000;
+    for b in [&mut here, &mut phone, &mut laptop] {
+        assert_eq!(call(&w, b, "GET", "/api/auth/session", "", at).0, 200);
+    }
+
+    // An app password is not a browser session: it stays.
+    let made = call(
+        &w,
+        &mut here,
+        "POST",
+        "/api/profile/app-passwords",
+        r#"{"name":"Synthetic files app","scope":"lan"}"#,
+        at,
+    );
+    assert_eq!(made.0, 201, "{}", made.2.body);
+
+    let (s, v, r) = call(&w, &mut here, "DELETE", OTHERS, "", at + 1);
+    assert_eq!((s, v["ended"].as_i64()), (200, Some(2)), "{}", r.body);
+    assert!(r.cookies.is_empty(), "this device keeps its cookies");
+
+    // The two ended ones are refused at their next request, reading or writing.
+    for b in [&mut phone, &mut laptop] {
+        assert_eq!(
+            call(&w, &mut b.clone(), "GET", "/api/auth/session", "", at + 2).0,
+            401
+        );
+        let write = r#"{"displayName":"x"}"#;
+        assert_eq!(call(&w, b, "PATCH", "/api/profile", write, at + 2).0, 401);
+    }
+    // This one goes on, and is the only one listed.
+    let (s, v, _) = call(&w, &mut here, "GET", "/api/profile", "", at + 3);
+    assert_eq!((s, v["sessions"].as_array().map(Vec::len)), (200, Some(1)));
+    assert_eq!(v["sessions"][0]["current"], true);
+    assert!(session_exists(&w, "other-live-d13"), "another person's");
+    assert_eq!(count(&w, "SELECT count(*) FROM app_passwords"), 1);
+    let audited = format!(
+        "SELECT count(*) FROM audit_events WHERE action='session.revoke-others' AND actor_user_id='{id}' AND detail='{{\"count\":2}}'"
+    );
+    assert_eq!(count(&w, &audited), 1);
+
+    // Nothing left to end is fine, and writes no second record.
+    let (s, v, _) = call(&w, &mut here, "DELETE", OTHERS, "", at + 4);
+    assert_eq!((s, v["ended"].as_i64()), (200, Some(0)));
+    assert_eq!(count(&w, &audited), 1);
+}
+
+#[test]
+fn signing_out_the_other_devices_has_the_same_gate_as_ending_one() {
+    let w = world(false);
+    let mut here = Browser::new("198.51.100.7");
+    let id = setup(&w, &mut here);
+    add_session(&w, "phone-d13", &id, T0, T0, T0 + 20 * DAY_MS);
+    for path in [OTHERS, "/api/auth/sessions/phone-d13"] {
+        let refused = |b: Browser, why: &str| {
+            let (s, _, r) = call(&w, &mut b.clone(), "DELETE", path, "", T0 + 1);
+            assert_eq!(s, 403, "{why}: {}", r.body);
+            assert!(session_exists(&w, "phone-d13"), "{why}: nothing was ended");
+        };
+        refused(
+            Browser {
+                csrf: None,
+                ..here.clone()
+            },
+            "no CSRF token",
+        );
+        refused(
+            Browser {
+                csrf: Some("synthetic-wrong".into()),
+                ..here.clone()
+            },
+            "a wrong CSRF token",
+        );
+        refused(
+            Browser {
+                no_origin: true,
+                ..here.clone()
+            },
+            "no word on where it came from",
+        );
+        refused(
+            Browser {
+                no_origin: true,
+                fetch_site: Some("cross-site".into()),
+                ..here.clone()
+            },
+            "another site",
+        );
+        let mut nobody = Browser::new("198.51.100.10");
+        assert_eq!(call(&w, &mut nobody, "DELETE", path, "", T0 + 1).0, 401);
+        assert!(session_exists(&w, "phone-d13"));
+    }
+    // Reading the address ends nothing (the route is DELETE only).
+    let get = Request {
+        method: "GET".into(),
+        path: OTHERS.into(),
+        creds: Creds {
+            cookie: here.session.as_ref().map(|s| format!("cowork_session={s}")),
+            authorization: None,
+            origin: None,
+            csrf: None,
+            sec_fetch_site: None,
+            method: "GET".into(),
+        },
+        user_agent: "synthetic-test".into(),
+        content_type: String::new(),
+        client_ip: "198.51.100.7".into(),
+        body: Body::default(),
+    };
+    assert_eq!(w.acct.handle(&get, T0 + 2), Outcome::Pass);
+    assert!(session_exists(&w, "phone-d13"));
+}
+
+/// All or none: when the record of it cannot be written, no session is ended.
+#[test]
+fn signing_out_the_other_devices_is_one_transaction() {
+    let w = world(false);
+    let mut here = Browser::new("198.51.100.7");
+    let id = setup(&w, &mut here);
+    for hash in ["a-d13", "b-d13"] {
+        add_session(&w, hash, &id, T0, T0, T0 + 20 * DAY_MS);
+    }
+    w.node
+        .execute_batch("CREATE TRIGGER d13 BEFORE INSERT ON audit_events WHEN NEW.action='session.revoke-others' BEGIN SELECT RAISE(ABORT,'synthetic'); END;")
+        .unwrap();
+    assert_eq!(call(&w, &mut here, "DELETE", OTHERS, "", T0 + 1).0, 500);
+    assert!(session_exists(&w, "a-d13") && session_exists(&w, "b-d13"));
+    w.node.execute_batch("DROP TRIGGER d13;").unwrap();
+    assert_eq!(call(&w, &mut here, "DELETE", OTHERS, "", T0 + 2).0, 200);
+    assert!(!session_exists(&w, "a-d13") && !session_exists(&w, "b-d13"));
+}
+
+/// Two devices press the button at the same moment: one wins and stays, the other is signed out.
+/// They never end each other.
+#[test]
+fn two_devices_signing_out_the_others_at_once_leave_one_signed_in() {
+    let w = world(false);
+    let id = setup(&w, &mut Browser::new("198.51.100.7"));
+    let mine = format!("SELECT count(*) FROM sessions WHERE user_id='{id}'");
+    let request = |i: usize| Request {
+        method: "DELETE".into(),
+        path: OTHERS.into(),
+        creds: Creds {
+            cookie: Some(format!("cowork_session=race-{i}; cowork_csrf=csrf-{i}")),
+            authorization: None,
+            origin: Some(ORIGIN.into()),
+            csrf: Some(format!("csrf-{i}")),
+            sec_fetch_site: None,
+            method: "DELETE".into(),
+        },
+        user_agent: "synthetic-test".into(),
+        content_type: String::new(),
+        client_ip: "198.51.100.7".into(),
+        body: Body::default(),
+    };
+    for round in 0..60 {
+        w.node.execute("DELETE FROM sessions", []).unwrap();
+        for i in 0..2 {
+            w.node
+                .execute(
+                    "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic Browser','127.0.0.1')",
+                    (
+                        server_auth::js::digest(&format!("race-{i}")),
+                        &id,
+                        server_auth::js::digest(&format!("csrf-{i}")),
+                        T0,
+                        T0 + DAY_MS,
+                    ),
+                )
+                .unwrap();
+        }
+        let start = std::sync::Barrier::new(2);
+        let mut statuses: Vec<u16> = std::thread::scope(|s| {
+            let runs: Vec<_> = (0..2)
+                .map(|i| {
+                    let (acct, start, req) = (&w.acct, &start, request(i));
+                    s.spawn(move || {
+                        start.wait();
+                        match acct.handle(&req, T0 + 1) {
+                            Outcome::Reply(r) => r.status,
+                            Outcome::Pass => 0,
+                        }
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        statuses.sort_unstable();
+        assert_eq!(statuses, [200, 401], "round {round}");
+        assert_eq!(count(&w, &mine), 1, "round {round}");
+    }
+}

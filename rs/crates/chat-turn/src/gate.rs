@@ -362,6 +362,8 @@ pub struct Tools<'a> {
     /// #2968: the writes whose card ran out after the client had left: nobody is there for another round, so the reply
     /// ends saying so.
     pub unanswered: Vec<String>,
+    /// The writes whose card could not stay open once the client had left ([`Host::await_approval`] "withdrawn").
+    pub withdrawn: Vec<String>,
     not_approved: HashSet<String>,
     not_run: HashSet<String>,
     /// #3494: what the client is sent of each tool result, bounded per result and per reply.
@@ -497,6 +499,7 @@ impl<'a> Tools<'a> {
             cache: HashMap::new(),
             declined: Vec::new(),
             unanswered: Vec::new(),
+            withdrawn: Vec::new(),
             not_approved: HashSet::new(),
             not_run: HashSet::new(),
             client: ClientResults::default(),
@@ -1315,13 +1318,16 @@ impl<'a> Tools<'a> {
                             return Gate::Result(r);
                         }
                         "timeout" => format!("ERROR: the user did not respond in time, so {name} was not run. Ask before trying again."),
+                        "withdrawn" => format!("ERROR: the page was closed or reloaded before {name} was approved, so it was not run. Nothing was changed. Ask before trying again."),
                         _ => format!("ERROR: the user declined to run {name}. Do not retry it; ask what they would prefer."),
                     };
                     audit_denied(host, name, &decision);
                     self.not_approved.insert(r.clone());
                     // #2968: answered after its client left, the card's answer ends the reply too: no round follows.
                     let left = host.left();
-                    if decision == "timeout" {
+                    if decision == "withdrawn" {
+                        self.withdrawn.push(name.to_string());
+                    } else if decision == "timeout" {
                         if left {
                             self.unanswered.push(name.to_string());
                         }

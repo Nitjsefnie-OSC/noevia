@@ -30,12 +30,14 @@ import { PlanUsageCard, usePlanUsage } from './PlanUsage';
 import { ProvidersSection } from './ProvidersSection';
 import { SettingCard, SettingRow } from './settings-ui';
 import { StorageSection } from './StorageSection';
+import { diaryStorageChanged } from '../data/diary-sharing';
 import { useHermesApp } from './use-hermes-app';
 import { isSignInRow } from '../../shared/slots-api';
 import { useIsMobile } from '../lib/use-mobile';
 import { go, useHashFragment } from './routes';
 
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
+const DiaryKept = lazyNamed(() => import('../surfaces/DiaryStorage'), 'DiaryKept');
 const EnginePane = lazyNamed(() => import('./SettingsPanes'), 'EnginePane');
 const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurface');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
@@ -311,7 +313,8 @@ function EnginePhonePane() {
 export function IntegrationsPagePane() {
   return (
     <>
-      <StorageSection />
+      <StorageSection onChanged={diaryStorageChanged} />
+      <Later><DiaryKept /></Later>
       <ConnectorsSection />
     </>
   );
@@ -555,7 +558,8 @@ export function AccountsAiPane({
           open={Boolean(openSections.integrations)}
           onToggle={() => toggleSection('integrations')}
         >
-          <StorageSection onChanged={refreshSummaries} />
+          <StorageSection onChanged={() => { refreshSummaries(); diaryStorageChanged(); }} />
+          <Later><DiaryKept /></Later>
           <ConnectorsSection />
         </CollapsibleSection>
 

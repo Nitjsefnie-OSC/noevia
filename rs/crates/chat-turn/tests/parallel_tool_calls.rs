@@ -2092,7 +2092,11 @@ async fn a_revoked_skill_outranks_a_block_inside_a_batch() {
 #[tokio::test]
 async fn a_card_answered_after_the_client_left_ends_the_reply_with_what_happened_2968() {
     let calls = [("c1", "project_read_file", r#"{"name":"qa.md"}"#)];
-    for (decision, reason) in [("deny", "declined"), ("timeout", "unanswered")] {
+    for (decision, reason) in [
+        ("deny", "declined"),
+        ("timeout", "unanswered"),
+        ("withdrawn", "withdrawn"),
+    ] {
         let mut host = ParallelTestHost::new(vec![sse_tool_calls_lines(&calls)], HashMap::new())
             .with_policy("project_read_file", "ask")
             .with_approval_decision(decision);

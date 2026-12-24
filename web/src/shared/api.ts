@@ -155,6 +155,8 @@ export interface SessionInfo { id: string; createdAt: number; lastSeenAt: number
   current?: boolean }
 export const fetchProfile = () => cached(PROFILE_KEY, () => getJson<unknown>('/api/profile').then(parseProfile));
 export const revokeSession = (id: string) => apiFetch(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(r => settleWrite(r, 'session revoke failed')).then(() => { invalidateCached(PROFILE_KEY); });
+/** Ends every other browser session of this account, all or none. The profile is read again whatever came back, so the list shows what is true. */
+export const revokeOtherSessions = () => revokeSession('others').finally(() => invalidateCached(PROFILE_KEY));
 export const updateProfile = (displayName: string) => apiFetch('/api/profile', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName }) }).then(r => { if (!r.ok) throw new Error('profile update failed'); return r.json(); }).then(v => { invalidateCached(PROFILE_KEY); return v; });
 export const updateFeatures = (diaryEnabled: boolean) => putJson<{ diaryEnabled: boolean }>('/api/profile/features', { diaryEnabled }).then(v => { invalidateCached(PROFILE_KEY); return v; });
 /** Marks the setup wizard as finished for this account (resumability gate). */

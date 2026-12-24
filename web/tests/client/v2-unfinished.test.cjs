@@ -295,7 +295,7 @@ test('usage heat map: real days in, calendar-aligned levels out, no invented act
 test('Settings > Integrations lists Google Drive from GET /api/connectors', async () => {
   assert.match(read('data', 'connections-api.ts'), /call<\{ connectors\?: unknown \}>\('\/api\/connectors'\)/);
   // AI services (ChatGPT included) moved to Models & connections on 2026-12-01; Integrations points there.
-  assert.match(read('shell', 'AccountsAiPane.tsx'), /<StorageSection[^>]*\/>\s*<ConnectorsSection \/>/);
+  assert.match(read('shell', 'AccountsAiPane.tsx'), /<StorageSection[\s\S]*?\/>\s*<Later><DiaryKept \/><\/Later>\s*<ConnectorsSection \/>/);
   await withV2(async ({ React, load, render }) => {
     const { ConnectorsSection } = await load('/src/v2/shell/SettingsPanes.tsx');
     const html = render(React.createElement(ConnectorsSection), false);

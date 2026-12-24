@@ -6,7 +6,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startServer, withDom } = require('./v2-dom-harness.cjs');
-const { world } = require('./v2-diary-world.cjs');
+const { world: anyWorld } = require('./v2-diary-world.cjs');
+// The server shares files only from a Diary on its own disk, so that is where these tests keep it; a Diary in the person's own storage has its tests at the end.
+const world = (over = {}) => anyWorld({ storageKind: 'local', ...over });
 
 let server;
 test.before(async () => { server = await startServer(); });
@@ -204,14 +206,15 @@ test('the link goes both ways: Devices opens the Diary’s Sharing tab and leave
   });
 });
 
-test('the Sharing tab opens from the Diary’s address and the other tabs stay unbuilt until asked for', async () => {
+test('Sharing opens from the Diary’s address, the page names it, and the other sections stay unbuilt until asked for', async () => {
   const w = world();
   await withDom(server, { role: 'member', hash: '#/diary/sharing', handler: w.handler }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     const { DiarySurface } = await d.ssr('/src/v2/surfaces/Diary.tsx');
     await d.mount(d.React.createElement(DiarySurface));
     await d.settle(150);
-    assert.equal(d.q('[role=tab][data-state=active]').textContent.trim(), 'Sharing');
+    assert.equal(d.q('h1').textContent, 'Sharing');
+    assert.equal(d.qa('[role=tab]').length, 0, 'no row of tabs on the page');
     assert.ok(toggle(d));
     assert.equal(d.requests.filter((r) => r.url.startsWith('/api/diary/files')).length, 0, 'the Files tab was never opened, so no folder was read');
     assert.equal(d.requests.filter((r) => r.url === '/api/diary/context').length, 0, 'nor were the extras');
@@ -220,10 +223,10 @@ test('the Sharing tab opens from the Diary’s address and the other tabs stay u
 
 // ── E4 extra attachments ───────────────────────────────────────────────────────────────────
 
-async function mountExtras(d, api) {
+async function mountExtras(d) {
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   const { DiaryExtras } = await d.ssr('/src/v2/surfaces/DiaryExtras.tsx');
-  await d.mount(d.React.createElement(DiaryExtras, api ? { api } : {}));
+  await d.mount(d.React.createElement(DiaryExtras));
   await d.settle(120);
 }
 
@@ -257,30 +260,27 @@ test('extras: a file is removed only after a confirm, with the consequence in wo
     await d.click(d.qa('[role=alertdialog] button').find((b) => /^(Delete file|Remove file)$/.test(b.textContent.trim())));
     await d.settle(150);
     assert.equal(w.st.context.files.length, 0);
-    assert.match(d.text(), /No extra files yet/);
+    assert.equal(d.q('ul[aria-label="Extra files"]'), null);
   });
 });
 
-test('extras: adding a file goes through the project upload and the list reads it back', async () => {
+test('extras: nothing here adds a file; files added earlier stay listed and can be removed, and without any the tools stand alone', async () => {
   const w = world();
   await withDom(server, { role: 'member', hash: '#/diary/extras', handler: w.handler }, async (d) => {
-    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files: [] };
-    const sent = [];
-    const api = {
-      plan: async () => { throw new Error('no plan expected'); },
-      upload: async (id, body, progress) => {
-        sent.push([id, body.name]);
-        progress({ stage: 'Sending file', stageKey: 'sending', percent: 50 });
-        w.st.context.files.push({ name: `Noevia/Diary extras/${body.name}`, source: 'upload', attachment: { id: 'a2', bytes: 5, group: 'Text', state: 'extracted' } });
-        return { name: body.name, path: body.name, bytes: 5, attachment: { state: 'extracted', group: 'Text' } };
-      },
-    };
-    await mountExtras(d, api);
-    const input = d.q('input[aria-label="Choose files to add"]');
-    await d.act(async () => { Object.defineProperty(input, 'files', { value: [new d.w.File(['hello'], 'reading.md', { type: 'text/markdown' })], configurable: true }); input.dispatchEvent(new d.w.Event('change', { bubbles: true })); });
-    await d.settle(250);
-    assert.deepEqual(sent, [['diary-extras', 'reading.md']]);
-    assert.match(d.q('ul[aria-label="Extra files"]').textContent, /reading\.md/);
+    const files = [{ name: 'Noevia/Diary extras/notes.md', source: 'upload', attachment: { id: 'a1', bytes: 900, group: 'Text', state: 'extracted' } }];
+    w.st.context = { id: 'diary-extras', name: 'Diary extras', goal: '', instructions: '', memories: [], routing: 'auto', toolboxes: ['core'], projectFolder: 'Noevia/Diary extras', files };
+    await mountExtras(d);
+    assert.equal(d.q('input[type=file]'), null);
+    assert.equal(button(d, 'Add files'), undefined);
+    assert.match(d.q('ul[aria-label="Extra files"]').textContent, /notes\.md/);
+    assert.ok(d.qa('button').find((b) => /^(Delete|Remove) notes\.md$/.test(b.getAttribute('aria-label') || '')));
+    assert.ok(d.requests.every((r) => r.method === 'GET'), 'opening it changes nothing');
+  });
+  await withDom(server, { role: 'member', hash: '#/diary/extras', handler: w.handler }, async (d) => {
+    w.st.context.files = [];
+    await mountExtras(d);
+    assert.equal(d.q('ul[aria-label="Extra files"]'), null);
+    assert.ok(d.q('button[role=switch][aria-label="Core"]'));
   });
 });
 
@@ -319,4 +319,119 @@ test('the sharing and extras screens log nothing and poll nothing', async () => 
     assert.doesNotMatch(src, /console\.(log|info|warn|error|debug)/, `${f} logs`);
     assert.doesNotMatch(src, /setInterval|localStorage|sessionStorage/, `${f} polls or stores`);
   }
+});
+
+// ── The Diary's menu, and a Diary in the person's own storage ─────────────────────────────────
+
+async function menu(d) {
+  const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
+  await d.mount(d.React.createElement(RailList, { mode: 'diary', surface: 'diary', collapsed: false, rail: [], agentNav: {} }));
+  await d.settle(80);
+  return () => d.qa('[data-rail-list="diary"] button').map((b) => `${b.textContent.trim()}${b.getAttribute('aria-current') === 'page' ? '*' : ''}`);
+}
+
+test('the Diary’s menu holds its sections and marks the open one; Sharing is there only for a Diary on this server', async () => {
+  const { sharingHidden } = await server.ssrLoadModule('/src/v2/lib/diary-storage-model.ts');
+  assert.deepEqual(['local', 'nextcloud', 'webdav', 's3', null].map(sharingHidden), [false, true, true, true, null], 'one rule; a failed read is unknown');
+  await withDom(server, { role: 'member', hash: '#/diary/extras', handler: world().handler }, async (d) => {
+    const rows = await menu(d);
+    assert.deepEqual(rows(), ['Journal', 'Files', 'Sharing', 'Extras*']);
+    await d.click(button(d, 'Files'));
+    await d.settle(50);
+    assert.equal(d.w.location.hash, '#/diary/files');
+    assert.deepEqual(rows(), ['Journal', 'Files*', 'Sharing', 'Extras']);
+  });
+  await withDom(server, { role: 'member', hash: '#/diary', handler: world({ storageKind: 'webdav' }).handler }, async (d) => {
+    assert.deepEqual((await menu(d))(), ['Journal*', 'Files', 'Extras']);
+  });
+});
+
+test('old addresses: Storage goes to Settings > Integrations, a hidden Sharing to Devices, and Back returns to the Diary', async () => {
+  for (const [from, to] of [['storage', 'integrations'], ['sharing', 'devices']]) {
+    await withDom(server, { role: 'member', hash: `#/diary/${from}`, handler: world({ storageKind: 'webdav' }).handler }, async (d) => {
+      const { DiarySurface } = await d.ssr('/src/v2/surfaces/Diary.tsx');
+      await d.mount(d.React.createElement(DiarySurface));
+      await d.settle(200);
+      assert.equal(d.w.location.hash, `#/settings/${to}`);
+      d.w.history.back();
+      await d.settle(200);
+      assert.equal(d.w.location.hash, '#/diary', 'not the old address, which would lead away again');
+    });
+  }
+});
+
+test('with Sharing hidden, Settings > Devices lists the connectors and sharing that is still on, and both can be taken away', async () => {
+  const mount = async (d) => { const { DiaryAccess } = await d.ssr('/src/v2/surfaces/DiaryShare.tsx'); await d.mount(d.React.createElement(DiaryAccess)); await d.settle(150); };
+  const on = { available: true, scope: 'lan', endpointScope: 'lan', cleartext: true, url: 'https://files.example.invalid/dav/sam', eligible: false };
+  await withDom(server, { role: 'member', handler: world({ storageKind: 'webdav', sharing: on, connectors: [{ id: 'c1', name: 'Notes app', createdAt: 1700000000000 }] }).handler }, async (d) => {
+    await mount(d);
+    assert.equal(toggle(d).getAttribute('aria-checked'), 'true');
+    await d.click(toggle(d));
+    await d.click(inDialog(d, 'Turn off sharing') ?? d.qa('[role=alertdialog] button').at(-1));
+    await d.settle(100);
+    assert.equal(sharingPuts(d).at(-1).body.scope, 'off');
+    await d.click(d.q('button[aria-label="Revoke Notes app"]'));
+    await d.click(d.qa('[role=alertdialog] button').at(-1));
+    await d.settle(100);
+    assert.ok(d.requests.some((r) => r.method === 'DELETE' && r.url === '/api/profile/diary-connectors/c1'));
+  });
+  await withDom(server, { role: 'member', handler: world({ storageKind: 'local' }).handler }, async (d) => {
+    await mount(d);
+    assert.equal(d.q('[data-diary-access]'), null, 'a Diary with its own Sharing entry is not listed twice');
+  });
+});
+
+// ── The storage look-up gives no answer: who has access is still in view ──────────────────────
+
+const REVOKE = 'button[aria-label="Revoke Notes app"]';
+const withApp = (over) => world({ storageKind: 'webdav', connectors: [{ id: 'c1', name: 'Notes app', createdAt: 1700000000000 }], ...over });
+/** The world with `look.up` deciding what the storage look-up answers. */
+const looking = (w, look) => (rel, method, body, requests) => (rel === '/api/integrations/storage' ? look.up(() => w.handler(rel, method, body, requests)) : w.handler(rel, method, body, requests));
+const failing = () => new Response('{"error":"boom"}', { status: 503, headers: { 'content-type': 'application/json' } });
+/** The Diary's menu and, when `devices`, the list in Settings > Devices beside it, as with Settings open over the Diary. */
+async function places(d, devices) {
+  const { RailList } = await d.ssr('/src/v2/shell/Rail.tsx');
+  const { DiaryAccess } = await d.ssr('/src/v2/surfaces/DiaryShare.tsx');
+  const h = d.React.createElement;
+  await d.mount(h('div', null, h(RailList, { key: 'menu', mode: 'diary', surface: 'diary', collapsed: false, rail: [], agentNav: {} }), devices ? h(DiaryAccess, { key: 'devices' }) : null));
+}
+const inMenu = (d) => d.qa('[data-rail-list="diary"] button').some((b) => b.textContent.trim() === 'Sharing');
+
+test('the storage look-up fails: the menu shows Sharing and Devices lists the connectors with Revoke', async () => {
+  await withDom(server, { role: 'member', hash: '#/diary', handler: looking(withApp(), { up: failing }) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    await places(d, true);
+    await d.settle(200);
+    assert.ok(inMenu(d));
+    assert.ok(d.q(REVOKE));
+  });
+});
+
+test('the storage look-up fails after an earlier "webdav": the open menu has no Sharing, so Devices lists the connectors with Revoke', async () => {
+  const look = { up: (answer) => answer() };
+  await withDom(server, { role: 'member', hash: '#/diary', handler: looking(withApp(), look) }, async (d) => {
+    const { clearRequestCache } = await d.ssr('/src/shared/request-cache.ts');
+    clearRequestCache();
+    await places(d, false);
+    await d.settle(200);
+    assert.equal(inMenu(d), false);
+    look.up = failing;
+    clearRequestCache();
+    await places(d, true);
+    await d.settle(200);
+    assert.equal(inMenu(d), false, 'the menu behind Settings still goes by its own answer');
+    assert.ok(d.q(REVOKE));
+  });
+});
+
+test('a storage look-up that does not answer: nothing is drawn too early in the menu, and after a moment both places show who has access', async () => {
+  await withDom(server, { role: 'member', hash: '#/diary', handler: looking(withApp(), { up: () => new Promise(() => {}) }) }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    await places(d, true);
+    await d.settle(100);
+    assert.equal(inMenu(d), false, 'no entry that might have to go again');
+    await d.settle(1200);
+    assert.ok(inMenu(d));
+    assert.ok(d.q(REVOKE));
+  });
 });
