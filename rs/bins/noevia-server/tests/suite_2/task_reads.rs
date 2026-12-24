@@ -833,7 +833,13 @@ async fn the_code_list_keeps_unfinished_tasks_first_then_the_newest_and_stops_at
     // Created at 10_000, 10_100, ... in an order that is neither the ids' nor its reverse.
     let when = |n: usize| 10_000 + 100 * ((n * 7) % 205);
     for n in 0..205 {
-        f.journal_at(when(n), &done(n), "code", "p1", &["job.started", "job.completed"]);
+        f.journal_at(
+            when(n),
+            &done(n),
+            "code",
+            "p1",
+            &["job.started", "job.completed"],
+        );
     }
     // Older than every one of them.
     f.journal_at(5_000, &runs(1), "code", "p2", &["job.started"]);

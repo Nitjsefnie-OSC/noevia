@@ -1148,9 +1148,7 @@ impl App {
             mcp: mcp_broker::Mcp::new(&config).map(Arc::new),
             code_egress: code_egress::Issuer::new(&config),
             code_service: std::sync::OnceLock::new(),
-            code_changes_reads: Arc::new(tokio::sync::Semaphore::new(
-                task_routes::CHANGES_READS,
-            )),
+            code_changes_reads: Arc::new(tokio::sync::Semaphore::new(task_routes::CHANGES_READS)),
             browser_service: std::sync::OnceLock::new(),
             local_search: std::sync::OnceLock::new(),
             #[cfg(feature = "rust-storage-reads")]
