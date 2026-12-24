@@ -70,6 +70,29 @@ test('X-Cowork-Storage carries the saved region to the Diary sidecar', (t) => {
   assert.equal(forwarded.secret, 'synthetic-secret');
 });
 
+test('former Diary folders come with the connection for the guard, and never go to the Diary service (#4540)', (t) => {
+  const { auth, addUser, root, save } = authFixture(t);
+  addUser('u1'); addUser('u2');
+  save('u1', { ...S3 }); save('u2', { ...S3 });
+  const list = (value) => frontRun(root, 'INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', 'storage:former-diary-folders:u1', value);
+  const plain = auth.getStorage('u1');
+  assert.equal('formerFolders' in plain, false);
+  list('["Old/Diary"]');
+  assert.deepEqual(auth.getStorage('u1'), { ...plain, formerFolders: ['Old/Diary'] });
+  assert.equal('formerFolders' in auth.getStorage('u2'), false, 'another account');
+  const requestScope = new AsyncLocalStorage();
+  for (const DIARY_TENANT_KEY of ['', 'k'.repeat(64)]) {
+    const diary = createDiary({ fs, path, fetchJson: async () => ({}), DIARY_BASE: 'http://diary.invalid', DIARY_TOKEN: '', DIARY_TENANT_KEY, DIARY_SOURCE: 'sidecar',
+      requestScope, authService: auth, endpointApproved: () => true, workspaceStore: { get: (id) => ({ userId: id, dir: path.join(root, id) }) } });
+    const h = requestScope.run({ workspace: { userId: 'u1', dir: path.join(root, 'u1') }, authn: { user: { id: 'u1' } } }, () => diary.diaryHeaders());
+    const sent = JSON.parse(Buffer.from(h['X-Cowork-Storage'], 'base64url').toString());
+    assert.equal(sent.kind, 's3');
+    assert.equal('formerFolders' in sent, false);
+  }
+  // Damaged: the guard gets null and refuses; it is never "none".
+  for (const bad of ['[1', '{}', '[1]']) { list(bad); assert.equal(auth.getStorage('u1').formerFolders, null, bad); }
+});
+
 function scopeRegion(headers) {
   return /Credential=[^/]+\/\d{8}\/([^/]+)\/s3\/aws4_request/.exec(headers.Authorization || headers.authorization)[1];
 }

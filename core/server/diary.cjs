@@ -33,9 +33,11 @@ function createDiary({ fs, path, fetchJson, DIARY_BASE, DIARY_TOKEN, DIARY_TENAN
   // when the caller asks for it: withStorageCredential() retries once with it
   // after the sidecar answers 428 (it holds no tenant state for that ref).
   function storageDescriptor(userId, storage, includeSecret) {
-    const { secret, ...rest } = storage;
+    // Not the former Diary folders (noevia#4540): the Diary service has no use for them, and to it this is still the same storage.
+    const { formerFolders: _former, ...own } = storage;
+    const { secret, ...rest } = own;
     if (storage.kind === 'local') return rest;
-    if (!DIARY_TENANT_KEY) return storage;
+    if (!DIARY_TENANT_KEY) return own;
     const ref = secret ? storageSecretRef(DIARY_TENANT_KEY, userId, secret) : '';
     return includeSecret && secret ? { ...rest, secretRef: ref, secret } : { ...rest, secretRef: ref };
   }
