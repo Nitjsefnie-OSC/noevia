@@ -270,6 +270,7 @@ export const SV_SE_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.soonShort": "Tillbaka om {seconds} s",
   "shell.novieComputer.fingers": "Nyp för att zooma, håll för högerklick, håll och flytta för att dra.",
   "shell.novieComputer.picture": "Livebild av Novies dator",
+  "shell.mode.novie": "Novie",
   "shell.novieComputer.takeOver": "Ta över",
   "shell.novieComputer.before": "Program på Novies dator kan se vad du skriver där, och det går genom Cloudflare.",
   "shell.novieComputer.asking": "Frågar efter din passnyckel…",

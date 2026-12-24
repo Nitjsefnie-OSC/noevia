@@ -139,7 +139,9 @@ FROM node:22-bookworm@sha256:452a97b71465cc1dfb61eddf8e5f3b6f156bab7de21f37d25d8
 WORKDIR /app
 # tini (Debian bookworm 0.19.0-1+b3, MIT; the init behind docker run --init): PID 1 for the native supervisor
 # only (NOEVIA_RUST_SUPERVISOR=1, build/web-supervisor.sh, sbstndalton/noevia#2702). The default start never runs it.
-RUN apt-get update && apt-get install -y --no-install-recommends tini=0.19.0-1+b3 && rm -rf /var/lib/apt/lists/* && tini --version
+# openssh-client: the Agents tab reaches Novie's door through `ssh` (docs/novie-tab.md). The base image happens to have it; asked for by name, so a base
+# without it can't turn every request there into "lost". `ssh -V` fails the build if it is not there after all.
+RUN apt-get update && apt-get install -y --no-install-recommends tini=0.19.0-1+b3 openssh-client && rm -rf /var/lib/apt/lists/* && tini --version && ssh -V
 # sbstndalton/noevia#4183, #4317: the unprivileged account (`USER 10001:10001` below) that web runs as by default.
 # Gives uid 10001 a passwd entry (node's os.userInfo() throws for an unnamed uid, and Docker takes HOME from it).
 # No shell, no login. Pre-create runtime mount points with uid/gid 10001 ownership so fresh named volumes and

@@ -295,6 +295,12 @@ services:
       # NOEVIA_NOVIE_SCREEN_PASSWORD_FILE: /run/novie-screen/password
       # Taking it over for a while, too (needs bins/novie-hand on that computer; without this, watching only):
       # NOEVIA_NOVIE_SCREEN_HAND_PORT: "5902"
+      # The Agents tab as a chat with Novie, one account only (default OFF; docs/novie-tab.md):
+      # NOEVIA_NOVIE_TAB: "1"
+      # NOEVIA_NOVIE_TAB_ACCOUNT: "<account id>"
+      # NOEVIA_NOVIE_TAB_DOOR: "<user>@<private address>:<port>"
+      # NOEVIA_NOVIE_TAB_KEY_FILE: /run/novie-door/key
+      # NOEVIA_NOVIE_TAB_HOST_KEY_FILE: /run/novie-door/host
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}
       PROJECT_DOCUMENT_LIMIT: ${PROJECT_DOCUMENT_LIMIT:-}
       PROJECT_IMAGE_LIMIT: ${PROJECT_IMAGE_LIMIT:-}

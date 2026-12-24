@@ -270,6 +270,7 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.soonShort": "Retour dans {seconds} s",
   "shell.novieComputer.fingers": "Pince pour zoomer, appuie longtemps pour un clic droit, puis bouge pour faire glisser.",
   "shell.novieComputer.picture": "Image en direct de l'ordinateur de Novie",
+  "shell.mode.novie": "Novie",
   "shell.novieComputer.takeOver": "Prendre la main",
   "shell.novieComputer.before": "Les programmes de l'ordinateur de Novie peuvent voir ce que tu y écris, et cela passe par Cloudflare.",
   "shell.novieComputer.asking": "Demande de ta clé d'accès…",
