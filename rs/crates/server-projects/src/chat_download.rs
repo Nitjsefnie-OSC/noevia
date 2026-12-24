@@ -13,7 +13,9 @@
 //!   that is not a list throws in `.find` (Node's 500).
 //! - No chat, or a tombstoned id (`deleted-chats.json`, an unreadable or non-list file being no
 //!   tombstones): 404 `This chat was not found.`
-//! - The transcript is projects.cjs `readHistory(id)`: `.history || []`, every read failure `[]`.
+//! - The transcript is projects.cjs `readHistory(id)`: `.history || []`, every read failure `[]`. Not in Node: the
+//!   entries a cap moved to the chat's archive come first (sbstndalton/noevia#4507). An archive that cannot be read is
+//!   a 500, never a download without them.
 //!
 //! Stricter than Node, as a refusal (500): a list, tombstone file or transcript this port cannot hold
 //! (a character the lossless reader refuses, see [`store::read_json`]).
@@ -27,7 +29,7 @@ const CHAT_CONTEXT_PREFIX: &str = "cowork-chat-context-";
 /// What the lookup found.
 #[derive(Debug)]
 pub enum Lookup {
-    /// The chat's meta as the list holds it, its reduced id and its transcript.
+    /// The chat's meta as the list holds it, its reduced id and its whole transcript, archived entries first.
     Found {
         chat: JValue,
         id: String,
@@ -101,8 +103,8 @@ pub fn find(ctx: Ctx<'_>, raw: &str) -> Lookup {
     if deleted {
         return not_found();
     }
-    let history = match transcript::read_listed(ctx.data_dir, ctx.user_id, &id) {
-        Ok(current) => current.history,
+    let history = match transcript::read_whole(ctx.data_dir, ctx.user_id, &id) {
+        Ok(history) => history,
         // The user's directory is gone (removed meanwhile): projects.cjs reads `[]`.
         Err(TranscriptError::Store(store::StoreError::Gone)) => JValue::Arr(Vec::new()),
         Err(_) => return Lookup::Answer(Reply::internal()),
@@ -168,6 +170,25 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(status(&find(ctx(r), "p1")), 200);
+        // The archived entries come first, once each, however often the same words were said.
+        put(
+            r,
+            "history-f1.archive.jsonl",
+            "{\"role\":\"user\",\"content\":\"ok\"}\n{\"role\":\"user\",\"content\":\"ok\"}\n",
+        );
+        match find(ctx(r), "f1") {
+            Lookup::Found { history, .. } => assert_eq!(
+                js_json::wtf16::stringify(&history).unwrap(),
+                r#"[{"role":"user","content":"ok"},{"role":"user","content":"ok"},{"role":"user","content":"hi"}]"#
+            ),
+            other => panic!("{other:?}"),
+        }
+        // An archive that cannot be read is refused, never a download without its messages.
+        let archive = r.join("users").join(USER).join("history-f1.archive.jsonl");
+        std::fs::remove_file(&archive).unwrap();
+        std::fs::create_dir(&archive).unwrap();
+        assert_eq!(status(&find(ctx(r), "f1")), 500);
+        std::fs::remove_dir(&archive).unwrap();
         // `.find` over a string throws, once the walk reaches it.
         assert_eq!(status(&find(ctx(r), "x1")), 500);
         assert_eq!(status(&find(ctx(r), "gone")), 404);

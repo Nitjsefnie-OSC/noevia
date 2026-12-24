@@ -16,12 +16,19 @@
 //!   || []` with every failure (an id that sanitises to nothing, a missing or unreadable file,
 //!   invalid JSON) read as `[]`.
 //!
+//! Not in Node (sbstndalton/noevia#4507): the entries a cap moved to a chat's archive
+//! (`history-<safe id>.archive.jsonl`, server-projects `transcript`) come first in its history. The
+//! caps below count both files together, and an archive that cannot be read is refused, so an export
+//! never leaves them out silently.
+//!
 //! Tenant scope: the only directory read is the one [`server_projects::store::user_dir`] derives
 //! from the user id the request gate returned; chat ids name files only after Node's
 //! `[^a-zA-Z0-9_-]` reduction, so no id reaches another directory. Nothing is written here (the
 //! audit row is the caller's, after a successful build, as in Node).
 //!
-//! No lock is taken to read (#1824): every writer of projects.json and free-chats.json replaces
+//! No lock is taken to read (#1824), except for a chat with an archive, whose two files are read
+//! under the transcript lock (a save moves entries from one to the other). Every other writer, of
+//! projects.json and free-chats.json, replaces
 //! the file by rename (core workspace.cjs `atomicJson`, rust-projects.cjs `save` through it,
 //! source-text.cjs's restore, server-store `write_shared_projects` for server-projects), so a
 //! reader sees the old file or the new one, never half of one. The one non-rename copy, core
@@ -54,7 +61,7 @@ use std::path::{Path, PathBuf};
 
 /// The largest free-chats.json or projects.json read.
 pub const META_READ_CAP: u64 = 16 * 1024 * 1024;
-/// The largest single history file read (#1824).
+/// The largest single history file read (#1824), together with its chat's archive.
 pub const HISTORY_READ_CAP: u64 = 12 * 1024 * 1024;
 /// The most history bytes read for one export (#1824).
 pub const TOTAL_READ_CAP: u64 = 128 * 1024 * 1024;
@@ -196,10 +203,15 @@ fn read_capped(file: &Path, cap: u64) -> Result<Option<Vec<u8>>, ReadFault> {
     Ok(Some(bytes))
 }
 
-/// The values (every array, object, string, number and literal, keys included) and the deepest
-/// nesting in a JSON-ish text, counted without allocating; `false` past either bound. Strings
-/// are skipped as Node's parser would, so brackets inside them do not count.
+/// Whether a file is within [`MAX_FILE_VALUES`] and [`MAX_FILE_DEPTH`].
 fn within_bounds(text: &str) -> bool {
+    values_in(text, MAX_FILE_VALUES).is_some()
+}
+
+/// The values (every array, object, string, number and literal, keys included) in a JSON-ish text,
+/// counted without allocating; `None` past `most` of them or past [`MAX_FILE_DEPTH`]. Strings
+/// are skipped as Node's parser would, so brackets inside them do not count.
+fn values_in(text: &str, most: usize) -> Option<usize> {
     let (mut values, mut depth, mut in_string, mut escaped, mut in_token) =
         (0usize, 0usize, false, false, false);
     for b in text.bytes() {
@@ -227,17 +239,17 @@ fn within_bounds(text: &str) -> bool {
                 values += 1;
                 depth += 1;
                 if depth > MAX_FILE_DEPTH {
-                    return false;
+                    return None;
                 }
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
             _ => {}
         }
-        if values > MAX_FILE_VALUES {
-            return false;
+        if values > most {
+            return None;
         }
     }
-    true
+    Some(values)
 }
 
 /// `fs.readFileSync(file, 'utf8')`: the bytes as text, moved when they are UTF-8 (the usual case)
@@ -345,7 +357,62 @@ pub fn history_file(dir: &Path, id: &JValue) -> Option<PathBuf> {
     Some(dir.join(format!("history-{safe}.json")))
 }
 
+/// The chat's history, its archived entries first.
 fn read_history(dir: &Path, id: &JValue, total: &mut u64) -> Result<JValue, HistoryFault> {
+    let Some(safe) = safe_chat_id(id).filter(|s| !s.is_empty()) else {
+        return Ok(JValue::Arr(Vec::new()));
+    };
+    let before = *total;
+    server_projects::transcript::read_with_archive(dir, &safe, || {
+        *total = before;
+        read_both(dir, id, &safe, total)
+    })
+    .map_err(|_| HistoryFault::Unsupported)?
+}
+
+fn read_both(
+    dir: &Path,
+    id: &JValue,
+    safe: &str,
+    total: &mut u64,
+) -> Result<JValue, HistoryFault> {
+    let before = *total;
+    let mut values_left = MAX_FILE_VALUES;
+    let history = read_transcript(dir, id, total, &mut values_left)?;
+    let bytes_left = HISTORY_READ_CAP.saturating_sub(total.saturating_sub(before));
+    let archive = server_projects::history::archive_file(dir, safe);
+    let bytes = match read_capped(&archive, bytes_left) {
+        Ok(Some(b)) => b,
+        Ok(None) => return Ok(history),
+        Err(ReadFault::TooLarge) => return Err(HistoryFault::TooLarge),
+        Err(ReadFault::NotRegular | ReadFault::Unreadable) => {
+            return Err(HistoryFault::Unsupported)
+        }
+    };
+    let JValue::Arr(newest) = history else {
+        return Ok(history); // Node's TypeError: the caller answers it.
+    };
+    *total = total.saturating_add(bytes.len() as u64);
+    if *total > TOTAL_READ_CAP {
+        return Err(HistoryFault::TooLarge);
+    }
+    let text = text_of(bytes);
+    if values_in(&text, values_left).is_none() {
+        return Err(HistoryFault::TooLarge);
+    }
+    let mut all = server_projects::transcript::archived_entries(&text)
+        .map_err(|_| HistoryFault::Unsupported)?;
+    all.extend(newest);
+    Ok(JValue::Arr(all))
+}
+
+/// The transcript as core's readHistory reads it; `values_left` is lowered by what it holds.
+fn read_transcript(
+    dir: &Path,
+    id: &JValue,
+    total: &mut u64,
+    values_left: &mut usize,
+) -> Result<JValue, HistoryFault> {
     let empty = || Ok(JValue::Arr(Vec::new()));
     let Some(file) = history_file(dir, id) else {
         return empty();
@@ -361,9 +428,10 @@ fn read_history(dir: &Path, id: &JValue, total: &mut u64) -> Result<JValue, Hist
         return Err(HistoryFault::TooLarge);
     }
     let text = text_of(bytes);
-    if !within_bounds(&text) {
+    let Some(values) = values_in(&text, *values_left) else {
         return Err(HistoryFault::TooLarge);
-    }
+    };
+    *values_left -= values;
     let parsed = match parse(&text) {
         Ok(Some(v)) => v,
         Ok(None) => return empty(),

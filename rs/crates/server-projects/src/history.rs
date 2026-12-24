@@ -56,9 +56,10 @@ pub fn history_file(dir: &Path, safe_id: &str) -> PathBuf {
     dir.join(format!("history-{safe_id}.json"))
 }
 
-/// The chat's archive, next to its transcript: the oldest entries the chat cap moved out of the
-/// transcript, one compact JSON entry a line, oldest first ([`crate::transcript`], #763). A route
-/// answers only how many there are ([`archived_count`]); removed with the chat.
+/// The chat's archive, next to its transcript: the oldest entries the size and entry caps moved out of
+/// the transcript, one compact JSON entry a line, oldest first ([`crate::transcript`], #763,
+/// sbstndalton/noevia#4507). The history route answers only how many there are ([`archived_count`]); the
+/// person's exports hold them; removed with the chat.
 pub fn archive_file(dir: &Path, safe_id: &str) -> PathBuf {
     dir.join(format!("history-{safe_id}.archive.jsonl"))
 }
@@ -229,7 +230,8 @@ const UNSUPPORTED_BODY: &str = "This chat has content that cannot be saved.";
 /// - not JSON 400 `invalid JSON`; not an object 400 `request body must be a JSON object`;
 /// - `baseRevision` (a string) not the transcript's revision: 409 `{ error: "This chat changed on
 ///   another device.", history, revision }` with the current copy, to merge;
-/// - else the last 5,000 entries, sanitised, are saved: 200 `{ ok: true, revision }`, and the saved
+/// - else the last 5,000 entries, sanitised, are saved, older ones go to the chat's archive (413 and nothing
+///   saved when that cannot be written): 200 `{ ok: true, revision }`, and the saved
 ///   partial reply is superseded unless its reply still runs in this start (chat-partial.cjs
 ///   `supersedePartial`; per account here, see the module).
 ///

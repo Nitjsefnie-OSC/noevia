@@ -18,13 +18,16 @@
 //!   the last [`HISTORY_CAP`] entries, then [`crate::history_bounds`]: 16 KiB per unknown field, 16 per
 //!   entry, 1 MiB per chat, then [`crate::history_known`]: a cap per known field, 30 MiB per chat), as `JSON.stringify({ history }, null, 2)`. A read is
 //!   never bounded.
-//! - A chat over its 30 MiB is **archived, never deleted**: the oldest entries the cap names are
-//!   appended to `history-<id>.archive.jsonl` ([`crate::history::archive_file`], one compact JSON
-//!   entry a line, oldest first), fsynced, in the same hold of the lock and before the shorter
-//!   transcript is written. If the archive cannot be written, nothing is dropped: a save
-//!   ([`write`]) is refused with [`TranscriptError::TooLong`] and the stored file is left as it is;
-//!   a reply the server appends ([`append_if_last`]) is stored without the chat cap, so it is never
-//!   lost. A save whose newest entry alone is over the cap is refused the same way.
+//! - A chat over its 30 MiB or over [`HISTORY_CAP`] entries is **archived, never deleted**: the oldest
+//!   entries the two caps name are appended to `history-<id>.archive.jsonl`
+//!   ([`crate::history::archive_file`], one compact JSON entry a line, oldest first), fsynced, in the
+//!   same hold of the lock and before the shorter transcript is written. If the archive cannot be
+//!   written, nothing is dropped: a save ([`write`]) is refused with [`TranscriptError::TooLong`] and
+//!   the stored file is left as it is; a reply the server appends ([`append_if_last`]) is stored
+//!   without either cap, so it is never lost. A save whose newest entry alone is over the 30 MiB is
+//!   refused the same way. If the transcript cannot be written after the archive was, the archive is
+//!   put back as it was, or the next save would archive the same entries again (sbstndalton/noevia#4507).
+//!   A process that dies between the two writes leaves those entries in both files: twice, never lost.
 //! - The revision is the one the history GET answers ([`crate::history::revision_of`]): sha256 hex
 //!   of `JSON.stringify(history)`, `history` read as `.history || []`.
 //!
@@ -53,7 +56,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// core index.cjs `STORED_HISTORY_CAP`: the newest entries kept.
+/// core index.cjs `STORED_HISTORY_CAP`: the newest entries kept in the transcript; older ones move to the archive.
 pub const HISTORY_CAP: usize = 5000;
 /// The per-user lock's data name (the lock file is this plus [`lock::SUFFIX`]).
 pub const LOCK_NAME: &str = "chat-transcripts";
@@ -218,6 +221,12 @@ fn current(file: &Path) -> Result<Current, StoreError> {
     })
 }
 
+// Whether this thread's `write_atomic` fails before its rename, as on a full disk (tests only).
+#[cfg(test)]
+thread_local! {
+    static FAIL_WRITES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// `file`'s contents replaced by `text`: a temp file unique to this write (pid, a process-wide
@@ -243,6 +252,10 @@ pub(crate) fn write_atomic(file: &Path, text: &str) -> Result<(), StoreError> {
         let mut f = options.open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
+        #[cfg(test)]
+        if FAIL_WRITES.with(std::cell::Cell::get) {
+            return Err(std::io::Error::other("no space (test)"));
+        }
         std::fs::rename(&tmp, file)
     })();
     if let Err(e) = result {
@@ -327,30 +340,69 @@ fn sweep_stale_temps(file: &Path) {
     }
 }
 
-/// The newest [`HISTORY_CAP`] entries, sanitised: the first half of what a save stores.
-fn sanitized(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
-    let from = history.len().saturating_sub(HISTORY_CAP);
-    sanitize_history(history.get(from..).unwrap_or(&[]))
+/// What a save of `history` stores when nothing is stored yet: the entries the transcript keeps, sanitised and
+/// bounded ([`history_bounds`]), and the older ones that go to the archive. (A chat that a save would refuse
+/// keeps its newest entry in the first.)
+fn split(history: &[JValue]) -> Result<(Vec<JValue>, Vec<JValue>), Thrown> {
+    let mut next = sanitize_history(history)?;
+    let archived = cut(&mut next, None).archived;
+    Ok((next, archived))
 }
 
-/// What a save of `history` stores in the transcript when the transcript holds nothing: the newest
-/// [`HISTORY_CAP`] entries, sanitised, then bounded ([`history_bounds`]), less the oldest entries
-/// the chat cap moves to the archive. (A chat it would refuse comes back whole.)
-pub fn bounded(history: &[JValue]) -> Result<Vec<JValue>, Thrown> {
-    let mut next = sanitized(history)?;
-    let report = history_bounds::bound(&mut next, None);
-    if let ChatCap::Archive { entries, .. } = report.known.chat {
-        next.drain(..entries.min(next.len()));
+/// What the entry cap and the chat cap took out of a save ([`cut`]).
+struct Cut {
+    /// The oldest entries, in order: they belong in the archive.
+    archived: Vec<JValue>,
+    /// What bounding the entries that stay did.
+    report: history_bounds::Report,
+    /// What bounding the entries over [`HISTORY_CAP`] did.
+    older: history_bounds::Report,
+}
+
+impl Cut {
+    fn log(&self, chat: &str) {
+        log_bounds(&self.report, chat);
+        log_bounds(&self.older, "these entries are over the entry cap");
     }
-    Ok(next)
 }
 
-/// [`bounded`] over a sanitised `next` (the chat cap only planned, in the report), for a
+/// Bounds a sanitised `next` and leaves in it what the transcript may hold: at most [`HISTORY_CAP`] entries, within the
+/// chat cap. The entries over the first cap are bounded on their own, so they never use up what the newest may keep.
+fn cut(next: &mut Vec<JValue>, existing: Option<&[JValue]>) -> Cut {
+    let over = next.len().saturating_sub(HISTORY_CAP);
+    let mut archived: Vec<JValue> = next.drain(..over).collect();
+    let mut older = bound_against(&mut archived, existing);
+    // The archive has no size cap.
+    older.known.chat = ChatCap::Fits;
+    let report = bound_against(next, existing);
+    if let ChatCap::Archive { entries, .. } = report.known.chat {
+        // Never the newest entry.
+        archived.extend(next.drain(..entries.min(next.len().saturating_sub(1))));
+    }
+    Cut {
+        archived,
+        report,
+        older,
+    }
+}
+
+/// [`history_bounds::bound`] over a sanitised `next` (the chat cap only planned, in the report), for a
 /// transcript that holds `existing` now: a field over a bound that the transcript already holds,
 /// byte for byte, stays ([`history_bounds`], "grandfathered"), so a chat saved before the bounds
 /// existed never loses what it has stored.
 fn bound_against(next: &mut [JValue], existing: Option<&[JValue]>) -> history_bounds::Report {
     history_bounds::bound(next, existing)
+}
+
+/// Logs that a save was refused because its oldest `count` entries could not be archived.
+fn log_refused(count: usize, e: &std::io::Error) {
+    #[allow(clippy::print_stderr)]
+    {
+        eprintln!(
+            "[transcript] refused a save: its {count} oldest entries could not be archived ({}); nothing written",
+            e.kind()
+        );
+    }
 }
 
 /// Logs what bounding a write did, counts only: `chat` is what happened about the chat cap.
@@ -374,11 +426,8 @@ fn log_bounds(report: &history_bounds::Report, chat: &str) {
     }
 }
 
-/// Appends `entries` to the chat's archive `file` ([`archive_file`]): one compact JSON entry a line,
-/// in order, in one write, fsynced. A write that fails part way is cut back to the archive's old
-/// length, so the archive only ever holds whole lines. Never follows a symlink. The caller holds
-/// the user's transcript lock.
-fn archive(file: &Path, entries: &[JValue]) -> std::io::Result<()> {
+/// `entries` as the archive holds them: one compact JSON entry a line.
+fn archive_lines(entries: &[JValue]) -> std::io::Result<String> {
     let mut text = String::new();
     for entry in entries {
         text.push_str(
@@ -387,69 +436,241 @@ fn archive(file: &Path, entries: &[JValue]) -> std::io::Result<()> {
         );
         text.push('\n');
     }
-    let created = std::fs::symlink_metadata(file).is_err();
+    Ok(text)
+}
+
+/// The archive's length before an [`archive`], to undo it.
+struct Added {
+    file: PathBuf,
+    /// `None`: there was no archive.
+    before: Option<u64>,
+}
+
+impl Added {
+    fn undo(&self) -> std::io::Result<()> {
+        match self.before {
+            Some(len) => {
+                let f = open_archive(&self.file)?;
+                f.set_len(len)?;
+                f.sync_all()
+            }
+            None => {
+                std::fs::remove_file(&self.file)?;
+                sync_parent(&self.file);
+                Ok(())
+            }
+        }
+    }
+
+    /// [`undo`](Self::undo) after the transcript's own write failed. If that fails too, the entries are in both files.
+    fn take_back(&self) {
+        if let Err(e) = self.undo() {
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!(
+                    "[transcript] a failed save's archived entries could not be taken back ({}); they are stored twice",
+                    e.kind()
+                );
+            }
+        }
+    }
+}
+
+/// The archive open to read and append, made if it is not there. Never follows a symlink.
+fn open_archive(file: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.append(true).create(true);
+    options.read(true).append(true).create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut f = options.open(file)?;
-    let meta = f.metadata()?;
-    if !meta.is_file() {
+    let f = options.open(file)?;
+    if !f.metadata()?.is_file() {
         return Err(std::io::Error::other("the archive is not a regular file"));
     }
-    let before = meta.len();
+    Ok(f)
+}
+
+/// Appends `entries` to the chat's archive `file` ([`archive_file`]): one compact JSON entry a line,
+/// in order, in one write, fsynced. A write that fails part way is cut back to the archive's old
+/// length, so the archive only ever holds whole lines. Never follows a symlink. The caller holds
+/// the user's transcript lock.
+fn archive(file: &Path, entries: &[JValue]) -> std::io::Result<Added> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut text = archive_lines(entries)?;
+    let created = std::fs::symlink_metadata(file).is_err();
+    let mut f = open_archive(file)?;
+    let before = f.metadata()?.len();
+    // A line cut short by a power failure must not swallow the first entry written after it.
+    if before > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last != *b"\n" {
+            text.insert(0, '\n');
+        }
+    }
+    let added = Added {
+        file: file.to_owned(),
+        before: (!created).then_some(before),
+    };
     if let Err(e) = f.write_all(text.as_bytes()).and_then(|()| f.sync_all()) {
-        let _ = f.set_len(before).and_then(|()| f.sync_all());
+        let _ = added.undo();
         return Err(e);
     }
     if created {
         sync_parent(file);
     }
-    Ok(())
+    Ok(added)
+}
+
+/// Where `entries` start in the archive when they are exactly its last lines. `None`: they are not, there are none, or
+/// there is no archive to read.
+fn archived_last(file: &Path, entries: &[JValue]) -> Option<u64> {
+    if entries.is_empty() {
+        return None;
+    }
+    let text = archive_lines(entries).ok()?;
+    let held = read_archive(file).ok()??;
+    let at = held.len().checked_sub(text.len())?;
+    let whole_line = at == 0 || held.get(at - 1) == Some(&b'\n');
+    (whole_line && held.ends_with(text.as_bytes()))
+        .then(|| u64::try_from(at).ok())
+        .flatten()
+}
+
+/// The archive's bytes, `None` when there is none. A symlink or anything but a regular file is an error.
+fn read_archive(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !f.metadata()?.is_file() {
+        return Err(std::io::Error::other("the archive is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut f, &mut bytes)?;
+    Ok(Some(bytes))
+}
+
+/// The entries in an archive's `text`, oldest first. A line that is not JSON (cut short by a power failure: its entry
+/// is still in the transcript) is left out and logged; one this port cannot hold is [`StoreError::Unsupported`].
+pub fn archived_entries(text: &str) -> Result<Vec<JValue>, StoreError> {
+    let mut out = Vec::new();
+    let mut broken = 0usize;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        match wtf16::parse(line) {
+            Ok(entry) => out.push(entry),
+            Err(wtf16::Refusal::Invalid) => broken += 1,
+            Err(wtf16::Refusal::Unsupported) => return Err(StoreError::Unsupported),
+        }
+    }
+    if broken > 0 {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("[transcript] {broken} lines of a chat's archive are not entries; left out");
+        }
+    }
+    Ok(out)
+}
+
+/// Runs `read`, which reads a chat's transcript and archive, so that it sees both from before a save or both from after
+/// it: under the transcript lock when the chat has an archive. (Without one, a transcript is a single file, replaced
+/// by a rename.) `safe` is the reduced id.
+pub fn read_with_archive<T>(
+    dir: &Path,
+    safe: &str,
+    mut read: impl FnMut() -> T,
+) -> Result<T, StoreError> {
+    let file = archive_file(dir, safe);
+    let there = || std::fs::symlink_metadata(&file).is_ok();
+    if !there() {
+        let got = read();
+        if !there() {
+            return Ok(got);
+        }
+    }
+    let _held = lock_user(dir)?;
+    Ok(read())
+}
+
+/// The whole chat for a download (sbstndalton/noevia#4507): its archived entries, then its transcript. Like
+/// [`read_listed`] for a caller that knows the chat is not tombstoned.
+pub(crate) fn read_whole(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+) -> Result<JValue, TranscriptError> {
+    let (dir, safe) = locate(data_dir, user, chat)?;
+    read_with_archive(&dir, &safe, || -> Result<JValue, TranscriptError> {
+        let history = current(&history_file(&dir, &safe))?.history;
+        let bytes = read_archive(&archive_file(&dir, &safe)).map_err(StoreError::Io)?;
+        let (JValue::Arr(newest), Some(bytes)) = (&history, bytes) else {
+            return Ok(history);
+        };
+        let mut all = archived_entries(&String::from_utf8_lossy(&bytes))?;
+        all.extend_from_slice(newest);
+        Ok(JValue::Arr(all))
+    })?
 }
 
 /// How many of the first entries of a save are already in the chat's archive (sbstndalton/noevia#4499): a page
 /// that still shows messages the chat cap archived sends them again with its next save, and archiving them again
 /// would double them. Exact: those entries are the archive's last ones, in order, and the entry after them is the
-/// first the transcript holds. Anything else is 0, and nothing is left out.
+/// first the transcript holds. Anything else is 0, and nothing is left out. The archive holds entries as they were
+/// bounded, which the page never learns, so they are compared in that form too.
 fn already_archived(file: &Path, next: &[JValue], stored: &JValue) -> usize {
-    use std::os::unix::fs::OpenOptionsExt;
-    let first = match stored {
-        JValue::Arr(items) => items.first(),
-        _ => None,
-    };
-    let Some(first) = first.filter(|f| next.first() != Some(*f)) else {
+    let JValue::Arr(stored) = stored else {
         return 0;
     };
-    let mut text = String::new();
-    let read = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(file)
-        .and_then(|mut f| std::io::Read::read_to_string(&mut f, &mut text));
-    if read.is_err() {
+    let Some(first) = stored.first().filter(|f| next.first() != Some(*f)) else {
         return 0;
-    }
+    };
+    let Ok(Some(bytes)) = read_archive(file) else {
+        return 0;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return 0;
+    };
     let old: Vec<&str> = text.lines().collect();
-    (1..next.len())
-        .filter(|k| *k <= old.len() && next.get(*k) == Some(first))
-        .find(|k| {
-            let tail = old.get(old.len() - k..).unwrap_or(&[]);
-            tail.iter()
-                .zip(next)
-                .all(|(line, entry)| wtf16::stringify(entry).as_deref() == Some(*line))
+    let count = |next: &[JValue]| {
+        (1..next.len())
+            .filter(|k| *k <= old.len() && next.get(*k) == Some(first))
+            .find(|k| {
+                let tail = old.get(old.len() - k..).unwrap_or(&[]);
+                tail.iter()
+                    .zip(next)
+                    .all(|(line, entry)| wtf16::stringify(entry).as_deref() == Some(*line))
+            })
+    };
+    count(next)
+        .or_else(|| {
+            let mut bounded = next.to_vec();
+            bound_against(&mut bounded, Some(stored));
+            count(&bounded)
         })
         .unwrap_or(0)
 }
 
-fn store_text(file: &Path, chat: &str, next: &[JValue]) -> Result<String, StoreError> {
+/// The transcript file's text for `next`; `archived` are the entries this save moves to the archive.
+fn store_text(
+    file: &Path,
+    chat: &str,
+    next: &[JValue],
+    archived: &[JValue],
+) -> Result<String, StoreError> {
     let mut doc = vec![("history", JValue::Arr(next.to_vec()))];
     // noevia#4088: an assistant's conversation that ever used a personal tool says so, and keeps saying it.
     if assistant_record::is_assistant_chat(chat)
         && (assistant_record::derived(next)
+            || assistant_record::derived(archived)
             || store::read_json(file)?
                 .is_some_and(|v| v.get(assistant_record::DERIVED) == &JValue::Bool(true)))
     {
@@ -571,7 +792,7 @@ fn supersede_partial(dir: &Path, safe: &str, start_id: &str) {
     let _ = std::fs::remove_file(&file);
 }
 
-/// Saves `history` (bounded, see [`bounded`]) if the transcript is at `base` and the chat is not
+/// Saves `history` (bounded, its oldest entries archived, see the module) if the transcript is at `base` and the chat is not
 /// deleted. `supersede`: the start id when this is the client's own save, whose saved partial
 /// reply it then supersedes ([`supersede_partial`]). Journalled with origin `other`; see
 /// [`write_as`].
@@ -622,7 +843,7 @@ pub(crate) fn write_as_held(
     origin: Origin,
 ) -> Result<Saved, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;
-    let mut next = sanitized(history)?;
+    let mut next = sanitize_history(history)?;
     assistant_record::keep_references(&dir, &safe, &mut next);
     let file = history_file(&dir, &safe);
     if tombstoned(&dir, &safe)? {
@@ -635,55 +856,50 @@ pub(crate) fn write_as_held(
         Base::Absent => !now.exists,
     };
     next.drain(..already_archived(&archive_file(&dir, &safe), &next, &now.history));
-    let report = bound_against(
+    // The entry cap and the chat cap: the oldest entries they name go to the archive, never away.
+    let cut = cut(
         &mut next,
         match &now.history {
             JValue::Arr(items) => Some(items.as_slice()),
             _ => None,
         },
     );
-    // The chat cap: the oldest entries it names go to the archive, never away.
-    let mut archived = Vec::new();
-    match report.known.chat {
-        ChatCap::Archive { entries, .. } => {
-            archived = next.drain(..entries.min(next.len())).collect()
-        }
-        ChatCap::TooLong if holds => {
-            log_bounds(
-                &report,
-                "refused, the newest entry alone is over it; nothing written",
-            );
-            return Err(TranscriptError::TooLong);
-        }
-        _ => {}
+    if holds && cut.report.known.chat == ChatCap::TooLong {
+        cut.log("refused, the newest entry alone is over it; nothing written");
+        return Err(TranscriptError::TooLong);
     }
     let proposed = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
-    let text = store_text(&file, &safe, &next)?;
+    let text = store_text(&file, &safe, &next, &cut.archived)?;
     if !holds {
         return Ok(Saved::Conflict {
             current: now,
             proposed,
         });
     }
-    if !archived.is_empty() {
-        if let Err(e) = archive(&archive_file(&dir, &safe), &archived) {
-            log_bounds(
-                &report,
-                &format!(
-                    "refused, {} oldest entries could not be archived ({}); nothing written",
-                    archived.len(),
-                    e.kind()
-                ),
-            );
-            return Err(TranscriptError::TooLong);
+    let archive_to = archive_file(&dir, &safe);
+    let count = cut.archived.len();
+    // A chat without a transcript whose archive ends with these entries: this very save (an import) was cut off
+    // between its two writes.
+    let there = !now.exists && archived_last(&archive_to, &cut.archived).is_some();
+    let added = if count == 0 || there {
+        None
+    } else {
+        match archive(&archive_to, &cut.archived) {
+            Ok(added) => Some(added),
+            Err(e) => {
+                log_refused(count, &e);
+                return Err(TranscriptError::TooLong);
+            }
         }
-    }
-    log_bounds(
-        &report,
-        &format!("{} oldest entries archived", archived.len()),
-    );
+    };
+    cut.log(&format!("{count} oldest entries archived"));
     sweep_stale_temps(&file);
-    write_atomic(&file, &text)?;
+    if let Err(e) = write_atomic(&file, &text) {
+        if let Some(added) = added {
+            added.take_back();
+        }
+        return Err(e.into());
+    }
     if next.is_empty() {
         let _ = std::fs::remove_file(crate::context_window::checkpoint_file(&dir, chat));
         if safe != chat && !safe.is_empty() {
@@ -769,44 +985,53 @@ fn append_behind(
     }
     let mut all = history.clone();
     all.push(entry.clone());
-    let mut next = sanitized(&all)?;
+    let mut next = sanitize_history(&all)?;
     assistant_record::keep_references(&dir, &safe, &mut next);
-    let report = bound_against(&mut next, Some(history.as_slice()));
     // A reply has no one waiting to be told "too long": it is never refused and never lost. The
-    // oldest entries the chat cap names go to the archive; when the archive cannot be written,
-    // or the reply alone is over the cap, the reply is appended without the chat cap.
-    let chat = match report.known.chat {
-        ChatCap::Archive { entries, .. } => {
-            let entries = entries.min(next.len().saturating_sub(1));
-            match archive(
-                &archive_file(&dir, &safe),
-                next.get(..entries).unwrap_or(&[]),
-            ) {
-                Ok(()) => {
-                    next.drain(..entries);
-                    format!("{entries} oldest entries archived")
-                }
-                Err(e) => format!(
-                    "{entries} oldest entries could not be archived ({}); the reply is appended without the cap, nothing dropped",
-                    e.kind()
-                ),
-            }
-        }
+    // oldest entries the two caps name go to the archive; when the archive cannot be written,
+    // the reply is appended without the caps, and when it alone is over the chat cap, without that one.
+    let mut cut = cut(&mut next, Some(history.as_slice()));
+    let count = cut.archived.len();
+    let mut added = None;
+    let mut what = match cut.report.known.chat {
         ChatCap::TooLong => {
             "the reply alone is over it; appended without the cap, nothing dropped".to_owned()
         }
-        ChatCap::Fits => "within it".to_owned(),
+        _ => format!("{count} oldest entries archived"),
     };
-    log_bounds(&report, &chat);
-    let revision = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
+    // Everything that can fail without touching a file comes before the archive.
+    let mut text = store_text(&file, &safe, &next, &cut.archived)?;
+    let mut revision = revision_of(&JValue::Arr(next.clone())).ok_or(StoreError::Corrupt)?;
+    if count > 0 {
+        match archive(&archive_file(&dir, &safe), &cut.archived) {
+            Ok(a) => added = Some(a),
+            Err(e) => {
+                what = format!(
+                    "{count} oldest entries could not be archived ({}); the reply is appended without the cap, nothing dropped",
+                    e.kind()
+                );
+                let mut whole = std::mem::take(&mut cut.archived);
+                whole.append(&mut next);
+                text = store_text(&file, &safe, &whole, &[])?;
+                revision = revision_of(&JValue::Arr(whole)).ok_or(StoreError::Corrupt)?;
+            }
+        }
+    }
+    cut.log(&what);
     sweep_stale_temps(&file);
-    write_atomic(&file, &store_text(&file, &safe, &next)?)?;
+    if let Err(e) = write_atomic(&file, &text) {
+        if let Some(added) = added {
+            added.take_back();
+        }
+        return Err(e.into());
+    }
     note(&dir, &safe, Some(&revision), journal::Op::Append, origin);
     Ok(Appended::Saved { revision })
 }
 
 /// Removes the transcript only if it is exactly what a save of `history` would have written
-/// (the conversation import taking back a transcript it published, never one saved since).
+/// (the conversation import taking back a transcript it published, never one saved since). The entries that save moved
+/// to the archive go with it; anything else the archive holds stays.
 pub fn remove_if(
     data_dir: &Path,
     user: &str,
@@ -825,12 +1050,24 @@ pub fn remove_if_as(
     origin: Origin,
 ) -> Result<bool, TranscriptError> {
     let (dir, safe) = locate(data_dir, user, chat)?;
-    let ours = revision_of(&JValue::Arr(bounded(history)?)).ok_or(StoreError::Corrupt)?;
+    let (kept, archived) = split(history)?;
+    let ours = revision_of(&JValue::Arr(kept)).ok_or(StoreError::Corrupt)?;
     let file = history_file(&dir, &safe);
     let _held = lock_user(&dir)?;
     let now = current(&file)?;
     if !now.exists || now.revision != ours {
         return Ok(false);
+    }
+    // The archive first: if it cannot be changed the transcript is still there, and the next try finds both.
+    let archive_from = archive_file(&dir, &safe);
+    let taken = archived_last(&archive_from, &archived);
+    if let Some(at) = taken {
+        Added {
+            file: archive_from.clone(),
+            before: (at > 0).then_some(at),
+        }
+        .undo()
+        .map_err(StoreError::Io)?;
     }
     match std::fs::remove_file(&file) {
         Ok(()) => {
@@ -838,7 +1075,12 @@ pub fn remove_if_as(
             Ok(true)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(StoreError::Io(e).into()),
+        Err(e) => {
+            if taken.is_some() {
+                let _ = archive(&archive_from, &archived);
+            }
+            Err(StoreError::Io(e).into())
+        }
     }
 }
 
@@ -1838,5 +2080,300 @@ mod tests {
         assert_eq!(h.len(), 30);
         assert_eq!(h.get(..29).unwrap(), all.get(..29).unwrap());
         assert_eq!(h[29], reply);
+    }
+
+    // ---- sbstndalton/noevia#4507: the entry cap archives as the chat cap does ----
+
+    fn said(i: usize) -> JValue {
+        JValue::obj([
+            ("role", JValue::Str("user".into())),
+            ("content", JValue::Str(format!("m{i}"))),
+        ])
+    }
+
+    fn many(from: usize, to: usize) -> Vec<JValue> {
+        (from..to).map(said).collect()
+    }
+
+    fn stored(root: &Path, id: &str) -> Vec<JValue> {
+        match read(root, USER, id).unwrap().history {
+            JValue::Arr(items) => items,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Makes `write_atomic` fail on this thread until dropped.
+    struct NoSpace;
+    impl NoSpace {
+        fn now() -> NoSpace {
+            FAIL_WRITES.with(|f| f.set(true));
+            NoSpace
+        }
+    }
+    impl Drop for NoSpace {
+        fn drop(&mut self) {
+            FAIL_WRITES.with(|f| f.set(false));
+        }
+    }
+
+    #[test]
+    fn one_entry_over_the_cap_stores_the_cap_and_archives_exactly_one() {
+        let (root, dir) = setup();
+        let all = many(0, HISTORY_CAP);
+        write(root.path(), USER, "c1", &all, &Base::Any, None).unwrap();
+        assert!(!archive_file(&dir, "c1").exists(), "at the cap: no archive");
+        let all = many(0, HISTORY_CAP + 1);
+        let saved = write(root.path(), USER, "c1", &all, &Base::Any, None).unwrap();
+        assert_eq!(stored(root.path(), "c1"), all[1..]);
+        assert_eq!(archived(&dir, "c1"), all[..1]);
+        assert_eq!(
+            saved,
+            Saved::Saved {
+                revision: read(root.path(), USER, "c1").unwrap().revision
+            }
+        );
+        // The chat goes, and its archive with it.
+        let switch = server_store::RustProjects::owned();
+        crate::chat_delete::delete(
+            root.path(),
+            USER,
+            "c1",
+            crate::chat_delete::Kind::Unlisted,
+            Origin::Remove,
+            switch,
+        )
+        .unwrap();
+        assert!(!archive_file(&dir, "c1").exists() && !history_file(&dir, "c1").exists());
+    }
+
+    #[test]
+    fn twelve_thousand_entries_at_once_are_all_kept_once_and_in_order() {
+        let (root, dir) = setup();
+        let mut shown = many(0, 12_000);
+        let save = |entries: &[JValue]| {
+            write(root.path(), USER, "c1", entries, &Base::Any, None).unwrap();
+            let (old, new) = (archived(&dir, "c1"), stored(root.path(), "c1"));
+            assert_eq!(new.len(), HISTORY_CAP);
+            let mut whole = old.clone();
+            whole.extend(new);
+            assert_eq!(whole, entries);
+            assert_eq!(
+                read_whole(root.path(), USER, "c1").unwrap(),
+                JValue::Arr(whole)
+            );
+            old.len()
+        };
+        assert_eq!(save(&shown), 7_000);
+        // The page still shows them all and sends them again, then with the next two turns.
+        assert_eq!(save(&shown), 7_000);
+        shown.extend(many(12_000, 12_002));
+        assert_eq!(save(&shown), 7_002);
+    }
+
+    /// What the page shows is not always what was stored: a field over its bound went when it was saved.
+    #[test]
+    fn a_page_that_shows_an_archived_message_as_it_was_before_bounding_does_not_archive_it_twice() {
+        let (root, dir) = setup();
+        let mut shown = many(0, HISTORY_CAP + 1);
+        shown[0] = JValue::obj([
+            ("role", JValue::Str("user".into())),
+            ("content", JValue::Str("m0".into())),
+            ("junk", JValue::Str("j".repeat(20 * 1024))),
+        ]);
+        for _ in 0..3 {
+            write(root.path(), USER, "c1", &shown, &Base::Any, None).unwrap();
+            assert_eq!(archived(&dir, "c1"), [said(0)]);
+        }
+    }
+
+    #[test]
+    fn a_reply_over_the_entry_cap_archives_the_oldest() {
+        let (root, dir) = setup();
+        let all = many(0, HISTORY_CAP);
+        write(root.path(), USER, "c1", &all, &Base::Any, None).unwrap();
+        let last = format!("m{}", HISTORY_CAP - 1);
+        let done = append_if_last(root.path(), USER, "c1", &last, &said(HISTORY_CAP)).unwrap();
+        assert!(matches!(done, Appended::Saved { .. }));
+        assert_eq!(stored(root.path(), "c1"), many(1, HISTORY_CAP + 1));
+        assert_eq!(archived(&dir, "c1"), [said(0)]);
+    }
+
+    #[test]
+    fn an_entry_cap_archive_that_cannot_be_written_refuses_a_save_and_keeps_all_of_a_reply() {
+        let (root, dir) = setup();
+        write(
+            root.path(),
+            USER,
+            "c1",
+            &many(0, HISTORY_CAP),
+            &Base::Any,
+            None,
+        )
+        .unwrap();
+        let before = saved_text(&dir, "c1");
+        std::fs::create_dir(archive_file(&dir, "c1")).unwrap();
+        let over = many(0, HISTORY_CAP + 1);
+        let err = write(root.path(), USER, "c1", &over, &Base::Any, None).unwrap_err();
+        assert!(matches!(err, TranscriptError::TooLong), "{err:?}");
+        assert_eq!(saved_text(&dir, "c1"), before);
+        // The server's own reply is never refused: everything stays in the transcript.
+        let last = format!("m{}", HISTORY_CAP - 1);
+        let done = append_if_last(root.path(), USER, "c1", &last, &said(HISTORY_CAP)).unwrap();
+        assert_eq!(
+            done,
+            Appended::Saved {
+                revision: read(root.path(), USER, "c1").unwrap().revision
+            }
+        );
+        assert_eq!(stored(root.path(), "c1"), over);
+        // Once it can be written, the next save moves all that is over.
+        std::fs::remove_dir(archive_file(&dir, "c1")).unwrap();
+        let next = many(0, HISTORY_CAP + 2);
+        write(root.path(), USER, "c1", &next, &Base::Any, None).unwrap();
+        assert_eq!(archived(&dir, "c1"), many(0, 2));
+        assert_eq!(stored(root.path(), "c1"), many(2, HISTORY_CAP + 2));
+    }
+
+    #[test]
+    fn a_transcript_that_cannot_be_written_takes_the_archived_lines_back() {
+        let (root, dir) = setup();
+        let bytes = || std::fs::read(archive_file(&dir, "c1")).ok();
+        write(
+            root.path(),
+            USER,
+            "c1",
+            &many(0, HISTORY_CAP),
+            &Base::Any,
+            None,
+        )
+        .unwrap();
+        // First with no archive yet, then with one.
+        for over in 1..=2 {
+            let (text, before) = (saved_text(&dir, "c1"), bytes());
+            let next = many(0, HISTORY_CAP + over);
+            let last = format!("m{}", HISTORY_CAP + over - 2);
+            {
+                let _full = NoSpace::now();
+                write(root.path(), USER, "c1", &next, &Base::Any, None).unwrap_err();
+                assert_eq!(bytes(), before, "save, {over}");
+                append_if_last(
+                    root.path(),
+                    USER,
+                    "c1",
+                    &last,
+                    &said(HISTORY_CAP + over - 1),
+                )
+                .unwrap_err();
+                assert_eq!(bytes(), before, "reply, {over}");
+            }
+            assert_eq!(saved_text(&dir, "c1"), text);
+            write(root.path(), USER, "c1", &next, &Base::Any, None).unwrap();
+            assert_eq!(archived(&dir, "c1"), many(0, over));
+        }
+    }
+
+    #[test]
+    fn an_import_cut_off_between_its_two_writes_does_not_archive_twice() {
+        let (root, dir) = setup();
+        let all = many(0, HISTORY_CAP + 3);
+        // As a process that died after the archive was written leaves it.
+        archive(&archive_file(&dir, "c1"), &all[..3]).unwrap();
+        write(root.path(), USER, "c1", &all, &Base::Absent, None).unwrap();
+        assert_eq!(archived(&dir, "c1"), many(0, 3));
+    }
+
+    #[test]
+    fn an_import_taken_back_takes_its_archive_and_nothing_else() {
+        let (root, dir) = setup();
+        let all = many(0, HISTORY_CAP + 3);
+        write(root.path(), USER, "c1", &all, &Base::Absent, None).unwrap();
+        assert!(!remove_if(root.path(), USER, "c1", &many(0, 5)).unwrap());
+        assert_eq!(archived(&dir, "c1").len(), 3, "not that chat: nothing goes");
+        assert!(remove_if(root.path(), USER, "c1", &all).unwrap());
+        assert!(!archive_file(&dir, "c1").exists() && !history_file(&dir, "c1").exists());
+        // Lines the import did not write stay.
+        archive(&archive_file(&dir, "c2"), &[said(77)]).unwrap();
+        write(root.path(), USER, "c2", &all, &Base::Absent, None).unwrap();
+        assert!(remove_if(root.path(), USER, "c2", &all).unwrap());
+        assert_eq!(archived(&dir, "c2"), [said(77)]);
+    }
+
+    #[test]
+    fn a_line_cut_short_by_a_power_failure_does_not_swallow_the_next_entry() {
+        let (root, dir) = setup();
+        let file = archive_file(&dir, "c1");
+        std::fs::write(&file, "{\"role\":\"user\",\"content\":\"m0\"}\n{\"role\":\"us").unwrap();
+        let all = many(1, HISTORY_CAP + 2);
+        write(root.path(), USER, "c1", &all, &Base::Any, None).unwrap();
+        let whole = read_whole(root.path(), USER, "c1").unwrap();
+        assert_eq!(whole, JValue::Arr(many(0, HISTORY_CAP + 2)));
+    }
+
+    /// Both caps in one save: the entries over the count first, then those over the size.
+    #[test]
+    fn both_caps_at_once_archive_in_order() {
+        let (root, dir) = setup();
+        let mut all = many(0, HISTORY_CAP - 28);
+        all.extend(long_turns().iter().cloned());
+        write(root.path(), USER, "c1", &all, &Base::Any, None).unwrap();
+        let old = archived(&dir, "c1");
+        let new = stored(root.path(), "c1");
+        assert!(old.len() > 3 && new.len() < HISTORY_CAP, "{}", old.len());
+        assert_eq!([old, new].concat(), all);
+    }
+
+    #[test]
+    fn a_personal_tool_result_is_no_more_kept_in_the_archive_than_in_the_transcript() {
+        let (root, dir) = setup();
+        let chat = "specialist-chat-qa";
+        let mut all = list(
+            r#"[{"role":"assistant","content":"x","toolCalls":[{"name":"acme_lookup","args":"{}","result":"CANARY"}]}]"#,
+        );
+        all.extend(many(1, HISTORY_CAP + 1));
+        write(root.path(), USER, chat, &all, &Base::Any, None).unwrap();
+        let line = std::fs::read_to_string(archive_file(&dir, chat)).unwrap();
+        assert!(
+            !line.contains("CANARY") && line.contains("acme_lookup"),
+            "{line}"
+        );
+        assert!(saved_text(&dir, chat).contains(assistant_record::DERIVED));
+    }
+
+    /// A download made while the chat is being saved never misses a message and never has one twice.
+    #[test]
+    fn a_whole_read_during_saves_has_every_entry_once() {
+        let (root, _dir) = setup();
+        write(
+            root.path(),
+            USER,
+            "c1",
+            &many(0, HISTORY_CAP),
+            &Base::Any,
+            None,
+        )
+        .unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for n in 1..=25 {
+                    let next = many(0, HISTORY_CAP + n);
+                    write(root.path(), USER, "c1", &next, &Base::Any, None).unwrap();
+                }
+                done.store(true, Ordering::Relaxed);
+            });
+            let mut reads = 0;
+            while !done.load(Ordering::Relaxed) || reads == 0 {
+                let JValue::Arr(got) = read_whole(root.path(), USER, "c1").unwrap() else {
+                    panic!("not a list")
+                };
+                assert_eq!(got, many(0, got.len()));
+                assert!(got.len() >= HISTORY_CAP);
+                reads += 1;
+            }
+        });
+        assert_eq!(
+            read_whole(root.path(), USER, "c1").unwrap(),
+            JValue::Arr(many(0, HISTORY_CAP + 25))
+        );
     }
 }

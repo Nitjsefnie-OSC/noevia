@@ -44,7 +44,6 @@ pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub const FORMAT: &str = "noevia-conversations-v1";
 /// chat-import.cjs MAX_CHATS.
 pub const MAX_CHATS: usize = 2000;
-const MAX_MESSAGES: usize = 5000;
 const MAX_CHARS: usize = 200_000;
 /// chat-sources.cjs STORED_FAILURE_MAX.
 const STORED_FAILURE_MAX: usize = 1000;
@@ -138,19 +137,16 @@ fn sanitize_failure(v: &JValue) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// chat-import.cjs `cleanHistory(history, { maxMessages: 5000, maxChars: 200000 })`.
+/// chat-import.cjs `cleanHistory(history, { maxChars: 200000 })`. Node kept the newest 5,000 messages only; here all
+/// are kept, and the save moves the older ones to the chat's archive (sbstndalton/noevia#4507).
 fn clean_history(history: &JValue) -> Vec<JValue> {
-    let kept: Vec<&JValue> = items(history)
+    items(history)
         .iter()
         .filter(|m| {
             m.truthy()
                 && matches!(m.get("role").as_str(), Some("user" | "assistant"))
                 && matches!(m.get("content"), JValue::Str(_))
         })
-        .collect();
-    let from = kept.len().saturating_sub(MAX_MESSAGES);
-    kept.into_iter()
-        .skip(from)
         .map(|m| {
             let role = m.get("role").as_str().unwrap_or_default();
             let mut out = vec![
@@ -1177,6 +1173,55 @@ mod tests {
     }
 
     const CHAT: &str = r#"{"title":"T","history":[{"role":"user","content":"hi"}]"#;
+
+    /// noevia#4507: a long chat comes in whole, its older messages in the archive; one the full list has no place for
+    /// leaves neither file.
+    #[test]
+    fn a_chat_over_the_entry_cap_is_imported_whole_and_taken_back_whole() {
+        let messages: Vec<String> = (0..5002)
+            .map(|i| format!(r#"{{"role":"user","content":"m{i}"}}"#))
+            .collect();
+        let body = export(&format!(
+            r#"{{"id":"c-long","title":"T","updatedAt":1,"history":[{}]}}"#,
+            messages.join(",")
+        ));
+        let files = |root: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(user_dir(root))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| n.starts_with("history-"))
+                .collect();
+            names.sort();
+            names
+        };
+        let root = workspace();
+        let (status, text) = run(root.path(), &body);
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(
+            files(root.path()),
+            ["history-c-long.archive.jsonl", "history-c-long.json"]
+        );
+        let whole = transcript::read_whole(root.path(), USER, "c-long").unwrap();
+        let said: Vec<String> = items(&whole)
+            .iter()
+            .map(|m| wtf16::stringify(m).unwrap())
+            .collect();
+        assert_eq!(said, messages);
+
+        let full = workspace();
+        let listed: Vec<String> = (0..chats::LIST_CAP)
+            .map(|i| format!(r#"{{"id":"c-{i}","title":"x","updatedAt":{}}}"#, 1000 + i))
+            .collect();
+        std::fs::write(
+            user_dir(full.path()).join(FREE_CHATS_FILE),
+            format!("[{}]", listed.join(",")),
+        )
+        .unwrap();
+        let (status, text) = run(full.path(), &body);
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains("conversation list is full"), "{text}");
+        assert!(files(full.path()).is_empty(), "{:?}", files(full.path()));
+    }
 
     #[test]
     fn a_garbage_ledger_is_kept_aside_and_imports_still_work() {

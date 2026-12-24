@@ -261,3 +261,71 @@ fn value_count_and_depth_are_refused_before_parsing() {
     std::fs::write(dir.join("history-v.json"), &quoted).unwrap();
     assert!(matches!(export(root.path(), user, 0), Outcome::Zip { .. }));
 }
+
+/// noevia#4507: a chat's archived entries are in the export, before the rest, in order and once each.
+#[test]
+fn archived_entries_are_exported_first_in_order_and_once() {
+    use js_json::wtf16;
+    use server_projects::transcript::{write, Base, HISTORY_CAP};
+    let (root, dir, user) = tenant();
+    std::fs::write(
+        dir.join("free-chats.json"),
+        r#"[{"id":"c-long","title":"Long"}]"#,
+    )
+    .unwrap();
+    let count = HISTORY_CAP + 7;
+    let messages: Vec<String> = (0..count)
+        // Every third message says the same words: a repeat is a message of its own.
+        .map(|i| {
+            let text = if i % 3 == 0 {
+                "ok".to_owned()
+            } else {
+                format!("m{i}")
+            };
+            format!(r#"{{"role":"user","content":"{text}"}}"#)
+        })
+        .collect();
+    let history: Vec<_> = messages.iter().map(|m| wtf16::parse(m).unwrap()).collect();
+    write(root.path(), user, "c-long", &history, &Base::Any, None).unwrap();
+    let archive = dir.join("history-c-long.archive.jsonl");
+    assert_eq!(
+        std::fs::read_to_string(&archive).unwrap().lines().count(),
+        7
+    );
+
+    let Outcome::Zip { chunks, .. } = export(root.path(), user, 0) else {
+        panic!("not exported");
+    };
+    let zip = String::from_utf8(chunks.concat().iter().map(|b| b & 0x7f).collect()).unwrap();
+    // The entries are stored, not packed: every message's text, in the order the file holds them.
+    let json = &zip[zip.find("\"format\"").unwrap()..];
+    let said: Vec<&str> = json
+        .split("\"content\": \"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    let want: Vec<&str> = messages
+        .iter()
+        .map(|m| m.split('"').nth(7).unwrap())
+        .collect();
+    assert_eq!(said, want);
+
+    // One that cannot be read, or is too large with its transcript, is refused: never left out.
+    let kept = std::fs::read(&archive).unwrap();
+    std::fs::remove_file(&archive).unwrap();
+    std::os::unix::fs::symlink(dir.join("free-chats.json"), &archive).unwrap();
+    assert_eq!(export(root.path(), user, 0), Outcome::Internal);
+    std::fs::remove_file(&archive).unwrap();
+    std::fs::write(&archive, kept).unwrap();
+    let room = server_export::route::HISTORY_READ_CAP
+        - std::fs::metadata(dir.join("history-c-long.json"))
+            .unwrap()
+            .len();
+    std::fs::File::options()
+        .write(true)
+        .open(&archive)
+        .unwrap()
+        .set_len(room + 1)
+        .unwrap();
+    assert!(matches!(export(root.path(), user, 0), Outcome::TooLarge(_)));
+}

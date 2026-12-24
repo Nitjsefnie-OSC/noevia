@@ -167,6 +167,10 @@ gate first, writes the `export.conversations` audit row before sending, and answ
 headers; the switch was `NOEVIA_RUST_EXPORT=1` (it is retired, as is `NOEVIA_RUST_PROJECTS`, #1071; a build needs
 `rust-export` and `rust-free-chats`).
 
+A chat's archived entries (the ones the size or entry cap moved to `history-<id>.archive.jsonl`,
+sbstndalton/noevia#4507) come first in its history; Node had none. The byte and value caps below count the
+transcript and the archive of a chat together.
+
 Narrower than Node, as refusals: an unparsable free-chats.json or projects.json, a `projects` that
 is not a list, a value js-json cannot hold, or a symlinked or non-regular (FIFO) file is a 500 (Node
 would export less, its in-memory copy, or follow the link); a history file over 12 MiB (#1830) or over
