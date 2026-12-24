@@ -35,7 +35,7 @@ const shot = async (p, name) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recu
       const down = (type) => tile('pine').dispatchEvent(type, { bubbles: true, button: 0, clientX: 20, clientY: 20, pointerType: phone ? 'touch' : 'mouse' });
       await down('pointerdown'); await p.waitForTimeout(420);
       check((await preset()) === 'pine', `${at}: holding shows the theme`);
-      { const look = (id) => tile(id).evaluate((el) => getComputedStyle(el).backgroundColor); await p.waitForTimeout(250); check((await look('pine')) !== (await look('slate')), `${at}: the held theme is marked`); const ring = (id) => tile(id).evaluate((el) => getComputedStyle(el).boxShadow !== 'none'); check(await ring('pine') && !(await ring('burgundy')), `${at}: the outline is on the theme you see`); } await shot(p, `hold-${at}`);
+      { const look = (id) => tile(id).evaluate((el) => getComputedStyle(el.querySelector('i')).outlineColor); await p.waitForTimeout(250); check((await look('pine')) !== (await look('slate')), `${at}: the held theme is marked`); const ring = (id) => tile(id).evaluate((el) => !/rgba\(0, 0, 0, 0\)|transparent/.test(getComputedStyle(el.querySelector('i')).outlineColor)); check(await ring('pine') && !(await ring('burgundy')), `${at}: the outline is on the theme you see`); } await shot(p, `hold-${at}`);
       await down('pointerup'); await p.waitForTimeout(80);
       check((await preset()) === start, `${at}: letting go puts it back`); check((await p.locator('.swatch[data-held]').count()) === 0, `${at}: and nothing stays marked`);
       const press = (l) => (phone ? l.tap() : l.click());

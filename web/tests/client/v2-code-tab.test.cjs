@@ -53,7 +53,7 @@ const listed = (d) => rowsIn(menu(d));
 
 test('Code sits between Chat and Diary, on both screens; without the server\'s switch it is not there and nothing is asked', async () => {
   await shell({}, async (d) => { assert.deepEqual(slim(d), ['classic', 'code', 'diary', 'make', 'settings']); });
-  await shell({ phone: true }, async (d) => { assert.deepEqual(bar(d), ['classic', 'code', 'diary', 'settings']); });
+  await shell({ phone: true }, async (d) => { assert.deepEqual(bar(d), ['diary', 'classic', 'code', 'settings']); });
   for (const phone of [false, true]) {
     await shell({ phone, flags: {} }, async (d) => {
       assert.ok(!slim(d).includes('code') && !bar(d).includes('code'));
@@ -103,7 +103,7 @@ test('on a phone Code opens on the list; New task and a task are pages, whose me
     await d.click(d.q('[data-phone-menu="code"] [data-task-id="c"]'));
     await d.settle(400);
     assert.equal(d.w.location.hash, '#/code/p1/c');
-    assert.equal(d.q('[role="dialog"][data-phone-menu]'), null);
+    assert.ok(!d.q('[role="dialog"][data-phone-menu]'));
   });
 });
 
@@ -123,7 +123,7 @@ test('a server without the list: an administrator gets the unfinished tasks, tol
     await shell({ hash: '#/code', tasks: () => json({ error: 'x' }, status) }, async (d) => {
       assert.deepEqual(listed(d), [['Waiting for you', 'b'], ['Working', 'c']]);
       assert.match(menu(d).textContent, /Only unfinished tasks are listed here/);
-      assert.equal(menu(d).querySelector('[role="alert"]'), null);
+      assert.ok(!menu(d).querySelector('[role="alert"]'));
       assert.equal(count(d.requests, /\/api\/code\/tasks$/), 1, 'not asked again');
     });
   }
@@ -162,6 +162,22 @@ test('a member has Code once the server lets them read a list, new server or old
   });
 });
 
+test('an address with only a task opens it in its project; one that leads nowhere says so and leads to the tasks', async () => {
+  for (const phone of [false, true]) {
+    await shell({ phone, hash: '#/code/b' }, async (d) => {
+      await d.waitFor(() => d.w.location.hash === '#/code/p2/b', { what: 'the project of the task' });
+    });
+    await shell({ phone, hash: '#/code/99999999-9999-4999-8999-999999999999' }, async (d) => {
+      const note = await d.waitFor(() => d.q('main .code-note[role="status"]'), { what: 'the note' });
+      assert.match(note.textContent, /^There is no task and no project at this address\./);
+      await d.click([...note.querySelectorAll('button')].find((b) => b.textContent === 'To the tasks'));
+      await d.settle(250);
+      assert.equal(d.w.location.hash, '#/code');
+      assert.ok(!d.q('main .code-note'));
+    });
+  }
+});
+
 test('the old address of a project\'s code opens the same project here', async () => {
   await shell({ hash: '#/projects/p2/code', tasks: ROWS }, async (d) => {
     assert.equal(d.w.location.hash, '#/code/p2');
@@ -183,7 +199,7 @@ const LOCKED = /Code is locked after a Diary read/;
 test('Novie may use the Diary and background jobs are paused: his own code tasks are not. Nothing is said, the switch is not asked, Start works', async () => {
   const c = codeServer({ tasks: [] });
   await openCode(server, { flags: { codeHarness: true }, routes: withSwitch(c.routes) }, async (d) => {
-    assert.equal(d.q('[data-code-paused]'), null);
+    assert.ok(!d.q('[data-code-paused]'));
     assert.doesNotMatch(d.text(), /paused/i);
     assert.equal(count(d.requests, /novie-switch/), 0);
     await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it');
@@ -191,7 +207,7 @@ test('Novie may use the Diary and background jobs are paused: his own code tasks
     await d.settle(100);
     assert.deepEqual(c.starts.map((s) => s.prompt), ['Do it']);
     assert.equal(d.w.location.hash, '#/code/p1/t1');
-    assert.equal(d.q('[data-code-paused]'), null);
+    assert.ok(!d.q('[data-code-paused]'));
   });
 });
 
@@ -205,12 +221,12 @@ test('the server refuses with the Diary lock, a read, a start or an answer: that
   for (const tasks of [locked, missing]) {
     await shell({ hash: '#/code', tasks, routes: (rel) => (/\/code\/active|projects\/p\d\/code/.test(rel) ? locked() : undefined) }, async (d) => {
       assert.match(menu(d).textContent, LOCKED);
-      assert.equal(menu(d).querySelector('[role="alert"]'), null);
+      assert.ok(!menu(d).querySelector('[role="alert"]'));
     });
   }
   const c = codeServer({ fail: { start: { status: 403, error: 'diary_tainted_external_refused' } } });
   await openCode(server, { flags: { codeHarness: true }, routes: withSwitch(c.routes) }, async (d) => {
-    assert.equal(d.q('[data-code-paused]'), null, 'nothing to say before');
+    assert.ok(!d.q('[data-code-paused]'), 'nothing to say before');
     await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'Do it');
     await d.click(d.button('Start task'));
     await d.settle(100);
@@ -222,7 +238,7 @@ test('the server refuses with the Diary lock, a read, a start or an answer: that
     await d.settle(100);
     assert.equal(c.starts.length, 2);
     assert.equal(d.w.location.hash, '#/code/p1/t1', 'a start that works');
-    assert.equal(d.q('[data-code-paused]'), null, 'and nothing says locked any more');
+    assert.ok(!d.q('[data-code-paused]'), 'and nothing says locked any more');
   });
   const asks = codeServer({ tasks: [task({ status: 'waiting_approval', approval: APPROVAL })] });
   let shut = false;
@@ -232,7 +248,7 @@ test('the server refuses with the Diary lock, a read, a start or an answer: that
     assert.match(d.q('[role="alert"]').textContent, LOCKED);
     shut = false;
     await d.settle(200);
-    assert.equal(d.q('[role="alert"]'), null, 'over: nothing says locked any more');
+    assert.ok(!d.q('[role="alert"]'), 'over: nothing says locked any more');
   });
 });
 
@@ -251,7 +267,7 @@ test('the lock is cleared: the notice goes, on coming back from Settings and by 
         if (settings) await d.goTo('#/code/p1');
         await d.settle(500);
         assert.ok(d.q('[data-code-box]'), `${said}: the box`);
-        assert.equal(d.q('main [data-code-paused]'), null, said);
+        assert.ok(!d.q('main [data-code-paused]'), said);
         if (!settings) assert.doesNotMatch(d.text(), LOCKED, `${said}: the menu too`);
       });
     } finally { AGAIN.ms = 10_000; }
@@ -271,11 +287,11 @@ test('a member whose first read got no answer is told so, is asked for again, an
         routes: (rel, m, b) => (/^\/api\/projects\/p\d\/code$/.test(rel) ? (fail ? down() : mine.routes('/api/projects/p1/code', m, b)) : undefined) }, async (d) => {
         assert.match(d.q('[data-code-unreachable]').textContent, /It will keep trying/);
         assert.ok(!slim(d).includes('code'));
-        assert.equal(d.q('[data-code-off]'), null, 'no answer is not a no');
+        assert.ok(!d.q('[data-code-off]'), 'no answer is not a no');
         fail = false;
         await d.settle(400);
         assert.ok(slim(d).includes('code'), old ? 'older server' : 'new server');
-        assert.equal(d.q('[data-code-unreachable]'), null);
+        assert.ok(!d.q('[data-code-unreachable]'));
         const asked = count(d.requests, /\/api\/code\/tasks$/);
         await d.goTo('#/chat'); await d.settle(200);
         assert.ok(count(d.requests, /\/api\/code\/tasks$/) <= asked + 1, 'answered: not asked on and on');

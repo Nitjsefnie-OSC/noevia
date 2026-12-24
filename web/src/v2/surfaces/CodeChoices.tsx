@@ -47,9 +47,11 @@ export function CodeChoices({ state, form: f }: { state: CodeState; form: CodeFo
   const prepared = (id: string) => prepWords(state.promptPreparation.find((m) => m.id === id)).label;
   const allowed = (a: CodeAction): string => {
     if (!f.online && needsNetwork(a)) return t(state.networkState === 'unavailable' ? 'projects.code.may.notNow' : 'projects.code.may.notHere');
+    // The server lets a task reach the sites he names without asking, and no others (code-actions `decide`, the grant in code-harness `claim`). An installation
+    // with a named site opens the same way, also with the network itself off.
+    if (a === 'network' && f.sites.length > 0) return t('projects.code.may.named');
     if (!f.capabilities.includes(a)) return t('projects.code.may.never');
-    // The server lets a task reach the sites he names without asking, and no others (code-actions `decide`, the grant in code-harness `claim`).
-    if (a === 'network') return t(f.sites.length > 0 ? 'projects.code.may.named' : 'projects.code.may.unnamed');
+    if (a === 'network') return t('projects.code.may.unnamed');
     return t(a === 'read_repository' ? 'projects.code.may.yes' : 'projects.code.may.asks');
   };
   return (

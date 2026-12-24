@@ -4,7 +4,11 @@
 //! order, and says of each text whether all of it is there.
 //!
 //! **The rule for a reader:** all of the call's changes are in the request exactly when `changes`
-//! holds `changesTotal` entries and no entry has `oldCut` or `newCut`. Nothing else needs guessing.
+//! holds `changesTotal` entries and no entry has `oldCut` or `newCut`. `oldCut`/`newCut` say only
+//! whether that text was truncated, nothing about the file itself: a `null` `oldText` with
+//! `oldCut: false` is not cut, but it does not mean a new file — the agent simply gave no previous
+//! text, which is a new file or an existing one written over (the Claude Code adapter sends `null`
+//! for every Write, overwrite included). The reader must not present such an entry as a new file.
 //! `changesTotal` 0 says only that the call described no change: a command, or an edit whose harness
 //! puts it in `arguments` alone (opencode does), which the request holds uncut.
 //!
@@ -62,7 +66,8 @@ fn change_of(block: &JValue, left: &mut usize) -> JValue {
     };
     *left -= wtf16::len(path);
     let old = match block.get("oldText") {
-        // A new file has no old text: nothing is missing.
+        // No old text given: nothing is cut, but this is a new file OR an existing one written
+        // over (the Claude Code adapter sends null for every Write) — not shown as a new file.
         none if none.is_nullish() => (JValue::Null, false),
         text => part(text, left),
     };

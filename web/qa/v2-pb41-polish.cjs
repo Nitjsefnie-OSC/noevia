@@ -267,7 +267,8 @@ async function runViewport(browser, opts) {
     for (const page of ['appearance', 'layout', 'privacy', 'memory', 'account']) {
       await p.goto(`${BASE}/ui-v2.html#/settings/${page}`);
       // Settings renders as a full page on phones (a dialog only on wider screens).
-      const sw = p.locator('main [role="switch"], [role="dialog"] [role="switch"]');
+      if (page === 'appearance') { const colors = p.locator('[data-ap="colors"] h3 button'); await colors.waitFor({ state: 'visible', timeout: 10000 }); await colors.click(); } // its switch is in Colors
+      const sw = p.locator('main [role="switch"]:visible, [role="dialog"] [role="switch"]:visible');
       await sw.first().waitFor({ state: 'visible', timeout: 10000 });
       // A switch stays disabled until its page has read its value (Memory: until the memory settings answer), which takes longer than a fixed pause
       // when several scripts run at once: wait for one that can be used, then let the rest of the page settle.
@@ -286,7 +287,7 @@ async function runViewport(browser, opts) {
           return { h: Math.round(r.height), ok: misses.length === 0, name: `${e.getAttribute('aria-label') || e.id || ''} (${misses.join(' ')})` };
         }));
       }
-      if (page === 'appearance') {
+      if (page === 'layout') {
         // web#308: every Screen layout segment keeps its label inside its own pill and inside the screen.
         const seg = await p.locator('[role="radiogroup"][aria-label="Screen layout"] [role="radio"]').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { t: e.textContent, spill: e.scrollWidth > e.clientWidth + 1, out: r.left < 0 || r.right > window.innerWidth }; }));
         check(seg.length === 3 && seg.every((x) => !x.spill && !x.out), `${tag}: web#308 Screen layout labels stay inside their pills (${seg.map((x) => `${x.t}${x.spill ? ' spills' : ''}${x.out ? ' off-screen' : ''}`).join(' | ')})`);

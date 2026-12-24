@@ -83,6 +83,28 @@ test('the network line says what is true: nothing until a site is named, then th
   });
 });
 
+test('an installation with a named site reaches it without asking: the network line says so though the network is off', async () => {
+  await openCode(server, { flags: FLAGS, routes: codeServer().routes }, async (d) => {
+    await d.choose('What this task may do'); await d.choose('Install dependencies');
+    const line = () => d.choices().find(([n]) => n === 'Reach the network')[1];
+    assert.equal(line(), 'never');
+    await d.click(d.q('[data-choice-back]')); await d.choose('Sites it may reach'); await d.setValue(d.q(SITES), 'pypi.org'); await d.click(d.q('[data-choice-back]'));
+    await d.choose('What this task may do');
+    assert.equal(line(), 'only the sites you name, without asking');
+    assert.equal(d.q('[data-may="network"]').getAttribute('aria-checked'), 'false');
+  });
+});
+
+test('while a task is at work the next one can be set up, not started', async () => {
+  const c = codeServer({ tasks: [task()] });
+  await openCode(server, { flags: FLAGS, routes: c.routes }, async (d) => {
+    await d.setValue(d.q('textarea[aria-label="What the task should do"]'), 'The next one');
+    await d.choose('What this task may do'); await d.choose('Run commands');
+    assert.equal(d.q('[data-may="execute_command"]').getAttribute('aria-checked'), 'true');
+    assert.equal(d.button('Start task').disabled, true);
+  });
+});
+
 test('the network and its sites are for one task: the next starts without them, and an older stored choice of them is not taken', async () => {
   const c = codeServer();
   let key; let stored;
