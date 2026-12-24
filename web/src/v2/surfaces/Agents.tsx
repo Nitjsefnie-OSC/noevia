@@ -23,7 +23,7 @@ import { Badge } from '../components/ui/badge';
 import { WholeDiff } from '../components/ApprovalCard';
 import { TaskApproval } from '../components/TaskApproval';
 import { plainError } from '../lib/errors';
-import { actionName, neverBegan } from '../lib/task-model';
+import { actionName, engineWords, neverBegan, waitsForEngine } from '../lib/task-model';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
@@ -465,7 +465,7 @@ function LiveCodeTasks() {
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-sm">{row.title || t('agents.code.untitled')}</span>
                 <span className={cn('text-xs text-fg-subtle', row.status === 'waiting_approval' && 'text-warning')}>
-                  {liveStatus(row.status)}{row.approvalAction ? ` · ${actionName(row.approvalAction)}` : ''} · {row.projectName}{row.stage ? ` · ${row.stage}` : ''} · {shortAge(row.updatedAt)}
+                  {waitsForEngine(row) ? engineWords() : liveStatus(row.status)}{row.approvalAction ? ` · ${actionName(row.approvalAction)}` : ''} · {row.projectName} · {shortAge(row.updatedAt)}
                 </span>
               </span>
               <Button size="sm" variant="ghost" disabled={busy === row.id} onClick={() => void cancel(row)}>{t('common.cancel')}</Button>

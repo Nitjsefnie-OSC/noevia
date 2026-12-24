@@ -3,7 +3,7 @@
 import type { CodeAction, CodeChanges, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import type { ActiveTask } from '../../shared/code/active-tasks';
 import { plainError } from './errors';
-import { actionName, neverBegan } from './task-model';
+import { actionName, engineWords, neverBegan, waitsForEngine } from './task-model';
 export { actionName };
 import { formatSpan } from './pipeline-model';
 import '../i18n/projects';
@@ -30,7 +30,7 @@ export function taskOutcome(task: CodeTask): string {
   if (task.status === 'failed') return t('projects.code.status.failed');
   if (task.status === 'cancelled') return t('projects.code.status.cancelled');
   if (task.status === 'interrupted') return t('projects.code.interruptedBefore');
-  return task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.working');
+  return waitsForEngine(task) ? engineWords() : task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.working');
 }
 export function elapsedText(task: Pick<CodeTask, 'status' | 'createdAt' | 'updatedAt'>, now = Date.now()): string {
   const end = isActiveCode(task) ? now : task.updatedAt;
@@ -114,7 +114,7 @@ export function activeSummary(tasks: readonly ActiveTask[]): string | null {
 }
 export function activeRow(task: ActiveTask): string {
   if (task.status === 'waiting_approval') return task.approvalAction ? t('projects.code.waitingFor', { action: actionName(task.approvalAction) }) : t('projects.code.status.waiting_approval');
-  return task.stage || (task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.status.running'));
+  return waitsForEngine(task) ? engineWords() : (task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.status.running'));
 }
 
 /** What a task that did not simply finish says on its row, in place of the project. */

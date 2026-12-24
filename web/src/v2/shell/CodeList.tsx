@@ -8,6 +8,7 @@ import { SessionContext } from '../data/session';
 import { shortAge } from '../data/workspace';
 import { codePaused, isActiveCode, rowEnd } from '../lib/code-tab-model';
 import { usePref } from '../lib/persist';
+import { engineWords, waitsForEngine } from '../lib/task-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
@@ -42,7 +43,7 @@ export function CodeList({ surface, onNavigate }: { surface: Surface | null; onN
   const find = words.trim().toLocaleLowerCase();
   const seen = tasks.filter((x) => (!chosen || x.projectId === chosen) && (!find || `${x.title} ${place(x)}`.toLocaleLowerCase().includes(find)));
   const isOpen = (x: CodeTaskRow) => surface === 'code' && x.projectId === projectId && x.id === taskId;
-  const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? [t('projects.code.row.waiting'), sinceWords(x.updatedAt)].filter(Boolean).join(' ') : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
+  const stands = (x: CodeTaskRow): string => (x.status === 'waiting_approval' ? [t('projects.code.row.waiting'), sinceWords(x.updatedAt)].filter(Boolean).join(' ') : waitsForEngine(x) ? engineWords() : isActiveCode(x) ? t('projects.code.working') : [rowEnd(x.status, ''), shortAge(x.updatedAt)].filter(Boolean).join(' · '));
   const pick = (id: string) => { setOnly(id); setPicking(false); };
   return (
     <>

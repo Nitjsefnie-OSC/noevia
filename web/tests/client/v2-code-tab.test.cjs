@@ -111,6 +111,31 @@ test('which folder a task works in is kept for the account that started it: anot
   });
 });
 
+test('a task in the engine\'s queue says so, in the list and on its page, without amber and not under "Waiting for you"; Stop works; no stage, or one nobody knows, is Working and never printed', async () => {
+  for (const [stage, says] of [['waiting_engine', 'Waiting for the engine'], [null, 'Working'], ['frobnicating', 'Working']]) {
+    const nothing = { steps: [], assistantOutput: null };
+    const c = codeServer({ tasks: [task({ id: 'c', stage, ...nothing })] });
+    await shell({ hash: '#/code/p1/c', tasks: [{ ...ROWS[2], stage }], active: [{ ...ROWS[2], stage }], routes: (rel, m, b) => (rel.startsWith('/api/projects/p1/code') ? c.routes(rel, m, b) : undefined) }, async (d) => {
+      assert.deepEqual(listed(d), [['Working', 'c']], `${stage}: not among those that wait for him`);
+      const end = menu(d).querySelector('[data-task-id="c"] .code-row-end');
+      assert.deepEqual([end.textContent, end.dataset.stands], [says, 'working']);
+      const queued = stage === 'waiting_engine';
+      assert.equal(d.q('main [data-waits-engine]')?.textContent ?? '', queued ? 'This starts as soon as the engine is free.' : '');
+      assert.match(d.q('.code-box-busy').textContent, queued ? /^A task is waiting for the engine\./ : /^A task is working\./);
+      assert.doesNotMatch(d.text(), /waiting_engine|frobnicating|Novie or a chat/);
+      assert.doesNotMatch(d.text(), /ended before it began/, 'it has not ended');
+      await d.click(d.q('main button[aria-label="Stop this task…"]') ?? d.qa('main button').find((b) => b.textContent === 'Stop'));
+      await d.click(d.qa('[role="alertdialog"] button').find((b) => b.textContent === 'Stop task')); await d.settle(100);
+      assert.equal(c.cancels, 1, 'Stop works');
+    });
+  }
+  // It had begun and waits again; and the line in the header.
+  const { activeRow } = await server.ssrLoadModule('/src/v2/lib/code-tab-model.ts');
+  assert.deepEqual(['waiting_engine', null, 'frobnicating'].map((stage) => activeRow({ ...ROWS[2], stage })), ['Waiting for the engine', 'Running', 'Running']);
+  assert.match(activeRow({ ...ROWS[1], stage: 'waiting_engine' }), /Edit files/, 'a question that waits is a question');
+  await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: codeServer({ tasks: [task({ stage: 'waiting_engine' })] }).routes }, async (d) => assert.equal(d.q('[data-waits-engine]').textContent, 'This goes on as soon as the engine is free.'));
+});
+
 test('search looks through titles and projects; All projects narrows to one, on this device; nothing found says so', async () => {
   await shell({ hash: '#/code' }, async (d) => {
     const find = menu(d).querySelector('input[type="search"]');

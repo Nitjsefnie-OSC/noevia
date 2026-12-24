@@ -13,6 +13,10 @@ export const actionLabel = (a: CodeAction): string => t(`projects.action.${a}` a
 export const neverBegan = (task: CodeTask): boolean => (task.steps ?? []).length === 0 && !task.assistantOutput?.text?.trim() && !task.result?.tools && !task.meta?.messageChunks && !task.meta?.commands
   && !(task.stages ?? []).some((m) => m.to !== 'planned' && m.to !== 'blocked');
 
+/** The task stands in the engine's queue, as the server's gate says it (noevia#4659). Any other `stage` is the server's own word: it is never printed. */
+export const waitsForEngine = (task: { status: string; stage?: string | null }): boolean => (task.status === 'running' || task.status === 'queued') && task.stage === 'waiting_engine';
+export const engineWords = (): string => t('projects.code.engine.waits');
+
 /** An action by its id, also one a newer server has: never the raw word. */
 export const actionName = (id: string): string => (KNOWN_ACTIONS.has(id) ? actionLabel(id as CodeAction) : id.replace(/_/g, ' '));
 

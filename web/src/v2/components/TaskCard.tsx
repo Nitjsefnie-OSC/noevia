@@ -6,7 +6,7 @@ import { isDecisionStale } from '../../shared/code/decision-guard';
 import { TASK_FINAL } from '../../shared/chat-mode';
 import type { CodeTaskRef } from '../../shared/types';
 import { plainError } from '../lib/errors';
-import { cancelFailed, decisionFailed, neverBegan, readFailed, taskStatus } from '../lib/task-model';
+import { cancelFailed, decisionFailed, engineWords, neverBegan, readFailed, taskStatus, waitsForEngine } from '../lib/task-model';
 import { staleDecision } from '../lib/code-tab-model';
 import '../i18n/common';
 import '../i18n/projects';
@@ -59,9 +59,9 @@ export function TaskCard({ task: ref, onRetry, disabled }: { task: CodeTaskRef; 
     <section aria-label={t('projects.task.in', { repo: ref.repository })} aria-busy={!final} className="flex min-w-0 flex-col gap-2 rounded-lg bg-elevated p-3 text-sm">
       <header className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="min-w-0 truncate font-medium">{t('projects.task.header', { repo: ref.repository })}</span>
-        <span role="status" data-status={task?.status ?? 'loading'} className="shrink-0 text-xs text-fg-muted">{task ? taskStatus(task.status) : t('common.loading')}</span>
+        <span role="status" data-status={task?.status ?? 'loading'} className="shrink-0 text-xs text-fg-muted">{task ? (full && waitsForEngine(full) ? engineWords() : taskStatus(task.status)) : t('common.loading')}</span>
       </header>
-      {full?.stage && !final && <p className="text-xs text-fg-muted">{full.stage}</p>}
+      {full && waitsForEngine(full) && <p className="text-xs text-fg-muted">{t(neverBegan(full) ? 'projects.code.engine.starts' : 'projects.code.engine.goesOn')}</p>}
       {full && <PipelineStrip task={full} />}
       {full && (full.steps ?? []).length > 0 && (
         <ol aria-label={t('projects.task.latestSteps')} className="flex flex-col gap-0.5 text-xs text-fg-muted">

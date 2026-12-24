@@ -7,6 +7,7 @@ import { folderOf, foldersHere } from '../data/code-folder';
 import { SessionContext } from '../data/session';
 import { shortAge } from '../data/workspace';
 import { capabilityLine, elapsedText, isActiveCode, isMessageStart, metaLine, networkLines, resultLine, reviewDecision, taskOutcome, taskProblem, taskTitle } from '../lib/code-tab-model';
+import { waitsForEngine } from '../lib/task-model';
 import '../i18n/common';
 import '../i18n/projects';
 import { useT } from '../i18n';
@@ -43,6 +44,7 @@ export function CodeTalk({ task, empty }: { task: CodeTask; /** It did nothing a
           {steps.length > 0 && <ol aria-label={t(active ? 'projects.task.latestSteps' : 'projects.code.steps')}>{(allSteps ? steps : steps.slice(-STEPS)).map((s) => <li key={s.id} data-status={s.status}>{s.title}{s.status === 'failed' ? ` · ${t('projects.code.rowFailed')}` : ''}</li>)}</ol>}
         </div>
       )}
+      {waitsForEngine(task) && <p role="status" data-waits-engine="">{t(empty ? 'projects.code.engine.starts' : 'projects.code.engine.goesOn')}</p>}
       {problem && <p role="alert" className="code-problem">{problem}</p>}
       {net && <p className="code-problem">{t('projects.code.netRefused', { hosts: net })}</p>}
       {!active && !problem && empty && <p data-never-began="">{t('projects.code.neverBegan')}</p>}
