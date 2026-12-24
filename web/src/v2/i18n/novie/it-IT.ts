@@ -77,4 +77,7 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.failed.model": "Il suo modello ha ceduto prima che potesse finire. Puoi chiederglielo di nuovo.",
   "novie.failed.tooLong": "Ci sono volute più di tre ore, quindi è stato fermato. Puoi chiederglielo di nuovo, magari in parti più piccole.",
   "novie.goesOnAt": "Dorme fino alle {time}. Poi continua.",
+  "novie.failed.back": "Ha il tuo messaggio. La sua risposta apparirà qui quando ci arriva.",
+  "novie.failed.silent": "Ha il tuo messaggio, ma da più di un’ora non è arrivata alcuna risposta.",
+  "novie.foundAsleep": "Dorme fino alle {time}. Ha il tuo messaggio, e poi si continua.",
 };

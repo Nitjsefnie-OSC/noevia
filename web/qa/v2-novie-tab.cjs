@@ -215,7 +215,7 @@ async function walk(browser, size, scheme) {
     await say('#asleep #slow for tomorrow');
     await page.getByText(/Kept for her\./).waitFor({ timeout: 5000 });
     await page.reload();
-    await page.getByText(/Kept for her\./).waitFor({ timeout: 15000 });
+    await page.getByText(/She has your message, and it goes on then\./).waitFor({ timeout: 15000 });
     check(/Asleep until|until/.test(await page.locator(size.phone ? '.nt-bar small' : '.nt-head p').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
     await page.locator('[data-novie-stop]').click();
     await answered(10);
