@@ -1,4 +1,4 @@
-// D9 / H3: the project's Code tab and the header's active-tasks line. Pure wording and rules (no React), loaded directly by
+// The Code tab and the header's active-tasks line. Pure wording and rules (no React), loaded directly by
 // tests/client/v2-project-code.test.cjs and v2-code-pipeline.test.cjs.
 import type { CodeAction, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import type { ActiveTask } from '../../shared/code/active-tasks';
@@ -86,14 +86,19 @@ export function prepWords(mode: Pick<PreparationMode, 'id' | 'label' | 'reason'>
   if (mode.id === 'planner') return { label: t('projects.code.prepPlanner'), reason: t('projects.code.prepPlannerWhy') };
   return { label: plainError(new Error(mode.label), mode.id), reason: plainError(new Error(mode.reason), '') };
 }
-export const harnessLabel = (h: { id: string; label: string }): string => (h.id === 'pi' ? t('projects.code.assistant') : plainError(new Error(h.label), t('projects.code.assistant')));
+/** An assistant's own short name, so that two of them can be told apart. Anything that does not read as a name gets the general word. */
+export const harnessLabel = (h: { id: string; label: string }): string => (h.id !== 'pi' && /^[\p{L}\p{N}][\p{L}\p{N} .+_-]{0,39}$/u.test(h.label.trim()) ? h.label.trim() : t('projects.code.assistant'));
 
 export const startFailed = (): string => t('projects.code.startFailed');
 export const readFailed = (): string => t('projects.code.readFailed');
 export const staleDecision = (): string => t('projects.code.staleDecision');
 export const decisionFailed = (): string => t('projects.code.decisionFailed');
 export const cancelFailed = (): string => t('projects.code.cancelFailed');
+/** The server's refusal while the Diary is locked for anything that leaves it (egress.rs): not a question of who you are. */
+export const isPausedRefusal = (err: unknown): boolean => (err as { message?: unknown } | null)?.message === 'diary_tainted_external_refused';
+export const codePaused = (): string => t('projects.code.paused');
 export function startFailure(err: unknown): string {
+  if (isPausedRefusal(err)) return codePaused();
   const status = (err as { status?: number } | null)?.status;
   if (status === 403) return t('projects.code.adminOnly');
   if (status === 409) return t('projects.code.alreadyRunning');
@@ -114,4 +119,18 @@ export function activeSummary(tasks: readonly ActiveTask[]): string | null {
 export function activeRow(task: ActiveTask): string {
   if (task.status === 'waiting_approval') return task.approvalAction ? t('projects.code.waitingFor', { action: actionName(task.approvalAction) }) : t('projects.code.status.waiting_approval');
   return task.stage || (task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.status.running'));
+}
+
+/** What a task that did not simply finish says on its row, in place of the project. */
+export function rowEnd(status: CodeTask['status'], project: string): string {
+  return status === 'failed' ? t('projects.code.rowFailed') : status === 'interrupted' ? t('projects.code.rowInterrupted') : status === 'cancelled' ? t('projects.code.rowStopped') : project;
+}
+/** The server keeps the first 120 characters of a message as the task's name, and nothing more of it. */
+export const isMessageStart = (task: Pick<CodeTask, 'task'>): boolean => (task.task?.length ?? 0) >= 120;
+/** Why a stopped task shows no changes. */
+export function changesMissing(code: string): string {
+  if (code === 'no_change') return t('projects.code.changesNone');
+  if (code === 'not_released') return t('projects.code.changesLater');
+  if (code === 'too_large') return t('projects.code.changesTooLarge');
+  return t('projects.code.changesGone');
 }

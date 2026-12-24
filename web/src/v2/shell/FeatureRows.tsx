@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
 import { useSession } from '../data/session';
-import { switchName, useServerSwitches, worded, type ServerSwitches } from '../data/server-switches';
+import { switchName, worded, type ServerSwitches } from '../data/server-switches';
 import { FEATURE_HOMES, featureHome, fixedFor, switchSection, switchesFor, type FeaturePlace } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
 import { SettingCard, SettingRow } from './settings-ui';
@@ -62,12 +62,6 @@ export function FeatureRowsFailed({ from }: { from: ServerSwitches }) {
       <Button size="sm" variant="secondary" className="max-md:min-h-touch" onClick={from.load}>{t('common.tryAgain')}</Button>
     </div>
   );
-}
-
-/** The switches of code tasks, at the end of a project's Code page. */
-export function CodeFeatureRows() {
-  const from = useServerSwitches(useSession().user.role === 'admin');
-  return <FeatureRows place="Code" from={from} />;
 }
 
 /** "Show unfinished features" (this browser only): there while it is on, so it can be switched off; it stays until the page is left. */
