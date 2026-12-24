@@ -79,8 +79,8 @@ export function createDust(canvas: HTMLCanvasElement, shown: (on: boolean) => vo
         y += g.dy[i]! * off + g.dx[i]! * off * 0.5 * Math.sin(Math.PI * e);
         light *= e;
       }
-      if (x < 1 || x > page.width - 1 || y < page.top || y > page.height) continue;
-      light *= calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20);
+      if (x < 1 || x > page.width - 1 || y < page.top || y > page.floor) continue;
+      light *= calm.now * clamp((Math.min(x, page.width - x) - 2) / 26) * clamp((y - page.top) / 20) * clamp((page.floor - y) / 24);
       // Where words stand it is dimmed, so text is read, not deciphered. While it leaves, another page's words may stand anywhere.
       if (!here) light = Math.min(light, under);
       else { const much = words.at(x, y); if (much > 0) light = Math.min(light, mix(1, under, much)); }

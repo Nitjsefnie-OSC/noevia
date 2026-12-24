@@ -8,8 +8,8 @@ export const clamp = (x: number, low = 0, high = 1) => Math.min(high, Math.max(l
 /** The page the dust lies behind, in points from the top left corner of the canvas. */
 export interface Page {
   width: number; height: number;
-  /** Where the bar at the top ends, and where the box for the next message begins. */
-  top: number; foot: number;
+  /** Where the bar at the top ends, and where the box for the next message begins and ends. */
+  top: number; foot: number; floor: number;
   /** Where lines of words and small signs stand: left, top, right, bottom. */
   words: readonly Box[];
 }
@@ -113,6 +113,8 @@ export function sky(page: Page, rise: number): Sky {
 }
 
 const COS = Math.cos(-0.34), SIN = Math.sin(-0.34);
+/** Where the moon is on its way. Always beside the planet, never before it: a small ball in a large one is an eye. */
+const moonAt = (rise: number) => 5.45 + rise * 0.8;
 /** Where grain `i` lies in Chat, and how bright: written to `out` as x, y, light. */
 export function chatPlace(g: Grains, i: number, s: Sky, out: Float32Array): void {
   const { r, x: cx, y: cy, page } = s, a = g.a[i]!, b = g.b[i]!, light = g.light[i]!, kind = g.kind[i]!;
@@ -121,7 +123,7 @@ export function chatPlace(g: Grains, i: number, s: Sky, out: Float32Array): void
     const w = page.width, h = page.foot - page.top, x = (a * w + s.rise * 150 * (0.05 + 0.12 * b)) % w, y = (((b * h - s.rise * 150 * (0.04 + 0.1 * a)) % h) + h) % h;
     out[0] = x; out[1] = page.top + y; out[2] = light; return;
   }
-  const near = 4.1 + s.rise * 0.91, turn = kind === PATH ? a : near, k = kind === PATH ? b : 1;
+  const near = moonAt(s.rise), turn = kind === PATH ? a : near, k = kind === PATH ? b : 1;
   const ex = Math.cos(turn) * r * 1.784 * k, ey = Math.sin(turn) * r * 0.405 * k;
   const x = ex * COS - ey * SIN, y = ex * SIN + ey * COS, behind = Math.sin(turn) < 0 && Math.hypot(x, y) < r;
   if (kind === MOON) { out[0] = cx + x + a * r * 0.101; out[1] = cy + y + b * r * 0.101; out[2] = light; return; }

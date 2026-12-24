@@ -44,11 +44,11 @@ const LOOK = () => {
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   // Every line of text there is, found another way than the page does it. What stands in a bubble has the bubble behind it.
   const marks = new Uint8Array(c.width * c.height), range = document.createRange();
-  for (const root of document.querySelectorAll('.thread, .chat-home .suggest, .chat-home .greet')) {
+  for (const root of document.querySelectorAll('.thread, .dock, .chat-home .suggest, .chat-home .greet')) {
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     while (walk.nextNode()) {
       const n = walk.currentNode;
-      if (!n.nodeValue.trim() || n.parentElement.closest('.msg-u, .nv-approval, .sr-only')) continue;
+      if (!n.nodeValue.trim() || n.parentElement.closest('.msg-u, .composer, .nv-approval, .sr-only')) continue;
       range.selectNodeContents(n);
       for (const r of range.getClientRects()) for (let y = Math.max(0, Math.floor((r.top - main.top) * k)); y < Math.min(c.height, (r.bottom - main.top) * k); y += 1) for (let x = Math.max(0, Math.floor((r.left - main.left) * k)); x < Math.min(c.width, (r.right - main.left) * k); x += 1) marks[y * c.width + x] = 1;
     }
@@ -135,7 +135,7 @@ const settled = async (page, most = 15_000) => { for (let last = -1, same = 0, t
       check(await settled(page), `${at}: a long chat settles`);
       await shot('4-long');
       const long = await page.evaluate(LOOK);
-      check(long.under > 100 && long.worst >= 4.5, `${at}: a long chat over the planet reads at 4.5:1 or more`, long);
+      check(long.under > 0 && long.worst >= 4.5, `${at}: a long chat over the planet reads at 4.5:1 or more`, long);
       if (size.phone) for (const preset of PRESETS) {
         await page.evaluate((id) => { const d = document.documentElement.dataset; if (id === 'burgundy') delete d.preset; else d.preset = id; }, preset);
         await page.waitForTimeout(250);

@@ -12,7 +12,7 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 const DIR = path.join(__dirname, '..', '..', 'src', 'v2', 'dust');
 const code = (f) => fs.readFileSync(path.join(DIR, f), 'utf8').replace(/^\s*(\/\/|\/\*|\*).*$/gm, '').replace(/\/\*[^]*?\*\//g, '');
-const PAGE = { width: 393, height: 760, top: 56, foot: 620, words: [[16, 80, 377, 300]] };
+const PAGE = { width: 393, height: 760, top: 56, foot: 620, floor: 740, words: [[16, 80, 377, 300]] };
 const night = ['#000000', '#f0efec', '#8f8b84', '#d97a8b'], day = ['#faf9f5', '#23201a', '#6c686b', '#8a2a3b'];
 
 /** The engine with a pen that keeps what it drew, and frames that come when the test says so. */
@@ -137,14 +137,25 @@ test('where words stand every grain stays below the step at which text can still
   }
   const e = await engine(d);
   // One short line across the planet: dim on it, bright beside it.
-  const line = [200, 500, 260, 520];
+  const line = [150, 440, 210, 460];
   e.set({ messages: 40, page: { ...PAGE, words: [line] } }); e.run(200);
-  const on = e.seen.dots.filter((x) => x.x > line[0] - 3 && x.x < line[2] + 3 && x.y > line[1] - 3 && x.y < line[3] + 3), off = e.seen.dots.filter((x) => x.y > 560);
+  const on = e.seen.dots.filter((x) => x.x > line[0] - 3 && x.x < line[2] + 3 && x.y > line[1] - 3 && x.y < line[3] + 3), off = e.seen.dots.filter((x) => x.y > 495);
   assert.ok(on.length > 20 && on.every((x) => level(e.colors, x.paint) <= e.colors.underWords), 'on the line');
   assert.ok(off.some((x) => level(e.colors, x.paint) > e.colors.underWords * 3), 'beside it');
   assert.equal(e.dustColors('#000000', '#ffffff', '#707070', '#d97a8b').underWords, 0, 'text that has nothing to spare gets no dust behind it');
   assert.equal(e.dustColors('', '#ffffff', '#777777', '#d97a8b'), null);
 }));
+
+test('the moon stands beside the planet, never before it, however far the talk has gone', async () => {
+  const { grains, sky, riseOf, chatPlace } = await server.ssrLoadModule('/src/v2/dust/dust-world.ts');
+  const out = new Float32Array(3), MOON = 1;
+  for (const width of [320, 393, 820, 1160]) for (let n = 0; n < 60; n += 1) for (const day of [false, true]) {
+    const g = grains(day), s = sky({ ...PAGE, width }, riseOf(n));
+    let near = Infinity;
+    for (let i = 0; i < g.n; i += 1) if (g.kind[i] === MOON) { chatPlace(g, i, s, out); near = Math.min(near, Math.hypot(out[0] - s.x, out[1] - s.y)); }
+    assert.ok(near > s.r, `${width} wide, ${n} messages: ${near} inside ${s.r}`);
+  }
+});
 
 test('it is told numbers only: anything else becomes 0', async () => {
   const { tellDust, dustFacts } = await server.ssrLoadModule('/src/v2/dust/dust-facts.ts');
@@ -176,11 +187,11 @@ test('on the page: unseen by a screen reader, untouched by a finger, and it read
   let pictures = 0;
   d.w.HTMLCanvasElement.prototype.getContext = () => ({ setTransform() {}, clearRect() { pictures += 1; }, fillRect() {}, fillStyle: '' });
   for (const [k, v] of Object.entries({ '--bg': '#000', '--text': '#fff', '--text-subtle': '#999', '--accent': '#d97a8b' })) d.w.document.documentElement.style.setProperty(k, v);
-  const box = { main: [0, 0, 393, 760], thread: [0, 56, 393, 300], dock: [0, 620, 393, 760] };
+  const box = { main: [0, 0, 393, 760], composer: [16, 640, 377, 740], thread: [0, 56, 393, 300], dock: [0, 620, 393, 760] };
   d.w.Element.prototype.getBoundingClientRect = function rect() { const [left, top, right, bottom] = box[this.tagName === 'MAIN' ? 'main' : this.className] ?? [0, 0, 0, 0]; return { left, top, right, bottom, width: right - left, height: bottom - top }; };
   d.w.Range.prototype.getClientRects = () => [d.q('.thread').getBoundingClientRect()];
   const h = d.React.createElement;
-  const main = (here) => h('main', null, h('div', { className: 'thread' }, 'Is there life on a balcony?'), h('div', { className: 'dock' }), h(DustLayer, { here, moving: false }));
+  const main = (here) => h('main', null, h('div', { className: 'thread' }, 'Is there life on a balcony?'), h('div', { className: 'dock' }, h('div', { className: 'composer' })), h(DustLayer, { here, moving: false }));
   await d.mount(main(true));
   const read = [];
   for (const [proto, names] of [[d.w.Node.prototype, ['textContent', 'nodeValue']], [d.w.CharacterData.prototype, ['data']], [d.w.Element.prototype, ['innerHTML', 'outerHTML']]]) for (const name of names) {

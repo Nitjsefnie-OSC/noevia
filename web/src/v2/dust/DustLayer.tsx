@@ -36,8 +36,8 @@ function linesIn(root: Element, add: (r: DOMRect) => void) {
   }
 }
 
-const WORDS = '.thread, .chat-home .suggest, .chat-home .greet';
-const BOX = '.dock, .home-box';
+const WORDS = '.thread, .dock, .chat-home .suggest, .chat-home .greet';
+const BOX = ':is(.dock, .home-box) .composer';
 
 export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -68,7 +68,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       if (next.length !== watched.length || next.some((e, i) => e !== watched[i])) { sizes?.disconnect(); for (const e of next) sizes?.observe(e); watched = next; }
       // The box grows with a long draft; the planet stays where it was.
       const now = `${all.width}x${all.height}`;
-      const top = box ? box.getBoundingClientRect().top - all.top : all.height;
+      const at = box?.getBoundingClientRect(), top = at ? at.top - all.top : all.height;
       foot = now === size ? Math.max(foot, top) : top;
       size = now;
       const lines: Box[] = [];
@@ -81,7 +81,7 @@ export function DustLayer({ here, moving }: { here: boolean; moving: boolean }) 
       }
       const whole = (v: number) => Math.round(Math.min(all.height, Math.max(0, v)));
       return {
-        width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(foot),
+        width: Math.round(all.width), height: Math.round(all.height), top: whole(bar ? bar.bottom - all.top : 0), foot: whole(foot), floor: whole(at ? at.bottom - all.top : all.height),
         words: lines,
       };
     };
