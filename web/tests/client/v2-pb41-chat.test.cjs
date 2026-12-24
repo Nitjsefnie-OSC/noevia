@@ -144,7 +144,7 @@ test('Round 1 bug 5: Stop before any text says "Stopped before answering." and t
     assert.ok(d.requests.some((r) => r.url === '/api/chat-framing/suggest'), 'the suggestion was asked for');
     const reply = d.qa('[data-role="assistant"]').pop();
     assert.match(reply.textContent, /Stopped before answering\./);
-    assert.doesNotMatch(reply.textContent, /You stopped this reply/);
+    assert.doesNotMatch(reply.textContent, /Stopped\./);
     assert.equal(!!d.q('section[aria-label="Suggested project and tags"]'), false, 'no filing card for an empty reply');
   });
 });

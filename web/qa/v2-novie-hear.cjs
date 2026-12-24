@@ -52,9 +52,12 @@ const watchMicrophones = () => {
 };
 const live = (page) => page.evaluate(() => window.__open.filter((t) => t.readyState === 'live').length);
 
-async function openChat(browser, base, size, scheme, locale = 'en-GB') {
+async function openChat(browser, base, size, scheme, locale = 'en-GB', preset = null) {
   const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, locale, isMobile: !!size.phone, hasTouch: !!(size.phone || size.touch), reducedMotion: 'reduce' });
   await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
+  if (preset) await ctx.addInitScript((p) => { try { localStorage.setItem('noevia.v2.appearance', JSON.stringify({ preset: p })); } catch { /* none */ } }, preset);
+  // This script presses the unlock button; what the page asks by itself has a script of its own (v2-novie-home.cjs).
+  await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
   await ctx.addInitScript(watchMicrophones);
   const page = await ctx.newPage(), wrong = [];
   page.on('pageerror', (e) => wrong.push(String(e)));
@@ -183,6 +186,43 @@ async function languages(browser) {
   } catch (e) { check(false, `languages: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
 }
 
+/** In German, in coloured themes, on two phones: the three states, and whether the sign on the button can be seen. */
+async function themed(browser) {
+  const { child, base } = await stub(true);
+  try {
+    for (const [w, h] of [[390, 844], [320, 568]]) for (const preset of ['terracotta', 'burgundy']) for (const scheme of ['dark', 'light']) {
+      const at = `${preset}/${w}/${scheme}`;
+      const { ctx, page, wrong } = await openChat(browser, base, { width: w, height: h, phone: true }, scheme, 'de-DE', preset);
+      const look = async (state) => {
+        const l = await page.evaluate(() => {
+          const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+          const rgb = (...layers) => { c.fillStyle = '#fff'; c.fillRect(0, 0, 1, 1); for (const x of layers) { c.fillStyle = x; c.fillRect(0, 0, 1, 1); } return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+          const light = (p) => { const [r, g, b] = p.map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+          const under = (el) => { const all = []; for (let e = el; e; e = e.parentElement) all.unshift(getComputedStyle(e).backgroundColor); return all; };
+          const between = (el) => { const back = under(el), a = light(rgb(...back)), b = light(rgb(...back, getComputedStyle(el).color)); return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05); };
+          const line = document.querySelector('.nt-hear > span'), button = document.querySelector('[data-novie-speak]');
+          return { sign: between(button), line: line ? between(line) : 21, out: [...document.querySelectorAll('.nt-box *')].filter((b) => b.getClientRects().length && (b.getBoundingClientRect().right > innerWidth + 1 || b.getBoundingClientRect().bottom > innerHeight + 1)).length, side: document.documentElement.scrollWidth - innerWidth };
+        });
+        // The button is off while it writes, and says so by its colour.
+        check((state === 'writing' || l.sign >= 3) && l.line >= 4.5 && l.out === 0 && l.side <= 0, `${at}: ${state}: to be seen, and all of it in view`, l);
+        await page.screenshot({ path: path.join(OUT, `theme-${preset}-${w}-${scheme}-${state}.png`) });
+      };
+      await look('empty');
+      await page.locator(speak).tap();
+      await page.locator('.nt-hear').waitFor();
+      await page.waitForTimeout(1200);
+      await look('listening');
+      await page.locator(speak).tap();
+      await page.getByText('Wird aufgeschrieben').first().waitFor();
+      await look('writing');
+      await page.locator('[data-novie-send]').waitFor({ timeout: 8000 });
+      await page.screenshot({ path: path.join(OUT, `theme-${preset}-${w}-${scheme}-words.png`) });
+      check(wrong.length === 0, `${at}: no error`, wrong.slice(0, 3));
+      await ctx.close();
+    }
+  } catch (e) { check(false, `themes: ${String(e).split('\n')[0]}`); } finally { child.kill(); }
+}
+
 async function off(browser) {
   const { child, base } = await stub(false);
   try {
@@ -199,7 +239,7 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined, args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
   try {
     const wanted = SIZES.filter((s) => !process.env.QA_SIZE || process.env.QA_SIZE.split(',').includes(s.name));
-    await Promise.all([off(browser), languages(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    await Promise.all([off(browser), themed(browser), languages(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

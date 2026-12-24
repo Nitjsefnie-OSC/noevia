@@ -541,7 +541,7 @@ async fn a_plain_chat_from_the_first_touch_to_the_history() {
     let answer = him.say("#tool What's my lemon tree called?").await;
     assert_eq!(
         names(&answer),
-        ["accepted", "aside", "tool", "text", "reply", "end"]
+        ["accepted", "aside", "tool", "step", "tool", "step", "text", "reply", "end"]
     );
     let reply = answer.iter().find(|e| e["event"] == "reply").unwrap();
     assert_eq!(
@@ -1126,6 +1126,25 @@ async fn a_false_door_gets_no_touch_it_could_use() {
     }
 }
 
+/// A door that says yes to something else has not said that this question is answered.
+#[tokio::test]
+async fn an_answer_for_another_question_or_choice_is_none() {
+    let (_data, door, him) = tab().await;
+    for (wrong, status) in [
+        (json!({"choice": "once"}), 503),
+        (json!({"request": "a_another"}), 503),
+        (json!({}), 200),
+    ] {
+        let (card, _rest) = him.say_until("#command", "approval").await;
+        door.set(json!({"falsely": {"answered": wrong}}));
+        let said = him.post("/approval", question(&card, "deny")).await;
+        assert_eq!(said.status, status, "{wrong} {}", said.text);
+        if status != 200 {
+            assert_eq!(code(&said), (503, "door_failed".into()));
+        }
+    }
+}
+
 #[tokio::test]
 async fn stop_and_deny_work_without_an_unlock_and_allowing_does_not() {
     let (_data, door, him) = tab().await;
@@ -1227,6 +1246,75 @@ async fn a_line_that_breaks_goes_quiet_or_says_too_much() {
     assert_eq!(code(&him.get("/status").await), (503, "update".into()));
     drop(door);
     assert_eq!(code(&him.get("/status").await), (503, "lost".into()));
+}
+
+/// Newer than the first version of the door: what she is doing, why an answer failed, asleep in the middle of one. And the
+/// same with a door that says none of it.
+#[tokio::test]
+async fn an_older_door_and_a_newer_one_both_work() {
+    let (_data, door, him) = tab().await;
+    let of = |events: &[Value], name: &str| -> Vec<Value> {
+        let found = events.iter().filter(|e| e["event"] == name);
+        found.cloned().collect()
+    };
+    let steps = of(&him.say("#tool").await, "step");
+    assert_eq!(
+        (&steps[0]["state"], &steps[1]["state"]),
+        (&json!("started"), &json!("done"))
+    );
+    assert_eq!(
+        (&steps[0]["step"], &steps[0]["kind"]),
+        (&steps[1]["step"], &json!("memory"))
+    );
+    assert!(steps[0]["since"].is_u64());
+
+    let bad = him.say("#badstep #newer").await;
+    assert_eq!(names(&bad), ["accepted", "step", "text", "reply", "end"]);
+    let steps = of(&bad, "step");
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["title"], "Juggling  with three balls");
+    assert_eq!(steps[0]["detail"].as_str().unwrap().chars().count(), 60);
+    assert!(!json!(bad).to_string().contains(DOORS_MARKER));
+
+    let dozed = him.say("#dozes").await;
+    assert_eq!(
+        names(&dozed),
+        ["accepted", "text", "asleep", "text", "reply", "end"]
+    );
+    for (word, code) in [
+        ("#fail-kept", "kept"),
+        ("#fail-away", "away"),
+        ("#fail-limit", "limit"),
+        ("#fail-too_long", "too_long"),
+        ("#fail-moonstruck", "failed"),
+    ] {
+        let reply = of(&him.say(word).await, "reply").remove(0);
+        assert_eq!(
+            (&reply["result"], &reply["code"]),
+            (&json!("failed"), &json!(code))
+        );
+    }
+    // What she does is only in the answer itself.
+    let status = him.get("/status").await.json();
+    let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
+    assert_eq!(keys.len(), 6, "{keys:?}");
+
+    door.set(json!({"older": true}));
+    let older = him.say("#tool What's my lemon tree called?").await;
+    assert_eq!(
+        names(&older),
+        ["accepted", "aside", "tool", "text", "reply", "end"]
+    );
+    let reply = of(&older, "reply").remove(0);
+    assert_eq!(
+        (&reply["text"], &reply["code"], &reply["steps"]),
+        (&json!("Bertha, of course."), &Value::Null, &Value::Null)
+    );
+    let reply = of(&him.say("#fail").await, "reply").remove(0);
+    assert_eq!(
+        (&reply["code"], &reply["text"]),
+        (&json!("failed"), &json!("I was about to say"))
+    );
 }
 
 #[tokio::test]
@@ -1364,6 +1452,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         word.as_str(),
         &format!("{MARKER} #cut"),
         &format!("{MARKER} #fail #away"),
+        &format!("{MARKER} #search #badstep"),
     ] {
         let said = him
             .post("/send", json!({"message_id": uuid(), "text": text}))
@@ -1393,6 +1482,10 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         assert!(!said.text.contains(MARKER), "{route}: {}", said.text);
         told.push((route, said));
     }
+    let step = told
+        .iter()
+        .any(|(_, s)| s.text.contains("\"event\":\"step\"") && s.text.contains(MARKER));
+    assert!(step, "his words were in a step, and are looked for below");
     let history = him.get("/history").await;
     assert!(history.text.contains(MARKER), "she does remember");
     told.push(("history", history));

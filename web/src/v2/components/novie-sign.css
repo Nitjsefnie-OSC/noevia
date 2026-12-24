@@ -1,0 +1,32 @@
+/* How Novie stands out in the menus, the owner's mix of three (Dec 24, 2026), each a little: a larger sign with her sun (NovieSign.tsx), her name in a type of
+   its own, and a wider place that is always the middle one. The type is for this one word only. */
+@font-face {
+  font-family: 'Kodchasan';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('../fonts/kodchasan-600-latin.woff2') format('woff2');
+}
+.novie-sign + span { font-family: 'Kodchasan', var(--ui-font); font-size: 13px; font-weight: 600; line-height: 16px }
+.novie-sign[data-novie-sign="asleep"] .novie-sun { stroke: var(--novie-sun) }
+.novie-sun-lit { fill: var(--novie-sun); stroke: var(--novie-sun) }
+.slim-item .novie-sign { width: 26px; height: 26px; margin-block: -2px }
+
+/* The phone's bar with her in the middle. The two places on each side share their room by the length of their names. */
+.tabbar-novie { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr) 88px minmax(0, 1fr); gap: 0 }
+.tabbar-novie .tab-side { display: flex; min-width: 0 }
+.tabbar-novie .tab-side > button { flex: 1 1 auto; min-width: var(--tap); padding: 0 }
+.tabbar-novie button { gap: 3px; line-height: 16px; white-space: nowrap }
+.tabbar-novie .i { width: 20px; height: 20px }
+.tabbar-novie .novie-sign { width: 24px; height: 24px; margin-block: -2px }
+.tabbar-novie button:has(.novie-sign):not(.cur) { color: var(--text-muted) }
+.tabbar-novie button:has(.novie-sign).cur::after { width: 32px }
+@media (max-width: 359px) {
+  .tabbar-novie { grid-template-columns: minmax(0, 1fr) 68px minmax(0, 1fr); padding-inline: 6px }
+  .tabbar-novie button { font-size: 11px }
+  .tabbar-novie .novie-sign + span { font-size: 12px }
+}
+/* Narrow and low: no room for the names beside the signs. */
+@media (max-width: 479px) and (max-height: 30rem) { .phone-shell .tabbar-novie button { grid-auto-flow: row; align-content: center; justify-content: stretch; gap: 0 } }
+/* In forced colours a colour of its own may vanish. */
+@media (forced-colors: active) { .novie-sun-lit { fill: CanvasText; stroke: CanvasText } .novie-sign[data-novie-sign] .novie-sun { stroke: CanvasText } }

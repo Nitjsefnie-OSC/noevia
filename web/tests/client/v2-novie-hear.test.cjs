@@ -259,7 +259,7 @@ const openTab = async (d, answer) => {
       if (p === '/hear') return answer(init);
       return new Response(JSON.stringify(p === '/status' ? { unlocked: true, novie: 'awake', wakes: null, runs: [], approval: null } : { messages: [], older: null }));
     },
-    touch: async () => ({}), uuid: () => 'id', now: () => Date.now(), later: () => () => {}, visible: () => true,
+    touch: async () => ({}), uuid: () => 'id', now: () => Date.now(), later: () => () => {}, visible: () => true, opening: { take: () => false, still: () => false },
   });
   await tab.open();
   return { tab, asked };

@@ -23,8 +23,8 @@ const phone = css.match(/@media \(max-width: 767px\) \{\s*:root, \[data-theme="d
 test('every text role is AA on the glass over a white page (dark) or a black one (light), and on its solid fills, on every preset, desktop and phone', () => {
   assert.ok(phone, 'the phone strengths are set');
   assert.ok(presets().length >= 10);
-  for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const [preset, rich] of [...presets().map((p) => [p, false]), ...['cobalt', 'pine', 'terracotta'].map((p) => [p, true])]) for (const small of [false, true]) {
-    const vars = rootVars({ mode, oled, preset, rich });
+  for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of presets()) for (const small of [false, true]) {
+    const vars = rootVars({ mode, oled, preset });
     const strength = small ? phone[mode === 'dark' ? 1 : 2] : desktop[mode === 'dark' ? 0 : 1];
     const outer = { ...vars };
     for (const s of ['danger', 'warning', 'success']) outer[`--${s}-lift`] = `#${resolve(`var(--${s}-lift)`, vars).rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
@@ -35,7 +35,7 @@ test('every text role is AA on the glass over a white page (dark) or a black one
     const inside = { ...outer, ...GLASS, '--glass-base': hex, '--text': outer['--text'] };
     const page = over(resolve('var(--glass-scrim)', outer), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 });
     const glass = over(resolve(`color-mix(in oklab, ${hex} ${strength}, transparent)`, {}), page);
-    const name = `${oled ? 'true black' : mode}/${rich ? 'richer ' : ''}${preset}/${small ? 'phone' : 'desktop'}`;
+    const name = `${oled ? 'true black' : mode}/${preset}/${small ? 'phone' : 'desktop'}`;
     for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) for (const [where, ground] of [['glass', glass], ['card', resolve('var(--surface)', inside)], ['field', resolve('var(--field)', inside)], ['chosen row', resolve('var(--selected)', inside)]]) {
       const got = contrastOf(resolve(`var(${role})`, inside), ground);
       assert.ok(got >= 4.5, `${name}: ${role} on the ${where} is ${got.toFixed(2)}:1`);
@@ -48,6 +48,27 @@ test('every text role is AA on the glass over a white page (dark) or a black one
       assert.ok(got >= 4.5, `${name}: --${role} on its own tint is ${got.toFixed(2)}:1`);
     }
   }
+});
+
+test('Transparency "More": lets more through than any of today\'s strengths and still every text role is AA over the worst page, on every theme; "Off" is solid', () => {
+  const more = decls(css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \.nv-glass \{([^}]*)\}/)[1]);
+  const strength = { dark: css.match(/:root\[data-transparency="more"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1], light: css.match(/:root\[data-transparency="more"\]\[data-theme="light"\]:not\(\[data-custom\]\) \{ --glass-strength: (\d+)%; \}/)[1] };
+  assert.ok(Number(strength.dark) < 62 && Number(strength.light) < 70);
+  const hexOf = (c) => `#${c.rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+  for (const [mode, oled] of [['dark', false], ['dark', true], ['light', false]]) for (const preset of presets()) {
+    const vars = rootVars({ mode, oled, preset }); const outer = { ...vars };
+    for (const s of ['danger', 'warning', 'success']) outer[`--${s}-lift`] = hexOf(resolve(`var(--${s}-lift)`, vars));
+    const base = hexOf(resolve('var(--glass-base)', outer)); for (const k of ['card', 'field', 'chosen']) outer[`--glass-${k}`] = hexOf(resolve(`var(--glass-${k})`, vars));
+    const inside = { ...outer, ...GLASS, ...more, '--glass-base': base, '--text': outer['--text'] };
+    const page = over(resolve('var(--glass-scrim)', outer), { rgb: mode === 'dark' ? [255, 255, 255] : [0, 0, 0], alpha: 1 });
+    const glass = over(resolve(`color-mix(in oklab, ${base} ${strength[mode]}%, transparent)`, {}), page);
+    for (const role of ['--text', '--text-muted', '--text-subtle', '--danger', '--warning', '--success']) for (const [where, ground] of [['glass', glass], ['card', resolve('var(--surface)', inside)], ['chosen row', resolve('var(--selected)', inside)]]) {
+      const got = contrastOf(resolve(`var(${role})`, inside), ground); assert.ok(got >= 4.5, `${mode}/${preset}: ${role} on the ${where} is ${got.toFixed(2)}:1`);
+    }
+  }
+  assert.match(css, /:root:root\[data-transparency="off"\] \.nv-glass \{ background: var\(--glass-base\); -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
+  // The little pictures use the strengths they stand for.
+  for (const [sel, n] of [['.glass-mini', 64], ['[data-theme="light"] .glass-mini', 74], ['.glass-mini[data-t="more"]', strength.dark], ['[data-theme="light"] .glass-mini[data-t="more"]', strength.light]]) assert.ok(css.includes(`${sel} { --t: ${n}%; }`), sel);
 });
 
 test('a phone lets more of the page through than a desktop', () => {

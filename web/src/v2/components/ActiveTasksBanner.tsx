@@ -12,7 +12,7 @@ import '../i18n/projects';
 import { useT } from '../i18n';
 
 /** H5: a line above every page while a coding task runs or waits for you, for an administrator with the server's codeHarness switch on (classic's rule).
- *  It reads the one shared list the rail badge uses (no second request) and opens the project's Code tab. Nothing is drawn when there is nothing to say. */
+ *  It reads the one shared list the rail badge uses (no second request) and opens the task in Code. Nothing is drawn when there is nothing to say. */
 export function ActiveTasksBanner() {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
@@ -41,7 +41,7 @@ export function ActiveTasksBanner() {
                   <span className="min-w-0 truncate"><strong className="font-medium">{task.projectName}</strong> · {activeRow(task)}</span>
                   <span className="min-w-0 truncate text-xs text-fg-subtle">{task.title || t('projects.active.codeTask')}</span>
                 </span>
-                <Button size="sm" variant="secondary" aria-label={t('projects.active.open', { name: task.projectName })} onClick={() => { setOpen(false); goPath('projects', task.projectId, 'code'); }}>{t('projects.active.openBtn')}</Button>
+                <Button size="sm" variant="secondary" aria-label={t('projects.active.open', { name: task.projectName })} onClick={() => { setOpen(false); goPath('code', task.projectId, task.id); }}>{t('projects.active.openBtn')}</Button>
               </li>
             ))}
           </ul>

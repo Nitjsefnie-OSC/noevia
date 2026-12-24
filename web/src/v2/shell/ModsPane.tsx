@@ -13,7 +13,7 @@ const MOD_PLACEHOLDER = '{"name":"Soft Geometric","version":"1.0.0","theme":{"ra
 /** Settings > Mods: choose -> preview -> apply/decline -> undo flow plus validated declarative JSON import/export. */
 export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> }) {
   const t = useT();
-  const { mods, installMod, toggleMod, removeMod } = modsState;
+  const { mods, installMod, toggleMod, removeMod, setModColors } = modsState;
   const [selectedPreset, setSelectedPreset] = useState<CuratedModPreset | null>(null);
   const [lastApplied, setLastApplied] = useState<{ id: string; name: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -130,6 +130,12 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
                       <span className="text-xs text-fg-subtle">{t('settings.mods.versionLabel', { version: mod.version })}</span>
                     </div>
                     <p className="truncate text-xs text-fg-subtle">{keys.join(', ')}</p>
+                    {mod.enabled && mod.colorsOff && (
+                      <p data-mods-colors-off={mod.id} className="flex flex-wrap items-center gap-x-2 text-xs text-fg-muted">
+                        {t('settings.mods.colorsOff')}
+                        <Button variant="ghost" size="sm" className="min-h-touch" data-mods-colors-on={mod.id} onClick={() => setModColors([mod.id], true)}>{t('settings.mods.colorsOn')}</Button>
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Switch

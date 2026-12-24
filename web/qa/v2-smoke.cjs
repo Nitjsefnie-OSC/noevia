@@ -91,7 +91,7 @@ async function signIn(p) {
     const manifest = await (await ctx.request.get(`${BASE}/manifest.webmanifest`)).json();
     check(manifest.start_url === '/' && Array.isArray(manifest.icons) && manifest.icons.length > 0, 'the manifest loads with start_url "/" and icons');
     const fonts = await p.evaluate(async () => { await document.fonts.ready; return [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family); });
-    check(fonts.some((f) => /Inter/.test(f)), `a font loaded (${[...new Set(fonts)].join(', ') || 'none'})`);
+    check(fonts.some((f) => /Onest/.test(f)), `a font loaded (${[...new Set(fonts)].join(', ') || 'none'})`);
     check(failedAssets.length === 0, `no asset answered 4xx/5xx${failedAssets.length ? `: ${failedAssets.join(', ')}` : ''}`);
     check(errors.length === 0, `no page or console errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`);
   } catch (e) {

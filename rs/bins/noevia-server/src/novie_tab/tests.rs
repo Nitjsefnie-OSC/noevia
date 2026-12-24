@@ -293,6 +293,36 @@ async fn the_examples_of_the_format_are_understood() {
         }
         assert_eq!(events[0].for_page().unwrap(), want);
     }
+    // Every reason there is; an answer without one is an older door's, and nothing of it is lost.
+    let page = |line: &Value| {
+        let text = format!("{line}\n");
+        async move { all(id, &text).await.0[0].for_page().unwrap() }
+    };
+    let mut reasons = Vec::new();
+    for line in file["why_a_reply_failed"].as_array().unwrap() {
+        let told = page(line).await;
+        assert_eq!(told["code"], line["code"]);
+        reasons.push(told["code"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(
+        reasons,
+        ["kept", "away", "model", "limit", "too_long", "door", "failed"]
+    );
+    for (line, code) in file["from_an_older_door"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([Value::Null, json!("failed")])
+    {
+        let mut want = line.clone();
+        for own in ["v", "id", "n"] {
+            want.as_object_mut().unwrap().remove(own);
+        }
+        want["code"] = code;
+        want["steps"] = Value::Null;
+        want["seconds"] = Value::Null;
+        assert_eq!(page(line).await, want);
+    }
     let mut words = Vec::new();
     for line in file["errors"].as_array().unwrap() {
         let (events, _) = all(id, &format!("{line}\n")).await;
@@ -446,6 +476,109 @@ async fn only_whole_lines_of_this_answer_in_order() {
     let mut far_too_long = Lines::new(&*Box::leak(endless.into_boxed_slice()), "me".into());
     let why = far_too_long.next(Duration::from_secs(5)).await;
     assert!(matches!(why, Err(Refusal::Odd)));
+}
+
+/// What she does is a passing line of foreign words: a closed list of fields, one short line each, nothing invisible.
+/// It is never worth her answer, so one that is wrong is left out and the answer goes on.
+#[tokio::test]
+async fn a_step_is_a_short_plain_line_or_nothing() {
+    let good = json!({"v": 1, "id": "me", "n": 0, "event": "step", "step": "s_1", "kind": "terminal", "title": "Running a command",
+        "detail": "ls photos", "since": 1_798_120_800_000u64, "state": "started"});
+    let with = |field: &str, value: Value| {
+        let mut v = good.clone();
+        v[field] = value;
+        v
+    };
+    let told = |line: Value| async move {
+        let end = json!({"v": 1, "id": "me", "n": 1, "event": "end"});
+        let (events, broken) = all("me", &format!("{line}\n{end}\n")).await;
+        assert_eq!(broken, None, "{line}");
+        let mut told: Vec<Value> = events.iter().filter_map(Event::for_page).collect();
+        assert_eq!(told.pop().unwrap()["event"], "end", "{line}");
+        told.pop()
+    };
+    let mut extra = good.clone();
+    for (name, value) in [
+        ("output", json!("MARKER")),
+        ("args", json!({"command": "MARKER"})),
+        ("preview", json!("MARKER")),
+    ] {
+        extra[name] = value;
+    }
+    assert_eq!(
+        told(extra).await.unwrap(),
+        json!({"event": "step", "step": "s_1", "kind": "terminal", "title": "Running a command", "detail": "ls photos",
+            "since": 1_798_120_800_000u64, "state": "started"})
+    );
+    // A kind of a later version still says what it is.
+    let later = told(with("kind", json!("juggling"))).await.unwrap();
+    assert_eq!(
+        (&later["kind"], &later["title"]),
+        (&json!("tool"), &json!("Running a command"))
+    );
+    for (field, most) in [("title", 40), ("detail", 60)] {
+        let exact = "ü".repeat(most);
+        let kept = told(with(field, json!(exact))).await.unwrap();
+        assert_eq!(kept[field], json!(exact));
+        let long = told(with(field, json!("ü".repeat(5000)))).await.unwrap();
+        assert_eq!(long[field], json!(format!("{}…", "ü".repeat(most - 1))));
+        let foul = "a\u{202e}b\nc\u{0}d\u{2028}e\u{200b}f\u{e0041}\u{feff}g\u{2066}";
+        let plain = told(with(field, json!(foul))).await.unwrap();
+        assert_eq!(plain[field], json!("ab c d efg"), "{field}");
+    }
+    assert_eq!(
+        told(with("detail", Value::Null)).await.unwrap()["detail"],
+        Value::Null
+    );
+    for (field, value) in [
+        ("step", json!("../x")),
+        ("step", json!(null)),
+        ("kind", json!(7)),
+        ("title", json!(["a"])),
+        ("title", json!(null)),
+        ("detail", json!({"MARKER": 1})),
+        ("since", json!(-1)),
+        ("since", json!("now")),
+        ("state", json!("paused")),
+    ] {
+        let line = with(field, value);
+        assert!(told(line.clone()).await.is_none(), "{line}");
+    }
+}
+
+/// The extras of a reply are extras: whatever stands in them, her answer arrives.
+#[tokio::test]
+async fn no_reason_and_no_number_costs_her_answer() {
+    let reply = |result: &str, more: Value| {
+        let mut v = json!({"v": 1, "id": "me", "n": 0, "event": "reply", "run": "r_1", "result": result, "text": "Hm.", "cut": false, "pictures": 0});
+        for (k, value) in more.as_object().unwrap() {
+            v[k] = value.clone();
+        }
+        async move { all("me", &format!("{v}\n")).await.0[0].for_page().unwrap() }
+    };
+    for unknown in [json!("moonstruck"), json!(7), json!(null), json!({"a": 1})] {
+        let told = reply("failed", json!({"code": unknown})).await;
+        assert_eq!(
+            (&told["code"], &told["text"]),
+            (&json!("failed"), &json!("Hm."))
+        );
+    }
+    let told = reply(
+        "completed",
+        json!({"code": "kept", "steps": -1, "seconds": "long"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            &told["code"],
+            &told["steps"],
+            &told["seconds"],
+            &told["text"]
+        ),
+        (&Value::Null, &Value::Null, &Value::Null, &json!("Hm."))
+    );
+    let told = reply("stopped", json!({"steps": 3, "seconds": 61})).await;
+    assert_eq!((&told["steps"], &told["seconds"]), (&json!(3), &json!(61)));
 }
 
 #[tokio::test]

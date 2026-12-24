@@ -30,7 +30,7 @@ async function read<T>(response: Response, fallback: string): Promise<T> {
     let id: string | undefined;
     try { const body = await response.json(); message = body.error || fallback; if (typeof body.errorId === 'string') id = body.errorId; } catch { /* keep fallback */ }
     // `id` is the server's stable name for the message (#624), so the page can word it in the interface language.
-    throw Object.assign(new Error(message), { id });
+    throw Object.assign(new Error(message), { id, status: response.status });
   }
   return response.json() as Promise<T>;
 }

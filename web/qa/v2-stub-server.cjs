@@ -678,7 +678,7 @@ const TOO_LONG_CHAT = process.env.QA_TOO_LONG === '1' ? 'qa-too-long' : null;
 let tooLongSaves = 0;
 // web#301: see QA_DETACH in the header.
 const detach = { mode: ['kept', 'notkept'].includes(process.env.QA_DETACH) ? process.env.QA_DETACH : 'off', running: new Map(), stops: [], appends: [], posts: {}, holdNextSaveMs: 0, stopSaveMs: 0, stopAnswer: 'new' };
-const LONG_REPLY = 'A long synthetic reply about tide pools. The water is cold all year, so the animals that live there are hardy. Anemones close up when the tide goes out, crabs hide under rocks, and limpets clamp down to keep from drying out. When the tide returns, everything opens up again and the pool is busy once more. That is the end of this long synthetic reply.';
+const LONG_REPLY = process.env.QA_LONG_REPLY || 'A long synthetic reply about tide pools. The water is cold all year, so the animals that live there are hardy. Anemones close up when the tide goes out, crabs hide under rocks, and limpets clamp down to keep from drying out. When the tide returns, everything opens up again and the pool is busy once more. That is the end of this long synthetic reply.';
 let tooLongMoves = 0;
 if (TOO_LONG_CHAT) {
   state.freeChats.push({ id: TOO_LONG_CHAT, title: 'QA V2 very long chat', preview: 'long', updatedAt: now - 20 * 60000 });
@@ -2152,6 +2152,12 @@ http.createServer(async (req, res) => {
   if (process.env.QA_INFERENCE_DOWN === '1' && p === '/api/qa-health' && req.method === 'POST') { if (typeof b.inferenceUp === 'boolean') state.inferenceUp = b.inferenceUp; return json({ inferenceUp: state.inferenceUp }); }
   if (p === '/api/stats') return json({ up: true, tokensPerSecond: ENGINE_VIEW ? Math.round((38.5 + 7 * Math.sin(Date.now() / 7000)) * 10) / 10 : 38.5, timeToFirstToken: 0.4, inputTokens: 120, outputTokens: 46, inputTokensTotal: 1200, outputTokensTotal: 460, requestCount: state.chatCalls, cpuPercent: 12, gpuPercent: 63, vramGb: ENGINE_VIEW ? 21.6 : 17.9, memoryGb: 21.4 });
   if (p === '/api/code/active') return json({ tasks: state.codeTasks, total: state.codeTasks.length });
+  // The Code tab's list (a member's: their own two). Without QA_CODE it is not there, as on a server from before it.
+  if (p === '/api/code/tasks' && CODE_ON && (USER.role === 'admin' || MEMBER_CODE)) {
+    const rows = USER.role === 'admin' ? state.codeTasks : memberTasks().map((x) => ({ id: x.id, projectId: 'proj-qa1', projectName: 'QA HomeLab', title: x.task, status: x.status, stage: x.stage, updatedAt: x.updatedAt, approvalAction: x.approval?.action ?? null }));
+    return json({ tasks: rows, total: rows.length });
+  }
+  if (p === '/api/code/tasks') return json({ error: 'Not found.' }, 404);
   if (p === '/api/models/capabilities' && req.method === 'GET') return json({ kind: 'llamacpp', enabled: true, admin: USER.role === 'admin', routing: true, load: true, unload: true, download: true, deleteCached: true, runtimeOptions: false, hardware: false, presets: true, autotune: true, modelManagement: USER.role === 'admin' });
   if (p === '/api/models/installed') return json(process.env.QA_NOMODEL === '1' ? [] : state.models);
   if (p === '/api/models/load' || p === '/api/models/unload') {
