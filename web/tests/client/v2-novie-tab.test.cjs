@@ -620,7 +620,7 @@ test('locked: one button, the sentence about the finger until he has unlocked on
     await d.click(d.q('[data-novie-unlock]'));
     await d.waitFor(() => d.q('[data-novie-box]'), { what: 'the chat' });
     assert.equal(d.q('[data-novie-box]').value, 'half a thought');
-    assert.match(d.q('[data-novie-hello]').textContent, /Hello, Someone\.I’m Novie\./);
+    assert.match(d.q('[data-novie-hello]').textContent, /Hello, Someone\.This is your talk with Novie\. Nothing has been said here yet\./);
     assert.equal(tab.heard(), true);
   });
 });

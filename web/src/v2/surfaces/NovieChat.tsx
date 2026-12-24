@@ -35,6 +35,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const line = at === 'locked' ? t('novie.locked') : at === 'checking' ? t('novie.checking')
     : at === 'unreachable' || state.mood === 'away' ? t('novie.away')
     : state.live?.lost ? t('novie.noLine') : state.card ? t('novie.waitsForYou')
+    : state.live && !state.live.run && !state.live.asleepUntil ? t('novie.sending')
     : state.live && !state.live.asleepUntil ? t('novie.answering')
     : state.mood === 'asleep' && state.wakes ? t('novie.asleepShort', { time: formatTime(new Date(state.wakes)) })
     : t('novie.here');
@@ -179,11 +180,11 @@ function Talk({ state, tab, name }: { state: NovieState; tab: NovieTab; name: st
   );
 }
 
-/** The first time, and whenever there is nothing here: her own hello. */
+/** Nothing has been said yet. The page says so itself: words that she didn't say are not put in her mouth. */
 function Hello({ name }: { name: string }) {
   const t = useT();
   return (
-    <article aria-label="Novie" className="nt-her" data-novie-hello="">
+    <article className="nt-her" data-novie-hello="">
       <h2 className="font-display font-display-greeting nt-hello">{name ? t('novie.hello.title', { name }) : t('novie.hello.titleNoName')}</h2>
       <p className="text-prose text-fg">{t('novie.hello.body')}</p>
     </article>
@@ -194,21 +195,12 @@ function Hello({ name }: { name: string }) {
 function Doing({ state }: { state: NovieState }) {
   const t = useT();
   const live = state.live!;
-  // Her model may have to wake first. Nothing says so, only the time does.
-  const [slow, setSlow] = useState(false);
-  const silent = !!live.run && live.attached && !live.read;
-  useEffect(() => {
-    setSlow(false);
-    if (!silent) return undefined;
-    const timer = window.setTimeout(() => setSlow(true), 6000);
-    return () => window.clearTimeout(timer);
-  }, [silent, live.run]);
   const words = live.stopping ? t('novie.stopping')
     : live.lost ? t('novie.lostAnswer')
     : state.card ? t('novie.waitsForYou')
     : live.tool ? t('novie.uses', { name: live.tool.replaceAll('_', ' ') })
     : live.run && !live.attached ? t('novie.stillAnswering')
-    : live.text ? '' : live.run ? t(slow ? 'novie.slow' : 'novie.thinking') : t('novie.sending');
+    : live.text ? '' : live.run ? t('novie.thinking') : t('novie.sending');
   return words ? <p className="nt-doing">{!live.lost && !state.card && <i aria-hidden />}{words}</p> : null;
 }
 

@@ -26,11 +26,12 @@ export interface AgentStop {
   names: { stop: string; resume: string };
 }
 
-/** Beside Novie what this stops is called tasks. While her talk is open, it stops her too; locked, the app doesn't know what she does, and says so. */
+/** Beside Novie what this stops is called tasks. It says exactly what it stops: her answer too, but only while the app knows of one; locked, it can't know. */
 const WORDS = {
   agents: { stop: 'rail.agent.stop', resume: 'rail.agent.resume', title: 'rail.agent.stopTitle', body: 'rail.agent.stopBody', stopped: 'rail.agent.stopped', resumed: 'rail.agent.resumed' },
-  everything: { stop: 'rail.hers.stopAll', resume: 'rail.hers.resume', title: 'rail.hers.stopAllTitle', body: 'rail.hers.stopAllBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
-  novie: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
+  answering: { stop: 'rail.hers.stopAll', resume: 'rail.hers.resume', title: 'rail.hers.stopAllTitle', body: 'rail.hers.stopAllBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
+  idle: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
+  locked: { stop: 'rail.hers.stop', resume: 'rail.hers.resume', title: 'rail.hers.stopTitle', body: 'rail.hers.stopLockedBody', stopped: 'rail.hers.stopped', resumed: 'rail.hers.resumed' },
 } as const;
 
 /**
@@ -41,7 +42,7 @@ const WORDS = {
 export function useAgentStop(): AgentStop {
   const t = useT();
   const her = useHer();
-  const words = WORDS[!useNovieHome().on ? 'agents' : her.at === 'open' ? 'everything' : 'novie'];
+  const words = WORDS[!useNovieHome().on ? 'agents' : her.at === 'open' && her.working ? 'answering' : her.at === 'open' ? 'idle' : 'locked'];
   // Nothing is requested until the availability probe says the agents API answers for this account (no request that can only be a 404).
   const available = useAgentsAvailable();
   const [settings, setSettings] = useState<AgentsSettings | null>(null);
@@ -63,7 +64,7 @@ export function useAgentStop(): AgentStop {
   const stop = async () => {
     setBusy(true); setNote(null);
     try {
-      if (words === WORDS.everything && her.working) await her.stop?.();
+      if (words === WORDS.answering) await her.stop?.();
       const { cancelled } = await stopAllAgents();
       setNote({ tone: 'ok', text: t.plural(words.stopped, cancelled) });
       announceAgentsChanged('shell');

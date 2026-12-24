@@ -33,6 +33,8 @@ const AT_ONCE = 1000;
 /** How long to wait before asking again: while nothing gets through, and while she is not there. */
 const RETRY_MS = [2000, 5000, 10_000, 30_000] as const;
 const AWAY_MS = 30_000;
+/** How often she is asked how she is while nothing else asks. The menus forget what is older (novie-mood.ts). */
+const LOOK_MS = 120_000;
 const HEARD = 'noevia.v2.novieTab.heard.';
 const PAGE = 50;
 
@@ -225,6 +227,11 @@ export class NovieTab {
   }
   /** What is on its way no longer counts, and nothing is asked until somebody says so. */
   private hush(): void { this.turn += 1; this.asking = false; this.waiting?.(); this.waiting = null; }
+
+  /** How she is, now and then: "Awake" must not stand there from hours ago. Not while something else asks or waits. */
+  look(): Promise<void> {
+    return this.state.at === 'open' && !this.closed && !this.stream && !this.asking && !this.waiting && this.deps.visible() ? this.refresh(false) : Promise.resolve();
+  }
 
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
   private async refresh(whole: boolean): Promise<void> {
@@ -515,6 +522,7 @@ interface HistoryPage { messages: { message: string; at: string; who: 'him' | 'n
 const said = (m: HistoryPage['messages'][number]): Line => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures });
 
 let current: NovieTab | null = null;
+let looking: ReturnType<typeof setInterval> | null = null;
 /** What he had written when his session ran out, until he is signed in again: in this page's memory only, and for him only. */
 let unsent: Unsent | null = null;
 /** The one chat of this account in this tab. It stays when he looks at another page, and goes with the account. */
@@ -523,6 +531,9 @@ export function novieTabOf(userId: string): NovieTab {
     current?.close();
     current = new NovieTab(userId, undefined, unsent?.userId === userId ? unsent : null);
     unsent = null;
+    // Also while he is on another page: her sign in the menus says how she is.
+    looking ??= setInterval(() => { void current?.look(); }, LOOK_MS);
+    (looking as { unref?: () => void }).unref?.();
   }
   return current;
 }

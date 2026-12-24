@@ -116,7 +116,7 @@ test('her menu holds what is hers and one way to the old tasks; Make is in Chat\
     await d.waitFor(() => d.q('[data-phone-menu] [data-rail-list]'), { what: 'the menu' });
     await d.settle(300);
     const menu = d.q('[data-phone-menu]').textContent;
-    for (const word of ['Our talk', 'Earlier tasks', 'Stop everything']) assert.match(menu, new RegExp(word));
+    for (const word of ['Our talk', 'Earlier tasks', 'Stop earlier tasks']) assert.match(menu, new RegExp(word));
     assert.doesNotMatch(menu, /agent|workflow|\bruns?\b|Make/i);
     await d.click(d.q('[data-menu-close]'));
     await d.click(d.q('[data-phone-tab="classic"]'));
@@ -139,7 +139,7 @@ test('locked: no menu and no state, an empty sun, and what stops the old tasks i
       assert.equal(d.q('[data-novie-sign]').parentElement.textContent, 'Novie', 'nothing is said that nobody knows');
       assert.equal(d.q('.nt-bar small'), null);
       const stop = d.q('.nt-stop [data-agent-stop] button');
-      assert.match(stop.textContent, /Stop all tasks/);
+      assert.match(stop.textContent, /Stop earlier tasks/);
       await d.click(stop);
       assert.match(d.w.document.body.textContent, /To stop Novie herself, unlock her first/);
     });
@@ -150,6 +150,73 @@ test('locked: no menu and no state, an empty sun, and what stops the old tasks i
       assert.equal(d.q('[data-novie-sign] .novie-sun-lit'), null, 'empty, in her colour');
     });
   }
+});
+
+test('what stops says exactly what it stops, and her sign forgets what is too old', async () => {
+  await withDom(server, {}, async (d) => {
+    const { tellHer, useHer } = await d.ssr('/src/v2/data/novie-mood.ts');
+    const { AgentStopSection } = await d.ssr('/src/v2/shell/Rail.tsx');
+    const { NovieHomeContext } = await d.ssr('/src/v2/shell/novie-home.ts');
+    const { AgentsAvailabilityOverride } = await d.ssr('/src/v2/data/agents-availability.tsx');
+    const E = d.React.createElement;
+    const real = global.fetch;
+    const sent = [];
+    d.w.fetch = global.fetch = async (url, init = {}) => {
+      const p = String(url);
+      if (p.includes('/api/agents/')) { if (init.method === 'POST') sent.push(p); return new Response(JSON.stringify(p.includes('stop') ? { paused: true, cancelled: 2 } : { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 }), { status: 200 }); }
+      return real(url, init);
+    };
+    let stopped = 0, mood;
+    function Mood() { mood = useHer().mood; return null; }
+    try {
+      await d.mount(E(NovieHomeContext.Provider, { value: { on: true, known: true } }, E(AgentsAvailabilityOverride, { value: { available: true, settled: true } }, E(AgentStopSection, { collapsed: false }), E(Mood))));
+      await d.waitFor(() => d.q('[data-agent-stop] button'), { what: 'the button' });
+      const says = async (her, button, body) => {
+        await d.act(async () => tellHer(her));
+        assert.equal(d.q('[data-agent-stop] button').textContent, button);
+        await d.click(d.q('[data-agent-stop] button'));
+        assert.match(d.w.document.body.textContent, body);
+      };
+      const her = { at: 'open', mood: 'awake', working: false, stop: async () => { stopped += 1; } };
+      await says({ ...her, at: 'locked', mood: null }, 'Stop earlier tasks', /To stop Novie herself, unlock her first/);
+      await d.click(d.byText('button', 'Cancel'));
+      await says(her, 'Stop earlier tasks', /none starts until you resume them\. Code goes on\./);
+      assert.doesNotMatch(d.w.document.body.textContent, /Novie/);
+      await d.click(d.byText('button', 'Cancel'));
+      await says({ ...her, working: true }, 'Stop her answer and tasks', /Novie stops the answer she is giving now/);
+      await d.click(d.byText('button', 'Stop all'));
+      await d.waitFor(() => sent.length === 1, { what: 'the request' });
+      assert.equal(stopped, 1);
+      assert.equal(mood, 'awake');
+      const later = global.setTimeout;
+      let forget;
+      global.setTimeout = (fn, ms, ...a) => (ms === 180_000 ? (forget = fn, 0) : later(fn, ms, ...a));
+      try { await d.act(async () => tellHer({ ...her, mood: 'asleep' })); } finally { global.setTimeout = later; }
+      assert.equal(mood, 'asleep');
+      await d.act(async () => forget());
+      assert.equal(mood, null, 'three minutes without a word of her');
+    } finally { global.fetch = real; tellHer(null); }
+  });
+});
+
+test('now and then she is asked how she is; not while something else asks, waits or is read', async () => {
+  await withDom(server, {}, async (d) => {
+    const { tab, w } = await lockedTab(d, { unlocked: true, opening: false });
+    let asked = 0;
+    const answer = () => { asked += 1; return new Response(JSON.stringify({ unlocked: true, novie: w.novie ?? 'awake', wakes: null, runs: [], approval: null }), { status: 200 }); };
+    w.status = answer;
+    await tab.look();
+    assert.equal(asked, 0, 'not before the page was opened');
+    await tab.open();
+    w.novie = 'asleep';
+    await tab.look();
+    assert.deepEqual([asked, tab.snapshot().mood], [2, 'asleep']);
+    await tab.look();
+    assert.equal(asked, 2, 'a wait is already there');
+    tab.close();
+    await tab.look();
+    assert.equal(asked, 2);
+  });
 });
 
 // ── The touch by itself ─────────────────────────────────────────────────────────────────────
