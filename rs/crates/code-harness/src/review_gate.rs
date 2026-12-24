@@ -296,9 +296,16 @@ impl Gate<'_> {
                 ("headSha".to_string(), self.head_sha.clone()),
             ]
         };
+        // Whether `files` is not all of them (noevia#4607): the list ends at 200, and a change that
+        // could not be read has none. A task that committed nothing really changed none.
+        let files_cut;
         let (change, mut outcome) = match self.workspaces.change(self.task_id, 200) {
-            Ok(c) => (Some(c), None),
+            Ok(c) => {
+                files_cut = *c.get("truncated") != JValue::Bool(false);
+                (Some(c), None)
+            }
             Err(e) => {
+                files_cut = e.code != Some("no_change");
                 let code = e.code.filter(|c| !c.is_empty()).unwrap_or("no_change");
                 let reason = if e.message.is_empty() {
                     "The change could not be read."
@@ -477,6 +484,7 @@ impl Gate<'_> {
             ),
             ("diff", JValue::Null),
             ("review", recorded),
+            ("filesCut", JValue::Bool(files_cut)),
         ]);
         self.event("approval.requested", request.clone())?;
         let answer = self.approvals.ask(&request, &ended);
