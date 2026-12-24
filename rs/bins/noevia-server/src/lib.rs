@@ -1571,8 +1571,15 @@ async fn answer(app: Arc<App>, conn: serve::Conn, req: Request<Body>) -> Respons
                     | novies_place_routes::SNAPSHOT_PATH
                     | novies_place_routes::META_PATH
             ));
-    // A person's own plain "no" and the stops go on to their route, which reads the body (plain_no.rs).
-    if !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
+    // The Hermes workspace asks the same question itself, once it knows whose key it was given and before anything goes on
+    // to Hermes (workspace_proxy::serve). Here a phone app's key in a header of its own is still nobody's, and nobody is
+    // refused while any key has a lock. Only an address that means what it says: no other route may pick it up on the way.
+    let asks_itself = app.config.workspace_hermes.is_some()
+        && workspace_proxy::owns_hermes(top_raw_path)
+        && identity::whatwg_pathname_of(req.uri()).as_deref() == Some(top_raw_path);
+    if !asks_itself
+        && !legacy_proxy::is_canonical_tainted_path_allowed(top_raw_path, allow_conditional_rust)
+        // A person's own plain "no" and the stops go on to their route, which reads the body (plain_no.rs).
         && !plain_no::let_in(&app, req.method(), top_raw_path)
         && egress::check_external_egress_allowed_async().await.is_err()
     {

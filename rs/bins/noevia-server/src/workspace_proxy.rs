@@ -958,7 +958,7 @@ struct Recheck {
 }
 
 /// True while the session is still a valid owner (Admin) session, by the same gate as the HTTP requests, or
-/// the token is still live (not revoked, not expired, its account still an administrator).
+/// the token is still live (not revoked, not expired, its account still an administrator) and has no Diary lock.
 /// Fails closed: a store that cannot answer ends the socket (the dashboard reconnects on its own).
 async fn still_owner(r: &Recheck) -> bool {
     match &r.holder {
@@ -971,7 +971,18 @@ async fn still_owner(r: &Recheck) -> bool {
                 Ok(Ok(id)) if id.user.role == server_auth::Role::Admin
             )
         }
-        Holder::Token(token) => workspace_token::verify(&r.app, token.clone()).await.is_ok(),
+        // A key that gets the Diary lock while its socket is open loses the socket.
+        Holder::Token(token) => match workspace_token::verify(&r.app, token.clone()).await {
+            Ok(info) => {
+                !crate::hermes_diary_bridge::diary_egress_tainted_for_token(
+                    &r.app,
+                    &info.user_id,
+                    &info.token_id,
+                )
+                .await
+            }
+            Err(_) => false,
+        },
     }
 }
 
@@ -1328,7 +1339,16 @@ pub async fn serve(
                 return refused;
             }
             match workspace_token::verify(app, token.clone()).await {
-                Ok(info) => (Holder::Token(token), info.user_id),
+                Ok(info) => {
+                    // The Diary lock goes by the key that was verified here, whatever else the request carries: a cookie
+                    // beside a locked key does not open it.
+                    crate::egress::set_current_credential_scope(
+                        crate::egress::CredentialScope::ServiceToken {
+                            token_id: info.token_id,
+                        },
+                    );
+                    (Holder::Token(token), info.user_id)
+                }
                 Err(why) => return workspace_token::refuse(app, &parts.headers, peer, why),
             }
         }
