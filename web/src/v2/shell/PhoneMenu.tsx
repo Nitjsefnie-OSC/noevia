@@ -22,6 +22,8 @@ import './phone-menu.css';
 export interface PhonePlaces {
   projects: boolean;
   assistants: boolean;
+  /** Noevia is Novie's: that menu holds only what is hers, and Make sits in Chat's. */
+  novie: boolean;
   /** Whether there is an Agents tab: without one, Make sits in Chat's menu, and Novie's Place and her computer in Settings. */
   agents: boolean;
   /** Novie's Place, while it answers. */
@@ -49,25 +51,28 @@ export function PhoneMenu({ panel, mode, surface, open, mounted, rail, agentNav,
     <>
       {places.place && <RailRow icon={Waves} label={places.place.name} collapsed={false} active={places.place.open} onClick={() => { places.place?.go(); onClose(); }} />}
       {places.computer && <RailRow icon={Monitor} label={places.computer.name} collapsed={false} active={places.computer.open} onClick={() => { places.computer?.go(); onClose(); }} />}
-      {make}
+      {!places.novie && make}
     </>
   ) : mode === 'chat' ? (
     <>
       {/* The Projects section has its own way in; hidden in Settings > Layout, the page still has one here. */}
       {places.projects && !rail.some((r) => r.id === 'projects' && r.visible) && <RailRow icon={FolderKanban} label={surfaceLabel(t, 'projects')} collapsed={false} active={surface === 'projects'} onClick={() => to('projects')} />}
       {places.assistants && <RailRow icon={Users} label={surfaceLabel(t, 'assistants')} collapsed={false} active={surface === 'assistants'} onClick={() => to('assistants')} />}
-      {!places.agents && make}
+      {(!places.agents || places.novie) && make}
     </>
   ) : null;
   return (
     <div ref={panel} className="phone-menu" data-phone-menu={mode} tabIndex={-1} inert={!open} role={open ? 'dialog' : undefined} aria-modal={open || undefined} aria-label={t('shell.menu.name', { name: title })}>
       <div className="phone-menu-head">
-        {/* The logo is a real link home (#3984), so a long press can open it in a new tab. */}
+        {/* With Novie home is her talk, the first row below. */}
+        {!(places.novie && mode === 'agents') && (
+          // The logo is a real link home (#3984), so a long press can open it in a new tab.
         <a href={homeHref} className="icon-btn" data-brand-home="" aria-label={t('shell.nav.homeLink')}
           onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; if (onHome()) e.preventDefault(); onClose(); }}>
           <NoeviaMark className="i" />
         </a>
-        <h2>{title}</h2>
+        )}
+        <h2 className={places.novie && mode === 'agents' ? 'ps-3' : undefined}>{title}</h2>
         {mode !== 'chat' && (
           <button type="button" className="icon-btn" data-rail-search="" aria-label={t('rail.searchChats')} onClick={() => { onClose(); openPalette(); }}><Search className="i" strokeWidth={1.75} /></button>
         )}
