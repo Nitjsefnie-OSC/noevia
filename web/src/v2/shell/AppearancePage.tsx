@@ -9,6 +9,7 @@ import { useT, type V2Key } from '../i18n';
 import { formatCount, formatFixed, formatList } from '../i18n/format';
 import { useColorSource } from './color-source';
 import type { useMods } from './mods';
+import { LogoPicker } from './LogoPicker';
 import { ThemePicker } from './ThemePicker';
 import {
   contrastIssues, CUSTOM_KEYS, FONT_SETS, parseHex, RADII, readPresetColors, TRANSPARENCIES,
@@ -124,6 +125,7 @@ export function AppearancePage({ themeState, modsState, restore }: { themeState:
         </div>
         {syncFailed && <p role="status" className="text-sm text-fg-muted">{t('settings.mode.syncFailed')}</p>}
         <ThemePicker themeState={themeState} colors={colors} />
+        <LogoPicker />
       </>
     ),
     colors: (
