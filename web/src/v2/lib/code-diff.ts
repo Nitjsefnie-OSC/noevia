@@ -13,6 +13,9 @@ const MAX_CELLS = 1_000_000;
 export function lineDiff(before: string, after: string): DiffRow[] {
   const a = before === '' ? [] : before.split('\n');
   const b = after === '' ? [] : after.split('\n');
+  // Both texts end with a line break: that is the end of the last line, not one more line. An empty line before it is one.
+  const ends = (t: string) => t === '' || t.endsWith('\n');
+  if (ends(before) && ends(after)) { a.pop(); b.pop(); }
   const rows: DiffRow[] = [];
   let i = 0; let j = 0;
   const same = () => { rows.push({ kind: 'same', text: b[j], before: i + 1, after: j + 1 }); i++; j++; };
@@ -36,10 +39,6 @@ export function lineDiff(before: string, after: string): DiffRow[] {
   while (i < endA) del();
   while (j < endB) add();
   while (i < a.length && j < b.length) same();
-  // Both texts end with a line break: that is the end of the last line, not one more line.
-  const last = rows.at(-1);
-  const ends = (t: string) => t === '' || t.endsWith('\n');
-  if (last?.text === '' && before !== after && ends(before) && ends(after)) rows.pop();
   return rows;
 }
 

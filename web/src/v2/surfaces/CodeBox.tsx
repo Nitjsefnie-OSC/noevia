@@ -27,6 +27,8 @@ export function CodeBox({ project, projects, state, form: f, busy, placeholder, 
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const [choices, setChoices] = useState(false);
+  // Closed, the word still says that the next task has a way out, and where to.
+  const out = f.network && !choices ? `${t('projects.code.may.network')}${f.sites.length === 0 ? '' : `: ${f.sites.length === 1 ? f.sites[0] : t.plural('projects.code.sitesCount', f.sites.length)}`}` : '';
   return (
     <>
       {f.paused && <PausedNotice />}
@@ -44,7 +46,7 @@ export function CodeBox({ project, projects, state, form: f, busy, placeholder, 
           aria-label={t('projects.code.whatAria')} placeholder={placeholder} />
         <div className="comp-row">
           <span className="code-pick"><select value={project.id} disabled={!!busy} aria-label={t('projects.code.project')} onChange={(e) => onProject(e.target.value)}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select><ChevronDown aria-hidden /></span>
-          <button type="button" className="code-word" aria-expanded={choices} aria-controls={choices ? 'code-choices' : undefined} onClick={() => setChoices(!choices)}>{t('projects.code.options')}</button>
+          <button type="button" className="code-word" data-out={out ? '' : undefined} aria-expanded={choices} aria-controls={choices ? 'code-choices' : undefined} onClick={() => setChoices(!choices)}>{t('projects.code.options')}{out && ` · ${out}`}</button>
           <span className="sp" />
           <button type="submit" className="send" aria-label={busy === 'start' ? t('projects.code.starting') : t('projects.code.startTask')} title={t('projects.code.startTask')} aria-describedby={f.noHarnesses ? 'code-no-harness-note' : undefined} disabled={!f.ready}><ArrowUp className="i" aria-hidden /></button>
         </div>

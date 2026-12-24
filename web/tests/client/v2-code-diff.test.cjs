@@ -22,18 +22,24 @@ test('a change is removed and added lines among the unchanged ones, with the lin
   assert.deepEqual(countRows(rows), { added: 2, removed: 1 });
   assert.deepEqual(lineDiff('', 'x').map(line), ['+x'], 'an empty file has no line to remove');
   assert.deepEqual([lineDiff('', 'a\nb\n').map(line), lineDiff('a\n', '').map(line)], [['+a', '+b'], ['-a']], 'a whole text ends with its last line');
+  assert.deepEqual([lineDiff('a\n', 'a\n\n').map(line), lineDiff('a\n\n', 'a\n').map(line)], [[' a', '+'], [' a', '-']], 'an empty line at the end is a line');
   assert.deepEqual(lineDiff('a\nx\n', 'a\ny\n').map(line), [' a', '-x', '+y'], 'no empty line at the end');
   assert.deepEqual(lineDiff('x\n', 'x').map(line), [' x', '-'], 'a missing last line break is a change one can see');
 });
 
 test('whatever the two texts are, both can be read back whole from the rows', async () => {
-  const { lineDiff } = await lib();
+  const { lineDiff, countRows } = await lib();
+  const size = (t, both) => (t === '' ? 0 : t.split('\n').length - (both ? 1 : 0));
   let seed = 7; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
   for (let k = 0; k < 400; k++) {
-    const make = () => Array.from({ length: 1 + rnd(14) }, () => 'abcd '[rnd(5)]).join('\n');
+    const make = () => Array.from({ length: 1 + rnd(14) }, () => ['a', 'b', 'c', 'd', ' ', ''][rnd(6)]).join('\n');
     const [a, b] = [make(), make()];
     const rows = lineDiff(a, b);
     const whole = (t) => ((a === '' || a.endsWith('\n')) && (b === '' || b.endsWith('\n')) ? t.slice(0, -1) : t); // the shared last line break is no line of its own
+    const both = [a, b].every((t) => t === '' || t.endsWith('\n'));
+    const { added, removed } = countRows(rows);
+    assert.equal(added - removed, size(b, both) - size(a, both), JSON.stringify([a, b]));
+    assert.equal(added + removed > 0, a !== b, `a change is never 0 and 0: ${JSON.stringify([a, b])}`);
     if (a !== '') assert.equal(before(rows), whole(a), JSON.stringify([a, b]));
     if (b !== '') assert.equal(after(rows), whole(b), JSON.stringify([a, b]));
   }

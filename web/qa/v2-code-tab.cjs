@@ -113,6 +113,9 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check(top && top.y > 0 && top.y < h && await allow.isDisabled() && await p.locator('[data-answer="deny"]').isEnabled(), `${at}: a long command is met at its start, and only Decline works`);
       await p.locator('[data-question-more]').focus(); await p.keyboard.press('Enter'); await p.locator('[data-question-more]').waitFor({ state: 'detached', timeout: 5000 });
       check(await allow.isEnabled(), `${at}: after its end was in view, reached with the keyboard, it can be allowed`); await shot('long-end');
+      const endAt = () => p.evaluate(() => { const y = document.querySelector('[data-action-end]').getBoundingClientRect().top; return y > 0 && y < window.innerHeight; });
+      const there = await endAt(); await p.waitForTimeout(2600);
+      check(there && await endAt(), `${at}: he is still at its end after the page has read again`);
       await go('#/code/garden/g2', '[data-changes] .code-lines'); await shot('done'); await measure('a finished task');
       await go('#/code/recipes/r1', '.code-box-busy'); await shot('works'); await measure('a task that works');
       if (phone) { await go('#/code', '[data-code-page="list"] .recent'); await shot('list'); check((await p.locator('[data-code-page="list"] .recent').count()) === 6, `${at}: the list is the first page`); }
@@ -123,7 +126,11 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check(await p.locator('[data-may="execute_command"]').isDisabled(), `${at}: while a task waits nothing is chosen for the next one`);
       await go('#/code/bikes', '[data-code-box]'); await p.locator('.code-word').click(); await p.locator('[data-choice="may"]').click();
       const may = p.locator('[data-may="execute_command"]'); const was = await may.getAttribute('aria-checked'); await may.click();
-      check((await may.getAttribute('aria-checked')) !== was, `${at}: with nothing at work a press changes what it may do`); await p.locator('[data-choice-back]').click();
+      check((await may.getAttribute('aria-checked')) !== was, `${at}: with nothing at work a press changes what it may do`);
+      await p.locator('[data-may="network"]').click(); await p.waitForTimeout(150); await shot('network'); await measure('the network without a site'); await p.locator('[data-choice-back]').click();
+      await p.locator('[data-choice="sites"]').click(); await p.locator('.code-choice-open input').fill('registry.npmjs.org'); await p.locator('[data-choice-back]').click();
+      await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(150); await shot('network-named'); await measure('the network with a site'); await p.locator('.code-word').click(); await p.waitForTimeout(150); await shot('way-out'); await measure('the box says there is a way out');
+      check(/registry\.npmjs\.org$/.test(await p.locator('.code-word').innerText()) && await p.locator('.code-word').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the word names the site, whole`);
       await go('#/projects/garden', '[data-project-code]'); await shot('project');
       check((await p.locator('main [role="tablist"]').count()) === 0, `${at}: a project page without a pill`);
       await p.locator('[data-project-code]').click(); await p.locator('.code-column [data-task-id]').first().waitFor(); await p.waitForTimeout(300); await shot('from-project'); await measure('the tasks of a project');
