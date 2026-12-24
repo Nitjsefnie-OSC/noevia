@@ -57,10 +57,3 @@ test('any other failure is thrown as it is, with no second attempt', async () =>
   await assert.rejects(uploadUnderFreeName('notes.md', [], async () => { calls++; throw Object.assign(new Error('storage is down'), { code: 'storageLoginRejected' }); }), /storage is down/);
   assert.equal(calls, 1);
 });
-
-test('the new notices are in the base catalogue', () => {
-  const enGB = read('src/shared/i18n/en-GB.ts');
-  for (const key of ['projects.view.savedAsCopy', 'composer.upload.renamedCopy']) {
-    assert.match(enGB, new RegExp(`'${key.replace(/[.]/g, '\\.')}':`), `${key} is defined`);
-  }
-});

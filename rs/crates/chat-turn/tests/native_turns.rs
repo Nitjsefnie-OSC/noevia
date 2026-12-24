@@ -1468,7 +1468,7 @@ fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str
             .lock()
             .unwrap()
             .iter()
-            .map(js::stringify)
+            .map(|s| js::stringify(&common::without_notes(s)))
             .collect();
         assert_eq!(got, want, "{name}: store calls");
         let JValue::Obj(files) = c.get("files") else {
@@ -1484,6 +1484,10 @@ fn assert_node_after_the_cut(f: &JValue, c: &JValue, script: &Script, name: &str
             .clone()
             .into_iter()
             .filter(|(k, _)| !core_own(k))
+            .map(|(k, v)| {
+                let file = wtf16::parse(&v).unwrap();
+                (k, js::stringify(&common::without_notes(&file)))
+            })
             .collect();
         let want: BTreeMap<String, String> = files
             .iter()

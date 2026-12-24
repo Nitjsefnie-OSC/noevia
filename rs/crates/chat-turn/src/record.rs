@@ -38,6 +38,10 @@
 //!   fell back keeps that note on its entry, as the web client saves it. Node's recorder never wrote
 //!   it. A failed reply keeps no `failureAction`: the Automatic-roles refusal (409 `auto_roles_stale`)
 //!   comes before any stream, so no turn exists to record, and the client saves that one itself.
+//! - **`warning` and `stats.firstTokenSeconds`** (sbstndalton/noevia#4498): the last note a `warning` event
+//!   gave about the reply, and the seconds to its first word (`telemetry` or `usage` `timeToFirstToken`),
+//!   as the web client saves them, so a reload or a second tab shows both. Node's recorder never wrote
+//!   either. A reply that kept nothing (the Stopped placeholder) has no `warning`.
 //! - **Sparse tool indexes cost nothing.** Node's tool list is a JS array: an `index` near 2^32
 //!   makes its `filter`/`findIndex` walk billions of holes (the turn hangs; the recording keeps
 //!   indexes small for that reason). Here the slots are a map; indexes past the last array index
@@ -198,6 +202,10 @@ pub struct TurnRecord {
     /// The card this reply shows (`ui`), as the entry keeps it: `{v, uiId, spec, fallback, untrusted?}`.
     card: Option<JValue>,
     stats: Option<JValue>,
+    /// Seconds to the first word, once an event named them (noevia#4498).
+    first_token_seconds: Option<f64>,
+    /// The last `warning` event's text (noevia#4498).
+    warning: Option<String>,
     paused: Option<Paused>,
     failed: bool,
     /// #4160: failure note from a `repetition_loop` error event, so `assistant_entry()` matches
@@ -226,6 +234,8 @@ impl TurnRecord {
             sources: None,
             card: None,
             stats: None,
+            first_token_seconds: None,
+            warning: None,
             paused: None,
             failed: false,
             repetition_failure: None,
@@ -286,7 +296,15 @@ impl TurnRecord {
             }
             "tool_result" => self.tool_result(ev),
             "paused" => self.paused = Some(paused_of(ev)),
+            "warning" => {
+                let text = text_of(ev, "text");
+                if !text.is_empty() {
+                    self.warning = Some(text.to_owned());
+                }
+            }
+            "telemetry" => self.first_token(ev),
             "usage" => {
+                self.first_token(ev);
                 let now = (self.clock)();
                 let mut stats = Vec::new();
                 for key in COUNTS {
@@ -317,6 +335,28 @@ impl TurnRecord {
             }
             _ => {}
         }
+    }
+
+    /// `timeToFirstToken` of an event that knows it; `null` or a missing one keeps what is known.
+    fn first_token(&mut self, ev: &JValue) {
+        if let JValue::Num(n) = ev.get("timeToFirstToken") {
+            if n.is_finite() && *n >= 0.0 {
+                self.first_token_seconds = Some(*n);
+            }
+        }
+    }
+
+    /// The entry's `stats`: the usage figures, then `firstTokenSeconds`.
+    fn saved_stats(&self) -> Option<JValue> {
+        let Some(first) = self.first_token_seconds else {
+            return self.stats.clone();
+        };
+        let mut stats = match &self.stats {
+            Some(JValue::Obj(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        stats.push(("firstTokenSeconds".into(), JValue::Num(first)));
+        Some(JValue::Obj(stats))
     }
 
     fn meta(&mut self, ev: &JValue) {
@@ -490,8 +530,11 @@ impl TurnRecord {
             let list = calls.iter().map(Slot::to_value).collect::<Vec<_>>();
             entry.push(("toolCalls".into(), JValue::Arr(list)));
         }
-        if let Some(stats) = &self.stats {
-            entry.push(("stats".into(), stats.clone()));
+        if let Some(stats) = self.saved_stats() {
+            entry.push(("stats".into(), stats));
+        }
+        if let Some(warning) = &self.warning {
+            entry.push(("warning".into(), str_value(warning)));
         }
         if let Some(sources) = self.sources.as_ref().filter(|s| !s.is_empty()) {
             if !content.is_empty() {
@@ -607,8 +650,11 @@ impl TurnRecord {
             let list = calls.iter().map(Slot::to_value).collect::<Vec<_>>();
             entry.push(("toolCalls".into(), JValue::Arr(list)));
         }
-        if let Some(stats) = &self.stats {
-            entry.push(("stats".into(), stats.clone()));
+        if let Some(stats) = self.saved_stats() {
+            entry.push(("stats".into(), stats));
+        }
+        if let Some(warning) = self.warning.as_ref().filter(|_| !stopped) {
+            entry.push(("warning".into(), str_value(warning)));
         }
         if let Some(sources) = self.sources.as_ref().filter(|s| !s.is_empty()) {
             if !stopped {

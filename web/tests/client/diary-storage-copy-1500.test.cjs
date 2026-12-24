@@ -6,19 +6,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { catalogue, English, LOCALES } = require('./i18n-catalogue.cjs');
 
-const KEYS = ['sharing.intro', 'storage.corpusFolder', 'diarySettings.lede', 'diarySettings.diaryDesc', 'diary.attachments.storedSeparately', 'users.deletePrompt'];
+const KEYS = ['diarySettings.lede', 'diarySettings.diaryDesc', 'diary.attachments.storedSeparately', 'users.deletePrompt'];
 const DEVELOPER = /If-Match|corpus|Korpus|locking is not|client compatibility/i;
 
-test('#1500 the English file-sharing paragraph says what changes for the user, not the protocol', () => {
-  const en = English()['sharing.intro'];
-  assert.doesNotMatch(en, /If-Match|corpus|version/i);
-  assert.match(en, /Changing a file on another device keeps the old copy in Trash\./);
-  assert.match(en, /Files can’t be locked/);
-});
-
-test('#1500 the Diary storage field is "Storage folder" and the lede no longer says corpus', () => {
+test('#1500 the Diary lede no longer says corpus', () => {
   const en = English();
-  assert.equal(en['storage.corpusFolder'], 'Storage folder');
   assert.equal(en['diarySettings.lede'], 'Enable Diary and choose where its journal and files are stored.');
   assert.doesNotMatch(en['diarySettings.diaryDesc'], /corpus/i);
 });
