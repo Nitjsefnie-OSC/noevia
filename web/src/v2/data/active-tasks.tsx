@@ -4,6 +4,7 @@ import { useSession } from './session';
 import { useFeature } from './features';
 import { parseActiveTasks, type ActiveTask } from '../../shared/code/active-tasks';
 import { latestRequestGate } from './latest-request';
+import { isPausedRefusal } from '../lib/code-tab-model';
 import '../i18n/shell';
 import { t } from '../i18n';
 
@@ -19,6 +20,8 @@ interface ActiveTasksState {
   error: string | null;
   /** The server only shows code tasks to administrators (403): not an error, just nothing for this account. */
   restricted: boolean;
+  /** The Diary read lock is on for this account: the server reads out no task until it is off again. */
+  paused: boolean;
   loaded: boolean;
   refresh: () => Promise<void>;
 }
@@ -48,23 +51,32 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [restricted, setRestricted] = useState(false);
+  const [paused, setPaused] = useState(false);
 
   // Overlapping refreshes (poll, visibility, answered event): only the newest request may write state.
   const [gate] = useState(() => latestRequestGate());
   const refresh = useCallback(async () => {
     const current = gate.begin();
     if (!isAdmin) { setRestricted(true); setLoaded(true); return; }
-    if (!asks) { setTasks([]); setTotal(0); setError(null); setLoaded(harness.known); return; }
+    if (!asks) { setTasks([]); setTotal(0); setError(null); setPaused(false); setLoaded(harness.known); return; }
     try {
       const r = await apiFetch('/api/code/active');
       if (!current()) return;
-      if (r.status === 403) { await r.body?.cancel?.().catch(() => undefined); setRestricted(true); setTasks([]); setTotal(0); setError(null); return; }
+      if (r.status === 403) {
+        const why = await r.json().catch(() => null) as { error?: string } | null;
+        if (!current()) return;
+        // The lock comes off again, so the asking goes on. "Not an administrator" stays true.
+        const locked = isPausedRefusal({ message: why?.error });
+        setPaused(locked); setRestricted(!locked); setTasks([]); setTotal(0); setError(null);
+        return;
+      }
       if (!r.ok) { await r.body?.cancel?.().catch(() => undefined); throw new Error('not ok'); }
       const parsed = parseActiveTasks(await r.json());
       if (!current()) return;
       setTasks(parsed.tasks);
       setTotal(parsed.total);
       setError(null);
+      setPaused(false);
     } catch {
       if (!current()) return;
       // A fixed sentence: the server's words and the network's ("Failed to fetch", a status line) are not for a person.
@@ -91,8 +103,8 @@ export function ActiveTasksProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const value = useMemo<ActiveTasksState>(
-    () => ({ tasks, total, needsYou: tasks.filter((t) => t.status === 'waiting_approval').length, error, restricted, loaded, refresh }),
-    [tasks, total, error, restricted, loaded, refresh],
+    () => ({ tasks, total, needsYou: tasks.filter((t) => t.status === 'waiting_approval').length, error, restricted, paused, loaded, refresh }),
+    [tasks, total, error, restricted, paused, loaded, refresh],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

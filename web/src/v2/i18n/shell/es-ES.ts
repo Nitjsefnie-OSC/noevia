@@ -285,4 +285,12 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endUnable": "Ahora no se puede tomar el control. Puedes seguir mirando.",
   "shell.novieComputer.pasteLong": "Es demasiado largo para pegarlo. Como máximo, 4000 caracteres.",
   "shell.novieComputer.pasteNo": "Tu navegador no permite pegar aquí. Usa el teclado.",
+  "shell.nav.waiting": "Esperándote",
+  "shell.waiting.line.one": "1 cosa te espera",
+  "shell.waiting.line.other": "{count} cosas te esperan",
+  "shell.waiting.unknown": "No se pudo comprobar qué te espera",
+  "shell.waiting.none": "Nada de {code} ni de {agents} te espera.",
+  "shell.waiting.only": "Por ahora esta lista solo incluye {code} y {agents}. Una pregunta de otro lugar sigue donde se hizo.",
+  "shell.waiting.failed": "{place}: no se pudo leer ahora. Lo que aparece de ahí puede no estar al día.",
+  "shell.waiting.locked": "{place}: no se muestra mientras el bloqueo de lectura del Diario esté activo.",
 };

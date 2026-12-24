@@ -285,4 +285,12 @@ export const DE_DE_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endUnable": "Übernehmen geht gerade nicht. Zusehen geht weiter.",
   "shell.novieComputer.pasteLong": "Das ist zu lang zum Einfügen. Höchstens 4.000 Zeichen.",
   "shell.novieComputer.pasteNo": "Dein Browser erlaubt das Einfügen hier nicht. Nimm die Tastatur.",
+  "shell.nav.waiting": "Wartet auf dich",
+  "shell.waiting.line.one": "1 Sache wartet auf dich",
+  "shell.waiting.line.other": "{count} Sachen warten auf dich",
+  "shell.waiting.unknown": "Gerade unklar, was auf dich wartet",
+  "shell.waiting.none": "Aus „{code}“ und „{agents}“ wartet nichts auf dich.",
+  "shell.waiting.only": "Bisher stehen hier nur „{code}“ und „{agents}“. Eine Frage von anderswo bleibt dort, wo sie gestellt wurde.",
+  "shell.waiting.failed": "{place}: gerade nicht lesbar. Was hier davon steht, ist vielleicht nicht mehr aktuell.",
+  "shell.waiting.locked": "{place}: wird nicht gezeigt, solange die Tagebuch-Lesesperre aktiv ist.",
 };

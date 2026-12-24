@@ -1,0 +1,77 @@
+import { useEffect, useRef } from 'react';
+import { ChevronRight, ShieldAlert } from 'lucide-react';
+import { useActiveTasks } from '../data/active-tasks';
+import { useWaiting, WAITING_MS, waitingFrom } from '../data/waiting';
+import { actionName } from '../lib/code-tab-model';
+import { useVisibleInterval } from '../lib/poll';
+import type { WaitingItem } from '../lib/waiting-model';
+import { useModeIntent } from '../shell/mode-intent';
+import { parseHash } from '../shell/routes';
+import { SurfaceLayout } from '../shell/SurfaceLayout';
+import { useShell } from '../shell/shell-context';
+import { showDirectionControls } from '../../shared/visible-controls';
+import '../i18n/common';
+import '../i18n/projects';
+import '../i18n/shell';
+import { useT } from '../i18n';
+import { surfaceLabel } from '../i18n/labels';
+import '../components/waiting.css';
+
+const HOME = { agent: '#/agents', classic: '#/chat', code: '#/code', diary: '#/diary' } as const;
+
+/** `#/waiting`: everything that waits for his answer, one row each. A row opens the original card, with all of its text; there is no answer here on purpose. */
+export function WaitingSurface() {
+  const t = useT();
+  const { isMobile } = useShell();
+  const { code, agents, codeCut, refresh } = useWaiting();
+  // The agents' part is asked for by the shell (useWaitingFeed); the code tasks are asked for more often while this page is open.
+  const { refresh: readCode } = useActiveTasks();
+  useEffect(() => { void readCode(); }, [readCode]);
+  useVisibleInterval(true, readCode, WAITING_MS.open);
+  const mode = useModeIntent();
+  const back = waitingFrom.get() || HOME[mode ?? 'classic'];
+  const came = parseHash(back);
+  const places = [{ name: surfaceLabel(t, 'code'), read: code }, { name: surfaceLabel(t, 'agents'), read: agents }];
+  const names = { code: places[0].name, agents: places[1].name };
+  const items = [...code.items, ...agents.items];
+  const unsure = places.some(({ read }) => read.failed || read.locked);
+  const loaded = code.loaded && agents.loaded;
+
+  // The line he came by is gone, and so may be the row he was on: the focus goes to the page's name instead of nowhere.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const keys = items.map((x) => x.key).join(' ');
+  useEffect(() => { if (!document.activeElement || document.activeElement === document.body) heading.current?.focus({ preventScroll: true }); }, [keys]);
+
+  const about = (x: WaitingItem) => [names[x.place], showDirectionControls(x.where), x.action ? actionName(x.action) : ''].filter(Boolean).join(' · ');
+  return (
+    <SurfaceLayout calm title={t('shell.nav.waiting')}
+      back={isMobile ? { label: came.known ? surfaceLabel(t, came.surface) : t('common.back'), onClick: () => { window.location.hash = back; } } : undefined}>
+      <div className="waiting-page" data-waiting-page="">
+        <h1 ref={heading} tabIndex={-1} className="sr-only">{t('shell.nav.waiting')}</h1>
+        {!loaded && items.length === 0 && <p>{t('common.loading')}</p>}
+        {places.map(({ name, read }) => (read.failed
+          ? <p key={name} role="alert">{t('shell.waiting.failed', { place: name })} <button type="button" onClick={refresh}>{t('common.tryAgain')}</button></p>
+          : read.locked ? <p key={name} role="status">{t('shell.waiting.locked', { place: name })}</p> : null))}
+        {items.length > 0 && (
+          <ul className="waiting-list">
+            {items.map((x) => (
+              <li key={x.key}>
+                <a href={x.hash} data-waiting-item={x.key}>
+                  <ShieldAlert className="waiting-mark" strokeWidth={1.75} aria-hidden />
+                  <span>
+                    <span className="waiting-title" dir="auto">{x.title ? showDirectionControls(x.title) : t('projects.active.codeTask')}</span>
+                    <span className="waiting-about">{about(x)}</span>
+                  </span>
+                  <ChevronRight className="waiting-go" strokeWidth={1.75} aria-hidden />
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+        {loaded && !unsure && items.length === 0 && <p className="waiting-none">{t('shell.waiting.none', names)}</p>}
+        {codeCut && <p>{t('projects.active.showing', codeCut)}</p>}
+        {loaded && <p>{t('shell.waiting.only', names)}</p>}
+      </div>
+    </SurfaceLayout>
+  );
+}

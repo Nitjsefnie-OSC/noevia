@@ -1,4 +1,4 @@
-// The Code tab and the header's active-tasks line. Pure wording and rules (no React), loaded directly by
+// The Code tab. Pure wording and rules (no React), loaded directly by
 // tests/client/v2-project-code.test.cjs and v2-code-pipeline.test.cjs.
 import type { CodeAction, CodeState, CodeTask, NetworkActivity, PreparationMode } from '../../shared/code/api';
 import type { ActiveTask } from '../../shared/code/active-tasks';
@@ -106,19 +106,7 @@ export function startFailure(err: unknown): string {
 }
 export function domainList(text: string): string[] { return [...new Set(text.split(/[\s,]+/).map((d) => d.trim()).filter(Boolean))]; }
 
-// ── The active-tasks line in the header (classic's ActiveCodeTasks) ──────────────────────────
-
-/** The line's summary: how many tasks are active and how many wait for the person. Null when there is nothing to say. */
-export function activeSummary(tasks: readonly ActiveTask[]): string | null {
-  if (!tasks.length) return null;
-  const waiting = tasks.filter((t) => t.status === 'waiting_approval').length;
-  if (waiting) return tPlural('projects.code.needDecision', waiting);
-  return tPlural('projects.code.running', tasks.length);
-}
-export function activeRow(task: ActiveTask): string {
-  if (task.status === 'waiting_approval') return task.approvalAction ? t('projects.code.waitingFor', { action: actionName(task.approvalAction) }) : t('projects.code.status.waiting_approval');
-  return task.stage || (task.status === 'queued' ? t('projects.code.status.queued') : t('projects.code.status.running'));
-}
+// ── Rows and ends ──────────────────────────────────────────────────────────────────────────────
 
 /** What a task that did not simply finish says on its row, in place of the project. */
 export function rowEnd(status: CodeTask['status'], project: string): string {

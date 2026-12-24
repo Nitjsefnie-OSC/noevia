@@ -30,6 +30,9 @@ export interface AgentsRunsResponse { runs: ApiAgentRun[] }
 
 /** Sent on window after agents are stopped, paused or resumed, so every control showing that state reads it again. `detail` names the sender. */
 export const AGENTS_CHANGED = 'noevia:agents-changed';
+/** Sent on window once the server has taken an answer to an agent's question, or stopped a run: what waits for him is read again (data/waiting.ts). */
+export const AGENT_ANSWERED = 'noevia:agent-answered';
+const answered = () => { window.dispatchEvent(new Event(AGENT_ANSWERED)); };
 const announce = (from: string) => window.dispatchEvent(new CustomEvent(AGENTS_CHANGED, { detail: from }));
 
 export class AgentsApiError extends Error {
@@ -216,6 +219,7 @@ export async function listRunAttachments(runId: string): Promise<{ name: string;
 
 export async function cancelAgentRun(id: string): Promise<{ state: string }> {
   const raw = (await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST', json: {} })) as { state?: unknown };
+  answered();
   return { state: typeof raw?.state === 'string' ? raw.state : 'cancelled' };
 }
 
@@ -229,7 +233,7 @@ export async function decideAgentApproval(id: string, choice: 'approve' | 'rejec
   try {
     const raw = (await agentsFetch(`/api/agents/approvals/${encodeURIComponent(id)}`, { method: 'POST', json: { choice } })) as { state?: unknown };
     const s = raw?.state;
-    if (s === 'approved' || s === 'rejected' || s === 'expired' || s === 'open') return { state: s };
+    if (s === 'approved' || s === 'rejected' || s === 'expired' || s === 'open') { answered(); return { state: s }; }
     throw new AgentsApiError(t('agents.err.decisionNotConfirmed'), 502);
   } catch (e) {
     if (e instanceof AgentsApiError && e.status === 404) throw new AgentsApiError(t('agents.err.approvalsUnavailable'), 404, 'approvals_unavailable');

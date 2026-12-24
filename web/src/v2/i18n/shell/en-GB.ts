@@ -284,5 +284,13 @@ export const EN_GB_SHELL = {
   "shell.novieComputer.endUnable": "Taking over isn't possible right now. Watching still works.",
   "shell.novieComputer.pasteLong": "That's too long to paste. 4,000 characters at most.",
   "shell.novieComputer.pasteNo": "Your browser doesn't allow pasting here. Use the keyboard.",
+  "shell.nav.waiting": "Waiting for you",
+  "shell.waiting.line.one": "1 thing waits for you",
+  "shell.waiting.line.other": "{count} things wait for you",
+  "shell.waiting.unknown": "Couldn't check what waits for you",
+  "shell.waiting.none": "Nothing from {code} or {agents} waits for you.",
+  "shell.waiting.only": "Only {code} and {agents} are on this list so far. A question anywhere else stays where it was asked.",
+  "shell.waiting.failed": "{place}: couldn't be read just now. What is listed from there may be out of date.",
+  "shell.waiting.locked": "{place}: not shown while the Diary read lock is on.",
 };
 export type ShellKey = keyof typeof EN_GB_SHELL;

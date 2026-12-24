@@ -285,4 +285,12 @@ export const NL_NL_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endUnable": "Overnemen kan nu niet. Meekijken werkt nog wel.",
   "shell.novieComputer.pasteLong": "Dat is te lang om te plakken. Hoogstens 4.000 tekens.",
   "shell.novieComputer.pasteNo": "Je browser staat plakken hier niet toe. Gebruik het toetsenbord.",
+  "shell.nav.waiting": "Wacht op jou",
+  "shell.waiting.line.one": "1 ding wacht op je",
+  "shell.waiting.line.other": "{count} dingen wachten op je",
+  "shell.waiting.unknown": "Kon niet nagaan wat er op je wacht",
+  "shell.waiting.none": "Er wacht niets op je uit {code} of {agents}.",
+  "shell.waiting.only": "Tot nu toe staan alleen {code} en {agents} op deze lijst. Een vraag van elders blijft waar die gesteld is.",
+  "shell.waiting.failed": "{place}: kon nu niet worden gelezen. Wat hier daarvan staat, is misschien niet meer actueel.",
+  "shell.waiting.locked": "{place}: wordt niet getoond zolang de Dagboek-leesvergrendeling aanstaat.",
 };

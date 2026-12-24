@@ -285,4 +285,12 @@ export const FR_FR_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endUnable": "Impossible de prendre la main pour l'instant. Tu peux toujours regarder.",
   "shell.novieComputer.pasteLong": "C'est trop long à coller. 4 000 caractères au maximum.",
   "shell.novieComputer.pasteNo": "Ton navigateur ne permet pas de coller ici. Utilise le clavier.",
+  "shell.nav.waiting": "En attente de vous",
+  "shell.waiting.line.one": "1 chose vous attend",
+  "shell.waiting.line.other": "{count} choses vous attendent",
+  "shell.waiting.unknown": "Impossible de vérifier ce qui vous attend",
+  "shell.waiting.none": "Rien ne vous attend dans {code} ni dans {agents}.",
+  "shell.waiting.only": "Pour l’instant, cette liste ne contient que {code} et {agents}. Une question posée ailleurs reste où elle a été posée.",
+  "shell.waiting.failed": "{place} : lecture impossible pour le moment. Ce qui en est affiché n’est peut-être plus à jour.",
+  "shell.waiting.locked": "{place} : non affiché tant que le verrou de lecture du Journal est actif.",
 };

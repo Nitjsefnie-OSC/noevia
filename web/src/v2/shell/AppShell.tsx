@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, useLayoutEffect, type MouseEvent } from 'react';
 import { useActiveTasks } from '../data/active-tasks';
 import { useCodeAccess, useCodeTasksFeed } from '../data/code-tasks';
+import { useWaitingFeed } from '../data/waiting';
 import { useEngineStats } from '../data/engine-status';
 import { ListChecks, Settings } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -54,7 +55,8 @@ const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
 const NativeWorkflowsPage = lazyNamed(() => import('../surfaces/NativeWorkflows'), 'NativeWorkflowsPage');
 const SettingsPage = lazyNamed(() => import('./SettingsPage'), 'SettingsPage');
 import { useRadioGroupKeys } from '../lib/radio-keys';
-const ActiveTasksBanner = lazyNamed(() => import('../components/ActiveTasksBanner'), 'ActiveTasksBanner');
+const WaitingLine = lazyNamed(() => import('../components/WaitingLine'), 'WaitingLine');
+const WaitingSurface = lazyNamed(() => import('../surfaces/Waiting'), 'WaitingSurface');
 const DownloadsTray = lazyNamed(() => import('../components/DownloadsTray'), 'DownloadsTray');
 import { safeLocal } from '../../shared/safe-storage';
 import '../i18n/common';
@@ -110,6 +112,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
     case 'workflows': return <WorkflowsRoute />;
+    case 'waiting': return <WaitingSurface />;
     default: return <ChatSurface />;
   }
 }
@@ -160,7 +163,6 @@ export function AppShell() {
   // One rule for the switch, the rail and the phone bar: the mode above. A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening
   // Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(switchMode);
-  const onAgentsHome = surface === 'agents' && !activeApp;
   const homeHref = !agentsProbed || canOpenAgent ? '#/agents' : '#/chat';
   const aiProbed = useAiProbeSettled();
   const areasSettled = useAreas().settled;
@@ -213,6 +215,7 @@ export function AppShell() {
   const [inspectorOpen, setInspectorOpen] = usePref('inspectorOpen', true);
   // Code's list is read while its menu is there: on a computer with the entry, on a phone with the menu or the page.
   useCodeTasksFeed(railMode === 'code');
+  useWaitingFeed(navSurface === 'waiting');
   // Right-side Engine drawer (bottom sheet on phone), opened from the Settings window or by ⌘⇧E on a computer, from the light in the page's bar on a phone.
   const [engineDrawerOpen, setEngineDrawerOpenState] = useState(false);
   const [engineDrawerMounted, setEngineDrawerMounted] = useState(false);
@@ -457,8 +460,8 @@ export function AppShell() {
                 <Button size="sm" variant="ghost" onClick={() => setEntryNotice('')}>{t('common.dismiss')}</Button>
               </div>
             )}
-            {/* The Agents page and Code list a task that needs you themselves; the banner would only say it twice. */}
-            {!onAgentsHome && navSurface !== 'code' && <Later fallback={null}><ActiveTasksBanner /></Later>}
+            {/* Above every page but the list itself. */}
+            {navSurface !== 'waiting' && <Later fallback={null}><WaitingLine /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
               ? (healthSettled && health[activeApp] ? <Later><NovieComputer /></Later> : null)

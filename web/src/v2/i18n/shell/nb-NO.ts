@@ -285,4 +285,12 @@ export const NB_NO_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endUnable": "Det går ikke å ta over akkurat nå. Du kan fortsatt se på.",
   "shell.novieComputer.pasteLong": "Det er for langt til å lime inn. Høyst 4000 tegn.",
   "shell.novieComputer.pasteNo": "Nettleseren din tillater ikke å lime inn her. Bruk tastaturet.",
+  "shell.nav.waiting": "Venter på deg",
+  "shell.waiting.line.one": "1 ting venter på deg",
+  "shell.waiting.line.other": "{count} ting venter på deg",
+  "shell.waiting.unknown": "Kunne ikke sjekke hva som venter på deg",
+  "shell.waiting.none": "Ingenting fra {code} eller {agents} venter på deg.",
+  "shell.waiting.only": "Foreløpig er bare {code} og {agents} på denne listen. Et spørsmål fra et annet sted blir der det ble stilt.",
+  "shell.waiting.failed": "{place}: kunne ikke leses nå. Det som vises derfra, kan være utdatert.",
+  "shell.waiting.locked": "{place}: vises ikke mens Dagbok-leselåsen er på.",
 };

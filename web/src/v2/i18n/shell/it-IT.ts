@@ -285,4 +285,12 @@ export const IT_IT_SHELL: Record<ShellKey, string> = {
   "shell.novieComputer.endUnable": "Ora non si può prendere il controllo. Puoi continuare a guardare.",
   "shell.novieComputer.pasteLong": "È troppo lungo da incollare. Al massimo 4.000 caratteri.",
   "shell.novieComputer.pasteNo": "Il tuo browser non permette di incollare qui. Usa la tastiera.",
+  "shell.nav.waiting": "In attesa di te",
+  "shell.waiting.line.one": "1 cosa ti aspetta",
+  "shell.waiting.line.other": "{count} cose ti aspettano",
+  "shell.waiting.unknown": "Non è stato possibile controllare cosa ti aspetta",
+  "shell.waiting.none": "Niente da {code} o {agents} ti aspetta.",
+  "shell.waiting.only": "Per ora in questo elenco ci sono solo {code} e {agents}. Una domanda fatta altrove resta dove è stata posta.",
+  "shell.waiting.failed": "{place}: lettura non riuscita. Quello che vedi da lì potrebbe non essere aggiornato.",
+  "shell.waiting.locked": "{place}: non viene mostrato finché il blocco di lettura del Diario è attivo.",
 };

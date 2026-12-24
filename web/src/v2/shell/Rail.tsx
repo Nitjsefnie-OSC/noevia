@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, ty
 import {
   Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
-  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , Workflow } from 'lucide-react';
+  ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, ListChecks, OctagonX, Monitor, Play , ShieldAlert, Workflow } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { MOTION_DURATION } from '../lib/motion';
 import {
@@ -23,7 +23,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
 import { useSharingHidden } from '../data/diary-sharing';
-import { useActiveTasks } from '../data/active-tasks';
+import { useWaiting } from '../data/waiting';
 import { useSession } from '../data/session';
 import { shortAge, useWorkspace, type ChatRow } from '../data/workspace';
 import { searchChatText } from '../../shared/api';
@@ -75,6 +75,7 @@ export const SURFACE_META: Record<Surface, { icon: LucideIcon }> = {
   settings: { icon: Settings },
   code: { icon: Code2 },
   workflows: { icon: Workflow },
+  waiting: { icon: ShieldAlert },
 };
 
 type Nav = (s: Surface, sub?: string) => void;
@@ -1043,7 +1044,8 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
   const agentsAvailable = useAgentsAvailable();
   const { on: nativeWorkflows } = useFeature('nativeWorkflows');
   const recent = useRecentRuns();
-  const { needsYou } = useActiveTasks();
+  // Code's own are said on Code: nothing is counted twice.
+  const needsYou = useWaiting().agents.items.length;
   const [showAllSessions, setShowAllSessions] = useState(false);
 
   const visibleSessions = recent ? (showAllSessions ? recent : recent.slice(0, RECENT_RUNS)) : [];

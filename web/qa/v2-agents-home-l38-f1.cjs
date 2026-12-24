@@ -110,7 +110,7 @@ async function runViewport(browser, opts) {
 
   // ── Nothing repeats itself or leaks a channel name ──
   check(await p.locator('[data-agent-section="needs"], [data-agent-section="running"]').count() === 0, `${tag}: no duplicate Needs you / Running lists in centre`);
-  check(await p.getByText(/needs your decision/).count() === 0, `${tag}: no banner repeating a Needs you row`);
+  check(await p.locator('[data-waiting-line]').count() <= 1, `${tag}: one line at most for what waits`);
   check(!/#(tasks|brief|mail)\b/.test(await p.locator('[data-feed-card]').allInnerTexts().then((a) => a.join(' | '))), `${tag}: no "#channel" text in the feed cards`);
 
   // ── Inline brief link opens the run detail ──
