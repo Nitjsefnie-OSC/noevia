@@ -53,6 +53,9 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
   await p.route(/\/api\/code\/active$/, (route) => { const t = ROWS.filter((r) => ['running', 'waiting_approval'].includes(r.status)); return j(route, { tasks: t, total: t.length }); });
   await p.route(/\/api\/projects\/(garden|recipes|bikes)\/code$/, (route) => (paused && /garden/.test(route.request().url()) ? j(route, { error: 'diary_tainted_external_refused' }, 403) : j(route, STATE(/projects\/(\w+)/.exec(route.request().url())[1]))));
   await p.route(/\/api\/projects\/\w+\/code\/\w+\/changes$/, (route) => (oldServer ? j(route, { error: 'Not found.' }, 404) : j(route, { available: true, baseSha: 'a', headSha: 'b', truncated: false, files: [{ path: 'src/calendar.ts', patch: PATCH, truncated: false }] })));
+  // A chat that started a task: the same question on the card there. The second one is an edit of two files of which an older server hands over one.
+  await p.route(/\/api\/chats\/qa-c1\/history$/, (route) => (route.request().method() === 'GET' ? j(route, { revision: 'r1', history: [{ role: 'user', content: 'Update the search library' }, { role: 'assistant', content: 'Started a task.', coworkTask: { projectId: 'recipes', taskId: oldServer ? 'two' : 'r3', repository: 'recipes-app' } }] }) : j(route, { ok: true, revision: 'r2' })));
+  await p.route(/\/api\/projects\/recipes\/code\/(r3|two)$/, (route) => { const r3 = TASKS.recipes.find((t) => t.id === 'r3'); return j(route, oldServer ? { ...r3, id: 'two', approval: { id: 'ap-two', action: 'edit_file', title: 'Edit two files', kind: 'edit', command: '', paths: ['src/a.ts', 'src/b.ts'], reason: '', arguments: null, diff: { path: 'src/a.ts', oldText: 'one\n', newText: 'two\n' } } } : r3); });
   await p.route(/\/novie-switch$/, (route) => j(route, { available: true, enabled: true, state: 'on', candidateTokens: [], jobsPaused: true }));
 }
 
@@ -123,7 +126,7 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       check((await p.locator('.code-column').innerText()).trim() === '', `${at}: nothing but the box on New task`);
       await p.locator('.code-word').click(); await p.locator('#code-choices').waitFor(); await p.waitForTimeout(400); await shot('choices'); await measure('choices');
       await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(200); await shot('may'); await measure('what it may do');
-      check(await p.locator('[data-may="execute_command"]').isDisabled(), `${at}: while a task waits nothing is chosen for the next one`);
+      check(await p.locator('[data-may="execute_command"]').isEnabled() && await p.locator('.send').isDisabled(), `${at}: while a task waits the next one can be set up, not started`);
       await go('#/code/bikes', '[data-code-box]'); await p.locator('.code-word').click(); await p.locator('[data-choice="may"]').click();
       const may = p.locator('[data-may="execute_command"]'); const was = await may.getAttribute('aria-checked'); await may.click();
       check((await may.getAttribute('aria-checked')) !== was, `${at}: with nothing at work a press changes what it may do`);
@@ -131,12 +134,24 @@ async function mock(p, { oldServer = false, paused = false } = {}) {
       await p.locator('[data-choice="sites"]').click(); await p.locator('.code-choice-open input').fill('registry.npmjs.org'); await p.locator('[data-choice-back]').click();
       await p.locator('[data-choice="may"]').click(); await p.waitForTimeout(150); await shot('network-named'); await measure('the network with a site'); await p.locator('.code-word').click(); await p.waitForTimeout(150); await shot('way-out'); await measure('the box says there is a way out');
       check(/registry\.npmjs\.org$/.test(await p.locator('.code-word').innerText()) && await p.locator('.code-word').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the word names the site, whole`);
+      const row = await p.evaluate(() => { const r = (q) => document.querySelector(q).getBoundingClientRect(); const [form, send, word] = [r('[data-code-box]'), r('[data-code-box] .send'), r('.code-word')]; const line = parseFloat(getComputedStyle(document.querySelector('.code-word')).lineHeight); return { right: Math.round(form.right - send.right), beside: send.left >= word.right - 1 && send.top < word.bottom && word.top < send.bottom, lines: Math.round((word.height - 1) / line) }; });
+      check(row.right >= 0 && row.right <= 20 && row.beside, `${at}: Send stays at the right edge, beside the word (${JSON.stringify(row)})`);
+      const pick = await p.locator('.code-pick select').evaluate((e) => { const c = document.createElement('canvas').getContext('2d'); const cs = getComputedStyle(e); c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; return e.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - c.measureText(e.selectedOptions[0].text).width; });
+      check(pick > -1, `${at}: and the project's name is whole beside it (${pick.toFixed(1)})`);
       await go('#/projects/garden', '[data-project-code]'); await shot('project');
       check((await p.locator('main [role="tablist"]').count()) === 0, `${at}: a project page without a pill`);
       await p.locator('[data-project-code]').click(); await p.locator('.code-column [data-task-id]').first().waitFor(); await p.waitForTimeout(300); await shot('from-project'); await measure('the tasks of a project');
+      await go('#/code/99999999-9999-4999-8999-999999999999', '.code-note button'); await shot('nowhere');
+      check(await p.locator('.code-note').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight && e.innerText.trim().length > 20; }), `${at}: an address that leads nowhere says so in view`);
+      await go('#/code/g2', '[data-changes] .code-lines'); check((await p.evaluate(() => location.hash)) === '#/code/garden/g2', `${at}: a task's address without its project finds it`);
+      await go('#/chat/qa-c1', '[data-approval="open"]'); await p.locator('[data-approval="open"] button').first().scrollIntoViewIfNeeded(); await p.waitForTimeout(200); await shot('chat');
+      const card = await p.locator('[data-approval="open"]').evaluate((e) => { const b = e.getBoundingClientRect(); return { inside: [...e.querySelectorAll('*')].every((x) => { const c = x.getBoundingClientRect(); return !c.width || (c.left >= b.left - 1 && c.right <= b.right + 1); }), on: [...e.querySelectorAll('button')].filter((x) => !x.disabled).length }; });
+      check(card.inside && card.on === 3, `${at}: in chat, a whole command in view has its three answers, and nothing sticks out (${JSON.stringify(card)})`);
       await p.unrouteAll({ behavior: 'ignoreErrors' }); await mock(p, { paused: true, oldServer: true });
       await go('#/code/garden', '[data-code-paused]'); await shot('paused'); await measure('locked');
       check((await p.locator('[role="alert"]').count()) === 0, `${at}: an older server is no error`);
+      await go('#/chat/qa-c1', '[data-approval="open"]'); await p.locator('[data-approval="open"]').scrollIntoViewIfNeeded(); await shot('chat-declines');
+      check(await p.locator('[data-approval="open"] button', { hasText: /Allow|Erlauben/ }).count() === 0 && await p.locator('[data-approval="open"] button').count() === 2, `${at}: in chat, a change that is not whole can only be declined or opened in Code`);
       await go('#/projects/recipes/code', '[data-code-box]');
       check((await p.locator('[data-code-paused]').count()) === 0, `${at}: Novie's Diary switch being on says nothing about his own tasks`);
       check((await p.evaluate(() => location.hash)) === '#/code/recipes', `${at}: the old address opens here`);

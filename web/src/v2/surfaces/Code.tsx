@@ -3,7 +3,9 @@ import { SquarePen } from 'lucide-react';
 import { isUnreadableTask, type CodeState, type CodeTask, type UnreadableTask } from '../../shared/code/api';
 import type { Project } from '../../shared/types';
 import { Button } from '../components/ui/button';
+import { ActionCode, hasActionCode } from '../components/ActionCode';
 import { Question } from '../components/Question';
+import { useSeen } from '../components/use-seen';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '../components/ui/alert-dialog';
@@ -23,7 +25,7 @@ import '../i18n/common';
 import '../i18n/projects';
 import '../i18n/shell';
 import { useT } from '../i18n';
-import { ActionCode, ActionWords, AnswersMean, ChangedCode, ChangesNote, hasActionCode, useChanges } from './CodeAction';
+import { ActionWords, AnswersMean, ChangedCode, ChangesNote, linesHere, useChanges, type LinesHere } from './CodeAction';
 import { CodeBox, PausedNotice } from './CodeBox';
 import { CodeTalk, TaskDetails } from './CodeTalk';
 import './code.css';
@@ -48,6 +50,10 @@ export function CodeSurface() {
     asked.current = projectId;
     void refresh().catch(() => undefined).finally(() => setChecked(projectId));
   }, [loaded, projectId, project, refresh]);
+  // An address with only a task: the list knows its project.
+  const { tasks: listed } = useCodeTasks();
+  const known = projectId && !project && !taskId ? listed.find((x) => x.id === projectId) : undefined;
+  useEffect(() => { if (known) window.location.replace(`#/code/${encodeURIComponent(known.projectId)}/${encodeURIComponent(known.id)}`); }, [known]);
   const listOnly = isMobile && !first;
   const code = useCodeProject(listOnly ? '' : project?.id ?? '', canAct);
   const [stopping, setStopping] = useState<CodeTask | null>(null);
@@ -65,13 +71,13 @@ export function CodeSurface() {
   }
   const home = t(canAct ? 'projects.code.newTask' : 'shell.nav.code');
   if (!project) {
-    const waiting = !loaded || (!!projectId && checked !== projectId);
+    const waiting = !loaded || !!known || (!!projectId && checked !== projectId);
     return (
       <SurfaceLayout calm title={t('shell.nav.code')}>
         <div className="code-note" role={waiting ? undefined : 'status'}>
           {waiting ? <p>{t('common.loading')}</p> : <>
-            <p>{t(projectId ? 'projects.code.projectGone' : 'projects.code.noProjects')}</p>
-            {projectId ? <Button variant="secondary" onClick={() => goPath('code', 'new')}>{home}</Button> : <Button variant="secondary" onClick={() => goPath('projects', 'new')}>{t('rail.newProject')}</Button>}
+            <p>{t(projectId ? 'projects.code.nothingHere' : 'projects.code.noProjects')}</p>
+            {projectId ? <Button variant="secondary" onClick={() => goPath('code')}>{t('projects.code.toTasks')}</Button> : <Button variant="secondary" onClick={() => goPath('projects', 'new')}>{t('rail.newProject')}</Button>}
           </>}
         </div>
       </SurfaceLayout>
@@ -116,21 +122,6 @@ function useBeside(): [React.RefObject<HTMLDivElement | null>, boolean] {
     return () => ro.disconnect();
   }, []);
   return [ref, room && !isMobile];
-}
-
-/** Whether the end of the action `id` has been in view, wherever it stands and scrolls: not known in the first moment, then `below` or `seen`. Without a way to tell it
- *  stays `below`. */
-function useSeen(id: string, end: React.RefObject<HTMLElement | null>, split: boolean): 'unknown' | 'below' | 'seen' {
-  const [seen, setSeen] = useState('');
-  const [below, setBelow] = useState('');
-  useEffect(() => {
-    if (!id || seen === id || !end.current) return undefined;
-    if (typeof IntersectionObserver === 'undefined') { setBelow(id); return undefined; }
-    const look = new IntersectionObserver((found) => { if (found.some((f) => f.isIntersecting)) setSeen(id); else setBelow(id); });
-    look.observe(end.current);
-    return () => look.disconnect();
-  }, [id, seen, end, split]);
-  return seen === id ? 'seen' : below === id ? 'below' : 'unknown';
 }
 
 function CodePage({ head, project, projects, code, canAct, taskId, found, task, own, onProject }: {
@@ -191,7 +182,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
         </div>
         <div className="code-bottom">
           {error && <p role="alert" className="code-problem">{error}</p>}
-          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
+          {state && canAct && (!taskId || found) && <Bottom project={project} projects={projects} code={code} state={state} task={task} scroller={scroller} seen={seen} lines={approval?.action === 'review_change' ? linesHere(read) : 'all'} onReadLines={again} onRead={() => end.current?.scrollIntoView({ block: 'center' })} onProject={onProject} />}
           {state && !canAct && <p className="code-quiet">{t('projects.code.onlyAdminActs')}</p>}
         </div>
       </div>
@@ -202,16 +193,20 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
 
 /** The one place he acts in: the message box, or the question that waits, in its place. The question never takes the focus. While he is in the middle of writing it
  *  only says that it is there, and comes when he stops; what he wrote is kept and is back after his answer. */
-function Bottom({ project, projects, code, state, task, scroller, seen, onRead, onProject }: {
+function Bottom({ project, projects, code, state, task, scroller, seen, lines, onReadLines, onRead, onProject }: {
   project: Project; projects: Project[]; code: CodeProject; state: CodeState; task?: CodeTask; scroller: React.RefObject<HTMLDivElement | null>;
   /** Whether the end of the action has been in view. */
-  seen: 'unknown' | 'below' | 'seen'; onRead: () => void; onProject: (id: string) => void;
+  seen: 'unknown' | 'below' | 'seen';
+  /** For a finished change: whether its lines are on the page. Without them there is no Accept (Security, #4628). */
+  lines: LinesHere; onReadLines: () => void; onRead: () => void; onProject: (id: string) => void;
 }) {
   const t = useT();
   const form = useCodeForm(project.id, state, code, (id) => goPath('code', project.id, id));
   const [writing, setWriting] = useState(false);
   const approval = task?.status === 'waiting_approval' ? task.approval : null;
-  const words = approval ? questionWords(approval) : null;
+  const asks = approval ? questionWords(approval) : null;
+  const without = asks?.approve && (lines === 'cut' || lines === 'none') ? lines : '';
+  const words = asks && without ? { ...asks, whole: false, approve: null, standing: null, detail: t(without === 'cut' ? 'projects.code.q.linesCut' : 'projects.code.q.linesMissing') } : asks;
   const later = !!words && writing && !!form.text.trim();
   const here = useRef<HTMLDivElement>(null);
   // An answer takes its button away: the focus goes to the talk instead of nowhere.
@@ -229,8 +224,9 @@ function Bottom({ project, projects, code, state, task, scroller, seen, onRead, 
       <p role="status" className="sr-only">{words ? `${t('common.approvalNeeded')}: ${words.title} ${words.detail}` : ''}</p>
       {words && approval && !later
         ? <Question id={approval.id} title={words.title} detail={words.detail} warn={!words.whole} busy={!!code.busy}
-            unread={seen !== 'seen' && words.approve ? { label: seen === 'below' ? t.plural('projects.code.q.goesOn', actionLines(approval)) : '', onRead } : undefined}
+            unread={(seen !== 'seen' || lines === 'reading') && words.approve ? { label: seen === 'below' && lines !== 'reading' ? t.plural('projects.code.q.goesOn', actionLines(approval)) : '', onRead } : undefined}
             decline={{ label: words.decline, onAnswer: answer('deny') }}
+            again={without === 'none' ? { label: t('common.tryAgain'), onAnswer: onReadLines } : undefined}
             more={words.standing ? { label: words.standing, onAnswer: answer('approve_all') } : undefined}
             approve={words.approve ? { label: words.approve, onAnswer: answer('approve') } : undefined} />
         : <CodeBox project={project} projects={projects} state={state} form={form} busy={code.busy} onProject={onProject} onWriting={setWriting}
