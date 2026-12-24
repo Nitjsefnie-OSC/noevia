@@ -2,7 +2,7 @@
 // The rules are TaskApproval.tsx's: the same three answers, the same server checks; "Allow for this task" only where that card offers it.
 import type { CodeApproval } from '../../shared/code/api';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { acceptLabel, isPipelineCard, isPlan } from './pipeline-model';
+import { acceptLabel, isPipelineCard, isPlan, planParts } from './pipeline-model';
 import { hasStandingAnswer, isNoChange } from './task-model';
 import { SERVER_TEXT, approvalRows, countRows, lineDiff, plainRows, type DiffRow } from './code-diff';
 import '../i18n/projects';
@@ -135,8 +135,10 @@ function enough(a: CodeApproval, change: boolean, edit: boolean, paths: string[]
 
 /** How many lines the action has on the page. */
 export function actionLines(a: CodeApproval): number {
-  const p = actionParts(a);
   const lines = (text: string) => (text ? text.split('\n').length : 0);
+  // A plan is read field by field: a list has its name on a line of its own, and what makes a step done stands under it.
+  if (a.action === 'approve_plan') return planParts(isPlan(a.plan) ? a.plan : a.arguments).reduce((n, p) => n + (p.list ? 1 : 0) + p.items.reduce((m, x) => m + lines(x.text) + lines(x.doneWhen), 0), 0);
+  const p = actionParts(a);
   return lines(p.command) + p.notes.reduce((n, x) => n + lines(x.text), 0) + p.changes.reduce((n, c) => n + c.rows.length, 0) + p.paths.length + p.rest.reduce((n, [, text]) => n + lines(text), 0);
 }
 

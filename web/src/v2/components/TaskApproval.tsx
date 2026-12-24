@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { Button } from './ui/button';
-import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText } from './ApprovalCard';
+import { AllowMoreButton, ApprovalCard, ApproveButton, DenyButton, WholeText, firstPart } from './ApprovalCard';
 import { showDirectionControls } from '../../shared/visible-controls';
 import type { CodeApproval } from '../../shared/code/api';
 import { KNOWN_ACTIONS, actionLabel, hasStandingAnswer, isNoChange } from '../lib/task-model';
@@ -84,11 +84,12 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
       {review && <AcceptSummary approval={approval} />}
       {plan && <PlanApproval approval={approval} />}
       {approval.reason && !noChange && <p className="break-words text-fg-muted">{approval.reason}</p>}
+      {/* Text too long to be shown at once keeps the answer off: then the details are open, so the way to the rest can be seen. */}
       {permission ? <ActionCode approval={approval} explain /> : <>
         {approval.command && <WholeText label={t('projects.approval.command')} text={approval.command} />}
         {approval.diff && <WholeText label={t('projects.approval.changesTo', { path: approval.diff.path })} text={approval.diff.newText ?? ''} />}
         {hasDetails(approval.arguments) && !noChange && (pipeline || plan || Boolean(approval.command)
-          ? <details className="text-xs"><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
+          ? <details className="text-xs" open={firstPart(JSON.stringify(approval.arguments, null, 2)) !== null || undefined}><summary className="cursor-pointer text-fg-muted">{t('projects.approval.details')}</summary><WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} /></details>
           : <WholeText label={t('projects.approval.details')} text={JSON.stringify(approval.arguments, null, 2)} />)}
       </>}
       {noChange && <p className="text-fg-muted">{t('projects.approval.noChange')}</p>}

@@ -18,6 +18,8 @@ const check = (ok, m) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL
 const base = { id: 'ap', kind: 'edit', command: '', paths: [], reason: '', arguments: null, diff: null };
 const CASES = {
   edit: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], reason: 'The short names are hard to read.', arguments: { replace_all: true }, diff: { path: 'src/units.ts', oldText: "export const G = 'g';\nexport const ML = 'ml';\n", newText: "export const G = 'gram';\nexport const ML = 'millilitre';\n" } },
+  twice: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }, { path: 'src/units.ts', oldText: 'three\n', newText: 'four\n', oldCut: false, newCut: false }] },
+  hidden: { ...base, action: 'edit_file', title: 'Edit src/units.ts', paths: ['src/units.ts'], diff: { path: 'src/units.ts', oldText: 'one\n', newText: 'two\n' }, changesTotal: 2, changes: [{ path: 'src/units.ts', oldText: 'one\n', newText: 'two\n', oldCut: false, newCut: false }] },
   long: { ...base, action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') },
   missing: { ...base, action: 'edit_file', title: 'Edit two files', paths: ['src/a.ts', 'src/b.ts'], diff: { path: 'src/a.ts', oldText: 'one\n', newText: 'two\n' } },
   finished: { ...base, action: 'review_change', title: 'Accept', kind: 'review', arguments: { branch: 'task/translate', baseSha: 'a1', headSha: 'b2' } },
@@ -72,6 +74,11 @@ const CASES = {
 
       await open('plan'); await end(); await shot('plan');
       check((await card.locator('[data-plan-field]').count()) === 10 && (await allows.count()) === 1 && await allows.first().isEnabled(), `${at} plan: ten fields, and it can be approved`);
+
+      await open('twice'); await end(); await shot('twice');
+      check((await card.locator('[data-action-change]').count()) === 2 && (await allows.count()) === 2 && await allows.first().isEnabled(), `${at} twice: both changes to the one file are there`);
+      await open('hidden'); await end(); await shot('hidden');
+      check((await card.locator('[data-action-cut]').count()) === 1 && (await allows.count()) === 0, `${at} hidden: a second change that is not listed is said, and nothing allows`);
 
       await open('missing'); await end(); await shot('missing');
       check((await allows.count()) === 0 && (await card.locator('button').count()) === 2, `${at} missing: only Decline and the way to Code`);

@@ -152,6 +152,13 @@ test('every change listed: the question names the files and counts the lines of 
   assert.deepEqual(cut.rest, [['content', 'part']], 'a cut text never counts as shown');
 });
 
+test('how far a plan goes on is counted by its own lines, not by the call beside it', async () => {
+  const { actionLines } = await model();
+  const plan = { goal: 'One\ntwo', steps: [{ n: 1, do: 'a', done_when: 'b' }, { n: 2, do: 'c' }], non_goals: ['d'] };
+  assert.equal(actionLines(ask({ action: 'approve_plan', command: '', arguments: { goal: 'x' }, plan })), 2 + 1 + 3 + 1 + 1);
+  assert.ok(actionLines(ask({ action: 'approve_plan', command: '', plan: { ...plan, steps: Array.from({ length: 50 }, (_, i) => ({ n: i, do: 'a', done_when: 'b' })) } })) > 100);
+});
+
 test('on the page: file by file, a line where something is missing, the note as words beside the command, all plain text', async () => {
   const PLANT = '<img src=x onerror=alert(1)> **bold**';
   const open = (approval, fn) => openCode(server, { flags: FLAGS, task: 't1', routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
