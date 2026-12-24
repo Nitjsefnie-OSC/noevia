@@ -1,5 +1,6 @@
 //! The Code and Browser task reads (sbstndalton/noevia#2257, capability `rust-task-reads`):
-//! `GET /api/code/active` (other methods answer core's 405) and the GETs of
+//! `GET /api/code/active` (other methods answer core's 405), `GET /api/code/tasks` (finished tasks too),
+//! `GET /api/projects/{id}/code/{task}/changes` (what a task changed, administrators only) and the GETs of
 //! `/api/projects/{id}/code[/{task}]` and `/api/projects/{id}/browser[/{task}]`, answer for answer with core
 //! routes/code.cjs and routes/browser.cjs. Starting, approving, cancelling and running a Browser task stay
 //! Node's; Code tasks are the front's (code_routes.rs), and since area cw so is the Code flag (no Node call).
@@ -31,11 +32,18 @@ pub const FACTS_SWITCH: &str = "NOEVIA_RUST_TASK_FACTS";
 const FACTS_PATH: &str = "/internal/tasks/facts";
 const FACTS_DEADLINE: Duration = Duration::from_secs(5);
 const ACTIVE_LIMIT: usize = 100;
+const LIST_LIMIT: usize = 200;
+/// At most this many `changes` reads (each one a `git diff`) run at once; one more is refused (503).
+pub(crate) const CHANGES_READS: usize = 2;
 const NODE_UNREACHABLE: &str = "Task status is unavailable right now. Try again shortly.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Active,
+    /// `GET /api/code/tasks`: the account's Code tasks over all its projects, finished ones too.
+    All,
+    /// `GET /api/projects/{id}/code/{task}/changes`: what one task changed.
+    Changes(String, String),
     State(Surface, String),
     Task(Surface, String, String),
 }
@@ -48,6 +56,9 @@ pub fn parse(method: &str, path: &str) -> Option<Target> {
     if method != "GET" {
         return None;
     }
+    if path == crate::routes::CODE_TASKS {
+        return Some(Target::All);
+    }
     let rest = path.strip_prefix("/api/projects/")?;
     let mut parts = rest.split('/');
     let project = parts.next().filter(|p| !p.is_empty())?;
@@ -56,9 +67,12 @@ pub fn parse(method: &str, path: &str) -> Option<Target> {
         "browser" => Surface::Browser,
         _ => return None,
     };
-    match (parts.next(), parts.next()) {
-        (None, _) => Some(Target::State(surface, project.to_owned())),
-        (Some(id), None) if journals::valid_id(id) => {
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) => Some(Target::State(surface, project.to_owned())),
+        (Some(id), Some("changes"), None) if surface == Surface::Code && journals::valid_id(id) => {
+            Some(Target::Changes(project.to_owned(), id.to_owned()))
+        }
+        (Some(id), None, _) if journals::valid_id(id) => {
             Some(Target::Task(surface, project.to_owned(), id.to_owned()))
         }
         _ => None,
@@ -278,7 +292,7 @@ pub async fn serve(
     target: Target,
 ) -> Response<Body> {
     let surface = match &target {
-        Target::Active => Surface::Code,
+        Target::Active | Target::All | Target::Changes(..) => Surface::Code,
         Target::State(s, _) | Target::Task(s, _, _) => *s,
     };
     let admin = authn.user.role == server_auth::Role::Admin;
@@ -312,8 +326,14 @@ pub async fn serve(
         return reply::error(StatusCode::METHOD_NOT_ALLOWED, "method not allowed", true);
     }
     let switch = app.config.rust_projects;
+    if let Target::Changes(raw, task) = target {
+        return changes(app, data_dir, user, raw, task).await;
+    }
     let work = tokio::task::spawn_blocking(move || match target {
-        Target::Active => active(&data_dir, &user, &facts),
+        Target::Active => list(&data_dir, &user, &facts, true),
+        Target::All => list(&data_dir, &user, &facts, false),
+        // Answered above.
+        Target::Changes(..) => failed(Surface::Code),
         Target::State(surface, raw) => {
             let Some(id) = server_projects::js::decode_uri_component(&raw) else {
                 return failed(surface);
@@ -342,7 +362,9 @@ pub async fn serve(
 /// A member may read a project's Code panel and its tasks, read-only (noevia-web#218, noevia-rs#865):
 /// only the front answers Code, so the reads are its own and scoped to the member's own projects.
 /// Starting, approving and cancelling stay an administrator's (code_routes.rs), as do the
-/// account-wide `/api/code/active` list and every Browser read.
+/// account-wide `/api/code/active` list and every Browser read. `/api/code/tasks` is a member's: each of
+/// its rows is part of what the reads above already give them. What a finished task changed is not
+/// among those, so `.../changes` stays an administrator's.
 ///
 /// Only from a signed-in browser session: identity.rs gives every native-client (device) token the
 /// member role, whatever the account's, and a device grant was never a Code reader (task journals hold
@@ -351,7 +373,7 @@ fn member_reads(authn: &server_auth::Identity, target: &Target) -> bool {
     !authn.is_device()
         && matches!(
             target,
-            Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
+            Target::All | Target::State(Surface::Code, _) | Target::Task(Surface::Code, _, _)
         )
 }
 
@@ -391,8 +413,55 @@ fn project_exists(
     }
 }
 
-/// `GET /api/code/active`: one scan for the account, its own visible projects only.
-fn active(data_dir: &std::path::Path, user: &str, facts: &JValue) -> Response<Body> {
+/// `GET /api/projects/{id}/code/{task}/changes`, after the flag and the role: the project is the
+/// caller's, the task is that project's, and the front's own service reads what it changed.
+async fn changes(
+    app: &Arc<App>,
+    data_dir: PathBuf,
+    user: String,
+    raw: String,
+    task: String,
+) -> Response<Body> {
+    let Ok(permit) = Arc::clone(&app.code_changes_reads).try_acquire_owned() else {
+        return unreachable();
+    };
+    let service = crate::code_routes::service(app);
+    let switch = app.config.rust_projects;
+    let work = tokio::task::spawn_blocking(move || {
+        let _held = permit;
+        let Some(id) = server_projects::js::decode_uri_component(&raw) else {
+            return failed(Surface::Code);
+        };
+        match project_exists(&data_dir, &user, switch, &id) {
+            Ok(true) if !journals::internal_project(&id) => {}
+            Ok(_) => return reply::error(StatusCode::NOT_FOUND, "project not found", true),
+            Err(()) => return failed(Surface::Code),
+        }
+        let dir = server_projects::store::user_dir(&data_dir, &user).ok();
+        let Some(dir) = dir.as_deref().and_then(std::path::Path::to_str) else {
+            return failed(Surface::Code);
+        };
+        match service.changes(dir, &id, &task) {
+            Ok(v) => answer(StatusCode::OK, &v),
+            Err(e) if e.status == Some(404) => {
+                reply::error(StatusCode::NOT_FOUND, "Task not found", true)
+            }
+            // The words of a git or file failure may name a path on this machine.
+            Err(_) => failed(Surface::Code),
+        }
+    });
+    work.await
+        .unwrap_or_else(|_| Rejection::Unavailable.into_response())
+}
+
+/// `GET /api/code/active` (`unfinished`) and `GET /api/code/tasks`: one scan for the account, its own
+/// visible projects only. The second lists the unfinished tasks first, so its limit never drops one.
+fn list(
+    data_dir: &std::path::Path,
+    user: &str,
+    facts: &JValue,
+    unfinished: bool,
+) -> Response<Body> {
     const FAILED: &str = "Could not load active tasks";
     let Ok(dir) = server_projects::store::user_dir(data_dir, user) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED, true);
@@ -405,10 +474,10 @@ fn active(data_dir: &std::path::Path, user: &str, facts: &JValue) -> Response<Bo
         .filter_map(|p| Some((p.get("id").as_str()?, p.get("name"))))
         .filter(|(id, _)| !journals::internal_project(id))
         .collect();
-    let Ok(jobs) = journals::list(data_dir, user, Surface::Code, None, true) else {
+    let Ok(jobs) = journals::list(data_dir, user, Surface::Code, None, unfinished) else {
         return reply::error(StatusCode::INTERNAL_SERVER_ERROR, FAILED, true);
     };
-    let matching: Vec<_> = jobs
+    let mut matching: Vec<_> = jobs
         .iter()
         .filter_map(|job| {
             let own = job.project_id.as_str()?;
@@ -416,9 +485,12 @@ fn active(data_dir: &std::path::Path, user: &str, facts: &JValue) -> Response<Bo
             Some((job, *name))
         })
         .collect();
+    // Stable: newest first stays the order within both halves.
+    matching.sort_by_key(|(job, _)| journals::terminal(&job.status));
+    let limit = if unfinished { ACTIVE_LIMIT } else { LIST_LIMIT };
     let tasks = matching
         .iter()
-        .take(ACTIVE_LIMIT)
+        .take(limit)
         .map(|(job, name)| journals::active_row(job, name, &card_of(facts, job)))
         .collect();
     answer(
@@ -531,6 +603,11 @@ mod tests {
             parse("GET", &format!("/api/projects/p/browser/{id}")),
             Some(Target::Task(Surface::Browser, "p".into(), id.into()))
         );
+        assert_eq!(parse("GET", "/api/code/tasks"), Some(Target::All));
+        assert_eq!(
+            parse("GET", &format!("/api/projects/p/code/{id}/changes")),
+            Some(Target::Changes("p".into(), id.into()))
+        );
         for (m, p) in [
             ("POST", "/api/projects/p/code".to_owned()),
             ("HEAD", "/api/projects/p/browser".to_owned()),
@@ -539,6 +616,12 @@ mod tests {
             ("GET", "/api/projects/p/code/not-a-task".to_owned()),
             ("GET", "/api/projects//code".to_owned()),
             ("GET", "/api/code/active/x".to_owned()),
+            ("POST", "/api/code/tasks".to_owned()),
+            ("GET", "/api/code/tasks/x".to_owned()),
+            ("POST", format!("/api/projects/p/code/{id}/changes")),
+            ("GET", format!("/api/projects/p/browser/{id}/changes")),
+            ("GET", format!("/api/projects/p/code/{id}/changes/x")),
+            ("GET", "/api/projects/p/code/not-a-task/changes".to_owned()),
         ] {
             assert_eq!(parse(m, &p), None, "{m} {p}");
         }

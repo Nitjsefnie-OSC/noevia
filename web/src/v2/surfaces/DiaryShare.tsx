@@ -225,6 +225,7 @@ function ConnectorsSection({ title, leftOnly }: { title?: string; leftOnly?: boo
       )}
       {items === null && !loadError && <p role="status" className="text-sm text-fg-subtle">{t('diary.sh.loadingConn')}</p>}
       {items && items.length === 0 && <p className="text-sm text-fg-subtle">{t('diary.sh.noApp')}</p>}
+      {leftOnly && !!items?.length && <p data-diary-off="" className="text-sm text-fg">{t('diary.sh.connOff')}</p>}
       {items && items.length > 0 && (
         <ul aria-label={t('diary.sh.connTitle')} className="flex list-none flex-col">
           {items.map((c) => (
