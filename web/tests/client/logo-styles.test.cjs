@@ -183,3 +183,7 @@ test('choosing a logo changes the page and its icons at once, keeps the version 
 test('"Restore defaults" applies the default logo after it cleared the saved one', () => {
   assert.match(read('src/v2/shell/AppShell.tsx'), /clearUiPrefs\(safeLocal\);\s*applyLogo\(\);/);
 });
+
+test('the addresses from before there were styles all still answer, for apps installed back then', { skip: !fs.existsSync(path.join(ROOT, 'dist/ui-v2.html')) && 'run npm run build first' }, () => {
+  for (const f of ['icon.svg', 'icon-maskable.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png', 'manifest.webmanifest']) assert.ok(fs.statSync(path.join(ROOT, 'dist', f)).size > 100, f);
+});
