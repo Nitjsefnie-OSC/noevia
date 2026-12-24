@@ -94,7 +94,7 @@ export function TaskApproval({ approval, busy, onDecide, onOpen }: { approval: C
       {noChange && <p className="text-fg-muted">{t('projects.approval.noChange')}</p>}
       {!noChange && <span ref={end} data-action-end="" aria-hidden="true" className="code-end-mark" />}
       {onDecide && permission && allow && <AnswerScope standing={standing} />}
-      {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="h-auto min-h-8 max-w-full shrink self-start whitespace-normal py-1.5 text-start pointer-coarse:min-h-touch" onClick={() => end.current?.scrollIntoView({ block: 'center' })}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
+      {onDecide && allow && seen === 'below' && <Button type="button" size="sm" variant="ghost" data-question-more="" className="h-auto min-h-8 phone:min-h-touch max-w-full shrink self-start whitespace-normal py-1.5 text-start pointer-coarse:min-h-touch" onClick={() => end.current?.scrollIntoView({ block: 'center' })}>{t.plural('projects.code.q.goesOn', actionLines(approval))}</Button>}
     </ApprovalCard>
   );
 }
