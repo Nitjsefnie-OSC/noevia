@@ -42,6 +42,9 @@ DOCKER=${CLI_HOMES_DOCKER:-docker}
 JQ=${CLI_HOMES_JQ:-jq}
 # The executable Appdata Backup pre-run entry that array-hooks.sh installs at every boot (T2 #3949 R2-4).
 PRERUN=${CLI_HOMES_PRERUN:-/usr/local/emhttp/plugins/noevia-cli/backup-prerun}
+# The host's own backup guard. The plugin has room for one pre-run script, so when that guard sits there it must call
+# $PRERUN itself, which its settings file (next to it) says as OPS_NEXT_PRERUN=<path>.
+GUARD=${CLI_HOMES_BACKUP_GUARD:-/usr/local/sbin/ops-safety/backup-guard.sh}
 # Test hooks only (deploy/release-kit/tests): the owner the key and its directory must have (root on the host).
 export CLI_HOMES_ROOT_UID=${CLI_HOMES_ROOT_UID:-0} CLI_HOMES_ROOT_GID=${CLI_HOMES_ROOT_GID:-0}
 
@@ -110,6 +113,27 @@ excludes_homes() {
 # Owner uid, group uid and mode (octal) of a path; the test suite may set the owner it expects (CLI_HOMES_ROOT_UID).
 ident_of() { stat -c '%u %g %a' -- "$1" 2>/dev/null; }
 
+# Whether only root can change `$1`: it exists, is no symlink, belongs to root, and is not group- or world-writable.
+root_only() {
+  local u g m
+  [ -e "$1" ] && [ ! -L "$1" ] || return 1
+  read -r u g m < <(ident_of "$1") || return 1
+  [ "$u" = "${CLI_HOMES_ROOT_UID:-0}" ] && ! (( 8#$m & 8#022 ))
+}
+
+# Whether the pre-run script `$1` named in the plugin's settings really runs the nightly check: it is $PRERUN, or it is
+# the backup guard and that one is set to call $PRERUN. The guard is only believed when nobody but root can change it,
+# its directory or its settings, and when the settings name the next script exactly once.
+runs_prerun() {
+  local dir conf
+  [ "$1" = "$PRERUN" ] && return 0
+  [ "$1" = "$GUARD" ] || return 1
+  dir=$(dirname "$GUARD"); conf=$dir/ops-safety.conf
+  root_only "$dir" && root_only "$GUARD" && root_only "$conf" || return 1
+  [ -f "$GUARD" ] && [ -x "$GUARD" ] && [ -f "$conf" ] || return 1
+  [ "$(grep '^OPS_NEXT_PRERUN=' "$conf")" = "OPS_NEXT_PRERUN=$PRERUN" ]
+}
+
 # SEC-1 K1/K3, T2 F5-F8: no backup may hold the plaintext homes, and none may hold the key (a backup set with the key
 # next to the image would make the encryption worthless). The image itself is not backed up either: losing the disk
 # means signing in again. Reads the Appdata Backup settings; prints paths from them, never anything else.
@@ -167,8 +191,8 @@ backup_check() {
   # T2 #3949 R2-4: the nightly guard runs only if the plugin names the installed, executable entry. Not asked when the
   # entry itself is running the check (it is plainly configured then).
   if [ "${CLI_HOMES_FROM_PRERUN:-}" != 1 ]; then
-    [ "$("$JQ" -r '.preRunScript // ""' "$BACKUP_CONF")" = "$PRERUN" ] \
-      || die "refused: Appdata Backup's pre-run script must be $PRERUN (the nightly check of these settings)"
+    runs_prerun "$("$JQ" -r '.preRunScript // ""' "$BACKUP_CONF")" \
+      || die "refused: Appdata Backup's pre-run script must be $PRERUN (the nightly check of these settings), or $GUARD set to call it"
     # T2 prod-prep R1: the plugin skips a pre-run script that is not an executable file. Loud, not a refusal: the
     # exclusion still keeps the homes out, and a failed boot install must not lock the sign-ins away.
     if [ ! -f "$PRERUN" ] || [ ! -x "$PRERUN" ]; then
@@ -178,8 +202,8 @@ backup_check() {
       if [ -x "$notify" ]; then timeout 10 "$notify" -e "Noevia CLI homes" -s "CLI homes need attention" -d "$warn" -i alert >/dev/null 2>&1 || true; fi
     fi
     if [ "$("$JQ" -r '.extraScripts // ""' "$BACKUP_CONF")" = own ]; then
-      [ "$("$JQ" -r '.extraPreRunScript // ""' "$BACKUP_CONF")" = "$PRERUN" ] \
-        || die "refused: the extra schedule has its own scripts: its pre-run script must be $PRERUN too"
+      runs_prerun "$("$JQ" -r '.extraPreRunScript // ""' "$BACKUP_CONF")" \
+        || die "refused: the extra schedule has its own scripts: its pre-run script must be $PRERUN too (or $GUARD set to call it)"
     fi
   fi
   echo "cli-homes: backup_check=ok"
