@@ -451,16 +451,17 @@ async function devicesList(d, diaryEnabled) {
   await d.mount(h(SessionContext.Provider, { value: session }, h(ShellContext.Provider, { value: shell }, h(DiaryAccess))));
   await d.settle(200);
 }
-const addForm = (d) => d.q('#diary-connector-name');
+// Yes or no, not the element: a failing comparison would try to print the whole page.
+const addForm = (d) => !!d.q('#diary-connector-name');
 
 test('the Diary switched off: Devices lists what still has access, wherever the Diary is kept, with Revoke and without Add', async () => {
   for (const storageKind of ['webdav', 'local']) {
     await withDom(server, { role: 'member', handler: withApp({ storageKind, sharing: SHARING_ON }).handler }, async (d) => {
       await devicesList(d, false);
       assert.ok(d.q(REVOKE), storageKind);
-      assert.equal(addForm(d), null, 'no Add');
-      assert.equal(button(d, 'Add connector'), undefined);
-      assert.equal(toggle(d).getAttribute('aria-checked'), 'true', 'sharing that is still on is there too');
+      assert.equal(addForm(d), false, 'no Add');
+      assert.equal(!!button(d, 'Add connector'), false);
+      assert.equal(toggle(d)?.getAttribute('aria-checked'), 'true', 'sharing that is still on is there too');
       await d.click(d.q(REVOKE));
       await d.click(d.qa('[role=alertdialog] button').at(-1));
       await d.settle(100);
@@ -470,7 +471,7 @@ test('the Diary switched off: Devices lists what still has access, wherever the 
   }
   await withDom(server, { role: 'member', handler: world({ storageKind: 'webdav' }).handler }, async (d) => {
     await devicesList(d, false);
-    assert.equal(d.q('[data-diary-access]').childNodes.length, 0, 'nothing has access, nothing is shown');
+    assert.equal(d.q('[data-diary-access]')?.childNodes.length, 0, 'nothing has access, nothing is shown');
   });
 });
 
@@ -480,7 +481,7 @@ test('the Diary switched off and the list cannot be read: that is said, not left
   await withDom(server, { role: 'member', handler }, async (d) => {
     await devicesList(d, false);
     assert.ok(d.qa('[role=alert]').length > 0);
-    assert.equal(addForm(d), null);
+    assert.equal(addForm(d), false);
   });
 });
 
@@ -491,7 +492,7 @@ test('the Diary on, in own storage: Devices still offers Add, and its words do n
     assert.ok(addForm(d));
     assert.match(d.text(), /You can make one further up on this page/);
     assert.doesNotMatch(d.text(), /Settings › System › Devices/);
-    assert.equal(d.qa('button').find((b) => /^Open Devices/.test(b.textContent.trim())), undefined);
+    assert.equal(d.qa('button').some((b) => /^Open Devices/.test(b.textContent.trim())), false);
   });
   // Unknown storage: sharing may be switched on here as well.
   const w = withApp({ sharing: { ...SHARING_ON, eligible: true } });
