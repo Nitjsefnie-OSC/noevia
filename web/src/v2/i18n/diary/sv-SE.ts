@@ -299,6 +299,7 @@ export const SV_SE_DIARY: Record<DiaryKey, string> = {
   "diary.sh.connIntro": "En anslutning låter en annan app läsa och skriva dina dagboksfiler. Den ger ingen annan åtkomst: inte till dina chattar, projekt eller inställningar. Du kan återkalla den här när som helst.",
   "diary.sh.loadingConn": "Läser in dina anslutningar …",
   "diary.sh.noApp": "Ingen app är ansluten.",
+  "diary.sh.connOff": "Din dagbok är av, så de här apparna kan inte läsa den nu. De kan det igen när du slår på den.",
   "diary.sh.added": "Tillagd {date}",
   "diary.sh.revokeName": "Återkalla {name}",
   "diary.sh.nameIt": "Namnge den här anslutningen",

@@ -179,7 +179,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.devices.othersBusy": "Wird abgemeldet…",
   "settings.devices.othersAsk": "Alle anderen Geräte abmelden?",
   "settings.devices.othersBody": "Die anderen müssen sich neu anmelden, dieses nicht.",
-  "settings.devices.othersKeeps": "App-Schlüssel, App-Passwörter und freigegebene Apps bleiben.",
+  "settings.devices.othersKeeps": "App-Schlüssel, App-Passwörter und freigegebene Apps funktionieren weiter.",
   "settings.devices.othersLost": "Gerät verloren? Entferne Passkey in {account}, App-Passwort oder App in {devices}.",
   "settings.devices.othersConfirm": "Die anderen abmelden",
   "settings.devices.othersDone": "Alle anderen Geräte sind abgemeldet.",

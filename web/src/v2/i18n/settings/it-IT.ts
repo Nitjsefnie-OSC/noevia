@@ -179,7 +179,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.devices.othersBusy": "Disconnessione…",
   "settings.devices.othersAsk": "Disconnettere tutti gli altri dispositivi?",
   "settings.devices.othersBody": "Dovranno accedere di nuovo, questo no.",
-  "settings.devices.othersKeeps": "Chiavi, password e app approvate restano.",
+  "settings.devices.othersKeeps": "Le chiavi, le password e le app approvate continuano a funzionare.",
   "settings.devices.othersLost": "Ne hai perso uno? Rimuovi passkey in {account}, password per le app o app in {devices}.",
   "settings.devices.othersConfirm": "Disconnetti gli altri",
   "settings.devices.othersDone": "Tutti gli altri dispositivi sono disconnessi.",
