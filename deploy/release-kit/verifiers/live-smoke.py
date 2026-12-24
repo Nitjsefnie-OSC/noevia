@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Post-cutover live smoke check (synthetic QA accounts only; never touches Diary)."""
 import argparse
+import base64
 import http.cookiejar
 import json
 import os
+import socket
+import ssl
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from diary_lock import refused_by_lock
@@ -60,6 +64,53 @@ def parse_args(argv=None):
     return args
 
 
+def open_socket(base, path, headers):
+    """The status line's number of a WebSocket handshake; the socket is closed at once."""
+    url = urllib.parse.urlsplit(base)
+    secure = url.scheme == "https"
+    port = url.port or (443 if secure else 80)
+    raw = socket.create_connection((url.hostname, port), timeout=30)
+    try:
+        if secure:
+            raw = ssl.create_default_context().wrap_socket(raw, server_hostname=url.hostname)
+        lines = [f"GET {path} HTTP/1.1", f"Host: {url.netloc}", "Connection: Upgrade", "Upgrade: websocket",
+                 "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: " + base64.b64encode(os.urandom(16)).decode(),
+                 *(f"{k}: {v}" for k, v in headers.items())]
+        raw.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+        return int(raw.recv(64).split(b" ")[1])
+    finally:
+        raw.close()
+
+
+def phone_app(check, req, anon, admin, jar, base):
+    """The Hermes phone app's way in (docs/hermes-phone-app.md), with a key of its own that is revoked afterwards. A Diary
+    lock on another key must not stop it (Dec 24, 2026: it did). Hermes itself being down (502) is not this check's business."""
+    status_path = "/app/hermes/api/status"
+    csrf = {"X-CSRF-Token": next((urllib.parse.unquote(c.value) for c in jar if c.name == "cowork_csrf"), "")}
+    st, _, txt = req(admin, "POST", "/api/admin/service-tokens",
+                     {"label": "qa release check", "scopes": ["workspace:hermes"]}, headers=csrf)
+    if not check(st == 201, f"phone app: QA admin makes an app key -> {st}"):
+        return
+    made = json.loads(txt)
+    try:
+        st, _, txt = req(anon, "GET", status_path)
+        if st == 404:
+            print("NOTE: no Hermes workspace on this server, the phone app is not checked")
+            return
+        plain = st == 200 and json.loads(txt) == {"auth_required": False, "auth_providers": [], "auth_flows": []}
+        check(plain, f"phone app: the first question without a key -> {st} (want 200 and nothing about Hermes)")
+        key = {"X-Noevia-Proxy-Token": made["token"]}
+        st, _, _ = req(anon, "GET", status_path, headers=key)
+        check(st in (200, 502), f"phone app: status with its key in a header of its own -> {st} (want 200)")
+        st = open_socket(base, "/app/hermes/api/ws", key)
+        check(st in (101, 502), f"phone app: chat connection with its key -> {st} (want 101)")
+        st, _, txt = req(anon, "GET", "/app/hermes/api/sessions")
+        check(st == 401 and "code" not in json.loads(txt or "{}"), f"phone app: anything else without a key -> {st} (want 401)")
+    finally:
+        st, _, _ = req(admin, "DELETE", f"/api/admin/service-tokens/{made['id']}", headers=csrf)
+        check(st == 200, f"phone app: the key is revoked -> {st}")
+
+
 def main(argv=None):
     args = parse_args(argv)
     base = args.base_url
@@ -78,6 +129,7 @@ def main(argv=None):
         if not cond:
             bad += 1
         print(("PASS: " if cond else "FAIL: ") + msg)
+        return bool(cond)
 
     def req(opener, method, path, body=None, headers=None):
         hdrs = {"Origin": base, "User-Agent": "Mozilla/5.0"}
@@ -181,6 +233,8 @@ def main(argv=None):
         f"GET /api/features status={st} hermesDiaryBridge={flags.get('hermesDiaryBridge')} "
         f"brainHandover={flags.get('brainHandover')} memoryIdentity={flags.get('memoryIdentity')}",
     )
+
+    phone_app(check, req, anon, admin, cj_a, base)
 
     if bad:
         print(f"LIVE_SMOKE_FAIL bad={bad}")

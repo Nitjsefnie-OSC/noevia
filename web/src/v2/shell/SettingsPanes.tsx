@@ -7,6 +7,7 @@ import { Input } from '../components/ui/input';
 import { Switch } from '../components/ui/switch';
 import { Row, Section, Choice } from './settings-ui';
 import { MfaSection } from './MfaSection';
+import { SignedInDevices } from './SignedInDevices';
 import { NovieDiarySwitch } from './NovieDiarySwitch';
 export { StorageSection } from './StorageSection';
 import { AutoRolesEditor } from './AutoRolesEditor';
@@ -15,7 +16,7 @@ import {
   apiFetch, fetchFramingPreferences, fetchInstalledModels, fetchProfile, fetchProviders,
   fetchReasoningSettings, fetchRoutingDefault, fetchRoutingMode, fetchVaultMirrorPreferences, putRoutingDefault, revokeSession,
   removePasskey, renamePasskey, saveFramingPreferences, saveRoutingMode, saveVaultMirrorPreferences, updateFeatures, updateProfile,
-  type FramingPreferences, type PasskeyInfo, type RoutingModeSettings, type SessionInfo,
+  type FramingPreferences, type PasskeyInfo, type RoutingModeSettings,
 } from '../../shared/api';
 import { invalidateReasoningSettings } from '../../shared/model-reads';
 import { modelDisplayName } from '../../shared/model-display-name';
@@ -31,7 +32,6 @@ import '../i18n/settings';
 import '../i18n/shell';
 import { t as tNow, useT, type V2Key } from '../i18n';
 import { formatDateTime } from '../i18n/format';
-import { relativeTime } from '../../shared/spaces-format';
 import { notificationsEnabled, setNotificationsEnabled } from '../../shared/notify';
 
 // Settings pages on the live endpoints. Connections (storage sign-in, Google Drive) are built here in v2 (ConnectorsSection,
@@ -43,10 +43,6 @@ function userFacingMessage(e: unknown): string | undefined {
   const own = (e as Error & { userMessage?: unknown }).userMessage;
   return plainError(typeof own === 'string' && own ? new Error(own) : e, '');
 }
-
-/** A long-lived account can hold hundreds of sign-ins (#231): the list opens with this device and the 5 most recent others, and each "Show more" adds 20. */
-const OTHERS_FIRST = 5;
-const OTHERS_STEP = 20;
 
 export { Section, Row, Choice } from './settings-ui';
 
@@ -68,27 +64,6 @@ function LoadFailed() {
 }
 
 const when = (ms: number) => formatDateTime(ms);
-
-/** #231: this device first (only when the server flags it with `current: true`; any other value counts as not current), then the rest, most recently used first. */
-function splitSessions(sessions: SessionInfo[]): { thisDevice: SessionInfo | null; others: SessionInfo[] } {
-  const index = sessions.findIndex((s) => s.current === true);
-  const rest = sessions.filter((_, i) => i !== index);
-  const stamp = (s: SessionInfo) => (typeof s.lastSeenAt === 'number' ? s.lastSeenAt : 0) || (typeof s.createdAt === 'number' ? s.createdAt : 0);
-  return { thisDevice: index >= 0 ? sessions[index] : null, others: rest.sort((a, b) => stamp(b) - stamp(a)) };
-}
-
-/** One signed-in device: rows wrap on a phone, and the button keeps a 44 px touch target there. */
-function DeviceRow({ label, seen, action, actionLabel, onAction }: { label: string; seen: string; action: string; actionLabel: string; onAction: () => void }) {
-  return (
-    <li className="flex min-h-touch flex-wrap items-center gap-3 rounded-lg bg-surface p-3">
-      <span className="flex min-w-0 flex-1 basis-40 flex-col">
-        <span className="break-words text-sm text-fg">{label}</span>
-        <span className="break-words text-xs text-fg-muted">{seen}</span>
-      </span>
-      <Button size="sm" variant="ghost" className="max-md:min-h-touch" aria-label={actionLabel} onClick={onAction}>{action}</Button>
-    </li>
-  );
-}
 
 /** Send key and notifications: the account's choices (shared with the classic UI) plus this device's permission. */
 export function PreferencesSection({ act, part }: { act: (fn: () => Promise<unknown>, done: string | (() => string)) => Promise<boolean>; part: 'send' | 'notify' }) {
@@ -236,18 +211,14 @@ export function AccountPane() {
   const t = useT();
   const { user, signOut, setDiaryEnabled } = useSession();
   const [tick, setTick] = useState(0);
-  const [profile, , error] = useLoad(fetchProfile, [tick]);
+  const [profile, setProfile, error] = useLoad(fetchProfile, [tick]);
   const [name, setName] = useState(user.displayName);
   // The status is kept as words or as a function that words it: a confirmation worded at render time follows a language whose words arrive a moment later.
   const [status, setStatus] = useState<string | (() => string)>('');
-  const [othersShown, setOthersShown] = useState(OTHERS_FIRST);
   const act = async (fn: () => Promise<unknown>, done: string | (() => string)) => {
     setStatus('');
     try { await fn(); setStatus(() => done); setTick((n) => n + 1); return true; } catch (e) { setStatus(userFacingMessage(e) || t('common.didNotSave')); return false; }
   };
-  const { thisDevice, others } = splitSessions(profile?.sessions ?? []);
-  const total = others.length + (thisDevice ? 1 : 0);
-  const shownCount = Math.min(othersShown, others.length) + (thisDevice ? 1 : 0);
   const passkeys: PasskeyInfo[] = profile?.passkeys ?? [];
   const diary = profile?.user.diaryEnabled ?? user.diaryEnabled;
   return (
@@ -267,30 +238,14 @@ export function AccountPane() {
       </Section>
       <PasskeysSection passkeys={passkeys} act={act} />
       <MfaSection username={user.username} onStatus={(message) => setStatus(message)} />
-      <Section title={t('settings.devices.title')}>
-        <ul className="flex flex-col gap-3">
-          {thisDevice && (
-            <DeviceRow key={thisDevice.id} label={t('settings.devices.thisDevice')} seen={t('settings.devices.lastSeen', { when: relativeTime(thisDevice.lastSeenAt, t.locale) })}
-              action={t('common.signOut')} actionLabel={t('settings.devices.signOutNamed', { device: t('settings.devices.thisDevice') })}
-              onAction={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))} />
-          )}
-          {others.slice(0, othersShown).map((s) => {
-            const name = (s.userAgent || t('settings.devices.another')).slice(0, 60);
-            return <DeviceRow key={s.id} label={name} seen={t('settings.devices.lastSeen', { when: relativeTime(s.lastSeenAt, t.locale) })}
-              action={t('common.signOut')} actionLabel={t('settings.devices.signOutNamed', { device: name })}
-              onAction={() => void act(() => revokeSession(s.id), t('settings.devices.signedOut'))} />;
-          })}
-        </ul>
-        {others.length > OTHERS_FIRST && (
-          <>
-            <p role="status" aria-live="polite" aria-atomic="true" className="text-xs text-fg-muted">{t('settings.devices.count', { total, shown: shownCount })}</p>
-            <div className="flex flex-wrap gap-2">
-              {othersShown < others.length && <Button size="sm" variant="ghost" className="max-md:min-h-touch" onClick={() => setOthersShown((n) => n + OTHERS_STEP)}>{t('settings.devices.showMore')}</Button>}
-              {othersShown > OTHERS_FIRST && <Button size="sm" variant="ghost" className="max-md:min-h-touch" onClick={() => setOthersShown(OTHERS_FIRST)}>{t('settings.devices.showFewer')}</Button>}
-            </div>
-          </>
-        )}
-      </Section>
+      <SignedInDevices sessions={profile?.sessions ?? []} onSignOut={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}
+        onEnd={(id) => void act(() => revokeSession(id), t('settings.devices.signedOut'))}
+        reload={async () => {
+          const fresh = await fetchProfile();
+          if (!fresh.sessions) throw new Error('no session list');
+          setProfile(fresh);
+          return fresh.sessions;
+        }} />
       {(status || error) && <p role="status" className="text-xs text-fg-muted">{(typeof status === 'function' ? status() : status) || error}</p>}
       <Button variant="secondary" className="self-start" onClick={() => void signOut().catch(() => window.alert(t('shell.signOutFailed')))}><LogOut /> {t('common.signOut')}</Button>
     </>

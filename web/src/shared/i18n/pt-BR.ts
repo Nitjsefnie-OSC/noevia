@@ -308,6 +308,7 @@ export const PT_BR: Catalogue = {
   'chat.paused.declined': "Nada foi alterado: você recusou {tools}.",
   'chat.paused.declinedNone': "Nada foi alterado.",
   'chat.paused.unanswered': "Nada foi alterado: o tempo acabou antes de você responder. Não executado: {tools}.",
+  'chat.paused.withdrawn': "Nada foi alterado: a página foi fechada ou recarregada antes de você responder. Não executado: {tools}.",
   'chat.paused.approved': "A resposta terminou após a etapa que você aprovou, porque a página foi fechada ou recarregada. O resultado está acima.",
   'chat.paused.approvedApplied.one': "{count} alteração foi salva. A resposta terminou ali, porque a página foi fechada ou recarregada.",
   'chat.paused.approvedApplied.other': "{count} alterações foram salvas. A resposta terminou ali, porque a página foi fechada ou recarregada.",

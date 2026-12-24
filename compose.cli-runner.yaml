@@ -24,11 +24,12 @@ services:
     restart: unless-stopped
     read_only: true
     # Root inside, with only what giving each account its own uid needs: SETUID/SETGID (spawn as the
-    # account), CHOWN and DAC_OVERRIDE (make and delete homes owned by those uids), KILL (end an
-    # account's sign-in). no-new-privileges: nothing it starts can gain privileges by exec.
+    # account), CHOWN (give a home to that uid), KILL (end an account's sign-in). No DAC_OVERRIDE: what
+    # lies in a home it handles with that account's own rights. no-new-privileges: nothing it starts can
+    # gain privileges by exec.
     user: "0:0"
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt: [no-new-privileges:true]
     mem_limit: 3g
     pids_limit: 512

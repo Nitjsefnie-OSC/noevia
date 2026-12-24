@@ -16,5 +16,6 @@ expect 1 "$fx/violation"
 expect 1 "$fx/violation-in-tools"
 expect 1 "$fx/allowlisted-read"
 expect 1 "$fx/allowlisted-open"
+expect 1 "$fx/allowlisted-handle"
 [ $bad -eq 0 ] && echo "test-no-cli-credential-access: ok" || echo "test-no-cli-credential-access: FAILED"
 exit $bad

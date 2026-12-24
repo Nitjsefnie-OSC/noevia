@@ -1554,6 +1554,55 @@ fn a_privileged_runner_needs_no_right_over_other_users_files() {
     assert!(other.join("keep").exists());
 }
 
+/// A directory the runner made and did not get to give away is given to the account when it is met, so the account signs
+/// in and is deleted as usual. One that is another account's is left alone. Needs root.
+#[test]
+fn a_directory_left_with_the_runner_is_given_to_its_account() {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+    if !is_root() {
+        eprintln!("SKIPPED (needs root): a_directory_left_with_the_runner_is_given_to_its_account");
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(t.path(), PermissionsExt::from_mode(0o755)).unwrap();
+    let r = Runner::start(t.path());
+    sign_in(&r, A, Cli::Claude);
+    let account = t.path().join("homes/20001");
+    let owner = |p: &Path| std::fs::metadata(p).unwrap().uid();
+    // `mode`: closed to the account, or open to look at.
+    let leave = |p: &Path, mode| {
+        std::fs::create_dir_all(p).unwrap();
+        std::fs::set_permissions(p, PermissionsExt::from_mode(mode)).unwrap();
+        chown(p, Some(0), Some(0)).unwrap();
+    };
+    leave(&account.join("agy"), 0o700);
+    leave(&account.join("agy/.tmp"), 0o755);
+    sign_in(&r, A, Cli::Agy);
+    for dir in ["agy", "agy/.tmp"] {
+        assert_eq!(owner(&account.join(dir)), 20001, "{dir}");
+    }
+    // The whole home of a CLI that is signed in: the sign-in in it is still ended at the provider.
+    leave(&account.join("claude"), 0o700);
+    let (a, _, raw) = r.call(&r.req(A, Op::Refresh, Some(Cli::Claude)));
+    assert!(a.ok && raw.contains("signed_in"), "{raw}");
+    assert_eq!(owner(&account.join("claude")), 20001);
+    // Another account's directory is not given away, and nothing starts in it.
+    let theirs = account.join("codex");
+    std::fs::create_dir(&theirs).unwrap();
+    chown(&theirs, Some(20002), Some(20002)).unwrap();
+    let (a, _, raw) = r.call(&r.req(A, Op::Login, Some(Cli::Codex)));
+    assert_eq!(a.refusal, Some(Refusal::Internal), "{raw}");
+    assert_eq!(owner(&theirs), 20002);
+    std::fs::remove_dir(&theirs).unwrap();
+    // Deletion meets one inside a home.
+    leave(&account.join("claude/x"), 0o700);
+    leave(&account.join("claude/x/y"), 0o700);
+    std::fs::write(account.join("claude/x/y/file"), b"x").unwrap();
+    let (a, _, raw) = r.call(&r.req(A, Op::Wipe, None));
+    assert!(a.ok && a.revoke_confirmed == Some(true), "{raw}");
+    assert!(!account.exists());
+}
+
 /// Kernel isolation (plan §E4): account B's process cannot read account A's home. Needs root (the
 /// runner must setuid); without it this test does not run and says so.
 #[test]

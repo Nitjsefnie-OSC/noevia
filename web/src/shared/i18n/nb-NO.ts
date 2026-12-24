@@ -308,6 +308,7 @@ export const NB_NO: Catalogue = {
   'chat.paused.declined': "Ingenting ble endret: Du avslo {tools}.",
   'chat.paused.declinedNone': "Ingenting ble endret.",
   'chat.paused.unanswered': "Ingenting ble endret: Tiden gikk ut før du svarte. Ikke kjørt: {tools}.",
+  'chat.paused.withdrawn': "Ingenting ble endret: Siden ble lukket eller lastet på nytt før du svarte. Ikke kjørt: {tools}.",
   'chat.paused.approved': "Svaret sluttet etter steget du godkjente, fordi siden ble lukket eller lastet på nytt. Resultatet står ovenfor.",
   'chat.paused.approvedApplied.one': "{count} endring ble lagret. Svaret sluttet der, fordi siden ble lukket eller lastet på nytt.",
   'chat.paused.approvedApplied.other': "{count} endringer ble lagret. Svaret sluttet der, fordi siden ble lukket eller lastet på nytt.",
