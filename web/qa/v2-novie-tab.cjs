@@ -67,6 +67,8 @@ async function walk(browser, size, scheme) {
   const { child, base } = await stub(true);
   const ctx = await browser.newContext({ viewport: { width: size.width, height: size.height }, colorScheme: scheme, isMobile: !!size.phone, hasTouch: !!(size.phone || size.touch), reducedMotion: 'reduce' });
   try {
+    // This script presses the button. What the page asks by itself has a script of its own (v2-novie-home.cjs).
+    await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; });
     await ctx.addInitScript((s) => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify(s)); } catch { /* none */ } }, scheme);
     const page = await ctx.newPage();
     const wrong = [];
@@ -89,9 +91,10 @@ async function walk(browser, size, scheme) {
     if (!page.url().endsWith('#/agents')) await page.goto(`${base}/#/agents`);
     await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(400);
-    check(await page.locator('.nt button').count() === 1, `${at}: locked: one button`);
+    check(await page.locator('.nt-middle button').count() === 1 && await page.locator('.nt-stop button').count() === 1, `${at}: locked: one button, and below it what stops the old tasks`);
     check(await page.locator('[data-novie-first]').isVisible(), `${at}: the sentence about the finger, before the first use`);
     if (!size.touch) check(/Novie/.test(await page.locator(size.phone ? '[data-phone-tab="agent"]' : '.slim-item').first().innerText()), `${at}: the tab is called Novie`);
+    check(await page.locator('.second-menu, main [data-menu-button]').count() === 0, `${at}: locked: no menu`);
     await fits('locked');
     await shot('1-locked');
     // Without a passkey on this device: still locked, in words.
@@ -182,7 +185,7 @@ async function walk(browser, size, scheme) {
 
     await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
     await say('#asleep good night');
-    await page.getByText(/Kept for her\. She answers first thing at/).waitFor({ timeout: 5000 });
+    await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     if (size.phone) check(await page.locator('.nt-bar small').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the bar says it whole`);
     await shot('9-asleep');
     await answered(7);
@@ -213,10 +216,10 @@ async function walk(browser, size, scheme) {
     // Asleep, and the page opened again.
     await door(base, { novie: 'asleep' });
     await say('#asleep #slow for tomorrow');
-    await page.getByText(/Kept for her\./).waitFor({ timeout: 5000 });
+    await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     await page.reload();
     await page.getByText(/She has your message, and it goes on then\./).waitFor({ timeout: 15000 });
-    check(/Asleep until|until/.test(await page.locator(size.phone ? '.nt-bar small' : '.nt-head p').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
+    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
     await page.locator('[data-novie-stop]').click();
     await answered(10);
     await door(base, { novie: 'awake' });
@@ -250,6 +253,8 @@ async function walk(browser, size, scheme) {
 
     // Her question while he reads further up.
     await say('#command while I read');
+    // Up only once she has begun: before her first word the page still follows his own message.
+    await page.waitForFunction(() => /I want/.test(document.querySelector('[data-novie-live]')?.textContent || ''), null, { timeout: 8000 });
     await page.locator('.nt-scroll').evaluate((el) => { el.scrollTop = 0; });
     const pill = page.locator('[data-novie-below="question"]');
     await pill.waitFor({ timeout: 8000 });

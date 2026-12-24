@@ -12,22 +12,37 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { apiFetch } from '../../shared/api';
 import { safeLocal } from '../../shared/safe-storage';
 import { registerNovieClearer } from './streaming-state';
+import { tellHer } from './novie-mood';
+import { stillOpening, takeOpening } from '../shell/novie-opening';
 
 const BASE = '/api/novie-tab';
 export const FIVE_MINUTES = 300_000;
 /** The door says something every 15 s. */
 export const QUIET_MS = 60_000;
+/**
+ * When his passkey is asked for: 'opening' (by itself, once, right after the app was loaded: shell/novie-opening.ts; everywhere else the button) or 'press' (only
+ * the button). This one line decides. The limits are Security's (Dec 24, 2026); "Allow once" never asks by itself.
+ */
+export type Asks = 'press' | 'opening';
+export const UNLOCK_ASKS: Asks = 'opening';
+/** After a No nothing asks by itself for an hour, a reload included. */
+const NO = 'noevia.v2.novieTab.no.';
+const AN_HOUR = 3_600_000;
+/** A browser that wants a press first refuses at once. Nobody says no that fast. */
+const AT_ONCE = 1000;
 /** How long to wait before asking again: while nothing gets through, and while she is not there. */
 const RETRY_MS = [2000, 5000, 10_000, 30_000] as const;
 const AWAY_MS = 30_000;
+/** How often she is asked how she is while nothing else asks. The menus forget what is older (novie-mood.ts). */
+const LOOK_MS = 120_000;
 /** How often the page looks for an answer that she keeps (an hour), or may still give (about four minutes). */
 const LOOKS = { kept: 120, away: 12 } as const;
 const HEARD = 'noevia.v2.novieTab.heard.';
 const PAGE = 50;
 
-/** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed. */
+/** Why something did not work: the server's codes, `lost` for a line that broke or never came up, `cancelled` for a passkey window that was closed, `not_now` for one that was not opened. */
 export type Code = 'bad_request' | 'too_large' | 'locked' | 'touch_refused' | 'challenge_over' | 'not_found' | 'approval_over' | 'already_sent' | 'too_many'
-  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey';
+  | 'away' | 'door_failed' | 'lost' | 'update' | 'cancelled' | 'no_passkey' | 'not_now';
 export type Mood = 'awake' | 'answering' | 'asleep' | 'away';
 /** Why an answer of hers failed. `kept`: she has the message and answers later, so it is never to be sent again; the page makes `back` of it once she is there
  *  again, and `silent` when nothing has come for an hour. `away`: she may have it and still answer; `gone` is what becomes of that when nothing has come. */
@@ -73,6 +88,8 @@ export interface Deps {
   now: () => number;
   later: (fn: () => void, ms: number) => () => void;
   visible: () => boolean;
+  /** The moment right after loading: `take` is true once, `still` as long as it lasts, in view and with the focus. */
+  opening: { take: () => boolean; still: () => boolean };
 }
 
 const realDeps: Deps = {
@@ -82,6 +99,7 @@ const realDeps: Deps = {
   now: () => Date.now(),
   later: (fn, ms) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); },
   visible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  opening: { take: takeOpening, still: stillOpening },
 };
 
 class Refused extends Error {
@@ -138,8 +156,11 @@ export class NovieTab {
   /** The server's clock minus this device's. */
   private skew = 0;
   private readonly answered = new Set<string>();
+  private stopping: Promise<boolean> | null = null;
+  /** Her door itself said "not unlocked", and no question of hers waits. */
+  private onlyLocked = false;
 
-  constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null) {
+  constructor(readonly userId: string, private readonly deps: Deps = realDeps, unsent: Unsent | null = null, readonly asks: Asks = UNLOCK_ASKS) {
     if (unsent) { this.kept = unsent.kept; this.state = { ...START, draft: unsent.draft }; }
   }
 
@@ -157,11 +178,20 @@ export class NovieTab {
   private set(next: Partial<NovieState>): void {
     if (this.closed) return;
     this.state = { ...this.state, ...next };
+    this.tell();
     for (const fn of [...this.listeners]) fn();
   }
+  /** What the menus may know: only what is really known. */
+  private tell(): void {
+    const { at, mood, live, card } = this.state;
+    const running = at === 'open' && !!live?.run;
+    if (this.closed) { tellHer(null); return; }
+    tellHer({ at, mood: at !== 'open' || mood === 'away' ? null : mood === 'asleep' ? 'asleep' : 'awake', running, working: running && !live?.asleepUntil && !live?.lost && !card, asleepOver: running && !!live?.asleepUntil, stop: this.stopHer });
+  }
+  private readonly stopHer = (): Promise<boolean> => this.stop();
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { this.closed = true; this.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; }
+  close(): void { this.closed = true; this.stream?.abort(); this.waiting?.(); this.state = START; this.kept = null; this.unknown = null; this.owed = []; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -192,7 +222,10 @@ export class NovieTab {
     }
     this.polls = 0;
     this.fails = 0;
+    const opening = this.deps.opening.take() && this.asks === 'opening';
     await this.refresh(true);
+    const no = Number(safeLocal.get(NO + this.userId));
+    if (opening && this.onlyLocked && this.state.at === 'locked' && !(no && Math.abs(this.deps.now() - no) < AN_HOUR) && this.deps.opening.still()) await this.unlock(true);
   }
 
   /** Asks again in a while, once. */
@@ -209,6 +242,11 @@ export class NovieTab {
   /** What is on its way no longer counts, and nothing is asked until somebody says so. */
   private hush(): void { this.turn += 1; this.asking = false; this.waiting?.(); this.waiting = null; }
 
+  /** How she is, now and then: "Awake" must not stand there from hours ago. Not while something else asks or waits; the wait until she wakes doesn't count, she may wake sooner. */
+  look(): Promise<void> {
+    return this.state.at === 'open' && !this.closed && !this.stream && !this.asking && (!this.waiting || this.state.mood === 'asleep') && this.deps.visible() ? this.refresh(false) : Promise.resolve();
+  }
+
   /** Asks how she is and, when there may be something new (always with `whole`), for what was said. */
   private async refresh(whole: boolean): Promise<void> {
     if (this.closed) return;
@@ -216,10 +254,11 @@ export class NovieTab {
     const turn = this.turn;
     const late = () => this.closed || this.turn !== turn;
     this.asking = true;
+    this.onlyLocked = false;
     try {
       const status = await this.ask<Status>('GET', '/status');
       if (late()) return;
-      if (!status.unlocked) { this.lock(); return; }
+      if (!status.unlocked) { if (status.approval) this.show(status.approval); this.lock(); this.onlyLocked = !this.state.card && !this.state.live; return; }
       const [run] = status.runs ?? [];
       const live = this.state.live;
       const followed = !!live && !run;
@@ -348,15 +387,27 @@ export class NovieTab {
     }
   }
 
-  async unlock(): Promise<void> {
+  /** `byItself`: nobody pressed (open() decides). It says nothing when the browser wants a press first: the button is there. */
+  async unlock(byItself = false): Promise<void> {
     if (this.state.unlocking) return;
     this.set({ unlocking: true, unlockWhy: null });
+    let shown = 0;
     try {
-      const answer = await this.touch(() => this.ask('POST', '/unlock', { step: 'begin' }));
+      const answer = await this.touch(async () => {
+        const asked = await this.ask<{ challenge_id: string; options: unknown }>('POST', '/unlock', { step: 'begin' });
+        if (this.closed || (byItself && !this.deps.opening.still())) throw new Refused('not_now');
+        shown = this.deps.now();
+        return asked;
+      });
       await this.ask('POST', '/unlock', { step: 'answer', ...answer });
       safeLocal.set(HEARD + this.userId, '1');
       if (this.stream) this.set({ at: 'open' }); else await this.refresh(true);
-    } catch (e) { this.set({ unlockWhy: codeOf(e).code }); } finally { this.set({ unlocking: false }); }
+    } catch (e) {
+      const { code } = codeOf(e);
+      const browsers = byItself && code === 'cancelled' && this.deps.now() - shown < AT_ONCE;
+      if (!browsers && ['cancelled', 'no_passkey', 'touch_refused', 'challenge_over'].includes(code)) safeLocal.set(NO + this.userId, String(this.deps.now()));
+      this.set({ unlockWhy: browsers || code === 'not_now' ? null : code });
+    } finally { this.set({ unlocking: false }); }
   }
   /** Whether he has already been told about a finger asked for out of nowhere. */
   heard(): boolean { return safeLocal.get(HEARD + this.userId) === '1'; }
@@ -456,8 +507,8 @@ export class NovieTab {
       case 'text': this.set({ mood: 'answering', live: { ...live, began: true, text: live.text + String(e.add), tool: null, asleepUntil: null } }); return;
       case 'aside': this.set({ mood: 'answering', live: { ...live, began: true, aside: String(e.text), asleepUntil: null } }); return;
       case 'tool': this.set({ mood: 'answering', live: { ...live, began: true, tool: e.state === 'started' ? String(e.name) : null, asleepUntil: null } }); return;
-      case 'approval': this.show(e as unknown as Card); return;
-      case 'approval_over': this.decided(String(e.request), e.result as Outcome); return;
+      case 'approval': this.set({ live: { ...live, began: true } }); this.show(e as unknown as Card); return;
+      case 'approval_over': if (this.state.card?.request === e.request) this.decided(String(e.request), e.result as Outcome); return; // only of the one he sees
       case 'reply': {
         // At her step limit she stopped by herself and summed up: that is her answer, not a fault.
         const limit = e.result === 'failed' && e.code === 'limit';
@@ -471,19 +522,28 @@ export class NovieTab {
       }
       case 'end': heard.over = true; return;
       case 'error': heard.over = true; throw refusedBy(e);
-      default: // `alive`, or something newer than this page
+      case 'alive': this.tell(); return; // a long quiet step: she is still at it
+      default: // something newer than this page
     }
   }
 
-  async stop(): Promise<void> {
+  /** Whether nothing of hers runs on because of it: true too when there was nothing to stop any more. */
+  async stop(): Promise<boolean> {
     const live = this.state.live;
-    if (!live?.run || live.stopping) return;
+    if (!live?.run) return !live;
+    if (this.stopping) return this.stopping;
+    if (live.stopping) return true;
+    this.stopping = this.askStop(live, live.run).finally(() => { this.stopping = null; });
+    return this.stopping;
+  }
+  private async askStop(live: Live, run: string): Promise<boolean> {
     this.set({ live: { ...live, stopping: true }, note: null });
-    try { await this.ask('POST', '/stop', { run: live.run }); if (!this.stream) await this.refresh(false); } catch (e) {
+    try { await this.ask('POST', '/stop', { run }); if (!this.stream) await this.refresh(false); return true; } catch (e) {
       const { code, retryAfter } = codeOf(e);
-      if (!this.state.live) return;
-      if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.stream) await this.refresh(true); return; }
+      if (!this.state.live) return true;
+      if (code === 'not_found') { this.set({ live: { ...this.state.live, stopping: false, run: null } }); if (!this.stream) await this.refresh(true); return true; }
       this.set({ live: { ...this.state.live, stopping: false }, note: { code, cameBack: false, retryAfter } });
+      return false;
     }
   }
 
@@ -515,7 +575,8 @@ export class NovieTab {
     this.set({ cardBusy: true, cardWhy: null });
     try {
       const touch = choice === 'once' ? await this.touch(() => this.ask('POST', '/approval', { step: 'begin', ...which })) : {};
-      await this.ask('POST', '/approval', { step: 'answer', ...which, ...touch });
+      const done = await this.ask<{ choice?: string }>('POST', '/approval', { step: 'answer', ...which, ...touch });
+      if (done.choice !== choice) throw new Refused('door_failed');
       this.decided(card.request, choice);
     } catch (e) {
       const { code } = codeOf(e);
@@ -543,6 +604,7 @@ const failedBy = (code: unknown): Failed => (FAILED.has(code) ? code as Failed :
 const said = (m: HistoryPage['messages'][number]): Said => ({ kind: 'said', id: m.message, who: m.who, at: m.at, text: m.text, cut: m.cut, pictures: m.pictures });
 
 let current: NovieTab | null = null;
+let looking: ReturnType<typeof setInterval> | null = null;
 /** What he had written when his session ran out, until he is signed in again: in this page's memory only, and for him only. */
 let unsent: Unsent | null = null;
 /** The one chat of this account in this tab. It stays when he looks at another page, and goes with the account. */
@@ -551,6 +613,9 @@ export function novieTabOf(userId: string): NovieTab {
     current?.close();
     current = new NovieTab(userId, undefined, unsent?.userId === userId ? unsent : null);
     unsent = null;
+    // Also while he is on another page: her sign in the menus says how she is.
+    looking ??= setInterval(() => { void current?.look(); }, LOOK_MS);
+    (looking as { unref?: () => void }).unref?.();
   }
   return current;
 }
