@@ -97,4 +97,12 @@ export const PT_BR_NOVIE: Record<NovieKey, string> = {
   "novie.waits.changeThis": "Mudar: {text}",
   "novie.waits.taken": "Retirada. Ela não vai ler.",
   "novie.waits.toBox": "Colocar na caixa",
+  "novie.send.now": "Dizer à Novie agora",
+  "novie.send.long": "Isto é longo demais para dizer à Novie agora. Ela pode ler quando terminar.",
+  "novie.told.step": "A Novie lê isto no próximo passo.",
+  "novie.told.thought": "A Novie está no meio de um pensamento longo. Isto espera até o próximo passo ou o fim.",
+  "novie.told.read": "A Novie leu isto.",
+  "novie.told.next": "A Novie guarda isto para a sua próxima mensagem.",
+  "novie.told.asking": "A conexão caiu. Verificando se a Novie recebeu isto.",
+  "novie.why.notRead": "A Novie foi parada antes de ler isto.",
 };

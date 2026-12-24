@@ -29,6 +29,22 @@
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Bertha, of course.","cut":false,"pictures":0,"steps":1,"seconds":4},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":6,"event":"end"}
  ]},
+{"name":"send, a hint for the answer she is giving",
+ "request":{"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a06","do":"send","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","message_id":"e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c06","text":"Look in the other folder","while":"steer","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+ "answer":[
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a06","n":0,"event":"added","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","at":"thought"},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a06","n":1,"event":"added","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","at":"step"},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a06","n":2,"event":"read"},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a06","n":3,"event":"end"}
+ ]},
+{"name":"send, a hint that came too late and is her next message",
+ "request":{"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","do":"send","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","message_id":"e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c07","text":"Look in the other folder","while":"steer","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
+ "answer":[
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":0,"event":"queued","run":"r_8Cn3wQ8fLx3KcR5yVm1DsG"},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":1,"event":"text","add":"Found it."},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":2,"event":"reply","run":"r_8Cn3wQ8fLx3KcR5yVm1DsG","result":"completed","code":null,"text":"Found it.","cut":false,"pictures":0,"steps":0,"seconds":2},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":3,"event":"end"}
+ ]},
 {"name":"stop",
  "request":{"v":1,"id":"1f2e3d4c-3333-4b5a-8d7c-6b5a4f3e2d05","do":"stop","run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
  "answer":[
@@ -64,7 +80,7 @@
 {"name":"status",
  "request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
  "answer":[
-  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","n":0,"event":"state","unlocked":true,"until":"2026-12-25T02:00:00Z","novie":"answering","wakes":null,"runs":["r_4Xk9pS6dYv1HaM8tGj5CzE","r_7Bn2wQ8fLx3KcR5yVm1DsG"],"waiting":[{"run":"r_7Bn2wQ8fLx3KcR5yVm1DsG","message_id":"e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c05","since":1798099453000,"why":"behind","text":"And the lime?","cut":false}],"approval":null},
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","n":0,"event":"state","unlocked":true,"until":"2026-12-25T02:00:00Z","novie":"answering","wakes":null,"runs":["r_4Xk9pS6dYv1HaM8tGj5CzE","r_7Bn2wQ8fLx3KcR5yVm1DsG"],"waiting":[{"run":"r_7Bn2wQ8fLx3KcR5yVm1DsG","message_id":"e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c05","since":1798099453000,"why":"behind","text":"And the lime?","cut":false}],"steer":true,"added":[{"run":"r_4Xk9pS6dYv1HaM8tGj5CzE","message_id":"e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c06","since":1798099454000,"at":"step","text":"Look in the other folder","cut":false}],"approval":null},
   {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","n":1,"event":"end"}
  ]},
 {"name":"status without a pass",
@@ -111,6 +127,7 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"already_sent","retry_after":null,"run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"too_many","retry_after":10},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"away","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_read","retry_after":null},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"door_failed","retry_after":null}
 ]
 }

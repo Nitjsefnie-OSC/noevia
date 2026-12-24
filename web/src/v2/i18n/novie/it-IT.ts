@@ -97,4 +97,12 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.waits.changeThis": "Modifica: {text}",
   "novie.waits.taken": "Ritirato. Non lo leggerà.",
   "novie.waits.toBox": "Rimettilo nel campo",
+  "novie.send.now": "Dillo a Novie adesso",
+  "novie.send.long": "È troppo lungo per dirlo a Novie adesso. Potrà leggerlo quando avrà finito.",
+  "novie.told.step": "Novie lo leggerà al prossimo passo.",
+  "novie.told.thought": "Novie è nel mezzo di un lungo pensiero. Questo aspetta il prossimo passo o la fine.",
+  "novie.told.read": "Novie lo ha letto.",
+  "novie.told.next": "Novie lo tiene per il tuo prossimo messaggio.",
+  "novie.told.asking": "La linea si è interrotta. Si sta verificando se Novie ce l’ha.",
+  "novie.why.notRead": "Novie è stata fermata prima di leggerlo.",
 };

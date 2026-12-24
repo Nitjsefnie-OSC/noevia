@@ -97,4 +97,12 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.waits.changeThis": "Wijzigen: {text}",
   "novie.waits.taken": "Teruggenomen. Ze leest het niet.",
   "novie.waits.toBox": "In het veld zetten",
+  "novie.send.now": "Nu tegen Novie zeggen",
+  "novie.send.long": "Dit is te lang om nu aan Novie te vertellen. Ze kan het lezen als ze klaar is.",
+  "novie.told.step": "Novie leest dit bij de volgende stap.",
+  "novie.told.thought": "Novie zit midden in één lange gedachte. Dit wacht tot de volgende stap of het einde.",
+  "novie.told.read": "Novie heeft dit gelezen.",
+  "novie.told.next": "Novie heeft dit voor je volgende bericht.",
+  "novie.told.asking": "De verbinding viel weg. Er wordt nagegaan of Novie dit heeft.",
+  "novie.why.notRead": "Novie werd gestopt voordat ze dit las.",
 };
