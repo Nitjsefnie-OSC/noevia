@@ -484,19 +484,27 @@ async fn no_reason_and_no_number_costs_her_answer() {
         for (k, value) in more.as_object().unwrap() {
             v[k] = value.clone();
         }
-        async move {
-            all("me", &format!("{v}\n")).await.0[0]
-                .for_page()
-                .unwrap()
-        }
+        async move { all("me", &format!("{v}\n")).await.0[0].for_page().unwrap() }
     };
     for unknown in [json!("moonstruck"), json!(7), json!(null), json!({"a": 1})] {
         let told = reply("failed", json!({"code": unknown})).await;
-        assert_eq!((&told["code"], &told["text"]), (&json!("failed"), &json!("Hm.")));
+        assert_eq!(
+            (&told["code"], &told["text"]),
+            (&json!("failed"), &json!("Hm."))
+        );
     }
-    let told = reply("completed", json!({"code": "kept", "steps": -1, "seconds": "long"})).await;
+    let told = reply(
+        "completed",
+        json!({"code": "kept", "steps": -1, "seconds": "long"}),
+    )
+    .await;
     assert_eq!(
-        (&told["code"], &told["steps"], &told["seconds"], &told["text"]),
+        (
+            &told["code"],
+            &told["steps"],
+            &told["seconds"],
+            &told["text"]
+        ),
         (&Value::Null, &Value::Null, &Value::Null, &json!("Hm."))
     );
     let told = reply("stopped", json!({"steps": 3, "seconds": 61})).await;

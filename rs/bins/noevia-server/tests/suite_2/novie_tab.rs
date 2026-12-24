@@ -1214,8 +1214,14 @@ async fn an_older_door_and_a_newer_one_both_work() {
         found.cloned().collect()
     };
     let steps = of(&him.say("#tool").await, "step");
-    assert_eq!((&steps[0]["state"], &steps[1]["state"]), (&json!("started"), &json!("done")));
-    assert_eq!((&steps[0]["step"], &steps[0]["kind"]), (&steps[1]["step"], &json!("memory")));
+    assert_eq!(
+        (&steps[0]["state"], &steps[1]["state"]),
+        (&json!("started"), &json!("done"))
+    );
+    assert_eq!(
+        (&steps[0]["step"], &steps[0]["kind"]),
+        (&steps[1]["step"], &json!("memory"))
+    );
     assert!(steps[0]["since"].is_u64());
 
     let bad = him.say("#badstep #newer").await;
@@ -1227,7 +1233,10 @@ async fn an_older_door_and_a_newer_one_both_work() {
     assert!(!json!(bad).to_string().contains(DOORS_MARKER));
 
     let dozed = him.say("#dozes").await;
-    assert_eq!(names(&dozed), ["accepted", "text", "asleep", "text", "reply", "end"]);
+    assert_eq!(
+        names(&dozed),
+        ["accepted", "text", "asleep", "text", "reply", "end"]
+    );
     for (word, code) in [
         ("#fail-kept", "kept"),
         ("#fail-away", "away"),
@@ -1236,7 +1245,10 @@ async fn an_older_door_and_a_newer_one_both_work() {
         ("#fail-moonstruck", "failed"),
     ] {
         let reply = of(&him.say(word).await, "reply").remove(0);
-        assert_eq!((&reply["result"], &reply["code"]), (&json!("failed"), &json!(code)));
+        assert_eq!(
+            (&reply["result"], &reply["code"]),
+            (&json!("failed"), &json!(code))
+        );
     }
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
@@ -1245,11 +1257,20 @@ async fn an_older_door_and_a_newer_one_both_work() {
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
-    assert_eq!(names(&older), ["accepted", "aside", "tool", "text", "reply", "end"]);
+    assert_eq!(
+        names(&older),
+        ["accepted", "aside", "tool", "text", "reply", "end"]
+    );
     let reply = of(&older, "reply").remove(0);
-    assert_eq!((&reply["text"], &reply["code"], &reply["steps"]), (&json!("Bertha, of course."), &Value::Null, &Value::Null));
+    assert_eq!(
+        (&reply["text"], &reply["code"], &reply["steps"]),
+        (&json!("Bertha, of course."), &Value::Null, &Value::Null)
+    );
     let reply = of(&him.say("#fail").await, "reply").remove(0);
-    assert_eq!((&reply["code"], &reply["text"]), (&json!("failed"), &json!("I was about to say")));
+    assert_eq!(
+        (&reply["code"], &reply["text"]),
+        (&json!("failed"), &json!("I was about to say"))
+    );
 }
 
 #[tokio::test]
@@ -1412,7 +1433,9 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         assert!(!said.text.contains(MARKER), "{route}: {}", said.text);
         told.push((route, said));
     }
-    let step = told.iter().any(|(_, s)| s.text.contains("\"event\":\"step\"") && s.text.contains(MARKER));
+    let step = told
+        .iter()
+        .any(|(_, s)| s.text.contains("\"event\":\"step\"") && s.text.contains(MARKER));
     assert!(step, "his words were in a step, and are looked for below");
     let history = him.get("/history").await;
     assert!(history.text.contains(MARKER), "she does remember");
