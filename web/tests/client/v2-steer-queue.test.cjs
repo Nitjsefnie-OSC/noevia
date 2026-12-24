@@ -670,7 +670,7 @@ test('web#369 r2-3: a second Enter, Alt+Enter or Send during an early steer send
     await d.settle(200);
     assert.deepEqual(w.getChatPosts().map((p) => p.message), ['Slow first turn', 'Steer X']);
     assert.equal(box(d).value, '');
-    assert.doesNotMatch(d.text(), /Could not steer/);
+    assert.doesNotMatch(d.text(), /Could not send your message now/);
     w.endAll();
     await d.settle(80);
   });
@@ -857,7 +857,7 @@ test('web#369: steering a kept reply asks the server to stop, waits for the save
     await d.settle(150);
     assert.deepEqual(order, ['send Kept turn', 'stop', 'send Steer the kept reply']);
     assert.equal(box(d).value, '');
-    assert.doesNotMatch(d.text(), /Could not steer/);
+    assert.doesNotMatch(d.text(), /Could not send your message now/);
     for (const s of streams) { s.push({ type: 'done' }); s.end(); }
     await d.settle(80);
   });
@@ -911,7 +911,7 @@ for (const kept of [false, true]) {
       await startTurn(d, 'Stuck turn');
       await d.waitFor(() => w.posts.length === 1, { what: 'turn sent' });
       await steer(d, 'Steer into a hung stop');
-      await d.waitFor(() => d.text().includes('Could not steer'), { what: 'the steer gives up', timeout: 9000 });
+      await d.waitFor(() => d.text().includes('Could not send your message now'), { what: 'the steer gives up', timeout: 9000 });
       assert.deepEqual(w.sent(), ['Stuck turn']);
       assert.equal(box(d).value, 'Steer into a hung stop', 'the text stays to send again');
       const retry = d.q(kept ? 'button[aria-label="Stop and send now"]' : 'button[aria-label="Send"]');
@@ -933,10 +933,10 @@ test('web#369 F2: a Stop that saved nothing ends the wait and the steer is sent 
     await startTurn(d, 'Kept turn');
     await d.waitFor(() => d.text().includes('Part so far'), { what: 'kept reply streaming' });
     await steer(d, 'Steer anyway');
-    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not send your message now'), { what: 'steer settled', timeout: 9000 });
     await d.settle(200);
     assert.deepEqual(w.sent(), ['Kept turn', 'Steer anyway']);
-    assert.doesNotMatch(d.text(), /Could not steer/);
+    assert.doesNotMatch(d.text(), /Could not send your message now/);
     assert.equal(box(d).value, '');
     w.endAll();
     await d.settle(80);
@@ -958,7 +958,7 @@ test('web#369 F2: after a reload, a Stop that saved nothing sends the steer with
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
     await d.waitFor(() => d.text().includes('Half a reply') && stopButton(d), { what: 'waiting for the kept reply' });
     await steer(d, 'Steer after reload');
-    await d.waitFor(() => w.posts.length === 1 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    await d.waitFor(() => w.posts.length === 1 || d.text().includes('Could not send your message now'), { what: 'steer settled', timeout: 9000 });
     assert.deepEqual(w.sent(), ['Steer after reload']);
     assert.deepEqual(w.posts[0].history.map((h) => h.content), w.saved.map((h) => h.content));
     assert.doesNotMatch(d.text(), /Half a reply/);
@@ -994,7 +994,7 @@ test('web#369 F2: a Stop the server refuses sends nothing over the running turn'
     await startTurn(d, 'Kept turn');
     await d.waitFor(() => d.text().includes('Part so far'), { what: 'kept reply streaming' });
     await steer(d, 'Do not send this yet');
-    await d.waitFor(() => d.text().includes('Could not steer'), { what: 'refused' });
+    await d.waitFor(() => d.text().includes('Could not send your message now'), { what: 'refused' });
     await d.settle(2500);
     assert.deepEqual(w.sent(), ['Kept turn']);
     assert.equal(box(d).value, 'Do not send this yet');
@@ -1051,7 +1051,7 @@ test('noevia#4497: a save that takes 3 seconds is waited for, and the steer carr
     assert.deepEqual([reply.content, reply.stopped], ['Part so far', true]);
     await d.settle(2400);
     assert.deepEqual(w.sent(), ['Kept turn'], 'nothing is sent before the reply is saved');
-    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not send your message now'), { what: 'steer settled', timeout: 9000 });
     assert.deepEqual(w.sent(), ['Kept turn', 'Steer after a slow save']);
     assert.deepEqual(w.posts[1].history.map((h) => h.content), w.saved.map((h) => h.content));
     assert.equal(box(d).value, '');
@@ -1075,7 +1075,7 @@ test('noevia#4497: at the limit with the save still going on, a copy that lands 
   const w = steerWorld({ stop: (saved) => { setTimeout(() => saved.push(...KEPT_COPY), 2600); return { stopped: true, save: 'pending' }; } });
   await withDom(server, { hash: `#/chat/${CHAT1.id}`, handler: w.handler }, async (d) => {
     await steerKept(d, w, 'Steer past the limit');
-    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not send your message now'), { what: 'steer settled', timeout: 9000 });
     assert.deepEqual(w.sent(), ['Kept turn', 'Steer past the limit']);
     assert.deepEqual(w.posts[1].history.map((h) => h.content), w.saved.map((h) => h.content));
     w.endAll();
@@ -1087,7 +1087,7 @@ test('noevia#4497: a save that does not end sends nothing over it: the steer say
   const w = steerWorld({ stop: () => ({ stopped: true, save: 'pending' }) });
   await withDom(server, { hash: `#/chat/${CHAT1.id}`, handler: w.handler }, async (d) => {
     await steerKept(d, w, 'Steer over an open save');
-    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    await d.waitFor(() => w.posts.length === 2 || d.text().includes('Could not send your message now'), { what: 'steer settled', timeout: 9000 });
     assert.deepEqual(w.sent(), ['Kept turn']);
     assert.equal(box(d).value, 'Steer over an open save', 'the text stays to send again');
     assert.match(d.text(), /Part so far/);
@@ -1117,7 +1117,7 @@ test('noevia#4497: after a reload, a save that failed keeps the part of the repl
     await d.mount(d.React.createElement(WorkspaceProvider, null, d.React.createElement(ChatSurface)));
     await d.waitFor(() => d.text().includes('Half a reply') && stopButton(d), { what: 'waiting for the kept reply' });
     await steer(d, 'Steer after reload');
-    await d.waitFor(() => w.posts.length === 1 || d.text().includes('Could not steer'), { what: 'steer settled', timeout: 9000 });
+    await d.waitFor(() => w.posts.length === 1 || d.text().includes('Could not send your message now'), { what: 'steer settled', timeout: 9000 });
     assert.deepEqual(w.sent(), ['Steer after reload']);
     assert.deepEqual(w.posts[0].history.map((h) => h.content), [...w.saved.map((h) => h.content), 'Half a reply']);
     assert.match(d.text(), /Half a reply/);

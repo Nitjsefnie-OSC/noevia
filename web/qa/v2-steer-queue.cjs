@@ -213,17 +213,17 @@ async function runOn(p, opts) {
   await box.fill('holdstream Direct steer prompt');
   const words = async () => p.evaluate(() => {
     const at = (label) => { const el = document.querySelector(`button[aria-label="${label}"]`); const w = el?.querySelector('span'); const r = el?.getBoundingClientRect(); return { word: w && w.offsetParent !== null ? w.textContent : '', in: !!r && r.left >= 0 && r.right <= window.innerWidth + 0.5, whole: !!el && el.scrollWidth <= el.clientWidth + 1 }; };
-    return { stop: at('Stop and send now'), queue: at('Queue message'), over: document.documentElement.scrollWidth > window.innerWidth + 1 };
+    return { stop: at('Stop and send now'), queue: at('Queue message'), end: at('Stop generating'), over: document.documentElement.scrollWidth > window.innerWidth + 1 };
   });
   for (const width of phone ? [320, 390] : [1280]) {
     await p.setViewportSize({ width, height: phone ? 844 : 800 });
     const said = await words();
     check(said.stop.word === 'Stop and send now' && said.queue.word === 'Queue', `${tag} ${width}: both words stand on the buttons (${JSON.stringify(said)})`);
-    check(said.stop.in && said.queue.in && said.stop.whole && said.queue.whole && !said.over, `${tag} ${width}: and both fit`);
+    check(said.stop.in && said.queue.in && said.end.in && said.stop.whole && said.queue.whole && !said.over, `${tag} ${width}: and both fit, with Stop beside them`);
     // The longest words of the nine languages, in the same buttons.
     await p.evaluate(() => { for (const [l, w] of [['Stop and send now', 'Stoppen und jetzt senden'], ['Queue message', 'Einreihen']]) { const el = document.querySelector(`button[aria-label="${l}"] span`); el.dataset.was = el.textContent; el.firstChild.data = w; } });
     const long = await words();
-    check(long.stop.in && long.queue.in && long.stop.whole && long.queue.whole && !long.over, `${tag} ${width}: German fits too (${JSON.stringify(long)})`);
+    check(long.stop.in && long.queue.in && long.end.in && long.stop.whole && long.queue.whole && !long.over, `${tag} ${width}: German fits too (${JSON.stringify(long)})`);
     await p.evaluate(() => { for (const el of document.querySelectorAll('button span[data-was]')) { el.firstChild.data = el.dataset.was; delete el.dataset.was; } });
     await shot(p, `${tag}-words-${width}`);
   }
