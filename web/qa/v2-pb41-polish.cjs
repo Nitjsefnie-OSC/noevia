@@ -267,7 +267,8 @@ async function runViewport(browser, opts) {
     for (const page of ['appearance', 'layout', 'privacy', 'memory', 'account']) {
       await p.goto(`${BASE}/ui-v2.html#/settings/${page}`);
       // Settings renders as a full page on phones (a dialog only on wider screens).
-      const sw = p.locator('main [role="switch"], [role="dialog"] [role="switch"]');
+      if (page === 'appearance') { const colors = p.locator('[data-ap="colors"] h3 button'); await colors.waitFor({ state: 'visible', timeout: 10000 }); await colors.click(); } // its switch is in Colors
+      const sw = p.locator('main [role="switch"]:visible, [role="dialog"] [role="switch"]:visible');
       await sw.first().waitFor({ state: 'visible', timeout: 10000 });
       // A switch stays disabled until its page has read its value (Memory: until the memory settings answer), which takes longer than a fixed pause
       // when several scripts run at once: wait for one that can be used, then let the rest of the page settle.
