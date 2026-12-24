@@ -10,6 +10,7 @@ import { revokeOtherSessions, type SessionInfo } from '../../shared/api';
 import { relativeTime } from '../../shared/spaces-format';
 import '../i18n/common';
 import '../i18n/settings';
+import '../i18n/shell';
 import { useT } from '../i18n';
 import { cn } from '../lib/utils';
 import { deviceName } from '../lib/device-name';
@@ -125,7 +126,7 @@ export function SignedInDevices({ sessions, onSignOut, onEnd, reload }: {
               <AlertDialogTitle>{t('settings.devices.othersAsk')}</AlertDialogTitle>
               <AlertDialogDescription>{t('settings.devices.othersBody')}</AlertDialogDescription>
             </AlertDialogHeader>
-            <p className="text-sm text-fg-muted">{t('settings.devices.othersKeeps')} {t('settings.devices.othersLost', { page: t('settings.cat.accountsAi') })}</p>
+            <p className="text-sm text-fg-muted">{t('settings.devices.othersKeeps')} {t('settings.devices.othersLost', { account: t('settings.cat.accountsAi'), devices: t('settingsPage.devices') })}</p>
             <AlertDialogFooter className="flex-wrap">
               <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
               <AlertDialogAction className={buttonVariants({ variant: 'destructive' })} onClick={() => void endOthers()}>{t('settings.devices.othersConfirm')}</AlertDialogAction>

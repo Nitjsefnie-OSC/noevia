@@ -180,7 +180,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.devices.othersAsk": "Sair de todos os outros dispositivos?",
   "settings.devices.othersBody": "Eles terão que entrar de novo; este, não.",
   "settings.devices.othersKeeps": "Chaves, senhas de app e apps aprovados continuam funcionando.",
-  "settings.devices.othersLost": "Perdeu um? Remova também a chave de acesso e a chave para apps em {page}.",
+  "settings.devices.othersLost": "Perdeu um? Remova a chave de acesso em {account} e a senha de app ou o app em {devices}.",
   "settings.devices.othersConfirm": "Sair dos outros",
   "settings.devices.othersDone": "Todos os outros dispositivos foram desconectados.",
   "settings.devices.othersSomeLeft": "Alguns dispositivos ainda estão conectados. A lista mostra quais.",

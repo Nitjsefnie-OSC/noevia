@@ -206,6 +206,74 @@ test('the Hermes phone app section is on Devices, for an administrator with the 
   }
 });
 
+/** Every section title found under the place called `name`: a group, or a page inside one, by the words on screen. */
+async function titlesUnder(d, name, phone) {
+  const text = (el) => el?.textContent.trim();
+  const titles = (root) => [...root.querySelectorAll('h3')].map(text);
+  const groupName = (b) => text(b.querySelector(phone ? '.font-medium' : '[id^="settings-group-"]'));
+  const found = [];
+  const home = async () => {
+    if (!phone) return;
+    await d.act(async () => { d.w.location.hash = '#/settings'; d.w.dispatchEvent(new d.w.Event('hashchange')); });
+    await d.waitFor(() => d.q('[data-settings-group="consolidated"]'), { what: 'the list of groups' });
+  };
+  await home();
+  for (const id of d.qa('[data-settings-group-btn]').map((b) => b.getAttribute('data-settings-group-btn'))) {
+    await home();
+    const group = d.q(`[data-settings-group-btn="${id}"]`);
+    const named = groupName(group) === name;
+    if (group.getAttribute('aria-expanded') !== 'true') await d.click(group);
+    await d.settle(150);
+    if (phone) {
+      for (const toggle of d.qa('[data-section-toggle][aria-expanded="false"]')) await d.click(toggle);
+      await d.settle(200);
+      const box = d.q('.sbody');
+      if (named) found.push(...titles(box));
+      else for (const s of box.querySelectorAll('[data-settings-section]')) if (text(s.querySelector('h2')) === name) found.push(...titles(s));
+    } else {
+      for (const page of entries(d)) {
+        const button = d.q(`[data-settings-page-btn="${page}"]`);
+        if (!named && text(button) !== name) continue;
+        await d.click(button);
+        await d.settle(200);
+        found.push(...titles(d.q('.sbody')));
+      }
+    }
+  }
+  return found;
+}
+
+test('the advice for a lost device names the places that really hold its passkey, app password and app', async () => {
+  const now = Date.now();
+  const session = (id, more) => ({ id, createdAt: now, lastSeenAt: now, expiresAt: now + 1e9, userAgent: 'Synthetic', ...more });
+  for (const role of ['admin', 'member']) for (const phone of [false, true]) {
+    const who = `${role}, ${phone ? 'phone' : 'computer'}`;
+    const answer = (rel) => ({
+      '/api/features': { flags: { nativeClientAuth: true } },
+      '/api/auth/devices': { devices: [] },
+      '/api/profile/app-passwords': { appPasswords: [] },
+      '/api/profile': { user: { id: 'u1', username: 'sam', displayName: 'Sam', role, disabled: false, diaryEnabled: true }, passkeys: [], sessions: [session('a', { current: true }), session('b')] },
+    }[rel] ?? json({}, 404));
+    await withDom(server, { role, hash: '#/settings/account', handler: answer }, async (d) => {
+      if (phone) d.w.matchMedia = (q) => ({ matches: /max-width:\s*767px/.test(q), media: q, addEventListener() {}, removeEventListener() {} });
+      await mount(d);
+      const button = await d.waitFor(() => d.q('[data-sign-out-others]'), { what: `${who}: the button` }).then(() => d.q('[data-sign-out-others]'));
+      await d.click(button);
+      await d.settle();
+      const said = d.q('[role="alertdialog"]').textContent;
+      const named = /Lost a device\? Remove its passkey in (.+), and its app password or app in (.+?)\./.exec(said);
+      assert.ok(named, `${who}: ${said}`);
+      assert.ok(!/app (access )?key/i.test(named[0]), `${who}: a member has no app keys, so the advice leaves them out`);
+      await d.click([...d.qa('[role="alertdialog"] button')].find((b) => b.textContent === 'Cancel'));
+      await d.settle();
+      const first = await titlesUnder(d, named[1], phone);
+      assert.ok(first.includes('Passkeys'), `${who}: ${named[1]} has ${first.join(', ')}`);
+      const second = await titlesUnder(d, named[2], phone);
+      for (const title of ['App passwords', 'Signed-in apps']) assert.ok(second.includes(title), `${who}: ${named[2]} has ${second.join(', ')}`);
+    });
+  }
+});
+
 test('older group and section addresses land on the page that holds what they named', async () => {
   const { resolveSettingsPage } = await lib();
   const cases = [

@@ -180,7 +180,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.devices.othersAsk": "Alle andere apparaten uitloggen?",
   "settings.devices.othersBody": "Ze moeten opnieuw inloggen, dit apparaat niet.",
   "settings.devices.othersKeeps": "App-sleutels, app-wachtwoorden en goedgekeurde apps blijven werken.",
-  "settings.devices.othersLost": "Apparaat kwijt? Verwijder ook de toegangssleutel en app-sleutel in {page}.",
+  "settings.devices.othersLost": "Apparaat kwijt? Verwijder de toegangssleutel in {account} en het app-wachtwoord of de app in {devices}.",
   "settings.devices.othersConfirm": "De andere uitloggen",
   "settings.devices.othersDone": "Alle andere apparaten zijn uitgelogd.",
   "settings.devices.othersSomeLeft": "Sommige apparaten zijn nog ingelogd. In de lijst zie je welke.",
